@@ -1052,7 +1052,14 @@ if [ -f "${HYPRIDLE_IMG}" ]; then
             printf '%s\n' "${_img_sum}" > "${HYPRIDLE_STAMP}" 2>/dev/null || true
             log "refreshed ~/.config/hypr/hypridle.conf from the image (you had not modified it)"
         elif ! _named="$(lock_cmd_reaches_shell "${HYPRIDLE_USER}")"; then
-            hypridle_replace_unreachable "${_named% }"
+            # Only for an image copy that passes the same check: one that does
+            # not (a packaging slip) would be installed as a file that cannot
+            # lock either, and saved over again at a later login.
+            if lock_cmd_reaches_shell "${HYPRIDLE_IMG}" >/dev/null; then
+                hypridle_replace_unreachable "${_named% }"
+            else
+                log "neither your ~/.config/hypr/hypridle.conf nor the image copy (${HYPRIDLE_IMG}) can lock this session; your file was left as it is"
+            fi
         else
             # A lock_cmd that calls no quickshell belongs to a user who locks
             # with another program: that file is left exactly as it is.

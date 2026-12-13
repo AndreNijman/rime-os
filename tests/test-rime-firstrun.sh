@@ -1022,6 +1022,36 @@ for stale in with without; do
     fi
 done
 
+# (a1) after a replace, two more logins: still exactly one save.
+h="${I}/home-a1"; mkdir -p "$h/.config/hypr"
+legacy_idle "$h" "$OLD" "$OLDR" > "$h/.config/hypr/hypridle.conf"
+run_idle "$h" "$S"; run_idle "$h" "$S"; run_idle "$h" "$S"
+if [ "$(nsaves "$h")" = 1 ] && cmp -s "$h/.config/hypr/hypridle.conf" "$S/src/config/hypridle.conf"; then
+    ok "a replace happens once: three logins, exactly one save"
+else
+    bad "a replace happens once: three logins, $(nsaves "$h") saves"
+fi
+
+# (a4) an image copy that cannot lock this session either (its lock_cmd names
+#      another path): the user's file is not replaced by it, on any login.
+S_BAD="${I}/sys-bad/share/rime-shell"; mk_shell "$S_BAD" dim
+sed -i "s#^\(    lock_cmd = qs -c \)[^ ]*#\1${I}/elsewhere/rime-shell#" "$S_BAD/src/config/hypridle.conf"
+h="${I}/home-a4"; mkdir -p "$h/.config/hypr"
+legacy_idle "$h" "$OLD" "$OLDR" > "$h/.config/hypr/hypridle.conf"
+cp -p "$h/.config/hypr/hypridle.conf" "${I}/orig-a4"
+run_idle "$h" "$S_BAD"
+first_ok=0
+if cmp -s "$h/.config/hypr/hypridle.conf" "${I}/orig-a4" && [ "$(nsaves "$h")" = 0 ] \
+   && pipe_has -F 'neither your ~/.config/hypr/hypridle.conf nor the image copy' "$h.out" && [ ! -s "$h.err" ]; then
+    first_ok=1
+fi
+run_idle "$h" "$S_BAD"
+if [ "$first_ok" = 1 ] && cmp -s "$h/.config/hypr/hypridle.conf" "${I}/orig-a4" && [ "$(nsaves "$h")" = 0 ]; then
+    ok "an image copy that cannot lock either is not installed, and no save is made, on two logins"
+else
+    bad "an image copy that cannot lock either is not installed: saves=$(nsaves "$h") out=$(cat "$h.out")"
+fi
+
 # (a2) a save never overwrites an earlier one, even in the same second.
 DBIN="${I}/date-bin"; mkdir -p "$DBIN"
 printf '#!/bin/sh\necho 20261214-101010\n' > "$DBIN/date"; chmod +x "$DBIN/date"
