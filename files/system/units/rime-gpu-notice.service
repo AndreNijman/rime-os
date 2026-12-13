@@ -9,6 +9,7 @@ Description=Rime OS NVIDIA GPU support notice
 Documentation=man:rime(1)
 # No PCI bus (a container) means no GPU to talk about.
 ConditionPathExists=/sys/bus/pci/devices
+ConditionUser=!@system
 
 [Service]
 Type=oneshot

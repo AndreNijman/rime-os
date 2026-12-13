@@ -7,6 +7,7 @@
 [Unit]
 Description=Rime OS update notice
 Documentation=file:///usr/libexec/rime-update-notice
+ConditionUser=!@system
 
 [Service]
 Type=oneshot

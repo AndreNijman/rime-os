@@ -938,6 +938,13 @@ jobs:
         if: ${{ !cancelled() }}
         run: ./tests/test-rime-account-ids.sh
 
+      # Rime user units are enabled for everyone, so they also started in the
+      # greeter's and root's user managers (a crash notice failing over a
+      # hundred times there). Every one says ConditionUser=!@system, bootc and NixOS.
+      - name: Rime user units do not run for system accounts
+        if: ${{ !cancelled() }}
+        run: ./tests/test-rime-user-units.sh
+
       # After a kernel panic: the summary names the panic, not a log flood
       # before it; a record from an earlier boot is not news; the notice says
       # it once; bootc and NixOS read one set of kernel arguments. Its full-disk

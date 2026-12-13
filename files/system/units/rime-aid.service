@@ -71,6 +71,7 @@ Documentation=man:rime(1)
 # records.
 StartLimitIntervalSec=60
 StartLimitBurst=5
+ConditionUser=!@system
 
 [Service]
 Type=simple

@@ -67,6 +67,7 @@ in
       documentation = [ "man:rime(1)" ];
       unitConfig = {
         ConditionPathExists = "/var/lib/rime/crash/history";
+        ConditionUser = "!@system";
         StartLimitIntervalSec = "10min";
         StartLimitBurst = 5;
       };
@@ -81,6 +82,7 @@ in
     systemd.user.timers.rime-crash-notice = {
       description = "Say once per session whether a kernel crash restarted the machine";
       wantedBy = [ "timers.target" ];
+      unitConfig.ConditionUser = "!@system";
       timerConfig = { OnStartupSec = "1min"; Unit = "rime-crash-notice.service"; };
     };
   };

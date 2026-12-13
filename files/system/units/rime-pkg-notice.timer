@@ -10,6 +10,7 @@
 [Unit]
 Description=Check once per session whether installed packages could not be rebuilt
 Documentation=file:///usr/libexec/rime-pkg-notice
+ConditionUser=!@system
 
 [Timer]
 OnStartupSec=2min

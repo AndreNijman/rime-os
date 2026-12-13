@@ -42,6 +42,13 @@ Documentation=man:rime(1)
 # reads as configured while doing nothing.
 StartLimitIntervalSec=60
 StartLimitBurst=5
+# Not for system accounts (the greeter's user manager): rime-remoted's Wants=
+# used to start it there even though rime-remoted itself was skipped. Root is
+# the one exception, on purpose: `rime agent enable` run as root gives root a
+# lingering user instance and enables this unit in it (rime/src/agent.rs,
+# enable_root). Two triggering conditions: uid 0, or not a system account.
+ConditionUser=|0
+ConditionUser=|!@system
 
 [Service]
 Type=simple

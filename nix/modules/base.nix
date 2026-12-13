@@ -227,26 +227,31 @@ in
     };
 
     # libexec: files/system/units/rime-{gpu,storage}-notice.{service,timer} (user units, enabled for everyone).
+    # ConditionUser=!@system as in those files: not for the greeter's or root's user manager.
     systemd.user.services.rime-gpu-notice = {
       description = "Rime OS NVIDIA GPU support notice";
       documentation = [ "man:rime(1)" ];
       unitConfig.ConditionPathExists = "/sys/bus/pci/devices";
+      unitConfig.ConditionUser = "!@system";
       serviceConfig = { Type = "oneshot"; ExecStart = helper "rime-gpu-notice"; NoNewPrivileges = true; };
     };
     systemd.user.timers.rime-gpu-notice = {
       description = "Check once per session whether the NVIDIA GPU has a driver";
       wantedBy = [ "timers.target" ];
+      unitConfig.ConditionUser = "!@system";
       timerConfig = { OnStartupSec = "2min"; Unit = "rime-gpu-notice.service"; };
     };
     systemd.user.services.rime-storage-notice = {
       description = "Rime OS disk-health warning";
       documentation = [ "man:rime(1)" ];
       unitConfig.ConditionPathExists = "/sys/block";
+      unitConfig.ConditionUser = "!@system";
       serviceConfig = { Type = "oneshot"; ExecStart = helper "rime-storage-notice"; NoNewPrivileges = true; };
     };
     systemd.user.timers.rime-storage-notice = {
       description = "Check disk health daily";
       wantedBy = [ "timers.target" ];
+      unitConfig.ConditionUser = "!@system";
       timerConfig = {
         OnStartupSec = "10min";
         OnUnitActiveSec = "1d";
@@ -259,6 +264,7 @@ in
     systemd.user.services.rime-shell-firstrun = lib.mkIf desktop {
       description = "Rime OS per-login user provisioner (seed Rime Shell user config)";
       wantedBy = [ "default.target" ];
+      unitConfig.ConditionUser = "!@system";
       serviceConfig = {
         Type = "oneshot";
         ExecStart = helper "rime-shell-firstrun";

@@ -13,6 +13,7 @@ ConditionPathExists=/var/lib/rime/crash/history
 # again a minute later, at most four more times; then at the next login.
 StartLimitIntervalSec=10min
 StartLimitBurst=5
+ConditionUser=!@system
 
 [Service]
 Type=oneshot

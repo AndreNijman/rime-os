@@ -16,6 +16,7 @@
 [Unit]
 Description=Check disk health daily
 Documentation=man:rime(1)
+ConditionUser=!@system
 
 [Timer]
 OnStartupSec=10min

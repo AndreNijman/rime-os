@@ -14,6 +14,7 @@ Documentation=man:rime(1)
 DefaultDependencies=no
 Before=basic.target rime-agentd.service rime-remoted.service rime-aid.service rime-shell-firstrun.service
 ConditionPathExists=/usr/libexec/rime-session-migrate
+ConditionUser=!@system
 
 [Service]
 Type=oneshot

@@ -29,6 +29,7 @@
 [Unit]
 Description=Rime OS per-login user provisioner (seed Rime Shell user config)
 Documentation=https://github.com/AndreNijman/rime-shell
+ConditionUser=!@system
 
 [Service]
 Type=oneshot

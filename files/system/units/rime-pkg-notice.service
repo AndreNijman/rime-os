@@ -13,6 +13,7 @@
 [Unit]
 Description=Rime OS notice: installed packages could not be rebuilt
 Documentation=file:///usr/libexec/rime-pkg-notice
+ConditionUser=!@system
 
 [Service]
 Type=oneshot
