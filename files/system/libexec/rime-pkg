@@ -906,7 +906,7 @@ download_rpms() {
         fi
         # At boot nobody reads the diagnosis below, and getting it costs a
         # second download of the whole set at the newest builds plus a guard
-        # pass over every one of them, all while the desktop waits: 11 of the
+        # pass over every one of them, all while the boot waited: 11 of the
         # 12.5 minutes one refused boot rebuild took (measured 2026-11-01:
         # pinned pass failed at 114 s, the refusal came at 773 s). The boot
         # rebuild stops here; `sudo rime pkg rebuild`, run by a person, still
@@ -4986,8 +4986,8 @@ cmd_upgrade() {
 # the test suites never start a target. Bounded at 90 s.
 #
 # Returns 1 when the machine is offline after the wait, and the caller stops
-# there instead of handing dnf5 a rebuild it cannot download while the desktop
-# waits. "Offline" is measured, not inferred from the start job: the target is
+# there instead of handing dnf5 a rebuild it cannot download. "Offline" is
+# measured, not inferred from the start job: the target is
 # reached even when NetworkManager-wait-online gives up (it is only wanted), so
 # the question asked afterwards is whether any default route exists at all.
 wait_for_boot_network() {
@@ -5077,14 +5077,12 @@ cmd_rebuild() {
         return 0
     fi
 
-    # A boot that NEEDS a rebuild still holds the desktop until it is done
-    # (rime-sysext-rebuild.service is wanted by multi-user.target): the
-    # packages are the user's applications, and a desktop without them is the
-    # thing this unit exists to prevent. A rebuild that CANNOT happen is
-    # different: holding the desktop for it buys nothing. So offline and
-    # refused end at once, non-zero (the unit shows failed, not "Finished"),
-    # with a note the desktop turns into a notice (rime-pkg-notice). The next
-    # boot, `rime update` or `sudo rime pkg rebuild` tries again.
+    # The boot rebuild runs after multi-user.target (rime-sysext-rebuild
+    # .service), so nothing in the boot waits for it, and the desktop never
+    # did. A rebuild that CANNOT happen still ends at once: offline and refused
+    # exit non-zero (the unit shows failed, not "Finished"), with a note the
+    # session turns into a notice (rime-pkg-notice) as soon as it is written.
+    # The next boot, `rime update` or `sudo rime pkg rebuild` tries again.
     if [ "$if_needed" = 1 ]; then
         if ! wait_for_boot_network; then
             warn "this machine is offline, so your packages cannot be rebuilt for this OS version now; they stay unavailable until 'sudo rime pkg rebuild' succeeds"

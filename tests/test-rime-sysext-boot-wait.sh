@@ -42,6 +42,53 @@ else
     bad "unit still runs after systemd-sysext.service" "the merge-state check would race the merge"
 fi
 
+# Nothing in the boot waits for the rebuild. Wanted by multi-user.target and
+# not ordered against it, the unit was one the target waited for (systemd adds
+# the After=), and multi-user.target, graphical.target and boot-complete.target
+# were all held for 8 minutes while it downloaded (2026-12-12). Ordered after
+# multi-user.target, systemd adds nothing, and no target is ordered after it.
+if grep -E '^After=.*\bmulti-user\.target\b' "$UNIT" >/dev/null \
+   && grep -x 'WantedBy=multi-user.target' "$UNIT" >/dev/null; then
+    ok "unit is started by multi-user.target and ordered after it, so no target waits for it"
+else
+    bad "unit is started by multi-user.target and ordered after it, so no target waits for it" \
+        "the rebuild holds multi-user/graphical/boot-complete.target again"
+fi
+if grep -E '^(Before|RequiredBy|Requires)=' "$UNIT" | grep -E '(multi-user|graphical|boot-complete|basic)\.target' >/dev/null \
+   || grep -x 'DefaultDependencies=no' "$UNIT" >/dev/null \
+   || grep -E '^WantedBy=.*(graphical|boot-complete)\.target' "$UNIT" >/dev/null; then
+    bad "no boot target is ordered after or requires the rebuild" "$(grep -E '^(Before|RequiredBy|Requires|WantedBy|DefaultDependencies)=' "$UNIT" | tr '\n' ' ')"
+else
+    ok "no boot target is ordered after or requires the rebuild"
+fi
+# The same thing measured on a real systemd, when an image with one is named
+# (RIME_SYSEXT_BOOT_IMAGE, e.g. a Rime image): the unit, its ExecStart a 45 s
+# sleep, is booted in a container and the three targets must be active while
+# it still runs. Not in CI: no such image is pulled there.
+if [ -n "${RIME_SYSEXT_BOOT_IMAGE:-}" ] && command -v podman >/dev/null 2>&1; then
+    bt="$(mktemp -d)"
+    sed 's#^ExecStart=.*#ExecStart=/bin/sleep 45#' "$UNIT" > "$bt/unit.service"
+    echo '{}' > "$bt/state.json"
+    bn="rime-sysext-boot-wait-$$"
+    if podman run -d --rm --name "$bn" --systemd=always --security-opt label=disable \
+         -v "$bt/unit.service:/etc/systemd/system/rime-sysext-rebuild.service:ro" \
+         -v "$bt/state.json:/var/lib/rime/pkg/state.json:ro" \
+         "$RIME_SYSEXT_BOOT_IMAGE" /sbin/init >/dev/null; then
+        sleep 25
+        got="$(podman exec "$bn" bash -c 'for u in rime-sysext-rebuild.service multi-user.target graphical.target boot-complete.target; do printf "%s " "$(systemctl is-active "$u")"; done')"
+        podman stop -t 2 "$bn" >/dev/null 2>&1
+        if [ "$got" = "activating active active active " ]; then
+            ok "booted: multi-user, graphical and boot-complete.target are reached while the rebuild runs"
+        else
+            bad "booted: multi-user, graphical and boot-complete.target are reached while the rebuild runs" \
+                "rebuild multi-user graphical boot-complete = $got"
+        fi
+    else
+        bad "booted: multi-user, graphical and boot-complete.target are reached while the rebuild runs" "the container did not start"
+    fi
+    rm -rf "$bt"
+fi
+
 # The log line names the condition that triggered the rebuild, and only that
 # one. It used to print the OS and level pair whatever had moved, so a rebuild
 # caused by the image's 32-bit libraries read "OS 45, level 3 -> OS 45, level 3".

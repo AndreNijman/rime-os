@@ -498,18 +498,24 @@ atomic updates: systemd never overlays a Fedora 43 build onto Fedora 44.
 
 `rime-sysext-rebuild.service` covers the rest: on the first boot after an OS
 version change it rebuilds the extension against the new OS. It does nothing on
-a normal boot. A boot that needs a rebuild waits for it before the desktop
-starts, because the desktop without your packages is what it exists to prevent.
+a normal boot. It runs after `multi-user.target`, so no part of the boot waits
+for it: the login screen and your session start while it downloads, and it
+merges the rebuilt extension into the running system when it is done, the way
+`rime install` does. Until then the extension from before the update stays
+merged; after a Fedora version change there is none, because systemd refuses
+an extension built for another OS, so your packages appear when the rebuild
+finishes.
 
-A rebuild that cannot happen does not hold the desktop. If the machine is still
-offline after the network wait, or no build of your packages in the
-repositories fits this OS yet (they have moved ahead of the image), the unit
-stops at once, shows as failed, and your session says so two minutes after you
-log in, once per boot, with the command to run (`sudo rime pkg rebuild`). That
-command still takes the long way and names the package that is in the way. The
-next boot, the next `rime update` or that command tries again, and the update
-health gate does not hold an update over this unit's failure, because the next
-image is usually what fixes a refusal.
+If the machine is still offline after the network wait, or no build of your
+packages in the repositories fits this OS yet (they have moved ahead of the
+image), the unit stops at once and shows as failed. Your session says so once
+per boot, with the command to run (`sudo rime pkg rebuild`): when the rebuild
+fails, or two minutes after you log in if it failed before. When a later build
+succeeds, the session says your packages are back. `sudo rime pkg rebuild`
+still takes the long way and names the package that is in the way. The next
+boot, the next `rime update` or that command tries again, and the update health
+gate does not hold an update over this unit's failure, because the next image
+is usually what fixes a refusal.
 
 Rime also records a package compatibility level. When an image starts baking a
 package that users may already have in their extension, the level changes and
