@@ -249,12 +249,12 @@ in
       serviceConfig = { Type = "oneshot"; ExecStart = helper "rime-storage-notice"; NoNewPrivileges = true; };
     };
     systemd.user.timers.rime-storage-notice = {
-      description = "Check disk health daily";
+      description = "Check disk health and free space hourly";
       wantedBy = [ "timers.target" ];
       unitConfig.ConditionUser = "!@system";
       timerConfig = {
         OnStartupSec = "10min";
-        OnUnitActiveSec = "1d";
+        OnUnitActiveSec = "1h";
         Persistent = true;
         Unit = "rime-storage-notice.service";
       };

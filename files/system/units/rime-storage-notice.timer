@@ -1,9 +1,11 @@
 # Rime OS — when the disk-health warning runs.
 #
-# Daily, and with Persistent=true so a machine that was off at the scheduled
-# hour checks once when it comes back rather than skipping a day. A disk that
-# started failing on Friday should not wait until Tuesday because the laptop
-# was shut.
+# Hourly. It was daily, and free space moves faster than that: a 954 GB disk
+# filled 56 minutes after a check that said nothing. One run of
+# `rime storage warnings` measured 0.14-0.27 s wall and 0.07 s CPU (statvfs
+# per filesystem, sysfs reads, a smartctl that an unprivileged user cannot
+# open), so 24 runs a day cost under 2 s of CPU. Persistent=true is kept; it
+# only matters for calendar timers.
 #
 # OnStartupSec, not a fixed clock time: a laptop is rarely awake at 03:00, and
 # a timer nobody is present for is a notification nobody sees. Ten minutes
@@ -14,13 +16,13 @@
 # reasoning less true.
 
 [Unit]
-Description=Check disk health daily
+Description=Check disk health and free space hourly
 Documentation=man:rime(1)
 ConditionUser=!@system
 
 [Timer]
 OnStartupSec=10min
-OnUnitActiveSec=1d
+OnUnitActiveSec=1h
 Persistent=true
 Unit=rime-storage-notice.service
 
