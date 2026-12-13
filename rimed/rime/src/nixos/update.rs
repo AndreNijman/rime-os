@@ -59,7 +59,8 @@ pub fn update(opts: UpdateOptions) -> i32 {
             Ok(c) => c,
             Err(s) => {
                 eprintln!("{}", s.message);
-                s.code
+                // UNREACHABLE is the checker unit's retry code (`--check`); `rime update` keeps exit 1 for it.
+                if s.code == fetch::UNREACHABLE { 1 } else { s.code }
             }
         };
         if opts.live.plan_only || opts.download_only {
@@ -115,6 +116,7 @@ fn check(cfg: &Config, roots: &Roots, opts: &UpdateOptions) -> i32 {
     })();
     let (state, digest, offered) = match r {
         Err(s) => {
+            // fetch::UNREACHABLE (75) when the server was never reached: the checker unit runs again minutes later.
             eprintln!("{}", s.message);
             return s.code;
         }
