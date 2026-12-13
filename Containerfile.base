@@ -393,6 +393,11 @@ RUN set -eux; \
     # slow part of this one must run detached. See the hook for the measured
     # 20-second freeze on every lid-open this prevents.
     grep -qF 'systemd-run --no-block' /usr/lib/systemd/system-sleep/rime-wifi-resume; \
+    # A gateway that drops ping is asked by ARP before the driver is reloaded.
+    # arping comes with iputils (the package ping is in); without it every
+    # such network would read as a dead link again.
+    grep -qF 'arping -q -c 1 -w 1' /usr/lib/systemd/system-sleep/rime-wifi-resume; \
+    command -v arping; \
     grep -qF 'wifi.powersave = 2' /etc/NetworkManager/conf.d/20-rime-wifi-powersave.conf; \
     # Both keys, because either one missing turns the check into a no-op that
     # still reads as configured: no uri and NM checks nothing, no response and
