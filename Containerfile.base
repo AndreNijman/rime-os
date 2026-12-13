@@ -1704,23 +1704,28 @@ RUN set -eux; \
     echo "rime-crash-record (system) and rime-crash-notice (user timer) enabled"
 
 # ── a boot rebuild of the user's packages that could not happen gets said ───
-# rime-sysext-rebuild.service no longer holds the desktop for a rebuild that is
-# offline or refused: it stops at once and leaves /run/rime-pkg/rebuild. This
-# user timer turns that into one notice per boot, two minutes into the session
-# (notify-send needs a session bus, and the Shell's notification server).
+# rime-sysext-rebuild.service stops at once on a rebuild that is offline or
+# refused and leaves /run/rime-pkg/rebuild; a later build that works removes
+# it. These user units turn that into one notice per boot, and one more when
+# the packages are back (notify-send needs a session bus, and the Shell's
+# notification server): the path unit when the note appears or goes away, the
+# timer two minutes into the session for a note written before it.
 COPY files/system/libexec/rime-pkg-notice /usr/libexec/rime-pkg-notice
 COPY files/system/units/rime-pkg-notice.service \
      /usr/lib/systemd/user/rime-pkg-notice.service
 COPY files/system/units/rime-pkg-notice.timer \
      /usr/lib/systemd/user/rime-pkg-notice.timer
+COPY files/system/units/rime-pkg-notice.path \
+     /usr/lib/systemd/user/rime-pkg-notice.path
 RUN set -eux; \
     chmod 0755 /usr/libexec/rime-pkg-notice; \
     bash -n /usr/libexec/rime-pkg-notice; \
     command -v notify-send; \
-    systemctl --global enable rime-pkg-notice.timer; \
+    systemctl --global enable rime-pkg-notice.timer rime-pkg-notice.path; \
     test -L /etc/systemd/user/timers.target.wants/rime-pkg-notice.timer; \
+    test -L /etc/systemd/user/paths.target.wants/rime-pkg-notice.path; \
     test ! -e /usr/lib/systemd/system/rime-pkg-notice.service; \
-    echo "rime-pkg-notice enabled as a user timer"
+    echo "rime-pkg-notice enabled as a user timer and a user path unit"
 
 # ── "a new Rime update is available" ────────────────────────────────────────
 # A root timer asks the registry for one manifest every 6 hours (idle CPU and

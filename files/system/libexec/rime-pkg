@@ -180,8 +180,9 @@ readonly LOCK="${PKG_ROOT}/.lock"
 # RIME_PKG_GITHUB_API does.
 RPM_CACHE="${RIME_PKG_RPM_CACHE-${PKG_ROOT}/rpm-cache}"
 # What the last `rebuild --if-needed` that failed left for the desktop:
-# rime-pkg-notice (a user timer, two minutes into a session) reads it and says
-# once per boot that the user's packages are missing and why. Under /run, so a
+# rime-pkg-notice (a user path unit on this file, and a timer two minutes into
+# a session) reads it and says once per boot that the user's packages are
+# missing and why, and that they are back when the file goes. Under /run, so a
 # boot that rebuilds cleanly starts with nothing to say; every successful build
 # removes it. The variable exists so a test can point it at a temp file.
 REBUILD_NOTICE="${RIME_PKG_REBUILD_NOTICE-/run/rime-pkg/rebuild}"

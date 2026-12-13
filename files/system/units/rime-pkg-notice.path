@@ -1,0 +1,28 @@
+# Rime OS — say it when the boot rebuild of the user's packages fails, or a
+# later build brings them back, whenever in the session that happens (USER
+# unit).
+#
+# Nothing makes the login wait for rime-sysext-rebuild.service, so a rebuild
+# that downloads for minutes ends well into the session. The timer's one run two
+# minutes after login found no note while a rebuild was still downloading, and
+# the failure six minutes later was never said (2026-12-12). inotify, not
+# polling: this costs nothing while the file is quiet. PathChanged, not
+# PathExists: the note stays while the packages are missing, and PathExists
+# would start the service again and again for as long as it is there.
+# rime-pkg writes the note as a temporary file renamed into place; a rename
+# into place, a replacement and a removal each start the service once
+# (measured with systemd 258).
+
+[Unit]
+Description=Watch for the result of the rebuild of installed packages
+Documentation=file:///usr/libexec/rime-pkg-notice
+# Not for the greeter's own account or any other system user: there is no one
+# to tell.
+ConditionUser=!@system
+
+[Path]
+PathChanged=/run/rime-pkg/rebuild
+Unit=rime-pkg-notice.service
+
+[Install]
+WantedBy=paths.target
