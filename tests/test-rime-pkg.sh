@@ -747,7 +747,11 @@ if [ "$url" = 1 ]; then
     exit 0
 fi
 [ -d "$dest" ] || { echo "stub: no --destdir" >&2; exit 3; }
-for n in $CS_SET ${CS_SURPRISE:-}; do
+# CS_SURPRISE_ONCE: a file only the FIRST download writes, as if a mirror moved
+# between the listing and that download once and then held still.
+once=""
+if [ -n "${CS_SURPRISE_ONCE:-}" ] && [ ! -e "$CS_LOG.once" ]; then once=$CS_SURPRISE_ONCE; : > "$CS_LOG.once"; fi
+for n in $CS_SET ${CS_SURPRISE:-} $once; do
     if [ -f "$dest/$n" ] && [ "$(cat "$dest/$n")" = "content-of-$n" ]; then
         echo " $n >>> Already downloaded" >&2; continue
     fi
@@ -812,23 +816,43 @@ is "cache: a stale copy is fetched again and the cache healed" \
    "0 1 content-of-libbar-2.0-1.x86_64.rpm" "$rc $(wrote) $(cat "$CS/cache/libbar-2.0-1.x86_64.rpm")"
 
 # A file dnf5 wrote that its own listing did not name means the repositories
-# moved between the two passes: refused, not built from a set nobody resolved.
+# moved between the two passes: never built from a set nobody resolved. The
+# set is listed and downloaded again from scratch, three times in all, and a
+# set that keeps changing is refused with nothing of it left in the build.
 : > "$CS_LOG"; mkdir -p "$CS/d5"
 out=$(CS_SET='foo-1.1-1.x86_64.rpm' CS_SURPRISE='evil-1-1.x86_64.rpm' \
       cachecall "download_rpms '$CS/d5' foo"); rc=$?
-if [ "$rc" != 0 ] && grep -qF "the repositories changed during the download (evil-1-1.x86_64.rpm" <<<"$out"; then
-    ok "cache: a file outside the resolved set is refused"
-else bad "cache: a file outside the resolved set is refused" "rc=$rc $(tail -2 <<<"$out" | tr '\n' ' ')"; fi
+if [ "$rc" != 0 ] && grep -qF "the repositories changed during the download 3 times in a row (evil-1-1.x86_64.rpm was not in the resolved set)" <<<"$out" \
+   && [ "$(grep -c ' download ' "$CS_LOG")" = 6 ] && [ -z "$(lsd "$CS/d5")" ]; then
+    ok "cache: a file outside the resolved set is refused after three tries, the build left empty"
+else bad "cache: a file outside the resolved set is refused after three tries, the build left empty" \
+         "rc=$rc downloads=$(grep -c ' download ' "$CS_LOG") left: $(lsd "$CS/d5") $(tail -2 <<<"$out" | tr '\n' ' ')"; fi
+# Moved once, then still: the second try lists and downloads the set that
+# holds, and the stray file of the first try is gone.
+: > "$CS_LOG"; rm -f "$CS_LOG.once"; rm -rf "$CS/d5b"; mkdir -p "$CS/d5b"
+out=$(CS_SET='foo-1.1-1.x86_64.rpm' CS_SURPRISE_ONCE='evil-1-1.x86_64.rpm' \
+      cachecall "download_rpms '$CS/d5b' foo && echo \"FETCHED \${RPM_FETCHED[*]}\""); rc=$?
+if [ "$rc" = 0 ] && [ "$(lsd "$CS/d5b")" = foo-1.1-1.x86_64.rpm ] \
+   && grep -qx 'FETCHED foo-1.1-1.x86_64.rpm' <<<"$out" && [ "$(grep -c ' download ' "$CS_LOG")" = 4 ] \
+   && grep -qF "the repositories changed during the download (evil-1-1.x86_64.rpm was not in the resolved set); resolving again" <<<"$out"; then
+    ok "cache: a set that moved once is resolved again and built from the set that holds"
+else bad "cache: a set that moved once is resolved again and built from the set that holds" \
+         "rc=$rc downloads=$(grep -c ' download ' "$CS_LOG") got: $(lsd "$CS/d5b") $(tail -2 <<<"$out" | tr '\n' ' ')"; fi
+# The download reads the metadata the listing read: no refresh in between.
+if grep ' download ' "$CS_LOG" | grep -v -- '--url' | grep -qv -- '--setopt=cacheonly=metadata'; then
+    bad "cache: the download never refreshes the metadata the listing read" "$(grep ' download ' "$CS_LOG" | grep -v -- '--url' | head -1)"
+else ok "cache: the download never refreshes the metadata the listing read"; fi
 
 # The same refusal when the image pin is in play. download_rpms used to read
 # ANY failure of the pinned pass as "no build of that set fits the image" and
 # resolve again without the pin; a mirror that moved, or a file name Rime will
 # not use, then ended in an unpinned set (newer builds of image packages) that
-# the guard refused as needing an OS update. Now it stops at once: one listing,
-# one download, both pinned, and no unpinned retry.
+# the guard refused as needing an OS update. Now it stops there: every listing
+# and download is pinned, and there is no unpinned retry.
 # Fields: label | resolved set | surprise file | dnf5 download runs (listing +
-# fetch; a refused name stops after the listing) | the refusal.
-for bad_case in "surprise|foo-1.1-1.x86_64.rpm|evil-1-1.x86_64.rpm|2|the repositories changed during the download (evil-1-1.x86_64.rpm" \
+# fetch, three times for a set that keeps changing; a refused name stops after
+# the listing) | the refusal.
+for bad_case in "surprise|foo-1.1-1.x86_64.rpm|evil-1-1.x86_64.rpm|6|the repositories changed during the download 3 times in a row (evil-1-1.x86_64.rpm" \
                 "file name|foo-1.1-1.x86_64.rpm .evil.rpm||1|dnf5 resolved a file name Rime will not use: '.evil.rpm'"; do
     IFS='|' read -r label set surprise runs want <<<"$bad_case"
     : > "$CS_LOG"; rm -rf "$CS/dp"; mkdir -p "$CS/dp"
@@ -1512,12 +1536,16 @@ case "$argv" in
 esac
 if [ -n "$tw" ]; then
     if [ "${KOJI_SOLVE:-ok}" != ok ]; then echo "Problem: conflicting requests" >&2; exit 1; fi
+    # Like the real dnf5 (5.4.6, measured): --url prints NO line for a package
+    # that resolves from a local repository, so the twins are not listed.
     if has --url "$@"; then
         echo "$m/s/steam-1.0-1.x86_64.rpm"
-        for f in "$tw"/*.rpm; do echo "file://$f"; done
         exit 0
     fi
-    : > "$dest/steam-1.0-1.x86_64.rpm"; cp "$tw"/*.rpm "$dest/"; exit 0
+    : > "$dest/steam-1.0-1.x86_64.rpm"; cp "$tw"/*.rpm "$dest/"
+    # KOJI_TAMPER=1: what lands in the build is not the twin's bytes.
+    if [ "${KOJI_TAMPER:-0}" = 1 ]; then for f in "$dest"/libtwin-*; do printf x >> "$f"; done; fi
+    exit 0
 fi
 if has --url "$@"; then
     has --alldeps "$@" || { echo "stub: an unexpected listing" >&2; exit 3; }
@@ -1605,6 +1633,32 @@ STUB
     if grep -E -- "--repofrompath=rime-image-twins,.* --exclude=[^ ]*libtwin-1\.0-1\.fc43\.i686[^ ]*libtwin-1\.0-4\.fc43\.i686" "$KOJI_DNF_LOG" | grep -- ' download ' | grep -v -- ' --url' >/dev/null; then
         ok "…resolved with the twin in reach and the repositories' other builds out"
     else bad "…resolved with the twin in reach and the repositories' other builds out" "dnf5 was asked: $(tail -1 "$KOJI_DNF_LOG")"; fi
+
+    # The same with the rpm cache on, which is every machine with room for it.
+    # The cache makes download_set list the set (--url) and refuse a file the
+    # listing did not name, and the listing never names a twin: every boot
+    # rebuild that needed one failed with "the repositories changed during the
+    # download (<twin> was not in the resolved set)" (2026-12-12, atk.i686).
+    ktcachedl() {  # KOJI_TAMPER from the caller reaches the stub
+        ktree signed; rm -rf "$KT/dl" "$KT/cache"; mkdir -p "$KT/dl"
+        RIME_PKG_RPM_CACHE="$KT/cache" ktcall \
+            "rpm_cache_fs_space() { echo '1000000000000 500000000000'; }; ( download_rpms '$KT/dl' steam && rpm_cache_keep '$KT/dl' )"
+    }
+    out=$(ktcachedl)
+    if grep -qx 'rc=0' <<<"$out" && cmp -s "$S" "$KT/dl/$F" && [ -e "$KT/dl/steam-1.0-1.x86_64.rpm" ] \
+       && [ "$(ls "$KT/dl" | wc -l)" = 2 ] && grep -F "resolved with the image's own build of 1 32-bit package(s)" <<<"$out" >/dev/null; then
+        ok "download (cache on): the twin from Koji is part of the set"
+    else bad "download (cache on): the twin from Koji is part of the set" "got: $(ls "$KT/dl" | tr '\n' ' ') $(grep -F error: <<<"$out" | tail -1)"; fi
+    if cmp -s "$S" "$KT/cache/$F" && [ -f "$KT/cache/steam-1.0-1.x86_64.rpm" ]; then
+        ok "…and the cache keeps it for twin_fetch to reuse next time"
+    else bad "…and the cache keeps it for twin_fetch to reuse next time" "cache: $(ls -A "$KT/cache" 2>/dev/null | tr '\n' ' ')"; fi
+    # Still closed: a file in the build under the twin's name that is not the
+    # twin's bytes was resolved by nobody.
+    out=$(KOJI_TAMPER=1 ktcachedl)
+    if grep -qx 'rc=1' <<<"$out" && [ ! -e "$KT/dl/$F" ] \
+       && grep -F "error: the repositories changed during the download 3 times in a row ($F was not in the resolved set)" <<<"$out" >/dev/null; then
+        ok "download (cache on): a file that only bears the twin's name is refused"
+    else bad "download (cache on): a file that only bears the twin's name is refused" "got: $(ls "$KT/dl" | tr '\n' ' ') $(grep -F error: <<<"$out" | tail -1)"; fi
 
     ktree none; rm -rf "$KT/dl"; mkdir -p "$KT/dl"
     out=$(ktcall "( download_rpms '$KT/dl' steam )")

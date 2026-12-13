@@ -1017,6 +1017,24 @@ rpm_file_name_ok() {
 # Returns 1 when dnf5 fails (nothing resolves), 2 when the set it resolved is
 # refused (RPM_SET_REFUSED says why): retrying with another resolution would
 # not be the same question.
+#
+# With a cache the set is listed (--url) and then downloaded, two dnf5 runs,
+# and every file the download wrote must be one the listing named. Two things
+# about that, both measured with dnf5 5.4.6 on Fedora 45:
+#   * `--url` prints NOTHING for a package that resolves from a local
+#     repository (--repofrompath): no line, no error. twin_pass resolves
+#     through exactly such a repository, so every twin it fetched from Koji
+#     was refused here as "not in the resolved set", on every try (2026-12-12:
+#     atk-2.62.1.i686, the image's build, in a boot rebuild that then failed).
+#     A file that is a byte copy of the file of that name in a local repository
+#     on this command line is therefore part of the set: that repository is a
+#     directory this engine wrote and verified (twin_fetch), not a mirror.
+#   * The download runs with cacheonly=metadata, so it reads the metadata the
+#     listing just read instead of refreshing it in between.
+# A file that is neither is still refused. That happens only if the metadata
+# moved under the listing itself; then the set is listed and downloaded again
+# from scratch, at most DOWNLOAD_SET_TRIES times in all, before giving up.
+DOWNLOAD_SET_TRIES=3
 download_set() {
     local destdir="$1" cache="$2"; shift 2
     if [ -z "$cache" ]; then
@@ -1025,37 +1043,55 @@ download_set() {
         dnf5 "$@" >&2 || return 1
         return 0
     fi
-    local listing url name reused=0
-    local -a names=()
-    # The same resolution, printed instead of fetched. Its errors (a solver
-    # problem, an unknown name) reach the user exactly as the download's would.
-    listing="$(dnf5 -q "$@" --url)" || return 1
-    while IFS= read -r url; do
-        case "$url" in *://*) ;; *) continue ;; esac
-        name="${url##*/}"
-        rpm_file_name_ok "$name" || { RPM_SET_REFUSED="dnf5 resolved a file name Rime will not use: '${name}'"; return 2; }
-        names+=("$name")
-        if [ -f "${cache}/${name}" ] \
-           && cp --reflink=auto -- "${cache}/${name}" "${destdir}/${name}" 2>/dev/null; then
-            reused=$((reused + 1))
-        fi
-    done <<<"$listing"
-    [ "$reused" -gt 0 ] && msg "reusing ${reused} of ${#names[@]} package(s) from the last build; dnf5 checks each against the repository"
-    dnf5 "$@" >&2 || return 1
-    # Both passes read the same metadata, so they resolve the same set. If a
-    # repository changed between them anyway, a file outside the listing would
-    # be in this build without being in RPM_FETCHED; say so instead of
-    # building from a set nobody resolved.
-    local f known n
-    for f in "$destdir"/*.rpm; do
-        [ -e "$f" ] || continue
-        known=0
-        for n in ${names[@]+"${names[@]}"}; do
-            [ "$n" = "${f##*/}" ] && { known=1; break; }
-        done
-        [ "$known" = 1 ] || { RPM_SET_REFUSED="the repositories changed during the download (${f##*/} was not in the resolved set); run the command again"; return 2; }
+    local listing url name reused try a f known n stray=""
+    local -a names=() local_repos=()
+    for a in "$@"; do
+        case "$a" in --repofrompath=*,?*) local_repos+=("${a#--repofrompath=*,}") ;; esac
     done
-    RPM_FETCHED=(${names[@]+"${names[@]}"})
+    for (( try = 1; try <= DOWNLOAD_SET_TRIES; try++ )); do
+        names=(); reused=0; stray=""
+        # The same resolution, printed instead of fetched. Its errors (a solver
+        # problem, an unknown name) reach the user exactly as the download's would.
+        listing="$(dnf5 -q "$@" --url)" || return 1
+        while IFS= read -r url; do
+            case "$url" in *://*) ;; *) continue ;; esac
+            name="${url##*/}"
+            rpm_file_name_ok "$name" || { RPM_SET_REFUSED="dnf5 resolved a file name Rime will not use: '${name}'"; return 2; }
+            names+=("$name")
+            if [ -f "${cache}/${name}" ] \
+               && cp --reflink=auto -- "${cache}/${name}" "${destdir}/${name}" 2>/dev/null; then
+                reused=$((reused + 1))
+            fi
+        done <<<"$listing"
+        [ "$reused" -gt 0 ] && msg "reusing ${reused} of ${#names[@]} package(s) from the last build; dnf5 checks each against the repository"
+        dnf5 --setopt=cacheonly=metadata "$@" >&2 || return 1
+        for f in "$destdir"/*.rpm; do
+            [ -e "$f" ] || continue
+            known=0
+            for n in ${names[@]+"${names[@]}"}; do
+                [ "$n" = "${f##*/}" ] && { known=1; break; }
+            done
+            if [ "$known" = 0 ]; then
+                for n in ${local_repos[@]+"${local_repos[@]}"}; do
+                    if [ -f "${n}/${f##*/}" ] && [ ! -L "${n}/${f##*/}" ] && cmp -s -- "${n}/${f##*/}" "$f"; then
+                        known=1; names+=("${f##*/}"); break
+                    fi
+                done
+            fi
+            [ "$known" = 1 ] || { stray="${f##*/}"; break; }
+        done
+        if [ -z "$stray" ]; then
+            RPM_FETCHED=(${names[@]+"${names[@]}"})
+            return 0
+        fi
+        # Never build from a set nobody resolved: drop the whole download,
+        # cache copies included, and resolve again.
+        rm -f -- "$destdir"/*.rpm
+        [ "$try" -lt "$DOWNLOAD_SET_TRIES" ] \
+            && warn "the repositories changed during the download (${stray} was not in the resolved set); resolving again"
+    done
+    RPM_SET_REFUSED="the repositories changed during the download ${DOWNLOAD_SET_TRIES} times in a row (${stray} was not in the resolved set); try again later"
+    return 2
 }
 
 # After guard_rpms passed: make the cache hold exactly the repository rpms this
