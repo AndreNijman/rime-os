@@ -823,7 +823,7 @@ mkdir -p "${HOME}/.config/hypr/rime"
 # absolute path, not the canonical one), so a quickshell call reaches the shell
 # only when it names the directory rime-shell-autostart starts it with:
 # ${SRC_DIR}, or the developer override the launcher reads (RIME_SHELL_DIR, under
-# its old name APEX_SHELL_DIR), when this unit sees it and it holds a shell.
+# its old name APEX_SHELL_DIR), when this unit sees it and it holds a shell.  (rime-rename: keep)
 # A path that merely has a shell.qml no longer counts. It used to, and that is how
 # a stale ~/.local/share copy of an old shell passed this check for weeks while
 # no shell ran from it. Neither does this image's shell under another name (an
@@ -836,16 +836,26 @@ mkdir -p "${HOME}/.config/hypr/rime"
 #
 # Prints the paths it read. Returns 1 when there were some and none is this
 # session's shell; 0 when one is, or when lock_cmd calls no quickshell at all (a
-# user who locks with another program; nothing to check).
+# user who locks with another program; nothing to check). A quickshell call
+# that names no directory at all fails.
 lock_cmd_reaches_shell() {
     local conf="$1" cmd paths p own ok=0
     local override="${RIME_SHELL_DIR:-${APEX_SHELL_DIR:-}}"  # rime-rename: keep — the override's old name, as rime-shell-autostart reads it
     cmd="$(sed -n 's/^[[:space:]]*lock_cmd[[:space:]]*=[[:space:]]*//p' "${conf}" | head -1)"
+    # Both names of the binary, and the subcommand-first form (`qs ipc -c <dir>
+    # call …`, what the keybinds run) as well as `qs -c <dir> ipc call …`.
     paths="$(printf '%s\n' "${cmd}" \
-        | grep -oE '(^|[^[:alnum:]_.-])qs[[:space:]]+(-p|-c|--path|--config)[[:space:]=]+[^[:space:]|;&}#]+' \
+        | grep -oE '(^|[^[:alnum:]_.-])(qs|quickshell)([[:space:]]+ipc)?[[:space:]]+(-p|-c|--path|--config)[[:space:]=]+[^[:space:]|;&}#]+' \
         | sed -E 's/^.*[[:space:]](-p|-c|--path|--config)[[:space:]=]+//' || true)"
     printf '%s' "${paths}" | tr '\n' ' '
-    [ -n "${paths}" ] || return 0
+    if [ -z "${paths}" ]; then
+        # A quickshell call that names no directory reaches quickshell's default
+        # config, never this shell.
+        if grep -E '(^|[^[:alnum:]_.-])(qs|quickshell)([[:space:]]|$)' <<< "${cmd}" >/dev/null; then
+            return 1
+        fi
+        return 0
+    fi
     [ -n "${override}" ] && [ -s "${override}/shell.qml" ] || override=""
     while IFS= read -r p; do
         # A leading ~ must be expanded by hand (rime-logs 14): hypridle runs the

@@ -127,6 +127,18 @@ is "--path= spelling"                                             ok \
    "qs --path=$REAL ipc call lockscreen lock"
 is "no quickshell call at all: nothing to check"                  ok \
    "loginctl lock-session"
+is "quickshell under its long name, this image's shell"          ok \
+   "quickshell -c $REAL ipc call lockscreen lock"
+is "quickshell under its long name, the alias"                    fail \
+   "/usr/bin/quickshell -c $ALIAS ipc call lockscreen lock"
+is "the subcommand-first form, this image's shell"                ok \
+   "qs ipc -c $REAL call lockscreen lock"
+is "the subcommand-first form, an old copy"                       fail \
+   "qs ipc -p ~/.local/share/live call lockscreen lock"
+is "a quickshell call that names no directory"                    fail \
+   "qs ipc call lockscreen lock"
+is "a program whose path merely contains quickshell"              ok \
+   "/opt/quickshell-tools/lock.sh"
 
 # The rule this replaced, put back: any path with a shell.qml counts.
 MUT="$(printf '%s\n' "$FN" | sed 's/^        for own in "\${SRC_DIR}".*; do$/        [ -s "${p}\/shell.qml" ] \&\& ok=1\n&/')"
@@ -136,6 +148,25 @@ elif [ "$(verdict "$MUT" "qs -p ~/.local/share/live ipc call lockscreen lock || 
     ok "caught: with the old rule, the old copy of the shell passes again"
 else
     bad "mutant: any shell.qml counts" "the old copy still fails; the case does not test the rule"
+fi
+# Only the short name read, as before.
+MUT4="$(printf '%s\n' "$FN" | sed 's/(qs|quickshell)(\[\[:space:\]\]+ipc)?/qs/')"
+if [ "$MUT4" = "$FN" ]; then
+    bad "mutant: only \`qs -c\` read" "the sed changed nothing; the mutant tests nothing"
+elif [ "$(verdict "$MUT4" "quickshell -c $REAL ipc call lockscreen lock")" = fail ] \
+     && [ "$(verdict "$MUT4" "qs ipc -c $REAL call lockscreen lock")" = fail ]; then
+    ok "caught: reading only \`qs -c\`, a working \`quickshell -c\` or \`qs ipc -c\` call is not seen"
+else
+    bad "mutant: only \`qs -c\` read" "the working calls still pass; the cases do not test it"
+fi
+# A quickshell call with no directory passes when that rule is gone.
+MUT5="$(printf '%s\n' "$FN" | sed '/^        if grep -E .*(qs|quickshell).* >\/dev\/null; then$/,/^        fi$/d')"
+if [ "$MUT5" = "$FN" ]; then
+    bad "mutant: a directory-less quickshell call" "the sed changed nothing; the mutant tests nothing"
+elif [ "$(verdict "$MUT5" "qs ipc call lockscreen lock")" = ok ]; then
+    ok "caught: without the rule, a quickshell call naming no directory passes"
+else
+    bad "mutant: a directory-less quickshell call" "it still fails; the case does not test the rule"
 fi
 # The override must hold a shell.
 MUT3="$(printf '%s\n' "$FN" | sed '/^    \[ -n "\${override}" \] && \[ -s "\${override}\/shell.qml" \] || override=""$/d')"

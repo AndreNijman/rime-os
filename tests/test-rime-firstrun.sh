@@ -928,6 +928,7 @@ sed -n '/^# ── hypridle: the IMAGE copy is authoritative/,/^fi$/p' "$SRC" > 
 grep -q 'hypridle_replace_unreachable "' "$IB" && grep -q '^lock_cmd_reaches_shell() {$' "$IB" \
     || { printf 'could not extract the hypridle block\n' >&2; exit 1; }
 I="${WORK}/idle"; mkdir -p "$I"
+LIVE_REL=".local/share/apex-shell-live"   # rime-rename: keep — where an old copy of the shell sat in a home
 
 # The shell's hypridle.conf: "dim" = the Shell that dims through its own IPC,
 # "old" = the brightnessctl pair it replaced. @S@ is the shell's directory.
@@ -962,7 +963,7 @@ mk_shell() {  # $1 directory, $2 dim|old
 legacy_idle() {
     printf '%s\n' '# MANAGED COPY of the old shell'"'"'s hypridle.conf' \
         'general {' \
-        "    lock_cmd = qs -p $1/.local/share/apex-shell-live ipc call lockscreen lock || qs -c $2 ipc call lockscreen lock || qs -c $3 ipc call lockscreen lock" \
+        "    lock_cmd = qs -p $1/$LIVE_REL ipc call lockscreen lock || qs -c $2 ipc call lockscreen lock || qs -c $3 ipc call lockscreen lock" \
         '    before_sleep_cmd = loginctl lock-session' \
         '    inhibit_sleep = 3' \
         "    after_sleep_cmd = $2/src/scripts/DpmsControl.sh on" \
@@ -1137,7 +1138,7 @@ printf '%s\n' 'general {' "    lock_cmd = qs -c $OLD ipc call lockscreen lock ||
     "    after_sleep_cmd = $OLD/src/scripts/DpmsControl.sh on" '}' \
     "# after_sleep_cmd = $OLD/src/scripts/DpmsControl.sh on" \
     'listener {' '    timeout = 360' \
-    "    on-timeout = $OLD/src/scripts/DpmsControl.sh off && ~/.local/share/apex-shell-live/src/scripts/DpmsControl.sh off" \
+    "    on-timeout = $OLD/src/scripts/DpmsControl.sh off && ~/$LIVE_REL/src/scripts/DpmsControl.sh off" \
     "    on-resume = $OLD/src/scripts/DpmsControl.sh on" '}' \
     'listener {' '    timeout = 400' "    on-timeout = ${I}/gone/tool.sh; $OLD/src/scripts/Gone.sh" '}' \
     > "$h/.config/hypr/hypridle.conf"   # rime-rename: keep — the old copy's path
