@@ -474,9 +474,10 @@ if wait_epp performance 4000 && wait_tier performance 1000; then
 else
     bad "AC plug" "epp=$(epp_all) tier=$(tier_prop)"
 fi
-# Unplug: the battery pick comes back, not the profile's balanced.
+# Unplug: the battery pick comes back, not the profile's balanced. rimed waits
+# AC_UNPLUG_SETTLE (10 s) before the downward switch, then polls every 2 s.
 echo 0 > "$F/ps/AC/online"
-if wait_epp power 4000 && wait_tier power-saver 1000 && [ "$(pp)" = low-power ]; then
+if wait_epp power 16000 && wait_tier power-saver 1000 && [ "$(pp)" = low-power ]; then
     ok "unplugging brings the picked power-saver back, not the default balanced"
 else
     bad "AC unplug" "epp=$(epp_all) tier=$(tier_prop) pp=$(pp)"
