@@ -17,7 +17,9 @@
 #    2. every Rime user unit the NixOS modules define in full
 #       (systemd.user.{services,timers,paths}.rime-* with a description) sets
 #       unitConfig ConditionUser = "!@system"; one that only adds to a packaged
-#       unit (rime-remoted) must have it in the packaged file instead.
+#       unit (rime-remoted) must have it in the packaged file instead;
+#    3. bluez's mpris-proxy user unit, which once held a shutdown for 45 s,
+#       gets TimeoutStopSec=5s on bootc (a drop-in) and on NixOS.
 #
 #  The allowlist is explicit and every entry says why. rime-agentd also runs
 #  for root (`rime agent enable` as root is a documented opt-in), so it carries
@@ -86,6 +88,8 @@ for line in joined.splitlines():
     *srcs, dest = args
     if not dest.startswith("/usr/lib/systemd/user"):
         continue
+    if any(part.endswith(".d") for part in dest.split("/")):
+        continue  # a drop-in for somebody else's unit (section 3)
     for src in srcs:
         if not src.startswith("files/system/units/"):
             continue
@@ -162,6 +166,19 @@ if nix_seen >= 6:
     ok(f"{nix_seen} NixOS user-unit definitions read")
 else:
     bad(f"only {nix_seen} NixOS user-unit definitions found: the parser is broken")
+
+# ── 3. bluez's mpris-proxy gets a short stop timeout in both editions ─────────
+# It once held a shutdown for 45 s on SIGTERM; a normal stop takes milliseconds.
+dropin = os.path.join(repo, "files/system/units/10-rime-mpris-proxy-stop.conf")
+lines = open(dropin).read().splitlines() if os.path.isfile(dropin) else []
+(ok if "TimeoutStopSec=5s" in lines and "[Service]" in lines else bad)(
+    "the bootc drop-in sets TimeoutStopSec=5s under [Service]")
+(ok if re.search(r"COPY files/system/units/10-rime-mpris-proxy-stop\.conf\s+"
+                 r"/usr/lib/systemd/user/mpris-proxy\.service\.d/[^\s/]+\.conf", joined) else bad)(
+    "Containerfile.base installs it as a user drop-in for mpris-proxy.service")
+fp = open(os.path.join(nixdir, "fedora-parity.nix")).read()
+(ok if re.search(r'systemd\.user\.services\.mpris-proxy\.serviceConfig\.TimeoutStopSec\s*=\s*"5s"', fp) else bad)(
+    "NixOS, which enables mpris-proxy itself, sets the same timeout")
 
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

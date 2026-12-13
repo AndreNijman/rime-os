@@ -3123,6 +3123,13 @@ COPY files/system/units/10-rime-vconsole-guard.conf \
 # machine as broken. See the drop-in for why ExecStart is reset and re-added.
 COPY files/system/units/10-rime-countme-nonfatal.conf \
      /usr/lib/systemd/system/rpm-ostree-countme.service.d/10-rime-countme-nonfatal.conf
+# bluez's mpris-proxy user unit once held a shutdown for 45 s on SIGTERM; it
+# stops in milliseconds otherwise. A 5 s stop timeout (see the drop-in).
+COPY files/system/units/10-rime-mpris-proxy-stop.conf \
+     /usr/lib/systemd/user/mpris-proxy.service.d/10-rime-mpris-proxy-stop.conf
+RUN set -eux; \
+    test -f /usr/lib/systemd/user/mpris-proxy.service; \
+    grep -x 'TimeoutStopSec=5s' /usr/lib/systemd/user/mpris-proxy.service.d/10-rime-mpris-proxy-stop.conf
 # And the weekly TRIM: stock fstrim.service stays failed for the week when
 # system sleep interrupts the trim ("FITRIM ioctl failed: Unknown error 512"),
 # and with an /etc/fstab it never trims the root filesystem, which bootc never
