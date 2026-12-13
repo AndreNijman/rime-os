@@ -79,6 +79,9 @@ pub struct State {
     /// `127.0.0.1`, so the source port is the only thing that distinguishes
     /// it from a LAN session, and the splice arms it before the first byte.
     pub relay_sources: Sources,
+    /// Cuts the relay loop's backoff short when somebody is waiting on this
+    /// machine being reachable (`relay::Wake`).
+    pub relay_wake: crate::relay::Wake,
     /// Where the device store lives.
     pub store_path: PathBuf,
     /// Where the push registrations live: a **different** file, because they
@@ -204,6 +207,7 @@ impl State {
             refresh: crate::presence::Wake::default(),
             intro: crate::intro::Intro::default(),
             relay_sources: Sources::default(),
+            relay_wake: crate::relay::Wake::default(),
             devices: Mutex::new(devices),
             offer: Mutex::new(None),
             showing: Mutex::new(None),

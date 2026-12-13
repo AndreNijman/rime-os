@@ -78,12 +78,34 @@
 //! room holds one waiting desktop and no spare. What this can do, it does: the
 //! next dial starts the moment a device is announced, on this thread, while
 //! the splice runs on its own.
+//!
+//! ## Two kinds of failure, two schedules
+//!
+//! A dial that never reached the relay (no route, no DNS, a TLS leg that
+//! failed) costs the relay nothing, and the common cause is a laptop whose
+//! network is changing while a phone is trying to reach it. Those keep the
+//! short schedule: 2 → 4 → 8 → 10 s, and 10 s from then on.
+//!
+//! A dial the relay ANSWERED with something other than a switch (a 429, a
+//! 500, a 503), or a connection it accepted and dropped again early, is an
+//! upgrade counted against the relay's own limits. Retrying those every
+//! 10 s is what kept a relay over its daily quota for twelve hours at a
+//! time: one idle machine made 8,640 dials a day. They back off from
+//! [`REFUSED_MIN`] doubling to [`REFUSED_MAX`], each wait shortened by up to
+//! a quarter at random so machines that failed together do not retry
+//! together. A 429 waits at least [`TOO_MANY_MIN`], and a `Retry-After` on a
+//! 429 or 503 is waited out (up to [`RETRY_AFTER_MAX`]).
+//!
+//! The long waits end early when somebody is waiting on this machine being
+//! reachable ([`Wake::retry_now`]: a pairing code went on screen, or a dial
+//! through the relay to another computer just worked), and when the machine
+//! has been suspended during the wait.
 
 use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use rime_remote_core::relay::{Endpoint, Notice, Op, Opening, Receiver, RelayError, Role, Sender};
@@ -100,15 +122,60 @@ use crate::state::State;
 /// phone on the same Wi-Fi shares that address.
 pub const BACKOFF_MIN: Duration = Duration::from_secs(2);
 
-/// The longest this will ever wait between attempts.
+/// The longest this waits after a dial that never reached the relay.
 ///
 /// Ten seconds, down from a minute. The common failure is a laptop whose
 /// Wi-Fi has just changed, and the cost of this number is paid by a phone
 /// that is trying to reach the machine RIGHT NOW: with a minute, a desktop
 /// that had failed five times in a row was unreachable for up to a minute
-/// after its network came back. Ten seconds of retrying is six upgrades a
-/// minute, far under the relay's limit.
+/// after its network came back. Such a dial never reaches the relay, so it
+/// costs the relay nothing. A dial the relay answered is backed off on its
+/// own schedule, [`REFUSED_MIN`] to [`REFUSED_MAX`].
 pub const BACKOFF_MAX: Duration = Duration::from_secs(10);
+
+/// The first wait after the relay refused an upgrade, or accepted one and
+/// dropped it again early (the second early drop in a row; see
+/// [`next_delay`]).
+///
+/// The old fixed interval, so the first retry after a refusal is no slower
+/// than it was.
+pub const REFUSED_MIN: Duration = Duration::from_secs(10);
+
+/// The longest wait between dials the relay keeps refusing.
+///
+/// Fifteen minutes: 96 dials a day from a machine whose relay is down, down
+/// from 8,640 at a fixed ten seconds. The relay's own outages in the journal
+/// lasted up to 36 hours, so a shorter cap buys nothing but load on a relay
+/// that is already refusing; and when the owner acts (a pairing code on
+/// screen) the wait is cut short ([`Wake::retry_now`]).
+pub const REFUSED_MAX: Duration = Duration::from_secs(15 * 60);
+
+/// The least a 429 is waited out, with or without a `Retry-After`.
+///
+/// A 429 is the relay, or the platform it runs on, saying this client is
+/// over a limit; dialling again within minutes only adds to the count.
+pub const TOO_MANY_MIN: Duration = Duration::from_secs(5 * 60);
+
+/// The most a relay's `Retry-After` is believed.
+///
+/// A relay asking for a day (a daily quota) would otherwise make a machine
+/// unreachable for that day even after the relay recovered early.
+pub const RETRY_AFTER_MAX: Duration = Duration::from_secs(60 * 60);
+
+/// A waiting connection that lived this long was stable: its end resets
+/// both schedules.
+///
+/// In three weeks of two machines' journals (about 400 waits that ended),
+/// most waits lasted from twenty minutes to several hours and about one in
+/// ten ended within five minutes. So a connection shorter than this is
+/// redialled as before the first time, and backed off when it happens again
+/// before a stable one: otherwise a relay that accepted and dropped every
+/// minute would be dialled every minute.
+pub const STABLE: Duration = Duration::from_secs(5 * 60);
+
+/// How long a backoff wait sleeps at a time, so a wait that spans a suspend
+/// notices it (see [`Wake::pause`]).
+const SLICE: Duration = Duration::from_secs(30);
 
 /// How often a waiting connection proves it is still there.
 ///
@@ -223,6 +290,24 @@ impl DialError {
         let (_, status) = why.split_once("got \"")?;
         status.split_whitespace().nth(1)?.parse().ok()
     }
+
+    /// The `Retry-After` the relay sent with its refusal, in seconds.
+    pub fn retry_after(&self) -> Option<Duration> {
+        let DialError::Upgrade(RelayError::Upgrade(why)) = self else {
+            return None;
+        };
+        rime_remote_core::relay::retry_after_s(why).map(Duration::from_secs)
+    }
+
+    /// Whether the dial got as far as the relay: the upgrade request was
+    /// written, so the relay may have counted it.
+    ///
+    /// TCP and TLS failures happen before a byte of the request leaves this
+    /// machine, and a local socket error before that, so they never reach the
+    /// relay's Worker or count against its limits.
+    pub fn reached_relay(&self) -> bool {
+        matches!(self, DialError::Upgrade(_))
+    }
 }
 
 /// How a waiting connection ended after the upgrade had succeeded.
@@ -314,9 +399,13 @@ pub fn supervise(state: Arc<State>, endpoint: Endpoint) {
     // Whether this relay has ever answered a keepalive. See the module note:
     // it is what arms the read deadline.
     let answers_pings = AtomicBool::new(false);
-    let mut backoff = BACKOFF_MIN;
+    let mut backoff = Backoff::default();
     let mut log = Log::default();
     loop {
+        // Read BEFORE the dial, so a retry-now that arrives while the dial
+        // or the wait is under way still cuts the pause that follows.
+        let seen = state.relay_wake.seen();
+        let started = Instant::now();
         let attempt = attempt(
             &endpoint,
             &rendezvous,
@@ -325,7 +414,7 @@ pub fn supervise(state: Arc<State>, endpoint: Endpoint) {
             &answers_pings,
             &mut log,
         );
-        let delay = next_delay(&attempt, &mut backoff);
+        let delay = next_delay(&attempt, &mut backoff, jitter());
         log.after(&attempt, delay, &answers_pings);
         if let Attempt::Paired(joined) = attempt {
             let state = Arc::clone(&state);
@@ -335,54 +424,237 @@ pub fn supervise(state: Arc<State>, endpoint: Endpoint) {
                 }
             });
         }
-        if !delay.is_zero() {
-            std::thread::sleep(delay);
+        if !delay.is_zero() && state.relay_wake.pause(seen, delay, boottime) != Woke::Elapsed {
+            // Cut short. Still never two dials within BACKOFF_MIN of each
+            // other, however often something asks.
+            if let Some(rest) = BACKOFF_MIN.checked_sub(started.elapsed()) {
+                std::thread::sleep(rest);
+            }
         }
+    }
+}
+
+/// Where the reconnect schedule stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Backoff {
+    /// The next wait after a dial that never reached the relay.
+    network: Duration,
+    /// The next wait after the relay refused, or dropped a connection early
+    /// more than once in a row.
+    refused: Duration,
+    /// Waiting connections in a row that ended before [`STABLE`].
+    early: u32,
+}
+
+impl Default for Backoff {
+    fn default() -> Backoff {
+        Backoff {
+            network: BACKOFF_MIN,
+            refused: REFUSED_MIN,
+            early: 0,
+        }
+    }
+}
+
+impl Backoff {
+    /// The short schedule: 2 → 4 → 8 → 10 s, then 10 s.
+    fn network_step(&mut self) -> Duration {
+        let delay = self.network;
+        self.network = (self.network * 2).min(BACKOFF_MAX);
+        delay
+    }
+
+    /// The long schedule, for anything the relay counted.
+    ///
+    /// `jitter` is in `[0, 1)`: the wait is the step shortened by up to a
+    /// quarter. A floor (a 429's minimum, a `Retry-After`) is LENGTHENED by
+    /// up to a quarter instead, so the relay is never dialled before it
+    /// asked, and machines it refused at the same moment spread out.
+    fn refused_step(&mut self, floor: Option<Duration>, jitter: f64) -> Duration {
+        let jitter = jitter.clamp(0.0, 1.0);
+        let step = self.refused;
+        let mut delay = step.mul_f64(1.0 - 0.25 * jitter);
+        let floor = floor.map(|f| f.min(RETRY_AFTER_MAX));
+        if let Some(f) = floor {
+            delay = delay.max(f.mul_f64(1.0 + 0.25 * jitter));
+        }
+        self.refused = (step.max(floor.unwrap_or_default()) * 2).min(REFUSED_MAX);
+        // It reached the relay, so the network works.
+        self.network = BACKOFF_MIN;
+        delay
     }
 }
 
 /// How long to wait before the next dial, given how the last attempt went.
 ///
-/// A pure function of the outcome and the running backoff, so the rules are
-/// asserted directly rather than by timing a loop:
+/// A pure function of the outcome, the running schedule and a random number
+/// in `[0, 1)`, so the rules are asserted directly rather than by timing a
+/// loop:
 ///
-/// * **Paired**, or a waiting connection that lived [`HEALTHY`] or longer —
-///   including one dropped for silence, which by construction had lived
-///   [`WAIT_DEADLINE`] — re-dial NOW and reset the backoff. Neither says
-///   anything is wrong with reaching the relay.
+/// * **Paired**, or a waiting connection that lived [`STABLE`] or longer:
+///   re-dial NOW and reset both schedules. Neither says anything is wrong
+///   with reaching the relay.
+/// * A waiting connection that ended sooner, the first time in a row, is
+///   handled as it always was: re-dial now if it lived [`HEALTHY`] (a
+///   connection dropped for silence has, by construction, lived
+///   [`WAIT_DEADLINE`]), else the short schedule, because one early drop is
+///   usually this machine's network changing. A second early end in a row is
+///   the relay accepting and dropping, and takes the long schedule.
 /// * **409** is not a failure and does not grow the backoff: the relay is
 ///   reachable and answering. It is retried after [`BACKOFF_MIN`], not
 ///   instantly, because each retry is an upgrade against the relay's
 ///   per-address limit.
-/// * A dial that failed, or a connection that died young, backs off
-///   2 → 4 → 8 → 10 s and stays at [`BACKOFF_MAX`].
-fn next_delay(attempt: &Attempt, backoff: &mut Duration) -> Duration {
+/// * A dial that never reached the relay (TCP, TLS, a local socket error)
+///   backs off 2 → 4 → 8 → 10 s and stays at [`BACKOFF_MAX`].
+/// * A dial the relay refused backs off [`REFUSED_MIN`] doubling to
+///   [`REFUSED_MAX`]; a 429 waits at least [`TOO_MANY_MIN`], and a 429 or
+///   503 at least its `Retry-After`.
+fn next_delay(attempt: &Attempt, backoff: &mut Backoff, jitter: f64) -> Duration {
     match attempt {
         Attempt::Paired(_) => {
-            *backoff = BACKOFF_MIN;
+            *backoff = Backoff::default();
             Duration::ZERO
         }
-        Attempt::Ended { lasted, .. } if *lasted >= HEALTHY => {
-            *backoff = BACKOFF_MIN;
+        Attempt::Ended { lasted, .. } if *lasted >= STABLE => {
+            *backoff = Backoff::default();
             Duration::ZERO
+        }
+        Attempt::Ended { lasted, .. } => {
+            backoff.early += 1;
+            if backoff.early > 1 {
+                backoff.refused_step(None, jitter)
+            } else if *lasted >= HEALTHY {
+                backoff.network = BACKOFF_MIN;
+                Duration::ZERO
+            } else {
+                backoff.network_step()
+            }
         }
         Attempt::Held => {
-            *backoff = BACKOFF_MIN;
+            backoff.network = BACKOFF_MIN;
             BACKOFF_MIN
         }
-        Attempt::Failed(_) | Attempt::Ended { .. } => {
-            let delay = *backoff;
-            *backoff = (*backoff * 2).min(BACKOFF_MAX);
-            delay
+        Attempt::Failed(e) if !e.reached_relay() => backoff.network_step(),
+        Attempt::Failed(e) => {
+            let asked = match e.refused_with() {
+                Some(429) => Some(e.retry_after().unwrap_or_default().max(TOO_MANY_MIN)),
+                Some(503) => e.retry_after(),
+                _ => None,
+            };
+            backoff.refused_step(asked, jitter)
+        }
+    }
+}
+
+/// A number in `[0, 1)` that differs between machines and between calls.
+///
+/// From the standard library's randomly keyed hasher, because this crate has
+/// no random number generator of its own and a spread does not need a good
+/// one: it only has to stop machines refused at the same moment from
+/// retrying at the same moment.
+fn jitter() -> f64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default(),
+    );
+    (h.finish() >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// Time since boot INCLUDING time suspended (`CLOCK_BOOTTIME`).
+///
+/// `Instant` and every timed wait in std run on `CLOCK_MONOTONIC`, which
+/// stops while the machine is suspended: a laptop closed half-way through a
+/// fifteen-minute wait would open with the rest of it still to go. Comparing
+/// the two is how [`Wake::pause`] notices.
+fn boottime() -> Duration {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: `ts` is a valid, writable timespec for the call's duration.
+    if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut ts) } != 0 {
+        return Duration::ZERO;
+    }
+    Duration::new(ts.tv_sec.max(0) as u64, ts.tv_nsec.clamp(0, 999_999_999) as u32)
+}
+
+/// How a [`Wake::pause`] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Woke {
+    /// The whole wait went by.
+    Elapsed,
+    /// [`Wake::retry_now`] was called.
+    Asked,
+    /// The machine was suspended for part of it.
+    Resumed,
+}
+
+/// How the rest of the daemon reaches the relay loop.
+#[derive(Default)]
+pub struct Wake {
+    m: Mutex<WakeState>,
+    cv: Condvar,
+}
+
+/// Counters, so a call between a read and the wait that follows is not lost.
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct WakeState {
+    asked: u64,
+}
+
+impl Wake {
+    fn lock(&self) -> std::sync::MutexGuard<'_, WakeState> {
+        self.m.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Somebody is waiting on this machine being reachable through the relay
+    /// (a pairing code went on screen, or a dial through the relay to
+    /// another computer just worked): end the current backoff wait now.
+    pub fn retry_now(&self) {
+        self.lock().asked += 1;
+        self.cv.notify_all();
+    }
+
+    /// The counters now, to hand to [`Wake::pause`].
+    pub fn seen(&self) -> WakeState {
+        *self.lock()
+    }
+
+    /// Wait `delay`, ending early when [`Wake::retry_now`] was called after
+    /// `seen` was read, or when `clock` (time including suspend) moved more
+    /// than a slice further than the wait's own clock did.
+    fn pause(&self, seen: WakeState, delay: Duration, clock: fn() -> Duration) -> Woke {
+        self.pause_sliced(seen, delay, clock, SLICE)
+    }
+
+    /// [`Wake::pause`] with the slice given, so a test need not wait 30 s.
+    fn pause_sliced(&self, seen: WakeState, delay: Duration, clock: fn() -> Duration, slice: Duration) -> Woke {
+        let start = Instant::now();
+        let slept_from = clock();
+        let mut s = self.lock();
+        loop {
+            if s.asked != seen.asked {
+                return Woke::Asked;
+            }
+            let waited = start.elapsed();
+            if waited >= delay {
+                return Woke::Elapsed;
+            }
+            if clock().saturating_sub(slept_from) > waited + slice {
+                return Woke::Resumed;
+            }
+            let next = (delay - waited).min(slice);
+            s = self.cv.wait_timeout(s, next).unwrap_or_else(|p| p.into_inner()).0;
         }
     }
 }
 
 /// What the relay loop says in the journal, and how often.
 ///
-/// With the backoff capped at ten seconds, a machine that is offline for an
-/// afternoon would log a line every ten seconds if every attempt were
-/// reported. So a run of failed dials — or of waiting connections that die
+/// A machine that is offline for an afternoon retries every ten seconds, and
+/// would log a line each time if every attempt were reported. So a run of
+/// failed dials — or of waiting connections that die
 /// young — is reported when it starts and then every [`Log::REPEAT`] while it
 /// lasts, and the recovery is reported once; a run of 409s is reported once.
 /// A healthy waiting connection that ends is always reported: that happens a
@@ -434,7 +706,7 @@ impl Log {
         let retry = if delay.is_zero() {
             "re-dialling now".to_string()
         } else {
-            format!("retrying in {} s", delay.as_secs())
+            format!("retrying in {}", human(delay))
         };
         match attempt {
             Attempt::Paired(_) => self.dropping = 0,
@@ -485,9 +757,8 @@ impl Log {
                     } else {
                         eprintln!(
                             "rime-remoted: the relay is still not reachable after {} attempts \
-                             ({e}); retrying every {} s",
-                            self.failing,
-                            delay.as_secs()
+                             ({e}); {retry}",
+                            self.failing
                         );
                     }
                 }
@@ -1212,9 +1483,9 @@ mod tests {
 
     #[test]
     fn the_backoff_grows_to_ten_seconds_and_stops() {
-        let mut backoff = BACKOFF_MIN;
+        let mut backoff = Backoff::default();
         let seen: Vec<u64> = (0..8)
-            .map(|_| next_delay(&tcp_failure(), &mut backoff).as_secs())
+            .map(|_| next_delay(&tcp_failure(), &mut backoff, 0.5).as_secs())
             .collect();
         assert_eq!(seen, vec![2, 4, 8, 10, 10, 10, 10, 10]);
         // A laptop whose Wi-Fi just came back must not wait out a backoff it
@@ -1227,7 +1498,7 @@ mod tests {
             lasted: Duration::from_millis(300),
             why: WaitEnd::Closed("x".into()),
         };
-        assert_eq!(next_delay(&young, &mut backoff), BACKOFF_MAX);
+        assert_eq!(next_delay(&young, &mut backoff, 0.5), BACKOFF_MAX);
     }
 
     #[test]
@@ -1238,32 +1509,39 @@ mod tests {
         // it must not push the next attempt out to the cap; but it is still
         // retried after a pause, because each retry is an upgrade counted
         // against the relay's per-address limit.
-        let mut backoff = BACKOFF_MAX;
+        let mut backoff = Backoff { network: BACKOFF_MAX, ..Backoff::default() };
         for _ in 0..5 {
-            assert_eq!(next_delay(&Attempt::Held, &mut backoff), BACKOFF_MIN);
-            assert_eq!(backoff, BACKOFF_MIN, "a 409 grew the backoff");
+            assert_eq!(next_delay(&Attempt::Held, &mut backoff, 0.5), BACKOFF_MIN);
+            assert_eq!(backoff.network, BACKOFF_MIN, "a 409 grew the backoff");
         }
         // And a failure after a run of 409s starts from the bottom.
-        assert_eq!(next_delay(&tcp_failure(), &mut backoff), BACKOFF_MIN);
+        assert_eq!(next_delay(&tcp_failure(), &mut backoff, 0.5), BACKOFF_MIN);
 
-        // The Worker drops a waiting socket every twenty minutes to an hour.
-        // That is not trouble reaching the relay, and the sleep that used to
-        // follow it was a window of 409s for every phone.
-        let mut backoff = BACKOFF_MAX;
+        // The Worker drops a waiting socket after twenty minutes to several
+        // hours. That is not trouble reaching the relay, and the sleep that
+        // used to follow it was a window of 409s for every phone.
+        let worn = Backoff { network: BACKOFF_MAX, refused: REFUSED_MAX, early: 1 };
+        let mut backoff = worn.clone();
         for why in [
             WaitEnd::Closed("it closed the connection without a WebSocket close".into()),
             WaitEnd::Silent(WAIT_DEADLINE),
         ] {
             let healthy = Attempt::Ended {
-                lasted: WAIT_DEADLINE,
+                lasted: Duration::from_secs(20 * 60),
                 why,
             };
-            assert_eq!(next_delay(&healthy, &mut backoff), Duration::ZERO);
-            assert_eq!(backoff, BACKOFF_MIN);
+            assert_eq!(next_delay(&healthy, &mut backoff, 0.5), Duration::ZERO);
+            assert_eq!(backoff, Backoff::default());
         }
         // A silent connection has by construction lived the whole deadline,
-        // so it is always re-dialled at once.
+        // so it is re-dialled at once, as long as it is not the second early
+        // end in a row (see the flapping test below).
         assert!(WAIT_DEADLINE >= HEALTHY);
+        let silent = Attempt::Ended {
+            lasted: WAIT_DEADLINE,
+            why: WaitEnd::Silent(WAIT_DEADLINE),
+        };
+        assert_eq!(next_delay(&silent, &mut Backoff::default(), 0.5), Duration::ZERO);
         assert!(WAIT_DEADLINE > KEEPALIVE * 2, "the deadline must outlast two keepalives");
     }
 
@@ -1291,6 +1569,241 @@ mod tests {
             DialError::Tcp(std::io::ErrorKind::TimedOut.into()).refused_with(),
             None
         );
+    }
+
+    /// A refusal exactly as `dial` builds one from the relay's answer.
+    fn refusal(head: &str) -> Attempt {
+        let opening = Opening::new();
+        Attempt::Failed(DialError::Upgrade(opening.check(head.as_bytes()).expect_err("not a 101")))
+    }
+
+    const E500: &str = "HTTP/1.1 500 Internal Server Error\r\n\r\n";
+    const E429: &str = "HTTP/1.1 429 Too Many Requests\r\n\r\n";
+
+    fn secs(d: Duration) -> f64 {
+        d.as_secs_f64()
+    }
+
+    #[test]
+    fn a_relay_that_refuses_is_backed_off_to_fifteen_minutes_with_jitter() {
+        // The journal: thousands of 500s, one every ten seconds, for twelve
+        // hours at a time. Each one was an upgrade the relay counted.
+        let mut b = Backoff::default();
+        let longest: Vec<f64> = (0..10).map(|_| secs(next_delay(&refusal(E500), &mut b, 0.0))).collect();
+        assert_eq!(longest, vec![10.0, 20.0, 40.0, 80.0, 160.0, 320.0, 640.0, 900.0, 900.0, 900.0]);
+        assert_eq!(REFUSED_MAX, Duration::from_secs(900));
+
+        // Jitter only ever shortens the step, by up to a quarter, so the cap
+        // is a real maximum and machines refused together spread out.
+        let mut b = Backoff::default();
+        let shortest: Vec<f64> = (0..9).map(|_| secs(next_delay(&refusal(E500), &mut b, 1.0))).collect();
+        assert_eq!(shortest, vec![7.5, 15.0, 30.0, 60.0, 120.0, 240.0, 480.0, 675.0, 675.0]);
+
+        // A refusal says the network works: a TCP failure after one starts
+        // the short schedule from the bottom, and does not touch the long one.
+        let mut b = Backoff::default();
+        for _ in 0..3 {
+            next_delay(&tcp_failure(), &mut b, 0.0);
+        }
+        next_delay(&refusal(E500), &mut b, 0.0);
+        assert_eq!(next_delay(&tcp_failure(), &mut b, 0.0), BACKOFF_MIN);
+        assert_eq!(secs(next_delay(&refusal(E500), &mut b, 0.0)), 20.0);
+
+        // And a dial that never reached the relay never grows the long one.
+        let mut b = Backoff::default();
+        for _ in 0..20 {
+            assert!(next_delay(&tcp_failure(), &mut b, 0.0) <= BACKOFF_MAX);
+        }
+        assert_eq!(next_delay(&refusal(E500), &mut b, 0.0), REFUSED_MIN);
+    }
+
+    #[test]
+    fn a_429_is_waited_out_for_at_least_five_minutes() {
+        let mut b = Backoff::default();
+        assert_eq!(next_delay(&refusal(E429), &mut b, 0.0), TOO_MANY_MIN);
+        // The floor is lengthened, never shortened, by the jitter.
+        assert_eq!(secs(next_delay(&refusal(E429), &mut Backoff::default(), 1.0)), 375.0);
+        // And the schedule carries on from the floor, not from ten seconds.
+        assert_eq!(secs(next_delay(&refusal(E429), &mut b, 0.0)), 600.0);
+        assert_eq!(next_delay(&refusal(E429), &mut b, 0.0), REFUSED_MAX);
+        assert_eq!(next_delay(&refusal(E429), &mut b, 0.0), REFUSED_MAX);
+        assert_eq!(TOO_MANY_MIN, Duration::from_secs(300));
+    }
+
+    #[test]
+    fn a_retry_after_on_a_429_or_503_is_honoured_and_bounded() {
+        let with = |status: &str, after: &str| format!("HTTP/1.1 {status}\r\nRetry-After: {after}\r\n\r\n");
+        let first = |head: &str| next_delay(&refusal(head), &mut Backoff::default(), 0.0);
+
+        // 503 with a Retry-After: exactly what it asked, never sooner.
+        assert_eq!(secs(first(&with("503 Service Unavailable", "42"))), 42.0);
+        assert_eq!(secs(next_delay(&refusal(&with("503 Service Unavailable", "42")), &mut Backoff::default(), 1.0)), 52.5);
+        // A 503 asking for less than the schedule gets the schedule.
+        assert_eq!(first(&with("503 Service Unavailable", "1")), REFUSED_MIN);
+        // A 503 without one: the schedule.
+        assert_eq!(first("HTTP/1.1 503 Service Unavailable\r\n\r\n"), REFUSED_MIN);
+        // A day is believed for an hour at most.
+        assert_eq!(first(&with("503 Service Unavailable", "86400")), RETRY_AFTER_MAX);
+        assert_eq!(RETRY_AFTER_MAX, Duration::from_secs(3600));
+        // A 429 asking for less than the floor waits the floor; more, what it asked.
+        assert_eq!(first(&with("429 Too Many Requests", "30")), TOO_MANY_MIN);
+        assert_eq!(secs(first(&with("429 Too Many Requests", "1200"))), 1200.0);
+        // Only on 429 and 503: a 500 that carries one is on the schedule.
+        assert_eq!(first(&with("500 Internal Server Error", "600")), REFUSED_MIN);
+
+        // The value is read from the relay's own answer through `dial`'s
+        // error, not from a string written here.
+        let Attempt::Failed(e) = refusal(&with("503 Service Unavailable", "42")) else { unreachable!() };
+        assert_eq!(e.retry_after(), Some(Duration::from_secs(42)), "{e}");
+        assert_eq!(e.refused_with(), Some(503), "{e}");
+        assert!(e.reached_relay());
+        assert!(!DialError::Tcp(std::io::ErrorKind::ConnectionRefused.into()).reached_relay());
+    }
+
+    #[test]
+    fn only_a_stable_connection_resets_the_backoff_and_a_flapping_relay_is_backed_off() {
+        let ended = |secs: u64| Attempt::Ended {
+            lasted: Duration::from_secs(secs),
+            why: WaitEnd::Closed("it closed the connection without a WebSocket close".into()),
+        };
+        // A run of refusals up to the cap.
+        let mut b = Backoff::default();
+        for _ in 0..8 {
+            next_delay(&refusal(E500), &mut b, 0.0);
+        }
+        // One connection that came up and lasted two minutes: re-dialled at
+        // once, as before, but the long schedule is NOT reset by it...
+        assert_eq!(next_delay(&ended(120), &mut b, 0.0), Duration::ZERO);
+        assert_eq!(next_delay(&refusal(E500), &mut b, 0.0), REFUSED_MAX);
+        // ...whereas one that lasted STABLE resets everything.
+        assert_eq!(next_delay(&Attempt::Ended { lasted: STABLE, why: WaitEnd::Silent(WAIT_DEADLINE) }, &mut b, 0.0), Duration::ZERO);
+        assert_eq!(b, Backoff::default());
+        assert_eq!(next_delay(&refusal(E500), &mut b, 0.0), REFUSED_MIN);
+
+        // A relay that accepts and drops every 40 s, for an hour. The first
+        // drop is redialled at once; from the second in a row on it is backed
+        // off on the long schedule, so it is dialled a handful of times.
+        let mut b = Backoff::default();
+        let (mut t, mut dials) = (0.0, 0);
+        while t < 3600.0 {
+            dials += 1;
+            t += 40.0 + secs(next_delay(&ended(40), &mut b, 0.0));
+        }
+        assert!(dials <= 12, "a relay that drops every 40 s was dialled {dials} times in an hour");
+        // A single early drop of a young connection (a network change) is
+        // still the short schedule: re-armed in two seconds.
+        assert_eq!(next_delay(&ended(1), &mut Backoff::default(), 0.0), BACKOFF_MIN);
+    }
+
+    /// A relay on loopback that answers every upgrade with `head`, and counts.
+    fn a_refusing_relay(head: &'static str) -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let dials = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = Arc::clone(&dials);
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut request = Vec::new();
+                let mut byte = [0u8; 1];
+                while !request.ends_with(b"\r\n\r\n") {
+                    if stream.read(&mut byte).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    request.push(byte[0]);
+                }
+                count.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.write_all(head.as_bytes());
+            }
+        });
+        (port, dials)
+    }
+
+    /// Run the real `attempt` against `port` for an hour of virtual time: the
+    /// dials are real, the waits between them are added up instead of slept.
+    fn an_hour_against(port: u16, jitter: f64) -> usize {
+        let endpoint = Endpoint::parse(&format!("ws://127.0.0.1:{port}")).expect("parse");
+        let answers = AtomicBool::new(false);
+        let (mut log, mut b) = (Log::default(), Backoff::default());
+        let (mut virtual_time, mut attempts) = (Duration::ZERO, 0);
+        while virtual_time < Duration::from_secs(3600) {
+            let a = attempt(&endpoint, "aaaabbbbccccdddd", None, FAST, &answers, &mut log);
+            assert!(matches!(a, Attempt::Failed(_)), "the refusing relay let a dial through");
+            attempts += 1;
+            virtual_time += next_delay(&a, &mut b, jitter);
+        }
+        attempts
+    }
+
+    #[test]
+    fn a_relay_answering_429_is_dialled_a_few_times_an_hour_not_360() {
+        // The regression: the old loop retried every 10 s, which is 360 dials
+        // an hour, against a relay that was saying "too many requests".
+        for jitter in [0.0, 0.5, 0.999] {
+            let (port, dials) = a_refusing_relay("HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n");
+            let attempts = an_hour_against(port, jitter);
+            assert_eq!(dials.load(Ordering::SeqCst), attempts, "the relay did not see every dial");
+            assert!(attempts <= 8, "{attempts} dials in an hour against a 429 (jitter {jitter})");
+        }
+        // A 500 without a floor climbs the schedule from ten seconds.
+        let (port, _) = a_refusing_relay("HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n");
+        let attempts = an_hour_against(port, 1.0);
+        assert!(attempts <= 13, "{attempts} dials in an hour against a 500");
+    }
+
+    #[test]
+    fn retry_now_cuts_a_backoff_short_and_is_not_lost_when_it_comes_early() {
+        let wake = Arc::new(Wake::default());
+        // Nothing asks: the wait runs out.
+        let t = Instant::now();
+        assert_eq!(wake.pause(wake.seen(), Duration::from_millis(50), boottime), Woke::Elapsed);
+        assert!(t.elapsed() >= Duration::from_millis(50));
+
+        // Asked while waiting: back well before the wait would have ended.
+        let seen = wake.seen();
+        let asker = Arc::clone(&wake);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            asker.retry_now();
+        });
+        let t = Instant::now();
+        assert_eq!(wake.pause(seen, Duration::from_secs(600), boottime), Woke::Asked);
+        assert!(t.elapsed() < Duration::from_secs(5), "took {:?}", t.elapsed());
+
+        // Asked between the read before the dial and the wait after it (a
+        // pairing code opened while the dial was failing): not lost.
+        let seen = wake.seen();
+        wake.retry_now();
+        let t = Instant::now();
+        assert_eq!(wake.pause(seen, Duration::from_secs(600), boottime), Woke::Asked);
+        assert!(t.elapsed() < Duration::from_secs(1));
+    }
+
+    static FAKE_BOOT_SECS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    fn fake_boottime() -> Duration {
+        Duration::from_secs(FAKE_BOOT_SECS.load(Ordering::SeqCst))
+    }
+
+    #[test]
+    fn a_wait_that_spans_a_suspend_ends_when_the_machine_wakes() {
+        // The wait's own clock stops while the machine is suspended; the
+        // boot clock does not. A jump of an hour in it is a lid that was
+        // closed, and the network may be back: dial now, not after the rest
+        // of a fifteen-minute wait.
+        let wake = Wake::default();
+        FAKE_BOOT_SECS.store(1_000, Ordering::SeqCst);
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(100));
+            FAKE_BOOT_SECS.store(1_000 + 3_600, Ordering::SeqCst);
+        });
+        // Seen at the first slice boundary after the jump (30 s in the
+        // daemon, 200 ms here).
+        let slice = Duration::from_millis(200);
+        let t = Instant::now();
+        assert_eq!(wake.pause_sliced(wake.seen(), REFUSED_MAX, fake_boottime, slice), Woke::Resumed);
+        assert!(t.elapsed() < Duration::from_secs(2), "took {:?}", t.elapsed());
+        assert!(t.elapsed() >= Duration::from_millis(100), "ended before the jump: {:?}", t.elapsed());
+        // The real clock, unsuspended, does not end a short wait early.
+        assert_eq!(wake.pause(wake.seen(), Duration::from_millis(20), boottime), Woke::Elapsed);
     }
 
     #[test]

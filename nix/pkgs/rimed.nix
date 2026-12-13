@@ -258,6 +258,7 @@ let
       "a_phones_sms_threads_are_read_here_in_chunks_and_sent_from_here_and_nothing_reaches_a_phone_that_did_not_turn_it_on"
       "a_project_grant_is_reported_as_inherited_and_a_session_grant_is_not"
       "a_push_endpoint_the_machine_cannot_use_is_refused_and_nothing_is_stored"
+      "a_relay_answering_too_many_requests_is_not_redialled_every_ten_seconds"
       "a_relayed_session_is_recorded_as_relayed_and_a_direct_one_is_not"
       "a_reply_typed_here_goes_to_a_phone_that_says_it_can_and_is_not_a_dismissal"
       "a_request_from_a_phone_is_remote_and_cannot_approve_root"

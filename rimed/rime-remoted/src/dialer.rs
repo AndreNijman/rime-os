@@ -237,17 +237,23 @@ pub fn open(state: &State, computer: &Device, via: Via) -> Result<Link, String> 
     if via != Via::Lan {
         match relay_for(state, computer) {
             Ok(url) => match relay_pipe(&url, &key) {
-                Ok(pipe) => match handshake(Box::new(pipe), &secret, &key) {
-                    Ok((stream, channel)) => {
-                        return Ok(Link {
-                            stream,
-                            channel,
-                            path: "relay",
-                            address: None,
-                        })
+                // The relay just joined this computer to another one, so it
+                // is answering: this machine's own waiting connection need
+                // not sit out a backoff against it.
+                Ok(pipe) => {
+                    state.relay_wake.retry_now();
+                    match handshake(Box::new(pipe), &secret, &key) {
+                        Ok((stream, channel)) => {
+                            return Ok(Link {
+                                stream,
+                                channel,
+                                path: "relay",
+                                address: None,
+                            })
+                        }
+                        Err(e) => why.push(format!("relay: {e}")),
                     }
-                    Err(e) => why.push(format!("relay: {e}")),
-                },
+                }
                 Err(e) => why.push(format!("relay: {e}")),
             },
             Err(e) => why.push(e),

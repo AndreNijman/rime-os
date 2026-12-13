@@ -406,8 +406,22 @@ impl Opening {
             // The relay's own status is the useful part of the message: a 404
             // means the path is wrong, a 409 that someone else holds this
             // rendezvous, a 401 that the deployment wants a credential.
+            //
+            // A `Retry-After` in seconds is appended after the status, because
+            // it is how a relay says how long to stay away (rime-remoted's
+            // backoff reads it back with `retry_after_s`). The status text
+            // before it is unchanged: callers parse `got "HTTP/1.1 NNN`. The
+            // HTTP-date form is not carried; nothing here can read a clock it
+            // would be compared against without a new dependency.
+            let retry = lines
+                .filter_map(|line| line.split_once(':'))
+                .find(|(name, _)| name.trim().eq_ignore_ascii_case("retry-after"))
+                .map(|(_, value)| value.trim())
+                .filter(|v| !v.is_empty() && v.len() <= 10 && v.bytes().all(|b| b.is_ascii_digit()))
+                .map(|v| format!("; Retry-After: {v}"))
+                .unwrap_or_default();
             return Err(RelayError::Upgrade(format!(
-                "expected HTTP 101, got {:?}",
+                "expected HTTP 101, got {:?}{retry}",
                 status.trim()
             )));
         }
@@ -447,6 +461,16 @@ impl Opening {
             )),
         }
     }
+}
+
+/// The `Retry-After` seconds [`Opening::check`] carried in a refusal's
+/// words, or `None` when the relay sent none (or sent the date form).
+///
+/// Beside `check` so the sentence and its reader change together.
+pub fn retry_after_s(why: &str) -> Option<u64> {
+    let (_, after) = why.split_once("; Retry-After: ")?;
+    let digits: &str = &after[..after.bytes().take_while(u8::is_ascii_digit).count()];
+    digits.parse().ok()
 }
 
 impl Default for Opening {
@@ -839,6 +863,36 @@ mod tests {
         let no_accept = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\
              Connection: Upgrade\r\n\r\n";
         assert!(o.check(no_accept.as_bytes()).is_err(), "a 101 with no accept value was accepted");
+    }
+
+    #[test]
+    fn a_refusal_carries_the_relays_retry_after_and_keeps_its_status_text() {
+        let o = Opening::with_nonce([1u8; 16]);
+        let why = |head: &str| match o.check(head.as_bytes()) {
+            Err(RelayError::Upgrade(why)) => why,
+            other => panic!("not a refusal: {other:?}"),
+        };
+
+        // Seconds, under any capitalisation of the header name.
+        let busy = why("HTTP/1.1 429 Too Many Requests\r\nretry-after: 120\r\n\r\n");
+        assert_eq!(retry_after_s(&busy), Some(120), "{busy}");
+        // The status text callers parse is unchanged and still first.
+        assert!(busy.starts_with("expected HTTP 101, got \"HTTP/1.1 429 Too Many Requests\""), "{busy}");
+        let down = why("HTTP/1.1 503 Service Unavailable\r\nRetry-After:  7 \r\n\r\n");
+        assert_eq!(retry_after_s(&down), Some(7), "{down}");
+
+        // None at all, the date form, junk, and a value too long to be a
+        // sane number of seconds: no Retry-After is carried.
+        for head in [
+            "HTTP/1.1 429 Too Many Requests\r\n\r\n",
+            "HTTP/1.1 503 Service Unavailable\r\nRetry-After: Wed, 21 Oct 2026 07:28:00 GMT\r\n\r\n",
+            "HTTP/1.1 503 Service Unavailable\r\nRetry-After: -5\r\n\r\n",
+            "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 99999999999\r\n\r\n",
+        ] {
+            let w = why(head);
+            assert_eq!(retry_after_s(&w), None, "{w}");
+            assert!(!w.contains("Retry-After"), "{w}");
+        }
     }
 
     #[test]

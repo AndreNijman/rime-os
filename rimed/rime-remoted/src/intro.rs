@@ -367,6 +367,8 @@ fn answer_peer_offer_at(state: &State, peer: &str, now: u64) -> Vec<u8> {
         expires_ms: offer.expires_ms(),
     };
     offers.push(PeerOffer { by: peer.to_string(), offer });
+    // The phone may redeem it through the relay: see `control::pair`.
+    state.relay_wake.retry_now();
     json!({"reply": "peer_offer", "offer": payload.encode(), "expires_ms": payload.expires_ms}).to_string().into_bytes()
 }
 
