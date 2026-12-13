@@ -945,6 +945,18 @@ jobs:
         if: ${{ !cancelled() }}
         run: ./tests/test-rime-user-units.sh
 
+      # A session with no notification server (a login without a desktop): the
+      # crash notice exited 1 and was restarted until its start limit, and the
+      # GPU and storage notices recorded a notice as said before sending it.
+      # Real notify-send on a private bus, then a fake server. The suite FAILS
+      # on CI when a tool is missing, so it cannot pass without running.
+      - name: Notices with no notification server neither loop nor lose the notice
+        if: ${{ !cancelled() }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends dbus-daemon libnotify-bin python3-gi
+          ./tests/test-rime-notice-no-server.sh
+
       # After a kernel panic: the summary names the panic, not a log flood
       # before it; a record from an earlier boot is not news; the notice says
       # it once; bootc and NixOS read one set of kernel arguments. Its full-disk

@@ -70,21 +70,28 @@ if [[ -f "$SEEN" && "$(cat "$SEEN")" == "$digest" ]]; then
     exit 0
 fi
 
-mkdir -p "$STATE"
-printf '%s\n' "$digest" > "$SEEN"
-
 count="$(printf '%s\n' "$attention" | wc -l)"
 body="$(printf '%s\n' "$attention" | sed 's/^\[attention\] *//')"
 
 if command -v notify-send >/dev/null 2>&1; then
     # --urgency=critical, deliberately: every row that reaches here is a disk
-    # that has already lost something or is about to.
-    notify-send --app-name='Rime OS' --urgency=critical --icon=drive-harddisk \
-        "Storage needs attention" \
-        "$body" || log "notify-send failed"
+    # that has already lost something or is about to. Recorded only once it
+    # was shown: a session with no notification server (or one that refused)
+    # is not the user having been told, and the next run says it instead.
+    if ! err="$(notify-send --app-name='Rime OS' --urgency=critical --icon=drive-harddisk \
+        "Storage needs attention" "$body" 2>&1)"; then
+        if [[ "$err" == *org.freedesktop.DBus.Error.ServiceUnknown* ]]; then
+            log "no notification server in this session; saying it on the next run"
+        else
+            log "notify-send failed (${err:-no message}); saying it on the next run"
+        fi
+        exit 0
+    fi
 else
     log "no notify-send; printing instead"
 fi
+mkdir -p "$STATE"
+printf '%s\n' "$digest" > "$SEEN"
 printf '%s\n' "$body"
 log "announced $count warning(s)"
 exit 0

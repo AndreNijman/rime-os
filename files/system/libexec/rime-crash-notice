@@ -15,13 +15,20 @@
 #    crashes before the next login are one notice that says two. An id is
 #    marked announced only after notify-send took the notice; a failure exits
 #    non-zero and the unit tries again a few times, then at the next login.
+#  * It never fails for a session with no notification server: nothing owns
+#    org.freedesktop.Notifications and nothing can start it. That is a login
+#    with no desktop, or a desktop that is not up yet (a lingering user
+#    manager starts at boot, before anyone logs in). It asks again every 30 s
+#    for 5 minutes, the window the unit's restarts used to give, then logs it
+#    and exits 0; the notice waits for the next time the user manager starts.
 #  * It never says "restarted after a crash" about an earlier boot. That title
 #    is for a crash collected in THIS boot; an older one (a person who did not
 #    log in for a while) is "earlier". Nothing older than a week is announced:
 #    `rime crash` still shows it.
 #  * It never sends the record anywhere.
 #
-#  Environment (tests): RIME_CRASH_HISTORY, RIME_BOOT_ID_FILE, RIME_NOW.
+#  Environment (tests): RIME_CRASH_HISTORY, RIME_BOOT_ID_FILE, RIME_NOW,
+#  RIME_CRASH_NOTICE_TRIES (11), RIME_CRASH_NOTICE_PAUSE (30, seconds).
 # ─────────────────────────────────────────────────────────────────────────────
 set -uo pipefail
 
@@ -88,10 +95,21 @@ if ! command -v notify-send >/dev/null 2>&1; then
     log "no notify-send; will try again"
     exit 1
 fi
-if ! notify-send --app-name='Rime OS' --urgency=normal --icon=dialog-warning "$title" "$body"; then
-    log "notify-send failed; will try again"
-    exit 1
-fi
+tries="${RIME_CRASH_NOTICE_TRIES:-11}" pause="${RIME_CRASH_NOTICE_PAUSE:-30}"
+for (( try = 1; ; try++ )); do
+    err="$(notify-send --app-name='Rime OS' --urgency=normal --icon=dialog-warning "$title" "$body" 2>&1)" && break
+    # The D-Bus error name, not the exit status, tells "nobody serves
+    # notifications in this session (yet)" from a server that failed.
+    if [[ "$err" != *org.freedesktop.DBus.Error.ServiceUnknown* ]]; then
+        log "notify-send failed (${err:-no message}); will try again"
+        exit 1
+    fi
+    if (( try >= tries )); then
+        log "no notification server in this session; the notice waits for the next time it starts"
+        exit 0
+    fi
+    sleep "$pause"
+done
 
 # Announced: keep the ids (the newest few hundred), written whole or not at all.
 mkdir -p "$SEEN_DIR" || { log "cannot create $SEEN_DIR"; exit 1; }
