@@ -274,8 +274,9 @@ launch_idle() {  # firstrun "finishes" after $1 s (never, when empty; "finished"
     if [ "$1" = finished ]; then
         : > "$T/firstrun-done"
     elif [ -n "$1" ]; then
-        ( sleep "$1"; echo "$2" > "$IDLE_USER"; : > "$T/firstrun-done"
-          [ -z "${RUNNING_AFTER:-}" ] || : > "$T/hypridle-running" ) &
+        ( sleep "$1"; echo "$2" > "$IDLE_USER"
+          [ -z "${RUNNING_AFTER:-}" ] || : > "$T/hypridle-running"
+          : > "$T/firstrun-done" ) &
         pids+=("$!")
     fi
     BIN_FIRST="$T/bin2" launch
