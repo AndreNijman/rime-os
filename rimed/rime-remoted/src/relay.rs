@@ -143,8 +143,9 @@ pub const REFUSED_MIN: Duration = Duration::from_secs(10);
 
 /// The longest wait between dials the relay keeps refusing.
 ///
-/// Fifteen minutes: 96 dials a day from a machine whose relay is down, down
-/// from 8,640 at a fixed ten seconds. The relay's own outages in the journal
+/// Fifteen minutes: 96 to 128 dials a day from a machine whose relay keeps
+/// refusing (the jitter shortens a wait by up to a quarter), down from 8,640
+/// at a fixed ten seconds. The relay's own outages in the journal
 /// lasted up to 36 hours, so a shorter cap buys nothing but load on a relay
 /// that is already refusing; and when the owner acts (a pairing code on
 /// screen) the wait is cut short ([`Wake::retry_now`]).
@@ -1689,6 +1690,7 @@ mod tests {
             dials += 1;
             t += 40.0 + secs(next_delay(&ended(40), &mut b, 0.0));
         }
+        eprintln!("a relay dropping every 40 s: {dials} dials in an hour");
         assert!(dials <= 12, "a relay that drops every 40 s was dialled {dials} times in an hour");
         // A single early drop of a young connection (a network change) is
         // still the short schedule: re-armed in two seconds.
@@ -1741,12 +1743,14 @@ mod tests {
         for jitter in [0.0, 0.5, 0.999] {
             let (port, dials) = a_refusing_relay("HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n");
             let attempts = an_hour_against(port, jitter);
+            eprintln!("429, jitter {jitter}: {attempts} dials in an hour");
             assert_eq!(dials.load(Ordering::SeqCst), attempts, "the relay did not see every dial");
             assert!(attempts <= 8, "{attempts} dials in an hour against a 429 (jitter {jitter})");
         }
         // A 500 without a floor climbs the schedule from ten seconds.
         let (port, _) = a_refusing_relay("HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n");
         let attempts = an_hour_against(port, 1.0);
+        eprintln!("500, shortest waits: {attempts} dials in an hour");
         assert!(attempts <= 13, "{attempts} dials in an hour against a 500");
     }
 
@@ -1766,7 +1770,7 @@ mod tests {
             asker.retry_now();
         });
         let t = Instant::now();
-        assert_eq!(wake.pause(seen, Duration::from_secs(600), boottime), Woke::Asked);
+        assert_eq!(wake.pause(seen, Duration::from_secs(20), boottime), Woke::Asked);
         assert!(t.elapsed() < Duration::from_secs(5), "took {:?}", t.elapsed());
 
         // Asked between the read before the dial and the wait after it (a
@@ -1774,7 +1778,7 @@ mod tests {
         let seen = wake.seen();
         wake.retry_now();
         let t = Instant::now();
-        assert_eq!(wake.pause(seen, Duration::from_secs(600), boottime), Woke::Asked);
+        assert_eq!(wake.pause(seen, Duration::from_secs(20), boottime), Woke::Asked);
         assert!(t.elapsed() < Duration::from_secs(1));
     }
 
@@ -1799,7 +1803,7 @@ mod tests {
         // daemon, 200 ms here).
         let slice = Duration::from_millis(200);
         let t = Instant::now();
-        assert_eq!(wake.pause_sliced(wake.seen(), REFUSED_MAX, fake_boottime, slice), Woke::Resumed);
+        assert_eq!(wake.pause_sliced(wake.seen(), Duration::from_secs(20), fake_boottime, slice), Woke::Resumed);
         assert!(t.elapsed() < Duration::from_secs(2), "took {:?}", t.elapsed());
         assert!(t.elapsed() >= Duration::from_millis(100), "ended before the jump: {:?}", t.elapsed());
         // The real clock, unsuspended, does not end a short wait early.
