@@ -98,6 +98,10 @@ export function decide(role, waiting) {
 /**
  * The HTTP refusal for a decision that said no.
  *
+ * `retryAfterS`, when given, becomes a `Retry-After` header in seconds. The
+ * desktop's daemon waits at least that long before it dials again (it reads
+ * it on a 429 or a 503), so a refusal that means "later" should carry one.
+ *
  * A status the client can read, sent BEFORE the upgrade rather than as a
  * close frame afterwards, so a device whose desktop is off is told so
  * instead of being left holding a socket. 409 in particular is how a device
@@ -107,9 +111,14 @@ export function decide(role, waiting) {
  *
  * @param {number} status
  * @param {string} why
+ * @param {number} [retryAfterS]
  */
-export function refusal(status, why) {
-  return { status, body: why + "\n", headers: { "content-type": "text/plain; charset=utf-8" } };
+export function refusal(status, why, retryAfterS) {
+  const headers = { "content-type": "text/plain; charset=utf-8" };
+  if (Number.isInteger(retryAfterS) && retryAfterS > 0) {
+    headers["retry-after"] = String(retryAfterS);
+  }
+  return { status, body: why + "\n", headers };
 }
 
 // ── Limits (P1-052 §6: "no rate limiting and no connection cap") ────────────
@@ -129,8 +138,15 @@ export const MAX_FRAME_BYTES = 256 * 1024;
 // Per client IP, upgrades per minute — enforced by the RATE_LIMIT binding in
 // wrangler.jsonc, so the number is stated once there and mirrored here for the
 // tests and the refusal text. A desktop re-arms once per attached device and
-// backs off 2 s → 60 s on any failure, so a healthy machine stays far under it.
+// backs off on any failure, so a healthy machine stays far under it.
 export const UPGRADES_PER_MINUTE = 60;
+
+// How long a client is told to stay away, in seconds, after the per-address
+// limit (its window) and when the room object could not be reached at all
+// (an error from the Durable Object, which this Worker used to let through as
+// an uncaught exception, so the client saw a bare 500).
+export const RATE_LIMIT_RETRY_AFTER_S = 60;
+export const UNAVAILABLE_RETRY_AFTER_S = 300;
 
 /**
  * May one more socket join a room that already holds `open` live sockets?
