@@ -41,6 +41,39 @@ else
     bad "unit still runs after systemd-sysext.service" "the merge-state check would race the merge"
 fi
 
+# The log line names the condition that triggered the rebuild, and only that
+# one. It used to print the OS and level pair whatever had moved, so a rebuild
+# caused by the image's 32-bit libraries read "OS 45, level 3 -> OS 45, level 3".
+why_case() {  # $1 OS built for, $2 level built at, $3 merged 0|1, $4 twins unchanged 0|1
+    local d m=$3 t=$4; d="$(mktemp -d)"
+    printf '{"os_version_id":"%s","pkg_compat_level":%s}\n' "$1" "$2" > "$d/state.json"
+    ( eval "$(sed -n '/^cmd_rebuild() {/,/^}/p;/^rebuild_notice_clear() {/,/^}/p' "$ENGINE")"
+      msg() { printf '%s\n' "$*"; }
+      need_root() { :; }; take_lock() { :; }
+      os_version() { printf 45; }
+      merged() { [ "$m" = 1 ]; }
+      twins_unchanged() { [ "$t" = 1 ]; }
+      load_requested() { :; }
+      # shellcheck disable=SC2034 # read by the cmd_rebuild eval'd above
+      PKG_COMPAT_LEVEL=3 STATE="$d/state.json" REBUILD_NOTICE="$d/note"
+      cmd_rebuild --if-needed ) 2>&1
+    rm -rf "$d"
+}
+out="$(why_case 45 3 1 0)"
+if [ "$out" = "extension compatibility changed (the image's 32-bit libraries moved) — rebuilding" ]; then
+    ok "log line: only the 32-bit libraries moved, and it says that alone"
+else
+    bad "log line: only the 32-bit libraries moved, and it says that alone" "got: $out"
+fi
+out="$(why_case 44 2 0 1)"
+if [ "$out" = "extension compatibility changed (built for OS 44, this is OS 45; built at compatibility level 2, this engine is at 3; the extension is not merged) — rebuilding" ]; then
+    ok "log line: an OS, level and merge change are each named"
+else
+    bad "log line: an OS, level and merge change are each named" "got: $out"
+fi
+out="$(why_case 45 3 1 1)"
+if [ -z "$out" ]; then ok "log line: an up-to-date extension says nothing"; else bad "log line: an up-to-date extension says nothing" "got: $out"; fi
+
 # The wait sits after the up-to-date return, so a normal boot never reaches it.
 fast="$(grep -n 'twins_unchanged "\$STATE"; then' "$ENGINE" | head -1 | cut -d: -f1)"
 call="$(grep -n '^        if ! wait_for_boot_network; then$' "$ENGINE" | head -1 | cut -d: -f1)"

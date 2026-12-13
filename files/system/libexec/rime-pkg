@@ -5045,18 +5045,29 @@ cmd_rebuild() {
     fi
     if [ "$if_needed" = 1 ]; then
         local built_for built_level
+        local -a why=()
         built_for="$(jq -r '.os_version_id // empty' "$STATE")"
         built_level="$(jq -r '.pkg_compat_level // 0' "$STATE")"
-        if [ "$built_for" = "$(os_version)" ] \
-           && [ "$built_level" = "$PKG_COMPAT_LEVEL" ] && merged \
-           && twins_unchanged "$STATE"; then
+        # Each condition that calls for a rebuild is named in the log line,
+        # and only the ones that hold: the line used to print the OS and level
+        # pair even when only the 32-bit twins had moved ("OS 45, level 3 ->
+        # OS 45, level 3"), which said nothing about why.
+        [ "$built_for" = "$(os_version)" ] || why+=("built for OS ${built_for:-unknown}, this is OS $(os_version)")
+        [ "$built_level" = "$PKG_COMPAT_LEVEL" ] || why+=("built at compatibility level ${built_level}, this engine is at ${PKG_COMPAT_LEVEL}")
+        merged || why+=("the extension is not merged")
+        if ! twins_unchanged "$STATE"; then
+            why+=("the image's 32-bit libraries moved")
+        fi
+        if [ "${#why[@]}" -eq 0 ]; then
             # Nothing to rebuild, so nothing for the desktop to be told. /run
             # survives a soft-reboot, and a note from before one must not
             # outlive the problem it described.
             rebuild_notice_clear
             return 0
         fi
-        msg "extension compatibility changed (OS ${built_for}, level ${built_level} -> OS $(os_version), level ${PKG_COMPAT_LEVEL}, or the image's 32-bit libraries moved) — rebuilding"
+        local reasons
+        reasons="$(printf '%s; ' "${why[@]}")"
+        msg "extension compatibility changed (${reasons%; }) — rebuilding"
     fi
 
     local -a want=()
