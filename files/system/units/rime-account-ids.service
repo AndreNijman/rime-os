@@ -3,12 +3,21 @@
 # UID). Measured: rtkit sharing 976 with systemd-oom hung rtkit-daemon, which
 # hung xdg-desktop-portal. Early, so no daemon has started under the shared ID
 # yet; writes nothing when nothing collides.
+#
+# AFTER systemd-sysusers, not before: sysusers runs before
+# systemd-tmpfiles-setup-dev, which runs before local-fs-pre.target, and /var
+# (the backups, the re-owned homes) is a bind mount ostree's generator orders
+# after local-fs-pre.target. "Before sysusers" plus "after /var" was an
+# ordering cycle, and systemd broke it by deleting whichever job it picked
+# (sysusers on one boot). The order between the two does not matter for the
+# repair: sysusers skips a name that already exists in /etc or through
+# nss-altfiles, and allocates a new ID only where neither has it.
 [Unit]
 Description=Rime OS: repair service-account IDs an image update reused
 Documentation=man:rime(1)
 DefaultDependencies=no
-After=local-fs.target systemd-remount-fs.service
-Before=sysinit.target systemd-sysusers.service systemd-tmpfiles-setup.service rtkit-daemon.service geoclue.service
+After=local-fs.target systemd-remount-fs.service systemd-sysusers.service
+Before=sysinit.target systemd-tmpfiles-setup.service rtkit-daemon.service geoclue.service
 Conflicts=shutdown.target
 Before=shutdown.target
 ConditionPathExists=/usr/lib/passwd

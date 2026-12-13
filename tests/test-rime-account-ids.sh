@@ -193,5 +193,62 @@ if command -v systemd-analyze >/dev/null; then
     [[ -z "$out" ]] && ok "systemd-analyze verify" || bad "systemd-analyze verify" "$out"
 fi
 
+sec "no ordering cycle at boot"
+# The early-boot units the unit is ordered against, reduced to their ordering
+# lines: systemd 258's own (Fedora 45) and the var.mount ostree's generator
+# writes (/var is a bind mount ordered after local-fs-pre.target). Ordering
+# rime-account-ids BEFORE systemd-sysusers and after local-fs.target was a
+# cycle through systemd-tmpfiles-setup-dev and local-fs-pre.target: systemd
+# deleted a job to break it on every boot, sysusers on one of them. The sysinit
+# transaction is built by `systemd-analyze verify` from this directory alone
+# (SYSTEMD_UNIT_PATH without a trailing colon replaces the search path).
+cycle_check() {  # $1 = rime-account-ids.service to test; prints verify's output
+    local U="$WORK/units"
+    rm -rf "$U"; mkdir -p "$U/sysinit.target.wants" "$U/local-fs.target.requires"
+    sed 's|^ExecStart=.*|ExecStart=/bin/true|' "$1" > "$U/rime-account-ids.service"
+    oneshot() {  # $1 = name, rest = [Unit] lines
+        local n="$1"; shift
+        { printf '[Unit]\nDefaultDependencies=no\n'; printf '%s\n' "$@"
+          printf '[Service]\nType=oneshot\nExecStart=/bin/true\n'; } > "$U/$n"
+    }
+    oneshot systemd-remount-fs.service 'Before=local-fs-pre.target local-fs.target'
+    oneshot systemd-tmpfiles-setup-dev-early.service 'Before=sysinit.target local-fs-pre.target'
+    oneshot systemd-sysusers.service 'After=systemd-remount-fs.service systemd-tmpfiles-setup-dev-early.service' \
+        'Before=systemd-tmpfiles-setup-dev.service sysinit.target'
+    oneshot systemd-tmpfiles-setup-dev.service 'After=systemd-tmpfiles-setup-dev-early.service' \
+        'Before=sysinit.target local-fs-pre.target' 'Wants=local-fs-pre.target'
+    oneshot systemd-tmpfiles-setup.service 'After=local-fs.target systemd-sysusers.service' 'Before=sysinit.target'
+    printf '[Unit]\nDefaultDependencies=no\nRefuseManualStart=yes\n' > "$U/local-fs-pre.target"
+    printf '[Unit]\nDefaultDependencies=no\nAfter=local-fs-pre.target\n' > "$U/local-fs.target"
+    printf '[Unit]\nDefaultDependencies=no\nWants=local-fs.target\nAfter=local-fs.target\n' > "$U/sysinit.target"
+    printf '[Unit]\nDefaultDependencies=no\nAfter=local-fs-pre.target\nBefore=local-fs.target\n[Mount]\nWhere=/var\nWhat=/sysroot/ostree/deploy/default/var\nOptions=bind\n' > "$U/var.mount"
+    ln -s ../var.mount "$U/local-fs.target.requires/var.mount"
+    for w in systemd-tmpfiles-setup-dev-early.service systemd-sysusers.service \
+             systemd-tmpfiles-setup-dev.service systemd-tmpfiles-setup.service rime-account-ids.service; do
+        ln -s "../$w" "$U/sysinit.target.wants/$w"
+    done
+    SYSTEMD_UNIT_PATH="$U" systemd-analyze verify --man=no sysinit.target 2>&1
+}
+if ! command -v systemd-analyze >/dev/null; then
+    bad "systemd-analyze is needed for the ordering check"
+else
+    # The check itself must be able to see a cycle: the ordering that shipped
+    # before (Before=systemd-sysusers.service, After=local-fs.target) is one.
+    sed -e 's|^After=local-fs.target systemd-remount-fs.service.*|After=local-fs.target systemd-remount-fs.service|' \
+        -e 's|^Before=sysinit.target |Before=sysinit.target systemd-sysusers.service |' "$UNIT" > "$WORK/old.service"
+    out=$(cycle_check "$WORK/old.service")
+    grep -q 'Found ordering cycle' <<<"$out" && ok "the check finds the cycle in the old ordering" \
+        || bad "the check finds the cycle in the old ordering" "$out"
+    out=$(cycle_check "$UNIT")
+    if grep -q 'ordering cycle' <<<"$out"; then
+        bad "the shipped unit joins the sysinit transaction without a cycle" "$out"
+    else
+        ok "the shipped unit joins the sysinit transaction without a cycle"
+    fi
+fi
+grep -q '^After=.*systemd-sysusers.service' "$UNIT" && ok "unit runs after systemd-sysusers" || bad "unit runs after systemd-sysusers"
+grep -q '^After=.*local-fs.target' "$UNIT" && ok "unit runs with /var mounted (after local-fs.target)" || bad "unit runs with /var mounted (after local-fs.target)"
+grep -q '^Before=.*systemd-tmpfiles-setup.service' "$UNIT" && ok "unit runs before systemd-tmpfiles-setup" || bad "unit runs before systemd-tmpfiles-setup"
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [[ $fail -eq 0 ]]
