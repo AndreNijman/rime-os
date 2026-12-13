@@ -108,7 +108,7 @@ chmod +x "$T/bin/quickshell" "$T/bin/hypridle" "$T/bin/sudo" "$T/bin/systemd-cat
 # once the journal holds a final word (up, already running, or a failure).
 launch() {
     : > "$T/started"; : > "$T/journal"; : > "$T/notified"; rm -f "$T/answer"
-    HOME="$T/home" PATH="$T/bin:$PATH" RIME_SHELL_DIR="$DIR" RIME_SHELL_WAIT_TIMEOUT=2 \
+    HOME="$T/home" PATH="${BIN_FIRST:+${BIN_FIRST}:}$T/bin:$PATH" RIME_SHELL_DIR="$DIR" RIME_SHELL_WAIT_TIMEOUT=2 \
         RIME_SECRETS_START=/nonexistent HYPRLAND_INSTANCE_SIGNATURE=test-instance \
         RIME_SHELL_CONFIRM_SECS="${CONFIRM:-10}" \
         bash "$LAUNCHER" >"$T/out" 2>&1 </dev/null
@@ -234,6 +234,89 @@ else bad "a shell that never answers is reported, not restarted" \
     "starts=$(grep -c . "$T/started") journal=$(tr '\n' ';' < "$T/journal") notified=$(cat "$T/notified")"; fi
 sleep 5  # the hanging stub's own sleep, so cleanup removes no live files
 set_mode answer
+
+# 8-10. hypridle reads its config once, and rime-shell-firstrun may still be
+#    writing it when the compositor runs this launcher. hypridle waits for
+#    firstrun's start job (systemctl stubbed: a job while $T/firstrun-done is
+#    absent), in the background, so the shell is not held up. pgrep is stubbed
+#    for `-x hypridle` only ($T/hypridle-running), so a hypridle on the machine
+#    running this test changes nothing; every other pgrep call is the real one.
+mkdir -p "$T/bin2" "$T/home/.config/hypr"
+cat > "$T/bin2/systemctl" <<STUB
+#!/bin/sh
+case "\$*" in
+    "--user show -p Job --value rime-shell-firstrun.service")
+        [ -e "$T/firstrun-done" ] || echo 42; exit 0 ;;
+esac
+exit 1
+STUB
+cat > "$T/bin2/pgrep" <<STUB
+#!/bin/sh
+if [ "\$1" = -x ] && [ "\$2" = hypridle ]; then [ -e "$T/hypridle-running" ]; exit \$?; fi
+PATH="\${PATH#*:}" exec pgrep "\$@"
+STUB
+# hypridle records what it was given and what that file held when it started.
+cat > "$T/bin2/hypridle" <<STUB
+#!/bin/sh
+printf '%s|%s\n' "\$*" "\$(cat "\$2")" > "$T/hypridle-saw"
+STUB
+# The shell's start records whether firstrun had finished by then.
+cat > "$T/bin2/quickshell" <<STUB
+#!/bin/sh
+[ "\$1" = ipc ] || { [ -e "$T/firstrun-done" ] && echo after || echo before; } > "$T/qs-when"
+exec "$T/bin/quickshell" "\$@"
+STUB
+chmod +x "$T/bin2/systemctl" "$T/bin2/pgrep" "$T/bin2/hypridle" "$T/bin2/quickshell"
+IDLE_USER="$T/home/.config/hypr/hypridle.conf"
+launch_idle() {  # firstrun "finishes" after $1 s (never, when empty; "finished" = before the launch), writing $2
+    rm -f "$T/firstrun-done" "$T/hypridle-saw" "$T/qs-when" "$T/hypridle-running"
+    echo OLD > "$IDLE_USER"
+    if [ "$1" = finished ]; then
+        : > "$T/firstrun-done"
+    elif [ -n "$1" ]; then
+        ( sleep "$1"; echo "$2" > "$IDLE_USER"; : > "$T/firstrun-done"
+          [ -z "${RUNNING_AFTER:-}" ] || : > "$T/hypridle-running" ) &
+        pids+=("$!")
+    fi
+    BIN_FIRST="$T/bin2" launch
+    local _
+    for _ in $(seq 1 100); do
+        [ -e "$T/hypridle-saw" ] || grep -qE 'hypridle already running|no hypridle config' "$T/journal" && break
+        sleep 0.1
+    done
+}
+set_mode answer
+launch_idle 1.5 NEW
+if [ "$(cat "$T/hypridle-saw" 2>/dev/null)" = "-c $IDLE_USER|NEW" ] \
+    && [ "$(cat "$T/qs-when")" = before ] \
+    && grep -qE '^info\|hypridle waited for rime-shell-firstrun \([0-9]+\.[0-9] s\)' "$T/journal"; then
+    ok "hypridle starts with the file firstrun wrote, and the shell does not wait for it"
+else bad "hypridle starts with the file firstrun wrote, and the shell does not wait for it" \
+    "saw=$(cat "$T/hypridle-saw" 2>/dev/null) qs=$(cat "$T/qs-when" 2>/dev/null) journal=$(tr '\n' ';' < "$T/journal")"; fi
+
+launch_idle finished
+if [ "$(cat "$T/hypridle-saw" 2>/dev/null)" = "-c $IDLE_USER|OLD" ] \
+    && ! grep -qF 'hypridle waited' "$T/journal" \
+    && [ "$(grep -n 'starting hypridle' "$T/journal" | cut -d: -f1)" -lt "$(grep -n 'starting quickshell' "$T/journal" | cut -d: -f1)" ]; then
+    ok "with firstrun already done, hypridle starts at once, before the shell, as it always did"
+else bad "with firstrun already done, hypridle starts at once, before the shell, as it always did" \
+    "saw=$(cat "$T/hypridle-saw" 2>/dev/null) journal=$(tr '\n' ';' < "$T/journal")"; fi
+
+RIME_FIRSTRUN_WAIT=1 launch_idle ""
+if [ "$(cat "$T/hypridle-saw" 2>/dev/null)" = "-c $IDLE_USER|OLD" ] \
+    && grep -qF 'warning|rime-shell-firstrun is still running after 1 s; starting hypridle' "$T/journal"; then
+    ok "a firstrun that never finishes holds hypridle back only RIME_FIRSTRUN_WAIT seconds"
+else bad "a firstrun that never finishes holds hypridle back only RIME_FIRSTRUN_WAIT seconds" \
+    "saw=$(cat "$T/hypridle-saw" 2>/dev/null) journal=$(tr '\n' ';' < "$T/journal")"; fi
+
+RUNNING_AFTER=1 launch_idle 1 NEW
+sleep 0.5
+if [ ! -e "$T/hypridle-saw" ] && grep -qF 'info|hypridle already running — skipping' "$T/journal"; then
+    ok "a hypridle that appeared during the wait is not started twice"
+else bad "a hypridle that appeared during the wait is not started twice" \
+    "saw=$(cat "$T/hypridle-saw" 2>/dev/null) journal=$(tr '\n' ';' < "$T/journal")"; fi
+rm -f "$IDLE_USER"
+sleep 3  # the shell stub's own sleep
 
 echo
 echo "rime-shell-autostart: $pass passed, $fail failed, $skip skipped"
