@@ -313,6 +313,16 @@ if wait_epp balance_performance 1000; then
 else
     bad "hypr boost" "epp=$(epp_all) $(cat "$T/hypr.out")"
 fi
+# A Shell panel (dashboard, launcher, notification, OSD) is a layer surface:
+# opening one is `openlayer>>NAMESPACE`, not a window event. Before 2026-12 the
+# watcher ignored it, so on battery every panel animated at the battery EPP.
+echo "openlayer>>quickshell" > "$T/hypr.fifo"
+if wait_epp balance_performance 1000; then
+    ok "rime ui hypr-boost boosts on openlayer (a Shell panel opening)"
+    wait_epp balance_power 1500 || bad "openlayer restore" "epp=$(epp_all)"
+else
+    bad "rime ui hypr-boost boosts on openlayer (a Shell panel opening)" "epp=$(epp_all) $(cat "$T/hypr.out")"
+fi
 
 # ── one writer: power-profiles-daemon cannot take over ───────────────────────
 PPD=""
