@@ -126,6 +126,8 @@ pkgs.testers.runNixOSTest {
             f" --public {PUBLIC} --cache-pubkey \"$(cat /root/cache.pub)\" --cache-url-hint {PUBLIC}"
             f" --repo {REPO} --plain-http --fulcio-root /root/sign-good/fulcio-root.pem"
             f" --rime-os {os_sha} --rime-shell {shell} --nixpkgs {NIXPKGS} --today 2026.11.01"
+            # made-up commit SHAs: no history to show descent (release-github tests the guard with real commits)
+            f" --allow-older-source"
             f" --allow-test-variants --test-signing {signing} --out {out} 2>&1")
         print(log)
         return rc, log, out

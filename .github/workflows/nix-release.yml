@@ -1,22 +1,29 @@
 # nix-release: Rime OS releases on NixOS (docs/nixos/updates-and-release.md §7, D6).
 #
-#   build    on main: builds every variant toplevel (nix/release/variants.nix) with rime-shell at its branch head
-#            (A15), writes closure.json, splits off what cache.nixos.org serves, and stages Rime's own paths (only
-#            those) as an unsigned file:// binary cache, the artifact. Holds no secret and no write token.
-#            On any other ref (feat/nixos during the pivot) it is a DRY-RUN proof only: when the release toplevels'
-#            derivations differ from the pushed-over commit's, it checks the flake and runs `nix build --dry-run` of
-#            them; when they do not (a test, CI or docs change), it says so and builds nothing. It never builds a
-#            toplevel, stages or uploads there: nothing off main is published, so a full build would prove nothing
-#            the dry run does not, at hours of runner time per push.
+#   variants the variant set (nix/release/variants.nix, read through the flake's
+#            legacyPackages.x86_64-linux.rime-release.names) as the matrix: no variant is named in this file.
+#   base     builds once what two or more variants would each build (rimed, the Shell, a feature's own packages) and
+#            the catalogue apps, and stages the Rime-built paths among them.
+#   variant  one hosted job per variant (the matrix): builds that variant's toplevel, substituting the base job's
+#            stage (signed on the leg by a key made there and thrown away), and stages only what the base did not.
+#   checks   beside the matrix: every flake output evaluated, release-unit, release-plan, rimed's cargo test.
+#   assemble merges the base and every leg into the one artifact (closure.json, split.json, the unsigned file://
+#            stage of Rime's paths) and checks it as publish will: every variant of the plan and nothing else. Then the
+#            deltas. All or nothing: it runs only when every leg succeeded, and the release has no partial form.
+#            No job before publish holds a secret or a write token.
+#   On main (action release, also the daily schedule) and for a dispatch with action=verify on any ref, the jobs
+#            above run in full; verify stops there (publish and payload are main and action=release only). A push to
+#            any other ref is a DRY-RUN proof only (checks job): when the release toplevels' derivations differ from
+#            the pushed-over commit's, it checks the flake and runs `nix build --dry-run` of them; when they do not
+#            (a test, CI or docs change), it says so and builds nothing.
 #   publish  main only, environment nix-release: binds the stage to closure.json and signs every narinfo with
 #            rime-cache-1, uploads the NARs as release assets of AndreNijman/rime-cache (one release per Rime
 #            release ID) FIRST, then pushes the narinfos (URL: rewritten to the absolute asset URL) to rime-cache
 #            main, which GitHub Pages serves as https://cache.rimeos.com. Waits for Pages, reads every Rime path back
 #            from the PUBLIC URL (and every upstream path from cache.nixos.org), then pushes the release manifest
 #            (nix-<os sha>-<shell sha>), cosign-signs it, self-checks it, updates the channel document
-#            (nix-channels), signs and self-checks that. Fixed order (§3.3, §6.3, §18).
-#            The repository variable RIME_NIX_CACHE_BACKEND=s3 selects the fallback (an S3 bucket holding the
-#            whole closure, docs §6); unset or github is production.
+#            (nix-channels), signs and self-checks that. Fixed order (§3.3, §6.3, §18). The GitHub backend is
+#            the only one this workflow publishes to.
 #   payload  main only, environment nix-release, after a publish that published: the bridge payload (what
 #            `rime migrate start --payload` installs on a bootc machine) of the release's plain toplevel, signed with
 #            rime-bridge-payload-1 (RIME_BRIDGE_PAYLOAD_KEY), checked with the bridge's own verify_payload, pushed to
@@ -25,7 +32,7 @@
 #   promote  by hand: points one channel at a release; never at an older one.
 #
 # Every step is `rime-nix-release` (nix/release/rime_nix_release.py), built from THIS checkout in the job that runs
-# it. The publish job executes nothing the build job produced: the artifact is NARs + JSON, read as data.
+# it. The publish job executes nothing a build job produced: the artifact is NARs + JSON, read as data.
 # nix/release/check_workflow.py (checks.release-unit) enforces the security shape of this file: hosted runners for
 # every signer, main only, environment nix-release, every action pinned by SHA, no ${{ inputs.* }} in a script.
 #
@@ -34,9 +41,8 @@
 # rime-cache repository only, Contents read/write: release assets and pushes to main). Andre set both 2026-11-01.
 # It also holds RIME_BRIDGE_PAYLOAD_KEY (the rime-bridge-payload-1 secret; its public half is
 # files/system/trust/nixos-bridge-payload.pub), read only by the payload job.
-# The S3 fallback would also need RIME_R2_ACCESS_KEY_ID / RIME_R2_SECRET_ACCESS_KEY / RIME_R2_ENDPOINT (unset).
-# The variants are the generic installed system (D9, nixosConfigurations.rime) with each set of offered features:
-# plain, plain-gaming, plain-virtualization, plain-gaming-virtualization (nix/release/variants.nix). Every buildable
+# The variants are the generic installed system (D9, nixosConfigurations.rime) with each set of offered features
+# (nix/release/variants.nix); `check-stage` and `publish` refuse a release without every one of them. Every buildable
 # class 2 catalogue app is built too (rime-release-catalogue) and passed to `closure --catalogue-out`, so its
 # closure is signed and published with the release; `manifest` refuses a plan app that is not in closure.json, and
 # checks.release-plan fails when a buildable catalogue app has no build (docs/nixos/updates-and-release.md §3.1).
@@ -57,14 +63,16 @@ on:
       - ".github/workflows/nix-release.yml"
   schedule:
     # Daily: the channel document refresh, and the rime-shell pickup (A15): a new rime-shell head is a new release
-    # even when rime-os did not move; an unchanged pair publishes nothing (the tag already exists).
+    # even when rime-os did not move. An unchanged pair whose release verifies, carries every variant and is what
+    # edge offers stops after the variants job (rime-nix-release released); any other state builds, and publish
+    # finishes the release or refuses it.
     - cron: "23 2 * * *"
   workflow_dispatch:
     inputs:
       action:
-        description: "release = build and publish; refresh = re-sign the channel document; promote = point a channel"
+        description: "release = build and publish; verify = build every variant and run publish's checks, publish nothing; refresh = re-sign the channel document; promote = point a channel"
         type: choice
-        options: [release, refresh, promote]
+        options: [release, verify, refresh, promote]
         default: release
       channel:
         description: "promote: the channel"
@@ -91,13 +99,25 @@ on:
         description: "promote: why (shown to users when halted)"
         type: string
         default: ""
+      rollback:
+        description: "release: a deliberate rollback, offered even though its rime-os or rime-shell commit does not descend from what edge offers"
+        type: boolean
+        default: false
 
 permissions: {}
 
-# Never shared with build-image.yml. On main one group, and a running release is never cancelled (§7); every other
-# ref has its own group, and the next push there cancels the dry-run proof still running.
+# Never shared with build-image.yml. On main, the runs that can publish or move a channel (push, schedule, and a
+# dispatch of release, refresh or promote) share one group and are never cancelled (§7). A verify publishes nothing
+# and gets a group of its own ref: GitHub keeps ONE pending run per group and replaces it with the next one even when
+# cancel-in-progress is false, so a verify in the release group could displace a queued push release. Every other ref
+# has its own group, and the next push there cancels the dry-run proof still running. check_workflow.py evaluates
+# this for every trigger, ref and action.
 concurrency:
-  group: ${{ github.ref == 'refs/heads/main' && 'nix-release' || format('nix-release-{0}', github.ref) }}
+  group: >-
+    ${{ github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.action == 'verify')
+    && 'nix-release'
+    || format('nix-release-{0}-{1}', github.event_name == 'workflow_dispatch' && inputs.action == 'verify' && 'verify'
+    || 'build', github.ref) }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
@@ -140,13 +160,16 @@ jobs:
           set -euo pipefail
           action=release
           [ "$EVENT" = workflow_dispatch ] && action="$INPUT_ACTION"
-          case "$action" in release|refresh|promote) ;; *) echo "::error::unknown action"; exit 1 ;; esac
-          # During the pivot the NixOS Shell lives on rime-shell's feat/nixos; from main, rime-shell main (A15).
-          branch=feat/nixos
-          [ "$REF" = refs/heads/main ] && branch=main
-          # Off main the build job is a dry-run proof (header).
+          case "$action" in release|verify|refresh|promote) ;; *) echo "::error::unknown action"; exit 1 ;; esac
+          # rime-shell main on every ref (A15). The pivot's feat/nixos branch of rime-shell no longer exists
+          # (git ls-remote, 2026-12-14), and a proof run off main must build the Shell a release from main would.
+          branch=main
+          # Off main a push is a dry-run proof (header). `verify` builds every variant on any ref and runs publish's
+          # checks; the publish and payload jobs need action == release and main, so it publishes nothing.
           build=dry-run
           [ "$REF" = refs/heads/main ] && build=full
+          [ "$action" = verify ] && build=full
+          case "$action" in refresh|promote) build=none ;; esac
           shell="$(git ls-remote https://github.com/AndreNijman/rime-shell "refs/heads/$branch" | cut -f1)"
           [[ "$shell" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::cannot resolve rime-shell $branch"; exit 1; }
           {
@@ -176,22 +199,88 @@ jobs:
       host: ${{ vars.RIME_NIX_KERNEL_HOST }}
       source: build
 
-  build:
-    name: build the variants and export Rime's paths
-    needs: [changes, kernel-sign]
-    # TODO(handover): the katana-nix self-hosted runners (D8) become the builder once they exist, with this hosted
-    # job as the fallback. A self-hosted build job must keep the fork-PR guard below and never name the
-    # nix-release environment or its secrets (check_workflow.py refuses both).
-    # This hosted job builds .#rime-release-toplevels-hosted (no desktop variants: the sixteen do not fit its disk,
-    # docs/nixos/desktops.md §3.3); the self-hosted builder builds .#rime-release-toplevels, all of them.
+  # The variant set (nix/release/variants.nix, through the flake's legacyPackages.x86_64-linux.rime-release.names):
+  # the variant job's matrix is this list as JSON, never a list written in this file (check_workflow.py refuses a
+  # variant name here). Reading the names evaluates no system.
+  variants:
+    name: the variant set, from the flake
+    needs: changes
+    if: needs.changes.outputs.build == 'full'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    outputs:
+      matrix: ${{ steps.set.outputs.matrix }}
+      count: ${{ steps.set.outputs.count }}
+      released: ${{ steps.released.outputs.released }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install Nix (pinned, hash-checked)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSLo nix.tar.xz "https://releases.nixos.org/nix/nix-$NIX_VERSION/nix-$NIX_VERSION-x86_64-linux.tar.xz"
+          echo "$NIX_TARBALL_SHA256  nix.tar.xz" | sha256sum -c -
+          tar -xf nix.tar.xz
+          ./nix-"$NIX_VERSION"-x86_64-linux/install --daemon --yes \
+            --nix-extra-conf-file <(printf 'experimental-features = nix-command flakes\n')
+          echo /nix/var/nix/profiles/default/bin >> "$GITHUB_PATH"
+      - name: The variant names, as the matrix
+        id: set
+        run: |
+          set -euo pipefail
+          nix eval --json .#legacyPackages.x86_64-linux.rime-release.names > "$RUNNER_TEMP/names.json"
+          python3 - "$RUNNER_TEMP/names.json" "$GITHUB_OUTPUT" <<'PY'
+          import json, re, sys
+          names = json.load(open(sys.argv[1]))
+          assert isinstance(names, list) and names, "the flake names no variant"
+          assert len(names) == len(set(names)), "a variant is named twice"
+          assert len(names) <= 256, f"{len(names)} variants: a matrix runs at most 256 jobs"
+          for n in names:
+              assert re.fullmatch(r"plain(-[a-z0-9]+)*", n), f"not a variant name: {n!r}"
+          with open(sys.argv[2], "a") as f:
+              f.write("matrix=" + json.dumps({"variant": sorted(names)}) + "\n")
+              f.write(f"count={len(names)}\n")
+          print(f"{len(names)} variants: {' '.join(sorted(names))}")
+          PY
+      - name: On the schedule, stop here when this pair is released already
+        id: released
+        if: github.event_name == 'schedule'
+        env:
+          OS_SHA: ${{ needs.changes.outputs.os }}
+          SHELL_SHA: ${{ needs.changes.outputs.shell }}
+        run: |
+          set -euo pipefail
+          # Anonymous reads of the public manifest and channel document; `released=true` only when the manifest
+          # verifies, names this pair, carries every variant above and is what edge offers. A read error is false.
+          nix build --out-link "$RUNNER_TEMP/tool" .#rime-nix-release
+          "$RUNNER_TEMP/tool/bin/rime-nix-release" released --repo "$IMAGE_REPO" \
+            --fulcio-root files/system/trust/fulcio-root.pem --signer "$NIX_SIGNER" \
+            --rime-os "$OS_SHA" --rime-shell "$SHELL_SHA" --names "$RUNNER_TEMP/names.json" --out "$GITHUB_OUTPUT"
+
+  # What two or more variants would each build, built ONCE (rime-nix-release shared): rimed, the Shell, the kernel
+  # when it moved, a feature's own packages (steam-run's fhsenv rootfs, COSMIC's patched initial setup). Without this
+  # each leg builds them again, and a second, non-reproducible build of one path is a second content for it, which
+  # `merge` and the cache refuse. The stage holds what these reach that cache.nixos.org does not serve; the legs
+  # substitute from it, and `merge` keeps only what a variant or a catalogue app reaches.
+  # TODO(handover): the katana-nix self-hosted runners (D8) could take these jobs once they exist. A self-hosted job
+  # must keep the fork-PR guard below and never name the nix-release environment or its secrets (check_workflow.py
+  # refuses both). The owner's gaming laptop is never a release builder.
+  base:
+    name: build what the variants share, and stage it
+    needs: [changes, kernel-sign, variants]
     runs-on: ubuntu-24.04
     if: >-
-      always() && needs.changes.result == 'success' && needs.changes.outputs.action == 'release'
+      always() && needs.changes.result == 'success' && needs.changes.outputs.build == 'full'
+      && needs.variants.result == 'success' && needs.variants.outputs.released != 'true'
       && (needs.kernel-sign.result == 'success' || needs.kernel-sign.result == 'skipped')
       && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     permissions:
       contents: read
-    timeout-minutes: 360
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -208,11 +297,9 @@ jobs:
             exit 1
           fi
 
-      # Since wave 3 a release builds four variant toplevels (13.3 GB unpacked as a union) and the class 2 catalogue
-      # (5.3 GB more that plain does not hold), about 18.6 GB in /nix/store before the stage's NARs: twice what one
-      # rime-vm toplevel needed (closure.md §11). The free space is printed so a full disk is told apart from a failure.
+      # Hosted ubuntu-24.04 had 114 GB free after this step (run 49252810996, 2026-12-14); the free space is printed so
+      # a full disk is told apart from a failure.
       - name: Free disk for the closure
-        if: needs.changes.outputs.build == 'full'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
             /usr/local/.ghcup /usr/share/swift /usr/local/share/boost
@@ -249,6 +336,203 @@ jobs:
           echo /nix/var/nix/profiles/default/bin >> "$GITHUB_PATH"
           curl -fsS --retry 5 "$CACHE_URL/nix-cache-info" >/dev/null
 
+      - name: Build what two or more variants share, and the catalogue
+        env:
+          SHELL_SHA: ${{ needs.changes.outputs.shell }}
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP"
+          o=(--override-input rime-shell "github:AndreNijman/rime-shell/$SHELL_SHA")
+          python3 nix/release/cache_gate.py retry --ensure -- nix build "${o[@]}" -L --out-link "$t/tool" .#rime-nix-release
+          # Every toplevel's derivation (every variant in one evaluator: rime-release-toplevels peaks at 11.0 GB in
+          # 85 s, nix/ci/eval-cost.tsv; the runner has 16 GB), then what
+          # Nix would build for all of them now, given what the caches already serve.
+          nix eval --json "${o[@]}" .#legacyPackages.x86_64-linux.rime-release.drvPaths > "$t/drvs.json"
+          mapfile -t tops < <(python3 -c 'import json,sys; [print(d + "^*") for d in json.load(open(sys.argv[1])).values()]' "$t/drvs.json")
+          python3 nix/release/cache_gate.py retry --ensure -- nix build --dry-run "${tops[@]}" 2> "$t/dry-run.txt"
+          "$t/tool/bin/rime-nix-release" shared --drvs "$t/drvs.json" --dry-run "$t/dry-run.txt" --out "$t/rime-release-shared.txt"
+          mapfile -t rime_release_shared < "$t/rime-release-shared.txt"
+          : > "$t/shared-outs.txt"
+          if [ "${#rime_release_shared[@]}" -gt 0 ]; then
+            python3 nix/release/cache_gate.py retry --ensure -- nix build -L --no-link --print-out-paths "${rime_release_shared[@]}" > "$t/shared-outs.txt"
+          fi
+          python3 nix/release/cache_gate.py retry --ensure -- nix build "${o[@]}" -L --out-link "$RUNNER_TEMP/catalogue" .#rime-release-catalogue
+          # The featureless variant too (rime-release.base): what every leg shares even when Rime's cache already
+          # serves it, so no leg stages it again. And the plan, for R14 on this stage (closure --plan).
+          python3 nix/release/cache_gate.py retry --ensure -- nix build "${o[@]}" -L --out-link "$t/base-toplevel" .#legacyPackages.x86_64-linux.rime-release.base
+          python3 nix/release/cache_gate.py retry --ensure -- nix build "${o[@]}" --out-link "$t/plan" .#rime-release-plan
+          echo "Shared builds: ${#rime_release_shared[@]} derivations, $(wc -l < "$t/shared-outs.txt") outputs" | tee -a "$GITHUB_STEP_SUMMARY"
+          curl -sS "$RIME_CACHE_GATE/_gate/health" || true  # what the gate was asked: redirected, not_held
+
+      - name: closure.json, the upstream split and the stage
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP"
+          args=(--root "$(readlink -f "$t/base-toplevel")" --plan "$t/plan")
+          args+=(--roots-file "$t/shared-outs.txt")  # refused unless every line is a store path
+          for c in "$t"/catalogue/*; do args+=(--catalogue-out "$(readlink -f "$c")"); done
+          "$t/tool/bin/rime-nix-release" closure "${args[@]}" --out "$t/closure.json"
+          "$t/tool/bin/rime-nix-release" split --closure "$t/closure.json" --upstream "$UPSTREAM_CACHE" --out "$t/split.json"
+          "$t/tool/bin/rime-nix-release" stage --closure "$t/closure.json" --split "$t/split.json" --out "$t/artifact"
+          du -sh "$t/artifact" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nix-release-base-${{ needs.changes.outputs.os }}-${{ needs.changes.outputs.shell }}
+          path: ${{ runner.temp }}/artifact
+          retention-days: 3
+          if-no-files-found: error
+          overwrite: true
+
+  # One job per variant, each building only that variant's toplevel, substituting what the base job built from its
+  # stage and staging only what the base did not. fail-fast is off so every failing variant is reported, but the
+  # release is all or nothing: assemble and publish run only when every leg succeeded, and check-stage refuses a
+  # stage without every variant of the plan.
+  variant:
+    name: build ${{ matrix.variant }}
+    needs: [changes, variants, base]
+    runs-on: ubuntu-24.04
+    if: >-
+      always() && needs.changes.result == 'success' && needs.variants.result == 'success'
+      && needs.base.result == 'success' && needs.changes.outputs.build == 'full'
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.variants.outputs.matrix) }}
+    permissions:
+      contents: read
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Free disk for the closure
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/.ghcup /usr/share/swift /usr/local/share/boost
+          df -h / "$RUNNER_TEMP"
+      - name: Allow user namespaces (rimed's tests, when a leg builds it)
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # Rime's cache through the gate, as the base job (see there).
+      - name: Rime's cache gate for this leg
+        run: python3 nix/release/cache_gate.py ensure
+      - name: Install Nix (pinned, hash-checked; Rime's cache trusted)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSLo nix.tar.xz "https://releases.nixos.org/nix/nix-$NIX_VERSION/nix-$NIX_VERSION-x86_64-linux.tar.xz"
+          echo "$NIX_TARBALL_SHA256  nix.tar.xz" | sha256sum -c -
+          tar -xf nix.tar.xz
+          ./nix-"$NIX_VERSION"-x86_64-linux/install --daemon --yes \
+            --nix-extra-conf-file <(printf 'experimental-features = nix-command flakes\nmax-jobs = auto\nextra-substituters = %s\nextra-trusted-public-keys = %s\nfallback = false\ndownload-attempts = 12\n' "$RIME_CACHE_GATE" "$RIME_CACHE_PUBKEY")
+          echo /nix/var/nix/profiles/default/bin >> "$GITHUB_PATH"
+          curl -fsS --retry 5 "$CACHE_URL/nix-cache-info" >/dev/null
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: nix-release-base-${{ needs.changes.outputs.os }}-${{ needs.changes.outputs.shell }}
+          path: ${{ runner.temp }}/base
+
+      # The base stage as a substituter. It is unsigned (it is published only after publish signs it), and a release
+      # never accepts unsigned paths (nix/ci/check-cache-isolation.py), so this leg signs a COPY of its narinfos with
+      # a key made here and removed at once; the daemon trusts only that public key, for this runner's life. The
+      # artifact came from this run's base job: nothing outside the run can have written it.
+      - name: The base job's stage as a substituter (signed by a key made here)
+        env:
+          SHELL_SHA: ${{ needs.changes.outputs.shell }}
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP"
+          o=(--override-input rime-shell "github:AndreNijman/rime-shell/$SHELL_SHA")
+          python3 nix/release/cache_gate.py retry --ensure -- nix build "${o[@]}" --out-link "$t/tool" .#rime-nix-release
+          "$t/tool/bin/rime-nix-release" substituter --artifact "$t/base" --out "$t/base-cache" \
+            --key-name "rime-leg-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --pubkey "$t/leg.pub"
+          printf 'extra-substituters = file://%s?priority=30\nextra-trusted-public-keys = %s\n' "$t/base-cache" "$(cat "$t/leg.pub")" \
+            | sudo tee -a /etc/nix/nix.conf
+          sudo systemctl restart nix-daemon.service
+          nix config show substituters
+
+      - name: Build this variant's toplevel
+        env:
+          VARIANT: ${{ matrix.variant }}
+          SHELL_SHA: ${{ needs.changes.outputs.shell }}
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP"
+          [[ "$VARIANT" =~ ^plain(-[a-z0-9]+)*$ ]] || { echo "::error::not a variant name: $VARIANT"; exit 1; }
+          o=(--override-input rime-shell "github:AndreNijman/rime-shell/$SHELL_SHA")
+          python3 nix/release/cache_gate.py retry --ensure -- nix build "${o[@]}" -L --out-link "$t/toplevel" ".#legacyPackages.x86_64-linux.rime-release.toplevel.$VARIANT"
+          {
+            echo "### $VARIANT"
+            echo
+            echo "- toplevel: \`$(readlink -f "$t/toplevel")\`"
+            echo "- closure: $(nix path-info --closure-size --human-readable "$t/toplevel" | awk '{print $2}')"
+            echo "- disk after the build: $(df -h --output=avail / | tail -n 1) free"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          curl -sS "$RIME_CACHE_GATE/_gate/health" || true  # what the gate was asked: redirected, not_held
+
+      - name: closure.json, the upstream split and the stage of what the base did not stage
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP"
+          "$t/tool/bin/rime-nix-release" closure --variant "$VARIANT=$(readlink -f "$t/toplevel")" --out "$t/closure.json"
+          "$t/tool/bin/rime-nix-release" split --closure "$t/closure.json" --upstream "$UPSTREAM_CACHE" --out "$t/split.json"
+          "$t/tool/bin/rime-nix-release" stage --closure "$t/closure.json" --split "$t/split.json" --out "$t/artifact" --skip-staged "$t/base"
+          du -sh "$t/artifact" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nix-release-leg-${{ matrix.variant }}-${{ needs.changes.outputs.os }}-${{ needs.changes.outputs.shell }}
+          path: ${{ runner.temp }}/artifact
+          retention-days: 3
+          if-no-files-found: error
+          overwrite: true
+
+  # Once per run, beside the matrix: every flake output evaluated, the release tool's tests, the plan check and rimed's
+  # cargo test. Off main, a push gets the dry-run proof here instead (header).
+  checks:
+    name: evaluate the flake and run the release checks
+    needs: [changes, kernel-sign, variants]
+    runs-on: ubuntu-24.04
+    if: >-
+      always() && needs.changes.result == 'success'
+      && (needs.changes.outputs.action == 'release' || needs.changes.outputs.action == 'verify')
+      && (needs.variants.result == 'success' || needs.variants.result == 'skipped')
+      && needs.variants.outputs.released != 'true'
+      && (needs.kernel-sign.result == 'success' || needs.kernel-sign.result == 'skipped')
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    permissions:
+      contents: read
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Free disk for the checks
+        if: needs.changes.outputs.build == 'full'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/.ghcup /usr/share/swift /usr/local/share/boost
+          df -h / "$RUNNER_TEMP"
+      - name: Allow user namespaces (rimed's cargo test)
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # Rime's cache through the gate, as the base job (see there).
+      - name: Rime's cache gate for the checks
+        run: python3 nix/release/cache_gate.py ensure
+      - name: Install Nix (pinned, hash-checked; Rime's cache trusted)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSLo nix.tar.xz "https://releases.nixos.org/nix/nix-$NIX_VERSION/nix-$NIX_VERSION-x86_64-linux.tar.xz"
+          echo "$NIX_TARBALL_SHA256  nix.tar.xz" | sha256sum -c -
+          tar -xf nix.tar.xz
+          ./nix-"$NIX_VERSION"-x86_64-linux/install --daemon --yes \
+            --nix-extra-conf-file <(printf 'experimental-features = nix-command flakes\nmax-jobs = auto\nextra-substituters = %s\nextra-trusted-public-keys = %s\nfallback = false\ndownload-attempts = 12\n' "$RIME_CACHE_GATE" "$RIME_CACHE_PUBKEY")
+          echo /nix/var/nix/profiles/default/bin >> "$GITHUB_PATH"
+          curl -fsS --retry 5 "$CACHE_URL/nix-cache-info" >/dev/null
+
       - name: Off main, the dry-run proof (only when the release toplevels moved)
         if: needs.changes.outputs.build == 'dry-run'
         env:
@@ -257,13 +541,13 @@ jobs:
         run: |
           set -euo pipefail
           o=(--override-input rime-shell "github:AndreNijman/rime-shell/$SHELL_SHA")
-          now="$(nix eval --raw "${o[@]}" .#rime-release-toplevels-hosted.drvPath)"
+          now="$(nix eval --raw "${o[@]}" .#rime-release-toplevels.drvPath)"
           was=
           # The commit this push replaced, with the SAME rime-shell, so only a rime-os change can move it.
           if [[ "${BEFORE:-}" =~ ^[0-9a-f]{40}$ ]] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ] \
             && git fetch --quiet --no-tags --depth=1 "https://github.com/$GITHUB_REPOSITORY" "$BEFORE" \
             && git worktree add --quiet --detach "$RUNNER_TEMP/before" "$BEFORE"; then
-            was="$(cd "$RUNNER_TEMP/before" && nix eval --raw "${o[@]}" .#rime-release-toplevels-hosted.drvPath)" || was=
+            was="$(cd "$RUNNER_TEMP/before" && nix eval --raw "${o[@]}" .#rime-release-toplevels.drvPath)" || was=
           fi
           if [ -n "$was" ] && [ "$was" = "$now" ]; then
             echo "The release toplevels did not move ($now): nothing to prove." | tee -a "$GITHUB_STEP_SUMMARY"
@@ -271,7 +555,7 @@ jobs:
           fi
           echo "The release toplevels moved (${was:-no comparable earlier commit} -> $now): dry run." | tee -a "$GITHUB_STEP_SUMMARY"
           RIME_EVAL_JOBS=3 nix/ci/eval-each.sh . "${o[@]}"  # not nix flake check: 27.9 GB in one evaluator
-          python3 nix/release/cache_gate.py retry --ensure -- nix build --dry-run "${o[@]}" .#rime-release-toplevels-hosted .#rime-release-catalogue .#rime-nix-release .#rime-release-plan 2>&1 | tee "$RUNNER_TEMP/dry-run.txt"
+          python3 nix/release/cache_gate.py retry --ensure -- nix build --dry-run "${o[@]}" .#rime-release-toplevels .#rime-release-catalogue .#rime-nix-release .#rime-release-plan 2>&1 | tee "$RUNNER_TEMP/dry-run.txt"
           {
             echo
             echo "Dry run, nothing built or published:"
@@ -281,7 +565,7 @@ jobs:
             echo '~~~'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Build the variant toplevels and the release tool
+      - name: Evaluate every flake output and run the release checks
         if: needs.changes.outputs.build == 'full'
         env:
           SHELL_SHA: ${{ needs.changes.outputs.shell }}
@@ -289,39 +573,80 @@ jobs:
           set -euo pipefail
           o=(--override-input rime-shell "github:AndreNijman/rime-shell/$SHELL_SHA")
           RIME_EVAL_JOBS=3 nix/ci/eval-each.sh . "${o[@]}"  # not nix flake check: 27.9 GB in one evaluator
-          python3 nix/release/cache_gate.py retry --ensure -- nix build "${o[@]}" -L --out-link "$RUNNER_TEMP/toplevels" .#rime-release-toplevels-hosted
-          python3 nix/release/cache_gate.py retry --ensure -- nix build "${o[@]}" -L --out-link "$RUNNER_TEMP/tool" .#rime-nix-release
-          python3 nix/release/cache_gate.py retry --ensure -- nix build "${o[@]}" -L --out-link "$RUNNER_TEMP/plan" .#rime-release-plan
-          python3 nix/release/cache_gate.py retry --ensure -- nix build "${o[@]}" -L --out-link "$RUNNER_TEMP/catalogue" .#rime-release-catalogue
           python3 nix/release/cache_gate.py retry --ensure -- nix build -L .#checks.x86_64-linux.release-unit
           python3 nix/release/cache_gate.py retry --ensure -- nix build "${o[@]}" -L .#checks.x86_64-linux.release-plan
           # The toplevels' rimed is only compiled: its cargo test is this check (nix/pkgs/rimed.nix cargoTest), and a
           # failing test stops the release here, before anything is published.
           python3 nix/release/cache_gate.py retry --ensure -- nix build "${o[@]}" -L .#checks.x86_64-linux.rimed-cargo-test
           # TODO(handover): the VM tests (nix flake check) run here once the katana-nix runners have KVM to spare.
-          curl -sS "$RIME_CACHE_GATE/_gate/health" || true  # what the gate was asked: redirected, not_held
 
-      - name: closure.json, the upstream split and the stage (or the S3 fallback's export)
-        if: needs.changes.outputs.build == 'full'
+  # Every stage into the one artifact publish takes: merge refuses a path two artifacts built differently, a variant
+  # built twice and a Rime path nobody staged; check-stage is what publish checks before it uploads (every variant of
+  # the plan, nothing else, the catalogue, nothing unpublishable), here on any ref and without a secret. Then the
+  # deltas against the channel's previous release.
+  assemble:
+    name: merge every variant, check the stage as publish does, and make the deltas
+    needs: [changes, variants, base, variant, checks]
+    runs-on: ubuntu-24.04
+    if: >-
+      always() && needs.changes.result == 'success' && needs.variants.result == 'success'
+      && needs.base.result == 'success' && needs.variant.result == 'success' && needs.checks.result == 'success'
+      && needs.changes.outputs.build == 'full'
+    permissions:
+      contents: read
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Free disk for the stage and the delta bases
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/.ghcup /usr/share/swift /usr/local/share/boost
+          df -h / "$RUNNER_TEMP"
+      # Rime's cache through the gate, as the base job (see there): the delta bases are the previous release's paths.
+      - name: Rime's cache gate for the delta bases
+        run: python3 nix/release/cache_gate.py ensure
+      - name: Install Nix (pinned, hash-checked; Rime's cache trusted)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSLo nix.tar.xz "https://releases.nixos.org/nix/nix-$NIX_VERSION/nix-$NIX_VERSION-x86_64-linux.tar.xz"
+          echo "$NIX_TARBALL_SHA256  nix.tar.xz" | sha256sum -c -
+          tar -xf nix.tar.xz
+          ./nix-"$NIX_VERSION"-x86_64-linux/install --daemon --yes \
+            --nix-extra-conf-file <(printf 'experimental-features = nix-command flakes\nmax-jobs = auto\nextra-substituters = %s\nextra-trusted-public-keys = %s\nfallback = false\ndownload-attempts = 12\n' "$RIME_CACHE_GATE" "$RIME_CACHE_PUBKEY")
+          echo /nix/var/nix/profiles/default/bin >> "$GITHUB_PATH"
+          curl -fsS --retry 5 "$CACHE_URL/nix-cache-info" >/dev/null
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: nix-release-base-${{ needs.changes.outputs.os }}-${{ needs.changes.outputs.shell }}
+          path: ${{ runner.temp }}/parts/base
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: nix-release-leg-*-${{ needs.changes.outputs.os }}-${{ needs.changes.outputs.shell }}
+          path: ${{ runner.temp }}/parts/legs
+
+      - name: Merge, and check the stage as publish does
         env:
-          BACKEND: ${{ vars.RIME_NIX_CACHE_BACKEND || 'github' }}
+          SHELL_SHA: ${{ needs.changes.outputs.shell }}
+          COUNT: ${{ needs.variants.outputs.count }}
         run: |
           set -euo pipefail
           t="$RUNNER_TEMP"
-          args=()
-          for v in "$t"/toplevels/*; do args+=(--variant "$(basename "$v")=$(readlink -f "$v")"); done
-          for c in "$t"/catalogue/*; do args+=(--catalogue-out "$(readlink -f "$c")"); done
-          "$t/tool/bin/rime-nix-release" closure "${args[@]}" --out "$t/closure.json"
-          "$t/tool/bin/rime-nix-release" split --closure "$t/closure.json" --upstream "$UPSTREAM_CACHE" --out "$t/split.json"
-          case "$BACKEND" in
-            github) "$t/tool/bin/rime-nix-release" stage --closure "$t/closure.json" --split "$t/split.json" --out "$t/artifact" ;;
-            s3) "$t/tool/bin/rime-nix-release" export --closure "$t/closure.json" --split "$t/split.json" --out "$t/artifact" ;;
-            *) echo "::error::RIME_NIX_CACHE_BACKEND must be github or s3"; exit 1 ;;
-          esac
-          du -sh "$t/artifact"
+          o=(--override-input rime-shell "github:AndreNijman/rime-shell/$SHELL_SHA")
+          python3 nix/release/cache_gate.py retry --ensure -- nix build "${o[@]}" --out-link "$t/tool" .#rime-nix-release
+          python3 nix/release/cache_gate.py retry --ensure -- nix build "${o[@]}" --out-link "$t/plan" .#rime-release-plan
+          legs=("$t"/parts/legs/*)
+          [[ "$COUNT" =~ ^[1-9][0-9]*$ ]] || { echo "::error::the variant count is $COUNT"; exit 1; }
+          [ "${#legs[@]}" -eq "$COUNT" ] || { echo "::error::${#legs[@]} leg stages for $COUNT variants"; exit 1; }
+          "$t/tool/bin/rime-nix-release" merge --out "$t/artifact" "$t/parts/base" "${legs[@]}"
+          "$t/tool/bin/rime-nix-release" check-stage --artifact "$t/artifact" --plan "$t/plan"
+          rm -rf "$t/parts"
+          du -sh "$t/artifact" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - uses: sigstore/cosign-installer@d58896d6a1865668819e1d91763c7751a165e159 # v3.9.2
-        if: needs.changes.outputs.build == 'full' && (vars.RIME_NIX_CACHE_BACKEND || 'github') == 'github'
         with:
           cosign-release: v2.5.2
 
@@ -329,40 +654,48 @@ jobs:
       # cosign like a client verifies it. The bases (the previous release's paths) come from Rime's cache, which the
       # daemon trusts since the Nix install. A failure here ships the release without deltas: clients then download
       # whole paths, as before deltas existed.
-      - name: Deltas against the previous release (github backend)
-        if: needs.changes.outputs.build == 'full' && (vars.RIME_NIX_CACHE_BACKEND || 'github') == 'github'
+      - name: Deltas against the previous release
         run: |
           set -euo pipefail
           t="$RUNNER_TEMP"
           # The bases are the previous release's paths (a mass rebuild: ~10 GB of NAR into the store beside the new
           # closure), so a runner without the room skips deltas instead of failing the release. --jobs 4: zstd -19
           # is one thread per path; the mass rebuild's 8,262 CPU-s is ~35 min on 4 cores (delta.md §6). The time
-          # limit keeps a slow delta run from eating the job's 360 minutes.
+          # limit keeps a slow delta run from eating the job's minutes.
+          # Exit 3 (STAGE_BROKEN_EXIT): a staged NAR does not read back as closure.json says. The merged stage is
+          # broken and publish would refuse it, so the job fails here. Any other failure ships without deltas.
           avail=$(df --output=avail -B1G /nix | tail -1 | tr -d ' ')
           if [ "$avail" -lt 25 ]; then
             echo "::warning::no deltas for this release: only ${avail} GB free for the delta bases (clients download whole paths)"
-          elif ! timeout 150m "$t/tool/bin/rime-nix-release" deltas --artifact "$t/artifact" --repo "$IMAGE_REPO" \
+          else
+            rc=0
+            timeout 150m "$t/tool/bin/rime-nix-release" deltas --artifact "$t/artifact" --repo "$IMAGE_REPO" \
               --fulcio-root files/system/trust/fulcio-root.pem --signer "$NIX_SIGNER" --upstream "$UPSTREAM_CACHE" \
               --substituter "$CACHE_URL" --trusted-key "$RIME_CACHE_PUBKEY" \
-              --substituter "$UPSTREAM_CACHE" --trusted-key "$UPSTREAM_KEY" --tmp "$t" --jobs 4; then
-            echo "::warning::no deltas for this release: rime-nix-release deltas failed (clients download whole paths)"
-            rm -rf "$t/artifact/deltas" "$t/artifact/deltas.json"
+              --substituter "$UPSTREAM_CACHE" --trusted-key "$UPSTREAM_KEY" --tmp "$t" --jobs 4 || rc=$?
+            if [ "$rc" -eq 3 ]; then
+              echo "::error::the merged stage is broken: a staged NAR does not match closure.json (see the log)"
+              exit 1
+            elif [ "$rc" -ne 0 ]; then
+              echo "::warning::no deltas for this release: rime-nix-release deltas exited $rc (clients download whole paths)"
+              rm -rf "$t/artifact/deltas" "$t/artifact/deltas.json"
+            fi
           fi
           du -sh "$t/artifact/deltas" 2>/dev/null || true
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: needs.changes.outputs.build == 'full'
         with:
           name: nix-release-${{ needs.changes.outputs.os }}-${{ needs.changes.outputs.shell }}
           path: ${{ runner.temp }}/artifact
           retention-days: 3
           if-no-files-found: error
+          overwrite: true
 
   publish:
     name: fill the cache, publish the manifest and the channel document
-    needs: [changes, build]
+    needs: [changes, assemble]
     # always(): kernel-sign upstream is optional, and a skipped ancestor makes the implicit success() false.
-    if: always() && github.ref == 'refs/heads/main' && needs.changes.result == 'success' && needs.changes.outputs.action == 'release' && needs.build.result == 'success'
+    if: always() && github.ref == 'refs/heads/main' && needs.changes.result == 'success' && needs.changes.outputs.action == 'release' && needs.assemble.result == 'success'
     runs-on: ubuntu-24.04
     environment: nix-release
     permissions:
@@ -374,9 +707,13 @@ jobs:
       state: ${{ steps.publish.outputs.state }}
       release: ${{ steps.publish.outputs.release }}
     steps:
+      # Full history (commits and trees; blobs only for the checked-out tree): publish shows that this rime-os commit
+      # descends from the one the channel offers, and a shallow clone cannot show that (rime_nix_release.source_problem).
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
 
       - name: Install Nix (pinned, hash-checked)
         run: |
@@ -393,10 +730,36 @@ jobs:
         with:
           cosign-release: v2.5.2
 
+      # The artifact holds every variant: 1.15 GB of base stage in dry run 2, plus about 24 MB of legs and dry run 3's
+      # 52.5 MB of deltas. The tool's Nix closure and a depth-1 clone of the narinfo repo come on top, so 8 GB is
+      # asked for before the download and 4 GB after it; a full disk mid-publish would leave assets without narinfos.
+      - name: Disk for the release artifact
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/.ghcup /usr/share/swift /usr/local/share/boost
+          df -h / "$RUNNER_TEMP"
+          avail=$(df --output=avail -B1G "$RUNNER_TEMP" | tail -1 | tr -d ' ')
+          if [ "$avail" -lt 8 ]; then
+            echo "::error::only ${avail} GB free in $RUNNER_TEMP; publishing the release artifact needs 8 GB"
+            exit 1
+          fi
+
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: nix-release-${{ needs.changes.outputs.os }}-${{ needs.changes.outputs.shell }}
           path: ${{ runner.temp }}/artifact
+
+      - name: Disk after the download
+        run: |
+          set -euo pipefail
+          du -sh "$RUNNER_TEMP/artifact"
+          df -h / "$RUNNER_TEMP"
+          avail=$(df --output=avail -B1G "$RUNNER_TEMP" | tail -1 | tr -d ' ')
+          if [ "$avail" -lt 4 ]; then
+            echo "::error::only ${avail} GB free after the download; the tool build and the narinfo clone need 4 GB"
+            exit 1
+          fi
 
       - name: Build the release tool and the plan from this checkout
         env:
@@ -428,6 +791,12 @@ jobs:
             echo "shell=$(printf '%s' "$labels" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("org.rimeos.rime-shell.ref",""))')"
           } >> "$GITHUB_OUTPUT"
 
+      # rime-shell's history for the same check of its commit: public, so cloned without credentials, commits only.
+      - name: rime-shell's history
+        run: |
+          set -euo pipefail
+          git clone --quiet --bare --filter=tree:0 --no-tags https://github.com/AndreNijman/rime-shell "$RUNNER_TEMP/rime-shell.git"
+
       - name: Fill the cache and publish
         id: publish
         env:
@@ -436,18 +805,17 @@ jobs:
           BOOTC_ID: ${{ steps.bootc.outputs.id }}
           BOOTC_REV: ${{ steps.bootc.outputs.rev }}
           BOOTC_SHELL: ${{ steps.bootc.outputs.shell }}
-          BACKEND: ${{ vars.RIME_NIX_CACHE_BACKEND || 'github' }}
           CACHE_KEY: ${{ secrets.RIME_NIX_CACHE_KEY }}
           RIME_CACHE_TOKEN: ${{ secrets.RIME_CACHE_TOKEN }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.RIME_R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.RIME_R2_SECRET_ACCESS_KEY }}
-          R2_ENDPOINT: ${{ secrets.RIME_R2_ENDPOINT }}
+          ROLLBACK: ${{ inputs.rollback }}
         run: |
           set -euo pipefail
           t="$RUNNER_TEMP"
-          need=(CACHE_KEY RIME_CACHE_TOKEN)
-          [ "$BACKEND" = s3 ] && need=(CACHE_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY R2_ENDPOINT)
-          for v in "${need[@]}"; do
+          # A release whose rime-os or rime-shell commit does not descend from what edge offers is refused (a re-run
+          # of an older run) unless the dispatch asked for a rollback. A push or the schedule has no inputs: never.
+          rb=()
+          if [ "$ROLLBACK" = true ]; then rb=(--allow-older-source); fi
+          for v in CACHE_KEY RIME_CACHE_TOKEN; do
             [ -n "${!v}" ] || { echo "::error::$v is not set in the nix-release environment"; exit 1; }
           done
           umask 077
@@ -456,12 +824,8 @@ jobs:
           # The secret must be the half of the public key clients trust; a wrong secret stops here, before upload.
           [ "$(nix key convert-secret-to-public < "$t/rime-cache.sec")" = "$RIME_CACHE_PUBKEY" ] \
             || { echo "::error::RIME_NIX_CACHE_KEY is not the secret half of $RIME_CACHE_PUBKEY"; exit 1; }
-          if [ "$BACKEND" = s3 ]; then
-            cache=(--backend s3 --cache "s3://rime-cache?endpoint=$R2_ENDPOINT&region=auto&compression=zstd")
-          else
-            cache=(--backend github --gh-repo "$CACHE_REPO" --gh-remote "https://github.com/$CACHE_REPO.git"
-                   --public-wait 1800)
-          fi
+          cache=(--backend github --gh-repo "$CACHE_REPO" --gh-remote "https://github.com/$CACHE_REPO.git"
+                 --public-wait 1800)
           "$t/tool/bin/rime-nix-release" publish "${cache[@]}" \
             --artifact "$t/artifact" --plan "$t/plan" \
             --secret-key-file "$t/rime-cache.sec" \
@@ -471,6 +835,7 @@ jobs:
             --rime-os "$OS_SHA" --rime-shell "$SHELL_SHA" --nixpkgs "$(cat "$t/nixpkgs-rev")" \
             --today "$(TZ=Australia/Perth date +%Y.%m.%d)" \
             --bootc-release-id "$BOOTC_ID" --bootc-revision "$BOOTC_REV" --bootc-shell "$BOOTC_SHELL" \
+            --os-history "$GITHUB_WORKSPACE" --shell-history "$t/rime-shell.git" "${rb[@]}" \
             --out "$t/out"
           cat "$t/out/published.json"
           # The payload job runs only when this run published (state "exists" means the pair was released before).
@@ -520,7 +885,7 @@ jobs:
       # bubblewrap inside the Nix build sandbox (nix.yml has the same step). A throwaway hosted VM.
       - name: Allow user namespaces (bubblewrap in rimed's tests)
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      # Rime's cache through the gate, as in the build job (see there).
+      # Rime's cache through the gate, as in the base job (see there).
       - name: Rime's cache gate (Nix asks Pages only about what the cache holds)
         run: python3 nix/release/cache_gate.py ensure
       - name: Install Nix (pinned, hash-checked; Rime's cache trusted)

@@ -10,7 +10,8 @@ let
 in
 pkgs.runCommand "rime-release-unit"
 {
-  nativeBuildInputs = [ py pkgs.openssl pkgs.actionlint pkgs.shellcheck pkgs.gnugrep pkgs.zstd ];
+  # git: SourceAncestry builds real histories (publish's older-source guard)
+  nativeBuildInputs = [ py pkgs.openssl pkgs.actionlint pkgs.shellcheck pkgs.gnugrep pkgs.zstd pkgs.git ];
   plan = release.rime-release-plan;
   nextReleaseId = "${release.rime-nix-release}/libexec/rime-nix-release/next-release-id";
 } ''
@@ -46,6 +47,10 @@ open("gate-mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]
   }
   gmutant "a path the cache does not hold is sent to Pages" 'if m and m.group(1) not in self.hashes:' 'if False:'
   gmutant "an empty index is served" 'if not hashes:' 'if False:'
+  gmutant "the gate's status line on the wrapped command's stdout" "
+              file=sys.stderr, flush=True)
+        return 0" " flush=True)
+        return 0"
   gmutant "a listing without nix-cache-info is served" 'if "nix-cache-info" not in names:' 'if False:'
   gmutant "the listing is asked again at once" 'sleep(INDEX_DELAY * 2 ** (n - 1))' 'pass'
   gmutant "a 404 is retried" 'return "transient" if c == 429 or 500 <= c <= 599 else "fatal"' 'return "transient"'
@@ -143,6 +148,106 @@ open("mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))
     'if not isinstance(e.get("file"), str):'
   mutant "a delta that does not rebuild the NAR is kept" \
     'if d.wait() != 0 or "sha256-" + base64.b64encode(h.digest()).decode() != sri(new_hash):' 'if d.wait() != 0:'
+  # the matrix (nix-release.yml): every variant or nothing, one build per path
+  mutant "publish uploads a release without every variant" \
+    'refuse_incomplete(load_artifact(a.artifact)[0], plan)' 'None'
+  mutant "a stage with a variant missing passes" '    if have != want:' '    if False:'
+  mutant "a plan with no variants passes" 'raise Refused("the plan names no variants")' 'pass'
+  mutant "merge keeps the first of two builds of one path" 'if p in paths and paths[p] != entry:' 'if False:'
+  mutant "merge takes a variant from two legs" '            if n in variants:' '            if False:'
+  mutant "merge publishes a Rime path nobody staged" '    if lacking:' '    if False:'
+  mutant "a leg skips a path the base built differently" \
+    'if (mine["nar_hash"] != theirs["nar_hash"] or mine["nar_size"] != theirs["nar_size"]' \
+    'if (False'
+  mutant "a derivation one variant needs is built in the base job" 'if count[d] >= 2 and d not in tops' 'if count[d] >= 1 and d not in tops'
+  mutant "the dry run's count unchecked" '    if len(out) != want:' '    if False:'
+  mutant "a download becomes a root of the base stage" \
+    'shared = [d for d in shared if d not in fixed]' 'shared = list(shared)'
+  mutant "the base stage skips R14" 'refuse_non_redistributable(doc, load_json(a.plan))' 'None'
+  mutant "the leg's substituter never verified" \
+    'run(NIX + ["store", "verify", "--no-contents", "--store", url, "--sigs-needed", "1",' \
+    'list(NIX + ["store", "verify", "--no-contents", "--store", url, "--sigs-needed", "1",'
+  # transient HTTP failures of the public checks (one timed-out HEAD failed the 2026-12-14 release on main)
+  mutant "a timed-out request fails the release" 'HTTP_TRIES = 5' 'HTTP_TRIES = 1'
+  mutant "a 404 is asked again" 'if (e.code == 429 or 500 <= e.code <= 599) and n < HTTP_TRIES:' 'if n < HTTP_TRIES:'
+  mutant "the HTTP retries are unbounded" '            if n == HTTP_TRIES:
+                raise Refused(f"{url}: {why} (asked {HTTP_TRIES} times)")' '            if False:
+                pass'
+  # a re-run of a publish that stopped after pushing the manifest tag
+  mutant "a re-run reports a never-offered manifest as released" \
+    'return now is not None and parse_release(now["release"]) >= parse_release(m["release"])' 'return True'
+  mutant "an offered manifest without every variant is called released" \
+    '    refuse_missing_variants(tag, m, list(plan.get("variants") or {}))' '    pass'
+  # the scheduled run's early exit (released)
+  mutant "the early exit skips a manifest without every variant" \
+    '            refuse_missing_variants(tag, m, names)' '            pass'
+  mutant "the early exit skips a manifest the channel does not offer" \
+    '            if offers(offered, a.channel, m):' '            if True:'
+  mutant "a registry error ends the run early" \
+    "        why = f\"cannot call it released: {type(e).__name__}: {e}\"" "        released, why = True, str(e)"
+  mutant "an unexpected error fails the early exit instead of building" \
+    '    except Exception as e:  # noqa: BLE001' '    except (Refused, OSError, subprocess.SubprocessError) as e:  # noqa: BLE001'
+  mutant "a re-run lifts a halt" '    if entry and entry.get("halt"):' '    if False:'
+  mutant "a roots file line that is not a store path reaches Nix" '                if not valid_store_path(ln):' '                if False:'
+  # run 49315656345: two narinfos of one stage name one content-addressed NAR
+  mutant "a NAR two paths share is placed twice" '        if ni["URL"] in placed:' '        if False:'
+  mutant "a NAR name with other bytes is taken" 'or sha256_file_raw(src) != digest' 'or False'
+  mutant "a NAR name whose FileHash disagrees is taken" 'want_hash != "sha256:" + nix32_raw(digest)' 'False'
+  # the assemble job's store does not hold the release: deltas read the new NARs from the stage
+  mutant "deltas ask the host's store for a new Rime path" '                if p in staged:' '                if False:'
+  mutant "a stage NAR is used unchecked" 'raise StageNarBroken(f"{src}: not the NAR closure.json names")' 'pass'
+  mutant "one path without its NAR ends every delta" \
+    '                return None, "local-nar" if p in staged else "store-nar", f"no NAR of the new path: {e}"' \
+    '                raise'
+  mutant "a GitHub rate limit is not waited out" '                if wait is not None and waited + wait <= RATE_LIMIT_BUDGET:' '                if False:'
+  mutant "every 403 is taken for a rate limit" '    else:
+        return None
+    return max(1, min(RATE_LIMIT_MAX_WAIT, wait))' '    else:
+        wait = 60
+    return max(1, min(RATE_LIMIT_MAX_WAIT, wait))'
+  mutant "rate-limit waits without a budget" '                if wait is not None and waited + wait <= RATE_LIMIT_BUDGET:' '                if wait is not None:'
+  mutant "Retry-After ignored" '    if retry_after is not None and retry_after.strip().isdigit():' '    if False:'
+  mutant "a lagging Pages deploy asked for every narinfo each pass" '            if passes and len(todo) > 1:' '            if False:'
+  mutant "a served narinfo asked about again" '            todo = [p for p in todo if p in bad]' '            todo = list(rime)'
+  mutant "Pages passes without backoff" '            pause = min(PAGES_RETRY_MAX, pause * 2)' '            pause = PAGES_RETRY_FIRST'
+  mutant "Pages queried at Nix's 25 connections" '            got = nix_path_info(todo, store=public, connections=PAGES_CONNECTIONS)' '            got = nix_path_info(todo, store=public)'
+  mutant "a shared NAR asked about once per path" '        urls.setdefault(url, []).append(path)' '        urls.setdefault(url + "#" + path, []).append(path)'
+  mutant "a re-run of an older run moves the channel back" \
+    '    refuse_older_source(a, prev_manifest)  # before the release ID and before anything is uploaded' '    pass'
+  mutant "a resumed older release moves the channel back" '    refuse_older_source(a, now)' '    pass'
+  mutant "ancestry asked the wrong way round" '    rc = g("merge-base", "--is-ancestor", old, new).returncode' \
+    '    rc = g("merge-base", "--is-ancestor", new, old).returncode'
+  mutant "a shallow clone taken as proof" '    if p.stdout.strip() != b"false":' '    if False:'
+  mutant "a git error taken as an ancestor" '    return f"{old} is not in the history of {new}"' '    return None'
+  mutant "the rollback override always on" '    if getattr(a, "allow_older_source", False):' '    if True:'
+  mutant "rime-shell never checked" '    for key, flag in (("rime_os", "--os-history"), ("rime_shell", "--shell-history")):' \
+    '    for key, flag in (("rime_os", "--os-history"),):'
+  mutant "no history taken as proof" '        return "no history was given to show that"' '        return None'
+  mutant "a broken stage only warns" '    if failed.get("stage-nar"):' '    if False:'
+  mutant "a failed delta without its warning" '    if failed:
+        # stdout' '    if False:
+        # stdout'
+  mutant "a broken stage NAR counted as a local failure" '                return None, "stage-nar", f"no NAR of the new path: {e}"' '                return None, "local-nar", f"no NAR of the new path: {e}"'
+  mutant "a full --tmp fails assemble" '"local-nar" if p in staged else "store-nar"' '"stage-nar" if p in staged else "store-nar"'
+  mutant "a full disk blamed on the stage" '                raise StageNarBroken(why)
+            raise Refused(why)' '                raise StageNarBroken(why)
+            raise StageNarBroken(why)'
+  mutant "a broken stage exits 1 like any refusal" 'return getattr(e, "exit_code", 1)' 'return 1'
+  mutant "merge links wherever a narinfo's URL points" \
+    'why = narinfo_binds(ni, p, clo["paths"][p]) or staged_nar_url_problem(ni)' 'why = narinfo_binds(ni, p, clo["paths"][p])'
+  mutant "a malformed narinfo in merge is a traceback" 'except ValueError as e:
+                raise Refused(f"{art} stage {f}: {e}")' 'except KeyError as e:
+                raise Refused(f"{art} stage {f}: {e}")'
+  mutant "an unreachable delta's error rebinds the entry" "
+        except Refused as err:
+            code = str(err)" "
+        except Refused as e:
+            code = str(e)"
+  mutant "the live tag moves before the signature" \
+    'got = reg.push(src_dir, PENDING_PREFIX + tag)' 'got = reg.push(src_dir, tag)'
+  mutant "a re-run offers a manifest without every variant" \
+    '    refuse_incomplete({"variants": {n: {"toplevel": m["paths"][v["toplevel"]]["path"]}' \
+    '    ({"variants": {n: {"toplevel": m["paths"][v["toplevel"]]["path"]}'
 
   echo "== the workflow's security shape"
   cp -r ${workflows} wf
@@ -192,30 +297,30 @@ open("mut.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))' 
     "if: needs.changes.outputs.action == 'release' && vars.RIME_NIX_KERNEL_HOST != '''"
   # The patterns end in the job's runs-on/environment lines: the kernel-sign job's if: starts with the same text.
   wmutant "publish not restricted to main" \
-    "if: always() && github.ref == 'refs/heads/main' && needs.changes.result == 'success' && needs.changes.outputs.action == 'release' && needs.build.result == 'success'" \
-    "if: always() && needs.changes.result == 'success' && needs.changes.outputs.action == 'release' && needs.build.result == 'success'"
+    "if: always() && github.ref == 'refs/heads/main' && needs.changes.result == 'success' && needs.changes.outputs.action == 'release' && needs.assemble.result == 'success'" \
+    "if: always() && needs.changes.result == 'success' && needs.changes.outputs.action == 'release' && needs.assemble.result == 'success'"
   # Each of the next four changes one guard of publish's if: and keeps every other term (check_workflow.skip_safe).
   wmutant "publish skipped whenever kernel-sign is" \
-    "if: always() && github.ref == 'refs/heads/main' && needs.changes.result == 'success' && needs.changes.outputs.action == 'release' && needs.build.result == 'success'" \
-    "if: github.ref == 'refs/heads/main' && needs.changes.result == 'success' && needs.changes.outputs.action == 'release' && needs.build.result == 'success'"
+    "if: always() && github.ref == 'refs/heads/main' && needs.changes.result == 'success' && needs.changes.outputs.action == 'release' && needs.assemble.result == 'success'" \
+    "if: github.ref == 'refs/heads/main' && needs.changes.result == 'success' && needs.changes.outputs.action == 'release' && needs.assemble.result == 'success'"
   wmutant "publish with a quoted always()" \
-    "if: always() && github.ref == 'refs/heads/main' && needs.changes.result == 'success' && needs.changes.outputs.action == 'release' && needs.build.result == 'success'" \
-    "if: github.ref == 'refs/heads/main' && 'always()' != ''' && needs.changes.result == 'success' && needs.changes.outputs.action == 'release' && needs.build.result == 'success'"
-  wmutant "publish runs after a failed build" \
-    "if: always() && github.ref == 'refs/heads/main' && needs.changes.result == 'success' && needs.changes.outputs.action == 'release' && needs.build.result == 'success'" \
-    "if: always() && github.ref == 'refs/heads/main' && needs.changes.result == 'success' && needs.changes.outputs.action == 'release' && needs.build.result != 'cancelled'"
-  wmutant "publish reads build's outputs, not its result" \
-    "if: always() && github.ref == 'refs/heads/main' && needs.changes.result == 'success' && needs.changes.outputs.action == 'release' && needs.build.result == 'success'" \
-    "if: always() && github.ref == 'refs/heads/main' && needs.changes.result == 'success' && needs.changes.outputs.action == 'release' && needs.build.outputs.stage != '''"
+    "if: always() && github.ref == 'refs/heads/main' && needs.changes.result == 'success' && needs.changes.outputs.action == 'release' && needs.assemble.result == 'success'" \
+    "if: github.ref == 'refs/heads/main' && 'always()' != ''' && needs.changes.result == 'success' && needs.changes.outputs.action == 'release' && needs.assemble.result == 'success'"
+  wmutant "publish runs after a failed assemble" \
+    "if: always() && github.ref == 'refs/heads/main' && needs.changes.result == 'success' && needs.changes.outputs.action == 'release' && needs.assemble.result == 'success'" \
+    "if: always() && github.ref == 'refs/heads/main' && needs.changes.result == 'success' && needs.changes.outputs.action == 'release' && needs.assemble.result != 'cancelled'"
+  wmutant "publish reads assemble's outputs, not its result" \
+    "if: always() && github.ref == 'refs/heads/main' && needs.changes.result == 'success' && needs.changes.outputs.action == 'release' && needs.assemble.result == 'success'" \
+    "if: always() && github.ref == 'refs/heads/main' && needs.changes.result == 'success' && needs.changes.outputs.action == 'release' && needs.assemble.outputs.stage != '''"
   # "Restricted to main" is the exact term of a conjunction (check_workflow.main_only), not a substring: each of these
   # still holds the text github.ref == 'refs/heads/main', and each passed the substring rule.
   wmutant "the kernel signer called off main through an or" \
     "vars.RIME_NIX_KERNEL_HOST != '''" "vars.RIME_NIX_KERNEL_HOST != ''' || true"
   wmutant "publish off main through an or" \
-    "needs.build.result == 'success'
+    "needs.assemble.result == 'success'
     runs-on: ubuntu-24.04
     environment: nix-release" \
-    "needs.build.result == 'success' || github.event_name == 'push'
+    "needs.assemble.result == 'success' || github.event_name == 'push'
     runs-on: ubuntu-24.04
     environment: nix-release"
   wmutant "the refresh signer off main through an or" \
@@ -248,15 +353,28 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
   wmutant "a run cancelled by the next" "$cancel" "cancel-in-progress: true"
   wmutant "a release on main cancelled by the next push" "$cancel" \
     'cancel-in-progress: ''${{ github.ref != '"'"'refs/heads/feat/nixos'"'"' }}'
-  wmutant "main in a group of its own per ref" \
-    'group: ''${{ github.ref == '"'"'refs/heads/main'"'"' && '"'"'nix-release'"'"' || format('"'"'nix-release-{0}'"'"', github.ref) }}' \
-    'group: ''${{ format('"'"'nix-release-{0}'"'"', github.ref) }}'
+  wmutant "main in a group of its own per ref" "    && 'nix-release'
+" "    && format('nix-release-{0}', github.ref)
+"
+  wmutant "a verify on main in the release group" \
+    "github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.action == 'verify')" \
+    "github.ref == 'refs/heads/main'"
+  wmutant "one verify group for every ref" "format('nix-release-{0}-{1}'," "format('nix-release-{0}',"
+  wmutant "publish without enough disk only warns" '            echo "::error::only ''${avail} GB free in $RUNNER_TEMP; publishing the release artifact needs 8 GB"
+            exit 1' '            echo "::warning::only ''${avail} GB free in $RUNNER_TEMP; publishing the release artifact needs 8 GB"'
+  wmutant "the rollback override written in" '          if [ "$ROLLBACK" = true ]; then rb=(--allow-older-source); fi' '          rb=(--allow-older-source)'
+  wmutant "publish without the histories" '            --os-history "$GITHUB_WORKSPACE" --shell-history "$t/rime-shell.git" "''${rb[@]}" \' '            "''${rb[@]}" \'
+  wmutant "publish's checkout shallow" '          fetch-depth: 0
+          filter: blob:none' '          filter: blob:none'
+  wmutant "the rollback not from its input" '          ROLLBACK: ''${{ inputs.rollback }}' '          ROLLBACK: true'
+  wmutant "a broken merged stage shipped without deltas" '              exit 1
+            elif [ "$rc" -ne 0 ]; then' '            elif [ "$rc" -ne 0 ]; then'
   wmutant "a test variant published" '            --out "$t/out"' '            --allow-test-variants --out "$t/out"'
   wmutant "the stand-in's push hook in a workflow" '          RIME_CACHE_TOKEN: ''${{ secrets.RIME_CACHE_TOKEN }}' \
     '          RIME_CACHE_TOKEN: ''${{ secrets.RIME_CACHE_TOKEN }}
           RIME_TEST_BEFORE_PUSH: "true"'
-  # the build job keeps its fork-PR guard here, so only the token can trip the check
-  wmutant "the cache token on a self-hosted build job" '    runs-on: ubuntu-24.04
+  # the base job keeps its fork-PR guard here, so only the token can trip the check
+  wmutant "the cache token on a self-hosted base job" '    runs-on: ubuntu-24.04
     if: >-
       always() && needs.changes.result' '    runs-on: [self-hosted, katana]
     env:
@@ -304,10 +422,10 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
         run: python3 nix/release/cache_gate.py ensure
 " ""
   wmutant "the payload job's Nix trusts a gate nobody started" \
-    "# Rime's cache through the gate, as in the build job (see there).
+    "# Rime's cache through the gate, as in the base job (see there).
       - name: Rime's cache gate (Nix asks Pages only about what the cache holds)
         run: python3 nix/release/cache_gate.py ensure
-" "# Rime's cache through the gate, as in the build job (see there).
+" "# Rime's cache through the gate, as in the base job (see there).
 "
   wmutant "the gate allowed to fail" \
     "run: python3 nix/release/cache_gate.py ensure" "run: python3 nix/release/cache_gate.py ensure || true"
@@ -316,9 +434,52 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
         run:" "      - name: Rime's cache gate (Nix asks Pages only about what the cache holds)
         if: runner.debug == '1'
         run:"
-  wmutant "a toplevel build outside the retry wrapper" \
-    'python3 nix/release/cache_gate.py retry --ensure -- nix build "''${o[@]}" -L --out-link "$RUNNER_TEMP/toplevels"' \
-    'nix build "''${o[@]}" -L --out-link "$RUNNER_TEMP/toplevels"'
+  wmutant "a variant's toplevel built outside the retry wrapper" \
+    'python3 nix/release/cache_gate.py retry --ensure -- nix build "''${o[@]}" -L --out-link "$t/toplevel"' \
+    'nix build "''${o[@]}" -L --out-link "$t/toplevel"'
+  wmutant "the shared builds outside the retry wrapper" \
+    'python3 nix/release/cache_gate.py retry --ensure -- nix build -L --no-link --print-out-paths "''${rime_release_shared[@]}"' \
+    'nix build -L --no-link --print-out-paths "''${rime_release_shared[@]}"'
+  # The matrix (check_workflow.matrix_shape): the variant set comes from the flake and nowhere else, every leg runs to
+  # the end, and publish waits for the job that merged every leg and checked the set.
+  wmutant "the base stage uploaded without the R14 check" \
+    'args=(--root "$(readlink -f "$t/base-toplevel")" --plan "$t/plan")' 'args=(--root "$(readlink -f "$t/base-toplevel")")'
+  wmutant "the daily run builds every leg of a released pair" \
+    "&& needs.variants.result == 'success' && needs.variants.outputs.released != 'true'" "&& needs.variants.result == 'success'"
+  wmutant "a push or a dispatch stops early" \
+    "        if: github.event_name == 'schedule'
+        env:
+          OS_SHA" "        env:
+          OS_SHA"
+  wmutant "a hand-written matrix" \
+    'matrix: ''${{ fromJSON(needs.variants.outputs.matrix) }}' 'matrix:
+        variant: [plain, plain-gaming]'
+  wmutant "a variant named in the workflow" 'name: build ''${{ matrix.variant }}' 'name: build plain-gaming'
+  wmutant "the first failing leg cancels the rest" "fail-fast: false" "fail-fast: true"
+  wmutant "the variant set not read from the flake" \
+    'nix eval --json .#legacyPackages.x86_64-linux.rime-release.names' "echo '[\"plain\"]'"
+  wmutant "the merged stage never checked against the plan" \
+    '"$t/tool/bin/rime-nix-release" check-stage --artifact "$t/artifact" --plan "$t/plan"' 'true'
+  wmutant "assemble does not wait for every leg" \
+    'needs: [changes, variants, base, variant, checks]' 'needs: [changes, variants, base, checks]'
+  wmutant "a self-hosted leg without the fork-PR guard" \
+    "    runs-on: ubuntu-24.04
+    if: >-
+      always() && needs.changes.result == 'success' && needs.variants.result == 'success'
+      && needs.base.result == 'success' && needs.changes.outputs.build == 'full'
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)" \
+    "    runs-on: [self-hosted, katana]
+    if: >-
+      always() && needs.changes.result == 'success' && needs.variants.result == 'success'
+      && needs.base.result == 'success' && needs.changes.outputs.build == 'full'"
+  wmutant "a leg builds rimed under the user-namespace restriction" \
+    "      - name: Allow user namespaces (rimed's tests, when a leg builds it)
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+" ""
+  wmutant "a leg's Nix trusts a gate nobody started" \
+    "      - name: Rime's cache gate for this leg
+        run: python3 nix/release/cache_gate.py ensure
+" ""
   wmutant "the dry run outside the retry wrapper" \
     'python3 nix/release/cache_gate.py retry --ensure -- nix build --dry-run' 'nix build --dry-run'
   wmutant "the payload toplevel realised outside the retry wrapper" \
@@ -347,12 +508,12 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
     'rime-bridge-payload-release" "$RUNNER_TEMP/any.pub" "$RUNNER_TEMP/payload"'
   wmutant "the pulled-back payload not checked" \
     '"$t/tools/bin/rime-bridge-payload-release" --verify files/system/trust/nixos-bridge-payload.pub "$t/back"' 'true'
-  echo "== off main, the build job is a dry-run proof (the step's own script, nix and git stubbed)"
+  echo "== off main, a push is a dry-run proof in the checks job (the step's own script, nix and git stubbed)"
   python3 - wf/nix-release.yml > dry.sh <<'PY'
 import sys, yaml
 wf = yaml.safe_load(open(sys.argv[1]))
 jobs = wf["jobs"]
-steps = jobs["build"]["steps"]
+steps = jobs["checks"]["steps"]
 dry = [s for s in steps if s.get("if") == "needs.changes.outputs.build == 'dry-run'"]
 assert len(dry) == 1, "one dry-run step"
 # every step that builds, stages, uploads or frees disk for that runs only on main (build=full)
@@ -362,6 +523,13 @@ for s in steps:
         assert s.get("if") == "needs.changes.outputs.build == 'full'", f"step {s.get('name') or s.get('uses')} is not main-only"
 what = jobs["changes"]["steps"][0]["run"]
 assert "build=dry-run\n" in what and '[ "$REF" = refs/heads/main ] && build=full' in what, "build=full on main only"
+assert '[ "$action" = verify ] && build=full' in what and "refresh|promote) build=none" in what, "verify builds; refresh does not"
+# every job that builds or stages runs only when build=full (main, or a verify dispatch)
+for j in ("variants", "base", "variant", "assemble"):
+    assert "needs.changes.outputs.build == 'full'" in jobs[j]["if"], f"job {j} is not build=full only"
+# publish and payload need main and action release: a verify dispatch publishes nothing
+for j in ("publish", "payload"):
+    assert "github.ref == 'refs/heads/main'" in jobs[j]["if"] and "needs.changes.outputs.action == 'release'" in jobs[j]["if"], j
 print(dry[0]["run"])
 PY
   mkdir -p stub rt

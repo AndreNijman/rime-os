@@ -107,6 +107,8 @@ for name in expected:
     for g, members in groups.items():
         check(len([f for f in feats if f in members]) <= 1, f"variant {name} holds at most one {g} feature")
 check(sorted(plan["variants"]) == expected, f"the plan's variants {sorted(plan['variants'])} == {expected}")
+# nix-release.yml builds one matrix leg per name the flake lists: the same set, or a variant is never built.
+check(sorted(inp["matrixNames"]) == expected, f"the release matrix {sorted(inp['matrixNames'])} == {expected}")
 for name in expected:
     v = plan["variants"].get(name)
     if v is None:
