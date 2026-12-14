@@ -13,6 +13,7 @@ sunset.sh made (today's published bootc image + this tree's layer with the autom
             boot rolls the start back (rime-migrate-recover.service) and `rime update` is allowed again.
   cut-late  the power is cut right after the commit point (`== fsck gate after`): the next boot is NixOS.
   sb-off    `move`'s first half with Secure Boot off (the move only; payload downloaded again).
+  sb-off-after  `after-move` on the disk the last `sb-off` left, Secure Boot still off.
 
 Runs inside localhost/rime-ovmf-probe (qemu, OVMF), driven by drive-bridge.py's VM class. Every record is a file
 under /art (sunset.sh: evidence/vm/SCENARIO). The guest's console is the serial port: the published NixOS system does
@@ -218,9 +219,10 @@ def scenario_move(a):
 
 def scenario_after_move(a):
     """The NixOS half of `move` on the disk a previous `move` left in its work directory (no second download)."""
-    w = os.path.join(a.lab, "sunset-move")
+    src = "sb-off" if a.scenario == "sb-off-after" else "move"
+    w = os.path.join(a.lab, f"sunset-{src}")
     if not os.path.exists(os.path.join(w, "disk.qcow2")):
-        raise Timeout("[after-move] no moved disk: run the move scenario first")
+        raise Timeout(f"[{a.scenario}] no moved disk: run the {src} scenario first")
     after_move(a, w, resumed=True)
 
 
@@ -381,19 +383,21 @@ def scenario_cut(a, early):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("scenario", choices=["move", "after-move", "refused", "cut-early", "cut-late", "sb-off"])
+    ap.add_argument("scenario", choices=["move", "after-move", "refused", "cut-early", "cut-late", "sb-off",
+                                         "sb-off-after"])
     ap.add_argument("--lab", default="/lab")
     ap.add_argument("--logs", default="/art")
     ap.add_argument("--code", default="/ovmf/code-secboot.raw")
     a = ap.parse_args()
     a.kind, a.payload, a.no_backup, a.nic = "A", None, True, "user,model=virtio-net-pci"
     a.mem = 4096   # the build host runs other VMs and builds: 4 GB and 4 vCPUs per guest, one guest at a time
-    a.sb = a.scenario != "sb-off"
+    a.sb = a.scenario not in ("sb-off", "sb-off-after")
     a.vars = os.path.join(a.lab, "fw", "vars-sb-sunset.fd") if a.sb else "/ovmf/vars-sb-off.fd"
     a.work = None
     os.makedirs(a.logs, exist_ok=True)
     say(f"sunset {a.scenario}: Secure Boot {'ON (Rime MOK only)' if a.sb else 'OFF'}, network on")
-    {"move": scenario_move, "after-move": scenario_after_move, "sb-off": scenario_move, "refused": scenario_refused,
+    {"move": scenario_move, "after-move": scenario_after_move, "sb-off": scenario_move,
+     "sb-off-after": scenario_after_move, "refused": scenario_refused,
      "cut-early": lambda a: scenario_cut(a, True), "cut-late": lambda a: scenario_cut(a, False)}[a.scenario](a)
     say(f"SUNSET {a.scenario}: PASS")
 
