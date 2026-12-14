@@ -376,6 +376,9 @@ jobs:
   # stage and staging only what the base did not. fail-fast is off so every failing variant is reported, but the
   # release is all or nothing: assemble and publish run only when every leg succeeded, and check-stage refuses a
   # stage without every variant of the plan.
+  # max-parallel: the account runs about 20 hosted jobs at once, shared with every PR's validation. 16 legs at once
+  # build the 32 variants in two waves, as 20 would (32/20 is two waves too), and leave 4 slots for the rest; a leg
+  # waiting for a slot is queued, and timeout-minutes counts only the time it runs.
   variant:
     name: build ${{ matrix.variant }}
     needs: [changes, variants, base]
@@ -386,6 +389,7 @@ jobs:
       && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     strategy:
       fail-fast: false
+      max-parallel: 16
       matrix: ${{ fromJSON(needs.variants.outputs.matrix) }}
     permissions:
       contents: read
