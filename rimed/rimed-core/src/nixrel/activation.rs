@@ -199,10 +199,12 @@ pub fn failures_not_caused_by_switch(
         }
         // The other failures the switch prints at the pin: a job or a call that failed, the activation script (its
         // exit 2 is overwritten by a later 4), and a user manager's activation. A list of what is known: a cause a
-        // later nixpkgs adds with other words would not be seen here, so a nixpkgs bump rereads src/main.rs.
+        // later nixpkgs adds with other words would not be seen here, so a nixpkgs bump rereads src/main.rs. The
+        // activation script's message follows that script's own output, which may not end in a newline.
         if ["Failed to ", "Unable to ", "warning: user activation ", "warning: failed to stat ", "warning: the following user units failed"]
             .iter()
             .any(|p| line.starts_with(p))
+            || line.contains("Failed to run activate script")
         {
             return None;
         }
@@ -850,8 +852,10 @@ mod tests {
         let reloaded = parse_dry_activate("would reload the following units: rime-update-check.service\n");
         assert_eq!(failures_not_caused_by_switch(4, out, &reloaded, &before, &before), None);
         // Another cause alongside: a job that failed, a user activation that failed, and the activation script,
-        // whose exit 2 a later exit 4 overwrites at the pin.
-        for other in ["Failed to run activate script", "Failed to restart polkit.service", "Failed to start polkit.service: Unit not found",
+        // whose exit 2 a later exit 4 overwrites at the pin, also when its message follows the script's own output
+        // on the same line.
+        for other in ["Failed to run activate script", "setting up tmpfilesFailed to run activate script",
+                      "Failed to restart polkit.service", "Failed to start polkit.service: Unit not found",
                       "warning: user activation for rime failed", "Unable to list users with logind: x",
                       "warning: the following user units failed: a.service"] {
             let o = format!("{other}\n{out}");
