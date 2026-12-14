@@ -26,7 +26,7 @@
 #                 splash also ends here, keeping its last frame.
 #    quit USER    plymouth-quit.service. Waits until USER's login screen has
 #                 drawn (rime-greet touches $XDG_RUNTIME_DIR/rime-greet-drawn
-#                 once its surface is up), then `plymouth quit --retain-splash`:
+#                 once its first frame has gone to the compositor), then `plymouth quit --retain-splash`:
 #                 plymouthd exits without clearing the screen, which by then
 #                 shows the login screen. A login screen that never draws ends
 #                 the splash without --retain-splash after RIME_HANDOVER_WAIT

@@ -18,7 +18,9 @@
 #                   - VT 1's text buffer holds nothing the greeter printed, and the kernel's framebuffer console never
 #                     took VT 1 over during the boot (no "fbcon: Taking over console": nothing printed on the console);
 #                   - plymouthd let go of the display from greetd's PAM session and quit keeping its last frame
-#                     (--retain-splash) after the greeter said it had drawn (rime-plymouth-handover's kernel log lines).
+#                     (--retain-splash) after the greeter said it had drawn (rime-plymouth-handover's kernel log lines),
+#                     which it says only once it has put a frame out: the shipped greeter, started again under a
+#                     headless sway, writes no marker with no output and writes it with one.
 #                 Then, with the splash's picture made unreadable (its links pointed at nothing, as a link left by
 #                 another generation would be), greetd is restarted: the login screen starts as it did before the
 #                 splash was carried over, black from the compositor and then the login screen at full brightness,
@@ -34,6 +36,7 @@
 #   no-retain      plymouth quits after the greeter drew, without --retain-splash         (seamless-boot)
 #   no-splash-bg   the greeter starts without the splash's frame (black, no mark)         (seamless-boot)
 #   loud           kernel messages on the console (loglevel 7 instead of `quiet`)         (seamless-boot)
+#   early-drawn    the greeter says it has drawn when its client has loaded, frame or not (seamless-boot)
 #   ungated-overlay  the login screen covers itself with black and fades in although the splash's picture did not
 #                  load                                                                   (seamless-boot)
 #   agent-outside-initrd  plymouth built against pkgs.systemd: no agent answers the prompt (seamless-boot-luks)
@@ -70,6 +73,21 @@ let
       };
     };
     loud = { lib, ... }: { boot.consoleLogLevel = lib.mkForce 7; };
+    # the greeter says it has drawn as soon as its client has loaded, before any frame of it is out
+    early-drawn = { lib, ... }: {
+      nixpkgs.overlays = lib.mkAfter [
+        (_: prev: {
+          rime = prev.rime // {
+            rime-ridge-files = prev.runCommand "rime-ridge-files-early-drawn" { } ''
+              cp -r ${prev.rime.rime-ridge-files} $out; chmod -R u+w $out
+              substituteInPlace $out/share/rime-greet/shell.qml \
+                --replace-fail 'property bool drawn: false' 'property bool drawn: true
+    Component.onCompleted: drawnProc.running = true'
+            '';
+          };
+        })
+      ];
+    };
     # the carried-over splash shown whether or not its picture loaded (as first written): black, then a fade
     ungated-overlay = { lib, ... }: {
       nixpkgs.overlays = lib.mkAfter [
@@ -220,7 +238,9 @@ let
       print(machine.succeed("rime-test-handover-events"))
       t_root = journal_time("Switching root")
       t_greetd = journal_time("Started greetd.service")
-      t_drawn = float(machine.succeed("stat -c %.9Y /run/user/$(id -u greetd)/rime-greet-drawn").strip()) - (time.time() - float(machine.succeed("cut -d' ' -f1 /proc/uptime")))
+      # the marker's mtime on the guest's monotonic clock: all three read in the guest, in one command
+      m, now, up = map(float, machine.succeed("echo $(stat -c %.9Y /run/user/$(id -u greetd)/rime-greet-drawn) $(date +%s.%N) $(cut -d' ' -f1 /proc/uptime)").split())
+      t_drawn = m - (now - up)
       print(f"{len(g)} samples; switch-root {t_root}, greetd {t_greetd}, greeter drawn {t_drawn:.2f}")
       last = None
       for t, c, d in g:
@@ -270,6 +290,34 @@ let
               assert black[-1] - black[0] < 2.0, "the compositor's black lasted 2 s or more"
           assert between[-1][1] == "splash", f"the last sample before the greeter is {between[-1][1]}, not the splash's frame"
 
+      with subtest("the greeter says it has drawn only once it has put a frame out"):
+          # The shipped greeter, started again by the same build's sway, headless, in a runtime directory of its own:
+          # with no output it can put no frame out, so it must not write the marker (that would let plymouthd quit
+          # keeping its frame for a login screen nobody can see); with one output it must. The two runs differ only
+          # in the output count, and the first is only evidence if the greeter really loaded in it.
+          sway_pid = machine.succeed("pgrep -u greetd -x sway").split()[0]
+          sway = machine.succeed(f"readlink /proc/{sway_pid}/exe").strip()
+          conf = machine.succeed(f"tr '\\0' '\\n' < /proc/{sway_pid}/cmdline | grep -A1 -xE -- '-c|--config' | tail -1").strip()
+          launch = machine.succeed(f"grep -o '/nix/store/[^ ]*/bin/qs -p [^;]*' {conf}").strip()
+          print(f"greeter: {launch}")
+          machine.succeed("install -d -m 700 -o greetd -g greetd /tmp/drawn-probe")
+          machine.succeed(f"printf 'exec \"%s > /tmp/drawn-probe/qs.log 2>&1\"\\n' '{launch}' > /tmp/drawn-probe/sway.conf")
+          def probe(outputs, wait):
+              machine.succeed("rm -f /tmp/drawn-probe/rime-greet-drawn /tmp/drawn-probe/qs.log")
+              machine.execute(
+                  "runuser -u greetd -- env -i PATH=/run/current-system/sw/bin HOME=/tmp/drawn-probe"
+                  " XDG_RUNTIME_DIR=/tmp/drawn-probe WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1"
+                  f" WLR_HEADLESS_OUTPUTS={outputs} WLR_RENDERER=pixman QT_QUICK_BACKEND=software"
+                  f" timeout {wait} {sway} -c /tmp/drawn-probe/sway.conf >/dev/null 2>&1")
+              loaded = machine.execute("grep -q 'Configuration Loaded' /tmp/drawn-probe/qs.log")[0] == 0
+              drawn = machine.execute("test -e /tmp/drawn-probe/rime-greet-drawn")[0] == 0
+              print(f"{outputs} output(s), {wait} s: greeter loaded {loaded}, marker {drawn}")
+              return loaded, drawn
+          loaded, drawn = probe(0, 20)
+          assert loaded, "the greeter did not load without an output: its silence proves nothing"
+          assert not drawn, "the greeter said it had drawn with no output to draw on"
+          loaded, drawn = probe(1, 20)
+          assert loaded and drawn, f"with an output the greeter did not say it had drawn (loaded {loaded})"
 
       with subtest("VT 1 never showed text: nothing printed on it, the framebuffer console never took it over"):
           # (plymouth.debug traces onto VT 1 in this VM, whose kernel has console=tty0; a laptop's VT 1 is empty)

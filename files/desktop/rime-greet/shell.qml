@@ -144,18 +144,27 @@ ShellRoot {
                     }
                 }
             }
+
+            // The login screen has drawn once this window's first frame has
+            // been handed to the compositor (frameSwapped, after the frame was
+            // rendered and committed), not when this client merely started.
+            // rime-plymouth-handover waits for the file to end the splash
+            // keeping its last frame; a login screen that never gets a frame
+            // out never writes it, and the splash then ends plainly after
+            // 20 s, leaving what went wrong on the text console.
+            Connections {
+                target: handover.Window.window
+                enabled: !shell.drawn
+                function onFrameSwapped() {
+                    if (shell.drawn) return
+                    shell.drawn = true
+                    drawnProc.running = true
+                }
+            }
         }
     }
 
-    // The splash's last frame stays on screen until plymouthd exits, and it
-    // exits only when told the login screen has drawn
-    // (rime-plymouth-handover, which waits for this file). By the time this
-    // client runs at all the compositor has committed its own first frame.
-    Timer {
-        interval: 200
-        running: true
-        onTriggered: drawnProc.running = true
-    }
+    property bool drawn: false
     Process {
         id: drawnProc
         command: ["sh", "-c", 'd="${XDG_RUNTIME_DIR:-}"; [ -n "$d" ] && : > "$d/rime-greet-drawn"']
