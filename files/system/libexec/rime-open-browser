@@ -63,11 +63,33 @@ launch_desktop() {
 }
 
 # ── 1. Ask what the default is ──────────────────────────────────────────────
-# xdg-settings is the canonical question and reads the same mimeapps.list chain
-# the desktop uses, so a browser that set itself default from its own settings
-# UI is honoured here.
+# glib first. `gio mime` resolves the http handler through the mimeapps.list
+# chain (the user's file, the desktop-specific <desktop>-mimeapps.list, the
+# system's), which is the resolution `gio launch` below, GTK and the portal's
+# OpenURI use, and it skips an entry whose .desktop no longer exists instead of
+# returning it. One process: 4 ms on a 12th-gen i7, where xdg-settings, a shell
+# script that forks xdg-mime and more, took 30 of the 38 ms between SUPER+W and
+# the browser's exec (measured 2026-12-14). Its first line is
+# `Default application for "<type>": <id>`; LC_ALL=C keeps it untranslated, and
+# anything else (no default, another wording) falls through to xdg-settings.
+#
+# gio only sees applications under XDG_DATA_DIRS, and when the default is not
+# there it answers with another registered handler, not with nothing. A Flatpak
+# browser lives only in the Flatpak export dirs, which /etc/profile.d/flatpak.sh
+# adds for login shells and nothing guarantees for a compositor's keybind, so
+# the export roots desktop_dirs searches are put in front for this one call.
 id=""
-if command -v xdg-settings >/dev/null 2>&1; then
+if command -v gio >/dev/null 2>&1; then
+    line="$(XDG_DATA_DIRS="$HOME/.local/share/flatpak/exports/share:/var/lib/flatpak/exports/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}" \
+            LC_ALL=C gio mime x-scheme-handler/http 2>/dev/null)"
+    line="${line%%$'\n'*}"
+    case "$line" in
+        "Default application for "*": "*.desktop) id="${line##*: }" ;;
+    esac
+fi
+# xdg-settings reads the same chain the slow way, so a browser that set itself
+# default from its own settings UI is honoured even where gio gave no answer.
+if [ -z "$id" ] && command -v xdg-settings >/dev/null 2>&1; then
     id="$(xdg-settings get default-web-browser 2>/dev/null | tr -d '[:space:]')"
 fi
 # Second opinion: the http handler. xdg-settings can come back empty on a
