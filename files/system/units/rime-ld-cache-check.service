@@ -1,0 +1,31 @@
+[Unit]
+Description=Check whether the dynamic linker cache is already current
+Documentation=man:ldconfig(8) man:systemd-sysext(8)
+# Pulled in and ordered by ldconfig.service.d/50-rime-ld-cache.conf, never
+# enabled on its own. It decides one thing: whether everything ldconfig reads
+# (the booted deployment, the merged system extensions, ld.so.conf and any
+# library directory outside /usr) is what it was when the last ldconfig
+# finished, and the cache is the one that ldconfig wrote. Only then does it
+# create /run/rime-ld-cache/unchanged, which skips ldconfig.service for this
+# boot. Any doubt, or a failure of this unit, leaves the flag absent and
+# ldconfig runs as it always did (see /usr/libexec/rime-ld-cache).
+#
+# After the extensions are merged: they are part of what is compared.
+DefaultDependencies=no
+After=local-fs.target systemd-sysext.service
+Before=ldconfig.service sysinit.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/rime-ld-cache check
+# The flag lives here, so it exists only while this unit is active: a failed
+# check, and a soft reboot (which stops every unit but keeps /run), take it
+# away whatever the script did. Kept while active (RemainAfterExit) for
+# ldconfig.service's condition.
+RuntimeDirectory=rime-ld-cache
+RuntimeDirectoryMode=0755
+# Before sysinit.target, so it must never hang the boot; a check that times
+# out has failed, and a failed check means ldconfig runs.
+TimeoutStartSec=15s

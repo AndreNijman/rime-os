@@ -1,0 +1,386 @@
+#!/usr/bin/python3
+# ─────────────────────────────────────────────────────────────────────────────
+#  rime-ld-cache — skip ldconfig at boot when nothing it reads has changed.
+#  Installed to /usr/libexec/rime-ld-cache. `check` runs from
+#  rime-ld-cache-check.service just before ldconfig.service; `record` runs as
+#  ldconfig.service's ExecStartPost (ldconfig.service.d/50-rime-ld-cache.conf).
+#
+#  WHY
+#  ldconfig.service runs when ConditionNeedsUpdate=/etc holds: /usr's mtime is
+#  newer than /etc/.updated. On an image-based machine /usr changes only with a
+#  new deployment, so that should be true once per update. But systemd-sysext
+#  gives the merged /usr a fresh mtime on every merge (sysext.c: "Make sure the
+#  top-level dir has an mtime marking the point we established the merge"), and
+#  a machine with any extension merges at every boot. Measured on a Rime laptop
+#  with system extensions: ldconfig ran on all 8 boots in its journal; 7 of
+#  them booted the same deployment, with the user-package image unchanged, and
+#  spent 0.26-0.63 s each in ldconfig before sysinit.target (3.35 s on the
+#  first boot of the next deployment, which does need it).
+#
+#  WHAT
+#  `check` describes everything the cache is built from and compares it with
+#  the description `record` saved after the last successful ldconfig:
+#    * the booted deployment: the composefs= digest, or the ostree deployment
+#      directory the ostree= argument resolves to (<commit>.<serial>);
+#    * every merged system extension, per hierarchy: its name, image path and
+#      the image file's inode, size, mtime, ctime and birth time;
+#    * /etc/ld.so.conf and every file it includes, by content;
+#    * every library directory those files name (and the built-in ones) that
+#      is NOT inside the read-only /usr, by a listing of names, types, sizes,
+#      mtimes, ctimes and link targets;
+#    * the cache itself, by sha256.
+#  Only when all of it matches does `check` create /run/rime-ld-cache/unchanged,
+#  which the drop-in turns into ConditionPathExists=! on ldconfig.service. The
+#  stock conditions stay, so the unit runs exactly as before whenever the flag
+#  is absent.
+#
+#  FAILS SAFE. Anything not positively proven unchanged leaves the flag absent
+#  and ldconfig runs: no stamp, an unreadable or malformed stamp, an unknown
+#  deployment, a directory or mutable extension (its contents can change with
+#  no change to anything stat can see), a writable layer over /usr (ostree
+#  unlock, bootc usr-overlay), an included file this cannot parse, a userspace
+#  started by a soft reboot (`rime live soft-reboot`: the kernel, its command
+#  line and /run are the first userspace's, the root is the staged deployment),
+#  any error.
+#  A crash of this script also leaves the flag absent, and the flag lives in
+#  the check unit's RuntimeDirectory, so it goes when that unit stops (a soft
+#  reboot stops it) whatever this script did. `record` deletes the old
+#  stamp before it writes a new one, and runs only after ldconfig exited 0.
+#
+#  Not on the NixOS edition, which has no ldconfig.service and no sysext.
+# ─────────────────────────────────────────────────────────────────────────────
+import glob
+import hashlib
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+
+# Overridable for tests/test-rime-ld-cache.sh only. The units run this as root
+# with systemd's clean environment, so nothing outside a test sets these.
+E = os.environ.get
+CMDLINE = E("RIME_LDC_CMDLINE", "/proc/cmdline")
+SYSROOT = E("RIME_LDC_SYSROOT", "/sysroot")
+MOUNTINFO = E("RIME_LDC_MOUNTINFO", "/proc/self/mountinfo")
+ROOT = E("RIME_LDC_ROOT", "")            # prefix for /usr, /opt, /etc, /lib*
+STAMP = E("RIME_LDC_STAMP", "/var/lib/rime/ld-cache.stamp")
+SYSTEMCTL = E("RIME_LDC_SYSTEMCTL", "systemctl")
+FLAG = E("RIME_LDC_FLAG", "/run/rime-ld-cache/unchanged")
+
+HIERARCHIES = ("/usr", "/opt")
+# glibc's built-in search directories on x86_64 (ldconfig -p reads them even
+# with an empty ld.so.conf).
+TRUSTED = ("/lib64", "/usr/lib64", "/lib", "/usr/lib")
+STAMP_MAGIC = "rime-ld-cache-stamp 1"
+
+
+class Unknown(Exception):
+    """A fact the decision needs could not be established: run ldconfig."""
+
+
+def say(msg):
+    print("rime-ld-cache: " + msg, flush=True)
+
+
+def p(path):
+    return ROOT + path
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def deployment():
+    try:
+        args = open(CMDLINE).read().split()
+    except OSError as e:
+        raise Unknown("cannot read the kernel command line: %s" % e)
+    kv = {}
+    for a in args:
+        k, sep, v = a.partition("=")
+        if sep:
+            kv[k] = v
+    if "composefs" in kv:
+        d = kv["composefs"]
+        if not re.fullmatch(r"[0-9a-f]{32,128}", d):
+            raise Unknown("composefs= is not a digest")
+        return "composefs:" + d
+    if "ostree" in kv:
+        target = os.path.realpath(SYSROOT + kv["ostree"])
+        base = os.path.basename(target)
+        if not os.path.isdir(target) or not re.fullmatch(r"[0-9a-f]{64}\.[0-9]+", base):
+            raise Unknown("ostree= does not resolve to a deployment")
+        # `ostree admin unlock --hotfix` keeps a writable /usr across boots and
+        # records it here; the commit then no longer describes /usr.
+        try:
+            origin = open(target + ".origin").read()
+        except OSError as e:
+            raise Unknown("cannot read the deployment's origin: %s" % e)
+        if re.search(r"^\s*unlocked\s*=", origin, re.M):
+            raise Unknown("the deployment is unlocked")
+        return "ostree:" + base
+    raise Unknown("no composefs= or ostree= on the kernel command line")
+
+
+def first_userspace():
+    # A soft reboot keeps the kernel, so /proc/cmdline still names the
+    # deployment the machine booted, while the root may now be the one `rime
+    # live soft-reboot` staged. Only the first userspace of a kernel boot is
+    # described by the command line.
+    try:
+        r = subprocess.run([SYSTEMCTL, "show", "-P", "SoftRebootsCount"],
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise Unknown("cannot ask systemd about soft reboots: %s" % e)
+    n = r.stdout.strip()
+    if r.returncode != 0 or not n.isdigit():
+        raise Unknown("cannot tell whether this userspace came from a soft reboot")
+    if n != "0":
+        raise Unknown("this userspace was started by a soft reboot")
+
+
+def no_writable_usr():
+    # Any overlay with an upper layer on /, /usr or below /usr means /usr can
+    # change without a new deployment (ostree unlock, bootc usr-overlay,
+    # systemd-sysext in mutable mode).
+    try:
+        lines = open(MOUNTINFO).read().splitlines()
+    except OSError as e:
+        raise Unknown("cannot read mountinfo: %s" % e)
+    for line in lines:
+        pre, sep, post = line.partition(" - ")
+        f = pre.split()
+        if not sep or len(f) < 5:
+            raise Unknown("malformed mountinfo line")
+        mp = f[4].replace("\\040", " ")
+        if mp == "/" or mp == "/usr" or mp.startswith("/usr/"):
+            if "upperdir=" in post:
+                raise Unknown("a writable layer is mounted over " + mp)
+
+
+def extensions():
+    out = []
+    for hier in HIERARCHIES:
+        meta = p(hier) + "/.systemd-sysext"
+        if not os.path.lexists(meta):
+            out.append("sysext %s none" % hier)
+            continue
+        try:
+            names = open(meta + "/extensions").read().split()
+            origin = json.load(open(meta + "/origin"))
+        except (OSError, ValueError) as e:
+            raise Unknown("cannot read %s: %s" % (meta, e))
+        mode = (origin.get("mutable") or {}).get("mode")
+        if mode != "no":
+            raise Unknown("%s is merged in mutable mode %r" % (hier, mode))
+        exts = origin.get("extensions")
+        if not isinstance(exts, dict) or sorted(exts) != sorted(names):
+            raise Unknown("%s: the merged extension list and its origin disagree" % hier)
+        out.append("sysext %s %s" % (hier, " ".join(names)))
+        for name in sorted(exts):
+            e = exts[name]
+            path = e.get("path") if isinstance(e, dict) else None
+            if not isinstance(path, str) or not path.startswith("/"):
+                raise Unknown("%s: extension %s has no image path" % (hier, name))
+            try:
+                st = os.stat(p(path))
+            except OSError as err:
+                raise Unknown("extension image %s: %s" % (path, err))
+            if not stat.S_ISREG(st.st_mode):
+                raise Unknown("extension %s is a directory, not an image" % name)
+            handle = (e.get("fileHandle") or {}).get("handle", "")
+            # Not st_dev, and not origin's onMountId: both are numbers the
+            # kernel hands out at mount time and can differ from boot to boot.
+            out.append("ext %s %s %s ino=%d size=%d mtime=%d ctime=%d crtime=%s handle=%s"
+                       % (hier, name, path, st.st_ino, st.st_size, st.st_mtime_ns,
+                          st.st_ctime_ns, e.get("crtime", ""), handle))
+    return out
+
+
+def conf_files_and_dirs():
+    """ld.so.conf and everything it includes, and the directories they name."""
+    files, dirs, seen = [], [], set()
+
+    def read(path):
+        real = os.path.realpath(p(path))
+        if real in seen:
+            return
+        seen.add(real)
+        try:
+            data = open(real, "rb").read()
+        except FileNotFoundError:
+            if path == "/etc/ld.so.conf":
+                files.append("conf %s absent" % path)
+                return
+            raise Unknown("cannot read %s" % path)
+        except OSError as e:
+            raise Unknown("cannot read %s: %s" % (path, e))
+        files.append("conf %s sha256=%s" % (path, hashlib.sha256(data).hexdigest()))
+        for raw in data.decode("utf-8", "replace").splitlines():
+            line = raw.split("#", 1)[0].strip()
+            if not line:
+                continue
+            word, _, rest = line.partition(" ")
+            if word == "include":
+                for pat in rest.split():
+                    if not pat.startswith("/"):
+                        pat = os.path.join(os.path.dirname(path), pat)
+                    for inc in sorted(glob.glob(p(pat))):
+                        read(inc[len(ROOT):] if ROOT else inc)
+            elif word == "hwcap":
+                continue      # obsolete; ignored by glibc's ldconfig
+            else:
+                # Directories, separated as ldconfig separates them; a "=TYPE"
+                # suffix is a legacy annotation on the directory.
+                for d in re.split(r"[\s:,]+", line):
+                    if d:
+                        dirs.append(d.split("=", 1)[0])
+
+    read("/etc/ld.so.conf")
+    return files, dirs
+
+
+def listing(path):
+    """Everything ldconfig reads from one directory, as stat sees it."""
+    h = hashlib.sha256()
+    todo = [path]
+    sub = os.path.join(path, "glibc-hwcaps")
+    if os.path.isdir(sub):
+        todo += sorted(os.path.join(sub, n) for n in os.listdir(sub))
+    for d in todo:
+        for n in sorted(os.listdir(d)):
+            f = os.path.join(d, n)
+            st = os.lstat(f)
+            link = os.readlink(f) if stat.S_ISLNK(st.st_mode) else ""
+            h.update(("%s\0%o\0%d\0%d\0%d\0%s\n" % (f, st.st_mode, st.st_size, st.st_mtime_ns,
+                                                    st.st_ctime_ns, link)).encode())
+    return h.hexdigest()
+
+
+def library_dirs(dirs):
+    out = []
+    usr = os.path.realpath(p("/usr"))
+    for d in list(dirs) + list(TRUSTED):
+        real = os.path.realpath(p(d))
+        # Inside the deployment's /usr (and its merged extensions): described
+        # by the deployment and extension lines already. /usr/local is a
+        # symlink into /var on this layout, so it resolves outside and is
+        # listed below.
+        if real == usr or real.startswith(usr + "/"):
+            out.append("dir %s in-usr" % d)
+        elif not os.path.isdir(real):
+            out.append("dir %s absent" % d)
+        else:
+            try:
+                out.append("dir %s list=%s" % (d, listing(real)))
+            except OSError as e:
+                raise Unknown("cannot list %s: %s" % (d, e))
+    return out
+
+
+def state():
+    first_userspace()
+    no_writable_usr()
+    lines = ["deployment " + deployment()]
+    lines += extensions()
+    files, dirs = conf_files_and_dirs()
+    lines += files
+    lines += library_dirs(dirs)
+    return lines
+
+
+def cache_hash():
+    path = p("/etc/ld.so.cache")
+    try:
+        if os.path.getsize(path) == 0:
+            raise Unknown("/etc/ld.so.cache is empty")
+        return sha256_file(path)
+    except OSError as e:
+        raise Unknown("cannot read /etc/ld.so.cache: %s" % e)
+
+
+def read_stamp():
+    try:
+        text = open(STAMP).read()
+    except FileNotFoundError:
+        raise Unknown("no stamp yet (first boot, or the last ldconfig did not finish)")
+    except OSError as e:
+        raise Unknown("cannot read the stamp: %s" % e)
+    lines = text.split("\n")
+    # Exactly: magic, state lines, "cache <sha256>", "end", "" (the final newline).
+    if (len(lines) < 4 or lines[0] != STAMP_MAGIC or lines[-1] != "" or lines[-2] != "end"
+            or not re.fullmatch(r"cache [0-9a-f]{64}", lines[-3])):
+        raise Unknown("the stamp is malformed")
+    return lines[1:-3], lines[-3][len("cache "):]
+
+
+def remove_flag():
+    try:
+        os.unlink(FLAG)
+    except FileNotFoundError:
+        pass
+
+
+def check():
+    remove_flag()
+    try:
+        old_state, old_cache = read_stamp()
+        now = state()
+        if now != old_state:
+            changed = [l.split(" ", 2)[:2] for l in now if l not in old_state]
+            gone = [l.split(" ", 2)[:2] for l in old_state if l not in now]
+            first = (changed or gone or [["state", "order"]])[0]
+            raise Unknown("changed since the last ldconfig: %s" % " ".join(first))
+        if cache_hash() != old_cache:
+            raise Unknown("/etc/ld.so.cache is not the one the last ldconfig wrote")
+    except Unknown as e:
+        say("ldconfig will run: %s" % e)
+        return 0
+    os.makedirs(os.path.dirname(FLAG), mode=0o755, exist_ok=True)
+    tmp = FLAG + ".tmp"
+    with open(tmp, "w") as f:
+        f.write("unchanged\n")
+    os.replace(tmp, FLAG)
+    say("deployment, extensions and ld.so.conf unchanged; the cache is current, ldconfig skipped")
+    return 0
+
+
+def record():
+    try:
+        os.unlink(STAMP)
+    except FileNotFoundError:
+        pass
+    try:
+        lines = state()
+        cache = cache_hash()
+    except Unknown as e:
+        say("no stamp recorded, ldconfig will run next boot: %s" % e)
+        return 0
+    os.makedirs(os.path.dirname(STAMP), mode=0o755, exist_ok=True)
+    tmp = STAMP + ".tmp"
+    with open(tmp, "w") as f:
+        f.write("\n".join([STAMP_MAGIC] + lines + ["cache " + cache, "end"]) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, STAMP)
+    say("recorded the state this cache was built from")
+    return 0
+
+
+def main(argv):
+    if argv[1:] == ["check"]:
+        return check()
+    if argv[1:] == ["record"]:
+        return record()
+    print("usage: rime-ld-cache check|record", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

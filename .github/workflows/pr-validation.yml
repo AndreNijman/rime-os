@@ -2605,6 +2605,15 @@ jobs:
         if: ${{ !cancelled() }}
         run: ./tests/test-rime-fstrim.sh
 
+      # ldconfig at boot is skipped only when the deployment, the merged
+      # system extensions, ld.so.conf and the cache are all exactly as the
+      # last successful ldconfig left them: update, rollback, rime install /
+      # remove, an image rewritten in place, a missing or corrupt stamp all
+      # run it. Each rule is then broken on purpose and must be caught.
+      - name: Run ldconfig boot-gate assertions
+        if: ${{ !cancelled() }}
+        run: ./tests/test-rime-ld-cache.sh
+
       # The LUKS key-slot enrolment, with cryptsetup and systemd-cryptenroll
       # stubbed: when the TPM step declines after the recovery key went on,
       # the retry it prints must work once the cause is fixed (the full path
@@ -4954,6 +4963,7 @@ jobs:
             tests/test-rime-shell-autostart.sh \
             files/system/libexec/rime-shell-autostart \
             tests/test-rime-fstrim.sh files/system/libexec/rime-fstrim \
+            tests/test-rime-ld-cache.sh \
             tests/test-rime-writeback.sh \
             tests/test-rime-greet-wait-gpu.sh files/system/libexec/rime-greet-wait-gpu \
             tests/test-rime-user-sessions-unit.sh files/scripts/rime-user-sessions-unit \

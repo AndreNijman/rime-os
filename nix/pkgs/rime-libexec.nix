@@ -111,6 +111,9 @@ let
     "rime-session-activate"
     # bootc's /etc/passwd vs /usr/lib/passwd (nss-altfiles) drift; NixOS generates both from one config (users.users).
     "rime-account-ids"
+    # bootc's gate on ldconfig.service (a merged system extension gave /usr a new mtime every boot); NixOS has no
+    # ldconfig.service and no system extensions.
+    "rime-ld-cache"
   ];
 
   # Shipped by another Rime module, which owns the one copy on the system profile (buildEnv picks a winner
