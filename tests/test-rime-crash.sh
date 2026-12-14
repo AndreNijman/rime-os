@@ -470,8 +470,36 @@ fi
 sec "unit shapes"
 pipe_has -x 'After=systemd-pstore.service local-fs.target' "$REC_UNIT" && ok "record runs after systemd-pstore" || bad "record After="
 pipe_has -x 'ConditionDirectoryNotEmpty=/var/lib/systemd/pstore' "$REC_UNIT" && ok "record skipped when the archive is empty" || bad "record condition"
-pipe_has -x 'Before=systemd-user-sessions.service' "$REC_UNIT" && ok "record done before any login (the notice never reads a stale summary)" || bad "record Before="
-pipe_has -F 'before = [ "systemd-user-sessions.service" ];' "$NIXMOD" && ok "the same order on NixOS" || bad "crash.nix before"
+# The login screen does not wait for the record: after a crash it took up to 4 s at boot, and every boot with a
+# non-empty archive held the user-session barrier (and so the greeter) for it.
+if pipe_has -E '^Before=.*(systemd-user-sessions|greetd|display-manager)' "$REC_UNIT"; then
+    bad "record holds logins (Before= the user-session barrier or the greeter)"
+else
+    ok "record does not hold logins"
+fi
+if pipe_has -E '^ *before = .*(systemd-user-sessions|greetd|display-manager)' "$NIXMOD"; then
+    bad "crash.nix: record holds logins"
+else
+    ok "crash.nix: record does not hold logins either"
+fi
+# What keeps the notice from reading an old summary instead: the record starts at basic.target, before any login
+# can, and is ended within its start timeout; the notice runs only OnStartupSec into a session. So the timeout
+# must stay below the notice's delay, on both systems.
+secs() { case "$1" in *min) echo $(( ${1%min} * 60 ));; *s) echo "${1%s}";; *) echo "$1";; esac; }
+rec_to=$(sed -n 's/^TimeoutStartSec=//p' "$REC_UNIT")
+notice_after=$(sed -n 's/^OnStartupSec=//p' "$TIMER")
+nix_rec_to=$(sed -n 's/^ *TimeoutStartSec = "\(.*\)";$/\1/p' "$NIXMOD")
+nix_notice_after=$(sed -n 's/.*OnStartupSec = "\([^"]*\)".*/\1/p' "$NIXMOD")
+if [[ -n "$rec_to" && -n "$notice_after" ]] && (( $(secs "$rec_to") < $(secs "$notice_after") )); then
+    ok "record ends ($rec_to) before the notice runs ($notice_after into a session)"
+else
+    bad "record TimeoutStartSec=$rec_to is not below the notice's OnStartupSec=$notice_after"
+fi
+if [[ -n "$nix_rec_to" && -n "$nix_notice_after" ]] && (( $(secs "$nix_rec_to") < $(secs "$nix_notice_after") )); then
+    ok "the same on NixOS ($nix_rec_to < $nix_notice_after)"
+else
+    bad "crash.nix: TimeoutStartSec=$nix_rec_to is not below OnStartupSec=$nix_notice_after"
+fi
 pipe_has -x 'PrivateNetwork=yes' "$REC_UNIT" && ok "record has no network (never uploads)" || bad "record network"
 pipe_has -x 'WantedBy=multi-user.target' "$REC_UNIT" && ok "record runs at every boot" || bad "record WantedBy"
 pipe_has -x 'WantedBy=timers.target' "$TIMER" && ok "notice timer in the user session" || bad "timer WantedBy"

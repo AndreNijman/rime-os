@@ -45,7 +45,9 @@ reads the same file (`rime.crash.enable`, on by default).
 Two small pieces read the record:
 
 - `rime-crash-record.service` is a root oneshot that runs at every start, after
-  systemd-pstore and before anyone can log in. It writes
+  systemd-pstore. Logins do not wait for it (after a crash it has taken
+  seconds); it is done, or stopped by its 30 s limit, long before the notice
+  runs a minute into a session. It writes
   `/var/lib/rime/crash/last` with these fields: the time, the kernel release,
   the kernel's own panic, `BUG:` or `Oops:` line, and the driver named by the
   backtrace nearest the panic. A slow EFI write can spread one crash over a few

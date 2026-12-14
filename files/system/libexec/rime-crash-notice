@@ -3,7 +3,7 @@
 #  rime-crash-notice — after a kernel crash, say so once.
 #
 #  A USER unit (notify-send needs the session bus). It does no work of its own:
-#  rime-crash-record (root, at boot, before any login) reads the crash record
+#  rime-crash-record (root, at boot, done within 30 s) reads the crash record
 #  and adds a line per crash to /var/lib/rime/crash/history; this only reads
 #  that file.
 #

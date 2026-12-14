@@ -3,7 +3,7 @@
 #   * the kernel arguments of files/system/kargs.d/30-rime-crash.toml, read from that one file (bootc copies it to
 #     /usr/lib/bootc/kargs.d), so the two systems cannot drift: a readable panic screen, a restart 30 s after a
 #     panic, and the panic's log tail kept in EFI variables for systemd-pstore;
-#   * libexec: files/system/units/rime-crash-record.service (root, at boot, before logins: the summary in
+#   * libexec: files/system/units/rime-crash-record.service (root, at boot, not holding logins: the summary in
 #     /var/lib/rime/crash/last that `rime crash` prints, and a line per crash in history) and
 #     rime-crash-notice.{service,timer} (user: one notification per crash, retried when it did not get through).
 #
@@ -45,7 +45,8 @@ in
       description = "Rime OS kernel crash summary";
       documentation = [ "man:rime(1)" ];
       after = [ "systemd-pstore.service" "local-fs.target" ];
-      before = [ "systemd-user-sessions.service" ];
+      # Not before systemd-user-sessions: logins and the greeter do not wait for it (the unit file says why the
+      # notice still never reads an old summary: 30 s limit here, the notice a minute into a session).
       wantedBy = [ "multi-user.target" ];
       unitConfig.ConditionDirectoryNotEmpty = "/var/lib/systemd/pstore";
       serviceConfig = {
