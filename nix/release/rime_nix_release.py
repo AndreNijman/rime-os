@@ -221,14 +221,15 @@ def run(cmd, *, data=None, check=True, env=None, stdout=subprocess.PIPE, quiet=F
     return p
 
 
-def nix_path_info(paths, store=None, recursive=False):
-    """{path: info|None}; info = nar_hash (SRI), nar_size, file_size (binary caches), references, signatures, url."""
+def nix_path_info(paths, store=None, recursive=False, connections=None):
+    """{path: info|None}; info = nar_hash (SRI), nar_size, file_size (binary caches), references, signatures, url.
+    `connections`: Nix's http-connections for this query (its default is 25 at once)."""
     if not paths:
         return {}
     out = {}
     paths = list(paths)
     for i in range(0, len(paths), 500):
-        raw = _path_info_chunk(paths[i:i + 500], store, recursive, out)
+        raw = _path_info_chunk(paths[i:i + 500], store, recursive, out, connections)
         if isinstance(raw, list):  # Nix < 2.19
             raw = {e["path"]: (None if e.get("valid") is False else e) for e in raw}
         for path, info in raw.items():
@@ -249,13 +250,14 @@ def nix_path_info(paths, store=None, recursive=False):
     return out
 
 
-def _path_info_chunk(chunk, store, recursive, out):
+def _path_info_chunk(chunk, store, recursive, out, connections=None):
     """One `nix path-info --json` call. Nix 2.35 does not answer `null` for a path the store lacks: it fails with
     "don't know how to build these paths:" and lists them. Those are recorded as missing (None in `out`) and the
     call is repeated without them; any other failure, or a listed path that was not asked about, is a refusal."""
     chunk = list(chunk)
     while chunk:
         cmd = NIX + ["path-info", "--json"] + FRESH + QUERY_ONLY + (["--store", store] if store else []) \
+            + (["--option", "http-connections", str(connections)] if connections else []) \
             + (["-r"] if recursive else []) + chunk
         p = run(cmd, check=False, quiet=True)
         if p.returncode == 0:
@@ -1159,6 +1161,32 @@ def cmd_merge(a):
         f"Rime-built), {dropped} paths no variant or catalogue app reaches dropped")
 
 
+# GitHub's rate limits (docs: "Rate limits for the REST API"): a primary limit answers 403 or 429 with
+# x-ratelimit-remaining: 0 and x-ratelimit-reset (epoch seconds); a secondary limit answers 403 or 429 with
+# retry-after, or without it and a message naming the secondary rate limit (wait at least a minute, then longer).
+# A 403 that says neither is a real refusal and is never retried. One request waits at most RATE_LIMIT_BUDGET in all.
+RATE_LIMIT_BUDGET = 3600
+RATE_LIMIT_MAX_WAIT = 900
+
+
+def rate_limit_wait(code, headers, body, n, now=None):
+    """Seconds to wait before asking again (the n-th rate-limit retry, from 0), or None: not a rate limit."""
+    if code not in (403, 429):
+        return None
+    get = lambda k: next((v for hk, v in (headers or {}).items() if hk.lower() == k), None)
+    text = (body or b"").decode(errors="replace").lower() if isinstance(body, bytes) else str(body or "").lower()
+    retry_after = get("retry-after")
+    if retry_after is not None and retry_after.strip().isdigit():
+        wait = int(retry_after)
+    elif get("x-ratelimit-remaining") == "0" and (get("x-ratelimit-reset") or "").strip().isdigit():
+        wait = int(get("x-ratelimit-reset")) - int(now if now is not None else time.time()) + 1
+    elif "secondary rate limit" in text or (code == 429 and "rate limit" in text):
+        wait = 60 * 2 ** n
+    else:
+        return None
+    return max(1, min(RATE_LIMIT_MAX_WAIT, wait))
+
+
 class GitHub:
     """The few REST calls the publisher needs (the same ones `gh release create/upload` makes). The base URLs are
     parameters so the stand-in can serve them; production is api.github.com / uploads.github.com / github.com."""
@@ -1185,7 +1213,8 @@ class GitHub:
             h["Content-Type"] = "application/json"
         if length is not None:
             h["Content-Length"] = str(length)
-        for attempt in range(4):
+        attempt, limited, waited = 0, 0, 0
+        while attempt < 4:
             if hasattr(data, "seek"):
                 data.seek(0)
             req = urllib.request.Request(url, data=data, method=method, headers=h)
@@ -1197,13 +1226,23 @@ class GitHub:
                 raw = e.read()
                 if e.code in ok:
                     return e.code, None
+                # A rate limit refuses the request before it is processed (no asset is created), so asking again,
+                # after the wait GitHub names, is safe for uploads too. Its retries do not use up the 5xx ones.
+                wait = rate_limit_wait(e.code, dict(e.headers or {}), raw, limited)
+                if wait is not None and waited + wait <= RATE_LIMIT_BUDGET:
+                    log(f"github: {method} {url.split('?')[0]} rate limited ({e.code}); asking again in {wait} s")
+                    time.sleep(wait)
+                    limited, waited = limited + 1, waited + wait
+                    continue
                 if e.code >= 500 and attempt < 3:
                     time.sleep(2 ** attempt)
+                    attempt += 1
                     continue
                 return e.code, raw[:500]
             except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
                 if attempt < 3:
                     time.sleep(2 ** attempt)
+                    attempt += 1
                     continue
                 raise Refused(f"{method} {url}: {e}")
         raise Refused(f"{method} {url}: no answer")
@@ -1422,10 +1461,24 @@ def http_reachable(url):
     return 200 if code in (200, 206) else code
 
 
+# The pace of the GitHub-backend public check (check_public_github). Its requests at 16 variants (dry run 3: 1990
+# Rime-built paths of 8017): one narinfo GET per Rime path at Pages, one HEAD per distinct NAR URL at github.com
+# (redirected to the asset host), and one narinfo GET per upstream path at cache.nixos.org. Pages answers a burst with
+# 429 (runs 44028935235, 44046948160), so its queries use PAGES_CONNECTIONS at once, not Nix's 25, and a pass that
+# finds the deploy not served yet asks ONE missing path the next time, and the rest only once that one is served: a
+# Pages deploy that takes the whole wait costs one request per pass, not 1990. Passes wait PAGES_RETRY_FIRST seconds,
+# doubled up to PAGES_RETRY_MAX. NAR URLs are asked one at a time, as before, but once per URL, each through
+# http_request (429 and 5xx asked again after 5 to 40 s).
+PAGES_CONNECTIONS = 8
+PAGES_RETRY_FIRST = 20
+PAGES_RETRY_MAX = 120
+
+
 def check_public_github(closure, split, public, keys, upstream, upstream_keys, report=None, wait=0):
     """The GitHub-backend public check, with no credentials: Rime paths from the Pages origin (narinfo bound to
     closure.json, Rime signature, ABSOLUTE URL on another origin that answers), upstream paths from the upstream
-    cache with its key. Pages deploys a push after a delay: the Rime side is retried for up to `wait` seconds."""
+    cache with its key. Pages deploys a push after a delay: the Rime side is retried for up to `wait` seconds, and a
+    path once served as closure.json says is not asked about again."""
     import urllib.parse
     clo = closure if isinstance(closure, dict) else load_json(closure)
     split = split if isinstance(split, dict) else load_json(split)
@@ -1433,42 +1486,59 @@ def check_public_github(closure, split, public, keys, upstream, upstream_keys, r
     base = public.split("?", 1)[0].rstrip("/")
     origin = urllib.parse.urlparse(base).netloc
     deadline = time.time() + wait
+
+    def problems(paths, got):
+        out = {}
+        for p in paths:
+            i = got.get(p)
+            if i is None:
+                out[p] = f"{p}: no narinfo at {public}"
+            elif i["nar_hash"] != clo["paths"][p]["nar_hash"] or i["nar_size"] != clo["paths"][p]["nar_size"] \
+                    or sorted(i["references"]) != sorted(clo["paths"][p]["references"]):
+                out[p] = f"{p}: the public narinfo does not match closure.json"
+            elif not i.get("file_size"):
+                out[p] = f"{p}: the public narinfo has no FileSize"
+        return out
+
+    pub, todo, passes, pause = {}, list(rime), 0, PAGES_RETRY_FIRST
     while True:
         try:
             info = http_get(f"{base}/nix-cache-info")
             if info is None or info.decode(errors="replace") != GH_CACHE_INFO:
                 raise Refused(f"public check: {base}/nix-cache-info is {info!r}, not {GH_CACHE_INFO!r}")
-            pub = nix_path_info(rime, store=public)
-            problems = []
-            for p in rime:
-                i = pub.get(p)
-                if i is None:
-                    problems.append(f"{p}: no narinfo at {public}")
-                elif i["nar_hash"] != clo["paths"][p]["nar_hash"] or i["nar_size"] != clo["paths"][p]["nar_size"] \
-                        or sorted(i["references"]) != sorted(clo["paths"][p]["references"]):
-                    problems.append(f"{p}: the public narinfo does not match closure.json")
-                elif not i.get("file_size"):
-                    problems.append(f"{p}: the public narinfo has no FileSize")
-            if problems:
-                raise Refused("public check: " + "; ".join(problems[:10]))
+            if passes and len(todo) > 1:  # is the deploy served yet? One path says so.
+                bad = problems(todo[:1], nix_path_info(todo[:1], store=public, connections=PAGES_CONNECTIONS))
+                if bad:
+                    raise Refused("public check: " + "; ".join(bad.values()))
+            got = nix_path_info(todo, store=public, connections=PAGES_CONNECTIONS)
+            bad = problems(todo, got)
+            pub.update((p, got[p]) for p in todo if p not in bad)
+            todo = [p for p in todo if p in bad]
+            if bad:
+                raise Refused("public check: " + "; ".join(list(bad.values())[:10]))
             break
         except Refused:
             if time.time() >= deadline:
                 raise
-            log("public check: Pages does not serve the pushed narinfos yet; retrying in 20 s")
-            time.sleep(20)
+            passes += 1
+            log(f"public check: Pages does not serve {len(todo)} of {len(rime)} pushed narinfos yet; "
+                f"asking again in {pause} s")
+            time.sleep(pause)
+            pause = min(PAGES_RETRY_MAX, pause * 2)
     if rime:
         verify_served_signatures(pub, keys, rime, "public check: narinfo signatures")
-    gone = []
+    gone, urls = [], {}
     for path in rime:
         url = pub[path].get("url") or ""
         why = nar_url_problem(url, origin)
         if why:
             gone.append(f"{path}: {why}")
             continue
+        urls.setdefault(url, []).append(path)  # paths with the same contents share one NAR file
+    for url, paths in urls.items():  # one at a time, as before: github.com is not asked for more at once
         code = http_reachable(url)
         if code != 200:
-            gone.append(f"{path}: {url} answered {code}")
+            gone += [f"{path}: {url} answered {code}" for path in paths]
     if gone:
         raise Refused("public check: " + "; ".join(gone[:10]))
     sizes = {p: pub[p]["file_size"] for p in rime}

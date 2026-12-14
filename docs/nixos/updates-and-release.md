@@ -684,6 +684,19 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   refused connection, 429 or 5xx (five tries, 5 s doubling), never on another answer. The GitHub API calls of the
   fill already retried 5xx and connection failures (four tries); `skopeo` and `cosign` calls and the rime-cache push
   (retried only when main moved) are not retried by the tool.
+- **GitHub's rate limits at 16 variants.** The GitHub API and asset-upload calls also wait out a rate limit: a 403 or
+  429 with `retry-after` (waited as given), with `x-ratelimit-remaining: 0` (waited until `x-ratelimit-reset`), or
+  whose message names the secondary rate limit (60 s, doubled). One wait is at most 15 minutes and one request waits
+  at most an hour in all; a 403 that says none of these is a refusal and is returned at once. A rate limit refuses
+  the request before it is processed, so an upload is asked again with the same bytes. The public check's requests,
+  counted for dry run 3's 1990 Rime-built paths of 8017: 1990 narinfo GETs at Pages, one HEAD per distinct NAR URL at
+  github.com (at most 1990; paths with the same contents share one), and 6027 narinfo GETs at cache.nixos.org. Pages
+  answered a burst with 429 before (runs 44028935235, 44046948160), so its narinfos are queried 8 connections at a
+  time instead of Nix's 25. While the push is not served yet, each later pass asks for one missing narinfo and asks
+  for the rest only once that one is served, so a deploy that takes the whole wait costs one request per pass, not
+  1990. Passes wait 20 s, doubled up to 120 s; a narinfo once served as closure.json says is not asked for again. NAR
+  URLs are asked one at a time, as before, once per URL. The wait stays 30 minutes: GitHub stops a Pages deployment after 10, so a longer wait
+  would only delay the refusal of a deploy that failed.
 - **The daily run stops early only for a released pair.** On the schedule, the `variants` job runs
   `rime-nix-release released`: when the pair's manifest verifies, names this pair, carries every variant the flake
   lists and is what `edge` offers, `base` and `checks` are skipped and so is everything after them (the refresh job

@@ -198,6 +198,19 @@ open("mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))
   mutant "one path without its NAR ends every delta" \
     '                return None, "local-nar" if p in staged else "store-nar", f"no NAR of the new path: {e}"' \
     '                raise'
+  mutant "a GitHub rate limit is not waited out" '                if wait is not None and waited + wait <= RATE_LIMIT_BUDGET:' '                if False:'
+  mutant "every 403 is taken for a rate limit" '    else:
+        return None
+    return max(1, min(RATE_LIMIT_MAX_WAIT, wait))' '    else:
+        wait = 60
+    return max(1, min(RATE_LIMIT_MAX_WAIT, wait))'
+  mutant "rate-limit waits without a budget" '                if wait is not None and waited + wait <= RATE_LIMIT_BUDGET:' '                if wait is not None:'
+  mutant "Retry-After ignored" '    if retry_after is not None and retry_after.strip().isdigit():' '    if False:'
+  mutant "a lagging Pages deploy asked for every narinfo each pass" '            if passes and len(todo) > 1:' '            if False:'
+  mutant "a served narinfo asked about again" '            todo = [p for p in todo if p in bad]' '            todo = list(rime)'
+  mutant "Pages passes without backoff" '            pause = min(PAGES_RETRY_MAX, pause * 2)' '            pause = PAGES_RETRY_FIRST'
+  mutant "Pages queried at Nix's 25 connections" '            got = nix_path_info(todo, store=public, connections=PAGES_CONNECTIONS)' '            got = nix_path_info(todo, store=public)'
+  mutant "a shared NAR asked about once per path" '        urls.setdefault(url, []).append(path)' '        urls.setdefault(url + "#" + path, []).append(path)'
   mutant "a broken stage only warns" '    if failed.get("stage-nar"):' '    if False:'
   mutant "a failed delta without its warning" '    if failed:
         # stdout' '    if False:

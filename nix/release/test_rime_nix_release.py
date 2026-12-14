@@ -1986,5 +1986,148 @@ class HttpRetry(unittest.TestCase):
         self.assertEqual(self.run_with([503] * r.HTTP_TRIES, lambda: r.http_status("https://x/y")), (503, 5))
 
 
+class GitHubRateLimit(unittest.TestCase):
+    """GitHub answers a rate limit with 403 or 429; _req waits as told and asks again, a bounded time in all. A 403
+    that names no rate limit is a real refusal and is returned at once."""
+
+    def req(self, answers, method="GET", body=None):
+        import io
+        import urllib.error
+        import urllib.request
+        seen, slept = [], []
+
+        class Resp:
+            status = 200
+
+            def read(self):
+                return b'{"ok": true}'
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def urlopen(req, timeout=None):
+            seen.append(req)
+            a = answers.pop(0)
+            if a == 200:
+                return Resp()
+            code, headers, text = a
+            raise urllib.error.HTTPError("u", code, "x", headers, io.BytesIO(text.encode()))
+        saved = (urllib.request.urlopen, r.time.sleep)
+        urllib.request.urlopen, r.time.sleep = urlopen, slept.append
+        try:
+            gh = r.GitHub("o/n", "t", api="https://api.x", uploads="https://up.x")
+            return gh._req(method, "https://api.x/repos/o/n/releases", body), len(seen), slept
+        finally:
+            urllib.request.urlopen, r.time.sleep = saved
+
+    def test_a_secondary_limit_with_retry_after_waits_that_long(self):
+        got, n, slept = self.req([(403, {"Retry-After": "7"}, '{"message": "You have exceeded a secondary rate limit"}'),
+                                  200])
+        self.assertEqual((got, n, slept), ((200, {"ok": True}), 2, [7]))
+
+    def test_a_429_upload_is_asked_again_with_its_body(self):
+        import io
+        f = io.BytesIO(b"nar bytes")
+        got, n, slept = self.req([(429, {"retry-after": "3"}, "slow down"), 200], method="POST", body=f)
+        self.assertEqual((got[0], n, slept), (200, 2, [3]))
+
+    def test_an_exhausted_primary_limit_waits_until_its_reset(self):
+        import time as t
+        reset = str(int(t.time()) + 42)
+        got, n, slept = self.req([(403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": reset},
+                                   '{"message": "API rate limit exceeded"}'), 200])
+        self.assertEqual((got[0], n), (200, 2))
+        self.assertTrue(40 <= slept[0] <= 44, slept)
+
+    def test_a_secondary_limit_without_headers_backs_off_from_a_minute(self):
+        msg = '{"message": "You have exceeded a secondary rate limit. Please wait a few minutes."}'
+        got, n, slept = self.req([(403, {}, msg), (403, {}, msg), 200])
+        self.assertEqual((got[0], n, slept), (200, 3, [60, 120]))
+
+    def test_a_permission_403_is_not_asked_again(self):
+        got, n, slept = self.req([(403, {"x-ratelimit-remaining": "4999"},
+                                   '{"message": "Resource not accessible by integration"}')])
+        self.assertEqual((got[0], n, slept), (403, 1, []))
+
+    def test_the_rate_limit_waits_are_bounded(self):
+        many = [(429, {"Retry-After": str(r.RATE_LIMIT_MAX_WAIT)}, "")] * 20
+        got, n, slept = self.req(many)
+        self.assertEqual(got[0], 429)
+        self.assertLessEqual(sum(slept), r.RATE_LIMIT_BUDGET)
+        self.assertEqual(n, r.RATE_LIMIT_BUDGET // r.RATE_LIMIT_MAX_WAIT + 1)
+
+    def test_a_wait_longer_than_the_cap_is_cut_to_it(self):
+        self.assertEqual(r.rate_limit_wait(429, {"Retry-After": "86400"}, b"", 0), r.RATE_LIMIT_MAX_WAIT)
+        self.assertIsNone(r.rate_limit_wait(404, {"Retry-After": "5"}, b"", 0))
+
+
+class PublicCheckPace(unittest.TestCase):
+    """check_public_github at the size of 16 variants: what it asks of Pages and github.com while Pages deploys."""
+
+    RIME = 1990  # Rime-built paths of dry run 3 (16 variants)
+
+    def run_check(self, served_at, partial_at=None, wait=1800):
+        paths = [f"/nix/store/{i:032x}-p{i}" for i in range(self.RIME)]
+        clo = {"paths": {p: {"nar_hash": "sha256-" + "A" * 43 + "=", "nar_size": 10, "references": []}
+                         for p in paths}}
+        # two paths per NAR file: identical contents share one name
+        url = {p: f"https://github.com/o/n/releases/download/r/{i // 2:052d}.nar.zst" for i, p in enumerate(paths)}
+        clock, asked, heads, conns, slept = [0.0], [], [], set(), []
+
+        def path_info(ps, store=None, recursive=False, connections=None):
+            asked.extend(ps)
+            conns.add(connections)
+            half = set(paths[: len(paths) // 2])
+            def served(p):
+                return clock[0] >= served_at or (partial_at is not None and clock[0] >= partial_at and p in half)
+            return {p: ({"nar_hash": clo["paths"][p]["nar_hash"], "nar_size": 10, "references": [],
+                         "file_size": 9, "url": url[p], "signatures": []} if served(p) else None) for p in ps}
+
+        def sleep(t):
+            slept.append(t)
+            clock[0] += t
+        saved = (r.nix_path_info, r.http_get, r.http_reachable, r.verify_served_signatures, r.time.sleep, r.time.time)
+        r.nix_path_info, r.http_get = path_info, (lambda u: r.GH_CACHE_INFO.encode())
+        r.http_reachable = lambda u: heads.append(u) or 200
+        r.verify_served_signatures = lambda *a: None
+        r.time.sleep, r.time.time = sleep, (lambda: clock[0])
+        self.counts = (asked, slept)
+        try:
+            sizes = r.check_public_github(clo, {"rime": paths, "upstream": []}, "https://cache.x", ["k:x"], None, None,
+                                          wait=wait)
+        finally:
+            (r.nix_path_info, r.http_get, r.http_reachable, r.verify_served_signatures, r.time.sleep,
+             r.time.time) = saved
+        return sizes, asked, heads, conns, slept
+
+    def test_a_slow_deploy_costs_one_narinfo_per_pass(self):
+        sizes, asked, heads, conns, slept = self.run_check(served_at=600)
+        self.assertEqual(len(sizes), self.RIME)
+        passes = len(slept)
+        self.assertEqual(slept[:5], [20, 40, 80, 120, 120])
+        # first pass: every path; each later pass: one path, then (once served) the rest
+        self.assertLessEqual(len(asked), 2 * self.RIME + passes, f"{len(asked)} narinfo requests in {passes} passes")
+        self.assertEqual(conns, {r.PAGES_CONNECTIONS})
+        self.assertLessEqual(r.PAGES_CONNECTIONS, 8)
+        self.assertEqual(len(heads), self.RIME // 2, "one HEAD per NAR file, not per path")
+
+    def test_a_path_once_served_is_not_asked_again(self):
+        sizes, asked, _, _, slept = self.run_check(served_at=300, partial_at=0)
+        self.assertEqual(len(sizes), self.RIME)
+        half = self.RIME // 2
+        self.assertLessEqual(len(asked), self.RIME + half + len(slept))
+
+    def test_a_deploy_never_served_ends_at_the_wait(self):
+        with self.assertRaisesRegex(r.Refused, "no narinfo at"):
+            self.run_check(served_at=10 ** 9, wait=1800)
+        asked, slept = self.counts
+        self.assertGreaterEqual(sum(slept), 1800)
+        self.assertLessEqual(sum(slept), 1800 + r.PAGES_RETRY_MAX)
+        self.assertEqual(len(asked), self.RIME + len(slept), "a pass while Pages lags asks one narinfo")
+
+
 if __name__ == "__main__":
     unittest.main()
