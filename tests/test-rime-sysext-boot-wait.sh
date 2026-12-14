@@ -61,6 +61,20 @@ if grep -E '^(Before|RequiredBy|Requires)=' "$UNIT" | grep -E '(multi-user|graph
 else
     ok "no boot target is ordered after or requires the rebuild"
 fi
+
+# The rebuild runs inside the user's first minutes (7 minutes on 2026-12-12)
+# and must yield the CPU to the desktop: Nice=19 under SCHED_BATCH. Not
+# SCHED_IDLE (the unit holds the package lock; idle's share, weight 3, barely
+# advances behind a compile). Each key is read as systemd reads it: the LAST
+# assignment wins.
+last_val() { sed -n "s/^$1=//p" "$UNIT" | tail -n 1; }
+nice="$(last_val Nice)" pol="$(last_val CPUSchedulingPolicy)" io="$(last_val IOSchedulingClass)"
+if [ "$nice" = 19 ] && [ "$pol" = batch ] && [ "$io" = idle ]; then
+    ok "the rebuild runs at Nice=19, CPUSchedulingPolicy=batch, IOSchedulingClass=idle"
+else
+    bad "the rebuild runs at Nice=19, CPUSchedulingPolicy=batch, IOSchedulingClass=idle" \
+        "Nice=$nice CPUSchedulingPolicy=$pol IOSchedulingClass=$io"
+fi
 # The same thing measured on a real systemd, when an image with one is named
 # (RIME_SYSEXT_BOOT_IMAGE, e.g. a Rime image): the unit, its ExecStart a 45 s
 # sleep, is booted in a container and the three targets must be active while

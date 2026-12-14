@@ -60,8 +60,15 @@ TimeoutStartSec=infinity
 RuntimeDirectory=rime-pkg
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
-# This is background maintenance competing with a desktop that is starting up.
-Nice=10
+# This is background maintenance competing with a desktop that is starting up:
+# on 2026-12-12 a rebuild ran for the first 7 minutes of the session, at Nice=10.
+# Nice=19 and SCHED_BATCH: the lowest normal priority, and no wakeup preemption
+# of the desktop. Not CPUSchedulingPolicy=idle like rime-store-compact: SCHED_IDLE
+# gets the scheduler's smallest share (weight 3, a fifth of Nice=19's 15), so
+# behind a compile on every core it barely advances, and this unit holds the
+# package lock (`rime install` is refused) for as long as it runs.
+Nice=19
+CPUSchedulingPolicy=batch
 IOSchedulingClass=idle
 
 [Install]
