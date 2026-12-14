@@ -89,6 +89,47 @@ pub fn render(c: &Crash, record_exists: bool) -> String {
     out
 }
 
+/// The unit that writes the summary. Logins do not wait for it, so `rime crash` can run while it is still
+/// writing this boot's: `systemctl is-active` says "activating" while the oneshot runs.
+const RECORDER: &str = "rime-crash-record.service";
+
+/// Said first while the recorder runs: what is printed below it may be an older crash.
+pub const PENDING: &str =
+    "A crash record from this start is still being summarised: what follows may be an older crash. Run `rime crash` again in a few seconds.";
+
+fn recorder_running() -> bool {
+    std::process::Command::new("systemctl")
+        .args(["--system", "is-active", RECORDER])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "activating")
+        .unwrap_or(false)
+}
+
+/// What `rime crash` prints. `pending`: the recorder is still writing this boot's summary.
+pub fn report(crash: Option<&Crash>, record_exists: bool, pending: bool, json_out: bool) -> String {
+    if json_out {
+        let c = crash.map(|c| {
+            json!({
+                "id": c.id, "kind": c.kind, "time": c.time, "kernel": c.kernel,
+                "reason": c.reason, "module": c.module, "record": c.record,
+                "record_exists": record_exists,
+            })
+        });
+        return format!("{}\n", json!({ "crash": c, "pending": pending }));
+    }
+    let mut out = String::new();
+    if pending {
+        out.push_str(PENDING);
+        out.push('\n');
+    }
+    match crash {
+        None if pending => out.push_str("No earlier kernel crash recorded on this machine.\n"),
+        None => out.push_str("No kernel crash recorded on this machine.\n"),
+        Some(c) => out.push_str(&render(c, record_exists)),
+    }
+    out
+}
+
 pub fn main(json_out: bool) -> i32 {
     let path = std::env::var("RIME_CRASH_LAST").unwrap_or_else(|_| LAST.to_string());
     let crash = match std::fs::read_to_string(&path) {
@@ -99,30 +140,10 @@ pub fn main(json_out: bool) -> i32 {
             return 1;
         }
     };
-    match crash {
-        None => {
-            if json_out {
-                println!("{}", json!({ "crash": null }));
-            } else {
-                println!("No kernel crash recorded on this machine.");
-            }
-        }
-        Some(c) => {
-            let exists = !c.record.is_empty() && Path::new(&c.record).exists();
-            if json_out {
-                let v = json!({
-                    "crash": {
-                        "id": c.id, "kind": c.kind, "time": c.time, "kernel": c.kernel,
-                        "reason": c.reason, "module": c.module, "record": c.record,
-                        "record_exists": exists,
-                    }
-                });
-                println!("{v}");
-            } else {
-                print!("{}", render(&c, exists));
-            }
-        }
-    }
+    let exists = crash
+        .as_ref()
+        .is_some_and(|c| !c.record.is_empty() && Path::new(&c.record).exists());
+    print!("{}", report(crash.as_ref(), exists, recorder_running(), json_out));
     0
 }
 
@@ -178,5 +199,34 @@ record=/var/lib/systemd/pstore/17635/dmesg.txt\nboot_id=abc\n";
         let r = render(&c, false);
         assert!(r.starts_with("Last kernel error recorded"), "{r}");
         assert!(!r.contains("Driver"), "{r}");
+    }
+
+    #[test]
+    fn while_the_recorder_runs_the_report_says_so_first() {
+        let c = parse(SAMPLE).unwrap();
+        let r = report(Some(&c), true, true, false);
+        assert!(r.starts_with(PENDING), "{r}");
+        assert!(r.contains("Last kernel crash (the machine restarted)"), "{r}");
+        assert!(report(None, false, true, false).contains("still being summarised"));
+        assert!(report(None, false, true, false).contains("No earlier kernel crash"));
+    }
+
+    #[test]
+    fn with_the_recorder_done_nothing_is_said_about_it() {
+        let c = parse(SAMPLE).unwrap();
+        assert!(!report(Some(&c), true, false, false).contains("still being summarised"));
+        assert_eq!(report(None, false, false, false), "No kernel crash recorded on this machine.\n");
+    }
+
+    #[test]
+    fn the_json_says_whether_a_summary_is_pending() {
+        let c = parse(SAMPLE).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&report(Some(&c), false, true, true)).unwrap();
+        assert_eq!(v["pending"], true);
+        assert_eq!(v["crash"]["kind"], "panic");
+        assert_eq!(v["crash"]["record_exists"], false);
+        let v: serde_json::Value = serde_json::from_str(&report(None, false, false, true)).unwrap();
+        assert_eq!(v["pending"], false);
+        assert!(v["crash"].is_null());
     }
 }

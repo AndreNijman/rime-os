@@ -27,7 +27,10 @@ rime crash --json   # the same, for scripts
 ```
 
 `rime crash` needs no root and changes nothing. Nothing is sent anywhere. The
-record stays on the machine, and systemd removes it after 14 days.
+record stays on the machine, and systemd removes it after 14 days. In the
+seconds after a crash restart, while the summary is still being written (logins
+do not wait for it), `rime crash` says so first: what it prints below may be an
+older crash (`"pending": true` in the JSON).
 
 ## What is set, and where
 
