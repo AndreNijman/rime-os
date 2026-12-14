@@ -205,6 +205,16 @@ cases() {
     sed -i '1s| / / ro,relatime | / / rw,relatime |' "$WORK/mountinfo"
     expect "a read-write root (the /usr under the sysext overlay)" run
     sed -i '1s| / / rw,relatime | / / ro,relatime |' "$WORK/mountinfo"; expect "read-only again" skip
+    # /var not mounted yet (measured in a lab boot: an ordering cycle broke
+    # local-fs.target and the check ran before var.mount). Nothing is stamped
+    # then either.
+    sed -i '/ \/var rw,/d' "$WORK/mountinfo"
+    expect "/var not mounted yet" run
+    rm -f "$WORK/var/lib/rime/ld-cache.stamp"; ldconfig_boot
+    if [[ -e "$WORK/var/lib/rime/ld-cache.stamp" ]]; then bad "no stamp is written before /var is mounted"
+    else ok "no stamp is written before /var is mounted"; fi
+    printf '61 22 0:53 / /var rw,relatime shared:31 - btrfs /dev/mapper/root rw,seclabel,compress=zstd:1,subvol=/var\n' >> "$WORK/mountinfo"
+    ldconfig_boot; expect "/var mounted again" skip
 
     sec "ld.so.conf and the cache"
     printf '/opt/vendor/lib\n' > "$R/etc/ld.so.conf.d/vendor.conf"; expect "a new ld.so.conf.d file" run
@@ -414,6 +424,7 @@ run_mutants() {
     mutant "mutable mode accepted" "extensions merged in mutable mode" 'if mode != "no":' 'if False:'
     mutant "unlocked deployment accepted" "deployment unlocked" 'if re.search(r"^\s*unlocked\s*=", origin, re.M):' 'if False:'
     mutant "writable /usr overlay accepted" "a writable overlay on /usr" 'if "upperdir=" in post:' 'if False:'
+    mutant "/var not required" "/var not mounted yet" '        raise Unknown("/var is not mounted yet")' '        pass'
     mutant "read-write mounts accepted" "a read-write bind mount under /usr" 'if "ro" not in f[5].split(","):' 'if False:'
     mutant "included ld.so.conf.d files not followed" "a new ld.so.conf.d file" '                        read(inc[len(ROOT):] if ROOT else inc)' '                        pass'
     mutant "include split on a space only" "a tab-separated include, unchanged" '            parts = line.split(None, 1)' '            parts = line.split(" ", 1)'
