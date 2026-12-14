@@ -205,11 +205,47 @@ if PYTHONDONTWRITEBYTECODE=1 RIME_NIXOS_MOVE_PROG="$MOVE" python3 -I -W error::R
 else
     bad "rime-nixos-move unit suite" "$(tail -n 20 "$W/move.log")"
 fi
+# Where `rime update` runs it: after the halt (§26 stop), the signature gate
+# (§27) and the rollout ramp, never during the APEX rename. Read from the
+# source because each of those reads the machine: a halt published to stop a
+# bad release has to stop the move as well, and a move placed above the halt
+# would run on every machine the halt was meant to hold.
+order="$(python3 -I - "$REPO/rimed/rime/src/ops.rs" <<'PY'
+import re, sys
+src = open(sys.argv[1]).read()
+body = src[src.index("pub fn update(opts: UpdateOptions) -> i32 {"):]
+body = body[:body.index("\n}\n")]
+at = {k: body.find(k) for k in ("crate::channel::halt_reason()", "trust_gate(opts.allow_unverified, target",
+                                "crate::channel::rollout_hold()", "crate::nixos_bridge::automatic_move()",
+                                "crate::live::update(")}
+missing = [k for k, v in at.items() if v < 0]
+if missing:
+    print("missing: " + ", ".join(missing)); sys.exit()
+move = at["crate::nixos_bridge::automatic_move()"]
+cond = body[body.rfind("if ", 0, move):move]
+problems = [k for k in ("crate::channel::halt_reason()", "trust_gate(opts.allow_unverified, target",
+                        "crate::channel::rollout_hold()") if at[k] > move]
+if at["crate::live::update("] < move:
+    problems.append("the bootc update runs before the move")
+if "target.is_none()" not in cond:
+    problems.append("the move is not held during the rename (target.is_none())")
+print("; ".join(problems) if problems else "ok")
+PY
+)"
+[[ $order == ok ]] && ok "rime update runs the move after the halt, the signature gate and the ramp, never during the rename" \
+    || bad "where rime update runs the move" "$order"
 # Nothing but `rime update` (as root) runs it: no unit, timer or path unit may.
 if grep -rlF 'rime-nixos-move' "$REPO/files/system/units" "$REPO/files/system/systemd" 2>/dev/null | pipe_has .; then
     bad "a unit runs rime-nixos-move" "$(grep -rlF 'rime-nixos-move' "$REPO/files/system/units" "$REPO/files/system/systemd")"
 else
     ok "no systemd unit runs the automatic move"
+fi
+# ...and none runs `rime update` itself, which is how the move would start in
+# the background on a machine whose owner never asked for an update.
+if grep -rhE '^\s*Exec[A-Za-z]*=.*(/rime|[ =]rime) +update\b' "$REPO/files/system/units" "$REPO/files/system/systemd" 2>/dev/null | pipe_has .; then
+    bad "a unit runs rime update" "$(grep -rnE '^\s*Exec[A-Za-z]*=.*(/rime|[ =]rime) +update\b' "$REPO/files/system/units" "$REPO/files/system/systemd")"
+else
+    ok "no systemd unit runs rime update"
 fi
 
 # ── 2. the update timer ─────────────────────────────────────────────────────

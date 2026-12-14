@@ -128,8 +128,9 @@ ctl = json.load(open(os.environ["FAKE_BRIDGE_CTL"]))
 with open(os.environ["FAKE_BRIDGE_LOG"], "a") as f:
     f.write(json.dumps(sys.argv[1:]) + "\n")
 if sys.argv[1] == "check":
-    print(json.dumps({"refusals": ctl.get("refusals", []), "space": ctl.get("space")}))
-    sys.exit(3 if ctl.get("refusals") else 0)
+    refusals = ctl.get("payload_refusals" if "--payload" in sys.argv else "refusals", [])
+    print(json.dumps({"refusals": refusals, "space": ctl.get("space")}))
+    sys.exit(3 if refusals else 0)
 if sys.argv[1] == "start":
     d = sys.argv[sys.argv.index("--payload") + 1]
     with open(os.environ["FAKE_BRIDGE_LOG"] + ".files", "w") as f:
@@ -158,6 +159,7 @@ class Base(unittest.TestCase):
         m.TRIES = 2
         m.time.sleep = lambda s: None
         m.is_root = lambda: True
+        m.bootc_newer = lambda: None
         self.made = []
 
         def make():   # btrfs subvolume create, as a directory
@@ -336,13 +338,67 @@ class Refusals(Base):
         self.assertEqual(self.run_move(), self.m.EXIT_MOVED)
 
 
+class Bootc(Base):
+    def fake_bootc(self, status, check_rc=0):
+        d = os.path.join(self.t, "bin")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "bootc"), "w") as f:
+            f.write("#!/bin/sh\n"
+                    f'[ "$1" = upgrade ] && {{ echo "$*" >> {self.t}/bootc.calls; exit {check_rc}; }}\n'
+                    f"cat <<'J'\n{json.dumps(status)}\nJ\n")
+        os.chmod(os.path.join(d, "bootc"), 0o755)
+        self.path = os.environ["PATH"]
+        os.environ["PATH"] = d + ":" + self.path
+        self.m.bootc_newer = load().bootc_newer
+
+    def tearDown(self):
+        if hasattr(self, "path"):
+            os.environ["PATH"] = self.path
+        super().tearDown()
+
+    def booted(self, current, cached=None, staged=None):
+        b = {"image": {"imageDigest": current}}
+        if cached:
+            b["cachedUpdate"] = {"imageDigest": cached}
+        return {"status": {"booted": b, "staged": staged}}
+
+    def test_a_staged_update_comes_first(self):
+        self.gate()
+        self.fake_bootc(self.booted("sha256:a", staged={"image": {"imageDigest": "sha256:b"}}))
+        self.assertEqual(self.run_move(), self.m.EXIT_REFUSED)
+        self.assertIn("REFUSED [bootc-first]", self.out)
+        self.assertEqual(self.bridge_calls(), [])
+        self.assertEqual(self.reg.calls, [])
+        self.assertEqual(self.attempt()["result"], "deferred")
+
+    def test_a_newer_image_comes_first(self):
+        self.gate()
+        self.fake_bootc(self.booted("sha256:a", cached="sha256:b"))
+        self.assertEqual(self.run_move(), self.m.EXIT_REFUSED)
+        self.assertIn("a newer Rime OS image", self.out)
+        self.assertEqual(self.bridge_calls(), [])
+        with open(os.path.join(self.t, "bootc.calls")) as f:
+            self.assertIn("upgrade --check", f.read())
+
+    def test_current_or_unanswerable_bootc_lets_the_move_run(self):
+        self.gate()
+        self.fake_bootc(self.booted("sha256:a", cached="sha256:a"))
+        self.assertEqual(self.run_move(), self.m.EXIT_MOVED, self.out)
+        os.environ["PATH"] = self.path
+        shutil.rmtree(self.m.START_RECORD.rsplit("/", 1)[0])
+        os.unlink(os.path.join(self.m.ATTEMPT_DIR, "attempt.json"))
+        self.fake_bootc({"not": "bootc"}, check_rc=1)
+        self.assertEqual(self.run_move(), self.m.EXIT_MOVED, self.out)
+
+
 class Download(Base):
     def test_the_whole_move(self):
         self.gate()
         self.assertEqual(self.run_move(), self.m.EXIT_MOVED, self.out)
         calls = self.bridge_calls()
         self.assertEqual(calls[0], ["check", "--json"])
-        self.assertEqual(calls[1], ["start", "--payload", self.m.DOWNLOAD, "--yes"])
+        self.assertEqual(calls[1], ["check", "--json", "--payload", self.m.DOWNLOAD])
+        self.assertEqual(calls[2], ["start", "--payload", self.m.DOWNLOAD, "--yes"])
         # start saw exactly the five files under their titles, byte for byte (the bridge checks the signature)
         self.assertEqual(jload(self.log + ".files"), sorted(FILES))
         self.assertFalse(os.path.exists(self.m.DOWNLOAD), "the download is removed after start")
@@ -438,6 +494,93 @@ class Download(Base):
         self.gate()
         self.control(start_rc=0, space={"data_avail": 100 * GB, "data_need": 20 * GB})
         self.assertEqual(self.run_move(), self.m.EXIT_MOVED)
+
+    def test_a_refusal_after_the_download_is_retried(self):
+        self.gate()
+        self.control(payload_refusals=[{"name": "free-space", "text": "not enough"}],
+                     space={"data_avail": 100 * GB, "data_need": 20 * GB})
+        self.assertEqual(self.run_move(), self.m.EXIT_REFUSED)
+        self.assertIn("REFUSED [free-space]", self.out)
+        self.assertNotIn("start", [c[0] for c in self.bridge_calls()])
+        self.assertEqual(self.attempt()["result"], "refused")
+        self.assertFalse(os.path.exists(self.m.DOWNLOAD), "a space refusal gives the download's space back")
+        self.control(space={"data_avail": 100 * GB, "data_need": 20 * GB})
+        self.assertEqual(self.run_move(), self.m.EXIT_MOVED, self.out)
+
+    def test_a_bad_signature_after_the_download_keeps_the_download(self):
+        self.gate()
+        self.control(payload_refusals=[{"name": "payload-signature", "text": "untrusted key"}],
+                     space={"data_avail": 100 * GB, "data_need": 20 * GB})
+        self.assertEqual(self.run_move(), self.m.EXIT_REFUSED)
+        self.assertIn("REFUSED [payload-signature]", self.out)
+        self.assertNotIn("start", [c[0] for c in self.bridge_calls()])
+
+    def test_a_start_that_refuses_after_a_clean_check_is_not_retried(self):
+        self.gate()
+        self.control(start_rc=3, space={"data_avail": 100 * GB, "data_need": 20 * GB})
+        self.assertEqual(self.run_move(), self.m.EXIT_FAILED)
+        self.assertEqual(self.attempt()["result"], "failed")
+
+    def test_an_undone_move_is_not_redone_with_the_same_payload(self):
+        self.gate()
+        self.assertEqual(self.run_move(), self.m.EXIT_MOVED)
+        # `rime migrate undo` (or the fallback) marks the record rolled back
+        with open(self.m.START_RECORD, "w") as f:
+            json.dump({"failed": "undo", "steps": ["done", "rolled back"]}, f)
+        n = len(self.bridge_calls())
+        self.assertEqual(self.run_move(), self.m.EXIT_REFUSED)
+        self.assertIn("then undone", self.out)
+        self.assertEqual(len(self.bridge_calls()), n)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(self.m.main(["status"]), self.m.EXIT_REFUSED)
+        self.assertIn("undone", out.getvalue())
+
+    def test_offline_is_a_named_deferral_not_a_traceback(self):
+        self.gate()
+        import urllib.error
+        import http.client
+        for exc in (urllib.error.URLError("[Errno -3] Temporary failure in name resolution"),
+                    ConnectionRefusedError(111, "Connection refused"), TimeoutError("timed out"),
+                    http.client.RemoteDisconnected("closed"), http.client.BadStatusLine("garbage")):
+            def opener(url, headers, exc=exc):
+                raise exc
+            self.m.OPENER = opener
+            self.assertEqual(self.run_move(), self.m.EXIT_REFUSED, exc)
+            self.assertIn("REFUSED [payload-unreachable]", self.out)
+            self.assertEqual(self.attempt()["result"], "deferred")
+
+    def test_a_connection_lost_mid_blob_is_retried(self):
+        self.gate()
+        store = FILES["store.tar.zst"]
+        real = self.reg
+
+        def opener(url, headers):
+            if url.startswith("https://cdn.test/") and url.endswith(sha(store)) and not headers.get("Range"):
+                st, h, body = real(url, headers)
+
+                class Broken:
+                    def read(self, n=-1, _b=body):
+                        if _b.tell() > 50_000:
+                            raise http.client.IncompleteRead(b"")
+                        return _b.read(min(n, 50_001 - _b.tell()))
+                return st, h, Broken()
+            return real(url, headers)
+        import http.client
+        self.m.OPENER = opener
+        self.assertEqual(self.run_move(), self.m.EXIT_MOVED, self.out)
+
+    def test_a_bad_token_answer_is_named(self):
+        self.gate()
+        real = self.reg
+
+        def opener(url, headers):
+            if url.startswith("https://reg.test/token"):
+                return 200, Hdrs(), io.BytesIO(b"<html>captive portal</html>")
+            return real(url, headers)
+        self.m.OPENER = opener
+        self.assertEqual(self.run_move(), self.m.EXIT_REFUSED)
+        self.assertIn("REFUSED [registry-auth]", self.out)
 
     def test_status_names_what_the_next_update_does(self):
         self.gate()

@@ -266,8 +266,11 @@ With `"automatic": true`, `"payload"` must name the payload by digest
 machine installs the payload that was tested. The program then, in order:
 
 1. leaves a machine whose move has already started to the verb guard above, and
-   does not retry, on its own, a start that failed for the same payload;
-2. defers on battery power (a laptop with no charger online);
+   does not retry, on its own, a start that failed or a move that was undone for
+   the same payload;
+2. defers while bootc has an update staged or a newer image published (the
+   machine takes that image first, so a release with the gate off again stops
+   the move), and on battery power (a laptop with no charger online);
 3. runs `rime-migrate check` and stops at the first refusal, by name, before
    anything is downloaded;
 4. counts the download on top of the space `start` needs;
@@ -275,8 +278,14 @@ machine installs the payload that was tested. The program then, in order:
    subvolume of its own (`/var/tmp/rime-nixos-move`), resuming an interrupted
    download at the next `rime update`, and checks every file against the digest
    the manifest names and the manifest against the gate's digest;
-6. runs `rime-migrate start --payload … --yes`, which checks the signature
-   itself, and deletes the download.
+6. runs `rime-migrate check --payload …` again (the signature, and any refusal
+   the download itself caused), then `rime-migrate start --payload … --yes`,
+   and deletes the download.
+
+`rime update` runs it after the §26 stop, the §27 signature gate and the
+rollout ramp, and not while the machine is being renamed from APEX, so a
+published halt stops the move and the ramp paces it. An offline machine gets a
+named deferral (`payload-unreachable`), not an error.
 
 Only a start that completed stops the bootc update. Every other outcome (off,
 refused, deferred, failed) prints why and what to do, and the ordinary bootc

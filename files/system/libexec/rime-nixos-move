@@ -38,6 +38,7 @@ or deferred (the bootc update goes ahead), 4 failed (the bootc update goes ahead
 """
 import datetime
 import hashlib
+from http.client import HTTPException
 import json
 import os
 import re
@@ -65,6 +66,8 @@ MANIFEST_MAX = 1 << 20
 SPACE_MARGIN = 1 << 30      # on top of the download and start's own need
 CHUNK = 1 << 20
 TRIES = 4
+# Stops that say "not now" rather than "not this machine as it is".
+DEFERRALS = ("on-battery", "download-interrupted", "payload-unreachable", "bootc-first")
 # Set by tests to a function that answers instead of the network; None in the product.
 OPENER = None
 
@@ -185,9 +188,9 @@ def on_battery():
 
 # ── the bridge ───────────────────────────────────────────────────────────────────────────────────────────────────
 
-def bridge_check():
-    """`rime-migrate check --json`: (refusals [(name, text)], space plan or None)."""
-    r = subprocess.run([BRIDGE, "check", "--json"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+def bridge_check(extra=()):
+    """`rime-migrate check --json [extra]`: (refusals [(name, text)], space plan or None)."""
+    r = subprocess.run([BRIDGE, "check", "--json", *extra], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
         out = json.loads(r.stdout)
     except ValueError:
@@ -211,6 +214,29 @@ def space_after_download(space, download_bytes):
     return None
 
 
+# ── bootc ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def bootc_newer():
+    """Why the bootc update must come first, or None. An update already staged (it would finalize on top of the move
+    at the next shutdown), or a newer image in the registry: that image may carry a newer bridge, a newer gate or the
+    gate switched off again, so a machine always takes it before it moves (shipping a gate-off image is how the move
+    is stopped). When bootc cannot answer (offline, an origin it cannot reach) nothing is known to be newer."""
+    subprocess.run(["bootc", "upgrade", "--check"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    r = subprocess.run(["bootc", "status", "--json"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    try:
+        st = (json.loads(r.stdout) or {}).get("status") or {}
+    except ValueError:
+        return None
+    if st.get("staged"):
+        return "an update is already staged: restart into it, then run the update again"
+    booted = st.get("booted") or {}
+    cached = (booted.get("cachedUpdate") or {}).get("imageDigest")
+    current = (booted.get("image") or {}).get("imageDigest")
+    if cached and current and cached != current:
+        return "a newer Rime OS image is available: this update installs it, and the move follows after a restart"
+    return None
+
+
 # ── the download (OCI distribution API, anonymous pull) ──────────────────────────────────────────────────────────
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -221,15 +247,18 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 def http(url, headers=None, timeout=60):
     """(status, headers, response) without following redirects; a redirect is returned, not followed, so the
     registry token never travels to the blob store it redirects to."""
-    if OPENER is not None:
-        return OPENER(url, headers or {})
-    req = urllib.request.Request(url, headers=headers or {})
-    opener = urllib.request.build_opener(NoRedirect)
     try:
-        resp = opener.open(req, timeout=timeout)
+        if OPENER is not None:
+            return OPENER(url, headers or {})
+        req = urllib.request.Request(url, headers=headers or {})
+        resp = urllib.request.build_opener(NoRedirect).open(req, timeout=timeout)
         return resp.status, resp.headers, resp
     except urllib.error.HTTPError as e:
         return e.code, e.headers, e
+    except (urllib.error.URLError, HTTPException, OSError) as e:
+        # DNS, refused connection, TLS, timeout: one kind of failure for the callers (OSError), retried by blob()
+        # and a named deferral everywhere else.
+        raise OSError(f"{urllib.parse.urlsplit(url).netloc}: {getattr(e, 'reason', e)}") from e
 
 
 def bearer(challenge):
@@ -264,7 +293,12 @@ class Registry:
             ts, _, tr = http(turl, {})
             if ts != 200:
                 raise Stop("registry-auth", f"{self.host} refused an anonymous token ({ts})")
-            body = json.loads(tr.read(1 << 16))
+            try:
+                body = json.loads(tr.read(1 << 16))
+            except (ValueError, HTTPException) as e:
+                raise Stop("registry-auth", f"{self.host} answered the token request with something else ({e})")
+            if not isinstance(body, dict):
+                raise Stop("registry-auth", f"{self.host} answered the token request with something else")
             self.token = body.get("token") or body.get("access_token")
             if not self.token:
                 raise Stop("registry-auth", f"{self.host} gave no token")
@@ -275,7 +309,10 @@ class Registry:
         status, _, resp = self.get(f"{self.base}/manifests/{self.digest}", {"Accept": MANIFEST_TYPES})
         if status != 200:
             raise Stop("payload-unreachable", f"the payload manifest could not be fetched ({status})")
-        raw = resp.read(MANIFEST_MAX + 1)
+        try:
+            raw = resp.read(MANIFEST_MAX + 1)
+        except HTTPException as e:
+            raise OSError(f"the payload manifest did not arrive whole ({e})") from e
         if len(raw) > MANIFEST_MAX or "sha256:" + hashlib.sha256(raw).hexdigest() != self.digest:
             raise Stop("payload-corrupt", "the payload manifest is not the one the gate names (digest differs)")
         man = json.loads(raw)
@@ -305,7 +342,7 @@ class Registry:
             if have < f["size"]:
                 try:
                     got += self._fetch(f, part, have, progress)
-                except (OSError, urllib.error.URLError) as e:
+                except (OSError, HTTPException) as e:
                     if attempt == TRIES:
                         raise Stop("download-interrupted", f"{f['title']}: {e}; the next `sudo rime update` "
                                    "carries on from here")
@@ -425,6 +462,9 @@ def cmd_status():
         print(f"the move to Rime OS on NixOS failed here before and undid itself ({att.get('text')}); "
               "it is not retried on its own")
         return EXIT_REFUSED
+    if att.get("payload") == ref and att.get("result") == "installed" and rec is not None:
+        print("the move to Rime OS on NixOS was undone on this computer; it is not retried on its own")
+        return EXIT_REFUSED
     print("the next `sudo rime update` moves this computer to Rime OS on NixOS (a download of about 4.5 GB, then "
           "a restart)")
     return EXIT_MOVED
@@ -453,6 +493,16 @@ def cmd_run():
             say(f"  {att.get('text')}")
             say("it is not tried again on its own; this update keeps the current system up to date.")
             return EXIT_FAILED
+        if att.get("payload") == ref and att.get("result") == "installed" and rec is not None:
+            # Installed, then taken back (`rime migrate undo`, or the bridge's own fallback): the same payload would
+            # only be taken back again. A new payload in the gate is a new attempt.
+            say("the move to Rime OS on NixOS was installed on this computer and then undone;")
+            say("it is not tried again on its own with the same release. This update keeps the current system "
+                "up to date.")
+            return EXIT_REFUSED
+        newer = bootc_newer()
+        if newer:
+            raise Stop("bootc-first", newer)
         say("this update moves the computer to Rime OS on NixOS.")
         say("  Your files, accounts, Wi-Fi and settings come with it. The current system stays in the boot menu")
         say("  until the new one has started well; nothing is deleted.")
@@ -464,7 +514,10 @@ def cmd_run():
             name, text = refusals[0]
             raise Stop(name, text + (f" (and {len(refusals) - 1} more)" if len(refusals) > 1 else ""))
         reg = Registry(ref)
-        files = reg.manifest()
+        try:
+            files = reg.manifest()
+        except OSError as e:
+            raise Stop("payload-unreachable", f"the payload could not be reached ({e})")
         total = sum(f["size"] for f in files)
         have = sum(os.path.getsize(os.path.join(DOWNLOAD, f["title"]) + sfx)
                    for f in files for sfx in ("", ".part")
@@ -477,7 +530,16 @@ def cmd_run():
             + (f" ({have / 1e9:.2f} GB already here)" if have else ""))
         for f in files:
             reg.blob(f, DOWNLOAD)
-        say("download complete; the bridge checks its signature and installs it beside this system")
+        say("download complete; checking its signature and this computer again")
+        # The same check with the payload: its signature, and every refusal that can have appeared since (space
+        # the download used, say). Refused here is retryable like any refusal before the download.
+        refusals, _ = bridge_check(["--payload", DOWNLOAD])
+        if refusals:
+            name, text = refusals[0]
+            if name in ("free-space", "metadata-space"):
+                remove_download_dir()
+            raise Stop(name, text + (f" (and {len(refusals) - 1} more)" if len(refusals) > 1 else ""))
+        say("installing Rime OS on NixOS beside this system")
         r = subprocess.run([BRIDGE, "start", "--payload", DOWNLOAD, "--yes"])
         remove_download_dir()
         if r.returncode == 0:
@@ -499,7 +561,7 @@ def cmd_run():
         if e.code == EXIT_FAILED:
             write_attempt(ref, "failed", e.name, str(e))
         else:
-            write_attempt(ref, "deferred" if e.name in ("on-battery", "download-interrupted") else "refused",
+            write_attempt(ref, "deferred" if e.name in DEFERRALS else "refused",
                           e.name, str(e))
         say(f"the move to Rime OS on NixOS did not run: REFUSED [{e.name}] {e}")
         say(f"  what to do: {explain_refusal(e.name)}")

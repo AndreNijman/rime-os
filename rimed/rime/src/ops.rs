@@ -1163,23 +1163,6 @@ pub fn update(opts: UpdateOptions) -> i32 {
         return worst;
     }
 
-    // The bootc sunset: the automatic move to Rime OS on NixOS runs first, and
-    // only an installed move stops the bootc update (`nixos_bridge::AutoMove`).
-    // It is off unless the image's one gate file turns it on, and every way it
-    // does not happen (off, refused, deferred, failed) falls through to the
-    // ordinary update below, so a machine that cannot move keeps updating.
-    if !opts.firmware_only
-        && !opts.live.plan_only
-        && !opts.live.live_only
-        && crate::nixos_bridge::automatic_move() == crate::nixos_bridge::AutoMove::Installed
-    {
-        println!(
-            "rime: update finished in {:.1}s: restart the computer to start Rime OS on NixOS",
-            started.elapsed().as_secs_f64()
-        );
-        return 0;
-    }
-
     // §26's rollout stop, and the reason it lives here rather than in the
     // channel verb: a stop nobody's update path consults is a report. The gate
     // permits every uncertain state — an unreadable file, a digest it could not
@@ -1222,6 +1205,34 @@ pub fn update(opts: UpdateOptions) -> i32 {
             print!("{why}");
             return finish_update(started, worst, &opts);
         }
+    }
+
+    // The bootc sunset: the automatic move to Rime OS on NixOS. Off unless the
+    // image's one gate file turns it on (`nixos_bridge::automatic_move`).
+    //
+    // Here, and nowhere earlier, on purpose: after §26's stop and §27's
+    // signature gate, so a published halt or a refused signature also stops the
+    // move, and after the rollout ramp, so the publisher's ramp paces the move
+    // as it paces images (`--force` skips the stop and the ramp for the move as
+    // it does for the image). Not during the APEX rename: that machine first
+    // takes its new name. The program itself defers when bootc has a newer
+    // image or a staged one, so every machine moves from the newest image,
+    // and publishing an image with the gate off again stops the move.
+    //
+    // Only an installed move stops the bootc update. Every way it does not
+    // happen (off, refused, deferred, failed) falls through to the ordinary
+    // update below, so a machine that cannot move keeps updating.
+    if !opts.firmware_only
+        && !opts.live.plan_only
+        && !opts.live.live_only
+        && target.is_none()
+        && crate::nixos_bridge::automatic_move() == crate::nixos_bridge::AutoMove::Installed
+    {
+        println!(
+            "rime: update finished in {:.1}s: restart the computer to start Rime OS on NixOS",
+            started.elapsed().as_secs_f64()
+        );
+        return 0;
     }
 
     if !opts.firmware_only {
