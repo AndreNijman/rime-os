@@ -14,7 +14,8 @@
 #   prompt with three bullets), then rime-plymouth-accent writes the owner's accent to a real ESP and the NEXT boot's
 #   initrd starts plymouth-accent.png in rime-os-accent-00. os-release, the icons, the Plymouth logo and the initrd's
 #   theme set are checked on the running system. A second machine with the desktop shows the greeter in Rime Blue
-#   (greeter-default.png) and in a user's published accent (greeter-accent.png). Every one of these screenshots is read
+#   (greeter-default.png, and greeter-start-0..5.png over six restarts) and in a user's published accent
+#   (greeter-accent.png). Every one of these screenshots is read
 #   back (mark()): the mark must be on screen in the colour named, next to the off-white wordmark.
 { pkgs, self }:
 
@@ -323,6 +324,16 @@ in
           shot(desktop, "greeter-default")
           # A QML error shows here as missing pixels, and in the journal under the rime-greet tag.
           mark(desktop, "greeter-default", GREETER_LOGO, "#91C2DC")  # Rime Blue
+
+      with subtest("the mark is in its colour on every start"):
+          # The login screen starts under the splash's fading frame and reads the edition while it fades. Recoloured
+          # in place, the mark kept its startup colour in 5 of 10 starts, so one start proves little: six more.
+          for n in range(6):
+              desktop.succeed("systemctl restart greetd")
+              desktop.wait_until_succeeds("pgrep -u greetd -f 'qs -p .*/rime-greet/shell.qml'")
+              desktop.sleep(6)
+              shot(desktop, f"greeter-start-{n}")
+              mark(desktop, f"greeter-start-{n}", GREETER_LOGO, "#91C2DC")
 
       with subtest("the greeter follows the user's published accent"):
           desktop.succeed("install -d /var/lib/rime-greet/accents && printf rime > /var/lib/rime-greet/last-user"

@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Wayland
+import Quickshell.Io
 
 // ─────────────────────────────────────────────────────────────
 // rime-greet — standalone greetd greeter for Rime OS.
@@ -100,6 +101,59 @@ ShellRoot {
                 theme: greetTheme
                 ctx:   greetCtx
             }
+
+            // ── The boot splash, carried over ─────────────────────────
+            // The first frame is the boot splash's last one: black, with
+            // the splash's own picture of the lockup (rime-plymouth-accent
+            // publishes it for the theme the machine booted with) where the
+            // splash drew it. It then fades, and the login screen under it
+            // comes up in its place, so power-on to login is one picture
+            // changing rather than a series of screens. Without a published
+            // picture this is plain black fading out.
+            Rectangle {
+                id: handover
+                anchors.fill: parent
+                color: "black"
+                visible: opacity > 0
+
+                Image {
+                    anchors.fill: parent
+                    // The splash's -hd masters on a screen taller than 1500
+                    // pixels; only the sharpness depends on this choice.
+                    source: (handover.height * (win.modelData.devicePixelRatio || 1) > 1500)
+                        ? "file:///var/lib/rime-greet/wallpapers/.splash-hd.png"
+                        : "file:///var/lib/rime-greet/wallpapers/.splash.png"
+                    // Scaled by height and centred, as the splash lays it out.
+                    fillMode: Image.PreserveAspectFit
+                    // In the first frame, or not at all.
+                    asynchronous: false
+                    cache: false
+                    smooth: true
+                }
+
+                SequentialAnimation on opacity {
+                    running: true
+                    PauseAnimation { duration: 300 }
+                    NumberAnimation {
+                        from: 1; to: 0; duration: 600
+                        easing.type: Easing.InOutCubic
+                    }
+                }
+            }
         }
+    }
+
+    // The splash's last frame stays on screen until plymouthd exits, and it
+    // exits only when told the login screen has drawn
+    // (rime-plymouth-handover, which waits for this file). By the time this
+    // client runs at all the compositor has committed its own first frame.
+    Timer {
+        interval: 200
+        running: true
+        onTriggered: drawnProc.running = true
+    }
+    Process {
+        id: drawnProc
+        command: ["sh", "-c", 'd="${XDG_RUNTIME_DIR:-}"; [ -n "$d" ] && : > "$d/rime-greet-drawn"']
     }
 }

@@ -183,5 +183,32 @@ _nported="$(printf '%s\n' "$_ported" | sed -n 's/^#//p')"
     && ok "render-preview.py ports the script's current curves (${_nported} lines checked)" \
     || bad "render-preview.py ports the script's current curves; stale: $(printf '%s\n' "$_ported" | grep -v '^#' | grep . | head -3)"
 
+# The login screen's first frame is the splash's last one: the writer publishes the booted theme's settled frame
+# (wallpapers/.splash.png and .splash-hd.png) for rime-greet and its sway host, and nothing where the theme has none.
+F="$WORK/frames"; mkdir -p "$F"
+for t in rime-os rime-os-accent-01; do for s in "" -hd; do printf '%s%s' "$t" "$s" > "$F/$t$s.png"; done; done
+splash() {  # splash <machine dir> <accent|ABSENT> <themes> [frames]: run the writer; echo the two links' targets
+    [ "$2" = ABSENT ] && rm -f "$1/greet/accents/andre" || printf '%s\n' "$2" > "$1/greet/accents/andre"
+    RIME_GREET_VAR="$1/greet" RIME_PLYMOUTH_CONF="$1/etc/plymouthd.conf" RIME_PLYMOUTH_THEMES="$3" \
+        RIME_SPLASH_FRAMES="${4:-$F}" RIME_ESP_DIRS="$1/esp" sh "$WRITER"
+    printf '%s %s' "$(readlink "$1/greet/wallpapers/.splash.png")" "$(readlink "$1/greet/wallpapers/.splash-hd.png")"
+}
+# Origin themes (the NixOS set: rime-os is installed) come from the generator into a scratch tree.
+OT="$WORK/origin-themes"; mkdir -p "$OT/rime-os" "$OT/rime-os-accent-01"
+: > "$OT/rime-os/rime-os.plymouth"; : > "$OT/rime-os-accent-01/rime-os-accent-01.plymouth"
+m="$(write ABSENT)"
+[ "$(splash "$m" '#fab898' "$OT")" = "$F/rime-os-accent-01.png $F/rime-os-accent-01-hd.png" ] \
+    && ok "the accent theme's settled frames are published for the login screen" \
+    || bad "the accent theme's settled frames are published (got '$(splash "$m" '#fab898' "$OT")')"
+[ "$(splash "$m" ABSENT "$OT")" = "$F/rime-os.png $F/rime-os-hd.png" ] \
+    && ok "...and follow the theme back to the default" \
+    || bad "...and follow the theme back to the default (got '$(splash "$m" ABSENT "$OT")')"
+[ "$(stat -c %U "$m/greet/wallpapers/.splash.png" 2>/dev/null)" = "$(id -un)" ] && [ ! -e "$m/greet/wallpapers/.splash.png.tmp" ] \
+    && ok "...replaced atomically, no temporary left" || bad "a temporary link was left behind"
+# The bootc image ships the spark themes and no frames: the links go, and the login screen starts from black.
+[ "$(splash "$m" '#fab898' "$THEMES" "$WORK/no-frames")" = " " ] && [ ! -e "$m/greet/wallpapers/.splash.png" ] \
+    && ok "a theme without a frame (the bootc spark) removes the links" \
+    || bad "a theme without a frame left a link: '$(splash "$m" '#fab898' "$THEMES" "$WORK/no-frames")'"
+
 printf '\nrime plymouth-accent: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
