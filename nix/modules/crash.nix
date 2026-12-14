@@ -67,7 +67,9 @@ in
       description = "Rime OS kernel crash notice";
       documentation = [ "man:rime(1)" ];
       unitConfig = {
-        ConditionPathExists = "/var/lib/rime/crash/history";
+        # A history, or an archive the recorder may still be writing it from (files/system/units/rime-crash-notice.service).
+        ConditionPathExists = "|/var/lib/rime/crash/history";
+        ConditionDirectoryNotEmpty = "|/var/lib/systemd/pstore";
         ConditionUser = "!@system";
         StartLimitIntervalSec = "10min";
         StartLimitBurst = 5;

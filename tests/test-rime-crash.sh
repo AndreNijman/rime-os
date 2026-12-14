@@ -382,6 +382,14 @@ cat > "$WORK/bin/notify-send" <<EOF
 printf '%s\n' "\$*" >> "$WORK/notified"
 EOF
 chmod +x "$WORK/bin/notify-send"
+# systemctl answers for the recorder: "activating" while $WORK/recorder-running exists.
+cat > "$WORK/bin/systemctl" <<EOF
+#!/usr/bin/env bash
+[[ "\$*" == "--system is-active rime-crash-record.service" ]] || { echo "unexpected systemctl \$*" >&2; exit 2; }
+if [[ -e "$WORK/recorder-running" ]]; then echo activating; exit 3; fi
+echo inactive; exit 3
+EOF
+chmod +x "$WORK/bin/systemctl"
 printf 'boot-a\n' > "$WORK/boot_id"
 HIST="$WORK/history"
 count() { if [[ -f "$WORK/notified" ]]; then wc -l < "$WORK/notified"; else echo 0; fi; }
@@ -401,7 +409,15 @@ expect_count() {
 }
 last_says() { tail -n 1 "$WORK/notified" 2>/dev/null | pipe_has -F -- "$1"; }
 notice; expect_count 0 "no history: no notification"
+# The recorder still writing this boot's summary (a session started before it finished): no history yet, and
+# the notice must fail so its unit asks again, not exit 0 and wait for the next login.
+: > "$WORK/recorder-running"
+notice; rc=$?
+if [[ $rc -ne 0 ]]; then ok "recorder still running, no history yet: the notice fails, so it is tried again"; else bad "recorder running: notice exited 0 (this crash would wait for the next login)"; fi
 hist 1 panic boot-a "Kernel panic - not syncing: softlockup: hung tasks" rtl8xxxu
+notice; rc=$?
+if [[ $rc -ne 0 ]] && [[ "$(count)" -eq 0 ]]; then ok "recorder still running: nothing announced from a history it is still writing"; else bad "recorder running: rc=$rc, notified $(count)"; fi
+rm -f "$WORK/recorder-running"
 notice; expect_count 1 "a crash collected in this boot is announced"
 if last_says 'Rime restarted after a system crash' && last_says 'The backtrace names the rtl8xxxu driver.' \
     && last_says 'Details: rime crash'; then
@@ -505,7 +521,10 @@ pipe_has -x 'WantedBy=multi-user.target' "$REC_UNIT" && ok "record runs at every
 pipe_has -x 'WantedBy=timers.target' "$TIMER" && ok "notice timer in the user session" || bad "timer WantedBy"
 if pipe_has -E '^(User|DynamicUser)=' "$SVC"; then bad "notice drifted into a system unit"; else ok "notice is a user unit"; fi
 pipe_has -x 'ExecStart=/usr/libexec/rime-crash-notice' "$SVC" && ok "notice runs the shipped script" || bad "notice ExecStart"
-pipe_has -x 'ConditionPathExists=/var/lib/rime/crash/history' "$SVC" && ok "notice reads the history" || bad "notice condition"
+pipe_has -x 'ConditionPathExists=|/var/lib/rime/crash/history' "$SVC" && pipe_has -x 'ConditionDirectoryNotEmpty=|/var/lib/systemd/pstore' "$SVC" \
+    && ok "notice runs with a history, or with an archive the recorder may still be writing one from" || bad "notice condition"
+pipe_has -F 'ConditionPathExists = "|/var/lib/rime/crash/history";' "$NIXMOD" && pipe_has -F 'ConditionDirectoryNotEmpty = "|/var/lib/systemd/pstore";' "$NIXMOD" \
+    && ok "the same conditions on NixOS" || bad "crash.nix notice condition"
 pipe_has -x 'Restart=on-failure' "$SVC" && pipe_has -F 'Restart = "on-failure";' "$NIXMOD" \
     && ok "a notice that did not get through is tried again (both systems)" || bad "notice Restart="
 

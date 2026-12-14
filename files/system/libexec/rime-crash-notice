@@ -27,6 +27,9 @@
 #    `rime crash` still shows it.
 #  * It never sends the record anywhere.
 #
+#  * It never reads the history while the recorder is still writing it: it
+#    fails instead, and the unit asks again a minute later.
+#
 #  Environment (tests): RIME_CRASH_HISTORY, RIME_BOOT_ID_FILE, RIME_NOW,
 #  RIME_CRASH_NOTICE_TRIES (11), RIME_CRASH_NOTICE_PAUSE (30, seconds).
 # ─────────────────────────────────────────────────────────────────────────────
@@ -41,6 +44,15 @@ SEEN_KEEP=200
 
 log() { printf 'rime-crash-notice: %s\n' "$*" >&2; }
 
+# The recorder runs at boot and logins do not wait for it, so this can run
+# while it is still writing this boot's summary (it has 30 s; this runs a
+# minute into a session, so only a slow start of the recorder gets here).
+# Then this boot's crash is not in the history yet: fail, and the unit tries
+# again a minute later. `is-active` says "activating" while a oneshot runs.
+if [[ "$(systemctl --system is-active rime-crash-record.service 2>/dev/null)" == activating ]]; then
+    log "the crash summary is still being written; will try again"
+    exit 1
+fi
 [[ -r "$HISTORY" ]] || exit 0
 now_boot="$(cat "$BOOT_ID_FILE" 2>/dev/null || true)"
 now="${RIME_NOW:-$(date +%s)}"

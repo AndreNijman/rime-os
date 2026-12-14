@@ -139,7 +139,7 @@ let
     rime-boot-windows = [ efibootmgr util-linux libnotify systemd ];
     rime-browser = [ python3 ];
     rime-compositor-reload = [ procps ];
-    rime-crash-notice = [ libnotify ];
+    rime-crash-notice = [ libnotify systemd ];
     rime-crash-record = [ ];
     rime-desktop-menu = [ libnotify systemd util-linux ];
     rime-devices = [ ];

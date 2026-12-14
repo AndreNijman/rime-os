@@ -9,7 +9,10 @@
 [Unit]
 Description=Rime OS kernel crash notice
 Documentation=man:rime(1)
-ConditionPathExists=/var/lib/rime/crash/history
+# A history to read, or a crash archive the recorder may still be turning
+# into one (the recorder's own condition; the script retries while it runs).
+ConditionPathExists=|/var/lib/rime/crash/history
+ConditionDirectoryNotEmpty=|/var/lib/systemd/pstore
 # A notice that did not get through (no notification server yet) is tried
 # again a minute later, at most four more times; then at the next login.
 StartLimitIntervalSec=10min
