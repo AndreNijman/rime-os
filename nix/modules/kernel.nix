@@ -268,6 +268,13 @@ in
         system.systemBuilderCommands = lib.mkAfter ''
           ln -sf -- ${finalImage}/${kernelTarget} $out/kernel
         '';
+        # Loading the image's ~6,500 module certificates logs one "Loaded X.509 cert" line each (a notice: `quiet`
+        # keeps it off the screen, not out of the log buffer). The config's 128 KiB buffer overflowed before
+        # journald read it, so every boot lost about 6,000 kernel messages, all the early hardware log with them
+        # ("Missed 6041 kernel messages" on a laptop). 2 MiB holds them. The load itself costs about 35 ms
+        # (load_system_certificate_list, initcall_debug in a VM with a quiet console; about 5 us a certificate in
+        # that laptop's surviving log). A command-line argument: the image and its signature do not change.
+        boot.kernelParams = [ "log_buf_len=2M" ];
       })
 
       (lib.mkIf cfg.nvidia.enable {

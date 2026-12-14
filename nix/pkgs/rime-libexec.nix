@@ -139,12 +139,13 @@ let
     rime-boot-windows = [ efibootmgr util-linux libnotify systemd ];
     rime-browser = [ python3 ];
     rime-compositor-reload = [ procps ];
-    rime-crash-notice = [ libnotify ];
+    rime-crash-notice = [ libnotify systemd ];
     rime-crash-record = [ ];
     rime-desktop-menu = [ libnotify systemd util-linux ];
     rime-devices = [ ];
     rime-display-apply = [ procps util-linux ];
     rime-disposable = [ ];
+    rime-end-sessions = [ systemd ];
     rime-env = [ jq ];
     rime-fstrim = [ util-linux ];
     rime-gpu-notice = [ libnotify ];
@@ -191,6 +192,7 @@ let
     "rime-boot-health"
     "rime-boot-windows"
     "rime-crash-record"
+    "rime-end-sessions"
     "rime-greet-publish-all"
     "rime-greet-wait-gpu"
     "rime-greet-wallpaper"

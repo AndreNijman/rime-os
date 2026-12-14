@@ -27,7 +27,10 @@ rime crash --json   # the same, for scripts
 ```
 
 `rime crash` needs no root and changes nothing. Nothing is sent anywhere. The
-record stays on the machine, and systemd removes it after 14 days.
+record stays on the machine, and systemd removes it after 14 days. In the
+seconds after a crash restart, while the summary is still being written (logins
+do not wait for it), `rime crash` says so first: what it prints below may be an
+older crash (`"pending": true` in the JSON).
 
 ## What is set, and where
 
@@ -45,7 +48,10 @@ reads the same file (`rime.crash.enable`, on by default).
 Two small pieces read the record:
 
 - `rime-crash-record.service` is a root oneshot that runs at every start, after
-  systemd-pstore and before anyone can log in. It writes
+  systemd-pstore. Logins do not wait for it (after a crash it has taken
+  seconds): it starts at `basic.target`, before anyone can log in, and is done
+  or stopped by its 30 s limit before the notice runs a minute into a session.
+  It writes
   `/var/lib/rime/crash/last` with these fields: the time, the kernel release,
   the kernel's own panic, `BUG:` or `Oops:` line, and the driver named by the
   backtrace nearest the panic. A slow EFI write can spread one crash over a few
@@ -66,7 +72,9 @@ Two small pieces read the record:
   "Rime restarted after a system crash" is said only in the boot that
   collected the crash. A crash is marked announced only once the notification
   went through; otherwise the unit tries again, four more times a minute
-  apart, then at the next login.
+  apart, then at the next login. It does the same while the recorder is still
+  running, and it runs whenever the archive is not empty, so a crash whose
+  history line is not written yet is not left for the next login.
 
 There is no daemon. Both pieces run once and exit.
 

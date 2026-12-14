@@ -1,0 +1,18 @@
+# Rime OS — at shutdown, end the login sessions before the network and remote
+# mounts go (see /usr/libexec/rime-end-sessions).
+#
+# After= the two targets makes this stop before them; nothing is ordered
+# after this unit, so at boot it waits for the network and nothing waits for
+# it. Its own start does nothing.
+[Unit]
+Description=Rime: end login sessions before the network at shutdown
+After=network.target remote-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/true
+ExecStop=/usr/libexec/rime-end-sessions
+
+[Install]
+WantedBy=multi-user.target

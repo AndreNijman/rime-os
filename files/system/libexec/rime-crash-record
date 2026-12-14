@@ -6,7 +6,7 @@
 #  variables (efi_pstore, turned on by files/system/kargs.d/30-rime-crash.toml).
 #  At the next boot systemd-pstore moves them into /var/lib/systemd/pstore and
 #  deletes the variables. This runs after it (a root oneshot at every boot,
-#  ordered before any login) and turns each new record into a few plain lines:
+#  started before any login can be) and turns each new record into a few lines:
 #  /var/lib/rime/crash/last (the newest, which `rime crash` prints) and one
 #  line per crash in /var/lib/rime/crash/history (which rime-crash-notice
 #  drains, once per crash per person).

@@ -215,8 +215,7 @@ let
             assert "Last kernel crash (the machine restarted)" in out, out
             assert "sysrq triggered crash" in out, out
             assert machine.succeed("rime crash --json").find('"kind":"panic"') >= 0
-            # One history line for the crash (what the notice drains), this boot's window closed, and the
-            # summary written before anyone could log in.
+            # One history line for the crash (what the notice drains), and this boot's window closed.
             crash_id = next(l[3:] for l in last.splitlines() if l.startswith("id="))
             history = machine.succeed("cat /var/lib/rime/crash/history")
             print(history)
@@ -224,8 +223,10 @@ let
             assert len(rows) == 1 and rows[0][0] == crash_id and rows[0][3] == boot_id, history
             btime = machine.succeed("awk '$1 == \"btime\" { print $2 }' /proc/stat").strip()
             assert machine.succeed("cat /var/lib/rime/crash/checked").strip() == btime
+            # Logins do not wait for the record (it took seconds after a crash on a laptop); it finished on its own.
             before = machine.succeed("systemctl show -p Before --value rime-crash-record.service")
-            assert "systemd-user-sessions.service" in before.split(), before
+            assert "systemd-user-sessions.service" not in before.split(), before
+            assert machine.succeed("systemctl show -p Result --value rime-crash-record.service").strip() == "success"
             # A second run in the same boot keeps the same summary (one notice per crash).
             machine.succeed("systemctl restart rime-crash-record.service")
             assert machine.succeed("cat /var/lib/rime/crash/last") == last

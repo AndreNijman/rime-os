@@ -272,6 +272,19 @@ let
   # greetd's config exactly as the greetd module generates it (same derivation, same store path).
   greetdToml = (pkgs.formats.toml { }).generate "greetd.toml" config.services.greetd.settings;
 
+  # The login barrier without network.target and remote-fs.target: systemd's own unit, rewritten by the script the
+  # bootc image runs on Fedora's (files/scripts/rime-user-sessions-unit says what is kept and why). It replaces the
+  # upstream unit instead of adding to it (see systemd.suppressedSystemUnits below), so it carries what nixpkgs sets
+  # on the upstream one: X-RestartIfChanged=false (user.nix; a live switch must not restart the barrier).
+  userSessionsUnit = pkgs.runCommand "rime-systemd-user-sessions" { } ''
+    install -d $out/lib/systemd/system
+    ${pkgs.bash}/bin/bash ${files + "/scripts/rime-user-sessions-unit"} \
+      ${config.systemd.package}/example/systemd/system/systemd-user-sessions.service > unit
+    sed '/^\[Service\]$/a X-RestartIfChanged=false' unit > $out/lib/systemd/system/systemd-user-sessions.service
+    grep -qx 'X-RestartIfChanged=false' $out/lib/systemd/system/systemd-user-sessions.service
+    grep -qx 'WantsMountsFor=/home /var/home' $out/lib/systemd/system/systemd-user-sessions.service
+  '';
+
   # Firefox defaults: files/system/firefox/policies.json (dark UI, about:home) + rime-default-prefs.js.
   firefoxPolicies = (lib.importJSON (files + "/system/firefox/policies.json")).policies;
 
@@ -424,6 +437,29 @@ in
           "-${pkgs.rime.rime-libexec}/libexec/rime-greetd"
         ];
         ExecStart = lib.mkForce "${lib.getExe config.services.greetd.package} $RIME_GREETD_ARGS";
+      };
+      # The login screen and every login no longer wait for NetworkManager (network.target) or remote-fs.target:
+      # the barrier is userSessionsUnit above. A same-named systemd.services entry would only add a drop-in, and
+      # After= cannot be taken away by one, so the upstream unit is suppressed and the rewritten one installed; the
+      # multi-user.target.wants link nixpkgs copied for the upstream unit is dropped with it, so it is wanted here.
+      # checks.fast-login boots with NetworkManager held and logs in (mutant: the ordering put back).
+      systemd.suppressedSystemUnits = [ "systemd-user-sessions.service" ];
+      systemd.packages = [ userSessionsUnit ];
+      systemd.targets.multi-user.wants = [ "systemd-user-sessions.service" ];
+      # ...and its shutdown half: systemd's barrier also made sessions stop before the network and remote mounts
+      # did. This unit stops before both and ends the sessions then (files/system/units/rime-end-sessions.service).
+      systemd.services.rime-end-sessions = {
+        description = "Rime: end login sessions before the network at shutdown";
+        after = [ "network.target" "remote-fs.target" ];
+        wantedBy = [ "multi-user.target" ];
+        # A live switch must not stop it (the script does nothing outside a shutdown anyway).
+        restartIfChanged = false;
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = "${pkgs.coreutils}/bin/true";
+          ExecStop = "${pkgs.rime.rime-libexec}/libexec/rime-end-sessions";
+        };
       };
 
       users.users.${cfg.greeterUser} = {

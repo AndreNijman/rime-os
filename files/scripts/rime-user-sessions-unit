@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# rime-user-sessions-unit UNIT — print systemd-user-sessions.service as Rime ships it, from systemd's own UNIT.
+#
+# systemd-user-sessions.service is the barrier every login waits for. Until it has run, /run/nologin turns away
+# every user but root (pam_nologin), and logind orders every session scope but root's after it, the login screen's
+# own session included. systemd orders it after network.target and remote-fs.target, so the login screen waited for
+# NetworkManager to start at every boot (measured: 0-2 s on a bootc laptop, up to 7 s on a NixOS one; on bootc
+# remote-fs.target follows network.target too, through nfs-client.target and gssproxy).
+#
+# Rime accounts are local. What the two targets protected, and what replaces them:
+#   * a home on a network filesystem: WantsMountsFor=/home /var/home orders the barrier after the mount of either
+#     tree (/home on NixOS, /var/home on bootc and on a machine moved from it), as remote-fs.target did, without
+#     failing local logins when that mount fails. A per-user network home mounted below them (autofs, pam_mount)
+#     is not covered; Rime ships neither.
+#   * users from a directory service: nss-user-lookup.target stays (sssd and nscd order themselves before it).
+#   * a network share elsewhere (a NAS under /mnt): no longer holds logins. It used to hold them until
+#     network-online.target, which away from that network is NetworkManager's wait-online timeout.
+#   * shutdown: the barrier no longer makes sessions stop before the network and remote mounts. That half is
+#     rime-end-sessions.service now: ordered after both, so it stops first, and its stop ends the sessions.
+#
+# After= cannot be removed by a drop-in, so the unit is rewritten from the one systemd installed (bootc:
+# Containerfile.base; NixOS: nix/modules/desktop.nix). Every other line is kept as it is. If systemd's ordering line
+# is not exactly the one this was written against, nothing is printed and the build fails: a changed barrier is
+# reviewed by a person, not patched by a pattern.
+set -euo pipefail
+
+unit="${1:?usage: rime-user-sessions-unit /path/to/systemd-user-sessions.service}"
+upstream='After=remote-fs.target nss-user-lookup.target network.target home.mount'
+
+[[ -r "$unit" ]] || { echo "rime-user-sessions-unit: cannot read $unit" >&2; exit 1; }
+afters=$(awk '/^After=/ { n++ } END { print n + 0 }' "$unit")
+exact=$(awk -v upstream="$upstream" '$0 == upstream { n++ } END { print n + 0 }' "$unit")
+if [[ "$afters" -ne 1 || "$exact" -ne 1 ]]; then
+    echo "rime-user-sessions-unit: $unit has $afters After= line(s), $exact of them '$upstream';" \
+         "systemd changed the login barrier's ordering: review it before changing this script" >&2
+    exit 1
+fi
+
+out=$(awk -v upstream="$upstream" '
+    $0 == upstream {
+        print "# Rime OS (files/scripts/rime-user-sessions-unit): logins do not wait for network.target or"
+        print "# remote-fs.target; a network-mounted /home or /var/home is still waited for."
+        print "After=nss-user-lookup.target home.mount"
+        print "WantsMountsFor=/home /var/home"
+        n++
+        next
+    }
+    { print }
+    END { if (n != 1) exit 1 }
+' "$unit")
+printf '%s\n' "$out"

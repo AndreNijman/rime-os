@@ -11,9 +11,13 @@
 Description=Rime OS kernel crash summary
 Documentation=man:rime(1)
 After=systemd-pstore.service local-fs.target
-# Done before anyone can log in, so the user notice never reads the summary
-# before this boot's is written (logins and user@.service wait for it).
-Before=systemd-user-sessions.service
+# Not ordered before logins: after a crash this took up to 4 s (1-2 s of CPU)
+# on a laptop, and the login screen waited for it at every boot the archive
+# was not empty. The notice it feeds still never reads an old summary: it
+# runs a minute into a session (rime-crash-notice.timer), this starts before
+# any login can (both follow basic.target, logins after the user-session
+# barrier) and TimeoutStartSec below ends it within 30 s. Should the notice
+# run while this still does, it fails and its unit asks again a minute later.
 # The archive exists only once systemd-pstore has collected something.
 ConditionDirectoryNotEmpty=/var/lib/systemd/pstore
 
@@ -24,9 +28,8 @@ ExecStart=/usr/libexec/rime-crash-record
 # the user unit and `rime crash` read it without root.
 StateDirectory=rime/crash
 StateDirectoryMode=0755
-# It holds up logins while it runs (it reads a few files of about 10 KB), so
-# it gets no low priority and a short limit; a run cut off is retried by the
-# next boot.
+# A short limit, shorter than the notice's one minute (see above); a run cut
+# off is retried by the next boot.
 TimeoutStartSec=30s
 NoNewPrivileges=yes
 ProtectSystem=strict

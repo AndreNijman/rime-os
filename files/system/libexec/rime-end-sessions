@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# ─────────────────────────────────────────────────────────────────────────────
+#  Rime OS — at shutdown, end the login sessions while the network is still up
+#
+#  ExecStop of rime-end-sessions.service, which is ordered after network.target
+#  and remote-fs.target. Stop order is the reverse of start order, so at
+#  shutdown this runs before either goes down, and an ssh session ends with
+#  its connection closed instead of dropped, as do sessions with files open on
+#  a network mount.
+#
+#  systemd's login barrier (systemd-user-sessions.service) used to give that
+#  order: every session was ordered after it and it after the network. Rime's
+#  barrier no longer waits for the network at boot
+#  (files/scripts/rime-user-sessions-unit), and ordering is the same in both
+#  directions, so the shutdown half is this unit's stop instead. Nothing waits
+#  for this unit at boot.
+#
+#  Only at shutdown: a stop of this unit at any other time (by hand, or a
+#  NixOS switch that drops it) ends nobody's session.
+# ─────────────────────────────────────────────────────────────────────────────
+set -u
+state="$(systemctl is-system-running 2>/dev/null)"
+[[ "$state" == stopping ]] || exit 0
+exec systemctl stop 'session-*.scope'

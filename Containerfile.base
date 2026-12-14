@@ -3170,6 +3170,51 @@ RUN set -eux; \
     rm -f /tmp/vconsole.orig; \
     echo "vconsole guard verified (bad config repaired, good config untouched)"
 
+# ── The login screen does not wait for the network ─────────────────────────
+# systemd-user-sessions.service is the barrier every login waits for: until it
+# has run, /run/nologin turns away every user but root (pam_nologin is in
+# greetd's account stack) and logind orders every other session scope after
+# it, the greeter's own included. systemd orders it after network.target and
+# remote-fs.target, and on this image remote-fs.target follows network.target
+# as well (nfs-client.target after gssproxy, gssproxy after network.target):
+# on one laptop the login screen waited 0-2 s for NetworkManager to start at
+# every boot. After= cannot be removed by a drop-in, so Fedora's own unit is
+# rewritten in place by files/scripts/rime-user-sessions-unit (the NixOS
+# edition runs the same script on its systemd's unit; the script says what is
+# kept: nss-user-lookup.target, home.mount and a network-mounted /home or
+# /var/home). It refuses, failing this build, if Fedora's ordering line is not
+# the one it was written against. tests/test-rime-user-sessions-unit.sh.
+COPY --chmod=0755 files/scripts/rime-user-sessions-unit /tmp/rime-user-sessions-unit
+RUN set -eux; \
+    u=/usr/lib/systemd/system/systemd-user-sessions.service; \
+    /tmp/rime-user-sessions-unit "$u" > /tmp/systemd-user-sessions.service; \
+    install -m 0644 /tmp/systemd-user-sessions.service "$u"; \
+    rm -f /tmp/rime-user-sessions-unit /tmp/systemd-user-sessions.service; \
+    grep -qx 'After=nss-user-lookup.target home.mount' "$u"; \
+    grep -qx 'WantsMountsFor=/home /var/home' "$u"; \
+    if grep -E '^After=.*(network|remote-fs)' "$u"; then \
+        echo "FATAL: the user-session barrier still waits for the network"; exit 1; fi; \
+    grep -qx 'ExecStart=/usr/lib/systemd/systemd-user-sessions start' "$u"; \
+    test -x /usr/lib/systemd/systemd-user-sessions; \
+    test -L /usr/lib/systemd/system/multi-user.target.wants/systemd-user-sessions.service; \
+    grep -qE '^account +required +pam_nologin\.so' /usr/lib/pam.d/greetd; \
+    echo "user-session barrier: no network.target, no remote-fs.target"
+# ...and its shutdown half: systemd's barrier also made every session stop
+# before the network and remote mounts did (stop order reverses start order).
+# rime-end-sessions.service is ordered after both, so it stops before them,
+# and its ExecStop ends the sessions then; nothing waits for it at boot.
+COPY --chmod=0755 files/system/libexec/rime-end-sessions /usr/libexec/rime-end-sessions
+COPY files/system/units/rime-end-sessions.service \
+     /usr/lib/systemd/system/rime-end-sessions.service
+RUN set -eux; \
+    bash -n /usr/libexec/rime-end-sessions; \
+    systemctl enable rime-end-sessions.service; \
+    test -L /etc/systemd/system/multi-user.target.wants/rime-end-sessions.service; \
+    grep -qx 'After=network.target remote-fs.target' /usr/lib/systemd/system/rime-end-sessions.service; \
+    if grep -q '^Before=' /usr/lib/systemd/system/rime-end-sessions.service; then \
+        echo "FATAL: something would wait for rime-end-sessions at boot"; exit 1; fi; \
+    test -x /usr/bin/true
+
 # ── Text consoles are kmscon on Fedora 45 ───────────────────────────────────
 # Fedora 45's preset makes kmsconvt@.service the implementation of autovt@ and
 # disables getty@, so Ctrl+Alt+F2..F6 open kmscon, not agetty. Two premises the
