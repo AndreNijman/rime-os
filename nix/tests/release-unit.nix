@@ -192,6 +192,11 @@ open("mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))
   mutant "a NAR two paths share is placed twice" '        if ni["URL"] in placed:' '        if False:'
   mutant "a NAR name with other bytes is taken" 'or sha256_file_raw(src) != digest' 'or False'
   mutant "a NAR name whose FileHash disagrees is taken" 'want_hash != "sha256:" + nix32_raw(digest)' 'False'
+  # the assemble job's store does not hold the release: deltas read the new NARs from the stage
+  mutant "deltas ask the host's store for a new Rime path" '                if p in staged:' '                if False:'
+  mutant "a stage NAR is used unchecked" 'raise Refused(f"{src}: not the NAR closure.json names")' 'pass'
+  mutant "one path without its NAR ends every delta" \
+    '                return None, f"no NAR of the new path: {e}"' '                raise'
   mutant "the live tag moves before the signature" \
     'got = reg.push(src_dir, PENDING_PREFIX + tag)' 'got = reg.push(src_dir, tag)'
   mutant "a re-run offers a manifest without every variant" \

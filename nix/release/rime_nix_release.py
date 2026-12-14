@@ -1524,6 +1524,25 @@ def dump_checked(path, dest, nar_hash, nar_size):
         raise Refused(f"{path}: the local copy is not the NAR the manifest names")
 
 
+def nar_from_stage(artifact, ni, dest, nar_hash, nar_size):
+    """The NAR a staged narinfo names, decompressed into dest; Refused unless it is exactly `nar_hash`/`nar_size`.
+    The assemble job (nix-release.yml) holds the release's Rime-built paths only in the merged stage, never in its
+    own store, so `nix-store --dump` cannot give them."""
+    src = os.path.join(artifact, "cache", ni.get("URL", ""))
+    comp = ni.get("Compression", "none")
+    if comp == "zstd":
+        with open(dest, "wb") as f:
+            p = subprocess.run(["zstd", "-q", "-d", "-c", src], stdout=f, stderr=subprocess.PIPE)
+        if p.returncode != 0:
+            raise Refused(f"zstd -d {src}: {p.stderr.decode(errors='replace').strip()[-300:]}")
+    elif comp == "none":
+        shutil.copyfile(src, dest)
+    else:
+        raise Refused(f"{src}: Compression {comp!r}, where a stage writes zstd")
+    if os.path.getsize(dest) != int(nar_size) or "sha256-" + base64.b64encode(sha256_file_raw(dest)).decode() != sri(nar_hash):
+        raise Refused(f"{src}: not the NAR closure.json names")
+
+
 def make_delta(base_nar, new_nar, new_hash, wlog, dest, level=DELTA_LEVEL):
     """One delta, decoded again with the window a client allows; Refused unless it rebuilds the exact NAR."""
     p = subprocess.run(["zstd", "-q", "-f", "-T1", f"-{level}", f"--long={DELTA_LONG}", f"--patch-from={base_nar}",
@@ -1559,10 +1578,9 @@ def realise_bases(bases, substituters, keys):
     return {b for b in bases if have.get(b) is not None}
 
 
-def download_sizes(artifact, clo, split, upstream):
+def download_sizes(staged, split, upstream):
     """What a client downloads for each path today: the staged FileSize (Rime paths), the upstream cache's (the
     rest). The yardstick for DELTA_MAX_RATIO."""
-    _, _, staged = load_stage(artifact)
     sizes = {p: int(ni["FileSize"]) for p, (_, ni) in staged.items() if ni.get("FileSize")}
     up = sorted(set(split["upstream"]))
     if up and upstream:
@@ -1578,7 +1596,8 @@ def cmd_deltas(a):
     import threading
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "delta"))
     import rime_delta  # the pairing rules G2 measured with (delta/rime_delta.py)
-    clo, split = load_artifact(a.artifact)
+    # The stage, not this host's store, holds the release's Rime-built paths: the assemble job never builds them.
+    clo, split, staged = load_stage(a.artifact)
     if a.previous_manifest:
         prev = load_json(a.previous_manifest)
     else:
@@ -1616,8 +1635,11 @@ def cmd_deltas(a):
             pairs[p] = [c["path"] for c in found]
         else:
             result["skipped"].append({"path": p, "why": "no earlier version in the previous release"})
-    sizes = download_sizes(a.artifact, clo, split, a.upstream)
-    bases = realise_bases({b for bs in pairs.values() for b in bs}, a.substituter, a.trusted_key)
+    sizes = download_sizes(staged, split, a.upstream)
+    # The new upstream paths are realised with the bases: neither is in the assemble job's store.
+    here = realise_bases({b for bs in pairs.values() for b in bs} | {p for p in pairs if p not in staged},
+                         a.substituter, a.trusted_key)
+    bases = {b for bs in pairs.values() for b in bs if b in here}
     big = threading.Lock()  # one window over 2^29 at a time: zstd -19 with a 1 GiB base needs several GiB
 
     def one(p):
@@ -1628,7 +1650,13 @@ def cmd_deltas(a):
         tmp = tempfile.mkdtemp(dir=a.tmp or None, prefix="rime-delta-")
         try:
             new_nar = os.path.join(tmp, "new.nar")
-            dump_checked(p, new_nar, new["nar_hash"], new["nar_size"])
+            try:
+                if p in staged:
+                    nar_from_stage(a.artifact, staged[p][1], new_nar, new["nar_hash"], new["nar_size"])
+                else:
+                    dump_checked(p, new_nar, new["nar_hash"], new["nar_size"])
+            except Refused as e:
+                return None, f"no NAR of the new path: {e}"  # this path only; the others still get theirs
             best = None
             for b in pairs[p]:
                 if b not in bases:

@@ -640,6 +640,15 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   FileHash/FileSize that narinfo states; the same name with other bytes is refused, naming both stages. Dry run
   49315656345 died on the first case (two narinfos of the base stage, one NAR: the hard link failed, and so did the
   copy fallback, onto itself). `publish` already uploads a shared NAR once (release assets are keyed by name).
+- **Deltas come from the stage.** The assemble job never builds or substitutes the release's own paths: its store
+  holds the tool, the plan and the previous release's paths it realises as bases. So `deltas` reads each new Rime
+  path's NAR from the merged stage (decompressed, checked against closure.json's narHash and size), realises a new
+  upstream path with the bases, and skips a path whose NAR it cannot get instead of failing every delta. Before this,
+  every new path failed `nix-store --dump` on that runner, and the step's fallback would have shipped each matrix
+  release without deltas. Measured on a rig of the whole assemble path in a fresh store (base stage with two paths
+  sharing a NAR, two legs sharing a NAR name, a previous release as a signed cache): merge, `check-stage`, deltas
+  (7 of 7 paths, 691 B instead of 3.0 MB) and publish's sign-and-verify-with-contents all passed; the tool before the
+  fix died in merge with run 49315656345's error and in deltas on `nix-store --dump`.
 - **A dry run of the whole release.** `gh workflow run nix-release.yml --ref <branch> -f action=verify` runs every job
   up to and including `assemble` on any ref, with no secret: publish and payload need `main` and `action=release`.
   A push to the same branch cancels it (the per-ref group).
