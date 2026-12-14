@@ -42,7 +42,7 @@ EMPTY="${WORK}/sys-empty"; mkdir -p "$EMPTY/bus/pci/devices"
 
 # The helper with a clean slate: none of the variables it decides on inherited
 # from whoever runs the suite.
-CLEAN=(-u VKD3D_DISABLE_EXTENSIONS -u __GL_SHADER_DISK_CACHE_SIZE -u RIME_GAMING_OMM -u RIME_GAME_ENV_HELPER)
+CLEAN=(-u VKD3D_DISABLE_EXTENSIONS -u __GL_SHADER_DISK_CACHE_SIZE -u RIME_GAMING_OMM -u RIME_GAME_ENV_HELPER -u RIME_GAME_ENV)
 helper() { env "${CLEAN[@]}" "$@" "$HELPER" 2>"${WORK}/err"; }
 lines()  { tr '\n' ';'; }
 
@@ -144,6 +144,26 @@ got="$(env "${CLEAN[@]}" RIME_GAME_ENV_HELPER="${WORK}/missing" \
 got="$(env "${CLEAN[@]}" RIME_GAME_ENV_HELPER="$HELPER" RIME_SYSFS="$KAT" \
     sh -c '. "$1"; printf %s "${_rime_game_env-UNSET}"' session "$HOOK")"
 [ "$got" = UNSET ] && ok "the hook leaves no variable of its own behind" || bad "hook leak" "got: $got"
+
+# A new terminal inherits the session's environment, which the login already
+# ran the hook for: it must not start the helper again (a process in every new
+# terminal). The mark is RIME_GAME_ENV=1, set by the first run.
+printf '#!/bin/sh\necho ran >> "%s"\nexec "%s" "$@"\n' "${WORK}/helper-runs" "$HELPER" > "${WORK}/counting-helper"
+chmod +x "${WORK}/counting-helper"
+: > "${WORK}/helper-runs"
+# shellcheck disable=SC2016
+got="$(env "${CLEAN[@]}" RIME_GAME_ENV_HELPER="${WORK}/counting-helper" RIME_SYSFS="$KAT" \
+    sh -c '. "$1"; printf "%s|" "${RIME_GAME_ENV-UNSET}"; . "$1"; exec bash -c "$2"' session "$HOOK" "$REPORT" 2>/dev/null)"
+runs="$(wc -l < "${WORK}/helper-runs" | tr -d ' ')"
+[ "$got" = "1|12000000000|VK_KHR_opacity_micromap" ] && [ "$runs" = 1 ] \
+    && ok "the first run marks the environment, and a shell that inherits the mark does not run the helper" \
+    || bad "inherited mark" "got: $got; helper ran $runs times"
+: > "${WORK}/helper-runs"
+# shellcheck disable=SC2016
+env "${CLEAN[@]}" RIME_GAME_ENV=1 RIME_GAME_ENV_HELPER="${WORK}/counting-helper" RIME_SYSFS="$KAT" \
+    sh -c '. "$1"' session "$HOOK" 2>/dev/null
+[ ! -s "${WORK}/helper-runs" ] && ok "an inherited RIME_GAME_ENV=1 starts no helper" \
+    || bad "inherited mark" "helper ran"
 
 # ── Both paths agree ────────────────────────────────────────────────────────
 # Gaming Mode's wrapper runs the same helper (it finds it next to itself), so
