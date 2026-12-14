@@ -950,10 +950,19 @@ jobs:
       - name: Hyprland GPU order — only on hybrid, AC, external on the other GPU
         if: ${{ !cancelled() }}
         run: |
-          if ! command -v luajit >/dev/null 2>&1; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq --no-install-recommends luajit
-          fi
+          # LuaJIT pinned to the Ubuntu 24.04 RELEASE-pocket build, which never
+          # changes (updates and security pockets do), with the two library
+          # packages of the same source at the same version so apt cannot pair
+          # them with a newer one. The installed version is read back.
+          LUAJIT_VERSION=2.1.0+git20231223.c525bcb+dfsg-1
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            "luajit=${LUAJIT_VERSION}" \
+            "libluajit-5.1-2=${LUAJIT_VERSION}" \
+            "libluajit-5.1-common=${LUAJIT_VERSION}"
+          got="$(dpkg-query -W -f='${Version}' luajit)"
+          [ "$got" = "$LUAJIT_VERSION" ] || { echo "::error::luajit is $got, not the pinned $LUAJIT_VERSION"; exit 1; }
+          [ "$(command -v luajit)" = /usr/bin/luajit ] || { echo "::error::luajit on PATH is $(command -v luajit), not the pinned package"; exit 1; }
           rc=0; out="$(./tests/test-rime-hypr-gpu-order.sh 2>&1)" || rc=$?
           printf '%s\n' "$out"
           [ "$rc" = 0 ] || { echo "::error::test-rime-hypr-gpu-order.sh exited $rc"; exit 1; }
