@@ -3991,8 +3991,18 @@ RUN set -eux; \
     test ! -e /usr/lib/systemd/system/rime-flatpak-preinstall.service; \
     # FIREFOX owns the web handlers in the shipped defaults. If this ever
     # fails, an image has silently changed every user's default browser.
-    grep -q '^x-scheme-handler/http=firefox.desktop$'  /etc/xdg/mimeapps.list; \
-    grep -q '^x-scheme-handler/https=firefox.desktop$' /etc/xdg/mimeapps.list; \
+    grep -q '^x-scheme-handler/http=org.mozilla.firefox.desktop$'  /etc/xdg/mimeapps.list; \
+    grep -q '^x-scheme-handler/https=org.mozilla.firefox.desktop$' /etc/xdg/mimeapps.list; \
+    # Every handler named there is installed. A name nothing installs (these
+    # said firefox.desktop, which Fedora does not ship) is skipped by every
+    # lookup, silently: the grep above passed on it for months.
+    n=0; \
+    for id in $(sed -n 's/^[^#=[][^=]*=//p' /etc/xdg/mimeapps.list | tr ';' '\n' | sort -u); do \
+        test -f "/usr/share/applications/$id" \
+            || { echo "FATAL: /etc/xdg/mimeapps.list names $id, which is not installed"; exit 1; }; \
+        n=$((n + 1)); \
+    done; \
+    [ "$n" -ge 1 ]; \
     # And no second browser shipped as a system .desktop, which would put it in
     # the handler race at build time.
     test ! -e /usr/share/applications/app.zen_browser.zen.desktop; \
