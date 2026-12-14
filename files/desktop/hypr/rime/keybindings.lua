@@ -102,9 +102,11 @@ local screenshot  = "bash /usr/share/rime-shell/src/scripts/screenshot.sh"
 -- and the boost ends on rimed's timer (600 ms per ask, 1.5 s per window, then
 -- 1 s of no) whether or not a window ever appears. Without the event the first
 -- boost came with `openwindow`, after the app had done its start-up.
+-- The event is dispatched under pcall: should a Hyprland ever lack
+-- hl.dsp.event, the key still starts its app.
 local function launch(cmd)
     return function()
-        hl.dispatch(hl.dsp.event("rime-launch"))
+        pcall(function() hl.dispatch(hl.dsp.event("rime-launch")) end)
         hl.dispatch(hl.dsp.exec_cmd(cmd))
     end
 end

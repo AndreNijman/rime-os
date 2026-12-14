@@ -8,7 +8,8 @@
 # descriptions, hl.dispatch records what was dispatched. Each app bind is then
 # pressed by calling what it bound. Checked: the event comes first and names
 # rime-launch, then the exec of the same command the key always ran; and the
-# other binds (close, the switcher) are untouched. Hyprland itself accepting
+# other binds (close, the switcher) are untouched; and with hl.dsp.event
+# missing (a Hyprland without it), each key still starts its app. Hyprland itself accepting
 # hl.dsp.event inside a bound function is `Hyprland --verify-config`'s
 # (Containerfile.base) and the live socket2 line test-rime-hypr-lua.sh's.
 set -uo pipefail
@@ -52,6 +53,13 @@ end
 for _, combo in ipairs({ "SUPER + T", "SUPER + W", "SUPER + E" }) do
     print(combo .. " => " .. press(combo))
 end
+-- A Hyprland without hl.dsp.event: the key must still start its app.
+local saved = rawget(getmetatable(hl.dsp), "__index")
+hl.dsp = setmetatable({}, { __index = function(_, k)
+    if k == "event" then error("no hl.dsp.event") end
+    return saved(hl.dsp, k)
+end })
+print("no-event SUPER + T => " .. press("SUPER + T"))
 local q = binds["SUPER + Q"]
 print("SUPER + Q => " .. (type(q) == "table" and q.name or type(q)))
 local tab = binds["ALT + Tab"]
@@ -74,6 +82,9 @@ has 'SUPER + W => event(rime-launch) exec_cmd(/usr/libexec/rime-open-browser)' \
 has 'SUPER + E => event(rime-launch) exec_cmd(thunar)' \
     && ok "SUPER+E posts rime-launch, then opens the file manager" \
     || bad "SUPER+E posts rime-launch, then opens the file manager"
+has 'no-event SUPER + T => exec_cmd(xdg-terminal-exec)' \
+    && ok "without hl.dsp.event, SUPER+T still opens the terminal" \
+    || bad "without hl.dsp.event, SUPER+T still opens the terminal"
 has 'SUPER + Q => window.close' && ok "SUPER+Q still closes the window, with no event" \
     || bad "SUPER+Q still closes the window, with no event"
 has 'ALT + TAB => exec_cmd(/usr/libexec/rime-switcher next)' && ok "ALT+TAB is untouched" \
