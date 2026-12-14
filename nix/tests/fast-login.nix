@@ -107,6 +107,10 @@ let
         QT_QUICK_BACKEND = "software";
       };
       systemd.services.rime-flathub-setup.enable = lib.mkForce false;
+      # The update check's timer fires at a random 2-22 min after boot. Offline it exits 75 and waits to retry, and
+      # when that lands inside the switch subtest, switch-to-configuration names it as a failed unit and exits 4.
+      # The check has its own tests (update-client, update-e2e).
+      systemd.timers.rime-update-check.enable = lib.mkForce false;
       # The shutdown subtest reads the journal of the boot it shut down.
       services.journald.storage = "persistent";
       # The switch subtest: the same system, with the barrier unit changed in a way switch-to-configuration acts on
