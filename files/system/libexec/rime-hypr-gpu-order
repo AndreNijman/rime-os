@@ -37,8 +37,9 @@
 #   3. every connected external display hangs off ONE other card, and the
 #      default card drives no external display (with screens on both, moving the
 #      renderer only moves the copy);
-#   4. the machine is on AC, or has no system battery. A battery that belongs to
-#      a peripheral (scope=Device: a wireless mouse) does not count.
+#   4. the machine is on AC (a Mains or USB-family supply reads online=1), or
+#      has no system battery. A battery that belongs to a peripheral
+#      (scope=Device: a wireless mouse) does not count.
 # The value lists EVERY card, the chosen one first: aquamarine drops any card
 # the list leaves out, and with it every screen on that card.
 #
@@ -144,7 +145,10 @@ for ps in "${SYS}"/class/power_supply/*; do
     [ -e "${ps}/type" ] || continue
     type="$(cat "${ps}/type" 2>/dev/null)" || type=""
     case "${type}" in
-        Mains|USB)
+        # The kernel's charger types: Mains, USB, and the older USB_* spellings
+        # some drivers still report for a USB-C or Power Delivery charger
+        # (USB_C, USB_PD, USB_PD_DRP, USB_DCP, USB_CDP, USB_ACA).
+        Mains|USB|USB_*)
             [ "$(cat "${ps}/online" 2>/dev/null)" = "1" ] && on_ac=1
             ;;
         Battery)

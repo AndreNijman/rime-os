@@ -123,6 +123,21 @@ card 1 "$VGA" "$INTEL" 1 0000:00:02.0; conn 1 eDP-1 connected
 psu ucsi-source-psy-USBC000:001 USB online 1; psu BAT0 Battery
 expect "/dev/dri/card0:/dev/dri/card1" "charging over USB-C counts as AC"
 
+# Some drivers still report a USB-C or Power Delivery charger with the older
+# type names rather than USB plus usb_type.
+for usbtype in USB_C USB_PD USB_PD_DRP; do
+    machine "hybrid-charger-$usbtype"
+    card 0 "$VGA" "$NVIDIA" 0 0000:01:00.0; conn 0 DP-1 connected
+    card 1 "$VGA" "$INTEL" 1 0000:00:02.0; conn 1 eDP-1 connected
+    psu charger "$usbtype" online 1; psu BAT0 Battery
+    expect "/dev/dri/card0:/dev/dri/card1" "a $usbtype charger online counts as AC"
+done
+machine hybrid-charger-usbpd-offline
+card 0 "$VGA" "$NVIDIA" 0 0000:01:00.0; conn 0 DP-1 connected
+card 1 "$VGA" "$INTEL" 1 0000:00:02.0; conn 1 eDP-1 connected
+psu charger USB_PD online 0; psu BAT0 Battery
+expect "" "a USB_PD supply that is not online is not AC"
+
 hybrid_nv_first hybrid-no-external disconnected
 expect "" "hybrid with nothing plugged in: no value"
 
