@@ -18,13 +18,14 @@
 #   disk-A  mkbootc.sh A inside $BASE (no bootc install: ostree deploys the OCI layout; /sys/firmware masked),
 #           its origin an unresolvable name ($TARGET) so bootc never reports the published image as newer
 #   run SCENARIO [args]   sunset-drive.py in localhost/rime-ovmf-probe, under tests/lab/nvram-guard
+#   matrix  every step above, then every scenario in order, one guest at a time; stops at the first failure
 #
 # The guest boots are wrapped in tests/lab/nvram-guard (AGENTS.md "Touching a machine's boot path" 6): read-only, it
 # fails the run if this host's boot entries moved.
 set -euo pipefail
 RIG=$(cd "$(dirname "$0")" && pwd)
 TREE=$(cd "$RIG/../../../.." && pwd)
-SCRATCH=${SCRATCH:-/var/home/andre/Projects/kvmctf/scratch-rime/sunset}
+SCRATCH=${SCRATCH:?set SCRATCH to a directory with about 80 GB free (the lab disks, the OCI layout, the evidence)}
 LAB=${LAB:-$SCRATCH/lab}
 ART=${ART:-$SCRATCH/evidence/vm}
 BASE=${BASE:-ghcr.io/andrenijman/rime-os@sha256:7b3826a72e38ff97d3dc0ade090b66c79440268a26d9a8db11549e4e3e05044e}
@@ -114,8 +115,17 @@ step_run() {
   return "${PIPESTATUS[0]}"
 }
 
+MATRIX="move after-move refused cut-early cut-late sb-off sb-off-after"
 case ${1:-} in
   run) shift; step_run "$@"; exit ;;
+  matrix)
+    for s in keys vars image oci; do say "step $s"; "step_$s"; done
+    say "step disk-A"; step_disk A
+    for scen in $MATRIX; do
+      say "scenario $scen"
+      step_run "$scen" || { say "MATRIX: $scen FAILED (evidence: $ART/$scen)"; exit 1; }
+    done
+    say "MATRIX: $MATRIX all PASS"; exit ;;
 esac
 for s in "$@"; do
   say "step $s"
