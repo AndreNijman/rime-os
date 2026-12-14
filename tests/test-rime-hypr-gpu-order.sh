@@ -206,7 +206,13 @@ local got = require("rime.gpu").render_on_external_gpu()
 io.write(table.concat(calls, ";"), "|", tostring(got), "\n")
 EOF
     stub() { printf '#!/bin/sh\necho ran >> "%s/ran"\n%s\n' "$WORK" "$1" > "$WORK/stub"; chmod +x "$WORK/stub"; rm -f "$WORK/ran"; }
-    lua_run() { env -u AQ_DRM_DEVICES STUB_HELPER="$WORK/stub" "$@" "$LUA" "$WORK/lua/run.lua" "$WORK/lua" 2>/dev/null; }
+    # Login is modelled the way Hyprland presents it: the instance signature is
+    # set and its lock file does not exist yet (the backend is not open).
+    mkdir -p "$WORK/rt/hypr/testsig"
+    lua_run() {
+        env -u AQ_DRM_DEVICES STUB_HELPER="$WORK/stub" XDG_RUNTIME_DIR="$WORK/rt" \
+            HYPRLAND_INSTANCE_SIGNATURE=testsig "$@" "$LUA" "$WORK/lua/run.lua" "$WORK/lua" 2>/dev/null
+    }
     lua_is() {
         local want=$1 name=$2 got; shift 2
         got="$(lua_run "$@")"
@@ -233,6 +239,18 @@ EOF
     stub "echo /dev/dri/card2:/dev/dri/card0:/dev/dri/card1"
     lua_is "AQ_DRM_DEVICES=/dev/dri/card2:/dev/dri/card0:/dev/dri/card1|/dev/dri/card2:/dev/dri/card0:/dev/dri/card1" \
         "three cards: accepted"
+
+    sec "rime/gpu.lua decides at login only"
+    stub "echo /dev/dri/card0:/dev/dri/card1"
+    : > "$WORK/rt/hypr/testsig/hyprland.lock"
+    lua_is "|nil" "on a reload (the instance lock file exists): nothing is set"
+    if [[ -e "$WORK/ran" ]]; then
+        bad "on a reload: the helper is not even run"
+    else
+        ok "on a reload: the helper is not even run"
+    fi
+    rm -f "$WORK/rt/hypr/testsig/hyprland.lock"
+    lua_is "|nil" "outside Hyprland (no instance signature): nothing is set" HYPRLAND_INSTANCE_SIGNATURE=
     stub "echo /dev/dri/card0:/dev/dri/card1"
     lua_is "|nil" "AQ_DRM_DEVICES already set: left alone" AQ_DRM_DEVICES=/dev/dri/card1
     if [[ -e "$WORK/ran" ]]; then
@@ -245,7 +263,7 @@ EOF
     hybrid_nv_first lua-e2e
     sed 's|"/usr/libexec/rime-hypr-gpu-order"|os.getenv("STUB_HELPER")|' "$MODULE" > "$WORK/lua/rime/gpu.lua"
     got="$(env -u AQ_DRM_DEVICES STUB_HELPER="$HELPER" RIME_SYSFS="$M/sys" RIME_DEVFS="$M/dev" \
-        "$LUA" "$WORK/lua/run.lua" "$WORK/lua" 2>/dev/null)"
+        XDG_RUNTIME_DIR="$WORK/rt" HYPRLAND_INSTANCE_SIGNATURE=testsig "$LUA" "$WORK/lua/run.lua" "$WORK/lua" 2>/dev/null)"
     if [[ "$got" == "AQ_DRM_DEVICES=/dev/dri/card0:/dev/dri/card1|/dev/dri/card0:/dev/dri/card1" ]]; then
         ok "module + real helper on the hybrid fixture: dGPU first"
     else

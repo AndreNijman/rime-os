@@ -37,13 +37,36 @@ local function well_formed(value)
     return n >= 2
 end
 
+-- Whether this compositor has already opened its GPUs. Hyprland writes
+-- $XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/hyprland.lock when it
+-- starts serving, after the backend exists (CCompositor::startCompositor), so
+-- the file is absent while the config is parsed at login and present on every
+-- `hyprctl reload`. Without the signature this is not a Hyprland config parse
+-- at all: treat it as too late.
+local function compositor_started()
+    local sig = os.getenv("HYPRLAND_INSTANCE_SIGNATURE")
+    local runtime = os.getenv("XDG_RUNTIME_DIR")
+    if not sig or sig == "" or not runtime or runtime == "" then
+        return true
+    end
+    local lock = io.open(runtime .. "/hypr/" .. sig .. "/hyprland.lock", "r")
+    if lock then
+        lock:close()
+        return true
+    end
+    return false
+end
+
 function M.render_on_external_gpu()
     -- Hyprland reads AQ_DRM_DEVICES once, before it opens a GPU, and this
     -- config is parsed before that (the log shows the config manager's
     -- postConfigReload ahead of "Creating an Aquamarine backend!"). A value
     -- that is already set came from the user, or from this function at login
-    -- on a later `hyprctl reload`: leave it.
-    if os.getenv("AQ_DRM_DEVICES") then
+    -- on a later `hyprctl reload`: leave it. On a reload the GPUs are already
+    -- open, so a value set then would change nothing on screen and would only
+    -- be inherited by programs started afterwards: decide at login or not at
+    -- all.
+    if os.getenv("AQ_DRM_DEVICES") or compositor_started() then
         return nil
     end
     local pipe = io.popen(HELPER)
