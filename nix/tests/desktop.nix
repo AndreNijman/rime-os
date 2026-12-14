@@ -130,6 +130,9 @@ let
 
       with subtest("boots to rime-greet on VT 1"):
           machine.wait_for_unit("greetd.service")
+          # Type=simple, as Fedora's unit: nixpkgs' Type=idle held the greeter until the boot's job queue drained
+          # (a median 6 s on a laptop, nix/modules/desktop.nix).
+          machine.succeed("systemctl show greetd.service -p Type | grep -x Type=simple")
           machine.wait_until_succeeds("pgrep -u greetd -x sway")
           machine.wait_until_succeeds("pgrep -u greetd -f 'qs -p .*/rime-greet/shell.qml'")
           machine.succeed("test \"$(cat /sys/class/tty/tty0/active)\" = tty1")

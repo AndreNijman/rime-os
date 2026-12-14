@@ -406,6 +406,14 @@ in
       # and greetd shows the greeter again instead of starting the chosen session.
       environment.etc."greetd/config.toml".source = greetdToml;
       systemd.services.greetd.serviceConfig = {
+        # Start the greeter as soon as greetd's job runs, as Fedora's greetd.service (Type=simple) does on bootc.
+        # nixpkgs' module sets Type=idle, which holds the exec until systemd's job queue drains (up to 5 s plus 1 s):
+        # over 30 boots of one NixOS laptop greetd opened the greeter's session 3-12 s after "Started greetd.service"
+        # (median 6 s; bootc on another laptop: 0-1 s), and in the two boots with a full journal greetd exec'd in the same second
+        # as "Startup finished", 6 s after it was started. idle exists so boot status text does not land on a text
+        # greeter's VT (useTextGreeter); Rime's greeter is sway, which takes VT 1 in graphics mode, after
+        # plymouth-quit-wait, on a `quiet` kernel command line.
+        Type = lib.mkForce "simple";
         EnvironmentFile = "-/run/rime-greet/greetd.env";
         ExecStartPre = "-${pkgs.rime.rime-libexec}/libexec/rime-greetd";
         ExecStart = lib.mkForce "${lib.getExe config.services.greetd.package} $RIME_GREETD_ARGS";
