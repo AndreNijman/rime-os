@@ -222,6 +222,17 @@ EOF
     lua_is "|nil" "a single card is not a GPU order: ignored"
     stub "echo '/dev/dri/card0:/dev/dri/card1; rm -rf ~'"
     lua_is "|nil" "a value with anything else in it: ignored"
+    stub "echo /dev/dri/card0:/dev/dri/card1/foo"
+    lua_is "|nil" "a path with a suffix after the card: ignored"
+    stub "echo /dev/dri/card0:/dev/dri/card1:"
+    lua_is "|nil" "a trailing empty entry: ignored"
+    stub "echo /dev/dri/card0::/dev/dri/card1"
+    lua_is "|nil" "an empty entry in the middle: ignored"
+    stub "echo /dev/dri/card0:/dev/dri/renderD128"
+    lua_is "|nil" "a render node instead of a card: ignored"
+    stub "echo /dev/dri/card2:/dev/dri/card0:/dev/dri/card1"
+    lua_is "AQ_DRM_DEVICES=/dev/dri/card2:/dev/dri/card0:/dev/dri/card1|/dev/dri/card2:/dev/dri/card0:/dev/dri/card1" \
+        "three cards: accepted"
     stub "echo /dev/dri/card0:/dev/dri/card1"
     lua_is "|nil" "AQ_DRM_DEVICES already set: left alone" AQ_DRM_DEVICES=/dev/dri/card1
     if [[ -e "$WORK/ran" ]]; then

@@ -24,7 +24,17 @@ local HELPER = "/usr/libexec/rime-hypr-gpu-order"
 -- Two or more /dev/dri/cardN paths, colon-separated: the only shape the helper
 -- prints. Anything else is ignored rather than handed to the compositor.
 local function well_formed(value)
-    return value ~= nil and value:match("^/dev/dri/card%d+:/dev/dri/card%d+[:/a-z0-9]*$") ~= nil
+    if value == nil then
+        return false
+    end
+    local n = 0
+    for part in (value .. ":"):gmatch("([^:]*):") do
+        if not part:match("^/dev/dri/card%d+$") then
+            return false
+        end
+        n = n + 1
+    end
+    return n >= 2
 end
 
 function M.render_on_external_gpu()
