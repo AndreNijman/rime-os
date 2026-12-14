@@ -858,6 +858,20 @@ class Commands(unittest.TestCase):
         self.assertEqual(rc, B.EXIT_OK, out)
         self.assertIn("LEFT BEHIND", out)
 
+    def test_check_json_with_a_payload_prints_only_the_report(self):
+        # rime-nixos-move parses `check --json --payload DIR` stdout as one JSON document. Measured in a VM
+        # (2026-12-14): the payload's "signed by" line came first, and every automatic move stopped at check-failed.
+        p = os.path.join(self.d, "payload")
+        make_payload(p)
+        a = B.argparse.Namespace(cmd="check", explain=False, json=True, backup=None, disk=[], payload=p)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = B.cmd_check(a)
+        self.assertEqual(rc, B.EXIT_OK, out.getvalue())
+        report = json.loads(out.getvalue())
+        self.assertEqual(report["refusals"], [])
+        self.assertIn("signed by", err.getvalue())
+
     def test_check_refuses_when_the_carry_plan_fails(self):
         rc, out = self.check(self.preview(4))
         self.assertEqual(rc, B.EXIT_REFUSED, out)

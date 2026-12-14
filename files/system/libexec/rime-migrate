@@ -53,6 +53,7 @@ Exit codes: 0 ok, 2 usage, 3 refused (by name: "REFUSED [name] ..."), 10 failed.
 Never runs bootctl, grub2-install or efibootmgr, and never uses NIXOS_LUSTRATE.
 """
 import argparse
+import contextlib
 import base64
 import datetime
 import errno
@@ -1371,7 +1372,10 @@ def cmd_check(a):
     preview = None
     if getattr(a, "payload", None):
         try:
-            man = verify_payload(a.payload)
+            # --json is read by programs (rime-nixos-move): stdout carries the report and nothing else, so the
+            # payload's own "signed by" line goes to stderr there.
+            with contextlib.redirect_stdout(sys.stderr if a.json else sys.stdout):
+                man = verify_payload(a.payload)
             if a.explain and not a.disk:
                 rc, text = carry_preview(a.payload, man)
                 preview = {"rc": rc, "text": text}
