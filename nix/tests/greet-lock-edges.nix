@@ -18,13 +18,24 @@
 # Rendering: the VM has no 3D GPU. sway renders with pixman and Qt uses Mesa's llvmpipe (LIBGL_ALWAYS_SOFTWARE). The
 # other VM tests set QT_QUICK_BACKEND=software, which draws no MultiEffect at all, so this one must not.
 #
+# The lock half needs a Rime Shell with its own fix, and the Shell is the flake's `rime-shell` input. `lockFixPinned`
+# says whether the pinned Shell has it, and checks.greet-lock-edges-pin fails whenever that disagrees with the pinned
+# Lockscreen.qml: a bump that brings the fix in turns it red until the lock half is switched on, and once on, a Shell
+# without the fix fails the lock half at its first assertion. While it is off the four checks prove the greeter only.
+#
 # Mutants (checks.greet-lock-edges.mutants.greeter and .lock, each must FAIL at its own surface): GreetSurface.qml,
 # or Lockscreen.qml, with the `autoPaddingEnabled: false` line removed, bind-mounted over the store file inside the
-# VM before the greeter, or the Shell, starts.
+# VM before the greeter, or the Shell, starts. .mutants.lock needs a Shell with the fix (run it with
+# --override-input rime-shell <a tree that has it> until the pin does). Neither is built by CI.
 { pkgs, self }:
 
 let
   inherit (pkgs) lib;
+
+  # Whether the pinned rime-shell input's Lockscreen.qml has `autoPaddingEnabled: false` (see the header). Not computed
+  # from the pin on purpose: a computed switch would turn the lock half off, unseen, for a Shell that lost the fix.
+  lockFixPinned = false;
+  pinnedLockscreen = "${self.inputs.rime-shell}/src/windows/Lockscreen.qml";
 
   # 1920x1080 of one colour, (40, 90, 140).
   flatWall = pkgs.runCommand "rime-flat-wallpaper.png" { nativeBuildInputs = [ pkgs.python3 ]; } ''
@@ -57,6 +68,8 @@ let
       desktop ? null,
       # null, or the surface whose fix is taken out: "greeter" or "lock"
       mutate ? null,
+      # the lock half (subtest 2) runs
+      lock ? lockFixPinned,
     }:
     pkgs.testers.runNixOSTest {
       inherit name;
@@ -99,6 +112,7 @@ let
         from PIL import Image
 
         MUTATE = "${toString mutate}"
+        LOCK = ${if lock then "True" else "False"}
         SHELL_DIR = "/run/current-system/sw/share/rime-shell"
 
         def user(cmd):
@@ -201,35 +215,38 @@ let
             theme_env(qs, "greeter")
             edges("greeter-edges${lib.optionalString (desktop != null) "-${desktop}"}")
 
-        with subtest("the lock screen: no frame"):
-            lock_qml = f"{SHELL_DIR}/src/windows/Lockscreen.qml"
-            machine.succeed(f"grep -q 'autoPaddingEnabled: false' $(readlink -f {lock_qml})")
-            if MUTATE == "lock":
-                mutate(machine.succeed(f"readlink -f {lock_qml}").strip())
-            machine.send_chars("rime\n")  # the remembered user: focus is on the password field
-            machine.wait_until_succeeds("ls /run/user/1000/hypr/*/.socket.sock", timeout=180)
-            machine.wait_until_succeeds(f"pgrep -u rime -f 'quickshell -c {SHELL_DIR}'", timeout=120)
-            shell = machine.succeed(f"pgrep -u rime -f 'quickshell -c {SHELL_DIR}' | head -n1").strip()
-            theme_env(shell, "Rime Shell")
-            # At start the Shell renders theme outputs it finds missing with matugen, from the wallpaper, and that
-            # rewrites colors.json (seen: active #9fcaff). Let it finish, then put the #ffffff palette back: the
-            # Shell watches the file.
-            machine.sleep(20)
-            machine.wait_until_fails("pgrep -u rime -f 'matugen image'", timeout=120)  # uid rime: not this shell
-            machine.succeed("install -o rime -g users -m 644 ${colors} /home/rime/.cache/rime-shell/colors.json")
-            machine.sleep(3)
-            wl = machine.succeed("cd /run/user/1000 && ls wayland-? | head -n1").strip()
-            # As hypridle and the keybind lock (lock_cmd); retried until the Shell's IPC is up.
-            machine.wait_until_succeeds(user(f"WAYLAND_DISPLAY={wl} qs -c {SHELL_DIR} ipc call lockscreen lock"), timeout=120)
-            try:
-                # The Shell's own record that the session lock is held and engaged (nix/tests/hypr-lua.nix).
-                machine.wait_until_succeeds("grep -q '\"engaged\": *true' /run/user/1000/rime-shell/lock-held.json", timeout=60)
-                edges("lock-edges${lib.optionalString (desktop != null) "-${desktop}"}")
-                # The accent the lock was judged with is still the #ffffff one.
-                machine.succeed("grep -q '\"active\": *\"#ffffff\"' /home/rime/.cache/rime-shell/colors.json")
-            finally:
-                print(machine.execute("cat /home/rime/.cache/rime-shell/colors.json /run/user/1000/rime-shell/lock-held.json")[1])
-                print(machine.execute(user(f"WAYLAND_DISPLAY={wl} qs -c {SHELL_DIR} log 2>&1 | tail -n 40"))[1])
+        if not LOCK:
+            print("the lock half is off: the pinned rime-shell has no autoPaddingEnabled fix (lockFixPinned)")
+        else:
+            with subtest("the lock screen: no frame"):
+                lock_qml = f"{SHELL_DIR}/src/windows/Lockscreen.qml"
+                machine.succeed(f"grep -q 'autoPaddingEnabled: false' $(readlink -f {lock_qml})")
+                if MUTATE == "lock":
+                    mutate(machine.succeed(f"readlink -f {lock_qml}").strip())
+                machine.send_chars("rime\n")  # the remembered user: focus is on the password field
+                machine.wait_until_succeeds("ls /run/user/1000/hypr/*/.socket.sock", timeout=180)
+                machine.wait_until_succeeds(f"pgrep -u rime -f 'quickshell -c {SHELL_DIR}'", timeout=120)
+                shell = machine.succeed(f"pgrep -u rime -f 'quickshell -c {SHELL_DIR}' | head -n1").strip()
+                theme_env(shell, "Rime Shell")
+                # At start the Shell renders theme outputs it finds missing with matugen, from the wallpaper, and that
+                # rewrites colors.json (seen: active #9fcaff). Let it finish, then put the #ffffff palette back: the
+                # Shell watches the file.
+                machine.sleep(20)
+                machine.wait_until_fails("pgrep -u rime -f 'matugen image'", timeout=120)  # uid rime: not this shell
+                machine.succeed("install -o rime -g users -m 644 ${colors} /home/rime/.cache/rime-shell/colors.json")
+                machine.sleep(3)
+                wl = machine.succeed("cd /run/user/1000 && ls wayland-? | head -n1").strip()
+                # As hypridle and the keybind lock (lock_cmd); retried until the Shell's IPC is up.
+                machine.wait_until_succeeds(user(f"WAYLAND_DISPLAY={wl} qs -c {SHELL_DIR} ipc call lockscreen lock"), timeout=120)
+                try:
+                    # The Shell's own record that the session lock is held and engaged (nix/tests/hypr-lua.nix).
+                    machine.wait_until_succeeds("grep -q '\"engaged\": *true' /run/user/1000/rime-shell/lock-held.json", timeout=60)
+                    edges("lock-edges${lib.optionalString (desktop != null) "-${desktop}"}")
+                    # The accent the lock was judged with is still the #ffffff one.
+                    machine.succeed("grep -q '\"active\": *\"#ffffff\"' /home/rime/.cache/rime-shell/colors.json")
+                finally:
+                    print(machine.execute("cat /home/rime/.cache/rime-shell/colors.json /run/user/1000/rime-shell/lock-held.json")[1])
+                    print(machine.execute(user(f"WAYLAND_DISPLAY={wl} qs -c {SHELL_DIR} log 2>&1 | tail -n 40"))[1])
       '';
     };
 
@@ -238,6 +255,20 @@ let
     greet-lock-edges-gnome = mkTest { name = "greet-lock-edges-gnome"; desktop = "gnome"; };
     greet-lock-edges-kde = mkTest { name = "greet-lock-edges-kde"; desktop = "kde"; };
     greet-lock-edges-cosmic = mkTest { name = "greet-lock-edges-cosmic"; desktop = "cosmic"; };
+
+    # lockFixPinned against the pinned Shell, both ways (see the header).
+    greet-lock-edges-pin = pkgs.runCommand "greet-lock-edges-pin" { } ''
+      f=${pinnedLockscreen}
+      test -f "$f" || { echo "the pinned rime-shell has no src/windows/Lockscreen.qml" >&2; exit 1; }
+      n=$(grep -c '^ *autoPaddingEnabled: false$' "$f" || [ $? = 1 ])
+      echo "pinned Lockscreen.qml: $n autoPaddingEnabled line(s); lockFixPinned = ${lib.boolToString lockFixPinned}"
+      ${if lockFixPinned then ''
+        [ "$n" -ge 1 ] || { echo "lockFixPinned is true but the pinned Shell's lock has no autoPaddingEnabled fix" >&2; exit 1; }
+      '' else ''
+        [ "$n" = 0 ] || { echo "the pinned Shell's lock has the fix: set lockFixPinned = true in nix/tests/greet-lock-edges.nix" >&2; exit 1; }
+      ''}
+      touch $out
+    '';
   };
 in
 checks
@@ -245,6 +276,6 @@ checks
   # The mutants are attributes of the check (checks.x86_64-linux.greet-lock-edges.mutants.*), not checks themselves.
   greet-lock-edges = checks.greet-lock-edges // {
     mutants.greeter = mkTest { name = "greet-lock-edges-mutant-greeter"; mutate = "greeter"; };
-    mutants.lock = mkTest { name = "greet-lock-edges-mutant-lock"; mutate = "lock"; };
+    mutants.lock = mkTest { name = "greet-lock-edges-mutant-lock"; mutate = "lock"; lock = true; };
   };
 }
