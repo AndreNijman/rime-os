@@ -47,6 +47,9 @@ if [ -z "$USER_LS_COLORS" ]; then
   [ -n "$COLORS" ] || { unset _rime_colors_cache; return; }
 
   _rime_colors_none=
+  # -nt is in bash, zsh and dash, the shells that source profile.d here
+  # (/bin/sh is bash on Fedora); POSIX leaves it out.
+  # shellcheck disable=SC3013
   if [ -n "$_rime_colors_cache" ] && [ -r "$_rime_colors_cache" ] \
        && ! [ "$COLORS" -nt "$_rime_colors_cache" ]; then
     # shellcheck source=/dev/null  # written by this script (below), from dircolors

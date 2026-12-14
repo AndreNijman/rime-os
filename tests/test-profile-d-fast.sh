@@ -30,7 +30,10 @@ trap 'rm -rf "$W"' EXIT
 
 # The manifest names exactly the files that are replaced, and each fixture is
 # the file whose hash it lists.
-( cd "$fed" && sha256sum -c --quiet "$ours/originals.sha256" ) >/dev/null 2>&1 \
+# The fixtures carry a .fedora suffix: they are Fedora's files, kept byte for
+# byte (some fail shellcheck), and the repository's shellcheck sweep takes every
+# *.sh. Each is checked against the manifest under its installed name.
+( cd "$fed" && sed 's/  \(.*\)$/  \1.fedora/' "$ours/originals.sha256" | sha256sum -c --quiet - ) >/dev/null 2>&1 \
     && ok "the fixtures are the Fedora files originals.sha256 names" \
     || bad "the fixtures are the Fedora files originals.sha256 names"
 for f in "$ours"/*.sh; do
@@ -91,7 +94,7 @@ done
 exit 0
 EOF
     chmod +x "$R/bin/flatpak"
-    for f in "$fed"/*.sh; do rewrite "$f" "$R/fedora-${f##*/}"; done
+    for f in "$fed"/*.sh.fedora; do n="${f##*/}"; rewrite "$f" "$R/fedora-${n%.fedora}"; done
     for f in "$ours"/*.sh; do rewrite "$f" "$R/rime-${f##*/}"; done
 }
 
