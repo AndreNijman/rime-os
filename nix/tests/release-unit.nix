@@ -179,7 +179,9 @@ open("mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))
   mutant "the early exit skips a manifest the channel does not offer" \
     '            if offers(offered, a.channel, m):' '            if True:'
   mutant "a registry error ends the run early" \
-    "        why = f\"cannot call it released: {e}\"" "        released, why = True, str(e)"
+    "        why = f\"cannot call it released: {type(e).__name__}: {e}\"" "        released, why = True, str(e)"
+  mutant "an unexpected error fails the early exit instead of building" \
+    '    except Exception as e:  # noqa: BLE001' '    except (Refused, OSError, subprocess.SubprocessError) as e:  # noqa: BLE001'
   mutant "a re-run lifts a halt" '    if entry and entry.get("halt"):' '    if False:'
   mutant "the live tag moves before the signature" \
     'got = reg.push(src_dir, PENDING_PREFIX + tag)' 'got = reg.push(src_dir, tag)'

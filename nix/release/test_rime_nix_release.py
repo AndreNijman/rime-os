@@ -1644,6 +1644,9 @@ class PublishResume(unittest.TestCase):
 
     def test_not_released_when_the_registry_cannot_be_read(self):
         self.assertEqual(self.released(reg_error=r.Refused("cannot read")), "released=false\n")
+        # Not only the tool's own refusals: an unexpected document (KeyError, ValueError) builds too.
+        self.assertEqual(self.released(reg_error=KeyError("release")), "released=false\n")
+        self.assertEqual(self.released(reg_error=ValueError("bad json")), "released=false\n")
 
 
 def argparse_ns(base, **extra):

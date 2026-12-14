@@ -2661,8 +2661,8 @@ def cmd_released(a):
                                       f"and {a.channel} offers {offered[a.channel]['release']}"
             else:
                 why = f"{tag} verifies but {a.channel} does not offer it yet"
-    except (Refused, OSError, subprocess.SubprocessError) as e:
-        why = f"cannot call it released: {e}"
+    except Exception as e:  # noqa: BLE001 - every failure to prove "released" means build (fail toward the full run)
+        why = f"cannot call it released: {type(e).__name__}: {e}"
     log(("released: " if released else "not released: ") + why)
     with open(a.out, "a") as f:
         f.write(f"released={'true' if released else 'false'}\n")
