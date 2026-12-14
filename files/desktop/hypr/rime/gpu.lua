@@ -11,7 +11,8 @@
 -- are no longer composited on the iGPU and copied across. The decision is made
 -- once per login by /usr/libexec/rime-hypr-gpu-order, which prints nothing (and
 -- this changes nothing) unless every connected external display hangs off one
--- other GPU and the machine is on AC. Run that helper by hand to see why.
+-- other GPU and the machine is on AC or has no system battery (a desktop). Run
+-- that helper by hand to see why.
 --
 -- The choice holds until the next login, whatever is unplugged in between:
 -- read the helper's header for what that costs. To undo, delete the line and
