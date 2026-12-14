@@ -1185,5 +1185,226 @@ class Schema(unittest.TestCase):
             jsonschema.validate(bad, rel)
 
 
+def write_artifact(root, name, clo, rime, staged):
+    """An artifact as `stage` writes it: closure.json, split.json (rime vs the rest) and cache/ with a narinfo and a NAR
+    file for each path in `staged`."""
+    art = os.path.join(root, name)
+    cache = os.path.join(art, "cache", "nar")
+    os.makedirs(cache)
+    json.dump(clo, open(os.path.join(art, "closure.json"), "w"))
+    json.dump({"rime": sorted(rime), "upstream": sorted(p for p in clo["paths"] if p not in rime)},
+              open(os.path.join(art, "split.json"), "w"))
+    open(os.path.join(art, "cache", "nix-cache-info"), "w").write(r.GH_CACHE_INFO)
+    for p in staged:
+        i = clo["paths"][p]
+        nar = hashlib.sha256(p.encode()).hexdigest()[:52].translate(str.maketrans("abcdef", "ghijkl")) + ".nar.zst"
+        open(os.path.join(cache, nar), "w").write("NAR of " + p)
+        open(os.path.join(art, "cache", os.path.basename(p)[:32] + ".narinfo"), "w").write(
+            f"StorePath: {p}\nURL: nar/{nar}\nCompression: zstd\nNarHash: {r.nar_hash_nix32(i['nar_hash'])}\n"
+            f"NarSize: {i['nar_size']}\nReferences: {' '.join(os.path.basename(x) for x in i['references'])}\n")
+    return art
+
+
+def matrix_case():
+    """A base stage (rimed, shared by both variants, and a build-time path) and two legs, each with its own toplevel."""
+    glibc, rimed, tool, top_a, top_b, glue_a = (sp(i, n) for i, n in enumerate(
+        ["glibc-2.42", "rimed", "cargo-vendor", "nixos-system-rime-plain", "nixos-system-rime-plain-gaming",
+         "etc-gaming"]))
+    entry = lambda p, refs: {"nar_hash": nh(p), "nar_size": 10 + len(p), "references": sorted(refs)}
+    boot = lambda top: {"kernel": glibc, "initrd": glibc, "kernel_modules": glibc, "kernel_params": []}
+    base = {"schema": 1, "variants": {}, "catalogue_outs": [], "roots": [rimed, tool],
+            "paths": {glibc: entry(glibc, []), rimed: entry(rimed, [glibc]), tool: entry(tool, [])}}
+    leg_a = {"schema": 1, "variants": {"plain": {"toplevel": top_a, "boot": boot(top_a)}}, "catalogue_outs": [],
+             "paths": {glibc: entry(glibc, []), rimed: entry(rimed, [glibc]), top_a: entry(top_a, [rimed, glibc])}}
+    leg_b = {"schema": 1, "variants": {"plain-gaming": {"toplevel": top_b, "boot": boot(top_b)}},
+             "catalogue_outs": [],
+             "paths": {glibc: entry(glibc, []), rimed: entry(rimed, [glibc]), glue_a: entry(glue_a, []),
+                       top_b: entry(top_b, [rimed, glue_a, glibc])}}
+    plan = {"variants": {"plain": {"toplevel": top_a, "publishable": True},
+                         "plain-gaming": {"toplevel": top_b, "publishable": True}}, "catalogue": []}
+    return base, leg_a, leg_b, plan, dict(glibc=glibc, rimed=rimed, tool=tool, top_a=top_a, top_b=top_b, glue=glue_a)
+
+
+class Matrix(unittest.TestCase):
+    """nix-release.yml's matrix: shared builds, legs that skip what the base staged, merge, and the variant set."""
+
+    DRY = ("these 3 derivations will be built:\n  {a}\n  {b}\n  {c}\n"
+           "these 2 paths will be fetched (1.0 MiB download, 2.0 MiB unpacked):\n  /nix/store/" + "x" * 32 + "-up\n"
+           "  /nix/store/" + "y" * 32 + "-up2\n")
+
+    def test_the_dry_run_list_is_read_and_counted(self):
+        a, b, c = (sp(i, f"d{i}.drv") for i in range(3))
+        self.assertEqual(r.will_be_built(self.DRY.format(a=a, b=b, c=c)), [a, b, c])
+        self.assertEqual(r.will_be_built("this derivation will be built:\n  " + a + "\n"), [a])
+        self.assertEqual(r.will_be_built("these 2 paths will be fetched (1 MiB):\n  /nix/store/x\n"), [])
+        with self.assertRaisesRegex(r.Refused, "names 2 derivations to build where it counted 3"):
+            r.will_be_built("these 3 derivations will be built:\n  " + a + "\n  " + b + "\n")
+
+    def test_shared_builds_are_those_two_variants_need(self):
+        rimed, glue_a, glue_b, top_a, top_b, upstream_only = (sp(i, n + ".drv") for i, n in enumerate(
+            ["rimed", "glue-a", "glue-b", "top-a", "top-b", "gcc"]))
+        reqs = {top_a: [top_a, rimed, glue_a, upstream_only], top_b: [top_b, rimed, glue_b, upstream_only]}
+        real = r.run
+        r.run = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "\n".join(reqs[cmd[-1]]).encode(), b"")
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                json.dump({"plain": top_a, "plain-gaming": top_b}, open(os.path.join(d, "drvs.json"), "w"))
+                # upstream_only is in both but substitutable: the dry run does not list it.
+                open(os.path.join(d, "dry.txt"), "w").write(
+                    "these 5 derivations will be built:\n" + "".join(f"  {x}\n" for x in
+                                                                    (rimed, glue_a, glue_b, top_a, top_b)))
+                a = type("A", (), {"drvs": os.path.join(d, "drvs.json"), "dry_run": os.path.join(d, "dry.txt"),
+                                   "out": os.path.join(d, "shared.txt")})()
+                r.cmd_shared(a)
+                self.assertEqual(open(a.out).read(), rimed + "^*\n")
+                # A derivation the dry run would build that no variant needs is refused.
+                open(a.dry_run, "w").write("this derivation will be built:\n  " + sp(9, "stray.drv") + "\n")
+                with self.assertRaisesRegex(r.Refused, "no variant needs"):
+                    r.cmd_shared(a)
+        finally:
+            r.run = real
+
+    def test_a_release_without_every_variant_is_refused(self):
+        base, leg_a, leg_b, plan, n = matrix_case()
+        clo = {"variants": {**leg_a["variants"], **leg_b["variants"]}}
+        self.assertEqual(r.refuse_incomplete(clo, plan), ["plain", "plain-gaming"])
+        with self.assertRaisesRegex(r.Refused, "holds 1 of the plan's 2 variants; missing plain-gaming"):
+            r.refuse_incomplete({"variants": leg_a["variants"]}, plan)
+        with self.assertRaisesRegex(r.Refused, "not in the plan plain-kde"):
+            r.refuse_incomplete({"variants": dict(clo["variants"], **{"plain-kde": {"toplevel": n["top_a"]}})}, plan)
+        with self.assertRaisesRegex(r.Refused, "the plan names no variants"):
+            r.refuse_incomplete({"variants": {}}, {"variants": {}})
+        swapped = copy.deepcopy(plan)
+        swapped["variants"]["plain"]["toplevel"] = n["top_b"]
+        with self.assertRaisesRegex(r.Refused, "variant plain: the plan's toplevel"):
+            r.refuse_incomplete(clo, swapped)
+
+    def test_publish_refuses_a_missing_variant_before_anything_is_uploaded(self):
+        import types
+
+        class Reg:
+            def __init__(self, *a, **k):
+                pass
+
+            def tag_state(self, tag):
+                return None
+
+        _, leg_a, _, plan, _ = matrix_case()
+        uploads = []
+        saved = (r.Registry, r.fill, r.gh_fill)
+        r.Registry, r.fill, r.gh_fill = Reg, (lambda *a, **k: uploads.append(a)), (lambda *a, **k: uploads.append(a))
+        try:
+            with tempfile.TemporaryDirectory() as t:
+                art = write_artifact(t, "artifact", leg_a, set(leg_a["paths"]), [])
+                json.dump(plan, open(os.path.join(t, "plan.json"), "w"))
+                a = types.SimpleNamespace(
+                    rime_os=SHA_A, rime_shell=SHA_B, nixpkgs=SHA_N, repo="localhost:5000/rime", plain_http=True,
+                    cosign="cosign", out=os.path.join(t, "out"), plan=os.path.join(t, "plan.json"),
+                    allow_test_variants=False, artifact=art, cache_pubkey=[KEY], signer=None, fulcio_root=None,
+                    issuer=None, channel="edge", bootc_release_id=None, bootc_revision=None, bootc_shell=None,
+                    release="2026.11.01", next_release_id=None, today=None, backend="s3", cache="s3://rime-test",
+                    secret_key_file=None, upstream=None, upstream_key=[], public=None)
+                with self.assertRaisesRegex(r.Refused, "holds 1 of the plan's 2 variants; missing plain-gaming"):
+                    r.cmd_publish(a)
+        finally:
+            r.Registry, r.fill, r.gh_fill = saved
+        self.assertEqual(uploads, [], "the publish uploaded before it refused")
+
+    def stage_three(self, t, base=None, leg_a=None, leg_b=None):
+        b0, a0, g0, plan, n = matrix_case()
+        base, leg_a, leg_b = base or b0, leg_a or a0, leg_b or g0
+        rime_base = {n["rimed"], n["tool"]}
+        arts = [write_artifact(t, "base", base, rime_base, rime_base),
+                write_artifact(t, "leg-plain", leg_a, {n["rimed"], n["top_a"]}, [n["top_a"]]),
+                write_artifact(t, "leg-gaming", leg_b, {n["rimed"], n["top_b"], n["glue"]}, [n["top_b"], n["glue"]])]
+        return arts, plan, n
+
+    def merge(self, t, arts):
+        a = type("A", (), {"out": os.path.join(t, "merged"), "artifact": arts})()
+        r.cmd_merge(a)
+        return a.out
+
+    def test_merge_makes_the_one_artifact_publish_takes(self):
+        with tempfile.TemporaryDirectory() as t:
+            arts, plan, n = self.stage_three(t)
+            out = self.merge(t, arts)
+            names, clo, split, staged = r.check_stage(out, plan)
+            self.assertEqual(names, ["plain", "plain-gaming"])
+            # rimed came from the base stage once; the build-time path the base also staged is not published.
+            self.assertEqual(sorted(staged), sorted([n["rimed"], n["top_a"], n["top_b"], n["glue"]]))
+            self.assertNotIn(n["tool"], clo["paths"])
+            self.assertEqual(split["upstream"], [n["glibc"]])
+            self.assertNotIn("roots", clo)
+            nar = r.parse_narinfo(staged[n["rimed"]][0])["URL"]
+            self.assertEqual(open(os.path.join(out, "cache", nar)).read(), "NAR of " + n["rimed"])
+            # A leg alone is not a publishable stage: it names rimed and does not hold it.
+            with self.assertRaisesRegex(r.Refused, "the stage lacks 1 Rime paths"):
+                r.check_stage(arts[1], {"variants": {"plain": plan["variants"]["plain"]}, "catalogue": []})
+
+    def test_merge_refuses_two_builds_of_one_path(self):
+        b0, a0, g0, plan, n = matrix_case()
+        g0["paths"][n["rimed"]]["nar_hash"] = nh("rebuilt")
+        with tempfile.TemporaryDirectory() as t:
+            arts, _, _ = self.stage_three(t, leg_b=g0)
+            with self.assertRaisesRegex(r.Refused, "hold two different builds"):
+                self.merge(t, arts)
+
+    def test_merge_refuses_a_variant_twice_and_a_path_nobody_staged(self):
+        with tempfile.TemporaryDirectory() as t:
+            arts, _, _ = self.stage_three(t)
+            with self.assertRaisesRegex(r.Refused, "variant plain is in two artifacts"):
+                self.merge(t, arts + [arts[1]])
+        with tempfile.TemporaryDirectory() as t:
+            arts, _, _ = self.stage_three(t)
+            # without the base stage, nothing holds rimed
+            with self.assertRaisesRegex(r.Refused, "1 Rime-built paths are staged by no artifact"):
+                self.merge(t, arts[1:])
+
+    def test_a_leg_skips_what_the_base_staged_and_only_that(self):
+        b0, a0, _, _, n = matrix_case()
+        with tempfile.TemporaryDirectory() as t:
+            base = write_artifact(t, "base", b0, {n["rimed"], n["tool"]}, [n["rimed"], n["tool"]])
+            split = {"rime": [n["rimed"], n["top_a"]], "upstream": [n["glibc"]]}
+            self.assertEqual(r.skipped_as_staged(a0, split, base), [n["rimed"]])
+            other = copy.deepcopy(a0)
+            other["paths"][n["rimed"]]["nar_hash"] = nh("rebuilt")
+            with self.assertRaisesRegex(r.Refused, "one path, two builds"):
+                r.skipped_as_staged(other, split, base)
+
+    def test_a_leg_substitutes_from_a_signed_copy_and_the_stage_is_untouched(self):
+        b0, _, _, _, n = matrix_case()
+        calls = []
+        pub = "rime-leg-1:" + base64.b64encode(b"p" * 32).decode()
+
+        def fake(cmd, **kw):
+            calls.append(cmd)
+            out = b"rime-leg-1:secret" if "generate-secret" in cmd else (pub.encode() if "convert-secret-to-public"
+                                                                          in cmd else b"")
+            return subprocess.CompletedProcess(cmd, 0, out, b"")
+        real = r.run
+        r.run = fake
+        try:
+            with tempfile.TemporaryDirectory() as t:
+                base = write_artifact(t, "base", b0, {n["rimed"], n["tool"]}, [n["rimed"], n["tool"]])
+                before = {f: open(os.path.join(base, "cache", f)).read() for f in os.listdir(os.path.join(base, "cache"))
+                          if f.endswith(".narinfo")}
+                a = type("A", (), {"artifact": base, "out": os.path.join(t, "sub"), "key_name": "rime-leg-1",
+                                   "pubkey": os.path.join(t, "pub")})()
+                r.cmd_substituter(a)
+                self.assertEqual(open(a.pubkey).read(), pub + "\n")
+                self.assertTrue(os.path.islink(os.path.join(a.out, "nar")))
+                self.assertEqual(sorted(f for f in os.listdir(a.out) if f.endswith(".narinfo")), sorted(before))
+                after = {f: open(os.path.join(base, "cache", f)).read() for f in before}
+                self.assertEqual(after, before)
+        finally:
+            r.run = real
+        sign = [c for c in calls if "sign" in c]
+        verify = [c for c in calls if "verify" in c]
+        self.assertEqual(len(sign), 1)
+        self.assertTrue(any(str(x).endswith("/sub") for x in sign[0]), sign)
+        self.assertEqual(len(verify), 1)
+        self.assertIn(pub, verify[0])
+
+
 if __name__ == "__main__":
     unittest.main()

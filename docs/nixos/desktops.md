@@ -192,11 +192,13 @@ release (§18) **(checked)**.
 
 **Disk on the build runner:** the union of plain, plain-gaming, the three desktops, gaming+GNOME, gaming+KDE and all
 three is **2,913 paths, 18.80 GB** **(checked)**; with virtualization (+0.65 GB) and COSMIC on gaming, about 19.5 GB.
-A hosted runner has about 14 GB free (§18, not verified) and plain-gaming alone is 12.6 GB, so **desktop variants
-build on the D8 self-hosted builder only**. If the build job falls back to a hosted runner, it builds the four
-non-desktop variants, the release manifest omits the desktop variants, and machines with a desktop switched on are
-told it is waiting (the existing waiting message); the release is not blocked. The publish job is unaffected: it
-handles only Rime-built paths.
+The release no longer builds that union on one runner. `nix-release.yml` builds one variant per hosted job (a matrix
+generated from `nix/release/variants.nix`, updates-and-release.md §7), so a job holds one closure (the largest
+measured here is 15.06 GB) next to the base job's stage. A hosted `ubuntu-24.04` runner had **114 GB available** after
+the workflow's "Free disk for the closure" step (run 49252810996, 2026-12-14); the "about 14 GB free" this section
+used to cite was never measured. Every variant is in every release or the release is not published (`check-stage` in
+the assemble job, `refuse_incomplete` in `publish`): there is no hosted-fallback release that leaves the desktop
+variants out.
 
 ### 3.4 `rime install <desktop>` and `rime remove <desktop>`
 
@@ -212,7 +214,7 @@ handles only Rime-built paths.
    The manifest is fetched again **by that digest** and verified again (`fetch::manifest`, the trust gate), so a
    tampered local file proves nothing; the channel is never read, so no newer release slips in. Then the usual plan →
    headroom → fetch → bind → profile → boot entry → classify → live switch.
-6. If the running release builds no such variant (an old release, or a hosted-fallback release, §3.3): keep the switch
+6. If the running release builds no such variant (a release from before the matrix, §3.3): keep the switch
    and print the existing message: selected; `sudo rime update` installs it when a release carries it.
 7. Success says: "GNOME is installed. Log out and choose GNOME at the login screen." The greeter reads
    `/etc/rime/wayland-sessions/*.desktop` when it starts **(checked, GreetContext.qml)**; the next logout starts it
@@ -540,7 +542,7 @@ this section says otherwise. Evidence (logs, screenshots) is in `/var/lab/rime-n
 | Desktop table, module | `nix/desktops/default.nix`, `nix/modules/desktops.nix` | `rime.desktops.<id>.enable`; one table drives the catalogue, variants, the greeter's session list and the eval check. |
 | Variants and floors | `nix/release/variants.nix`, `nix/release/floors.nix` | 16 published variants, at most one desktop each; names list their features sorted (`plain-gaming-gnome`, `plain-cosmic-gaming`). Floors = measured base + measured NAR delta x 0.55, marked `estimated`. Published: plain 16, plain-gnome 17, plain-kde 18, plain-cosmic 19, plain-gaming 18, plain-gaming-gnome 19, plain-gaming-kde 21, plain-cosmic-gaming 21 (disk GB); the virtualization rows are §9's table (plain-gnome-virtualization 18/15, plain-gaming-gnome-virtualization 20/17): computed on the wave-4 MEASURED virtualization bases, which are smaller than the estimates the first draft of §9 used. |
 | Catalogue | `nix/catalogue/catalogue.nix`, `rime/src/nixos/pkg.rs` | features carry `group = "desktop"` and `session_ids`; `variant::choose` prefers, among the largest variants a release builds, one that keeps every non-desktop feature. |
-| CI | `.github/workflows/nix-release.yml` | The 16 closures (~19.5 GB) do not fit a hosted runner: the hosted job builds `rime-release-toplevels-hosted` (variants without a desktop). No job builds the desktop variants yet: the self-hosted builder that would build `rime-release-toplevels` is a TODO(handover) in the workflow (every job is `ubuntu-24.04`), so CI does not build the twelve desktop closures. `update-floors` installs only the variants `floors.nix` records as measured. |
+| CI | `.github/workflows/nix-release.yml` | Every variant is a matrix leg on a hosted runner (the matrix is read from the flake, `legacyPackages.x86_64-linux.rime-release.names`); the base job builds once what two or more variants share; the assemble job merges the legs and refuses a stage without every variant of the plan (updates-and-release.md §7). `update-floors` installs only the variants `floors.nix` records as measured. |
 | PPD off | `nix/modules/desktop.nix`, `nix/modules/desktops.nix` | `services.power-profiles-daemon.enable = mkForce false`, `hardware.system76.power-daemon.enable = mkForce false`, an assertion refusing either (and a second desktop). |
 | Rime-only env | `nix/modules/desktop.nix` | `QT_QPA_PLATFORMTHEME=qt6ct` and `ELECTRON_OZONE_PLATFORM_HINT=auto` are exported by a one-line wrapper each of Rime's four sessions (Tiling, Scrolling, Floating, Safe Graphics) runs as its whole Exec, not globally. The Exec stays one word because `rime-session-select` (the Gaming Mode switch back) refuses an Exec with `=` in it, and the build refuses an Exec with a space. `rime-gaming` and `extraSessions` do not get them (§12.4). |
 | Greeter env and command | `files/desktop/rime-greet/GreetContext.qml` | as §4; Rime's own sessions are named in `ownSessions` (hyprland, niri, rime-labwc, rime-safe-graphics, rime-gaming) and get `XDG_SESSION_TYPE` only, so their environment is byte-for-byte what it was. A desktop is recognised by DesktopNames, not by an allowlist of other desktops. The command is single-quoted for greetd (§12.6): `launch()` hands greetd `["sh", "-lc", '<Exec>']`. |

@@ -323,7 +323,13 @@ def cmd_closure(a):
         name, top = v.split("=", 1)
         top = os.path.realpath(top)
         variants[name] = {"toplevel": top, "boot": read_boot(top)}
-    roots = [v["toplevel"] for v in variants.values()] + [os.path.realpath(p) for p in a.catalogue_out]
+    cat = [os.path.realpath(p) for p in a.catalogue_out]
+    # --root: the base job's shared builds (nix-release.yml), which are no variant of their own. `merge` keeps only
+    # what a variant or a catalogue app reaches, so a build-time path among them is never published.
+    extra = [os.path.realpath(p) for p in getattr(a, "root", None) or []]
+    roots = [v["toplevel"] for v in variants.values()] + cat + extra
+    if not roots:
+        raise Refused("closure needs at least one --variant, --catalogue-out or --root")
     info = nix_path_info(roots, recursive=True)
     missing = [p for p, i in info.items() if i is None]
     if missing:
@@ -331,9 +337,11 @@ def cmd_closure(a):
     doc = {
         "schema": 1,
         "variants": variants,
-        "catalogue_outs": sorted(set(roots[len(variants):])),
+        "catalogue_outs": sorted(set(cat)),
         "paths": {p: {k: i[k] for k in ("nar_hash", "nar_size", "references")} for p, i in sorted(info.items())},
     }
+    if extra:
+        doc["roots"] = sorted(set(extra))
     for name, v in variants.items():
         clo = closure_of(v["toplevel"], {p: i["references"] for p, i in doc["paths"].items()})
         for k in ("kernel", "initrd", "kernel_modules"):
@@ -761,12 +769,16 @@ def cmd_stage(a):
     cache = os.path.join(out, "cache")
     if os.path.exists(cache):
         raise Refused(f"{cache} exists; stage writes a fresh one")
+    # A matrix leg (nix-release.yml) leaves out what the base job's stage already holds: `merge` takes those NARs from
+    # there. Only a path with the same narHash, size and references counts as held; anything else stops here.
+    skipped = skipped_as_staged(clo, split, a.skip_staged) if getattr(a, "skip_staged", None) else []
     os.makedirs(os.path.join(cache, "nar"))
     open(os.path.join(cache, "nix-cache-info"), "w").write(GH_CACHE_INFO)
-    rime = split["rime"]
+    rime = [p for p in split["rime"] if p not in set(skipped)]
     rime_set = set(rime)
     placeholders = []
-    for p in split["upstream"]:
+    # Skipped paths too: a binary cache refuses a path whose references it does not hold.
+    for p in split["upstream"] + skipped:
         i = clo["paths"][p]
         f = os.path.join(cache, os.path.basename(p)[:32] + ".narinfo")
         open(f, "w").write(
@@ -795,7 +807,29 @@ def cmd_stage(a):
         raise Refused(f"the stage holds {len(names)} narinfos for {len(want)} Rime paths")
     shutil.copy(a.closure, os.path.join(out, "closure.json"))
     shutil.copy(a.split, os.path.join(out, "split.json"))
-    log(f"stage: {len(order)} Rime paths in {cache} ({len(placeholders)} upstream references not staged)")
+    if skipped:
+        # load_stage refuses this artifact on its own (its split names Rime paths it does not hold): only `merge`
+        # with the stage that holds them makes a publishable one.
+        write_json(os.path.join(out, "skipped.json"), {"paths": sorted(skipped)})
+    log(f"stage: {len(order)} Rime paths in {cache} ({len(split['upstream'])} upstream references not staged"
+        + (f", {len(skipped)} held by {a.skip_staged}" if skipped else "") + ")")
+
+
+def skipped_as_staged(clo, split, other):
+    """The Rime paths of this closure that the stage `other` (another artifact) holds with the same narHash, size and
+    references. A path both name with another content is refused: two builds of one path, and only one can ship."""
+    o_clo, _, o_staged = load_stage(other)
+    held = []
+    for p in split["rime"]:
+        if p not in o_staged:
+            continue
+        mine, theirs = clo["paths"][p], o_clo["paths"][p]
+        if (mine["nar_hash"] != theirs["nar_hash"] or mine["nar_size"] != theirs["nar_size"]
+                or sorted(mine["references"]) != sorted(theirs["references"])):
+            raise Refused(f"{p} was built with another content than {other} staged "
+                          f"(narHash {mine['nar_hash']} != {theirs['nar_hash']}): one path, two builds")
+        held.append(p)
+    return held
 
 
 def load_stage(artifact):
@@ -828,6 +862,203 @@ def load_stage(artifact):
     if lacking:
         raise Refused(f"the stage lacks {len(lacking)} Rime paths, e.g. {lacking[0]}")
     return clo, split, staged
+
+
+# ── the matrix (nix-release.yml): shared builds, a leg's substituter, merge, the variant set ─────────────────────────
+
+_DRY_BUILD_RE = re.compile(r"^(?:these (\d+) derivations|this derivation) will be built:$")
+
+
+def will_be_built(text):
+    """The derivations `nix build --dry-run` says it would build, checked against the count Nix printed."""
+    out, want, inside = [], 0, False
+    for ln in text.splitlines():
+        m = _DRY_BUILD_RE.match(ln.strip())
+        if m:
+            want += int(m.group(1) or 1)
+            inside = True
+            continue
+        if inside and ln.startswith("  /nix/store/") and ln.strip().endswith(".drv"):
+            out.append(ln.strip())
+            continue
+        inside = False
+    if len(out) != want:
+        raise Refused(f"the dry run names {len(out)} derivations to build where it counted {want}")
+    return out
+
+
+def cmd_shared(a):
+    """Base job: the derivations two or more variants would each build (nix build --dry-run says it would build them
+    and they are in two or more toplevels' derivation closures). The base job builds these once and the legs
+    substitute them, so no path is built twice in one release: a second, non-reproducible build of a path (steam-run's
+    fhsenv rootfs is one) would be a second content for one path, which `merge` and the cache both refuse."""
+    drvs = load_json(a.drvs)
+    if not drvs:
+        raise Refused(f"{a.drvs} names no variant")
+    build = will_be_built(open(a.dry_run).read())
+    count = {}
+    for name, drv in sorted(drvs.items()):
+        if not (valid_store_path(drv) and drv.endswith(".drv")):
+            raise Refused(f"variant {name}: {drv!r} is not a derivation")
+        reqs = run(["nix-store", "--query", "--requisites", drv], quiet=True).stdout.decode().split()
+        if drv not in reqs:
+            raise Refused(f"nix-store did not list {drv} among its own requisites")
+        for p in reqs:
+            if p.endswith(".drv"):
+                count[p] = count.get(p, 0) + 1
+    tops = set(drvs.values())
+    stray = [d for d in build if d not in count]
+    if stray:
+        raise Refused(f"the dry run would build {len(stray)} derivations no variant needs, e.g. {stray[0]}")
+    # A dry run the gate ran twice (a transient failure) lists its derivations twice.
+    shared = sorted({d for d in build if count[d] >= 2 and d not in tops})
+    with open(a.out, "w") as f:
+        f.writelines(d + "^*\n" for d in shared)
+    log(f"shared: {len(set(build))} derivations to build for {len(drvs)} variants, {len(shared)} of them in two or more")
+
+
+def cmd_substituter(a):
+    """Matrix leg: the base job's stage as a binary cache this leg's Nix can substitute from. Nix substitutes only
+    signed paths, and a release never accepts unsigned ones (nix/ci/check-cache-isolation.py), so the leg signs a copy
+    of the stage's narinfos with a key it makes here: the secret is removed before this returns, and only the
+    public key, printed and written to --pubkey, is trusted. The NARs are the stage's own (nar/ is a link), and the
+    stage itself is not changed: what is published never carries this key."""
+    clo, split, staged = load_stage(a.artifact)
+    out = a.out
+    if os.path.exists(out):
+        raise Refused(f"{out} exists; substituter writes a fresh one")
+    os.makedirs(out)
+    src = os.path.join(a.artifact, "cache")
+    shutil.copy(os.path.join(src, "nix-cache-info"), os.path.join(out, "nix-cache-info"))
+    for p in staged:
+        n = os.path.basename(p)[:32] + ".narinfo"
+        shutil.copy(os.path.join(src, n), os.path.join(out, n))
+    os.symlink(os.path.abspath(os.path.join(src, "nar")), os.path.join(out, "nar"))
+    paths = sorted(staged)
+    with tempfile.TemporaryDirectory() as d:
+        sec = os.path.join(d, "leg.sec")
+        with open(sec, "wb") as f:
+            os.chmod(sec, 0o600)
+            f.write(run(NIX + ["key", "generate-secret", "--key-name", a.key_name], quiet=True).stdout)
+        pub = run(NIX + ["key", "convert-secret-to-public"], data=open(sec, "rb").read(),
+                  quiet=True).stdout.decode().strip()
+        if paths:
+            url = "file://" + os.path.abspath(out)
+            run(NIX + ["store", "sign", "--store", url, "--key-file", sec] + FRESH + paths)
+            run(NIX + ["store", "verify", "--no-contents", "--store", url, "--sigs-needed", "1",
+                       "--trusted-public-keys", pub] + FRESH + paths)
+    if not valid_key(pub):
+        raise Refused(f"nix printed {pub!r} as the public key")
+    open(a.pubkey, "w").write(pub + "\n")
+    log(f"substituter: {len(paths)} paths of {a.artifact} at {out}, signed by {pub.split(':')[0]}")
+    print(pub)
+
+
+def refuse_incomplete(clo, plan):
+    """A release carries EVERY variant of the plan, or nothing is published (docs/nixos/updates-and-release.md §7): a
+    machine on a variant the release leaves out is told "no update" for ever. Names, count and toplevels must agree."""
+    want, have = sorted(plan.get("variants") or {}), sorted(clo.get("variants") or {})
+    if not want:
+        raise Refused("the plan names no variants")
+    if have != want:
+        lacking, extra = sorted(set(want) - set(have)), sorted(set(have) - set(want))
+        raise Refused(f"the release holds {len(have)} of the plan's {len(want)} variants"
+                      + (f"; missing {', '.join(lacking)}" if lacking else "")
+                      + (f"; not in the plan {', '.join(extra)}" if extra else ""))
+    for n in want:
+        if plan["variants"][n]["toplevel"] != clo["variants"][n]["toplevel"]:
+            raise Refused(f"variant {n}: the plan's toplevel {plan['variants'][n]['toplevel']} is not the built "
+                          f"{clo['variants'][n]['toplevel']}")
+    return want
+
+
+def check_stage(artifact, plan):
+    """What publish checks before it uploads anything, without a secret: the stage is whole and bound to closure.json,
+    every plan variant is in it (and nothing else), every catalogue app is, and nothing is unpublishable."""
+    clo, split, staged = load_stage(artifact)
+    refuse_unpublishable(plan, False)
+    refuse_non_redistributable(clo, plan)
+    names = refuse_incomplete(clo, plan)
+    for c in plan.get("catalogue", []):
+        if c["out"] not in clo["paths"]:
+            raise Refused(f"catalogue entry {c['name']}: {c['out']} is not in closure.json")
+    return names, clo, split, staged
+
+
+def cmd_check_stage(a):
+    names, clo, split, staged = check_stage(a.artifact, load_json(a.plan))
+    log(f"check-stage: {len(names)} variants ({', '.join(names)}), {len(clo['paths'])} paths, "
+        f"{len(staged)} Rime-built and staged, {len(split['upstream'])} from upstream")
+
+
+def cmd_merge(a):
+    """Assemble job: the base job's stage and every leg's into the one artifact `publish` takes (closure.json,
+    split.json, cache/), as the single build job wrote it before the matrix. Refused: a path two artifacts name with
+    another narHash, size or references; a variant two legs both built; a Rime path no stage holds. Kept: what a variant
+    or a catalogue app reaches (the base job's shared builds include build-time paths, which are dropped)."""
+    if os.path.exists(a.out):
+        raise Refused(f"{a.out} exists; merge writes a fresh one")
+    paths, variants, cat, origin, rime, staged_in = {}, {}, set(), {}, set(), {}
+    for art in a.artifact:
+        clo, split = load_artifact(art)
+        cache = os.path.join(art, "cache")
+        if not os.path.isdir(cache):
+            raise Refused(f"{art} has no stage (cache/)")
+        for p, i in clo["paths"].items():
+            entry = {"nar_hash": sri(i["nar_hash"]), "nar_size": i["nar_size"], "references": sorted(i["references"])}
+            if p in paths and paths[p] != entry:
+                raise Refused(f"{p}: {art} and {origin[p]} hold two different builds "
+                              f"(narHash {entry['nar_hash']} != {paths[p]['nar_hash']})")
+            paths.setdefault(p, entry)
+            origin.setdefault(p, art)
+        for n, v in clo["variants"].items():
+            if n in variants:
+                raise Refused(f"variant {n} is in two artifacts ({art} and another)")
+            variants[n] = v
+        cat |= set(clo.get("catalogue_outs", []))
+        rime |= set(split["rime"])
+        by_hash = {os.path.basename(p)[:32]: p for p in split["rime"]}
+        for f in sorted(os.listdir(cache)):
+            if not f.endswith(".narinfo"):
+                continue
+            p = by_hash.get(f[:-8])
+            if p is None:
+                raise Refused(f"{art} stages {f}, which is not one of its Rime-built paths")
+            text = open(os.path.join(cache, f)).read()
+            ni = parse_narinfo(text)
+            why = narinfo_binds(ni, p, clo["paths"][p])
+            if why:
+                raise Refused(f"{art} stage {f}: {why}")
+            staged_in.setdefault(p, (art, text, ni))
+    if not variants:
+        raise Refused("no artifact holds a variant")
+    roots = [v["toplevel"] for v in variants.values()] + sorted(cat)
+    keep = closure_of(roots[0], {p: e["references"] for p, e in paths.items()}) if roots else set()
+    for r_ in roots[1:]:
+        keep |= closure_of(r_, {p: e["references"] for p, e in paths.items()})
+    keep_rime = sorted(p for p in keep if p in rime)
+    lacking = [p for p in keep_rime if p not in staged_in]
+    if lacking:
+        raise Refused(f"{len(lacking)} Rime-built paths are staged by no artifact, e.g. {lacking[0]}")
+    cache = os.path.join(a.out, "cache")
+    os.makedirs(os.path.join(cache, "nar"))
+    open(os.path.join(cache, "nix-cache-info"), "w").write(GH_CACHE_INFO)
+    for p in keep_rime:
+        art, text, ni = staged_in[p]
+        src, dst = os.path.join(art, "cache", ni["URL"]), os.path.join(cache, ni["URL"])
+        try:
+            os.link(src, dst)  # the same bytes; a link saves copying gigabytes within one runner's disk
+        except OSError:
+            shutil.copy(src, dst)
+        open(os.path.join(cache, os.path.basename(p)[:32] + ".narinfo"), "w").write(text)
+    doc = {"schema": 1, "variants": dict(sorted(variants.items())), "catalogue_outs": sorted(cat),
+           "paths": {p: paths[p] for p in sorted(keep)}}
+    write_json(os.path.join(a.out, "closure.json"), doc)
+    write_json(os.path.join(a.out, "split.json"),
+               {"upstream": sorted(p for p in keep if p not in rime), "rime": keep_rime})
+    dropped = len(paths) - len(keep)
+    log(f"merge: {len(a.artifact)} artifacts, {len(variants)} variants, {len(keep)} paths ({len(keep_rime)} "
+        f"Rime-built), {dropped} paths no variant or catalogue app reaches dropped")
 
 
 class GitHub:
@@ -2174,6 +2405,8 @@ def cmd_publish(a):
     refuse_unpublishable(plan, a.allow_test_variants)
     # Before anything is uploaded: build_manifest checks it again on the artifact as filled.
     refuse_non_redistributable(load_artifact(a.artifact)[0], plan)
+    # Every variant the plan names, or nothing: build_manifest only refuses a built variant the plan lacks.
+    refuse_incomplete(load_artifact(a.artifact)[0], plan)
 
     keys = a.cache_pubkey
     # What the channels offer now: read and VERIFIED, never trusted on its face.
@@ -2382,10 +2615,34 @@ def main(argv=None):
         p.add_argument("--issuer", default=ISSUER)
 
     p = sub.add_parser("closure")
-    p.add_argument("--variant", action="append", required=True, help="name=toplevel")
+    p.add_argument("--variant", action="append", default=[], help="name=toplevel")
     p.add_argument("--catalogue-out", action="append", default=[])
+    p.add_argument("--root", action="append", default=[], help="another root, no variant (the base job's shared builds)")
     p.add_argument("--out", required=True)
     p.set_defaults(fn=cmd_closure)
+
+    p = sub.add_parser("shared", help="base job: the derivations two or more variants would each build")
+    p.add_argument("--drvs", required=True, help="JSON {variant: toplevel .drv}")
+    p.add_argument("--dry-run", required=True, help="what `nix build --dry-run` of every toplevel printed")
+    p.add_argument("--out", required=True, help="one `<drv>^*` per line")
+    p.set_defaults(fn=cmd_shared)
+
+    p = sub.add_parser("substituter", help="matrix leg: the base stage as a cache signed by a key made here")
+    p.add_argument("--artifact", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--key-name", required=True)
+    p.add_argument("--pubkey", required=True, help="where the public key is written")
+    p.set_defaults(fn=cmd_substituter)
+
+    p = sub.add_parser("merge", help="assemble job: the base stage and every leg's into one artifact")
+    p.add_argument("--out", required=True)
+    p.add_argument("artifact", nargs="+")
+    p.set_defaults(fn=cmd_merge)
+
+    p = sub.add_parser("check-stage", help="what publish checks before uploading, without a secret")
+    p.add_argument("--artifact", required=True)
+    p.add_argument("--plan", required=True)
+    p.set_defaults(fn=cmd_check_stage)
 
     p = sub.add_parser("split")
     p.add_argument("--closure", required=True)
@@ -2413,6 +2670,8 @@ def main(argv=None):
     p.add_argument("--out", required=True)
     p.add_argument("--test-stage-level", type=int, choices=TEST_STAGE_LEVELS, metavar="N",
                    help=f"TESTS ONLY: zstd level N instead of {STAGE_LEVEL} (no release workflow may pass it)")
+    p.add_argument("--skip-staged", metavar="ARTIFACT",
+                   help="leave out the Rime paths this other artifact's stage holds (a matrix leg; `merge` joins them)")
     p.set_defaults(fn=cmd_stage)
 
     p = sub.add_parser("deltas", help="build job: zstd --patch-from deltas against the previous release")

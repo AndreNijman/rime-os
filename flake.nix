@@ -36,7 +36,7 @@
       packages.${system} = {
         inherit (pkgs.rime) rimed rime-shell rime-libexec rime-kernel rime-kernel-config rime-scx rime-branding rime-plymouth rime-greeting rime-terminal;
         inherit (pkgs.rime) rime-hostlayer rime-bridge rime-bridge-payload rime-equibop rime-chatgpt rime-claude-desktop;
-        inherit (import ./nix/release { inherit pkgs self; }) rime-nix-release rime-release-plan rime-release-toplevels rime-release-toplevels-hosted rime-release-catalogue rime-release-standin rime-bridge-payload-closure;
+        inherit (import ./nix/release { inherit pkgs self; }) rime-nix-release rime-release-plan rime-release-toplevels rime-release-catalogue rime-release-standin rime-bridge-payload-closure;
       };
 
       nixosModules = {
@@ -89,7 +89,12 @@
         program = "${devVm.app}/bin/dev-vm";
         meta.description = "A persistent Rime NixOS VM for development: start, rebuild, ssh, screenshot, stop";
       };
-      legacyPackages.${system}.dev-vm = devVm.vms;
+      legacyPackages.${system} = {
+        dev-vm = devVm.vms;
+        # nix-release.yml's matrix: the variant names and one toplevel per leg (nix/release/default.nix `matrix`).
+        # Here, not in packages, so CI's per-output evaluation does not evaluate every variant once more.
+        rime-release = (import ./nix/release { inherit pkgs self; }).matrix;
+      };
 
       checks.${system} =
         import ./nix/tests { pkgs = import ./nix/tests/lib/test-pkgs.nix pkgs; inherit self; }

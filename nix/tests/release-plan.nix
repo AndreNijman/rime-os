@@ -64,6 +64,8 @@ let
 
   input = pkgs.writeText "release-plan-input.json" (builtins.toJSON {
     inherit offered expectedVariants carried redist groups;
+    # nix-release.yml's matrix is this list (the flake's legacyPackages.x86_64-linux.rime-release.names).
+    matrixNames = release.matrix.names;
     entries = catalogue.entries;
     floors = {
       inherit (floors) ratioPermille reserve home espBytes gptBytes GB published publishedPartition;

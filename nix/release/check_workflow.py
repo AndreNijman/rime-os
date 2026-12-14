@@ -26,6 +26,9 @@ Refuses, for every workflow given:
     of their own and cancel). Anything else could let one push cancel a release running on main;
   - for nix-release.yml, a release that leaves the class 2 catalogue out: no `closure --catalogue-out`, no build of
     .#rime-release-catalogue, or no run of checks.release-plan;
+  - for nix-release.yml, a variant matrix that is not exactly the flake's variant set: a matrix other than
+    MATRIX_FROM_FLAKE, fail-fast not false, no job evaluating VARIANT_NAMES, a variant name written in the workflow
+    (outside comments), or a publish that can run without a job that merged every leg and ran `check-stage`;
   - for nix-release.yml, a job building a release closure whose Nix does not trust Rime's cache through the cache gate
     (nix/release/cache_gate.py, §6.3 step 1): an unconditional `cache_gate.py ensure` step before the Nix install,
     extra-substituters "$RIME_CACHE_GATE" (a http://127.0.0.1:PORT URL in env:), fallback = false, >= 12 download
@@ -54,6 +57,10 @@ TEST_ONLY = ("--test-signing", "--allow-test-variants", "RIME_TEST_BEFORE_PUSH",
 FORK_GUARD = "github.event.pull_request.head.repo.full_name == github.repository"
 PER_REF_GROUP = "${{ github.ref == 'refs/heads/main' && 'nix-release' || format('nix-release-{0}', github.ref) }}"
 PER_REF_CANCEL = "${{ github.ref != 'refs/heads/main' }}"
+# The variant matrix comes from the flake (nix/release/variants.nix) and from nowhere else.
+VARIANT_NAMES = ".#legacyPackages.x86_64-linux.rime-release.names"
+MATRIX_FROM_FLAKE = "${{ fromJSON(needs.variants.outputs.matrix) }}"
+VARIANT_LITERAL_RE = re.compile(r"\bplain-[a-z]")
 
 
 MAIN_ONLY = "github.ref == 'refs/heads/main'"
@@ -157,10 +164,15 @@ def payload_order(steps):
     return bad
 
 
+# What builds rimed or a variant from source: a variant's toplevel (the matrix leg), what the variants share (the base
+# job: rimed among it), every toplevel at once, and the bridge payload's closure.
+RELEASE_BUILDS = (".#legacyPackages.x86_64-linux.rime-release.toplevel.", "rime_release_shared",
+                  ".#rime-release-toplevels", ".#rime-bridge-payload-closure")
+
+
 def _release_builds(runs):
     return [i for i, r in enumerate(runs)
-            if any("nix build" in ln and "--dry-run" not in ln
-                   and (".#rime-release-toplevels-hosted" in ln or ".#rime-bridge-payload-closure" in ln)
+            if any("nix build" in ln and "--dry-run" not in ln and any(b in ln for b in RELEASE_BUILDS)
                    for ln in r.splitlines())]
 
 
@@ -329,6 +341,46 @@ def skip_safe(jobs):
     return bad
 
 
+def _needs(job):
+    n = (job or {}).get("needs") or []
+    return [n] if isinstance(n, str) else list(n)
+
+
+def matrix_shape(text, jobs):
+    """The release is every variant of the flake or nothing (docs/nixos/updates-and-release.md §7): one leg per name the
+    flake lists, all of them run to the end, and publish only after a job that needs every leg merged them and ran
+    check-stage (every variant of the plan, nothing else)."""
+    bad = []
+    runs = {n: "\n".join(str(st.get("run", "")) for st in (j.get("steps") or [])) for n, j in jobs.items()}
+    if not any(VARIANT_NAMES in ln and "nix eval" in ln and "--json" in ln
+               for r in runs.values() for ln in _logical_lines(r)):
+        bad.append(f"no job reads the variant set from the flake (nix eval --json {VARIANT_NAMES})")
+    legs = [n for n, j in jobs.items() if (j.get("strategy") or {}).get("matrix") is not None]
+    if not legs:
+        bad.append("no job builds the variants as a matrix")
+    for n in legs:
+        st = jobs[n]["strategy"]
+        if st.get("matrix") != MATRIX_FROM_FLAKE:
+            bad.append(f"job {n}: its matrix must be exactly {MATRIX_FROM_FLAKE}")
+        if st.get("fail-fast") is not False:
+            bad.append(f"job {n}: fail-fast must be false (every failing variant is reported)")
+    for i, ln in enumerate(text.splitlines(), 1):
+        code = "" if ln.lstrip().startswith("#") else ln.split(" #", 1)[0]
+        if VARIANT_LITERAL_RE.search(code):
+            bad.append(f"line {i} names a variant; the matrix comes from the flake only: {ln.strip()[:80]}")
+    checked = [n for n, r in runs.items()
+               if any(re.search(r'rime-nix-release"? check-stage\b', ln) for ln in _logical_lines(r))
+               and any(re.search(r'rime-nix-release"? merge\b', ln) for ln in _logical_lines(r))
+               and legs and all(leg in _needs(jobs[n]) for leg in legs)]
+    if not checked:
+        bad.append("no job needs every variant leg and runs `rime-nix-release merge` then `check-stage`")
+    for n, r in runs.items():
+        if any(re.search(r'rime-nix-release"? publish\b', ln) for ln in _logical_lines(r)):
+            if not any(c in _needs(jobs[n]) for c in checked):
+                bad.append(f"job {n}: publishes without needing the job that merged and checked every variant")
+    return bad
+
+
 def check(path):
     text = open(path).read()
     wf = yaml.safe_load(text)
@@ -351,7 +403,8 @@ def check(path):
         # build step runs checks.release-plan, which fails when a buildable catalogue app has no build.
         runs = [str(st.get("run", "")) for job in (wf.get("jobs") or {}).values() for st in (job.get("steps") or [])]
         closure = [r for r in runs if "rime-nix-release\" closure" in r or "rime-nix-release closure" in r]
-        if not closure or not all("--catalogue-out" in r for r in closure):
+        # The base job's closure carries the catalogue; a leg's carries one variant (merge unions them).
+        if not closure or not any("--catalogue-out" in r for r in closure):
             bad.append("the closure step must pass every catalogue app build (--catalogue-out)")
         # A real build with an out-link the closure step reads, not only the dry run's mention of it.
         lines = [ln for r in runs for ln in r.splitlines()]
@@ -361,6 +414,7 @@ def check(path):
         if not any("checks.x86_64-linux.release-plan" in r for r in runs):
             bad.append("the build step must run checks.x86_64-linux.release-plan")
         bad += skip_safe(wf.get("jobs") or {})
+        bad += matrix_shape(text, wf.get("jobs") or {})
     for name, job in (wf.get("jobs") or {}).items():
         where = f"job {name}"
         steps = job.get("steps") or []

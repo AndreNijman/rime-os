@@ -600,7 +600,11 @@ NAR means no client ever sees a narinfo whose NAR is gone.
 | Job | Runner | Secrets | Does |
 |---|---|---|---|
 | `changes` | hosted | none | path filter: `nix/**`, `flake.nix`, `flake.lock`, `rimed/**`, `files/**`, `config/**`; resolves rime-shell `main` |
-| `build` | self-hosted (isolated, ephemeral, fork-PR guard), hosted fallback through a dispatcher job | `GITHUB_TOKEN` read | builds variants and catalogue, runs flake checks and VM tests, writes `closure.json`, exports Rime's paths |
+| `variants` | hosted | none | `nix eval --json .#legacyPackages.x86_64-linux.rime-release.names`: the variant set of `nix/release/variants.nix`, emitted as the matrix (non-empty, unique, at most 256, each `plain(-feature)*`) |
+| `base` | hosted, fork-PR guard | `GITHUB_TOKEN` read | evaluates every toplevel's derivation, asks `nix build --dry-run` what it would build, builds once what two or more variants need (`rime-nix-release shared`) and the catalogue, stages the Rime-built paths among them |
+| `variant` (matrix, one job per variant, `fail-fast: false`) | hosted, fork-PR guard | `GITHUB_TOKEN` read | builds that variant's toplevel, substituting the base job's stage (signed on the runner by a key made there, `rime-nix-release substituter`), stages only what the base did not (`stage --skip-staged`) |
+| `checks` | hosted, fork-PR guard | `GITHUB_TOKEN` read | every flake output evaluated, `release-unit`, `release-plan`, `rimed-cargo-test`; off `main` a push's dry-run proof instead |
+| `assemble` | hosted | `GITHUB_TOKEN` read | needs every leg: `merge` (refuses one path built two ways, a variant twice, a Rime path nobody staged), `check-stage` (every variant of the plan and nothing else, as `publish` checks), deltas; uploads the one artifact `publish` takes |
 | `publish` | `ubuntu-24.04`, environment `nix-release`, `if: github.ref == 'refs/heads/main'` | narinfo key, `RIME_CACHE_TOKEN` (R2 token only with the S3 fallback); `id-token: write`, `packages: write` | §18 GitHub fill (or §6.3 step 2), manifest, channel document, self-checks, site dispatch |
 | `refresh` | hosted, daily schedule, environment `nix-release`, `main` only | `id-token`, `packages` | re-signs the channel document (`serial + 1`, new `expires`); fails loudly when the live document has under 7 days left (§4) |
 | `promote` | hosted, `workflow_dispatch` (channel, release, percent, halt, reason), environment `nix-release`, `main` only | `id-token`, `packages` | edits one channel entry, carries every other entry forward, refuses a release older than the one the channel offers (§4), re-signs |
@@ -612,6 +616,21 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   reach shell steps only through `env:`, never as `${{ inputs.* }}` inside a `run:` script, so the free-text `reason`
   cannot become a command.
 - **Concurrency.** One group, `nix-release`, `cancel-in-progress: false`. It never shares `build-image.yml`'s group.
+- **All or nothing.** A release carries every variant `nix/release/variants.nix` names. The matrix is generated from
+  that file through the flake, never written in the workflow (`check_workflow.py` refuses a variant name there, a
+  matrix other than `fromJSON(needs.variants.outputs.matrix)`, `fail-fast` not false, and a publish that does not wait
+  for the job that merged every leg and ran `check-stage`). A leg that fails stops the release: `assemble` needs every
+  leg's success, `check-stage` refuses a stage that lacks a variant of the plan, and `publish` refuses it again before
+  it uploads anything (`refuse_incomplete`). Before the matrix, `build_manifest` only refused a variant the plan
+  lacked, so a stage with four of the sixteen planned variants published (release 2026.12.14.5 lists four).
+- **One build per path.** A path two variants need is built in the base job and substituted by the legs; a leg that
+  built one again with another content is refused by `stage --skip-staged` and by `merge`, because the cache holds
+  one narHash per path. The leg trusts the base stage only through a key it generates itself: without that key Nix
+  ignores the unsigned stage and builds the path again (measured: two fresh stores, `nix build` without the key
+  rebuilt both base paths, with it copied them from the stage).
+- **A dry run of the whole release.** `gh workflow run nix-release.yml --ref <branch> -f action=verify` runs every job
+  up to and including `assemble` on any ref, with no secret: publish and payload need `main` and `action=release`.
+  A push to the same branch cancels it (the per-ref group).
 - **Fork PRs never reach a self-hosted runner.** The `build` job carries the guard today's self-hosted jobs use:
   `if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository`,
   and never `pull_request_target`.
@@ -1478,8 +1497,11 @@ read them with this list.
   full build). So what the release fetches (17.1 GiB = 18.4 GB unpacked, build inputs included) fits with more than
   60 GB to spare. Not sized (verification, 11-03): the outputs of the 762 derivations the same dry run said it would
   build (`these 762 derivations will be built`); no figure for them was printed, so "fits" rests on that margin;
-  the stage and the delta bases (skipped below 25 GB free) come out of that margin. Not measured: a full build's own
-  `df` after the stage (it is in that step's summary on the first full release).
+  the stage and the delta bases (skipped below 25 GB free) come out of that margin. Measured 2026-12-14 (run
+  49252810996, the single build job on `main`): **114 GB available** on `/` after "Free disk for the closure"; that
+  job built 586 derivations and fetched 2,186 paths (4.9 GiB download, 14.2 GiB unpacked); release 2026.12.14.5's
+  manifest lists 1,636 Rime paths (0.91 GB of zstd files). Since the matrix (§7) each hosted job holds one variant's
+  closure, the largest measured is 15.06 GB (desktops.md §3.3).
 - **Signing on S3 is done and verified (§6.3, §17).** `nix store sign --store s3://…` rewrites narinfos in place on
   the S3 stand-in, keeps the upstream signature, and the next public read sees the new one (`release-standin`
   subtests "published" and "an unsigned narinfo"). Every path is signed on every fill, including paths uploaded by an
