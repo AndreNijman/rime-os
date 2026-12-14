@@ -53,6 +53,9 @@ for name, v in sorted(variants.items()):
         check(v["bluemanOverride"], f"{name}: blueman's autostart is overridden (NotShowIn GNOME/KDE/COSMIC)")
     if "kde" in v["desktops"]:
         check(v["kwalletOverride"], f"{name}: kwallet-pam's autostart runs only in Plasma")
+        check(v["pushCondition"] == "XDG_CURRENT_DESKTOP=KDE" and v["pushDropin"] == "asDropin",
+              f"{name}: KUnifiedPush's distributor starts only in Plasma, by a drop-in over the package's unit "
+              f"({v['pushCondition']!r}, {v['pushDropin']!r})")
         check(v["kwalletrc"] is not None and "apiEnabled=false" in v["kwalletrc"],
               f"{name}: KWallet's Secret Service API is off ({v['kwalletrc']!r})")
     if "cosmic" in v["desktops"]:

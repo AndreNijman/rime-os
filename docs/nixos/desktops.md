@@ -933,7 +933,15 @@ release-licences, bridge-published-boot, update-floors, update-variants). Code t
 
 **Coexistence found by evaluating plain-cosmic-gnome-kde** (§4, "Several desktops"): COSMIC's global qt5ct (moved into
 COSMIC's session), `programs.ssh.askPassword` defined twice at mkDefault by GNOME and Plasma (GNOME's wins), and the
-display-manager guard, which was only the at-most-one assertion. GNOME's `gnome-mimeapps.list` is read only under
+display-manager guard, which was only the at-most-one assertion.
+
+**Found by the login test, and older than any combination.** KUnifiedPush's distributor (`kunifiedpush`, pulled in by
+Plasma) is a systemd user unit `WantedBy=graphical-session.target`; its autostart entry is `X-systemd-skip=true`, so
+the autostart overrides of §4 could not catch it. Once KDE Plasma was installed it ran in every graphical session:
+GNOME, COSMIC and Rime's Hyprland (`checks.desktops-together-login`, first run). KDE's entry now gives the unit
+`ConditionEnvironment=XDG_CURRENT_DESKTOP=KDE`; the test asserts it runs in Plasma and nowhere else, and
+`desktops-eval` checks the condition on every KDE variant. No GNOME process (gnome-shell, gsd-*, evolution's
+services) and no COSMIC process ran in another desktop's session (the process list of each login). GNOME's `gnome-mimeapps.list` is read only under
 `XDG_CURRENT_DESKTOP=GNOME` (the desktop-specific list), so it does not change another desktop's defaults. The greeter
 is not themed by any of this: `rime-greet-session` is `#!/bin/sh` run by greetd and sources no profile, so nothing in
 `/etc/set-environment` reaches it; no global theme setting is the cause of a greeter or lock-screen border.

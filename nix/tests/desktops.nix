@@ -73,6 +73,8 @@ let
       bluemanOverride = c.environment.etc ? "xdg/autostart/blueman.desktop";
       kwalletOverride = c.environment.etc ? "xdg/autostart/pam_kwallet_init.desktop";
       kwalletrc = c.environment.etc."xdg/kwalletrc".text or null;
+      pushCondition = c.systemd.user.services.kunifiedpush-distributor.unitConfig.ConditionEnvironment or null;
+      pushDropin = c.systemd.user.services.kunifiedpush-distributor.overrideStrategy or null;
       loginKwallet = c.security.pam.services.login.kwallet.enable;
       greetd = c.services.greetd.enable;
       updateUnitRestartIfChanged = c.systemd.services.rime-update.restartIfChanged;

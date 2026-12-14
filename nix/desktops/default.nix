@@ -105,6 +105,16 @@ in
         # started KWallet's daemon (ksecretd --pam-login) in every greetd login, Hyprland included. Plasma's own
         # screen locker (`kde`) keeps it.
         security.pam.services.login.kwallet.enable = lib.mkForce false;
+        # KUnifiedPush's distributor is a user unit WantedBy graphical-session.target (its autostart entry says
+        # X-systemd-skip), so it started in every graphical session once KDE was installed: GNOME, COSMIC and Rime's
+        # Hyprland included (checks.desktops-together-login). Plasma imports XDG_CURRENT_DESKTOP=KDE into the user
+        # manager before that target; other sessions import their own value. asDropin: the unit comes from the
+        # package through the profile's share/systemd/user, not systemd.packages, so NixOS would otherwise write a
+        # whole unit with no ExecStart over it (measured: "Service has no ExecStart=. Refusing.").
+        systemd.user.services.kunifiedpush-distributor = {
+          overrideStrategy = "asDropin";
+          unitConfig.ConditionEnvironment = "XDG_CURRENT_DESKTOP=KDE";
+        };
       };
   };
 
