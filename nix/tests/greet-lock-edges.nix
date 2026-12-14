@@ -119,18 +119,25 @@ let
             env = "export XDG_RUNTIME_DIR=/run/user/1000; "
             return "su - rime -c " + shlex.quote(env + cmd)
 
+        # The wallpaper (40, 90, 140) as both surfaces dim it (brightness -0.30, saturation -0.10, a 0.35 black scrim):
+        # (0, 8, 38), measured on llvmpipe here and on a GPU. Clean edges round any other uniform fill prove nothing
+        # about the wallpaper, so the backdrop itself must be this colour.
+        DIMMED = (0, 8, 38)
+
         def is_backdrop(ref, spread):
-            return spread <= 3 and ref[2] > ref[0] + 10 and ref[1] < 90 - 20 and ref[2] < 140 - 20
+            return spread <= 3 and all(abs(a - b) <= 6 for a, b in zip(ref, DIMMED))
 
         def edges(name):
             # QEMU's screen, as the person sees it. The backdrop is read 80 px in from each corner (outside the band
             # the blur's padding faded); every pixel of the outermost rows and columns must be within 4 levels of it.
-            # The surface is judged once its blurred, dimmed wallpaper is up: the four interior points agree, are the
-            # wallpaper's blue, and are darker than the bare wallpaper (40, 90, 140) by the surface's dimming. Before
-            # that the screen is the compositor's background, the fallback gradient alone (dark at the top, #ffffff at
-            # the bottom) or, before the lock paints, the desktop's own undimmed wallpaper; llvmpipe can take a while,
-            # so it is polled, not slept for.
+            # The surface is judged once it has settled: its dimmed, blurred wallpaper is up (the four interior points
+            # agree and are DIMMED) and the outermost rows and columns are byte for byte what they were one poll
+            # earlier. Before that the screen is the compositor's background, the fallback gradient alone (dark at the
+            # top, #ffffff at the bottom), the desktop's own undimmed wallpaper before the lock paints, or the lock
+            # still pouring in from the top (its bottom rows still black); llvmpipe can take a while, so it is polled,
+            # not slept for.
             deadline = time.monotonic() + 180
+            prev = None
             while True:
                 machine.screenshot(name)
                 im = Image.open(f"{machine.out_dir}/{name}.png").convert("RGB")
@@ -142,10 +149,14 @@ let
                 inner = [at(80, 80), at(w - 81, 80), at(80, h - 81), at(w - 81, h - 81)]
                 ref = inner[0]
                 spread = max(abs(a - b) for p in inner for a, b in zip(p, ref))
-                if is_backdrop(ref, spread) or time.monotonic() > deadline:
+                rim = (raw[: 3 * w], raw[3 * w * (h - 1):], bytes(c for y in range(h) for c in at(0, y)),
+                       bytes(c for y in range(h) for c in at(w - 1, y)))
+                settled = is_backdrop(ref, spread) and rim == prev
+                if settled or time.monotonic() > deadline:
                     break
-                print(f"{name}: not the blurred wallpaper yet: backdrop {ref}, interior spread {spread}")
-                time.sleep(3)
+                print(f"{name}: not settled yet: backdrop {ref}, interior spread {spread}, rim unchanged {rim == prev}")
+                prev = rim
+                time.sleep(2)
             def worst(points):
                 return max((max(abs(a - b) for a, b in zip(at(x, y), ref)), (x, y), at(x, y)) for x, y in points)
             res = {
@@ -156,8 +167,8 @@ let
             }
             print(f"{name}: {w}x{h}, backdrop {ref} (interior spread {spread}); "
                   + ", ".join(f"{k} worst {d} at {xy} {p}" for k, (d, xy, p) in res.items()))
-            assert is_backdrop(ref, spread), \
-                f"{name}: the dimmed, blurred wallpaper never filled the screen in 180 s (backdrop {ref}, interior spread {spread})"
+            assert settled, \
+                f"{name}: the dimmed, blurred wallpaper {DIMMED} never settled on the screen in 180 s (backdrop {ref}, interior spread {spread})"
             bad = {k: v for k, v in res.items() if v[0] > 4}
             assert not bad, f"{name}: a frame at the edges: {bad}"
 
