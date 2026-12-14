@@ -421,6 +421,7 @@ def scenario_cut(a, mode):
         nixos_up(a, vm, "nixos1")
         vm.login()
         nixos_checks(a, vm, "nixos1-checks")
+        nixos_root(vm)   # the user's `systemctl poweroff` asks polkit on NixOS
         D.poweroff(vm)
         return
     vm.p.kill()
