@@ -22,10 +22,8 @@
 #            main, which GitHub Pages serves as https://cache.rimeos.com. Waits for Pages, reads every Rime path back
 #            from the PUBLIC URL (and every upstream path from cache.nixos.org), then pushes the release manifest
 #            (nix-<os sha>-<shell sha>), cosign-signs it, self-checks it, updates the channel document
-#            (nix-channels), signs and self-checks that. Fixed order (§3.3, §6.3, §18).
-#            The repository variable RIME_NIX_CACHE_BACKEND=s3 selected the fallback (an S3 bucket holding the
-#            whole closure, docs §6); the matrix stages for the github backend only and the base job refuses s3
-#            until the S3 export is merged across legs. Unset or github is production.
+#            (nix-channels), signs and self-checks that. Fixed order (§3.3, §6.3, §18). The GitHub backend is
+#            the only one this workflow publishes to.
 #   payload  main only, environment nix-release, after a publish that published: the bridge payload (what
 #            `rime migrate start --payload` installs on a bootc machine) of the release's plain toplevel, signed with
 #            rime-bridge-payload-1 (RIME_BRIDGE_PAYLOAD_KEY), checked with the bridge's own verify_payload, pushed to
@@ -43,7 +41,6 @@
 # rime-cache repository only, Contents read/write: release assets and pushes to main). Andre set both 2026-11-01.
 # It also holds RIME_BRIDGE_PAYLOAD_KEY (the rime-bridge-payload-1 secret; its public half is
 # files/system/trust/nixos-bridge-payload.pub), read only by the payload job.
-# The S3 fallback would also need RIME_R2_ACCESS_KEY_ID / RIME_R2_SECRET_ACCESS_KEY / RIME_R2_ENDPOINT (unset).
 # The variants are the generic installed system (D9, nixosConfigurations.rime) with each set of offered features
 # (nix/release/variants.nix); `check-stage` and `publish` refuse a release without every one of them. Every buildable
 # class 2 catalogue app is built too (rime-release-catalogue) and passed to `closure --catalogue-out`, so its
@@ -356,13 +353,9 @@ jobs:
           curl -sS "$RIME_CACHE_GATE/_gate/health" || true  # what the gate was asked: redirected, not_held
 
       - name: closure.json, the upstream split and the stage
-        env:
-          BACKEND: ${{ vars.RIME_NIX_CACHE_BACKEND || 'github' }}
         run: |
           set -euo pipefail
           t="$RUNNER_TEMP"
-          # The matrix stages for the GitHub backend; the S3 fallback's `export` is the single-job format.
-          [ "$BACKEND" = github ] || { echo "::error::the matrix release stages for the github backend only (RIME_NIX_CACHE_BACKEND=$BACKEND)"; exit 1; }
           args=(--root "$(readlink -f "$t/base-toplevel")" --plan "$t/plan")
           while read -r p; do args+=(--root "$p"); done < "$t/shared-outs.txt"
           for c in "$t"/catalogue/*; do args+=(--catalogue-out "$(readlink -f "$c")"); done
@@ -755,18 +748,12 @@ jobs:
           BOOTC_ID: ${{ steps.bootc.outputs.id }}
           BOOTC_REV: ${{ steps.bootc.outputs.rev }}
           BOOTC_SHELL: ${{ steps.bootc.outputs.shell }}
-          BACKEND: ${{ vars.RIME_NIX_CACHE_BACKEND || 'github' }}
           CACHE_KEY: ${{ secrets.RIME_NIX_CACHE_KEY }}
           RIME_CACHE_TOKEN: ${{ secrets.RIME_CACHE_TOKEN }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.RIME_R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.RIME_R2_SECRET_ACCESS_KEY }}
-          R2_ENDPOINT: ${{ secrets.RIME_R2_ENDPOINT }}
         run: |
           set -euo pipefail
           t="$RUNNER_TEMP"
-          need=(CACHE_KEY RIME_CACHE_TOKEN)
-          [ "$BACKEND" = s3 ] && need=(CACHE_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY R2_ENDPOINT)
-          for v in "${need[@]}"; do
+          for v in CACHE_KEY RIME_CACHE_TOKEN; do
             [ -n "${!v}" ] || { echo "::error::$v is not set in the nix-release environment"; exit 1; }
           done
           umask 077
@@ -775,12 +762,8 @@ jobs:
           # The secret must be the half of the public key clients trust; a wrong secret stops here, before upload.
           [ "$(nix key convert-secret-to-public < "$t/rime-cache.sec")" = "$RIME_CACHE_PUBKEY" ] \
             || { echo "::error::RIME_NIX_CACHE_KEY is not the secret half of $RIME_CACHE_PUBKEY"; exit 1; }
-          if [ "$BACKEND" = s3 ]; then
-            cache=(--backend s3 --cache "s3://rime-cache?endpoint=$R2_ENDPOINT&region=auto&compression=zstd")
-          else
-            cache=(--backend github --gh-repo "$CACHE_REPO" --gh-remote "https://github.com/$CACHE_REPO.git"
-                   --public-wait 1800)
-          fi
+          cache=(--backend github --gh-repo "$CACHE_REPO" --gh-remote "https://github.com/$CACHE_REPO.git"
+                 --public-wait 1800)
           "$t/tool/bin/rime-nix-release" publish "${cache[@]}" \
             --artifact "$t/artifact" --plan "$t/plan" \
             --secret-key-file "$t/rime-cache.sec" \

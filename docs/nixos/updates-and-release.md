@@ -49,8 +49,10 @@ These are the decisions this document implements. They are restated here so the 
   release assets of the same repository. Clients use two substituters, Rime's and cache.nixos.org, and trust exactly
   the keys the verified manifest announces for each. The narinfo signing key and the `rime-cache` write token live
   only in GitHub-hosted job secrets; the self-hosted build host builds, and never holds a key or a write credential.
-  *Superseded design (kept as the documented fallback, `--backend s3`):* an R2 bucket holding the full closure as the
-  only source clients use. Where the sections below say "R2", read §18 for what the GitHub backend does instead.
+  *Superseded design:* an R2 bucket holding the full closure as the only source clients use. The release workflow
+  no longer offers it (2026-12-14: no R2 bucket, secret or `RIME_NIX_CACHE_BACKEND` variable was ever configured, and
+  the per-variant matrix stages for the GitHub backend only). Where the sections below say "R2", read §18 for what
+  the GitHub backend does instead.
 - **The rime-shell input moves automatically.** The release job resolves rime-shell `main` at build time and records
   the commit in the manifest, as `build-image.yml` does for the bootc image.
 - **Mass rebuilds are batched; security fixes are not.** A whole-system rebuild (a `stdenv` change, about 4 GB to
@@ -391,11 +393,11 @@ fails before any machine sees it, instead of every machine refusing it.
 ## 6. The binary cache
 
 > **As built (2026-11-01): the production backend is GitHub (Pages + release assets), and it holds only Rime-built
-> paths.** §18.1 is what the code does. §6.1 to §6.4 below describe the S3/R2 backend, which
-> is kept as the documented fallback (`rime-nix-release publish --backend s3`, `RIME_NIX_CACHE_BACKEND=s3`) and is
-> still tested (`checks.release-standin`).
+> paths.** §18.1 is what the code does. §6.1 to §6.4 below describe the S3/R2 design it replaced. The release
+> workflow cannot select it (2026-12-14); `rime-nix-release publish --backend s3` remains in the tool, exercised only
+> by `checks.release-standin`.
 
-### 6.1 Layout (S3 fallback)
+### 6.1 Layout (S3, superseded)
 
 A standard Nix HTTP binary cache in one R2 bucket:
 
@@ -449,7 +451,7 @@ nix.optimise.automatic = false;
 local store directly (`--store local`), not through `nix-daemon`, so the `--option` values are the ones enforced and
 not the daemon's `nix.conf`.
 
-### 6.3 How CI fills it (S3 fallback; the GitHub fill is in §18)
+### 6.3 How CI filled it (S3, superseded; the GitHub fill is in §18)
 
 1. **Build (self-hosted, isolated, no secrets).** The build job builds both variant toplevels and the catalogue, runs
    the flake checks including the update VM tests (§15), and writes `closure.json`: every path with narHash and
@@ -554,8 +556,6 @@ not the daemon's `nix.conf`.
 - **Cache write token (GitHub backend).** `RIME_CACHE_TOKEN` in the same environment: a fine-grained token for the
   `rime-cache` repository only, Contents read/write (release assets and pushes to `main`). It is passed to git through
   `GIT_CONFIG_*` environment variables as an `http.extraheader`, never written to a remote URL or a config file.
-- **R2 token (S3 fallback only).** An R2 API token scoped to object read/write on the one bucket, stored as
-  `RIME_R2_ACCESS_KEY_ID`, `RIME_R2_SECRET_ACCESS_KEY` and `RIME_R2_ENDPOINT`. Not set.
 - **Why a leaked narinfo key alone does little harm.** The client binds every path it downloads to the narHash in the
   cosign-signed manifest (§8.5 checks the narinfos before any NAR is fetched; §8.6 checks what was actually imported).
   A forged narinfo, even with a valid `rime-cache-1` signature, does not reach a generation unless it matches a
@@ -605,7 +605,7 @@ NAR means no client ever sees a narinfo whose NAR is gone.
 | `variant` (matrix, one job per variant, `fail-fast: false`) | hosted, fork-PR guard | `GITHUB_TOKEN` read | builds that variant's toplevel, substituting the base job's stage (signed on the runner by a key made there, `rime-nix-release substituter`), stages only what the base did not (`stage --skip-staged`) |
 | `checks` | hosted, fork-PR guard | `GITHUB_TOKEN` read | every flake output evaluated, `release-unit`, `release-plan`, `rimed-cargo-test`; off `main` a push's dry-run proof instead |
 | `assemble` | hosted | `GITHUB_TOKEN` read | needs every leg: `merge` (refuses one path built two ways, a variant twice, a Rime path nobody staged), `check-stage` (every variant of the plan and nothing else, as `publish` checks), deltas; uploads the one artifact `publish` takes |
-| `publish` | `ubuntu-24.04`, environment `nix-release`, `if: github.ref == 'refs/heads/main'` | narinfo key, `RIME_CACHE_TOKEN` (R2 token only with the S3 fallback); `id-token: write`, `packages: write` | §18 GitHub fill (or §6.3 step 2), manifest, channel document, self-checks, site dispatch |
+| `publish` | `ubuntu-24.04`, environment `nix-release`, `if: github.ref == 'refs/heads/main'` | narinfo key, `RIME_CACHE_TOKEN`; `id-token: write`, `packages: write` | §18 GitHub fill, manifest, channel document, self-checks, site dispatch |
 | `refresh` | hosted, daily schedule, environment `nix-release`, `main` only | `id-token`, `packages` | re-signs the channel document (`serial + 1`, new `expires`); fails loudly when the live document has under 7 days left (§4) |
 | `promote` | hosted, `workflow_dispatch` (channel, release, percent, halt, reason), environment `nix-release`, `main` only | `id-token`, `packages` | edits one channel entry, carries every other entry forward, refuses a release older than the one the channel offers (§4), re-signs |
 
@@ -1433,8 +1433,6 @@ each generation, so it changes when the generation activates) replaces `/usr/sha
   publish job writes `nix-cache-info` itself when it is missing, but never the rest.
 - **Secrets (set by Andre 2026-11-01, not verified from here):** `RIME_NIX_CACHE_KEY` and `RIME_CACHE_TOKEN` in the
   environment `nix-release`. The first real publish proves them.
-- **S3 fallback only:** an R2 bucket, custom domain, edge-cache bypass for narinfos, token and billing alert, as the
-  original design (§6.1); R2's S3 compatibility with Nix's S3 store is not verified.
 - **TODO(handover): someone receives the refresh alarm.** The daily `refresh` fails loudly when the live channel
   document has under 7 days left (§4); a failed scheduled run must reach a person (GitHub's failed-workflow email to
   the repository owner is the minimum).
@@ -1471,7 +1469,7 @@ each generation, so it changes when the generation activates) replaces `/usr/sha
 
 The release side (manifest, signing, cache fill, `nix-release.yml`, the local stand-ins) is built in `nix/release/`
 and `.github/workflows/nix-release.yml`, tested by `checks.release-unit`, `checks.release-github` (the production
-GitHub backend, §18.1) and `checks.release-standin` (the S3 fallback). Where it differs
+GitHub backend, §18.1) and `checks.release-standin` (the tool's S3 backend, which the workflow no longer selects). Where it differs
 from the sections above, this list is what the code does, and why. The sections above keep the design as reviewed;
 read them with this list.
 
@@ -1497,7 +1495,7 @@ read them with this list.
   plain `skopeo inspect` refuse an object whose config is `application/vnd.oci.empty.v1+json`, and `verify.rs` and
   `crosscheck-rime-trust` resolve tags that way. `artifactType` and the layer media type are as designed. The same
   latent problem is in today's `promote-channel.yml` rollout document (TODO(handover): check the bootc reader there).
-- **S3 fallback only: the Rime-built paths travel as `nix-store --export`, not a `file://` cache (§6.3).** (The
+- **S3 backend only (not used by the workflow): the Rime-built paths travel as `nix-store --export`, not a `file://` cache (§6.3).** (The
   GitHub backend stages a `file://` cache instead, §18.1.) The build job writes
   `rime.export` (Rime's paths in reference order) plus `closure.json` and `split.json`; the publish job imports it
   into its own store and binds every path's narHash, narSize and references to `closure.json` before anything is
@@ -1620,8 +1618,8 @@ and it serves **only the paths Rime builds**; every other path comes from cache.
      each path's own cache.
 - **The manifest records where each path comes from.** `cache.upstream = {url_hint: "https://cache.nixos.org", keys:
   ["cache.nixos.org-1:…"]}`; `cache.keys` = Rime's keys plus the upstream keys; each `paths[]` entry carries `origin`
-  (`rime` or `upstream`). `validate` and the schema (`nix-release.v1.schema.json`) check both. The S3 fallback writes
-  no `cache.upstream` and no `origin` (one cache holds everything). D7's client must use two substituters and trust
+  (`rime` or `upstream`). `validate` and the schema (`nix-release.v1.schema.json`) check both. The tool's S3 backend
+  writes no `cache.upstream` and no `origin` (one cache holds everything). D7's client must use two substituters and trust
   exactly `cache.keys` (§6.2, §8.5).
 - **Secrets.** `RIME_NIX_CACHE_KEY` and `RIME_CACHE_TOKEN` in the environment `nix-release`. The token reaches git
   only as an `http.<remote>.extraheader` through `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_0`/`GIT_CONFIG_VALUE_0` (never in a
@@ -1639,7 +1637,8 @@ and it serves **only the paths Rime builds**; every other path comes from cache.
     clients would see the new signatures up to 10 minutes late.
   - *Upstream retention.* Rime no longer copies cache.nixos.org's paths. If cache.nixos.org ever drops a path an old
     release needs, that release stops installing (the publish-time check only covers the release being published).
-    Accepted with the decision; the S3 fallback is the answer if it happens.
+    Accepted with the decision; the tool's S3 backend (a whole-closure cache, which the workflow no longer selects)
+    is the starting point if it happens.
   - *GitHub limits:* 1,000 assets per release (handled with `-partN`), under 2 GiB per asset (refused), Pages sites
     should stay under 1 GB (narinfos are about 1 KB each: about a million paths) and 10 builds an hour (one push per
     release), release assets have no documented total cap. Not measured against the real repository.

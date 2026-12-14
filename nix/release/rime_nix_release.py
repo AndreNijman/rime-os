@@ -5,7 +5,7 @@ One tool, every step of the pipeline, so CI and the local stand-in run the same 
 
   closure      build host: closure.json for the variant toplevels (narHash, references, bootspec)
   split        build host: which paths the upstream cache already serves with the same narHash
-  export       build host (S3 fallback): Rime's own paths as a `nix-store --export` stream, the artifact
+  export       build host (S3 backend, not used by the workflow): Rime's own paths as a `nix-store --export` stream, the artifact
   stage        build host (GitHub backend): Rime's own paths as an unsigned file:// binary cache, the artifact
   fill         publish job: verify + copy upstream paths, import + bind the artifact, copy to the
                cache, sign every narinfo (idempotent: only missing paths are uploaded)
@@ -1737,7 +1737,7 @@ def channel_manifest(reg, channel, fulcio_root, signers, issuer):
 def build_manifest(clo, plan, sizes, *, release, previous, issued, source, cache_url_hint, cache_keys,
                    previous_manifest=None, security=(), mass_rebuild=False, upstream=None, deltas=()):
     """deltas: bind_deltas/publish_deltas entries (each with `file`), listed in delta.files.
-    upstream: None (one cache holds the whole closure: the S3 fallback) or {"url_hint", "keys", "paths"} (the
+    upstream: None (one cache holds the whole closure: the S3 backend) or {"url_hint", "keys", "paths"} (the
     GitHub backend: those paths come from cache.nixos.org; cache.keys then lists its keys too, and each such path
     carries origin "upstream")."""
     refs = {p: i["references"] for p, i in clo["paths"].items()}
@@ -2481,7 +2481,7 @@ def cmd_publish(a):
         sizes = check_public(clo, a.public, keys, report=os.path.join(out, "public.json"))
         deltas = []
         if os.path.exists(os.path.join(a.artifact, "deltas.json")):
-            log("deltas: the S3 fallback publishes no deltas (delta.md §7); every path is downloaded whole")
+            log("deltas: the S3 backend publishes no deltas (delta.md §7); every path is downloaded whole")
 
     m = build_manifest(clo, plan, sizes, release=release,
                        previous=prev_manifest["release"] if prev_manifest else None, issued=a.issued or time.time(),

@@ -321,7 +321,8 @@ this section is now what the code does; each item names the recommendation it cl
    (`delta.files`: path, base, base NarHash/NarSize, file, file sha256/size, window; `delta.delta_size`) and uploads
    the `.delta` files as release assets beside the NARs. On the hosted runner: `--jobs 4` (the mass rebuild's 8,262
    CPU-s is ~35 min), a 150-minute limit, and only with 25 GB free for the bases; any failure warns and ships the
-   release without deltas, so clients download whole paths. The S3 fallback backend publishes none.
+   release without deltas, so clients download whole paths. The tool's S3 backend (not used by the workflow)
+   publishes none.
 2. **Client** (`rimed/rime/src/nixos/delta.rs`, wired into `rime update`). A path is rebuilt from its delta only when
    the machine holds the base with exactly the manifest's `base_nar_hash`/`base_nar_size`; the delta file is
    downloaded from the client's own `rime.update.deltas.url` and refused unless its sha256 and size are the
