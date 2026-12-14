@@ -408,6 +408,20 @@ class FakeChild:
 
 
 class Ensure(unittest.TestCase):
+    def test_ensure_writes_nothing_to_stdout(self):
+        # `retry --ensure -- nix build --print-out-paths ... > outs` hands the build's stdout to the file: a status line
+        # there was read as a store path (nix-release run 49304964566). Both ways ensure succeeds stay off stdout.
+        import contextlib, io
+        ok = {"cache": CACHE, "narinfos": 3725, "commit": "c" * 40}
+        for answers in ([ok], [None, None, {"cache": CACHE, "narinfos": 5}]):
+            it, clock = iter(answers), iter(range(100))
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                self.assertEqual(g.ensure(args(), popen=lambda *a, **k: FakeChild(), sleep=lambda s: None,
+                                          clock=lambda: next(clock), ask=lambda u: next(it)), 0)
+            self.assertEqual(out.getvalue(), "")
+            self.assertIn("cache_gate: ", err.getvalue())
+
     def test_an_answering_gate_is_left_alone(self):
         spawned = []
         ok = {"cache": CACHE, "narinfos": 3725, "commit": "c" * 40}

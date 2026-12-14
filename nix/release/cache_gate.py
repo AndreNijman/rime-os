@@ -211,7 +211,7 @@ def serve(a):
     srv = ThreadingHTTPServer((host, port), handler_for(gate))
     srv.daemon_threads = True
     print(f"cache_gate: {len(hashes)} narinfos indexed from {a.index_repo} {commit[:12]}; serving {a.gate} for "
-          f"{a.cache}", flush=True)
+          f"{a.cache}", file=sys.stderr, flush=True)
     srv.serve_forever()
 
 
@@ -219,7 +219,10 @@ def ensure(a, popen=subprocess.Popen, sleep=time.sleep, clock=time.monotonic, as
     """Start the gate unless one for the same cache answers already. Idempotent: every step that runs Nix may call it."""
     h = ask(a.gate)
     if h and h.get("cache") == a.cache.rstrip("/") and h.get("narinfos", 0) > 0:
-        print(f"cache_gate: answering, {h['narinfos']} narinfos indexed ({h.get('commit', '')[:12]})", flush=True)
+        # stderr: `retry --ensure -- CMD` hands CMD's stdout to whatever captures it (run 49304964566 read this line
+        # as a store path from `nix build --print-out-paths`).
+        print(f"cache_gate: answering, {h['narinfos']} narinfos indexed ({h.get('commit', '')[:12]})",
+              file=sys.stderr, flush=True)
         return 0
     if h:
         raise Refused(f"something else answers on {a.gate}: {h}")
@@ -234,7 +237,7 @@ def ensure(a, popen=subprocess.Popen, sleep=time.sleep, clock=time.monotonic, as
         h = ask(a.gate)
         if h and h.get("narinfos", 0) > 0:
             print(f"cache_gate: started (pid {child.pid}), {h['narinfos']} narinfos indexed from {a.index_repo} "
-                  f"{h.get('commit', '')[:12]}", flush=True)
+                  f"{h.get('commit', '')[:12]}", file=sys.stderr, flush=True)
             return 0
         if child.poll() is not None:
             break

@@ -102,8 +102,8 @@ pkgs.testers.runNixOSTest {
     GIT = "file:///var/lib/rime-cache.git"
     TOKEN = "rime-test-cache-token"
     NIXPKGS = "1c89083e451e891152365b799595cf7790a43325"
-    A = "a" * 40
-    H1, H2, H3 = "1" * 40, "2" * 40, "3" * 40
+    # Real commits (the histories subtest): publish shows that a release descends from what edge offers.
+    A = H1 = H2 = H3 = H1B = None
     HELLO = "${pkgs.hello}"
     PLAIN, LUKS = "${fx.plain}", "${fx.luks}"
 
@@ -138,9 +138,10 @@ pkgs.testers.runNixOSTest {
         return json.loads(server.succeed(f"curl -fsS '{API}/repos/AndreNijman/rime-cache/releases/{rel['id']}/assets?per_page=100'"))
 
     def publish(os_sha, shell, artifact="/root/artifact", env=""):
-        out = f"/root/out-{os_sha[:3]}-{shell[:3]}-{os.path.basename(artifact)}"
+        out = f"/root/out-{os_sha[:12]}-{shell[:12]}-{os.path.basename(artifact)}"
         rc, log = server.execute(
             f"{env} RIME_CACHE_TOKEN={TOKEN} rime-nix-release publish --backend github --artifact {artifact}"
+            " --os-history /root/os --shell-history /root/shell"
             f" --plan /etc/rime-standin/plan.json --secret-key-file /root/cache.sec"
             f" --upstream {UPSTREAM} --upstream-key \"$(cat /root/up.pub)\""
             f" --gh-repo AndreNijman/rime-cache --gh-remote {GIT} --gh-api {API} --gh-uploads {API} --gh-download {DOWNLOAD}"
@@ -186,6 +187,18 @@ pkgs.testers.runNixOSTest {
             "git -C /root/seed push --quiet /var/lib/rime-cache.git main",
         )
         client.succeed(f"curl -fsS {PAGES}/nix-cache-info | grep 'Priority: 50'")
+
+    with subtest("the histories: rime-os A; rime-shell H1, H2, H3 in a line, and H1B beside H2"):
+        commit = "git -c user.name=T -c user.email=t@invalid commit --quiet --allow-empty -m"
+        server.succeed(
+            f"git init --quiet -b main /root/os && cd /root/os && {commit} a",
+            f"git init --quiet -b main /root/shell && cd /root/shell && {commit} h1 && {commit} h2 && {commit} h3",
+            f"cd /root/shell && git checkout --quiet -b side main~2 && {commit} h1b && git checkout --quiet main",
+        )
+        A = server.succeed("git -C /root/os rev-parse main").strip()
+        H1, H2, H3 = (server.succeed(f"git -C /root/shell rev-parse main~{n}").strip() for n in (2, 1, 0))
+        H1B = server.succeed("git -C /root/shell rev-parse side").strip()
+        assert len({A, H1, H2, H3, H1B}) == 5 and all(len(c) == 40 for c in (A, H1, H2, H3, H1B))
 
     with subtest("the build job: closure.json, the split, the stage (Rime-built paths only)"):
         builder.succeed(f"rime-nix-release closure --variant plain={PLAIN} --variant luks={LUKS} --out /root/closure.json")
@@ -259,6 +272,13 @@ pkgs.testers.runNixOSTest {
         assert gh_release("2026.11.01.2") is None, "a re-publish of the same closure created a release"
         assert read_json(server, f"{out}/manifest.json")["release"] == "2026.11.01.2"
         assert tag("nix-channels") != chan1
+
+    with subtest("refused: a re-run of an older run (rime-shell H1B does not descend from H2, which edge offers)"):
+        chan_before = tag("nix-channels")
+        rc, txt, _ = publish(A, H1B)
+        assert rc != 0 and "REFUSED" in txt and "does not descend" in txt and "edge is left as it is" in txt, txt
+        assert tag(f"nix-{A}-{H1B}") is None and tag("nix-channels") == chan_before and head() == first
+        assert gh_release("2026.11.01.3") is None, "the refused run named a release"
 
     with subtest("refused: a NAR asset deleted from its release is caught from the public side"):
         chan2 = tag("nix-channels")

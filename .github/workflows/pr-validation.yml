@@ -3929,6 +3929,56 @@ jobs:
               fi
           fi
 
+      # The login screen's edges, read off the pixels. GreetSurface.qml blurs
+      # the wallpaper over a fallback gradient whose bottom colour is the
+      # accent; with MultiEffect's default padding the blur faded out over the
+      # outer ~48 px and the gradient showed through as a light frame round
+      # every output (white with a #ffffff accent). The suite starts the
+      # shipped surface full screen on a private headless sway with a flat
+      # wallpaper and that accent, takes the frame with grim, and asserts every
+      # pixel of the outermost rows and columns is the backdrop's colour.
+      #
+      # Same Fedora container as the two steps above, for the same reason
+      # (QtQuick.Effects is Qt 6.5+, the runner ships 6.4). mesa-dri-drivers is
+      # llvmpipe: without a GL context Qt Quick falls back to its software
+      # backend, which draws no MultiEffect, and the suite would measure a
+      # surface with no blur at all. Verified in this container: 9 passed on
+      # the fixed surface; the old one failed the edges (bottom-left corner
+      # 80 levels off the backdrop).
+      #
+      # exit 97 = the container could not resolve its packages: reported as
+      # "did not run", the same trade the two steps above make. Once the
+      # packages are in, a SKIP (no frame, no compositor) fails the step: the
+      # suite exits 0 on a could-not-run, and that is not a pass.
+      - name: Run greeter edge assertions
+        if: ${{ !cancelled() }}
+        run: |
+          # fedora:45 by digest (the index, resolved 2026-12-15), so the image
+          # cannot change under the same source revision. The packages still
+          # come from Fedora 45's repositories at run time.
+          set +e
+          out="$(docker run --rm -v "$PWD":/w -w /w \
+                fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c bash -c '
+                dnf -y install --setopt=install_weak_deps=False \
+                    qt6-qtdeclarative-devel qt6-qtwayland sway grim \
+                    mesa-dri-drivers python3 \
+                    >/dev/null 2>&1 || exit 97
+                ./tests/test-rime-greet-edges.sh' 2>&1)"
+          rc=$?
+          set -e
+          printf '%s\n' "$out"
+          # Status 97: the packages did not install, so nothing was measured.
+          # That is a failure, not a pass: a suite that could not run proves nothing.
+          if [ "$rc" -eq 97 ]; then
+              echo "::error::could not install Qt and sway in the container; the greeter edge suite did not run"
+              exit 1
+          fi
+          [ "$rc" -eq 0 ] || exit "$rc"
+          printf '%s\n' "$out" | grep -qE '^rime-greet-edges: 10 passed, 0 failed, 0 skipped$' || {
+              echo "::error::the greeter edge suite did not run all 10 assertions (a SKIP is not a pass)"
+              exit 1
+          }
+
   engine-desktop:
     name: Package engine — desktop session
     needs: changes

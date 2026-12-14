@@ -207,6 +207,62 @@ pub fn switch_to_configuration(toplevel: &str, action: &str) -> Result<super::Ra
     run_visible(&prog, &[action], None)
 }
 
+/// The services waiting in auto-restart after a non-zero exit now, each with its InvocationID: the ones
+/// `switch-to-configuration` names as failed when it ends (it resets every failed unit before it reloads systemd, and
+/// skips one whose last exit was 0). Empty when systemctl cannot answer, which excuses nothing.
+pub fn waiting_to_restart() -> BTreeMap<String, String> {
+    let args = ["list-units", "--all", "--state=auto-restart", "--plain", "--no-legend", "--full", "--no-pager"];
+    let names = match run(rime_paths::SYSTEMCTL, &args, None) {
+        Ok(r) if r.ok => listed_units(&r.stdout),
+        _ => return BTreeMap::new(),
+    };
+    after_failure(show_units(&names))
+}
+
+/// Of `systemctl show`'s (ExecMainStatus, InvocationID) per unit, the ones whose last exit was not 0.
+fn after_failure(shown: BTreeMap<String, (String, String)>) -> BTreeMap<String, String> {
+    shown.into_iter().filter(|(_, (status, _))| status != "0").map(|(u, (_, id))| (u, id)).collect()
+}
+
+/// The InvocationID of each of `units` now. A unit systemctl did not answer for is missing.
+pub fn invocation_ids<'a>(units: impl Iterator<Item = &'a String>) -> BTreeMap<String, String> {
+    let names: BTreeSet<String> = units.cloned().collect();
+    show_units(&names).into_iter().map(|(u, (_, id))| (u, id)).collect()
+}
+
+/// `systemctl show -p Id -p ExecMainStatus -p InvocationID` of each unit: unit -> (ExecMainStatus, InvocationID).
+fn show_units(units: &BTreeSet<String>) -> BTreeMap<String, (String, String)> {
+    if units.is_empty() {
+        return BTreeMap::new();
+    }
+    let mut args = vec!["show", "-p", "Id", "-p", "ExecMainStatus", "-p", "InvocationID", "--"];
+    args.extend(units.iter().map(String::as_str));
+    match run(rime_paths::SYSTEMCTL, &args, None) {
+        Ok(r) if r.ok => parse_show(&r.stdout),
+        _ => BTreeMap::new(),
+    }
+}
+
+/// `systemctl show` of several units: one block of `Key=value` lines per unit, separated by an empty line.
+fn parse_show(text: &str) -> BTreeMap<String, (String, String)> {
+    let mut out = BTreeMap::new();
+    for block in text.split("\n\n") {
+        let get = |key: &str| block.lines().find_map(|l| l.strip_prefix(key)).map(str::to_string);
+        if let (Some(id), Some(status), Some(inv)) = (get("Id="), get("ExecMainStatus="), get("InvocationID=")) {
+            out.insert(id, (status, inv));
+        }
+    }
+    out
+}
+
+/// The first column of `systemctl list-units --plain --no-legend`, without the bullet a failed unit carries.
+fn listed_units(text: &str) -> BTreeSet<String> {
+    text.lines()
+        .filter_map(|l| l.trim_start().trim_start_matches('\u{25cf}').split_whitespace().next())
+        .map(str::to_string)
+        .collect()
+}
+
 /// The same with output captured (dry-activate).
 pub fn dry_activate(toplevel: &str) -> Result<super::Ran, String> {
     let prog = format!("{toplevel}/bin/switch-to-configuration");
@@ -341,5 +397,30 @@ error: unable to download 'http://127.0.0.1:37601/nar/1dikbm0p80imkqq7pn8ppp5mwy
         std::fs::write(d.join("boot.json"), "{}").unwrap();
         assert!(boot_facts(&d).unwrap_err().contains("bootspec"));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn units_are_read_from_systemctls_list() {
+        let text = "rime-update-check.service loaded activating auto-restart Check whether a Rime OS update is available\n\
+                    \u{25cf} x.service                loaded failed     failed       x\n";
+        let want: BTreeSet<String> = ["rime-update-check.service", "x.service"].map(String::from).into();
+        assert_eq!(listed_units(text), want);
+        assert!(listed_units("").is_empty());
+    }
+
+    #[test]
+    fn invocations_are_read_from_systemctl_show() {
+        // As systemd 262 prints it for two units (measured in a VM), the property order its own.
+        let text = "Id=rime-test-wanted.service\nInvocationID=5bc0a61fbf6646078d58b28c0ddb2512\nExecMainStatus=75\n\n\
+                    Id=rime-test-retry.service\nInvocationID=a11b06b2331447b7a13f7c921f1c5989\nExecMainStatus=0\n\n\
+                    Id=gone.service\nExecMainStatus=1\n";
+        let got = parse_show(text);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!(got["rime-test-wanted.service"], ("75".to_string(), "5bc0a61fbf6646078d58b28c0ddb2512".to_string()));
+        assert_eq!(got["rime-test-retry.service"].0, "0");
+        assert!(parse_show("").is_empty());
+        // Waiting after exit 0 is not what the switch counts as failed, so it is not on the list.
+        let want: BTreeMap<String, String> = [("rime-test-wanted.service".to_string(), "5bc0a61fbf6646078d58b28c0ddb2512".to_string())].into();
+        assert_eq!(after_failure(got), want);
     }
 }

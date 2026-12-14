@@ -82,7 +82,7 @@ all 83 checks).
   with a manifest or the lock; rimed copies its target directory and compiles only the 13 members (its build log
   says `rimed-deps: N third-party units reused, M compiled here`; M is 0 when deps matches). rimed itself is only
   compiled; its cargo test is the `rimed-cargo-test` check (`rimed.cargoTest`: the same derivation with checkPhase
-  on), which gates the run through the summary and which nix-release's build job builds before it publishes.
+  on), which gates the run through the summary and which nix-release's checks job builds before anything is published.
 - **Scope.** A push restores caches of its own branch and of the default branch (main, which has none of these); a
   `pull_request` run also restores its base branch's (feat/nixos). So the first run of a new `nix/*` branch is cold
   and a PR to feat/nixos starts from feat/nixos's caches. A PR's saves stay in its merge ref (`refs/pull/N/merge`):

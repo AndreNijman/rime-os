@@ -49,8 +49,10 @@ These are the decisions this document implements. They are restated here so the 
   release assets of the same repository. Clients use two substituters, Rime's and cache.nixos.org, and trust exactly
   the keys the verified manifest announces for each. The narinfo signing key and the `rime-cache` write token live
   only in GitHub-hosted job secrets; the self-hosted build host builds, and never holds a key or a write credential.
-  *Superseded design (kept as the documented fallback, `--backend s3`):* an R2 bucket holding the full closure as the
-  only source clients use. Where the sections below say "R2", read §18 for what the GitHub backend does instead.
+  *Superseded design:* an R2 bucket holding the full closure as the only source clients use. The release workflow
+  no longer offers it (2026-12-14: no R2 bucket, secret or `RIME_NIX_CACHE_BACKEND` variable was ever configured, and
+  the per-variant matrix stages for the GitHub backend only). Where the sections below say "R2", read §18 for what
+  the GitHub backend does instead.
 - **The rime-shell input moves automatically.** The release job resolves rime-shell `main` at build time and records
   the commit in the manifest, as `build-image.yml` does for the bootc image.
 - **Mass rebuilds are batched; security fixes are not.** A whole-system rebuild (a `stdenv` change, about 4 GB to
@@ -391,11 +393,11 @@ fails before any machine sees it, instead of every machine refusing it.
 ## 6. The binary cache
 
 > **As built (2026-11-01): the production backend is GitHub (Pages + release assets), and it holds only Rime-built
-> paths.** §18.1 is what the code does. §6.1 to §6.4 below describe the S3/R2 backend, which
-> is kept as the documented fallback (`rime-nix-release publish --backend s3`, `RIME_NIX_CACHE_BACKEND=s3`) and is
-> still tested (`checks.release-standin`).
+> paths.** §18.1 is what the code does. §6.1 to §6.4 below describe the S3/R2 design it replaced. The release
+> workflow cannot select it (2026-12-14); `rime-nix-release publish --backend s3` remains in the tool, exercised only
+> by `checks.release-standin`.
 
-### 6.1 Layout (S3 fallback)
+### 6.1 Layout (S3, superseded)
 
 A standard Nix HTTP binary cache in one R2 bucket:
 
@@ -449,7 +451,7 @@ nix.optimise.automatic = false;
 local store directly (`--store local`), not through `nix-daemon`, so the `--option` values are the ones enforced and
 not the daemon's `nix.conf`.
 
-### 6.3 How CI fills it (S3 fallback; the GitHub fill is in §18)
+### 6.3 How CI filled it (S3, superseded; the GitHub fill is in §18)
 
 1. **Build (self-hosted, isolated, no secrets).** The build job builds both variant toplevels and the catalogue, runs
    the flake checks including the update VM tests (§15), and writes `closure.json`: every path with narHash and
@@ -484,7 +486,10 @@ not the daemon's `nix.conf`.
      download Nix was resuming, and Nix's own follow-on errors after one) runs again after 90 s, 180 s and 360 s
      (plus up to 50 %), four tries in all. A build failure, a refused signature or hash, a 404 or anything it does not
      recognise fails at once. `check_workflow.py` refuses a release job without the gate step, with Nix pointed at
-     Pages directly, or with a Nix command outside the wrapper.
+     Pages directly, or with a Nix command outside the wrapper. The wrapper writes its own status only to stderr: the
+     wrapped command's stdout is the command's alone (the base job captures `nix build --print-out-paths` from it, and
+     the gate's "answering" line there became a root that Nix could not find, nix-release run 49304964566). `closure
+     --roots-file` refuses any line of that file that is not a store path.
    - **Upstream paths with a different local narHash.** A path cache.nixos.org has, but which the build host built
      itself (upstream lacked it when the build ran, and the rebuild was non-reproducible), is treated as a Rime path:
      exported from the build host and uploaded, so `closure.json`, the cache and the manifest agree. A path both caches
@@ -554,8 +559,6 @@ not the daemon's `nix.conf`.
 - **Cache write token (GitHub backend).** `RIME_CACHE_TOKEN` in the same environment: a fine-grained token for the
   `rime-cache` repository only, Contents read/write (release assets and pushes to `main`). It is passed to git through
   `GIT_CONFIG_*` environment variables as an `http.extraheader`, never written to a remote URL or a config file.
-- **R2 token (S3 fallback only).** An R2 API token scoped to object read/write on the one bucket, stored as
-  `RIME_R2_ACCESS_KEY_ID`, `RIME_R2_SECRET_ACCESS_KEY` and `RIME_R2_ENDPOINT`. Not set.
 - **Why a leaked narinfo key alone does little harm.** The client binds every path it downloads to the narHash in the
   cosign-signed manifest (§8.5 checks the narinfos before any NAR is fetched; §8.6 checks what was actually imported).
   A forged narinfo, even with a valid `rime-cache-1` signature, does not reach a generation unless it matches a
@@ -600,8 +603,12 @@ NAR means no client ever sees a narinfo whose NAR is gone.
 | Job | Runner | Secrets | Does |
 |---|---|---|---|
 | `changes` | hosted | none | path filter: `nix/**`, `flake.nix`, `flake.lock`, `rimed/**`, `files/**`, `config/**`; resolves rime-shell `main` |
-| `build` | self-hosted (isolated, ephemeral, fork-PR guard), hosted fallback through a dispatcher job | `GITHUB_TOKEN` read | builds variants and catalogue, runs flake checks and VM tests, writes `closure.json`, exports Rime's paths |
-| `publish` | `ubuntu-24.04`, environment `nix-release`, `if: github.ref == 'refs/heads/main'` | narinfo key, `RIME_CACHE_TOKEN` (R2 token only with the S3 fallback); `id-token: write`, `packages: write` | §18 GitHub fill (or §6.3 step 2), manifest, channel document, self-checks, site dispatch |
+| `variants` | hosted | none | `nix eval --json .#legacyPackages.x86_64-linux.rime-release.names`: the variant set of `nix/release/variants.nix`, emitted as the matrix (non-empty, unique, at most 256, each `plain(-feature)*`) |
+| `base` | hosted, fork-PR guard | `GITHUB_TOKEN` read | evaluates every toplevel's derivation, asks `nix build --dry-run` what it would build, builds once what two or more variants need (`rime-nix-release shared`) and the catalogue, stages the Rime-built paths among them |
+| `variant` (matrix, one job per variant, `fail-fast: false`) | hosted, fork-PR guard | `GITHUB_TOKEN` read | builds that variant's toplevel, substituting the base job's stage (signed on the runner by a key made there, `rime-nix-release substituter`), stages only what the base did not (`stage --skip-staged`) |
+| `checks` | hosted, fork-PR guard | `GITHUB_TOKEN` read | every flake output evaluated, `release-unit`, `release-plan`, `rimed-cargo-test`; off `main` a push's dry-run proof instead |
+| `assemble` | hosted | `GITHUB_TOKEN` read | needs every leg: `merge` (refuses one path built two ways, a variant twice, a Rime path nobody staged, one NAR name with two contents), `check-stage` (every variant of the plan and nothing else, as `publish` checks), deltas; uploads the one artifact `publish` takes |
+| `publish` | `ubuntu-24.04`, environment `nix-release`, `if: github.ref == 'refs/heads/main'` | narinfo key, `RIME_CACHE_TOKEN`; `id-token: write`, `packages: write` | §18 GitHub fill, manifest, channel document, self-checks, site dispatch |
 | `refresh` | hosted, daily schedule, environment `nix-release`, `main` only | `id-token`, `packages` | re-signs the channel document (`serial + 1`, new `expires`); fails loudly when the live document has under 7 days left (§4) |
 | `promote` | hosted, `workflow_dispatch` (channel, release, percent, halt, reason), environment `nix-release`, `main` only | `id-token`, `packages` | edits one channel entry, carries every other entry forward, refuses a release older than the one the channel offers (§4), re-signs |
 
@@ -612,7 +619,106 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   reach shell steps only through `env:`, never as `${{ inputs.* }}` inside a `run:` script, so the free-text `reason`
   cannot become a command.
 - **Concurrency.** One group, `nix-release`, `cancel-in-progress: false`. It never shares `build-image.yml`'s group.
-- **Fork PRs never reach a self-hosted runner.** The `build` job carries the guard today's self-hosted jobs use:
+- **All or nothing.** A release carries every variant `nix/release/variants.nix` names. The matrix is generated from
+  that file through the flake, never written in the workflow (`check_workflow.py` refuses a variant name there, a
+  matrix other than `fromJSON(needs.variants.outputs.matrix)`, `fail-fast` not false, and a publish that does not wait
+  for the job that merged every leg and ran `check-stage`). A leg that fails stops the release: `assemble` needs every
+  leg's success, `check-stage` refuses a stage that lacks a variant of the plan, and `publish` refuses it again before
+  it uploads anything (`refuse_incomplete`). Before the matrix, `build_manifest` only refused a variant the plan
+  lacked, so a stage with four of the sixteen planned variants published (release 2026.12.14.5 lists four).
+- **One build per path.** A path two variants need is built in the base job and substituted by the legs (downloads,
+  fixed-output derivations, are left to the legs: a fixed hash cannot differ, and a build-time download must not
+  become part of the base job's artifact, which `closure --plan` also checks against R14). The base job also stages
+  the featureless variant, so what Rime's cache serves unchanged is staged once, not once per leg. A leg that
+  built a base path again with another content is refused by `stage --skip-staged` and by `merge`, because the cache holds
+  one narHash per path. The leg trusts the base stage only through a key it generates itself: without that key Nix
+  ignores the unsigned stage and builds the path again (measured: two fresh stores, `nix build` without the key
+  rebuilt both base paths, with it copied them from the stage).
+- **One NAR file, several narinfos.** A stage names its NARs by the hash of their compressed bytes
+  (`nar/<FileHash>.nar.zst`), so two paths with the same content share one file, inside one stage and across stages.
+  `merge` places each name once and accepts it again only as the same file or the same bytes, which must also be the
+  FileHash/FileSize that narinfo states; the same name with other bytes is refused, naming both stages. Dry run
+  49315656345 died on the first case (two narinfos of the base stage, one NAR: the hard link failed, and so did the
+  copy fallback, onto itself). `publish` already uploads a shared NAR once (release assets are keyed by name).
+- **Deltas come from the stage.** The assemble job never builds or substitutes the release's own paths: its store
+  holds the tool, the plan and the previous release's paths it realises as bases. So `deltas` reads each new Rime
+  path's NAR from the merged stage (decompressed, checked against closure.json's narHash and size), realises a new
+  upstream path with the bases, and skips a path whose NAR it cannot get instead of failing every delta. Before this,
+  every new path failed `nix-store --dump` on that runner, and the step's fallback would have shipped each matrix
+  release without deltas. Measured on a rig of the whole assemble path in a fresh store (base stage with two paths
+  sharing a NAR, two legs sharing a NAR name, a previous release as a signed cache): merge, `check-stage`, deltas
+  (7 of 7 paths, 691 B instead of 3.0 MB) and publish's sign-and-verify-with-contents all passed; the tool before the
+  fix died in merge with run 49315656345's error and in deltas on `nix-store --dump`.
+- **Why a path has no delta, and when that fails the job.** `deltas.json` gives every skipped path a `reason`. Two
+  are expected: `no-earlier-version` (nothing in the previous release to pair with) and `over-ratio` (the delta would
+  be over 80 % of the whole download). Five are failures: `no-download-size`, `store-nar` (a new upstream path this
+  host could not get), `no-base` (no base could be realised or dumped), `local-nar` (this host could not unpack a
+  staged NAR whose source tests sound with `zstd -t`, such as a full `--tmp`) and `stage-nar` (a staged NAR that is
+  missing, not valid zstd, or not the bytes closure.json names). The log prints the count per reason and one line per failed path; any failure adds a
+  `::warning::` annotation to the job, so a systematic failure does not pass as a low count. A `stage-nar` failure,
+  even one, exits 3 and fails the assemble job: it means the merged stage is broken, and `publish` verifies every
+  staged NAR's contents and would refuse the release later anyway. Every other `deltas` failure still ships the
+  release without deltas, with a warning. Dry run 3 (head 7e11f0e11) printed "63 of 962 new paths against
+  2026.12.15, 52.5 MB instead of 156 MB; 899 without", with no split by reason.
+- **A dry run of the whole release.** `gh workflow run nix-release.yml --ref <branch> -f action=verify` runs every job
+  up to and including `assemble` on any ref, with no secret: publish and payload need `main` and `action=release`.
+  It runs in a group of its own, `nix-release-verify-<ref>`, on main too.
+- **Who waits for whom.** On main, the runs that can publish or move a channel share the group `nix-release` and are
+  never cancelled: a push, the daily schedule, and a dispatch of `release`, `refresh` or `promote`. GitHub keeps ONE
+  pending run per group: when a third run is queued behind a running one, it replaces the run already pending, which
+  is cancelled before it starts, even with `cancel-in-progress: false`. A verify therefore has its own group (it would
+  otherwise replace a queued push release and publish nothing). A push release that another queued run of the group
+  replaces is not lost work: the replacing push, or the next push or daily schedule, builds HEAD, which contains the
+  displaced commit (the schedule's early exit builds whenever HEAD's pair is not on `edge`). A `refresh` or `promote`
+  that replaces a queued push release delays it to the next push or schedule. Off main, every ref has its own groups
+  and the next run there cancels the dry run still running. `check_workflow.py` evaluates the concurrency block for
+  every trigger, ref and action and refuses any other arrangement.
+- **A re-run finishes or refuses.** When the manifest tag of the commit pair exists, `publish` does not report
+  "released" on its face: it verifies the manifest's signature, checks it names this pair and carries every variant
+  of the plan, and offers it on the channel if the channel offers an older release and is not halted (a run that
+  stopped after the push). A tag that does not verify, or lacks a variant of the plan, is refused; a tag is never
+  overwritten. The manifest and the
+  channel document are pushed under `pending-<tag>` first, signed by digest, and only then is the live tag moved,
+  so a failed signature leaves the live tag where it was (the pending tags stay: deleting a tag on GHCR deletes the
+  manifest under every tag naming it). Every HTTP request of the public checks is asked again on a timeout, a
+  refused connection, 429 or 5xx (five tries, 5 s doubling), never on another answer. The GitHub API calls of the
+  fill already retried 5xx and connection failures (four tries); `skopeo` and `cosign` calls and the rime-cache push
+  (retried only when main moved) are not retried by the tool.
+- **A channel never moves back by accident.** Re-running an OLD failed run on main after a newer release would get a
+  new date-based release ID from `next-release-id` and offer older source. So `publish`, before it names a release or
+  uploads anything (and again before a resumed manifest is offered), requires this release's rime-os commit to be the
+  one the channel's verified manifest names, or to descend from it (`git merge-base --is-ancestor`), and the same for
+  the rime-shell commit. The rime-shell check closes the case of two runs of one rime-os commit with different shell
+  heads: a "re-run failed jobs" keeps the older run's shell SHA. The publish job checks out rime-os with full history
+  (`fetch-depth: 0`, blobless) and clones rime-shell anonymously (commits only). A shallow clone, a commit not in the
+  clone, or any git answer other than "is an ancestor" is a refusal: the run exits non-zero, nothing is uploaded and
+  the channel is left as it is. A deliberate rollback is a dispatch with `action=release` and `rollback=true`, which
+  passes `--allow-older-source`; a push or the schedule never can. `check_workflow.py` requires the histories, the
+  full checkout, and the override only from that input. The test harnesses with made-up commit SHAs (the stand-ins,
+  update-e2e, update-delta) pass the override; release-github uses real commits and checks the refusal.
+- **GitHub's rate limits at 16 variants.** The GitHub API and asset-upload calls also wait out a rate limit: a 403 or
+  429 with `retry-after` (waited as given), with `x-ratelimit-remaining: 0` (waited until `x-ratelimit-reset`), or
+  whose message names the secondary rate limit (60 s, doubled). One wait is at most 15 minutes and one request waits
+  at most an hour in all; a 403 that says none of these is a refusal and is returned at once. A rate limit refuses
+  the request before it is processed, so an upload is asked again with the same bytes. The public check's requests,
+  counted for dry run 3's 1990 Rime-built paths of 8017: 1990 narinfo GETs at Pages, one HEAD per distinct NAR URL at
+  github.com (at most 1990; paths with the same contents share one), and 6027 narinfo GETs at cache.nixos.org. Pages
+  answered a burst with 429 before (runs 44028935235, 44046948160), so its narinfos are queried 8 connections at a
+  time instead of Nix's 25. While the push is not served yet, each later pass asks for one missing narinfo and asks
+  for the rest only once that one is served, so a deploy that takes the whole wait costs one request per pass, not
+  1990. Passes wait 20 s, doubled up to 120 s; a narinfo once served as closure.json says is not asked for again. NAR
+  URLs are asked one at a time, as before, once per URL. The wait stays 30 minutes: GitHub stops a Pages deployment after 10, so a longer wait
+  would only delay the refusal of a deploy that failed.
+- **Disk for publish.** The publish job downloads every variant's stage: about 1.23 GB (dry run 2's 1.15 GB base
+  stage, about 24 MB of legs, dry run 3's 52.5 MB of deltas). It frees the same preinstalled toolchains as the other
+  jobs, prints the free space before and after the download, and fails with an error before downloading when
+  `$RUNNER_TEMP` has under 8 GB free, or after it when under 4 GB remain for the tool build and the narinfo clone.
+- **The daily run stops early only for a released pair.** On the schedule, the `variants` job runs
+  `rime-nix-release released`: when the pair's manifest verifies, names this pair, carries every variant the flake
+  lists and is what `edge` offers, `base` and `checks` are skipped and so is everything after them (the refresh job
+  still runs). Any other state, a registry read error included, builds the whole matrix, and publish finishes the
+  release or refuses it. A push or a dispatch never stops early.
+- **Fork PRs never reach a self-hosted runner.** The `base`, `variant` and `checks` jobs carry the guard today's self-hosted jobs use:
   `if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository`,
   and never `pull_request_target`.
 - **Before the pivot reaches `main`.** On `feat/nixos` the workflow builds and tests but the `publish` job does not
@@ -913,7 +1019,9 @@ derivations that contain it): about 12 paths, 0.012 GB measured for a one-line c
 4. a session that locks between planning and acting: the helper exits 3, and the engine undoes the activation
    (`switch-to-configuration test` on the generation that was running before) and records Deferred(locked), exactly
    as `activate()` does today;
-5. any other failure: the same undo, recorded FailedRolledBack; the update still applies at the next restart.
+5. any other failure: the same undo, recorded FailedRolledBack; the update still applies at the next restart. An
+   exit 4 that names only services already waiting in auto-restart before the switch, which did not run during it
+   and which it did not act on, is not a failure (docs/nixos/update-client.md, step 11).
 
 The undo is a forward activation of the old generation, not a transaction rollback: what the new generation's
 activation already did outside the store (users and groups created, tmpfiles, activation-script state) stays. That is
@@ -1395,8 +1503,6 @@ each generation, so it changes when the generation activates) replaces `/usr/sha
   publish job writes `nix-cache-info` itself when it is missing, but never the rest.
 - **Secrets (set by Andre 2026-11-01, not verified from here):** `RIME_NIX_CACHE_KEY` and `RIME_CACHE_TOKEN` in the
   environment `nix-release`. The first real publish proves them.
-- **S3 fallback only:** an R2 bucket, custom domain, edge-cache bypass for narinfos, token and billing alert, as the
-  original design (§6.1); R2's S3 compatibility with Nix's S3 store is not verified.
 - **TODO(handover): someone receives the refresh alarm.** The daily `refresh` fails loudly when the live channel
   document has under 7 days left (§4); a failed scheduled run must reach a person (GitHub's failed-workflow email to
   the repository owner is the minimum).
@@ -1433,7 +1539,7 @@ each generation, so it changes when the generation activates) replaces `/usr/sha
 
 The release side (manifest, signing, cache fill, `nix-release.yml`, the local stand-ins) is built in `nix/release/`
 and `.github/workflows/nix-release.yml`, tested by `checks.release-unit`, `checks.release-github` (the production
-GitHub backend, §18.1) and `checks.release-standin` (the S3 fallback). Where it differs
+GitHub backend, §18.1) and `checks.release-standin` (the tool's S3 backend, which the workflow no longer selects). Where it differs
 from the sections above, this list is what the code does, and why. The sections above keep the design as reviewed;
 read them with this list.
 
@@ -1459,7 +1565,7 @@ read them with this list.
   plain `skopeo inspect` refuse an object whose config is `application/vnd.oci.empty.v1+json`, and `verify.rs` and
   `crosscheck-rime-trust` resolve tags that way. `artifactType` and the layer media type are as designed. The same
   latent problem is in today's `promote-channel.yml` rollout document (TODO(handover): check the bootc reader there).
-- **S3 fallback only: the Rime-built paths travel as `nix-store --export`, not a `file://` cache (§6.3).** (The
+- **S3 backend only (not used by the workflow): the Rime-built paths travel as `nix-store --export`, not a `file://` cache (§6.3).** (The
   GitHub backend stages a `file://` cache instead, §18.1.) The build job writes
   `rime.export` (Rime's paths in reference order) plus `closure.json` and `split.json`; the publish job imports it
   into its own store and binds every path's narHash, narSize and references to `closure.json` before anything is
@@ -1478,8 +1584,11 @@ read them with this list.
   full build). So what the release fetches (17.1 GiB = 18.4 GB unpacked, build inputs included) fits with more than
   60 GB to spare. Not sized (verification, 11-03): the outputs of the 762 derivations the same dry run said it would
   build (`these 762 derivations will be built`); no figure for them was printed, so "fits" rests on that margin;
-  the stage and the delta bases (skipped below 25 GB free) come out of that margin. Not measured: a full build's own
-  `df` after the stage (it is in that step's summary on the first full release).
+  the stage and the delta bases (skipped below 25 GB free) come out of that margin. Measured 2026-12-14 (run
+  49252810996, the single build job on `main`): **114 GB available** on `/` after "Free disk for the closure"; that
+  job built 586 derivations and fetched 2,186 paths (4.9 GiB download, 14.2 GiB unpacked); release 2026.12.14.5's
+  manifest lists 1,636 Rime paths (0.91 GB of zstd files). Since the matrix (§7) each hosted job holds one variant's
+  closure, the largest measured is 15.06 GB (desktops.md §3.3).
 - **Signing on S3 is done and verified (§6.3, §17).** `nix store sign --store s3://…` rewrites narinfos in place on
   the S3 stand-in, keeps the upstream signature, and the next public read sees the new one (`release-standin`
   subtests "published" and "an unsigned narinfo"). Every path is signed on every fill, including paths uploaded by an
@@ -1579,8 +1688,8 @@ and it serves **only the paths Rime builds**; every other path comes from cache.
      each path's own cache.
 - **The manifest records where each path comes from.** `cache.upstream = {url_hint: "https://cache.nixos.org", keys:
   ["cache.nixos.org-1:…"]}`; `cache.keys` = Rime's keys plus the upstream keys; each `paths[]` entry carries `origin`
-  (`rime` or `upstream`). `validate` and the schema (`nix-release.v1.schema.json`) check both. The S3 fallback writes
-  no `cache.upstream` and no `origin` (one cache holds everything). D7's client must use two substituters and trust
+  (`rime` or `upstream`). `validate` and the schema (`nix-release.v1.schema.json`) check both. The tool's S3 backend
+  writes no `cache.upstream` and no `origin` (one cache holds everything). D7's client must use two substituters and trust
   exactly `cache.keys` (§6.2, §8.5).
 - **Secrets.** `RIME_NIX_CACHE_KEY` and `RIME_CACHE_TOKEN` in the environment `nix-release`. The token reaches git
   only as an `http.<remote>.extraheader` through `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_0`/`GIT_CONFIG_VALUE_0` (never in a
@@ -1598,7 +1707,8 @@ and it serves **only the paths Rime builds**; every other path comes from cache.
     clients would see the new signatures up to 10 minutes late.
   - *Upstream retention.* Rime no longer copies cache.nixos.org's paths. If cache.nixos.org ever drops a path an old
     release needs, that release stops installing (the publish-time check only covers the release being published).
-    Accepted with the decision; the S3 fallback is the answer if it happens.
+    Accepted with the decision; the tool's S3 backend (a whole-closure cache, which the workflow no longer selects)
+    is the starting point if it happens.
   - *GitHub limits:* 1,000 assets per release (handled with `-partN`), under 2 GiB per asset (refused), Pages sites
     should stay under 1 GB (narinfos are about 1 KB each: about a million paths) and 10 builds an hour (one push per
     release), release assets have no documented total cap. Not measured against the real repository.
