@@ -133,6 +133,9 @@ let
           # Type=simple, as Fedora's unit: nixpkgs' Type=idle held the greeter until the boot's job queue drained
           # (a median 6 s on a laptop, nix/modules/desktop.nix).
           machine.succeed("systemctl show greetd.service -p Type | grep -x Type=simple")
+          # ...and held, bounded, until a real graphics driver has a card (rime-greet-wait-gpu), ahead of rime-greetd.
+          pre = machine.succeed("systemctl show greetd.service -p ExecStartPre")
+          assert pre.index("rime-greet-wait-gpu") < pre.index("libexec/rime-greetd"), pre
           machine.wait_until_succeeds("pgrep -u greetd -x sway")
           machine.wait_until_succeeds("pgrep -u greetd -f 'qs -p .*/rime-greet/shell.qml'")
           machine.succeed("test \"$(cat /sys/class/tty/tty0/active)\" = tty1")

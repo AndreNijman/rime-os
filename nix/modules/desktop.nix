@@ -415,7 +415,14 @@ in
         # plymouth-quit-wait, on a `quiet` kernel command line.
         Type = lib.mkForce "simple";
         EnvironmentFile = "-/run/rime-greet/greetd.env";
-        ExecStartPre = "-${pkgs.rime.rime-libexec}/libexec/rime-greetd";
+        # rime-greet-wait-gpu first: with Type=simple the greeter's sway would otherwise start while the GPU driver is
+        # still initialising (amdgpu is not in the initrd: on one laptop its card appeared a second after greetd's
+        # job ran), on a firmware-framebuffer card the kernel is about to remove. It returns at once when a real
+        # driver's card exists and gives up after 5 s.
+        ExecStartPre = [
+          "-${pkgs.rime.rime-libexec}/libexec/rime-greet-wait-gpu"
+          "-${pkgs.rime.rime-libexec}/libexec/rime-greetd"
+        ];
         ExecStart = lib.mkForce "${lib.getExe config.services.greetd.package} $RIME_GREETD_ARGS";
       };
 

@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# ─────────────────────────────────────────────────────────────────────────────
+#  Rime OS — hold the greeter until a real graphics driver has a card
+#
+#  greetd.service runs this as ExecStartPre, before greetd starts the greeter's
+#  sway.
+#
+#  WHY
+#  Until the GPU driver has loaded, the only DRM card is the firmware
+#  framebuffer (simpledrm), and the kernel removes that card the moment the
+#  real driver takes the display over. A compositor started in between opens a
+#  card that is about to disappear. Measured on a NixOS laptop whose amdgpu is
+#  not in the initrd (2026-12-10): greetd's start job ran while amdgpu was
+#  still initialising, and its framebuffer came up a second later. Nothing
+#  broke only because nixpkgs' greetd.service was Type=idle, which held the
+#  greeter about 6 s for an unrelated reason. With the greeter started at once
+#  (Type=simple), this wait is what keeps that order.
+#
+#  WHAT
+#  Returns as soon as /sys/class/drm has a card whose driver is not the
+#  firmware framebuffer's. A machine whose driver is already up (in the
+#  initramfs, or simply faster) does not wait at all. After RIME_GPU_WAIT
+#  seconds (default 5: what Type=idle used to cost) it gives up and lets the
+#  greeter start on whatever there is, so a machine with only a firmware
+#  framebuffer, or no card, still reaches a login screen.
+#
+#  Always exits 0: this is an ordering aid, never a reason not to log in.
+# ─────────────────────────────────────────────────────────────────────────────
+set -u
+DRM="${RIME_DRM_SYSFS:-/sys/class/drm}"
+WAIT="${RIME_GPU_WAIT:-5}"
+case "$WAIT" in ''|*[!0-9]*) WAIT=5 ;; esac
+
+# The driver bound to a card: the last component of its device/driver link.
+# Empty when the card has no bound driver.
+card_driver() {
+    local link
+    link="$(readlink -- "$1/device/driver" 2>/dev/null)" || return 0
+    printf '%s' "${link##*/}"
+}
+
+real_card() {
+    local c drv
+    for c in "$DRM"/card[0-9]*; do
+        # card0-eDP-1 and the like are connectors, not cards.
+        case "${c##*/}" in card*[!0-9]*) continue ;; esac
+        [ -e "$c" ] || continue
+        drv="$(card_driver "$c")"
+        case "$drv" in
+            ''|simple-framebuffer|simpledrm|efi-framebuffer|vesa-framebuffer) ;;
+            *) printf '%s' "$drv"; return 0 ;;
+        esac
+    done
+    return 1
+}
+
+tries=0
+while ! drv="$(real_card)"; do
+    if [ "$tries" -ge $(( WAIT * 10 )) ]; then
+        echo "rime-greet-wait-gpu: no graphics driver has a card after ${WAIT} s; starting the greeter on what there is"
+        exit 0
+    fi
+    sleep 0.1
+    tries=$(( tries + 1 ))
+done
+if [ "$tries" -gt 0 ]; then
+    echo "rime-greet-wait-gpu: waited $(( tries / 10 )).$(( tries % 10 )) s for ${drv}"
+fi
+exit 0

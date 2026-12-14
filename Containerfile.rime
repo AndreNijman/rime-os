@@ -124,6 +124,9 @@ COPY --chmod=0755 files/system/libexec/rime-session-select \
 # one-shot autologin rime-session-select leaves for a desktop <-> Gaming Mode
 # switch; greetd itself is still exec'd directly (see both files' headers).
 COPY --chmod=0755 files/system/libexec/rime-greetd /usr/libexec/rime-greetd
+# ...and, ahead of it, holds the greeter (bounded) until a real graphics driver
+# has a DRM card: files/system/libexec/rime-greet-wait-gpu.
+COPY --chmod=0755 files/system/libexec/rime-greet-wait-gpu /usr/libexec/rime-greet-wait-gpu
 # What Steam's Gaming Mode Power menu runs (-steamos3): "Switch to Desktop" and
 # the System > Software Updates check. See each file.
 COPY --chmod=0755 files/system/bin/steamos-session-select /usr/bin/steamos-session-select
@@ -143,6 +146,9 @@ RUN set -eux; \
     chmod 0440 /etc/sudoers.d/040-rime-session-select; \
     visudo -cf /etc/sudoers.d/040-rime-session-select; \
     bash -n /usr/libexec/rime-gaming-session; \
+    bash -n /usr/libexec/rime-greet-wait-gpu; \
+    test -x /usr/libexec/rime-greet-wait-gpu; \
+    grep -qx 'ExecStartPre=-/usr/libexec/rime-greet-wait-gpu' /usr/lib/systemd/system/greetd.service.d/50-rime-greetd-switch.conf; \
     : 'Gaming Mode hands the login keyring to its session through the base'; \
     : 'image helper, as the desktop sessions do.'; \
     test -x /usr/libexec/rime-secrets-start; \

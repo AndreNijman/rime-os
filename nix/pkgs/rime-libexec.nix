@@ -151,6 +151,7 @@ let
     rime-greet-publish-all = [ getent ];
     rime-greet-session = [ dbus glib ];
     rime-greet-wallpaper = [ getent util-linux ];
+    rime-greet-wait-gpu = [ ];
     rime-greetd = [ ];
     rime-guest-wipe = [ getent systemd ];
     rime-hypr-migrate = [ util-linux ];
@@ -191,6 +192,7 @@ let
     "rime-boot-windows"
     "rime-crash-record"
     "rime-greet-publish-all"
+    "rime-greet-wait-gpu"
     "rime-greet-wallpaper"
     "rime-greetd"
     "rime-guest-wipe"

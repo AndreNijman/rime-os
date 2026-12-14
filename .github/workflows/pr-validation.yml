@@ -924,6 +924,11 @@ jobs:
         if: ${{ !cancelled() }}
         run: ./tests/test-rime-writeback.sh
 
+      # greetd's ExecStartPre on both editions; in `static` for the same reason.
+      - name: Greeter waits for a real graphics driver, bounded
+        if: ${{ !cancelled() }}
+        run: ./tests/test-rime-greet-wait-gpu.sh
+
       # An NVIDIA GPU older than the shipped driver (Maxwell, Pascal, Volta)
       # gets no driver on Rime. The notice says so once per state, never at
       # every login, and never when doctor has nothing to say or failed.
@@ -4943,6 +4948,7 @@ jobs:
             files/system/libexec/rime-shell-autostart \
             tests/test-rime-fstrim.sh files/system/libexec/rime-fstrim \
             tests/test-rime-writeback.sh \
+            tests/test-rime-greet-wait-gpu.sh files/system/libexec/rime-greet-wait-gpu \
             tests/test-rime-plymouth-keyboard.sh \
             tests/test-rime-keyring-property-read.sh \
             files/system/src/gnome-keyring/build-rpms.sh \
