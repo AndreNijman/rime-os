@@ -60,8 +60,16 @@ printf '%s\n' "\$*" >> "$W/skopeo.calls"
 cat "$W/skopeo.out" 2>/dev/null
 STUB
 chmod +x "$W/ostree" "$W/skopeo"
+# Stub rime-nixos-move: `status --json` prints $W/move.json (none: no answer, as an image without the move).
+cat > "$W/move" <<STUB
+#!/usr/bin/env bash
+[[ "\$*" == "status --json" && -f "$W/move.json" ]] || exit 1
+cat "$W/move.json"
+STUB
+chmod +x "$W/move"
 run_check()  { RIME_BOOTC_BIN="$W/bootc" RIME_UPDATE_DIR="$W/run" RIME_OSTREE_BIN="$W/ostree" RIME_OSTREE_REPO="$W" \
-               RIME_SKOPEO_BIN="$W/skopeo" RIME_RELEASE_JSON="$W/release.json" bash "$CHECK" >/dev/null 2>&1; }
+               RIME_SKOPEO_BIN="$W/skopeo" RIME_RELEASE_JSON="$W/release.json" RIME_NIXOS_MOVE_BIN="$W/move" \
+               bash "$CHECK" >/dev/null 2>&1; }
 run_notice() { HOME="$W/home" XDG_STATE_HOME="$W/home/state" PATH="$W/bin:$PATH" RIME_UPDATE_STATE="$W/run/state" bash "$NOTICE" >/dev/null 2>&1; }
 count() { [[ -f "$W/notified" ]] && wc -l < "$W/notified" || echo 0; }
 avail() { printf 'Update available for: docker://ghcr.io/x/rime-os:daily\n  Version: 1\n  Digest: %s\n' "$1" > "$W/check"; echo 0 > "$W/check.rc"; }
@@ -235,6 +243,52 @@ printf '{"schema":2,"txn":"t4","state":"active","summary":"x"}' > "$W/run/live.j
 printf 'not json' > "$W/run/live.json"; run_live
 [[ "$(sent_n)" -eq 2 ]] && ok "unknown schema or garbage is ignored" || bad "garbage"
 grep -q '^PathChanged=/run/rime-live/status.json' "$U/rime-update-notice.path" && ok "notice is woken by a live result" || bad "live path"
+
+sec "the move to Rime OS on NixOS (T11, B4)"
+# The notice says the move before it happens, and a machine that cannot move why, what to do and the last day of
+# bootc security updates: each once per answer. The answer comes from rime-nixos-move status --json via the check.
+rm -f "$W/notified" "$W/home/state/rime/move-notice.seen"
+echo '{"status":{"staged":null}}' > "$W/status"; echo 'No changes in: docker://ghcr.io/x/rime-os:daily' > "$W/check"
+echo 0 > "$W/check.rc"
+P="reg.test/rime/payload@sha256:$(printf 'c%.0s' {1..64})"
+printf '{"state": "off", "text": "the automatic move to Rime OS on NixOS is off in this release"}' > "$W/move.json"
+run_check
+! grep -q '^move_' "$W/run/state" && ok "move off: no move keys" || bad "off" "$(cat "$W/run/state")"
+printf '{"state": "moves", "until": "2027-01-14", "payload": "%s", "text": "the next sudo rime update moves"}' "$P" > "$W/move.json"
+run_check
+grep -qx 'move_state=moves' "$W/run/state" && grep -qx 'move_until=2027-01-14' "$W/run/state" \
+    && grep -qx 'state=none' "$W/run/state" && ok "a pending move is written next to the bootc answer" || bad "moves keys" "$(cat "$W/run/state")"
+run_notice
+grep -q 'The next update moves this computer to Rime OS on NixOS' "$W/notified" && grep -q '4.5 GB' "$W/notified" \
+    && grep -q 'restart' "$W/notified" && ok "the notice names the move, its size and the restart before it happens" \
+    || bad "moves notice" "$(cat "$W/notified" 2>/dev/null)"
+run_notice
+[[ "$(count)" -eq 1 ]] && ok "the move is announced once" || bad "moves repeat" "$(count)"
+printf '{"state": "refused", "name": "topology-B", "until": "2027-01-14", "payload": "%s", "text": "topology B\\nis not bridged", "fix": "install Rime OS from rimeos.com"}' "$P" > "$W/move.json"
+run_check; run_notice
+[[ "$(count)" -eq 2 ]] && grep -q 'This computer is not moving to Rime OS on NixOS' "$W/notified" \
+    && grep -q 'topology B is not bridged' "$W/notified" && grep -q 'install Rime OS from rimeos.com' "$W/notified" \
+    && grep -q 'security updates until 2027-01-14' "$W/notified" \
+    && ok "a refused machine is told why, what to do and the last day of updates" || bad "refused notice" "$(cat "$W/notified")"
+[[ "$(grep -c '^move_' "$W/run/state")" -eq 6 ]] && ok "a multi-line reason stays one line per key" || bad "newline" "$(cat "$W/run/state")"
+run_notice
+[[ "$(count)" -eq 2 ]] && ok "the refusal is announced once" || bad "refused repeat"
+printf '{"state": "failed", "name": "nixos-did-not-start", "until": "2027-01-14", "payload": "%s", "text": "Rime OS on NixOS did not start", "fix": "x"}' "$P" > "$W/move.json"
+run_check; run_notice
+[[ "$(count)" -eq 3 ]] && grep -q 'did not start' "$W/notified" && ok "a new answer is a new notice" || bad "failed notice"
+rm -f "$W/move.json"; run_check
+! grep -q '^move_' "$W/run/state" && ok "no answer: no move keys (the move program missing or failing)" || bad "no answer"
+printf '{"state": "moves", "until": "2027-01-14", "payload": "%s", "text": "x"}' "$P" > "$W/move.json"
+avail "$D2"; run_check
+echo 'error: dial tcp: lookup ghcr.io: no such host' > "$W/check"; echo 1 > "$W/check.rc"
+printf '{"state": "refused", "name": "free-space", "until": "2027-01-14", "payload": "%s", "text": "y", "fix": "z"}' "$P" > "$W/move.json"
+run_check
+grep -qx 'move_state=refused' "$W/run/state" && grep -qx 'state=available' "$W/run/state" && grep -qx "digest=$D2" "$W/run/state" \
+    && ok "an unreachable registry keeps the bootc answer and still brings the move's answer up to date" \
+    || bad "offline move" "$(cat "$W/run/state")"
+rm -f "$W/run/state"; run_check
+grep -qx 'state=unknown' "$W/run/state" && grep -qx 'move_state=refused' "$W/run/state" \
+    && ok "with no answer yet: state=unknown, and the move's answer" || bad "offline first" "$(cat "$W/run/state")"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [[ "$fail" -eq 0 ]]

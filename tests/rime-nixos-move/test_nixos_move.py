@@ -59,6 +59,9 @@ def oci_manifest(files=FILES, extra=None):
                        "artifactType": "application/vnd.rimeos.bridge-payload.v1", "layers": layers}).encode()
 
 
+UNTIL = "2027-01-14"
+
+
 class Hdrs(dict):
     def get(self, k, d=None):
         for key, v in self.items():
@@ -191,7 +194,7 @@ class Base(unittest.TestCase):
         with open(self.m.GATE, "w") as f:
             f.write(raw if raw is not None else json.dumps(
                 {"automatic": automatic, "payload": payload if payload is not None else
-                 f"reg.test/rime/payload@{self.reg.digest}"}))
+                 f"reg.test/rime/payload@{self.reg.digest}", "bootc_until": UNTIL}))
 
     def supply(self, name, **attrs):
         d = os.path.join(self.m.POWER_SUPPLY, name)
@@ -337,6 +340,78 @@ class Refusals(Base):
         with open(self.m.START_RECORD, "w") as f:
             json.dump({"failed": "x", "steps": ["old side", "rolled back"]}, f)
         self.assertEqual(self.run_move(), self.m.EXIT_MOVED)
+
+
+
+class RefusedPolicy(Base):
+    """B4, the owner's policy: a machine that cannot move keeps getting bootc security releases until the gate's
+    bootc_until (30 days after the move is turned on). It is told why, what to do and that day at every refusal and in
+    the update notice (status --json, which rime-update-check writes for it); nothing cuts its updates off."""
+
+    def test_an_on_gate_without_its_end_date_is_off(self):
+        ref = f"reg.test/rime/payload@{self.reg.digest}"
+        for until in (None, "", "2027-02-30", "2027-1-14", "14/01/2027", 20270114):
+            raw = {"automatic": True, "payload": ref}
+            if until is not None:
+                raw["bootc_until"] = until
+            self.gate(raw=json.dumps(raw))
+            on, _, why = self.m.read_gate()
+            self.assertFalse(on, until)
+            self.assertIn("bootc_until", why)
+            self.assertEqual(self.run_move(), self.m.EXIT_OFF, until)
+        self.assertEqual(self.bridge_calls(), [])
+        self.gate()
+        self.assertTrue(self.m.read_gate()[0])
+
+    def test_a_refusal_names_the_last_day_of_bootc_updates(self):
+        self.gate()
+        self.control(refusals=[{"name": "topology-B", "text": "topology B is not bridged"}])
+        self.assertEqual(self.run_move(), self.m.EXIT_REFUSED)
+        self.assertIn("REFUSED [topology-B]", self.out)
+        self.assertIn("install Rime OS", self.out)
+        self.assertIn(f"security updates until {UNTIL}", self.out)
+
+    def test_a_deferral_does_not(self):
+        self.gate()
+        self.supply("BAT0", type="Battery", scope="System")
+        self.supply("AC", type="Mains", online="0")
+        self.assertEqual(self.run_move(), self.m.EXIT_REFUSED)
+        self.assertNotIn(UNTIL, self.out)
+
+    def status_json(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(self.m.main(["status", "--json"]), 0)
+        return json.loads(out.getvalue())
+
+    def test_status_json_says_what_the_notice_needs(self):
+        self.gate(automatic=False, payload="")
+        self.assertEqual(self.status_json()["state"], "off")
+        self.gate()
+        st = self.status_json()
+        self.assertEqual((st["state"], st["until"]), ("moves", UNTIL))
+        self.assertIn("4.5 GB", st["text"])
+        self.control(refusals=[{"name": "free-space", "text": "data: 3 GB free, 20 GB needed"}])
+        self.run_move()
+        st = self.status_json()
+        self.assertEqual((st["state"], st["name"], st["until"]), ("refused", "free-space", UNTIL))
+        self.assertIn("free some disk space", st["fix"])
+        self.assertIn("3 GB free", st["text"])
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.m.main(["status"]), self.m.EXIT_MOVED)
+        self.assertIn(f"security updates until {UNTIL}", out.getvalue())
+        self.control(start_rc=3, space={"data_avail": 100 * GB, "data_need": 20 * GB})
+        self.run_move()
+        st = self.status_json()
+        self.assertEqual((st["state"], st["name"]), ("failed", "start-refused"))
+        self.assertIn(f"security updates until {UNTIL}", self.out)
+
+    def test_status_never_writes(self):
+        self.gate()
+        before = sorted(os.listdir(self.m.ATTEMPT_DIR)) if os.path.isdir(self.m.ATTEMPT_DIR) else None
+        self.status_json()
+        after = sorted(os.listdir(self.m.ATTEMPT_DIR)) if os.path.isdir(self.m.ATTEMPT_DIR) else None
+        self.assertEqual(before, after)
 
 
 class Bootc(Base):

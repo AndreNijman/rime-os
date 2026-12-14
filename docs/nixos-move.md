@@ -287,7 +287,9 @@ turn it on, and a missing or malformed file reads as off.
 
 With `"automatic": true`, `"payload"` must name the payload by digest
 (`ghcr.io/andrenijman/rime-os-nixos-payload@sha256:…`), never a tag, so every
-machine installs the payload that was tested. The program then, in order:
+machine installs the payload that was tested. `"bootc_until"` must name the
+last day bootc security releases are published (`YYYY-MM-DD`). Without either
+one the gate reads as off. The program then, in order:
 
 1. leaves a machine whose move has already started to the verb guard above, and
    does not retry, on its own, a start that failed or a move that was undone for
@@ -317,6 +319,42 @@ update runs as it always did, so a machine that cannot move keeps receiving
 updates. `rime update --check` prints the program's one-line answer. No timer
 or unit runs it: the move happens inside an update the owner started, and takes
 effect at the next restart.
+
+### Before the move: the update notice
+
+`rime-update-check` runs on its timer. It writes the answer of
+`rime-nixos-move status --json` into `/run/rime-update/state` as `move_*`
+lines, and it does so even when the registry cannot be reached. The user's
+update notice then shows it once per answer:
+
+- While the move is pending, the notice says that the next
+  `sudo rime update` moves the computer to Rime OS on NixOS, downloads about
+  4.5 GB and then asks for a restart. This happens before the move runs.
+- After a refusal or a failure, it gives the reason, what to do, and the last
+  day of security updates.
+
+### Machines that cannot move (the owner's policy)
+
+The owner turns the automatic move on and writes `bootc_until` in the gate:
+the day 30 days after that day. Until that date, bootc security releases keep
+being published for every machine that has not moved. A machine that is
+refused, or whose move failed, is told three things at each refusal and in
+the update notice:
+
+- why it cannot move (the refusal by name and in words);
+- what to do (free space, plug in, or back up with `rime backup` and install
+  Rime OS again);
+- the date.
+
+Nothing on a machine stops it updating, and nothing reads the date to decide
+anything. Ending bootc releases is the owner's act on the release side: after
+`bootc_until`, no bootc image is published.
+
+### Which channel a moved machine follows
+
+A moved machine follows the `edge` channel: `/etc/rime/update.toml` on the
+new system says `channel = "edge"`. That is the owner's decision, and the VM
+matrix checks it on every moved machine.
 
 ## What comes over from /var
 

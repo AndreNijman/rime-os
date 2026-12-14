@@ -15,6 +15,15 @@
 #      release=2026.11.04.4     (that image's release ID; empty when unknown)
 #      running=2026.11.03       (the release this machine booted; empty: "dev")
 #
+#  and, while the automatic move to Rime OS on NixOS is on in this image
+#  (rime-nixos-move status --json), what the next `sudo rime update` does about
+#  it, for the notice to say BEFORE it happens:
+#
+#      move_state=moves|refused|failed
+#      move_name=free-space     (the refusal or failure, by name)
+#      move_until=2027-01-14    (the last day of bootc security releases)
+#      move_payload=…@sha256:…  move_text=…  move_fix=…   (one line each)
+#
 #  release= and running= are the keys the NixOS checker writes (rimed/rime/src/
 #  nixos/update.rs), so Rime Shell builds the same "What's in this update" link
 #  (rimeos.com/updates/<release>?from=<running>) on both. Readers that predate
@@ -46,6 +55,7 @@ OSTREE="${RIME_OSTREE_BIN:-/usr/bin/ostree}"
 OSTREE_REPO="${RIME_OSTREE_REPO:-/ostree/repo}"
 SKOPEO="${RIME_SKOPEO_BIN:-/usr/bin/skopeo}"
 RELEASE_JSON="${RIME_RELEASE_JSON:-/usr/share/rime/release.json}"
+MOVE="${RIME_NIXOS_MOVE_BIN:-/usr/libexec/rime-nixos-move}"
 DIR="${RIME_UPDATE_DIR:-/run/rime-update}"
 STATE="$DIR/state"
 # files/scripts/stamp-release's rule: YYYY.MM.DD, or YYYY.MM.DD.N with N >= 2.
@@ -123,10 +133,27 @@ available_release() {
             --config "docker://$repo@$digest" 2>/dev/null | label_from_config)"
 }
 
+# The move's answer as move_* lines, or nothing (off, already started, or no
+# answer). Read-only: `status --json` writes nothing.
+move_keys() {
+    [[ -x "$MOVE" ]] || return 0
+    "$MOVE" status --json 2>/dev/null | python3 -I -c 'import json, sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+if not isinstance(d, dict) or d.get("state") not in ("moves", "refused", "failed"):
+    sys.exit(0)
+for k in ("state", "name", "until", "payload", "text", "fix"):
+    v = " ".join(str(d.get(k) or "").split())
+    print("move_%s=%s" % (k, v))' 2>/dev/null
+    return 0
+}
+
 write_state() {
     local body
-    body="$(printf 'state=%s\ndigest=%s\nrelease=%s\nrunning=%s\n' \
-        "$1" "${2:-}" "${3:-}" "$(running_release)")"
+    body="$(printf 'state=%s\ndigest=%s\nrelease=%s\nrunning=%s\n%s' \
+        "$1" "${2:-}" "${3:-}" "$(running_release)" "$(move_keys)")"
     mkdir -p "$DIR"
     # Rewrite only on a change: the notice unit wakes on every write.
     if [[ -f "$STATE" && "$(cat "$STATE")" == "$body" ]]; then
@@ -135,6 +162,23 @@ write_state() {
     # In place, not rename: the path unit fires on close-after-write.
     printf '%s\n' "$body" > "$STATE"
     chmod 0644 "$STATE"
+}
+
+# The last bootc answer kept as it is, with the move's answer brought up to
+# date: the move's notice does not wait for a registry that cannot be reached
+# (state=unknown when there was no answer yet; the notice ignores it).
+keep_answer() {
+    local st="" dg="" rl="" k v
+    if [[ -r "$STATE" ]]; then
+        while IFS='=' read -r k v; do
+            case "$k" in
+                state) st="$v" ;;
+                digest) dg="$v" ;;
+                release) rl="$v" ;;
+            esac
+        done < "$STATE"
+    fi
+    write_state "${st:-unknown}" "$dg" "$rl"
 }
 
 # The move to Rime OS on NixOS. Once `rime migrate start` has run, this machine
@@ -176,9 +220,11 @@ if ! out="$("$BOOTC" upgrade --check 2>&1)"; then
     # other failure keeps the last answer until the next timer run, as before.
     if [[ "$out" == *"dial tcp"* ]]; then
         log "could not reach the registry ($(printf '%s\n' "$out" | tail -n 1)); trying again in a few minutes"
+        keep_answer
         exit 75
     fi
     log "bootc upgrade --check failed; keeping the last answer"
+    keep_answer
     exit 0
 fi
 
@@ -202,5 +248,6 @@ elif printf '%s\n' "$out" | grep '^Update available for:' >/dev/null; then
     write_state available "$digest" "$release"
 else
     log "unrecognised bootc output; keeping the last answer"
+    keep_answer
 fi
 exit 0

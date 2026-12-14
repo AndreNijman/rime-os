@@ -2,6 +2,7 @@
 """rime-nixos-move: the automatic move of a bootc Rime OS machine to Rime OS on NixOS, run by `sudo rime update`.
 
     rime-nixos-move status        one line: what the next `rime update` does about the move (writes nothing)
+    rime-nixos-move status --json the same as one JSON object, for rime-update-check (the update notice)
     rime-nixos-move run           what `rime update` runs before the bootc update (root)
 
 The gate is ONE file in the image, /usr/share/rime-os/nixos-move.json:
@@ -10,9 +11,12 @@ The gate is ONE file in the image, /usr/share/rime-os/nixos-move.json:
 
 `automatic` false (the shipped value): `run` does nothing and exits EXIT_OFF, and `rime update` is the bootc update it
 always was. `automatic` true: `payload` must name the bridge payload by DIGEST (`<registry>/<repository>@sha256:<64
-hex>`), never a tag, so every machine installs exactly the payload that was tested. Nothing else turns the move on:
-no option, no environment variable, no file under /etc. A gate file that is missing or malformed reads as off, and
-says so.
+hex>`), never a tag, so every machine installs exactly the payload that was tested, and `bootc_until` must name the
+last day bootc security releases are published (YYYY-MM-DD: 30 days after the day the move is turned on, the owner's
+policy). The date is told, never enforced: a machine that cannot move is told at every refusal and in the update
+notice why, what to do, and that day; nothing here stops it updating, and the end of bootc releases is the owner's
+act on the release side. Nothing else turns the move on: no option, no environment variable, no file under /etc. A
+gate file that is missing or malformed reads as off, and says so.
 
 What `run` does when the gate is on, in this order, and why it stops where it stops:
 
@@ -59,6 +63,7 @@ POWER_SUPPLY = "/sys/class/power_supply"
 EXIT_MOVED, EXIT_USAGE, EXIT_REFUSED, EXIT_FAILED, EXIT_OFF = 0, 2, 3, 4, 10
 # The files a payload holds (nix/pkgs/rime-bridge/payload-build.sh, payload-sign.sh); anything else is refused.
 PAYLOAD_FILES = ("manifest.json", "manifest.json.sig", "store.tar.zst", "registration", "preview.tar")
+UNTIL_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 REF_RE = re.compile(r"^(?P<host>[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?)/(?P<repo>[a-z0-9]+([._/-][a-z0-9]+)*)"
                     r"@(?P<digest>sha256:[0-9a-f]{64})$")
 MANIFEST_TYPES = "application/vnd.oci.image.manifest.v1+json"
@@ -104,8 +109,9 @@ def read_gate(path=None):
         return False, None, f"{path} is missing: the automatic move is off"
     except (OSError, ValueError) as e:
         return False, None, f"{path} is unreadable ({e}): the automatic move is off"
-    if not isinstance(data, dict) or set(data) - {"automatic", "payload"}:
-        return False, None, f"{path} is not {{\"automatic\": BOOL, \"payload\": REF}}: the automatic move is off"
+    if not isinstance(data, dict) or set(data) - {"automatic", "payload", "bootc_until"}:
+        return False, None, (f"{path} is not {{\"automatic\": BOOL, \"payload\": REF, \"bootc_until\": DATE}}: the "
+                             "automatic move is off")
     on, ref = data.get("automatic"), data.get("payload")
     if on is not True:
         if on is not False:
@@ -114,7 +120,36 @@ def read_gate(path=None):
     if not isinstance(ref, str) or not REF_RE.match(ref):
         return False, None, (f"{path}: automatic is true but payload {ref!r} is not a digest reference "
                              "(registry/repository@sha256:...): the automatic move is off")
+    if valid_until(data.get("bootc_until")) is None:
+        return False, None, (f"{path}: automatic is true but bootc_until {data.get('bootc_until')!r} is not the last "
+                             "day of bootc security releases (YYYY-MM-DD): the automatic move is off")
     return True, ref, f"the automatic move is on, payload {ref}"
+
+
+def valid_until(v):
+    """V when it is a real calendar date written YYYY-MM-DD, else None."""
+    if not isinstance(v, str) or not UNTIL_RE.match(v):
+        return None
+    try:
+        datetime.date.fromisoformat(v)
+    except ValueError:
+        return None
+    return v
+
+
+def gate_until(path=None):
+    """The gate's bootc_until (only ever read after read_gate said on)."""
+    try:
+        with open(path or GATE, "rb") as f:
+            return valid_until(json.loads(f.read(1 << 16)).get("bootc_until"))
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def until_line(until):
+    """B4, the owner's policy, in the words a refused machine is given."""
+    return (f"this system keeps getting security updates until {until}. After that day Rime OS is released for NixOS "
+            "only, and this computer gets no more updates until it moves or Rime OS is installed again")
 
 
 # ── records ──────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -463,6 +498,43 @@ def explain_refusal(name):
     return "run `sudo rime migrate check --explain` for the details"
 
 
+def move_state():
+    """What the next `rime update` does about the move, as {"state": off|started|moves|refused|failed, "name", "text",
+    "fix", "until", "payload"} (rime-update-check writes it for the update notice). Reads, never writes."""
+    on, ref, why = read_gate()
+    if not on:
+        return {"state": "off", "text": why}
+    until = gate_until()
+
+    def no(state, name, text):
+        return {"state": state, "name": name, "text": text, "fix": explain_refusal(name), "until": until,
+                "payload": ref}
+    try:
+        rec = start_record()
+    except Stop as e:
+        return no("refused", e.name, str(e))
+    if rec is not None and not rolled_back(rec):
+        return {"state": "started", "text": "this computer's move to Rime OS on NixOS has already started"}
+    att = read_attempt()
+    if fell_back(rec):
+        return no("failed", "nixos-did-not-start", FELL_BACK)
+    if att.get("payload") == ref and att.get("result") == "failed":
+        return no("failed", att.get("name") or "start-failed", str(att.get("text") or "the move failed and undid itself"))
+    if att.get("payload") == ref and att.get("result") == "installed" and rec is not None:
+        return no("failed", "undone", "the move to Rime OS on NixOS was undone on this computer")
+    if interrupted_starts(att, ref) >= START_TRIES:
+        return no("failed", "start-interrupted", "the move stopped without finishing and was rolled back")
+    if att.get("payload") == ref and att.get("result") == "refused":
+        return no("refused", att.get("name") or "refused", str(att.get("text") or ""))
+    return {"state": "moves", "text": "the next `sudo rime update` moves this computer to Rime OS on NixOS (a "
+            "download of about 4.5 GB, then a restart)", "until": until, "payload": ref}
+
+
+def cmd_status_json():
+    print(json.dumps(move_state(), sort_keys=True))
+    return 0
+
+
 def cmd_status():
     on, ref, why = read_gate()
     if not on:
@@ -491,6 +563,11 @@ def cmd_status():
         print(f"the move to Rime OS on NixOS stopped {interrupted_starts(att, ref)} times without finishing and was rolled "
               "back; it is not retried on its own")
         return EXIT_REFUSED
+    if att.get("payload") == ref and att.get("result") == "refused":
+        print(f"the next `sudo rime update` tries again to move this computer to Rime OS on NixOS; the last try was "
+              f"refused: [{att.get('name')}] {att.get('text')}. What to do: {explain_refusal(att.get('name') or '')}. "
+              f"{until_line(gate_until())}")
+        return EXIT_MOVED
     print("the next `sudo rime update` moves this computer to Rime OS on NixOS (a download of about 4.5 GB, then "
           "a restart)")
     return EXIT_MOVED
@@ -520,6 +597,7 @@ def cmd_run():
             say(why)
         return EXIT_OFF
     interrupted = 0
+    until = gate_until()
     try:
         rec = start_record()
         if rec is not None and not rolled_back(rec):
@@ -536,11 +614,13 @@ def cmd_run():
                 say(f"what Rime OS on NixOS may have written is kept in {', '.join(kept)} (the root filesystem's top "
                     "level); `rime migrate undo` does not remove them, `btrfs subvolume delete` does")
             say("it is not tried again on its own; this update keeps the current system up to date.")
+            say(f"  {until_line(until)}.")
             return EXIT_FAILED
         if att.get("payload") == ref and att.get("result") == "failed":
             say("the move to Rime OS on NixOS failed on this computer before and undid itself:")
             say(f"  {att.get('text')}")
             say("it is not tried again on its own; this update keeps the current system up to date.")
+            say(f"  {until_line(until)}.")
             return EXIT_FAILED
         if att.get("payload") == ref and att.get("result") == "installed" and rec is not None:
             # Installed, then taken back (`rime migrate undo`, or the bridge's own fallback): the same payload would
@@ -548,6 +628,7 @@ def cmd_run():
             say("the move to Rime OS on NixOS was installed on this computer and then undone;")
             say("it is not tried again on its own with the same release. This update keeps the current system "
                 "up to date.")
+            say(f"  {until_line(until)}.")
             return EXIT_REFUSED
         interrupted = interrupted_starts(att, ref)
         if interrupted >= START_TRIES:
@@ -556,6 +637,7 @@ def cmd_run():
             write_attempt(ref, "failed", "start-interrupted", text)
             say(f"the move to Rime OS on NixOS: {text}.")
             say("it is not tried again on its own; this update keeps the current system up to date.")
+            say(f"  {until_line(until)}.")
             return EXIT_FAILED
         newer = bootc_newer()
         if newer:
@@ -615,6 +697,7 @@ def cmd_run():
                       f"rime-migrate start exited {r.returncode}")
         say(f"the move {what} (rime-migrate start exited {r.returncode}). This update keeps the current system "
             "up to date.")
+        say(f"  {until_line(until)}.")
         return EXIT_FAILED
     except Stop as e:
         if e.code == EXIT_FAILED:
@@ -625,6 +708,8 @@ def cmd_run():
         say(f"the move to Rime OS on NixOS did not run: REFUSED [{e.name}] {e}")
         say(f"  what to do: {explain_refusal(e.name)}")
         say("  this update keeps the current system up to date.")
+        if e.name not in DEFERRALS:
+            say(f"  {until_line(until)}.")
         return e.code
 
 
@@ -632,12 +717,14 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv == ["status"]:
         return cmd_status()
+    if argv == ["status", "--json"]:
+        return cmd_status_json()
     if argv == ["run"]:
         return cmd_run()
     if argv in (["--help"], ["-h"]):
         print(__doc__)
         return 0
-    print("usage: rime-nixos-move status|run", file=sys.stderr)
+    print("usage: rime-nixos-move status [--json]|run", file=sys.stderr)
     return EXIT_USAGE
 
 

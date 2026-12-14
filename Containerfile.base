@@ -1794,8 +1794,9 @@ RUN set -eux; \
 # /usr/share/rime-os/nixos-move.json is the only thing that turns the
 # automatic move on: `rime update` runs /usr/libexec/rime-nixos-move first,
 # which does nothing while "automatic" is false. Turning it on is a reviewed
-# edit of files/system/nixos-move/nixos-move.json ("automatic": true and the
-# payload BY DIGEST) together with the assertion below and the one in
+# edit of files/system/nixos-move/nixos-move.json ("automatic": true, the
+# payload BY DIGEST and "bootc_until", the last day of bootc security
+# releases, 30 days after that day) together with the assertion below and the one in
 # tests/test-rime-migrate.sh; no option, environment variable or /etc file
 # can do it (docs/nixos-move.md "The automatic move").
 COPY --chmod=0755 files/system/libexec/rime-nixos-move /usr/libexec/rime-nixos-move
