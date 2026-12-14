@@ -32,6 +32,12 @@
 #                 the splash without --retain-splash after RIME_HANDOVER_WAIT
 #                 seconds (default 20), so the text console, and what went
 #                 wrong, is on the screen.
+#    forget USER  greetd's ExecStartPre: removes a marker an earlier login
+#                 screen left in USER's runtime directory (one survives a greetd
+#                 restart while logind keeps that directory), so the only marker
+#                 `quit` can see is one drawn by a login screen this greetd
+#                 started: plymouth-quit runs after greetd's start, which is
+#                 after this.
 #
 #  Neither step ever fails a login or a boot: no plymouthd means nothing to do,
 #  and a plymouthd that does not answer within 5 s is stopped (SIGKILL) so the
@@ -115,8 +121,14 @@ case "${1:-}" in
             ask quit
         fi
         ;;
+    forget)
+        user="${2:-}"
+        uid=""
+        [ -n "$user" ] && uid="$(id -u -- "$user" 2>/dev/null)"
+        [ -n "$uid" ] && rm -f -- "$RUNDIR/$uid/rime-greet-drawn"
+        ;;
     *)
-        echo "usage: rime-plymouth-handover deactivate GREETER | quit GREETER" >&2
+        echo "usage: rime-plymouth-handover deactivate GREETER | quit GREETER | forget GREETER" >&2
         exit 0
         ;;
 esac

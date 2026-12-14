@@ -101,17 +101,33 @@ stat_line() { echo "$victim (plymouthd) S 1 $victim $victim 0 -1 4194560 0 0 0 0
 stat_line 4242 > "$P/stat"
 ( sleep 1; printf 'sleep\n' > "$P/comm"; stat_line 9999 > "$P/stat" ) &
 read -r rc el <<<"$(RIME_TEST_HANG=1 RIME_PROC="$T/proc" run deactivate)"; wait $!
+[ "$rc" = 0 ] || bad "deactivate with an unanswering plymouthd exited $rc"
 kill -0 "$victim" 2>/dev/null && ok "a process that took the unanswering plymouthd's pid is left running" \
                               || bad "the process that took plymouthd's pid was killed"
 grep -q 'nothing stopped' "$T/out" && ok "...and the log says nothing was stopped" || bad "no log: $(cat "$T/out")"
 # g3. the same plymouthd (same pid, same start time) after the 5 s is the one stopped.
 printf 'plymouthd\n' > "$P/comm"; stat_line 4242 > "$P/stat"
-read -r rc el <<<"$(RIME_TEST_HANG=1 RIME_PROC="$T/proc" run deactivate)"
+read -r rc el <<<"$(RIME_TEST_HANG=1 RIME_PROC="$T/proc" run quit nosuchuser-rime)"
+[ "$rc" = 0 ] || bad "quit with an unanswering plymouthd exited $rc"
 sleep 0.2
 kill -0 "$victim" 2>/dev/null && { bad "the same plymouthd, identified by pid and start time, was not stopped"; kill "$victim"; } \
                               || ok "the plymouthd that was asked, still the same process, is stopped"
 wait "$victim" 2>/dev/null
 rm -rf "$T/proc"
+
+# g4. forget: a "drawn" marker an earlier login screen left is removed before greetd starts the next one, so quit waits
+#     for this start's login screen instead of ending the splash on the old marker (greetd's ExecStartPre runs it).
+start_daemon
+: > "$marker"
+read -r rc el <<<"$(run forget "$me")"
+[ "$rc" = 0 ] && [ ! -e "$marker" ] && [ ! -s "$T/asked" ] && ok "forget removes the earlier login screen's marker and asks plymouth nothing" \
+                                                       || bad "forget: rc=$rc marker $( [ -e "$marker" ] && echo left || echo gone) asked '$(cat "$T/asked")'"
+read -r rc el <<<"$(RIME_HANDOVER_WAIT=1 run quit "$me")"
+[ "$el" -ge 9 ] && grep -q 'did not draw within 1 s' "$T/out" && ok "...and quit then waits for a login screen of its own (${el}00 ms)" \
+                                                          || bad "quit acted on a forgotten marker after ${el}00 ms: $(cat "$T/out")"
+stop_daemon
+read -r rc el <<<"$(run forget nosuchuser-rime)"
+[ "$rc" = 0 ] && ok "forget for an unknown user exits 0" || bad "forget unknown user: rc=$rc"
 
 # h. unknown verbs never fail a login.
 read -r rc el <<<"$(run bogus)"
@@ -123,6 +139,7 @@ D=nix/modules/desktop.nix
 grep -q 'boot.plymouth.extraConfig = "UseSimpledrm=1";' "$D" && ok "NixOS: plymouthd draws on simpledrm from the start" || bad "NixOS: UseSimpledrm missing"
 grep -q 'services.greetd.greeterManagesPlymouth = true;' "$D" && ok "NixOS: greetd does not wait for plymouth-quit-wait" || bad "NixOS: greetd still after plymouth-quit-wait"
 grep -q 'libexec/rime-plymouth-handover quit ${cfg.greeterUser}' "$D" && ok "NixOS: plymouth-quit runs the handover" || bad "NixOS: plymouth-quit not wired"
+grep -q 'libexec/rime-plymouth-handover forget ${cfg.greeterUser}"' "$D" && ok "NixOS: greetd forgets an earlier login screen's marker before it starts" || bad "NixOS: greetd ExecStartPre forget not wired"
 grep -q 'rules.session.rime-plymouth-handover' "$D" && grep -q '"deactivate" cfg.greeterUser \]' "$D" && ok "NixOS: greetd's PAM session deactivates the splash" || bad "NixOS: PAM rule missing"
 
 echo "rime-plymouth-handover: $pass passed, $fail failed"

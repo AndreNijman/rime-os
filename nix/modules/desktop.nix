@@ -432,9 +432,12 @@ in
         # still initialising (amdgpu is not in the initrd: on one laptop its card appeared a second after greetd's
         # job ran), on a firmware-framebuffer card the kernel is about to remove. It returns at once when a real
         # driver's card exists and gives up after 5 s.
+        # The handover's `forget` last: a login screen's "drawn" marker left from before this start is not this
+        # start's (rime-plymouth-handover, plymouth-quit below).
         ExecStartPre = [
           "-${pkgs.rime.rime-libexec}/libexec/rime-greet-wait-gpu"
           "-${pkgs.rime.rime-libexec}/libexec/rime-greetd"
+          "-${pkgs.rime.rime-libexec}/libexec/rime-plymouth-handover forget ${cfg.greeterUser}"
         ];
         ExecStart = lib.mkForce "${lib.getExe config.services.greetd.package} $RIME_GREETD_ARGS";
       };
