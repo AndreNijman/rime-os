@@ -162,6 +162,11 @@ in
     # `digest=…`, `release=…`, `running=…`), which rimed's org.rimeos.Rimed1.Updates interface reads.
     systemd.services.rime-update-check = {
       description = "Check whether a Rime OS update is available";
+      # A check waiting for its retry (below) is "activating", and its ExecStart names rimed's store path, so without
+      # this a release that changes rimed would list it among the units a live switch restarts, and rule 3 would send
+      # that release to `boot`. With it the dry run says "would NOT stop", which the classifier reads as kept (the same
+      # reason as rime-update.service below).
+      restartIfChanged = false;
       serviceConfig = {
         Type = "oneshot";
         ExecStart = "${config.rime.services.rimed.package}/bin/rime update --check";
@@ -172,6 +177,12 @@ in
         RuntimeDirectoryMode = "0755";
         RuntimeDirectoryPreserve = "yes";
         TimeoutStartSec = "2min";
+        # Exit 75 (fetch::UNREACHABLE) = the release server was never reached: run again in 5 min, growing over five
+        # tries to the timer's 6 h. Only 75 is retried (files/system/units/rime-update-check.service says why).
+        RestartForceExitStatus = "75";
+        RestartSec = "5min";
+        RestartSteps = 5;
+        RestartMaxDelaySec = "6h";
       };
     };
     systemd.timers.rime-update-check = {

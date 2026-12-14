@@ -22,17 +22,54 @@
 #    listed in mountinfo, so that is the list (fstrim takes each device
 #    once). The one thing only fstab can say is X-fstrim.notrim; if any line
 #    says it, the stock order is kept so that opt-out still holds.
+#
+# And one thing the stock unit does that is wasted here: a btrfs mounted with
+# discard=async (Rime's installer mounts the root that way) already discards
+# freed space as it goes, and a full FITRIM over it took 2.5-3 minutes weekly
+# on a 678 GiB root, during use. Those mounts are left out of the list, one
+# log line each. A btrfs without discard=async, and every other filesystem,
+# is trimmed as before. With an fstab X-fstrim.notrim line the list is fstab
+# (fstrim treats /etc/fstab specially by name), so it is passed unchanged.
 set -uo pipefail
 
 FSTRIM="${RIME_FSTRIM_BIN:-/usr/bin/fstrim}"
 FSTAB="${RIME_FSTRIM_FSTAB:-/etc/fstab}"
+MOUNTINFO="${RIME_FSTRIM_MOUNTINFO:-/proc/self/mountinfo}"
 TRIES="${RIME_FSTRIM_TRIES:-3}"
 DELAY="${RIME_FSTRIM_DELAY:-10}"
 export LC_ALL=C   # the error text below is matched in English
 
-listed=/proc/self/mountinfo
+listed=$MOUNTINFO
 if [ -r "$FSTAB" ] && grep -E '^[[:space:]]*[^#[:space:]].*X-fstrim\.notrim' "$FSTAB" >/dev/null; then
-    listed="$FSTAB:/proc/self/mountinfo"
+    listed="$FSTAB:$MOUNTINFO"
+else
+    # mountinfo: "ID PARENT MAJ:MIN ROOT MOUNTPOINT OPTIONS [OPTIONAL...] - FSTYPE SOURCE SUPEROPTIONS".
+    # The optional fields vary in number, so the filesystem type is found after the "-".
+    # Every other line is kept byte for byte: fstrim reads the copy as it reads mountinfo.
+    # It must be a regular file (fstrim skips anything else in the list), hence a file, not <(...).
+    kept="$(mktemp)" || kept=""
+    if [ -n "$kept" ]; then
+        trap 'rm -f "$kept"' EXIT
+        if skipped="$(awk -v kept="$kept" '
+            {
+                sep = 0
+                for (i = 7; i <= NF; i++) if ($i == "-") { sep = i; break }
+                if (sep && $(sep + 1) == "btrfs" && ("," $(sep + 3) ",") ~ /,discard=async,/) print $5
+                else print > kept
+            }' "$MOUNTINFO")"; then
+            if [ -n "$skipped" ]; then
+                while IFS= read -r m; do
+                    # mountinfo escapes a space in a path as \040; %b turns it back.
+                    printf 'rime-fstrim: %b: skipped, btrfs with discard=async already discards freed space\n' "$m"
+                done <<< "$skipped"
+                listed=$kept
+            fi
+        else
+            echo "rime-fstrim: could not read $MOUNTINFO for discard=async mounts; trimming everything"
+        fi
+    else
+        echo "rime-fstrim: no temporary file for the filtered list; trimming everything"
+    fi
 fi
 
 INTR='^fstrim: (.+): FITRIM ioctl failed: (Unknown error 512|Interrupted system call)$'

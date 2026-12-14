@@ -66,6 +66,28 @@ hl.config({
         -- with `hyprctl eval`). Apps that connect through a security context
         -- (Flatpak) are not offered the session-lock protocol at all.
         allow_session_lock_restore = true,
+
+        -- A key press or a pointer move turns a powered-off display back on.
+        -- Both are off in Hyprland by default, which leaves the idle daemon's
+        -- on-resume command as the only thing that wakes the screen, and
+        -- hypridle 0.1.8 loses that command when an app lets go of a
+        -- keep-awake hold while the session is idle: the user comes back to a
+        -- black screen that no key wakes. With these on the compositor wakes
+        -- the display itself, whatever the idle daemon does.
+        key_press_enables_dpms  = true,
+        mouse_move_enables_dpms = true,
+    },
+
+    render = {
+        -- Never switch a monitor into HDR by itself. Hyprland's default (1)
+        -- flips the output to HDR whenever a fullscreen window offers HDR
+        -- content, and a browser does that on any monitor whose EDID claims
+        -- HDR. Many such monitors show it badly (washed out, wrong
+        -- brightness, or no picture at the top refresh rate), so going
+        -- fullscreen looked like the display breaking. HDR stays a choice:
+        -- set `render = { cm_auto_hdr = 1 }` in hyprland.lua to get the
+        -- automatic switch back.
+        cm_auto_hdr = 0,
     },
 
     -- Hyprland's own "updated to <version>" window (hyprland-update-screen) at the

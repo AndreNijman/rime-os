@@ -23,6 +23,7 @@ XML = """<node><interface name="org.freedesktop.Notifications">
 <arg type="i" direction="in"/><arg type="u" direction="out"/></method>
 <method name="CloseNotification"><arg type="u" direction="in"/></method>
 <method name="GetCapabilities"><arg type="as" direction="out"/></method>
+<method name="GetServerInformation"><arg type="s" direction="out"/><arg type="s" direction="out"/><arg type="s" direction="out"/><arg type="s" direction="out"/></method>
 <signal name="NotificationClosed"><arg type="u"/><arg type="u"/></signal>
 <signal name="NotificationReplied"><arg type="u"/><arg type="s"/></signal>
 <signal name="ActionInvoked"><arg type="u"/><arg type="s"/></signal></interface>
@@ -52,6 +53,9 @@ def call(conn, sender, path, iface, method, params, inv):
         closed(conn, p[0], 2); inv.return_value(None)
     elif method == "GetCapabilities":
         inv.return_value(GLib.Variant("(as)", (CAPS,)))
+    elif method == "GetServerInformation":
+        # libnotify's notify-send asks this before Notify (measured with 0.8).
+        inv.return_value(GLib.Variant("(ssss)", ("fake-notify-server", "rime-tests", "1", "1.2")))
     elif method == "Notify":
         app, rep, icon, summ, body, actions, hints, exp = p
         n[0] += 1; nid = rep or n[0]

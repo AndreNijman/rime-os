@@ -38,10 +38,36 @@
 #  An object zstd cannot shrink (an already-compressed image, firmware) stays
 #  plain and is listed anyway. Retrying it every run would rewrite it every run.
 #
+#  ── A store with nothing new is not listed at all ───────────────────────────
+#  Listing a store is the cost of a run that finds nothing: find over every
+#  object, then sort and comm, about 3 s of CPU and 158 MB per pass, and 167 of
+#  170 passes measured over three weeks compressed nothing. So a pass that
+#  finished with every listed object on the list records STATE/<store>.stamp:
+#  each directory under objects/ with its inode, mtime, ctime and size (ns),
+#  plus the boot ID. The next run reads the stamp again first (0.1-0.3 s) and,
+#  if it is identical and the list exists, skips the store.
+#
+#  Why that never skips a new object: an object only enters the store as a new
+#  entry in an objects/xx directory (ostree links a finished file into place),
+#  and adding or removing an entry sets that directory's mtime and ctime; a new
+#  objects/xx directory changes objects/ itself and adds a line. The stamp is
+#  read BEFORE the listing, so anything that lands after it changes the next
+#  stamp. It is not recorded when:
+#    - any directory changed in the RIME_COMPACT_RACY_S seconds (default 2)
+#      before the stamp was read, because a second change in the same clock
+#      tick could leave the time as it was;
+#    - find failed, or any listed object is not on the list after the pass (a
+#      failed batch, an object filefrag could not classify): those are retried
+#      next run, as before;
+#    - the pass did not reach its end.
+#  The old stamp is removed before a pass starts. The one assumption is that
+#  the clock does not step back onto a directory's exact recorded nanosecond
+#  within one boot; a new boot always lists the store.
+#
 #  ── When it stops short ─────────────────────────────────────────────────────
 #  Not btrfs: nothing to do, because ext4 and xfs do not compress. A batch that
 #  fails (the disk full, an object pruned while this ran) stays off the list and
-#  is retried next run. Nothing ostree treats as metadata is written, so a run
+#  is retried next run (no stamp is recorded). Nothing ostree treats as metadata is written, so a run
 #  killed half-way leaves a store that is only less compressed than it could be.
 #
 #  Run from rime-store-compact.timer, idle-priority, on AC power only.
@@ -52,6 +78,7 @@ SYSROOT="${RIME_COMPACT_SYSROOT:-/sysroot}"
 FLATPAK="${RIME_COMPACT_FLATPAK:-/var/lib/flatpak}"
 STATE="${RIME_COMPACT_STATE:-/var/lib/rime/store-compact}"
 BATCH="${RIME_COMPACT_BATCH:-256}"
+RACY_S="${RIME_COMPACT_RACY_S:-2}"
 
 note() { printf 'rime-store-compact: %s\n' "$*"; }
 
@@ -98,12 +125,30 @@ classify() {
     LC_ALL=C sort -o "$done" "$done"
 }
 
+# stamp_of OBJECTS SCRATCH: the boot ID, then one line per directory under
+# OBJECTS (itself included): inode, mtime, ctime, size, path. Sorted, so equal
+# stores give equal bytes. Fails if find does. SCRATCH is a file in STATE: the
+# store itself is never written.
+stamp_of() {
+    printf 'rime-store-compact stamp v1 boot %s\n' "$(cat /proc/sys/kernel/random/boot_id)"
+    find "$1" -type d -printf '%i %T@ %C@ %s %p\n' > "$2" 2>/dev/null || { rm -f "$2"; return 1; }
+    LC_ALL=C sort -k5 "$2"
+    rm -f "$2"
+}
+
+# racy STAMP NOW: true if any directory's mtime or ctime in STAMP is within
+# RACY_S seconds of NOW (or after it).
+racy() {
+    awk -v now="$2" -v s="$RACY_S" 'NR > 1 && ($2 >= now - s || $3 >= now - s) { r = 1 } END { exit !r }' "$1"
+}
+
 # compact NAME OBJECTS: compress the objects of one store that are not on its
 # list, a batch at a time, and keep the list to the objects that still exist.
 compact() {
     local name="$1" obj="$2"
     local list="$STATE/$name.done" cur="$STATE/$name.cur" todo="$STATE/$name.todo"
     local add="$STATE/$name.add" known="$STATE/$name.known" fstype before after part
+    local stamp="$STATE/$name.stamp" fresh="$STATE/$name.stamp.new" now complete=1
     local n=0 failed=0
 
     [ -d "$obj" ] || { note "$name: no store at $obj"; return 0; }
@@ -112,6 +157,18 @@ compact() {
         note "$name: $obj is on $fstype, which does not compress; nothing to do"
         return 0
     fi
+
+    # Nothing added or removed since the last complete pass: nothing to do.
+    # The clock is read before the stamp (see racy); the stamp before the listing.
+    now="$(date +%s.%N)"
+    if ! stamp_of "$obj" "$STATE/$name.stamp-find" > "$fresh"; then
+        complete=0
+    elif [ -f "$list" ] && [ -f "$stamp" ] && cmp -s "$stamp" "$fresh"; then
+        rm -f "$fresh"
+        note "$name: no object added or removed since the last complete pass; skipped"
+        return 0
+    fi
+    rm -f "$stamp"
 
     # No `compression` property, here or anywhere. btrfs copies a directory's
     # properties onto every inode created beneath it as a btrfs.compression
@@ -128,7 +185,9 @@ compact() {
     sync -f "$obj"
 
     # The same for find: a prune running alongside removes objects under it.
-    { find "$obj" -name '*.file' -type f -size +2k -print 2>/dev/null || true; } | LC_ALL=C sort > "$cur"
+    # The run goes on, but records no stamp: the listing may be short.
+    find "$obj" -name '*.file' -type f -size +2k -print > "$cur" 2>/dev/null || complete=0
+    LC_ALL=C sort -o "$cur" "$cur"
     : > "$add"
     if [ -f "$list" ]; then
         LC_ALL=C comm -13 "$list" "$cur" > "$todo"
@@ -164,7 +223,18 @@ compact() {
     { [ -f "$list" ] && cat "$list"; cat "$add"; } | LC_ALL=C sort -u > "$known"
     LC_ALL=C comm -12 "$known" "$cur" > "$list.tmp"
     mv "$list.tmp" "$list"
+    # Every object listed this pass is on the list, or the next run must look again.
+    [ "$(wc -l < "$list")" = "$(wc -l < "$cur")" ] || complete=0
     rm -f "$cur" "$todo" "$add" "$known"
+
+    if [ "$complete" = 1 ] && ! racy "$fresh" "$now"; then
+        mv "$fresh" "$stamp"
+    else
+        rm -f "$fresh"
+        if [ "$complete" = 1 ]; then
+            note "$name: the store changed in the last ${RACY_S}s; the next run lists it again"
+        fi
+    fi
 
     note "$name: compressed $n new objects; ${before} MB -> ${after} MB used on the filesystem"
     if [ "$failed" -gt 0 ]; then

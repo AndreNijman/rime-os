@@ -429,9 +429,36 @@ pub fn space(mounts: &[Mount]) -> Vec<&Mount> {
 ///
 /// Two of them, because a percentage alone is wrong at both ends: 5% of a 4 TB
 /// disk is 200 GB and nothing is wrong, while 5% of a 2 GB `/boot` is 100 MB
-/// and the next kernel will not fit.
+/// and the next kernel will not fit. Together they are the "almost full" level.
 pub const SPACE_ATTENTION_PERCENT: u32 = 90;
 pub const SPACE_ATTENTION_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+/// The "running low" level, which comes first, while there is still room to
+/// act. "Almost full" alone was too late: a 954 GB disk was first reported at
+/// 0.7 GiB free, and the same disk ran out 56 minutes after a check that said
+/// nothing.
+///
+/// Low means less than 5% of the filesystem free, but never less than 10 GiB
+/// and never more than 50 GiB: 10 GiB is two of Rime's own updates (each needs
+/// about 5 GB free) on a 64 GB disk, and 50 GiB is days of warning even for a
+/// runaway log on a big one (a 4 TB disk is not "low" at 400 GB free). Only
+/// filesystems of 32 GiB or more have this level: a `/boot`, an ESP or a USB
+/// stick is mostly full by design, and the "almost full" level covers it.
+pub const SPACE_LOW_PERCENT: u64 = 5;
+pub const SPACE_LOW_MIN_BYTES: u64 = 10 * 1024 * 1024 * 1024;
+pub const SPACE_LOW_MAX_BYTES: u64 = 50 * 1024 * 1024 * 1024;
+pub const SPACE_LOW_SMALLEST_FS: u64 = 32 * 1024 * 1024 * 1024;
+
+/// What the note of an "almost full" row starts with. rime-storage-notice
+/// reads it to tell the two levels apart.
+pub const SPACE_FULL_NOTE: &str = "almost full:";
+/// What the note of a "running low" row starts with.
+pub const SPACE_LOW_NOTE: &str = "running low:";
+
+/// Free space under which a filesystem of `total` bytes is running low.
+pub fn space_low_bytes(total: u64) -> u64 {
+    (total / 100 * SPACE_LOW_PERCENT).clamp(SPACE_LOW_MIN_BYTES, SPACE_LOW_MAX_BYTES)
+}
 
 pub fn space_health(s: Space) -> (Health, String) {
     let pct = s.used_percent();
@@ -442,7 +469,13 @@ pub fn space_health(s: Space) -> (Health, String) {
     if pct >= SPACE_ATTENTION_PERCENT && s.available_bytes < SPACE_ATTENTION_BYTES {
         return (
             Health::Attention,
-            format!("{pct}% used, {} free", gib(s.available_bytes)),
+            format!("{SPACE_FULL_NOTE} {pct}% used, {} free", gib(s.available_bytes)),
+        );
+    }
+    if s.total_bytes >= SPACE_LOW_SMALLEST_FS && s.available_bytes < space_low_bytes(s.total_bytes) {
+        return (
+            Health::Attention,
+            format!("{SPACE_LOW_NOTE} {pct}% used, {} free", gib(s.available_bytes)),
         );
     }
     (Health::Available, format!("{pct}% used, {} free", gib(s.available_bytes)))
@@ -1317,6 +1350,54 @@ mod tests {
         let (h, note) = space_health(s);
         assert_eq!(h, Health::Attention);
         assert!(note.contains("95% used"), "{note}");
+    }
+
+    const GIB: u64 = 1024 * 1024 * 1024;
+
+    #[test]
+    fn the_disk_that_filled_up_is_low_long_before_it_is_full() {
+        // 954 GB, the size of the disk that ran out with no warning before
+        // 0.7 GiB free. Low under 5% free (47.7 GB), full under 2 GiB.
+        let total = 954_000_000_000;
+        let at = |free: u64| space_health(Space { total_bytes: total, available_bytes: free });
+        assert_eq!(at(92 * GIB).0, Health::Available, "92 GiB free is fine");
+        let (h, note) = at(40 * GIB);
+        assert_eq!(h, Health::Attention);
+        assert!(note.starts_with(SPACE_LOW_NOTE), "{note}");
+        let (h, note) = at(GIB / 10 * 7);
+        assert_eq!(h, Health::Attention);
+        assert!(note.starts_with(SPACE_FULL_NOTE), "{note}");
+        assert!(note.contains("0.7 GiB free"), "{note}");
+    }
+
+    #[test]
+    fn a_64_gb_disk_is_low_with_room_for_two_updates_left() {
+        let total = 64_000_000_000;
+        assert_eq!(space_low_bytes(total), SPACE_LOW_MIN_BYTES, "5% would be 3.2 GB: the floor wins");
+        let at = |free: u64| space_health(Space { total_bytes: total, available_bytes: free });
+        assert_eq!(at(11 * GIB).0, Health::Available);
+        let (h, note) = at(9 * GIB);
+        assert_eq!(h, Health::Attention);
+        assert!(note.starts_with(SPACE_LOW_NOTE), "{note}");
+    }
+
+    #[test]
+    fn the_low_level_is_capped_on_big_disks() {
+        assert_eq!(space_low_bytes(4_000_000_000_000), SPACE_LOW_MAX_BYTES);
+        let s = Space { total_bytes: 4_000_000_000_000, available_bytes: 60 * GIB };
+        assert_eq!(space_health(s).0, Health::Available, "60 GiB free on 4 TB is not low");
+        let s = Space { total_bytes: 4_000_000_000_000, available_bytes: 40 * GIB };
+        assert!(space_health(s).1.starts_with(SPACE_LOW_NOTE));
+    }
+
+    #[test]
+    fn small_filesystems_have_no_low_level() {
+        // A 1 GB ESP at 80% used has 200 MB left: expected, not low.
+        let s = Space { total_bytes: 1_000_000_000, available_bytes: 200_000_000 };
+        assert_eq!(space_health(s).0, Health::Available);
+        // At 95% it is almost full, as before.
+        let s = Space { total_bytes: 1_000_000_000, available_bytes: 50_000_000 };
+        assert!(space_health(s).1.starts_with(SPACE_FULL_NOTE));
     }
 
     #[test]

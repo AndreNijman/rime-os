@@ -21,3 +21,16 @@ RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
 # A hung registry must not leave a unit sitting there.
 TimeoutStartSec=2min
+# Exit 75 = the registry was never reached (no network yet, e.g. minutes after
+# a resume on a network with no working DNS). Run again in 5 min, the delay
+# growing over five tries (5, 12, 28, 65, 153 min) to 6 h, and every 6 h after
+# that while still offline: the timer's own rate, since each run re-arms
+# OnUnitActiveSec. A manual start while it waits runs at once. Only 75 is
+# retried; any other failure fails the unit as before. Each retried run logs
+# "Failed with result 'exit-code'", but the unit waits in auto-restart, never
+# in the failed state. (A oneshot with SuccessExitStatus=75 is not restarted,
+# measured on systemd 262, so 75 has to stay a failing exit.)
+RestartForceExitStatus=75
+RestartSec=5min
+RestartSteps=5
+RestartMaxDelaySec=6h

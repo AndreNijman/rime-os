@@ -11,7 +11,11 @@ Documentation=file:///usr/libexec/rime-secureboot-key
 ConditionFirmware=uefi
 ConditionPathExists=/boot/grub2/grub.cfg
 ConditionPathExists=/usr/share/rime-os/secureboot/rime-mok.der
-After=local-fs.target
+# bootloader-update.service (bootupctl update) mounts the ESP to update it, and
+# a read-only probe of a device mounted read-write elsewhere fails ("would
+# change RO state"). The two ran in the same second on a test machine when this
+# found no ESP; that overlap is the likely cause, so they no longer overlap.
+After=local-fs.target bootloader-update.service
 # bootc writes /boot at shutdown (ostree-finalize-staged); keep clear of it.
 Before=shutdown.target
 Conflicts=shutdown.target

@@ -123,6 +123,42 @@ for m in removed commented false; do
 done
 rm -rf "$LRW"
 
+# ── input wakes the display, and no automatic HDR ────────────────────────────
+# Static, like the check above: each key must be set, in code, inside the named
+# table of appearance.lua. The image build's --verify-config run proves the
+# shipped Hyprland knows the keys.
+sec "appearance.lua: input wakes the display; fullscreen does not switch HDR on"
+knob_set() {   # knob_set <file> <table> <key> <value>
+    python3 - "$@" <<'PY'
+import re, sys
+f, table, key, value = sys.argv[1:5]
+code = "\n".join(l.split("--", 1)[0] for l in open(f).read().split("\n"))
+t = re.search(r'\b' + re.escape(table) + r'\s*=\s*\{([^{}]*)\}', code)
+sys.exit(0 if t and re.search(r'\b' + re.escape(key) + r'\s*=\s*' + re.escape(value) + r'\b', t.group(1)) else 1)
+PY
+}
+KW="$(mktemp -d)"
+for knob in "misc key_press_enables_dpms true" "misc mouse_move_enables_dpms true" "render cm_auto_hdr 0"; do
+    read -r k_table k_key k_value <<< "$knob"
+    if knob_set "$APPEARANCE" "$k_table" "$k_key" "$k_value"; then
+        ok "${k_table}.${k_key} = ${k_value} in appearance.lua"
+    else
+        bad "${k_table}.${k_key} = ${k_value} in appearance.lua"
+    fi
+    sed "/^ *${k_key} *= *${k_value}/d" "$APPEARANCE" > "$KW/removed.lua"
+    sed "s/^\\( *\\)\\(${k_key} *= *${k_value}\\)/\\1-- \\2/" "$APPEARANCE" > "$KW/commented.lua"
+    for m in removed commented; do
+        if cmp -s "$APPEARANCE" "$KW/$m.lua"; then
+            bad "self-test ${k_key} ${m}: the mutation did not apply"
+        elif knob_set "$KW/$m.lua" "$k_table" "$k_key" "$k_value"; then
+            bad "self-test ${k_key} ${m}: SURVIVED"
+        else
+            ok "self-test ${k_key} ${m}: caught"
+        fi
+    done
+done
+rm -rf "$KW"
+
 for tool in labwc Hyprland hyprctl; do
     if ! command -v "$tool" >/dev/null 2>&1; then
         skip "$tool is not installed; cannot run a nested compositor"

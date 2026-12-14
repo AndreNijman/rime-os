@@ -28,6 +28,7 @@ Documentation=man:rime(1)
 # A machine with no disks is a machine with nothing to say. The condition also
 # keeps this inert in a container, where /sys/block is empty or absent.
 ConditionPathExists=/sys/block
+ConditionUser=!@system
 
 [Service]
 Type=oneshot

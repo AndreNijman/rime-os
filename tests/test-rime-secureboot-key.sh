@@ -168,6 +168,12 @@ echo "mount \$*" >> "$1/mount.log"
 case "\$*" in *remount*) exit 0 ;; esac
 dev="\${*: -2:1}" dir="\${*: -1}"
 src="$D/\${dev#/dev/}"
+# busy-<dev>: mounted read-write elsewhere (bootupd during
+# bootloader-update.service); a read-only mount of it fails as the kernel's does.
+if [ -e "$1/busy-\${dev#/dev/}" ]; then
+  printf 'mount: %s: %s already mounted on /run/bootupd-esp.\n       dmesg(1) may have more information after failed mount system call.\n' "\$dir" "\$dev" >&2
+  exit 32
+fi
 [ -d "\$src" ] || exit 32
 rmdir "\$dir" && ln -s "\$src" "\$dir"
 EOF
@@ -220,6 +226,35 @@ set +e; run_ensure "$M" 2>"$TMP/m2.err"; rc=$?; set -e
 [[ ! -e "$M/devs/fakedisk1/EFI/rime" && ! -e "$M/devs/fakedisk2/EFI/rime" ]] && ok "no certificate written anywhere" || bad "guessed an ESP"
 [[ ! -e "$M/root/var/lib/rime/secureboot-key/stamp" ]] && ok "no stamp, so the next boot tries again" || bad "stamp written after a failure"
 
+sec "ensure: the ESP cannot be read (mounted read-write by bootupd) -> says so, once"
+# What a test machine logged: "found 0 ESPs with MokManager ... not choosing",
+# then "boot menu entry written", then exit 1. The ESP was there; the probe
+# mount failed and its error was thrown away.
+M="$TMP/m-busy"; mk_machine "$M"
+rm "$M/devs/fakedisk1/EFI/fedora/mmx64.efi"
+: > "$M/busy-fakedisk2"
+set +e; run_ensure "$M" 2>"$TMP/m-busy.err"; rc=$?; set -e
+[[ "$rc" == 1 ]] && ok "exits 1 (the key file is not on the ESP)" || bad "rc $rc"
+pipe_has -F 'could not read the ESP on the /boot disk to look for MokManager: /dev/fakedisk2 (mount: ' "$TMP/m-busy.err" \
+  && pipe_has -F 'already mounted on' "$TMP/m-busy.err" \
+  && ok "names the ESP it could not read and the mount error" || bad "no reason given: $(cat "$TMP/m-busy.err")"
+if pipe_has -F 'found 0 ESPs' "$TMP/m-busy.err"; then bad "still says it found no ESP"; else ok "does not claim there is no ESP"; fi
+[[ "$(tail -n 1 "$TMP/m-busy.err")" == 'rime-secureboot-key: the boot menu entry is in place, but the key file is not on the ESP; trying again at the next boot' ]] \
+  && ok "the last line says what is and is not in place" || bad "last line: $(tail -n 1 "$TMP/m-busy.err")"
+cmp -s "$B" "$M/root/boot/grub2/custom.cfg" && ok "the menu entry is written (its text covers a missing key file)" || bad "no menu entry"
+[[ ! -e "$M/root/var/lib/rime/secureboot-key/stamp" ]] && ok "no stamp, so the next boot tries again" || bad "stamp written after a failure"
+rm "$M/busy-fakedisk2"
+run_ensure "$M" 2>/dev/null && ok "next boot, with the ESP free: exits 0" || bad "next boot failed"
+cmp -s "$CERT" "$M/devs/fakedisk2/EFI/rime/rime-mok.der" && ok "and the certificate is placed" || bad "not placed on the next boot"
+
+sec "ensure: no ESP on the /boot disk holds MokManager -> says that"
+M="$TMP/m-nomm"; mk_machine "$M"
+rm "$M/devs/fakedisk1/EFI/fedora/mmx64.efi" "$M/devs/fakedisk2/EFI/fedora/mmx64.efi"
+set +e; run_ensure "$M" 2>"$TMP/m-nomm.err"; rc=$?; set -e
+[[ "$rc" == 1 ]] && ok "exits 1" || bad "rc $rc"
+pipe_has -F 'no ESP on the /boot disk holds MokManager (EFI/fedora/mmx64.efi)' "$TMP/m-nomm.err" \
+  && ok "names what is missing" || bad "message: $(cat "$TMP/m-nomm.err")"
+
 sec "ensure: one ESP with MokManager and no bootuuid.cfg -> that one"
 M="$TMP/m3"; mk_machine "$M"
 rm "$M/devs/fakedisk2/EFI/fedora/bootuuid.cfg" "$M/devs/fakedisk1/EFI/fedora/mmx64.efi"
@@ -268,6 +303,9 @@ pipe_has -x 'ExecStart=/usr/libexec/rime-secureboot-key ensure' "$UNIT" && ok "u
 pipe_has -x 'WantedBy=multi-user.target' "$UNIT" && ok "WantedBy, never blocks a boot" || bad "unit install section"
 pipe_has -x 'ConditionPathExists=/boot/grub2/grub.cfg' "$UNIT" && ok "skipped on non-GRUB machines" || bad "no grub.cfg condition"
 pipe_has -x 'Type=oneshot' "$UNIT" && ok "oneshot" || bad "not oneshot"
+pipe_has -E '^After=.*\bbootloader-update\.service\b' "$UNIT" \
+  && ok "runs after bootloader-update.service (bootupd holds the ESP read-write while it runs)" \
+  || bad "may run while bootupd has the ESP mounted read-write"
 if pipe_has '^SELinuxContext=' "$UNIT"; then bad "unit forces an SELinux context"; else ok "no SELinuxContext (unconfined_service_t writes boot_t and dosfs_t)"; fi
 pipe_has -F 'COPY files/system/libexec/rime-secureboot-key /usr/libexec/rime-secureboot-key' "$BASECF" && ok "image ships the helper" || bad "helper not in Containerfile.base"
 pipe_has -F 'systemctl enable rime-secureboot-key.service' "$BASECF" && ok "image enables the unit" || bad "unit not enabled"

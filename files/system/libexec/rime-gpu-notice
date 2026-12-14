@@ -49,16 +49,24 @@ digest="$(printf '%s' "$body" | sha256sum | cut -d' ' -f1)"
 if [[ -f "$SEEN" && "$(cat "$SEEN")" == "$digest" ]]; then
     exit 0
 fi
-mkdir -p "$STATE"
-printf '%s\n' "$digest" > "$SEEN"
-
 if command -v notify-send >/dev/null 2>&1; then
     # Normal urgency: nothing is failing, this is a fact about the hardware.
-    notify-send --app-name='Rime OS' --urgency=normal --icon=video-display \
-        "This NVIDIA GPU has no driver on Rime OS" \
-        "$body" || log "notify-send failed"
+    # Recorded only once it was shown: a session with no notification server
+    # (or one that refused) is not the user having been told, and the next
+    # login says it instead.
+    if ! err="$(notify-send --app-name='Rime OS' --urgency=normal --icon=video-display \
+        "This NVIDIA GPU has no driver on Rime OS" "$body" 2>&1)"; then
+        if [[ "$err" == *org.freedesktop.DBus.Error.ServiceUnknown* ]]; then
+            log "no notification server in this session; the notice waits for the next login"
+        else
+            log "notify-send failed (${err:-no message}); the notice waits for the next login"
+        fi
+        exit 0
+    fi
 else
     log "no notify-send; printing instead"
 fi
+mkdir -p "$STATE"
+printf '%s\n' "$digest" > "$SEEN"
 printf '%s\n' "$body"
 exit 0

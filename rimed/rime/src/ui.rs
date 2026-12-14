@@ -23,7 +23,8 @@ pub enum UiCmd {
         ms: u32,
     },
     /// Follow Hyprland's event socket and ask for a boost on every window
-    /// open/close, workspace switch and fullscreen change. Started by the
+    /// open/close, layer (Shell panel) open/close, workspace switch and
+    /// fullscreen change. Started by the
     /// Hyprland session; does nothing outside one.
     HyprBoost {
         /// Milliseconds asked per event (rimed caps it at 600).
@@ -56,6 +57,12 @@ pub fn wants_boost(line: &str) -> bool {
             | "fullscreen"
             | "movewindow"
             | "movewindowv2"
+            // A layer surface mapping or unmapping: every Rime Shell panel
+            // (dashboard, launcher, notifications, OSD) is one, and opens and
+            // closes on its own animation. Hyprland 0.57.2 posts these from
+            // the layer's onMap/onUnmap, the data being its namespace.
+            | "openlayer"
+            | "closelayer"
     )
 }
 
@@ -189,6 +196,8 @@ mod tests {
             "workspacev2>>2,2",
             "activespecial>>special:term,DP-1",
             "fullscreen>>1",
+            "openlayer>>quickshell",
+            "closelayer>>quickshell",
         ] {
             assert!(wants_boost(l), "{l}");
         }
@@ -197,6 +206,7 @@ mod tests {
             "focusedmon>>DP-1,2",
             "windowtitle>>80a6f50",
             "openwindowx>>1",
+            "openlayerx>>quickshell",
             "",
         ] {
             assert!(!wants_boost(l), "{l}");

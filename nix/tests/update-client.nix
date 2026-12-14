@@ -234,6 +234,21 @@ pkgs.testers.runNixOSTest {
           # The update notice the Shell reads: nothing newer.
           assert "state=none" in checker()
 
+      with subtest("a check that cannot reach the server is retried, not failed; the last answer stays"):
+          # Waiting for its retry it is "activating": a live switch must leave it alone, not count it (rule 3).
+          client.succeed("grep -x 'X-RestartIfChanged=false' /etc/systemd/system/rime-update-check.service")
+          server.succeed("systemctl stop docker-registry.service")
+          client.fail("systemctl start rime-update-check.service")
+          show = client.succeed("systemctl show rime-update-check.service -p ExecMainStatus -p SubState")
+          assert "ExecMainStatus=75" in show and "SubState=auto-restart" in show, show
+          client.fail("systemctl is-failed rime-update-check.service")
+          assert "state=none" in client.succeed("cat /run/rime-update/state")
+          server.succeed("systemctl start docker-registry.service")
+          server.wait_for_open_port(5000)
+          # The retry (5 min later on a real machine), started now: it answers.
+          assert "state=none" in checker()
+          client.fail("systemctl is-failed rime-update-check.service")
+
       with subtest("release B (kernel): installs for the next boot, nothing live; reboot into it"):
           b = release("2026.11.02", B)
           channel(b, "2026.11.02")

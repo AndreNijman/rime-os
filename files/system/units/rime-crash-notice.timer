@@ -8,6 +8,7 @@
 [Unit]
 Description=Say once per session whether a kernel crash restarted the machine
 Documentation=man:rime(1)
+ConditionUser=!@system
 
 [Timer]
 OnStartupSec=1min

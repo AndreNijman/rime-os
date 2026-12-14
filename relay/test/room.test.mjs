@@ -16,7 +16,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { NOTICE, decide, refusal, target } from "../src/room.js";
+import {
+  NOTICE,
+  RATE_LIMIT_RETRY_AFTER_S,
+  UNAVAILABLE_RETRY_AFTER_S,
+  decide,
+  refusal,
+  target,
+} from "../src/room.js";
 
 const query = (s) => new URLSearchParams(s);
 
@@ -117,6 +124,19 @@ test("a refusal carries the reason as text a person could read in a log", () => 
   assert.equal(r.status, 409);
   assert.match(r.body, /no desktop is waiting/);
   assert.match(r.headers["content-type"], /text\/plain/);
+  // A 409 is retried at once by design: it says nothing about when.
+  assert.equal(r.headers["retry-after"], undefined);
+});
+
+test("a refusal that means later says how much later, in whole seconds", () => {
+  const busy = refusal(429, "too many", RATE_LIMIT_RETRY_AFTER_S);
+  assert.equal(busy.headers["retry-after"], "60");
+  const down = refusal(503, "later", UNAVAILABLE_RETRY_AFTER_S);
+  assert.equal(down.headers["retry-after"], "300");
+  // The desktop parses delta-seconds only: never a date, a fraction or zero.
+  for (const bad of [0, -5, 1.5, "60", undefined]) {
+    assert.equal(refusal(503, "x", bad).headers["retry-after"], undefined, `${bad}`);
+  }
 });
 
 import { MAX_FRAME_BYTES, MAX_SOCKETS_PER_ROOM, frameVerdict, roomHasSpace } from "../src/room.js";

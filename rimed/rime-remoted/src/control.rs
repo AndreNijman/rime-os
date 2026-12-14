@@ -1136,6 +1136,9 @@ fn pair(state: &State) -> Reply {
     // mean a QR shown five minutes ago still pairs while the owner is looking
     // at a fresh one, and the owner would have no way to tell.
     *state.offer.lock().expect("offer lock") = Some(offer);
+    // A phone off this network redeems the code through the relay, so the
+    // relay loop must not be sitting out a backoff while it is on screen.
+    state.relay_wake.retry_now();
     Reply::Offer {
         qr: payload.encode(),
         expires_ms,

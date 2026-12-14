@@ -8,6 +8,7 @@
 [Unit]
 Description=Check once per session whether the NVIDIA GPU has a driver
 Documentation=man:rime(1)
+ConditionUser=!@system
 
 [Timer]
 OnStartupSec=2min

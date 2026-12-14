@@ -1,37 +1,76 @@
 #!/usr/bin/env bash
 # ─────────────────────────────────────────────────────────────────────────────
-#  rime-pkg-notice — tell the user once per boot that their installed packages
-#  could not be rebuilt for this OS, and what to run.
+#  rime-pkg-notice — tell the user that their installed packages could not be
+#  rebuilt for this OS, and what to run; and tell them again when they are back.
 #
 #  rime-sysext-rebuild.service (root) rebuilds the user package extension when
 #  an update changed what it was built against. When that rebuild cannot
-#  happen (offline, or no build of the set fits the image) it stops at once so
-#  the desktop is not held, and writes /run/rime-pkg/rebuild:
+#  happen (offline, or no build of the set fits the image) it fails and writes
+#  /run/rime-pkg/rebuild:
 #
 #      state=failed
 #      reason=offline|refused
 #      boot=<boot id>
 #
-#  This USER unit (notify-send needs the session bus) runs from a timer two
-#  minutes into the session, when the Shell's notification server is up, reads
-#  that file and says it. Nothing else.
+#  and every build that succeeds later (the next try, `sudo rime pkg rebuild`)
+#  removes it. This USER unit (notify-send needs the session bus) reads that
+#  file and says it. It runs when the file appears, changes or goes away
+#  (rime-pkg-notice.path, inotify), so a rebuild that fails minutes into the
+#  session is said when it fails; and once two minutes after login
+#  (rime-pkg-notice.timer) for a note written before the session, or one that
+#  appeared before the Shell's notification server was up.
 #
 #  ── What it will not do ─────────────────────────────────────────────────────
 #
-#  * Repeat itself within a boot. A second login does not hear it again; the
-#    next boot does, because the packages are still missing then.
-#  * Speak for a rebuild that worked: every successful build removes the file,
-#    and /run starts empty at every boot.
+#  * Repeat itself within a boot. A second login, or the same note again, does
+#    not say it again; the next boot does, because the packages are still
+#    missing then.
+#  * Stay up after the packages came back: when the note goes away in the boot
+#    it was said in, the notice is replaced by one that says they are back, once.
 #  * Guess. An unknown reason or a half-written file says nothing.
 # ─────────────────────────────────────────────────────────────────────────────
 set -uo pipefail
 
 NOTE="${RIME_PKG_REBUILD_NOTICE:-/run/rime-pkg/rebuild}"
+BOOT_ID="${RIME_PKG_BOOT_ID:-/proc/sys/kernel/random/boot_id}"
 SEEN_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/rime"
+# One line: "<boot id> <reason> [<notification id>]" for the failure last said,
+# or "<boot id> cleared" once its recovery was said.
 SEEN="$SEEN_DIR/pkg-notice.seen"
 
 log() { printf 'rime-pkg-notice: %s\n' "$*" >&2; }
 
+# Show $1/$2; $3 = the id of a notification to replace, or "". Prints the new
+# notification's id (empty when notify-send gives none). Non-zero when it could
+# not be shown: a notification server that was not up yet is not the user
+# having been told, so the caller records nothing.
+show() {
+    local id=""
+    if command -v notify-send >/dev/null 2>&1; then
+        id="$(notify-send --app-name='Rime OS' --urgency=normal --icon=system-software-install \
+                  --print-id ${3:+--replace-id="$3"} "$1" "$2")" || { log "notify-send failed"; return 1; }
+    else
+        log "no notify-send; printing instead"
+    fi
+    printf '%s. %s\n' "$1" "$2" >&2
+    [[ "$id" =~ ^[0-9]+$ ]] && printf '%s' "$id"
+    return 0
+}
+
+seen_boot="" seen_what="" seen_id=""
+[[ -r "$SEEN" ]] && read -r seen_boot seen_what seen_id < "$SEEN"
+
+if [[ ! -e "$NOTE" ]]; then
+    # No note: nothing is wrong now. Say so only if a failure was said in THIS
+    # boot and its recovery was not: a note from an earlier boot went with it.
+    now="$(cat "$BOOT_ID" 2>/dev/null)"
+    [[ -n "$now" && "$seen_boot" == "$now" && -n "$seen_what" && "$seen_what" != cleared ]] || exit 0
+    show "Your installed apps are available again" \
+         "Rime rebuilt them for this version." "$seen_id" >/dev/null || exit 0
+    mkdir -p "$SEEN_DIR"
+    printf '%s cleared\n' "$now" > "$SEEN"
+    exit 0
+fi
 [[ -r "$NOTE" ]] || exit 0
 
 state="" reason="" boot=""
@@ -56,18 +95,9 @@ case "$reason" in
         exit 0 ;;
 esac
 
-key="${boot} ${reason}"
-[[ -f "$SEEN" && "$(cat "$SEEN")" == "$key" ]] && exit 0
+[[ "$seen_boot" == "$boot" && "$seen_what" == "$reason" ]] && exit 0
 
-if command -v notify-send >/dev/null 2>&1; then
-    # Recorded only once it was shown: a notification server that was not up
-    # yet is not the user having been told.
-    notify-send --app-name='Rime OS' --urgency=normal --icon=system-software-install \
-        "$title" "$body" || { log "notify-send failed"; exit 0; }
-else
-    log "no notify-send; printing instead"
-fi
-printf '%s. %s\n' "$title" "$body"
+id="$(show "$title" "$body" "")" || exit 0
 mkdir -p "$SEEN_DIR"
-printf '%s\n' "$key" > "$SEEN"
+printf '%s %s%s\n' "$boot" "$reason" "${id:+ $id}" > "$SEEN"
 exit 0

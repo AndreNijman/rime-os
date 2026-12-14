@@ -17,19 +17,31 @@ ConditionPathExists=/var/lib/rime/pkg/state.json
 # keyring) on the critical path of multi-user.target and graphical.target on
 # EVERY boot, to guard a rebuild that almost no boot needs. `rime-pkg rebuild
 # --if-needed` now decides first and waits for the network itself, only when it
-# has something to download. A boot that needs a rebuild still waits for it
-# before the desktop starts, as before.
+# has something to download.
 #
-# A rebuild that CANNOT happen does not hold the desktop. Offline after the
-# network wait, or a package set that does not fit this image, ends the unit
-# at once with a non-zero status (it shows as failed, never "Finished") and a
-# note in /run/rime-pkg that the user's session turns into a notice
-# (rime-pkg-notice). A refused rebuild once held a desktop for 12.5 minutes
-# downloading the whole set a second time only to name the package in the way;
-# the boot path no longer does that, `sudo rime pkg rebuild` still does.
-# `rime update`'s health gate does not count this unit's failure as a
-# regression (rimed-core channel.rs): the next update is what fixes a refusal.
-After=systemd-sysext.service
+# AFTER multi-user.target, not inside it. Wanted by a target and not ordered
+# against it, a unit is one the target waits for (systemd adds the After=), so a
+# rebuild held multi-user.target, graphical.target and boot-complete.target for
+# as long as it downloaded: 8 minutes on 2026-12-12, and a rebuild that hung
+# would have kept boot-complete.target (and with it the boot counter's
+# blessing) from ever being reached. It never held the desktop: greetd and the
+# user's session started 2 seconds into that rebuild, because nothing orders
+# them after multi-user.target. So nothing waits for this unit now, and what
+# was true before still is: the extension merged at boot (systemd-sysext.service)
+# stays as it is until the rebuild replaces it, and the rebuild merges the new
+# one live with `systemd-sysext refresh`, the same step `rime install` takes
+# under a running session. A machine whose OS version changed has no extension
+# merged until then (systemd-sysext refuses one built for another OS).
+#
+# A rebuild that CANNOT happen ends the unit at once with a non-zero status (it
+# shows as failed, never "Finished") and a note in /run/rime-pkg that the
+# user's session turns into a notice (rime-pkg-notice, when the note appears).
+# A refused rebuild once spent 12.5 minutes downloading the whole set a second
+# time only to name the package in the way; the boot path no longer does that,
+# `sudo rime pkg rebuild` still does. `rime update`'s health gate does not count
+# this unit's failure as a regression (rimed-core channel.rs): the next update
+# is what fixes a refusal.
+After=systemd-sysext.service multi-user.target
 
 [Service]
 Type=oneshot
@@ -37,6 +49,10 @@ RemainAfterExit=yes
 ExecStart=/usr/libexec/rime-pkg rebuild --if-needed
 # Rebuilding means re-downloading and re-extracting every user package, which on
 # a slow link can take a while; it must never race a boot timeout into failure.
+# Being after multi-user.target, a long one holds no target, only the package
+# lock (a `rime install` meanwhile is refused: "another rime package operation
+# is in progress") and the system's "starting" state, because systemd counts the boot as starting until every job it queued
+# is done.
 TimeoutStartSec=infinity
 # Where the note for the desktop goes (rime-pkg REBUILD_NOTICE). World-readable
 # because a user unit reads it; kept after the unit stops, because a failed
@@ -44,8 +60,15 @@ TimeoutStartSec=infinity
 RuntimeDirectory=rime-pkg
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
-# This is background maintenance competing with a desktop that is starting up.
-Nice=10
+# This is background maintenance competing with a desktop that is starting up:
+# on 2026-12-12 a rebuild ran for the first 7 minutes of the session, at Nice=10.
+# Nice=19 and SCHED_BATCH: the lowest normal priority, and no wakeup preemption
+# of the desktop. Not CPUSchedulingPolicy=idle like rime-store-compact: SCHED_IDLE
+# gets the scheduler's smallest share (weight 3, a fifth of Nice=19's 15), so
+# behind a compile on every core it barely advances, and this unit holds the
+# package lock (`rime install` is refused) for as long as it runs.
+Nice=19
+CPUSchedulingPolicy=batch
 IOSchedulingClass=idle
 
 [Install]

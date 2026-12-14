@@ -13,10 +13,18 @@
 #    ran without privilege is a notifier that gets muted, and a muted notifier
 #    misses the disk that is actually failing.
 #  * It never repeats itself. The same warnings on the next run are the same
-#    warnings, and a daily toast saying what was said yesterday is noise. The
+#    warnings, and a toast saying what was said an hour ago is noise. The
 #    digest of the warning set is kept, and a notification goes out when the
 #    set CHANGES — including when a new disk starts failing while an old
 #    warning is still standing.
+#  * Free space is said per level, not per figure. A filesystem "running low"
+#    or "almost full" (rimed-core storage.rs: under 5% free, 10 to 50 GiB, on
+#    filesystems of 32 GiB or more; under 2 GiB and 90% used) is said once per
+#    level per boot, again only when it gets worse, and forgotten when the
+#    space comes back. Its "0.7 GiB free" changes every run and must not
+#    re-announce it. The timer runs hourly for this: the daily check first
+#    spoke at 0.7 GiB free on a 954 GB disk, and missed one that filled 56
+#    minutes after it ran.
 #  * It never runs as root. notify-send needs a session bus, root has no
 #    session, and a root unit trying to reach one either fails or reaches the
 #    wrong user's. This is a systemd USER unit for that reason.
@@ -31,6 +39,12 @@ set -uo pipefail
 Rime="${RIME_BIN:-/usr/bin/rime}"
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/rime"
 SEEN="$STATE/storage-warnings.seen"
+# boot id, level (1 low, 2 almost full) and label of each free-space level said.
+SPACE_SEEN="$STATE/storage-space.seen"
+BOOT_ID_FILE="${RIME_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}"
+# The note prefixes rimed-core's space_health writes (SPACE_FULL_NOTE, SPACE_LOW_NOTE).
+FULL_NOTE="almost full:"
+LOW_NOTE="running low:"
 
 log() { printf 'rime-storage-notice: %s\n' "$*" >&2; }
 
@@ -48,7 +62,7 @@ case "$rc" in
         # Nothing needing attention. Forget what was said, so that the same
         # warning returning tomorrow is announced again rather than suppressed
         # by a digest nobody cleared.
-        rm -f "$SEEN"
+        rm -f "$SEEN" "$SPACE_SEEN"
         exit 0
         ;;
     1) ;;
@@ -65,26 +79,83 @@ esac
 attention="$(printf '%s\n' "$out" | grep '^\[attention\]' || true)"
 [[ -n "$attention" ]] || { log "exit 1 with no attention rows; saying nothing"; exit 0; }
 
-digest="$(printf '%s' "$attention" | sha256sum | cut -d' ' -f1)"
-if [[ -f "$SEEN" && "$(cat "$SEEN")" == "$digest" ]]; then
+# Free-space rows by level and label; every other row by its whole text.
+declare -A level=() said=()
+others=""
+while IFS= read -r line; do
+    row="${line#\[attention\] }"
+    if [[ "$row" == *" $FULL_NOTE "* ]]; then
+        label="${row%% "$FULL_NOTE" *}"; level["${label%"${label##*[! ]}"}"]=2
+    elif [[ "$row" == *" $LOW_NOTE "* ]]; then
+        label="${row%% "$LOW_NOTE" *}"; level["${label%"${label##*[! ]}"}"]=1
+    else
+        others+="$line"$'\n'
+    fi
+done <<< "$attention"
+
+boot="$(cat "$BOOT_ID_FILE" 2>/dev/null || true)"
+if [[ -r "$SPACE_SEEN" ]]; then
+    while IFS=$'\t' read -r b l label; do
+        [[ "$b" == "$boot" && "$l" =~ ^[12]$ ]] && said["$label"]=$l
+    done < "$SPACE_SEEN"
+fi
+# What is said this run: a level higher than the one already said this boot.
+# What is kept: the highest level said, for filesystems still low. A label no
+# longer low is dropped, so its return is said again.
+worst=0 next=""
+for label in "${!level[@]}"; do
+    l=${level[$label]} s=${said[$label]:-0}
+    (( l > s && l > worst )) && worst=$l
+    next+="$boot"$'\t'"$(( l > s ? l : s ))"$'\t'"$label"$'\n'
+done
+
+digest=""
+if [[ -n "$others" ]]; then
+    digest="$(printf '%s' "$others" | sha256sum | cut -d' ' -f1)"
+fi
+others_new=0
+[[ -n "$digest" && ! ( -f "$SEEN" && "$(cat "$SEEN")" == "$digest" ) ]] && others_new=1
+
+record() {
+    mkdir -p "$STATE"
+    if [[ -n "$digest" ]]; then printf '%s\n' "$digest" > "$SEEN"; else rm -f "$SEEN"; fi
+    if [[ -n "$next" ]]; then printf '%s' "$next" > "$SPACE_SEEN"; else rm -f "$SPACE_SEEN"; fi
+}
+
+if (( ! others_new && worst == 0 )); then
+    record
     exit 0
 fi
 
-mkdir -p "$STATE"
-printf '%s\n' "$digest" > "$SEEN"
+# --urgency=critical for a disk that has lost something or is about to (a
+# health row, or almost full); normal for running low, which leaves time.
+urgency=critical title="Storage needs attention"
+if (( ! others_new && worst == 2 )); then
+    title="A disk is almost full"
+elif (( ! others_new && worst == 1 )); then
+    title="A disk is running low on space" urgency=normal
+fi
 
 count="$(printf '%s\n' "$attention" | wc -l)"
 body="$(printf '%s\n' "$attention" | sed 's/^\[attention\] *//')"
 
 if command -v notify-send >/dev/null 2>&1; then
-    # --urgency=critical, deliberately: every row that reaches here is a disk
-    # that has already lost something or is about to.
-    notify-send --app-name='Rime OS' --urgency=critical --icon=drive-harddisk \
-        "Storage needs attention" \
-        "$body" || log "notify-send failed"
+    # Recorded only once it was shown: a session with no notification server
+    # (or one that refused) is not the user having been told, and the next run
+    # says it instead.
+    if ! err="$(notify-send --app-name='Rime OS' --urgency="$urgency" --icon=drive-harddisk \
+        "$title" "$body" 2>&1)"; then
+        if [[ "$err" == *org.freedesktop.DBus.Error.ServiceUnknown* ]]; then
+            log "no notification server in this session; saying it on the next run"
+        else
+            log "notify-send failed (${err:-no message}); saying it on the next run"
+        fi
+        exit 0
+    fi
 else
     log "no notify-send; printing instead"
 fi
+record
 printf '%s\n' "$body"
 log "announced $count warning(s)"
 exit 0

@@ -806,6 +806,222 @@ mkdir -p "${HOME}/.config/hypr/rime"
 #
 # Revert to `-c` and drop the copy once hypridle honours the flag; the postcondition
 # below will keep us honest either way.
+#
+# A CUSTOMISED COPY MUST STILL LOCK. "Customised" only means the file differs from
+# the stamp, and a copy written by an older image (before the stamp existed, or
+# before the shell moved) differs too. A machine moved from the bootc edition to
+# NixOS kept such a copy: its lock_cmd named three shell paths, none of them the
+# directory the session starts the shell from, so the idle lock and the lock
+# before suspend did nothing on every login while this block logged "keeping your
+# customised" file. So a kept copy whose lock_cmd cannot reach this session's
+# shell is saved beside itself and replaced by the image copy. A copy that can
+# is kept, and only two kinds of dead command are repaired in it (below).
+
+# Does hypridle's lock_cmd reach the shell this session runs?
+#
+# quickshell finds a running instance by the exact path it was given (its
+# absolute path, not the canonical one), so a quickshell call reaches the shell
+# only when it names the directory rime-shell-autostart starts it with:
+# ${SRC_DIR}, or the developer override the launcher reads (RIME_SHELL_DIR, under
+# its old name APEX_SHELL_DIR), when this unit sees it and it holds a shell.  (rime-rename: keep)
+# A path that merely has a shell.qml no longer counts. It used to, and that is how
+# a stale ~/.local/share copy of an old shell passed this check for weeks while
+# no shell ran from it. Neither does this image's shell under another name (an
+# alias, a link): quickshell answers "No running instances" through those.
+#
+# Every quickshell call in lock_cmd is read, not only the first. A customised copy
+# can carry `qs -c <old path> … || qs -c ${SRC_DIR} …` (rime-session-migrate
+# writes that chain, so a rollback still locks), and the second call is the one
+# that locks on this image.
+#
+# Prints the paths it read. Returns 1 when there were some and none is this
+# session's shell; 0 when one is, or when lock_cmd calls no quickshell at all (a
+# user who locks with another program; nothing to check). A quickshell call
+# that names no directory at all fails.
+lock_cmd_reaches_shell() {
+    local conf="$1" cmd paths p own ok=0
+    local override="${RIME_SHELL_DIR:-${APEX_SHELL_DIR:-}}"  # rime-rename: keep — the override's old name, as rime-shell-autostart reads it
+    cmd="$(sed -n 's/^[[:space:]]*lock_cmd[[:space:]]*=[[:space:]]*//p' "${conf}" | head -1)"
+    # Both names of the binary, and the subcommand-first form (`qs ipc -c <dir>
+    # call …`, what the keybinds run) as well as `qs -c <dir> ipc call …`.
+    paths="$(printf '%s\n' "${cmd}" \
+        | grep -oE '(^|[^[:alnum:]_.-])(qs|quickshell)([[:space:]]+ipc)?[[:space:]]+(-p|-c|--path|--config)[[:space:]=]+[^[:space:]|;&}#]+' \
+        | sed -E 's/^.*[[:space:]](-p|-c|--path|--config)[[:space:]=]+//' || true)"
+    printf '%s' "${paths}" | tr '\n' ' '
+    if [ -z "${paths}" ]; then
+        # A quickshell call that names no directory reaches quickshell's default
+        # config, never this shell.
+        if grep -E '(^|[^[:alnum:]_.-])(qs|quickshell)([[:space:]]|$)' <<< "${cmd}" >/dev/null; then
+            return 1
+        fi
+        return 0
+    fi
+    [ -n "${override}" ] && [ -s "${override}/shell.qml" ] || override=""
+    while IFS= read -r p; do
+        # A leading ~ must be expanded by hand (rime-logs 14): hypridle runs the
+        # command through sh, which expands it, but "${p}" here keeps it literal.
+        # shellcheck disable=SC2088  # these are `case` PATTERNS, matching the two
+        # literal characters `~/` at the start of a path read out of hypridle.conf.
+        # This is the code that expands the tilde; if the pattern expanded to
+        # $HOME first there would be nothing left to match and the branch would
+        # be dead.
+        case "${p}" in
+            "~")   p="${HOME}" ;;
+            "~/"*) p="${HOME}/${p#\~/}" ;;
+        esac
+        for own in "${SRC_DIR}" ${override:+"${override}"}; do
+            case "${p}" in
+                "${own}"|"${own}/"|"${own}/shell.qml") ok=1 ;;
+            esac
+        done
+    done <<< "${paths}"
+    [ "${ok}" = 1 ]
+}
+
+# The kept copy cannot lock this session: save it beside itself under a name
+# no earlier save has, prove the save is a byte-identical copy, and only then
+# put the image copy in its place (written beside it and renamed over it, so a
+# failure half way never leaves a truncated lock config, and a symlink is
+# replaced rather than written through). $1 = the paths its lock_cmd named.
+hypridle_replace_unreachable() {
+    local named="$1" base save n=1
+    base="${HYPRIDLE_USER}.rime-saved-$(date +%Y%m%d-%H%M%S)"
+    save="${base}"
+    while [ -e "${save}" ] || [ -L "${save}" ]; do
+        save="${base}-${n}"; n=$((n + 1))
+    done
+    if ! { cp -p -- "${HYPRIDLE_USER}" "${save}" && cmp -s -- "${HYPRIDLE_USER}" "${save}"; }; then
+        log "your ~/.config/hypr/hypridle.conf cannot lock this session, and saving a copy of it to ${save} failed; it was left in place"
+        return 0
+    fi
+    if cp "${HYPRIDLE_IMG}" "${HYPRIDLE_USER}.rime-new" \
+       && mv -f -- "${HYPRIDLE_USER}.rime-new" "${HYPRIDLE_USER}"; then
+        printf '%s\n' "${_img_sum}" > "${HYPRIDLE_STAMP}" 2>/dev/null || true
+        log "your ~/.config/hypr/hypridle.conf could not lock this session (its lock_cmd names ${named:-no shell}, not ${SRC_DIR}): saved it as ${save} and installed the image lock/idle config"
+    else
+        rm -f -- "${HYPRIDLE_USER}.rime-new"
+        log "your ~/.config/hypr/hypridle.conf cannot lock this session and installing the image copy over it failed; your file is unchanged (a copy is in ${save})"
+    fi
+}
+
+# Two kinds of dead command are repaired in a kept copy that does lock. Line by
+# line and on live lines only; the line count and the number of substitutions
+# are asserted before anything is written, `lock_cmd` must still be there after,
+# and the first backup of each kind is never overwritten.
+#   * the image's old dim pair, `brightnessctl -s set 10%` / `brightnessctl -r`,
+#     once the image dims through the shell instead (`ipc call idle dim`, read
+#     out of the image file, never assumed). hypridle 0.1.8 can lose a
+#     listener's on-resume, so `brightnessctl -r` never ran and the panel stayed
+#     at 10 %, and it can run an on-timeout twice, so `-s` saved 10 % as the
+#     level to come back to. Backup: hypridle.conf.pre-idle-dim.bak.
+#   * a command path under a shell directory (a directory named *-shell or
+#     *-shell-live) that does not exist, when the same file exists under
+#     ${SRC_DIR}: an older image's DpmsControl.sh, say, which left the display on.
+#     Backup: hypridle.conf.pre-shell-paths.bak.
+hypridle_repair_kept() {
+    local out
+    if out="$(python3 - "${HYPRIDLE_USER}" "${HYPRIDLE_IMG}" "${SRC_DIR}" "${HOME}" 2>&1 <<'PY'
+import os, re, shutil, sys
+
+conf, img, src, home = sys.argv[1:5]
+CMD = r"(?:lock_cmd|unlock_cmd|before_sleep_cmd|after_sleep_cmd|on-timeout|on-resume)"
+LANDMARK = re.compile(r"^[ \t]*lock_cmd[ \t]*=", re.M)
+
+def read(path):
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+def write_checked(path, old, new, done, expected, suffix):
+    assert done == expected, f"{done} substitutions, expected {expected}"
+    assert old.count("\n") == new.count("\n"), "the line count changed"
+    assert LANDMARK.search(new), "lock_cmd is gone"
+    target = os.path.realpath(path)
+    backup = path + suffix
+    if not os.path.lexists(backup):
+        shutil.copy2(target, backup)
+    tmp = target + ".rime-new"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(new)
+    shutil.copymode(target, tmp)
+    os.replace(tmp, target)
+    return backup
+
+def norm(value):
+    return " ".join(value.split())
+
+# 1. The old dim pair, when the image dims through the shell.
+dim_new = f"qs -c {src} ipc call idle dim"
+wake_new = f"qs -c {src} ipc call idle wake"
+image = read(img)
+image_dims = (re.search(r"^[ \t]*on-timeout[ \t]*=[ \t]*" + re.escape(dim_new) + r"[ \t]*$", image, re.M)
+              and re.search(r"^[ \t]*on-resume[ \t]*=[ \t]*" + re.escape(wake_new) + r"[ \t]*$", image, re.M))
+OLD_DIM = re.compile(r"^([ \t]*on-timeout[ \t]*=[ \t]*)brightnessctl[ \t]+-s[ \t]+set[ \t]+10%([ \t]*(?:#.*)?)$", re.M)
+OLD_WAKE = re.compile(r"^([ \t]*on-resume[ \t]*=[ \t]*)brightnessctl[ \t]+-r([ \t]*(?:#.*)?)$", re.M)
+text = read(conf)
+if image_dims and OLD_DIM.search(text):
+    # Rewritten only as a pair inside one listener block: an on-timeout that
+    # dims through the shell with no on-resume to wake would be worse.
+    pairs, block = 0, None
+    for line in text.split("\n"):
+        if re.match(r"^[ \t]*listener[ \t]*\{", line):
+            block = {"dim": 0, "wake": 0}
+        elif block is not None and re.match(r"^[ \t]*\}", line):
+            if block["dim"] == 1 and block["wake"] == 1:
+                pairs += 1
+            block = None
+        elif block is not None:
+            block["dim"] += bool(OLD_DIM.match(line))
+            block["wake"] += bool(OLD_WAKE.match(line))
+    new, n_dim = OLD_DIM.subn(lambda m: m.group(1) + dim_new + m.group(2), text)
+    new, n_wake = OLD_WAKE.subn(lambda m: m.group(1) + wake_new + m.group(2), new)
+    if pairs and n_dim == pairs and n_wake == pairs:
+        b = write_checked(conf, text, new, n_dim + n_wake, 2 * pairs, ".pre-idle-dim.bak")
+        print(f"~/.config/hypr/hypridle.conf: the idle dim now goes through the shell, which restores the brightness itself (backup: {b})")
+    else:
+        print("~/.config/hypr/hypridle.conf: left the old brightnessctl dim as it is: it is not one on-timeout/on-resume pair per listener")
+
+# 2. Command paths under a shell directory that is gone.
+PATH_TOKEN = re.compile(r"(?<![^\s;|&(=])(~?/[^\s;|&()'\"`<>#]+)")
+SHELL_DIR = re.compile(r"^[A-Za-z0-9_.+-]*-shell(?:-live)?$")
+
+def repair(token):
+    path = home + token[1:] if token.startswith("~/") else token
+    if os.path.lexists(path):
+        return token
+    parts = path.split("/")
+    for i, part in enumerate(parts[:-1]):
+        if SHELL_DIR.match(part):
+            root, rel = "/".join(parts[:i + 1]), "/".join(parts[i + 1:])
+            if root != src and rel and os.path.exists(os.path.join(src, rel)):
+                return f"{src}/{rel}"
+            return token
+    return token
+
+text = read(conf)
+LIVE = re.compile(r"^([ \t]*" + CMD + r"[ \t]*=)(.*)$", re.M)
+planned = sum(1 for m in LIVE.finditer(text)
+              for t in PATH_TOKEN.findall(m.group(2)) if repair(t) != t)
+if planned:
+    count = 0
+    def fix_line(m):
+        global count
+        def fix_token(t):
+            global count
+            r = repair(t.group(1))
+            count += r != t.group(1)
+            return r
+        return m.group(1) + PATH_TOKEN.sub(fix_token, m.group(2))
+    new = LIVE.sub(fix_line, text)
+    b = write_checked(conf, text, new, count, planned, ".pre-shell-paths.bak")
+    print(f"~/.config/hypr/hypridle.conf: {count} command path(s) under a shell directory that no longer exists now point at {src} (backup: {b})")
+PY
+    )"; then
+        [ -z "${out}" ] || printf '%s\n' "${out}" | while IFS= read -r _line; do log "${_line}"; done
+    else
+        log "could not repair ~/.config/hypr/hypridle.conf, so it was left as it was: $(printf '%s' "${out}" | tail -n 1)"
+    fi
+}
+
 HYPRIDLE_USER="${HOME}/.config/hypr/hypridle.conf"
 HYPRIDLE_IMG="${SRC_DIR}/src/config/hypridle.conf"
 RIME_STATE="${XDG_STATE_HOME:-${HOME}/.local/state}/rime"
@@ -822,7 +1038,10 @@ if [ -f "${HYPRIDLE_IMG}" ]; then
         log "installed the image lock/idle config -> ~/.config/hypr/hypridle.conf"
     else
         _cur_sum="$(sha256sum "${HYPRIDLE_USER}" 2>/dev/null | cut -d' ' -f1 || true)"
-        _was_sum="$(tr -d '[:space:]' < "${HYPRIDLE_STAMP}" 2>/dev/null || true)"
+        # 2>/dev/null BEFORE the input redirection: redirections apply left to
+        # right, so the other order reported a missing stamp (every login of a
+        # copy that predates it) before stderr was silenced.
+        _was_sum="$(tr -d '[:space:]' 2>/dev/null < "${HYPRIDLE_STAMP}" || true)"
         if [ "${_cur_sum}" = "${_img_sum}" ]; then
             # Already current. Claim it as managed so the NEXT image change can
             # refresh it — this is also how a pre-stamp machine gets adopted, since
@@ -832,7 +1051,19 @@ if [ -f "${HYPRIDLE_IMG}" ]; then
             cp "${HYPRIDLE_IMG}" "${HYPRIDLE_USER}" || true
             printf '%s\n' "${_img_sum}" > "${HYPRIDLE_STAMP}" 2>/dev/null || true
             log "refreshed ~/.config/hypr/hypridle.conf from the image (you had not modified it)"
+        elif ! _named="$(lock_cmd_reaches_shell "${HYPRIDLE_USER}")"; then
+            # Only for an image copy that passes the same check: one that does
+            # not (a packaging slip) would be installed as a file that cannot
+            # lock either, and saved over again at a later login.
+            if lock_cmd_reaches_shell "${HYPRIDLE_IMG}" >/dev/null; then
+                hypridle_replace_unreachable "${_named% }"
+            else
+                log "neither your ~/.config/hypr/hypridle.conf nor the image copy (${HYPRIDLE_IMG}) can lock this session; your file was left as it is"
+            fi
         else
+            # A lock_cmd that calls no quickshell belongs to a user who locks
+            # with another program: that file is left exactly as it is.
+            [ -z "${_named}" ] || hypridle_repair_kept
             log "keeping your customised ~/.config/hypr/hypridle.conf"
             log "  delete it and log in again to return to the image lock/idle config"
         fi
@@ -1294,60 +1525,15 @@ if command -v hyprctl >/dev/null 2>&1 && hyprctl version >/dev/null 2>&1; then
 fi
 
 # Also verify the thing the whole lock screen depends on: hypridle's lock_cmd must
-# point at a shell that actually exists. A stale lock_cmd means the machine stops
-# locking on idle and NOTHING says so — the failure mode is silent and it is a
-# security one, so it gets an explicit check rather than trust.
-#
-# Every quickshell call in lock_cmd counts, not only the first. Since the rename
-# a customised copy carries two, `qs -c /usr/share/apex-shell … || qs -c  (rime-rename: keep)
-# /usr/share/rime-shell …` (rime-session-migrate), so a rollback to APEX still  (rime-rename: keep)
-# locks. On this image the first names the image's own ALIAS of the shell: it
-# has a shell.qml and reaches nothing, because quickshell finds an instance by
-# the path it is given, not the canonical one. So a path counts only when it
-# has a shell.qml and is not a link to ${SRC_DIR}.
-#
-# Prints the paths it read. Returns 1 when there were some and none counts; 0
-# when one counts, or when lock_cmd calls no quickshell at all (nothing to check).
-lock_cmd_reaches_shell() {
-    local conf="$1" cmd paths p qml ok=0
-    cmd="$(sed -n 's/^[[:space:]]*lock_cmd[[:space:]]*=[[:space:]]*//p' "${conf}" | head -1)"
-    paths="$(printf '%s\n' "${cmd}" \
-        | grep -oE '(^|[^[:alnum:]_.-])qs[[:space:]]+(-p|-c|--path|--config)[[:space:]=]+[^[:space:]|;&}#]+' \
-        | sed -E 's/^.*[[:space:]](-p|-c|--path|--config)[[:space:]=]+//' || true)"
-    printf '%s' "${paths}" | tr '\n' ' '
-    [ -n "${paths}" ] || return 0
-    while IFS= read -r p; do
-        # A leading ~ must be expanded by hand (rime-logs 14). "${p}/shell.qml"
-        # keeps the tilde LITERAL inside the quotes, so the -s test resolved a
-        # relative path named "~" and failed for every tilde-spelled lock_cmd —
-        # reporting a broken lock screen on machines whose lock screen was fine,
-        # while the genuinely stale path went unnoticed underneath the noise.
-        # shellcheck disable=SC2088  # these are `case` PATTERNS, matching the two
-        # literal characters `~/` at the start of a path read out of hypridle.conf.
-        # This is the code that expands the tilde; if the pattern expanded to
-        # $HOME first there would be nothing left to match and the branch would
-        # be dead.
-        case "${p}" in
-            "~")   p="${HOME}" ;;
-            "~/"*) p="${HOME}/${p#\~/}" ;;
-        esac
-        qml="${p}"; [ -d "${p}" ] && qml="${p}/shell.qml"
-        [ -s "${qml}" ] || continue
-        # This image's shell reached through another name (the alias, or a
-        # file inside it) does not count; only its own name does.
-        case "$(readlink -f -- "${p}")/" in
-            "$(readlink -f -- "${SRC_DIR}")"/*)
-                case "${p}/" in "${SRC_DIR}"/*) ;; *) continue ;; esac
-                ;;
-        esac
-        ok=1
-    done <<< "${paths}"
-    [ "${ok}" = 1 ]
-}
+# reach the shell this session runs (lock_cmd_reaches_shell, defined with the
+# hypridle block above, which has already replaced a copy that could not). A
+# stale lock_cmd means the machine stops locking on idle and NOTHING says so —
+# the failure mode is silent and it is a security one, so it gets an explicit
+# check rather than trust.
 _idle_conf="${SRC_DIR}/src/config/hypridle.conf"
 [ -f "${HOME}/.config/hypr/hypridle.conf" ] && _idle_conf="${HOME}/.config/hypr/hypridle.conf"
 if [ -f "${_idle_conf}" ] && ! _lock_paths="$(lock_cmd_reaches_shell "${_idle_conf}")"; then
-    fail_check "hypridle lock_cmd reaches no shell (${_lock_paths% }): none has a shell.qml, or it names ${SRC_DIR} only through a link — the session would stop locking on idle"
+    fail_check "hypridle lock_cmd reaches no shell (${_lock_paths% }): none of them is ${SRC_DIR}, the directory this session starts the shell from — the session would stop locking on idle"
 fi
 
 # hypridle ignores -c (see the long note above), so a config under $HOME is the

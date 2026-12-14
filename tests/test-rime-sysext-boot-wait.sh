@@ -23,10 +23,11 @@ ENGINE=files/system/libexec/rime-pkg
 NOTICE=files/system/libexec/rime-pkg-notice
 NSVC=files/system/units/rime-pkg-notice.service
 NTIMER=files/system/units/rime-pkg-notice.timer
+NPATH=files/system/units/rime-pkg-notice.path
 pass=0 fail=0
 ok()  { printf 'PASS  %s\n' "$1"; pass=$((pass+1)); }
 bad() { printf 'FAIL  %s  %s\n' "$1" "$2"; fail=$((fail+1)); }
-for f in "$UNIT" "$ENGINE" "$NOTICE" "$NSVC" "$NTIMER"; do
+for f in "$UNIT" "$ENGINE" "$NOTICE" "$NSVC" "$NTIMER" "$NPATH"; do
     [ -f "$f" ] || { echo "FATAL: missing $f" >&2; exit 1; }
 done
 
@@ -40,6 +41,100 @@ if grep -E '^After=.*systemd-sysext.service' "$UNIT" >/dev/null; then
 else
     bad "unit still runs after systemd-sysext.service" "the merge-state check would race the merge"
 fi
+
+# Nothing in the boot waits for the rebuild. Wanted by multi-user.target and
+# not ordered against it, the unit was one the target waited for (systemd adds
+# the After=), and multi-user.target, graphical.target and boot-complete.target
+# were all held for 8 minutes while it downloaded (2026-12-12). Ordered after
+# multi-user.target, systemd adds nothing, and no target is ordered after it.
+if grep -E '^After=.*\bmulti-user\.target\b' "$UNIT" >/dev/null \
+   && grep -x 'WantedBy=multi-user.target' "$UNIT" >/dev/null; then
+    ok "unit is started by multi-user.target and ordered after it, so no target waits for it"
+else
+    bad "unit is started by multi-user.target and ordered after it, so no target waits for it" \
+        "the rebuild holds multi-user/graphical/boot-complete.target again"
+fi
+if grep -E '^(Before|RequiredBy|Requires)=' "$UNIT" | grep -E '(multi-user|graphical|boot-complete|basic)\.target' >/dev/null \
+   || grep -x 'DefaultDependencies=no' "$UNIT" >/dev/null \
+   || grep -E '^WantedBy=.*(graphical|boot-complete)\.target' "$UNIT" >/dev/null; then
+    bad "no boot target is ordered after or requires the rebuild" "$(grep -E '^(Before|RequiredBy|Requires|WantedBy|DefaultDependencies)=' "$UNIT" | tr '\n' ' ')"
+else
+    ok "no boot target is ordered after or requires the rebuild"
+fi
+
+# The rebuild runs inside the user's first minutes (7 minutes on 2026-12-12)
+# and must yield the CPU to the desktop: Nice=19 under SCHED_BATCH. Not
+# SCHED_IDLE (the unit holds the package lock; idle's share, weight 3, barely
+# advances behind a compile). Each key is read as systemd reads it: the LAST
+# assignment wins.
+last_val() { sed -n "s/^$1=//p" "$UNIT" | tail -n 1; }
+nice="$(last_val Nice)" pol="$(last_val CPUSchedulingPolicy)" io="$(last_val IOSchedulingClass)"
+if [ "$nice" = 19 ] && [ "$pol" = batch ] && [ "$io" = idle ]; then
+    ok "the rebuild runs at Nice=19, CPUSchedulingPolicy=batch, IOSchedulingClass=idle"
+else
+    bad "the rebuild runs at Nice=19, CPUSchedulingPolicy=batch, IOSchedulingClass=idle" \
+        "Nice=$nice CPUSchedulingPolicy=$pol IOSchedulingClass=$io"
+fi
+# The same thing measured on a real systemd, when an image with one is named
+# (RIME_SYSEXT_BOOT_IMAGE, e.g. a Rime image): the unit, its ExecStart a 45 s
+# sleep, is booted in a container and the three targets must be active while
+# it still runs. Not in CI: no such image is pulled there.
+if [ -n "${RIME_SYSEXT_BOOT_IMAGE:-}" ] && command -v podman >/dev/null 2>&1; then
+    bt="$(mktemp -d)"
+    sed 's#^ExecStart=.*#ExecStart=/bin/sleep 45#' "$UNIT" > "$bt/unit.service"
+    echo '{}' > "$bt/state.json"
+    bn="rime-sysext-boot-wait-$$"
+    if podman run -d --rm --name "$bn" --systemd=always --security-opt label=disable \
+         -v "$bt/unit.service:/etc/systemd/system/rime-sysext-rebuild.service:ro" \
+         -v "$bt/state.json:/var/lib/rime/pkg/state.json:ro" \
+         "$RIME_SYSEXT_BOOT_IMAGE" /sbin/init >/dev/null; then
+        sleep 25
+        got="$(podman exec "$bn" bash -c 'for u in rime-sysext-rebuild.service multi-user.target graphical.target boot-complete.target; do printf "%s " "$(systemctl is-active "$u")"; done')"
+        podman stop -t 2 "$bn" >/dev/null 2>&1
+        if [ "$got" = "activating active active active " ]; then
+            ok "booted: multi-user, graphical and boot-complete.target are reached while the rebuild runs"
+        else
+            bad "booted: multi-user, graphical and boot-complete.target are reached while the rebuild runs" \
+                "rebuild multi-user graphical boot-complete = $got"
+        fi
+    else
+        bad "booted: multi-user, graphical and boot-complete.target are reached while the rebuild runs" "the container did not start"
+    fi
+    rm -rf "$bt"
+fi
+
+# The log line names the condition that triggered the rebuild, and only that
+# one. It used to print the OS and level pair whatever had moved, so a rebuild
+# caused by the image's 32-bit libraries read "OS 45, level 3 -> OS 45, level 3".
+why_case() {  # $1 OS built for, $2 level built at, $3 merged 0|1, $4 twins unchanged 0|1
+    local d m=$3 t=$4; d="$(mktemp -d)"
+    printf '{"os_version_id":"%s","pkg_compat_level":%s}\n' "$1" "$2" > "$d/state.json"
+    ( eval "$(sed -n '/^cmd_rebuild() {/,/^}/p;/^rebuild_notice_clear() {/,/^}/p' "$ENGINE")"
+      msg() { printf '%s\n' "$*"; }
+      need_root() { :; }; take_lock() { :; }
+      os_version() { printf 45; }
+      merged() { [ "$m" = 1 ]; }
+      twins_unchanged() { [ "$t" = 1 ]; }
+      load_requested() { :; }
+      # shellcheck disable=SC2034 # read by the cmd_rebuild eval'd above
+      PKG_COMPAT_LEVEL=3 STATE="$d/state.json" REBUILD_NOTICE="$d/note"
+      cmd_rebuild --if-needed ) 2>&1
+    rm -rf "$d"
+}
+out="$(why_case 45 3 1 0)"
+if [ "$out" = "extension compatibility changed (the image's 32-bit libraries moved) — rebuilding" ]; then
+    ok "log line: only the 32-bit libraries moved, and it says that alone"
+else
+    bad "log line: only the 32-bit libraries moved, and it says that alone" "got: $out"
+fi
+out="$(why_case 44 2 0 1)"
+if [ "$out" = "extension compatibility changed (built for OS 44, this is OS 45; built at compatibility level 2, this engine is at 3; the extension is not merged) — rebuilding" ]; then
+    ok "log line: an OS, level and merge change are each named"
+else
+    bad "log line: an OS, level and merge change are each named" "got: $out"
+fi
+out="$(why_case 45 3 1 1)"
+if [ -z "$out" ]; then ok "log line: an up-to-date extension says nothing"; else bad "log line: an up-to-date extension says nothing" "got: $out"; fi
 
 # The wait sits after the up-to-date return, so a normal boot never reaches it.
 fast="$(grep -n 'twins_unchanged "\$STATE"; then' "$ENGINE" | head -1 | cut -d: -f1)"
@@ -250,9 +345,13 @@ mutant ipv4-only ipv6-only-is-online 's/\$(ip -6 route show default 2>\/dev\/nul
 
 # ── the notice: once per boot, in the session, never for a rebuild that worked
 nb="$tmp/notice"; mkdir -p "$nb/bin" "$nb/home"
-printf '#!/bin/sh\n[ -e "%s/notify-fails" ] && exit 1\nprintf "%%s\\n" "$*" >> "%s/notified"\n' "$nb" "$nb" > "$nb/bin/notify-send"
+# The stub records every notification and, asked for its id (--print-id, as
+# libnotify 0.8 does), answers 42.
+printf '#!/bin/sh\n[ -e "%s/notify-fails" ] && exit 1\nprintf "%%s\\n" "$*" >> "%s/notified"\ncase " $* " in *" --print-id "*) echo 42 ;; esac\nexit 0\n' "$nb" "$nb" > "$nb/bin/notify-send"
 chmod +x "$nb/bin/notify-send"
-note() { RIME_PKG_REBUILD_NOTICE="$nb/rebuild" HOME="$nb/home" XDG_STATE_HOME="$nb/home/state" PATH="$nb/bin:$PATH" bash "$NOTICE" >/dev/null 2>&1; }
+# This boot's id, as the session reads it (RIME_PKG_BOOT_ID).
+echo b0 > "$nb/boot_id"
+note() { RIME_PKG_REBUILD_NOTICE="$nb/rebuild" RIME_PKG_BOOT_ID="$nb/boot_id" HOME="$nb/home" XDG_STATE_HOME="$nb/home/state" PATH="$nb/bin:$PATH" bash "$NOTICE" >/dev/null 2>&1; }
 count() { if [ -f "$nb/notified" ]; then wc -l < "$nb/notified"; else echo 0; fi; }
 note
 [ "$(count)" = 0 ] && ok "notice: no note, nothing said" || bad "notice: no note, nothing said" "$(count)"
@@ -277,13 +376,65 @@ fi
 printf 'state=failed\nreason=bogus\nboot=b4\n' > "$nb/rebuild"; note
 printf 'state=failed\nreason=offline\n' > "$nb/rebuild"; note
 [ "$(count)" = 3 ] && ok "notice: an unknown reason or a half-written note says nothing" || bad "notice: an unknown reason or a half-written note says nothing" "$(count)"
-# A user unit started by a timer, conditioned on the note, never a system unit.
-if grep -x 'ConditionPathExists=/run/rime-pkg/rebuild' "$NSVC" >/dev/null && grep -x 'OnStartupSec=2min' "$NTIMER" >/dev/null \
-   && grep -F '/usr/lib/systemd/user/rime-pkg-notice.timer' Containerfile.base >/dev/null \
-   && grep -F 'systemctl --global enable rime-pkg-notice.timer' Containerfile.base >/dev/null; then
-    ok "notice: a user timer two minutes into the session, only when there is a note"
+# ── the notice follows the rebuild's outcome, not a clock ───────────────────
+# 2026-12-12: the timer's one run, two minutes after login, found no note while
+# the rebuild was still downloading; it failed six minutes later and nothing
+# said so. The path unit starts the notice when the note appears, and again
+# when it goes away, which is when a later build has brought the packages back.
+rm -rf "${nb:?}/home" "$nb/rebuild" "$nb/notified"
+note
+[ "$(count)" = 0 ] && ok "recovery: no note and nothing said this boot: nothing" || bad "recovery: no note and nothing said this boot: nothing" "$(count)"
+printf 'state=failed\nreason=refused\nboot=b0\n' > "$nb/rebuild"; note
+[ "$(count)" = 1 ] && grep -F -- '--print-id' "$nb/notified" >/dev/null \
+    && ok "recovery: a failure mid-session is said once, its id kept" \
+    || bad "recovery: a failure mid-session is said once, its id kept" "$(cat "$nb/notified" 2>/dev/null)"
+rm -f "$nb/rebuild"; note
+if [ "$(count)" = 2 ] && tail -1 "$nb/notified" | grep -F -- '--replace-id=42' >/dev/null \
+   && tail -1 "$nb/notified" | grep -F 'available again' >/dev/null; then
+    ok "recovery: the note going away replaces the failure with 'available again'"
 else
-    bad "notice: a user timer two minutes into the session, only when there is a note" "unit or Containerfile.base drifted"
+    bad "recovery: the note going away replaces the failure with 'available again'" "$(tail -1 "$nb/notified" 2>/dev/null)"
+fi
+note
+[ "$(count)" = 2 ] && ok "recovery: said once" || bad "recovery: said once" "$(count)"
+printf 'state=failed\nreason=refused\nboot=b0\n' > "$nb/rebuild"; note
+[ "$(count)" = 3 ] && ok "recovery: a new failure after a recovery in the same boot is said again" \
+    || bad "recovery: a new failure after a recovery in the same boot is said again" "$(count)"
+# A failure said in an earlier boot: its note went with that boot, and this
+# boot has nothing to take back.
+rm -f "$nb/rebuild"; echo b9 > "$nb/boot_id"; note
+[ "$(count)" = 3 ] && ok "recovery: a failure said in another boot is not taken back" \
+    || bad "recovery: a failure said in another boot is not taken back" "$(tail -1 "$nb/notified")"
+echo b0 > "$nb/boot_id"
+# notify-send down when the packages come back: not recorded, so the next run says it.
+: > "$nb/notify-fails"; note; rm -f "$nb/notify-fails"
+[ "$(count)" = 3 ] || bad "recovery: a failed notify-send is not recorded" "it was shown anyway"
+note
+[ "$(count)" = 4 ] && tail -1 "$nb/notified" | grep -F 'available again' >/dev/null \
+    && ok "recovery: a failed notify-send is not recorded as said" \
+    || bad "recovery: a failed notify-send is not recorded as said" "$(count)"
+
+# The units: a path unit on the note (inotify; PathChanged, which starts the
+# service on a rename into place and on a removal), for users only, enabled for
+# everyone; the timer kept for a note written before the session; and no
+# condition on the service that would skip the run after the note went away.
+if grep -x 'PathChanged=/run/rime-pkg/rebuild' "$NPATH" >/dev/null \
+   && grep -x 'Unit=rime-pkg-notice.service' "$NPATH" >/dev/null \
+   && grep -x 'ConditionUser=!@system' "$NPATH" >/dev/null \
+   && grep -x 'WantedBy=paths.target' "$NPATH" >/dev/null \
+   && ! grep -E '^PathExists' "$NPATH" >/dev/null \
+   && grep -F '/usr/lib/systemd/user/rime-pkg-notice.path' Containerfile.base >/dev/null \
+   && grep -F 'systemctl --global enable rime-pkg-notice.timer rime-pkg-notice.path' Containerfile.base >/dev/null \
+   && grep -F 'test -L /etc/systemd/user/paths.target.wants/rime-pkg-notice.path' Containerfile.base >/dev/null; then
+    ok "notice: a user path unit on the note, not for system users, enabled for everyone"
+else
+    bad "notice: a user path unit on the note, not for system users, enabled for everyone" "unit or Containerfile.base drifted"
+fi
+if grep -x 'OnStartupSec=2min' "$NTIMER" >/dev/null && grep -F 'systemctl --global enable rime-pkg-notice.timer' Containerfile.base >/dev/null \
+   && ! grep -E '^ConditionPathExists=' "$NSVC" >/dev/null; then
+    ok "notice: the timer still runs two minutes into the session; the service has no condition on the note"
+else
+    bad "notice: the timer still runs two minutes into the session; the service has no condition on the note" "unit or Containerfile.base drifted"
 fi
 if grep -F 'rebuild' "$ENGINE" >/dev/null && grep -F 'RIME_PKG_REBUILD_NOTICE-/run/rime-pkg/rebuild' "$ENGINE" >/dev/null; then
     ok "notice and engine agree on the note's path"

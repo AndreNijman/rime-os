@@ -213,9 +213,43 @@ if [ -x /usr/libexec/rime-greet-wallpaper ]; then
 fi
 
 # ── hypridle — the lock screen's timers ─────────────────────────────────────
-if pgrep -x hypridle >/dev/null 2>&1; then
-    log "hypridle already running — skipping"
-else
+# hypridle reads its config once, when it starts, and ~/.config/hypr/
+# hypridle.conf is rime-shell-firstrun's to write: it installs it on a first
+# login and replaces a kept copy that cannot lock this session. firstrun is a
+# user unit of default.target, and a login waits for the user manager only up
+# to basic.target, so this line can run while firstrun is still running (it
+# finished about a second ahead on every login measured: a margin, not an
+# order). A hypridle started then keeps the old file, or on a first login finds
+# none, for the whole session. So while firstrun has a start job, hypridle
+# waits for it in the background, at most RIME_FIRSTRUN_WAIT seconds, and the
+# shell below is not held up. No user manager, or no job: hypridle starts here
+# and now, as it always did.
+FIRSTRUN_WAIT="${RIME_FIRSTRUN_WAIT:-15}"
+case "$FIRSTRUN_WAIT" in ''|*[!0-9]*) FIRSTRUN_WAIT=15 ;; esac
+firstrun_running() {
+    local job
+    job="$(systemctl --user show -p Job --value rime-shell-firstrun.service 2>/dev/null)" || return 1
+    [ -n "${job}" ] && [ "${job}" != 0 ]
+}
+# $1 = now: start it in the background and return; after-firstrun: wait first,
+# then become hypridle (run as `start_hypridle after-firstrun &`).
+start_hypridle() {
+    local tries=0 IDLE_CONF
+    while [ "$1" = after-firstrun ] && firstrun_running; do
+        if [ "${tries}" -ge $(( FIRSTRUN_WAIT * 5 )) ]; then
+            warn "rime-shell-firstrun is still running after ${FIRSTRUN_WAIT} s; starting hypridle with the config there is now"
+            break
+        fi
+        sleep 0.2
+        tries=$(( tries + 1 ))
+    done
+    [ "${tries}" -gt 0 ] && log "hypridle waited for rime-shell-firstrun ($(( tries / 5 )).$(( tries % 5 * 2 )) s)"
+    # Checked (again) after the wait: a retried launcher (watch_start) may have
+    # started one meanwhile.
+    if pgrep -x hypridle >/dev/null 2>&1; then
+        log "hypridle already running — skipping"
+        return 0
+    fi
     # IMAGE copy is the default; ~/.config/hypr/hypridle.conf is an explicit,
     # user-created override. This ordering is deliberate and it is the LOCK SCREEN:
     # hypridle is what runs `loginctl lock-session` at 5.5min. Previously the
@@ -229,10 +263,16 @@ else
         && IDLE_CONF="${HOME}/.config/hypr/hypridle.conf"
     if [ -f "${IDLE_CONF}" ]; then
         log "starting hypridle -c ${IDLE_CONF}"
+        [ "$1" = now ] || exec hypridle -c "${IDLE_CONF}"
         hypridle -c "${IDLE_CONF}" &
-    else
-        log "no hypridle config found — skipping hypridle"
+        return 0
     fi
+    log "no hypridle config found — skipping hypridle"
+}
+if firstrun_running; then
+    start_hypridle after-firstrun &
+else
+    start_hypridle now
 fi
 
 # ── quickshell (the Rime Shell bar / popups / IPC target) ────────────────────

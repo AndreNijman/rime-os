@@ -916,6 +916,19 @@ jobs:
         if: ${{ !cancelled() }}
         run: ./tests/test-rime-storage.sh
 
+      # The writeback cap (vm.dirty_background_bytes / vm.dirty_bytes): bootc's
+      # sysctl.d file and nix/modules/tuning.nix must set the same values, and
+      # the image must install the file. In `static` because a change to either
+      # edition alone (a nix-only PR) has to run it.
+      - name: Writeback cap — both editions set the same vm.dirty_* values
+        if: ${{ !cancelled() }}
+        run: ./tests/test-rime-writeback.sh
+
+      # greetd's ExecStartPre on both editions; in `static` for the same reason.
+      - name: Greeter waits for a real graphics driver, bounded
+        if: ${{ !cancelled() }}
+        run: ./tests/test-rime-greet-wait-gpu.sh
+
       # An NVIDIA GPU older than the shipped driver (Maxwell, Pascal, Volta)
       # gets no driver on Rime. The notice says so once per state, never at
       # every login, and never when doctor has nothing to say or failed.
@@ -937,6 +950,25 @@ jobs:
       - name: Service-account IDs reused by an image update are repaired
         if: ${{ !cancelled() }}
         run: ./tests/test-rime-account-ids.sh
+
+      # Rime user units are enabled for everyone, so they also started in the
+      # greeter's and root's user managers (a crash notice failing over a
+      # hundred times there). Every one says ConditionUser=!@system, bootc and NixOS.
+      - name: Rime user units do not run for system accounts
+        if: ${{ !cancelled() }}
+        run: ./tests/test-rime-user-units.sh
+
+      # A session with no notification server (a login without a desktop): the
+      # crash notice exited 1 and was restarted until its start limit, and the
+      # GPU and storage notices recorded a notice as said before sending it.
+      # Real notify-send on a private bus, then a fake server. The suite FAILS
+      # on CI when a tool is missing, so it cannot pass without running.
+      - name: Notices with no notification server neither loop nor lose the notice
+        if: ${{ !cancelled() }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends dbus-daemon libnotify-bin python3-gi
+          ./tests/test-rime-notice-no-server.sh
 
       # After a kernel panic: the summary names the panic, not a log flood
       # before it; a record from an earlier boot is not news; the notice says
@@ -4915,6 +4947,8 @@ jobs:
             tests/test-rime-shell-autostart.sh \
             files/system/libexec/rime-shell-autostart \
             tests/test-rime-fstrim.sh files/system/libexec/rime-fstrim \
+            tests/test-rime-writeback.sh \
+            tests/test-rime-greet-wait-gpu.sh files/system/libexec/rime-greet-wait-gpu \
             tests/test-rime-plymouth-keyboard.sh \
             tests/test-rime-keyring-property-read.sh \
             files/system/src/gnome-keyring/build-rpms.sh \

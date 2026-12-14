@@ -18,9 +18,18 @@
 #      an instance by the path it is given ("No running instances"). A
 #      lock_cmd that names only the alias passed the old check and never
 #      locked. (rime-rename: keep)
+#    * a path that holds a shell.qml is not a running shell. A machine moved
+#      from bootc to NixOS kept a lock_cmd whose first call named an old copy
+#      of the shell under ~/.local/share. The copy still had its shell.qml, so
+#      the check passed on every login while no shell ran from it, and the
+#      idle lock and the lock before suspend did nothing. A path counts now
+#      only when it is the directory the session starts the shell from:
+#      SRC_DIR, or the launcher's RIME_SHELL_DIR/APEX_SHELL_DIR override when (rime-rename: keep)
+#      that holds a shell.
 #
 #  The function is taken out of the shipped script and run against fixture
-#  shells; a copy without the alias rule must fail the alias-only case.
+#  shells; the old "any shell.qml counts" rule, put back, must fail the case
+#  above.
 #
 #  Run from anywhere: ./tests/test-rime-lock-cmd-check.sh
 # ─────────────────────────────────────────────────────────────────────────────
@@ -57,11 +66,18 @@ REAL="$IMG/rime-shell" ALIAS="$IMG/apex-shell"   # rime-rename: keep
 H="$WORK/home"; mkdir -p "$H/.local/share/live" "$H/.local/src"
 echo 'ShellRoot {}' > "$H/.local/share/live/shell.qml"
 
-# verdict <function source> <lock_cmd> → "ok" or "fail"
+# A developer's checkout the launcher can be pointed at, and one with no shell.
+mkdir -p "$H/src/rime-shell" "$H/src/empty"
+echo 'ShellRoot {}' > "$H/src/rime-shell/shell.qml"
+
+# verdict <function source> <lock_cmd> → "ok" or "fail". The launcher's
+# override is whatever OVR/OVR_OLD say, never the caller's environment.
 verdict() {
     local conf="$WORK/hypridle.conf"
     printf 'general {\n    lock_cmd = %s\n}\n' "$2" > "$conf"
-    if HOME="$H" SRC_DIR="$REAL" bash -c "set -euo pipefail; $1"'
+    if env -u RIME_SHELL_DIR -u APEX_SHELL_DIR \
+        ${OVR:+RIME_SHELL_DIR="$OVR"} ${OVR_OLD:+APEX_SHELL_DIR="$OVR_OLD"} \
+        HOME="$H" SRC_DIR="$REAL" bash -c "set -euo pipefail; $1"'
        lock_cmd_reaches_shell "$0" >/dev/null' "$conf"; then
         echo ok
     else
@@ -78,8 +94,29 @@ is "the alias alone reaches nothing"                              fail \
    "qs -c $ALIAS ipc call lockscreen lock"
 is "…nor through -p and a shell.qml path"                         fail \
    "qs -p $ALIAS/shell.qml ipc call lockscreen lock"
-is "a copy of the user's own, tilde-spelled, before the alias"    ok \
+is "an old copy of the shell with a shell.qml is not the session's shell" fail \
    "qs -p ~/.local/share/live ipc call lockscreen lock || qs -c $ALIAS ipc call lockscreen lock"
+is "…not even with the image's real path spelled another way after it"    fail \
+   "qs -p ~/.local/share/live ipc call lockscreen lock || qs -c $IMG/./rime-shell ipc call lockscreen lock"
+is "…and it does not stop the image's own call later in the chain"        ok \
+   "qs -p ~/.local/share/live ipc call lockscreen lock || qs -c $ALIAS ipc call lockscreen lock || qs -c $REAL ipc call lockscreen lock"
+is "-p and this image's shell.qml"                                ok \
+   "qs -p $REAL/shell.qml ipc call lockscreen lock"
+is "this image's shell with a trailing slash"                     ok \
+   "qs -c $REAL/ ipc call lockscreen lock"
+OVR="$H/src/rime-shell"
+is "the launcher's override, tilde-spelled in lock_cmd"           ok \
+   "qs -p ~/src/rime-shell ipc call lockscreen lock"
+OVR=""; OVR_OLD="$H/src/rime-shell"
+is "…under its old name"                                          ok \
+   "qs -p ~/src/rime-shell ipc call lockscreen lock"
+OVR_OLD=""
+is "the same checkout without the override is not the session's shell" fail \
+   "qs -p ~/src/rime-shell ipc call lockscreen lock"
+OVR="$H/src/empty"
+is "an override that holds no shell does not count"               fail \
+   "qs -p ~/src/empty ipc call lockscreen lock"
+OVR=""
 is "the developer tree that is not there"                         fail \
    "qs -c ~/.local/src/rime-shell ipc call lockscreen lock"
 is "a path APEX had and this image has not"                       fail \
@@ -90,15 +127,55 @@ is "--path= spelling"                                             ok \
    "qs --path=$REAL ipc call lockscreen lock"
 is "no quickshell call at all: nothing to check"                  ok \
    "loginctl lock-session"
+is "quickshell under its long name, this image's shell"          ok \
+   "quickshell -c $REAL ipc call lockscreen lock"
+is "quickshell under its long name, the alias"                    fail \
+   "/usr/bin/quickshell -c $ALIAS ipc call lockscreen lock"
+is "the subcommand-first form, this image's shell"                ok \
+   "qs ipc -c $REAL call lockscreen lock"
+is "the subcommand-first form, an old copy"                       fail \
+   "qs ipc -p ~/.local/share/live call lockscreen lock"
+is "a quickshell call that names no directory"                    fail \
+   "qs ipc call lockscreen lock"
+is "a program whose path merely contains quickshell"              ok \
+   "/opt/quickshell-tools/lock.sh"
 
-# The one rule the rename added, put back to what it replaced.
-MUT="$(printf '%s\n' "$FN" | sed '/^        case "\$(readlink -f -- "\${p}")\/" in$/,/^        esac$/d')"
+# The rule this replaced, put back: any path with a shell.qml counts.
+MUT="$(printf '%s\n' "$FN" | sed 's/^        for own in "\${SRC_DIR}".*; do$/        [ -s "${p}\/shell.qml" ] \&\& ok=1\n&/')"
 if [ "$MUT" = "$FN" ]; then
-    bad "mutant: the alias rule removed" "the sed changed nothing; the mutant tests nothing"
-elif [ "$(verdict "$MUT" "qs -c $ALIAS ipc call lockscreen lock")" = ok ]; then
-    ok "caught: without the alias rule, a lock_cmd naming only the alias passes"
+    bad "mutant: any shell.qml counts" "the sed changed nothing; the mutant tests nothing"
+elif [ "$(verdict "$MUT" "qs -p ~/.local/share/live ipc call lockscreen lock || qs -c $ALIAS ipc call lockscreen lock")" = ok ]; then
+    ok "caught: with the old rule, the old copy of the shell passes again"
 else
-    bad "mutant: the alias rule removed" "the alias-only lock_cmd still fails; the case does not test the rule"
+    bad "mutant: any shell.qml counts" "the old copy still fails; the case does not test the rule"
+fi
+# Only the short name read, as before.
+MUT4="$(printf '%s\n' "$FN" | sed 's/(qs|quickshell)(\[\[:space:\]\]+ipc)?/qs/')"
+if [ "$MUT4" = "$FN" ]; then
+    bad "mutant: only \`qs -c\` read" "the sed changed nothing; the mutant tests nothing"
+elif [ "$(verdict "$MUT4" "quickshell -c $REAL ipc call lockscreen lock")" = fail ] \
+     && [ "$(verdict "$MUT4" "qs ipc -c $REAL call lockscreen lock")" = fail ]; then
+    ok "caught: reading only \`qs -c\`, a working \`quickshell -c\` or \`qs ipc -c\` call is not seen"
+else
+    bad "mutant: only \`qs -c\` read" "the working calls still pass; the cases do not test it"
+fi
+# A quickshell call with no directory passes when that rule is gone.
+MUT5="$(printf '%s\n' "$FN" | sed '/^        if grep -E .*(qs|quickshell).* >\/dev\/null; then$/,/^        fi$/d')"
+if [ "$MUT5" = "$FN" ]; then
+    bad "mutant: a directory-less quickshell call" "the sed changed nothing; the mutant tests nothing"
+elif [ "$(verdict "$MUT5" "qs ipc call lockscreen lock")" = ok ]; then
+    ok "caught: without the rule, a quickshell call naming no directory passes"
+else
+    bad "mutant: a directory-less quickshell call" "it still fails; the case does not test the rule"
+fi
+# The override must hold a shell.
+MUT3="$(printf '%s\n' "$FN" | sed '/^    \[ -n "\${override}" \] && \[ -s "\${override}\/shell.qml" \] || override=""$/d')"
+if [ "$MUT3" = "$FN" ]; then
+    bad "mutant: the override's shell not checked" "the sed changed nothing; the mutant tests nothing"
+elif [ "$(OVR="$H/src/empty" verdict "$MUT3" "qs -p ~/src/empty ipc call lockscreen lock")" = ok ]; then
+    ok "caught: without the shell check, an empty override counts"
+else
+    bad "mutant: the override's shell not checked" "the empty override still fails; the case does not test the rule"
 fi
 # And the read past the first call.
 MUT2="$(printf '%s\n' "$FN" | sed 's/^\(    cmd="\$(sed -n .*\)$/\1\n    cmd="${cmd%%||*}"/')"

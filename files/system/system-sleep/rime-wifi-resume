@@ -89,13 +89,35 @@ done
 [ -n "${gw:-}" ] || { log "no default route on $dev after resume; leaving it alone"; exit 0; }
 
 # Three packets is enough to tell "wedged" from "fine": the failure mode loses
-# a third to two thirds of them, and a healthy link loses none.
+# a third to two thirds of them, and a healthy link loses none. ping exits 0 on
+# any reply, so this reloads only when all three are lost.
 if ping -I "$dev" -c 3 -W 2 -q "$gw" >/dev/null 2>&1; then
     log "link to $gw on $dev is healthy after resume; no repair needed"
     exit 0
 fi
 
-log "link to $gw on $dev is failing after resume; reloading mt7925e"
+# No ping reply. That is also what a working link reads as on a network whose
+# gateway drops ICMP, which guest, school and enterprise networks commonly do:
+# 21 days of one laptop's journal had every resume on two such networks judged
+# "failing" (11 of 11 reloads, each about 10 s without Wi-Fi), never "healthy".
+# A gateway has to answer ARP or nothing on the network works, so ask it that
+# way. A healthy link answers every request. The wedged card was measured losing
+# a third to two thirds of its pings, and nothing exempts ARP replies from that,
+# so all three must be answered. At two thirds loss the ping alone catches the
+# fault on 30% of resumes; "healthy on any one ARP reply" would cut that to 9%,
+# "all three" keeps it at 29%. Requests stop at the first miss: a dead link
+# costs 1 s more than before, an ICMP-dropping one about 10 ms per request.
+arp=0
+for _ in 1 2 3; do
+    arping -q -c 1 -w 1 -I "$dev" "$gw" >/dev/null 2>&1 || break
+    arp=$((arp + 1))
+done
+if [ "$arp" -eq 3 ]; then
+    log "gateway $gw on $dev does not answer ping but answered 3 of 3 ARP requests; no repair needed"
+    exit 0
+fi
+
+log "link to $gw on $dev is failing after resume (no ping reply, $arp of 3 ARP replies); reloading mt7925e"
 nmcli radio wifi off >/dev/null 2>&1
 sleep 2
 modprobe -r mt7925e mt7925_common mt792x_lib mt76_connac_lib mt76 >/dev/null 2>&1

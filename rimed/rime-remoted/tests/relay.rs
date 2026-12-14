@@ -94,6 +94,9 @@ struct Relay {
     /// fast as it can: a slow uplink between two computers, set by
     /// [`Relay::throttle_guest_to_host`].
     throttle: Arc<AtomicU64>,
+    /// An HTTP status every HOST dial is refused with, 0 for none: a relay
+    /// over its quota, set by [`Relay::refuse_hosts_with`].
+    refuse_hosts: Arc<AtomicU64>,
 }
 
 impl Relay {
@@ -137,6 +140,7 @@ impl Relay {
                 cut: Arc::new(Mutex::new(Vec::new())),
                 external: Some(url),
                 throttle: Arc::new(AtomicU64::new(0)),
+                refuse_hosts: Arc::new(AtomicU64::new(0)),
             };
         }
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
@@ -148,18 +152,21 @@ impl Relay {
         let recorder = Arc::clone(&seen);
         let holder = Arc::clone(&cut);
         let pace = Arc::clone(&throttle);
+        let refuse_hosts = Arc::new(AtomicU64::new(0));
+        let refusing = Arc::clone(&refuse_hosts);
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let rooms = Arc::clone(&rooms);
                 let recorder = Arc::clone(&recorder);
                 let holder = Arc::clone(&holder);
                 let pace = Arc::clone(&pace);
+                let refusing = Arc::clone(&refusing);
                 std::thread::spawn(move || {
-                    let _ = serve(stream, rooms, recorder, holder, pace);
+                    let _ = serve(stream, rooms, recorder, holder, pace, refusing);
                 });
             }
         });
-        Relay { host: "127.0.0.1".into(), port, seen, cut, external: None, throttle }
+        Relay { host: "127.0.0.1".into(), port, seen, cut, external: None, throttle, refuse_hosts }
     }
 
     fn url(&self) -> String {
@@ -241,6 +248,17 @@ impl Relay {
         self.throttle.store(bytes_per_second, Ordering::SeqCst);
     }
 
+    /// Refuse every host dial from now on with `status` (0: stop refusing),
+    /// the way a relay over its quota does. Guests are served as before.
+    fn refuse_hosts_with(&self, status: u16) {
+        assert!(
+            !self.is_external(),
+            "refusing on demand is the double's own — the test should have skipped \
+             in external mode"
+        );
+        self.refuse_hosts.store(u64::from(status), Ordering::SeqCst);
+    }
+
     /// Drop every connection the relay holds, the way a network change does:
     /// no close frame, no warning, a socket that simply stops being there.
     fn cut_everything(&self) {
@@ -268,6 +286,7 @@ fn serve(
     seen: Arc<Mutex<Observed>>,
     cut: Arc<Mutex<Vec<TcpStream>>>,
     throttle: Arc<AtomicU64>,
+    refuse_hosts: Arc<AtomicU64>,
 ) -> std::io::Result<()> {
     if let Ok(s) = stream.try_clone() {
         cut.lock().expect("cut").push(s);
@@ -331,6 +350,15 @@ fn serve(
     // The room decision happens BEFORE the upgrade, so a refusal is an HTTP
     // status the client can read rather than a close frame it has to guess at.
     match role {
+        Role::Host if refuse_hosts.load(Ordering::SeqCst) != 0 => {
+            let code = refuse_hosts.load(Ordering::SeqCst) as u16;
+            let why = match code {
+                429 => "Too Many Requests",
+                503 => "Service Unavailable",
+                _ => "Internal Server Error",
+            };
+            refuse(&mut stream, code, why)
+        }
         Role::Host => {
             // The check and the claim are ONE critical section, and the claim
             // comes before the 101: otherwise a second host that dials the
@@ -570,6 +598,8 @@ struct Harness {
     /// Whether the daemon waits on `relay` (false when `start_on` pointed it
     /// at another harness's, which that harness then sees).
     on_own_relay: bool,
+    /// Whether its relay refuses every host, so nothing ever parks.
+    refusing: bool,
 }
 
 impl Drop for Harness {
@@ -597,9 +627,22 @@ impl Harness {
     /// [`Harness::start_on`], with the daemon measuring its connections
     /// every `ping` instead of every 100 ms.
     fn start_pinging(tag: &str, relay_url: Option<&str>, ping: Duration) -> Option<Harness> {
+        Harness::start_full(tag, relay_url, ping, 0)
+    }
+
+    /// [`Harness::start`], against a relay that refuses every host dial with
+    /// `status` from before the daemon starts.
+    fn start_refused(tag: &str, status: u16) -> Option<Harness> {
+        Harness::start_full(tag, None, Duration::from_millis(100), status)
+    }
+
+    fn start_full(tag: &str, relay_url: Option<&str>, ping: Duration, refuse_hosts: u16) -> Option<Harness> {
         // The relay comes up first, so the daemon's very first dial succeeds
         // and the suite is not measuring the backoff.
         let relay = Relay::start();
+        if refuse_hosts != 0 {
+            relay.refuse_hosts_with(refuse_hosts);
+        }
         let on_own_relay = relay_url.is_none();
         let relay_url = relay_url.map(str::to_string).unwrap_or_else(|| relay.url());
 
@@ -662,6 +705,7 @@ impl Harness {
             port: 0,
             relay,
             on_own_relay,
+            refusing: refuse_hosts != 0,
         };
         let within = Duration::from_secs(20);
         match common::remoted_port(&mut h.remoted, &h.remoted_socket, &log, within) {
@@ -683,8 +727,9 @@ impl Harness {
             // And the relay leg: the desktop has to have dialled out and be
             // waiting before a device can be joined to it. Waiting for this
             // rather than sleeping is what makes the suite deterministic.
-            if up && !self.on_own_relay {
-                // Another harness's relay: that harness waits for it.
+            if up && (!self.on_own_relay || self.refusing) {
+                // Another harness's relay: that harness waits for it. Or a
+                // relay that refuses every host: nothing will ever park.
                 return true;
             }
             if up {
@@ -1469,6 +1514,55 @@ fn the_desktop_measures_the_connection_and_a_device_cannot_invent_the_answer() {
     assert!(
         quiet_entry["rtt_ms"].is_null(),
         "a device that answered nothing was given a round trip: {quiet_entry}"
+    );
+}
+
+#[test]
+fn a_relay_answering_too_many_requests_is_not_redialled_every_ten_seconds() {
+    if std::env::var_os("RIME_RELAY_URL").is_some() {
+        eprintln!(
+            "SKIP-EXTERNAL: a_relay_answering_too_many_requests_is_not_redialled_every_ten_seconds: \
+             needs the double to refuse every host"
+        );
+        return;
+    }
+    // Two laptops' journals: a relay over its quota answered 429 (and 500)
+    // for twelve hours at a time, and each daemon dialled it every 10 s
+    // regardless, 8,640 times a day. Against a relay that refuses every host
+    // with 429, the old loop dialled at 0, 2, 6, 14 and 24 s: five times
+    // inside this test's window. Now a 429 is waited out for five minutes.
+    let Some(h) = Harness::start_refused("busy", 429) else {
+        eprintln!("SKIP: the daemons did not come up in this environment");
+        return;
+    };
+    // A pairing code on screen: the machine must be reachable through the
+    // relay now, so it dials at once whatever the backoff says.
+    let Some(_offer) = h.offer() else { return };
+    let opened = Instant::now();
+    let deadline = opened + Duration::from_secs(5);
+    while h.relay.seen().refusals.is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        !h.relay.seen().refusals.is_empty(),
+        "the machine did not dial the relay within 5 s of a pairing code opening"
+    );
+    std::thread::sleep(Duration::from_secs(25).saturating_sub(opened.elapsed()));
+    let refusals = h.relay.seen().refusals.clone();
+    eprintln!("dials refused in 25 s after the code opened: {}", refusals.len());
+    assert!(refusals.iter().all(|c| *c == 429), "{refusals:?}");
+    assert!(
+        refusals.len() <= 2,
+        "the relay was dialled {} times in 25 s while it answered 429: {refusals:?}",
+        refusals.len()
+    );
+    // And the journal says when the next attempt really is.
+    let log = h.log();
+    assert!(!log.contains("retrying every"), "{log}");
+    assert!(
+        log.lines().any(|l| l.contains("429 Too Many Requests")
+            && (l.ends_with("retrying in 5 min") || l.ends_with("retrying in 6 min"))),
+        "no line gave the real wait after a 429: {log}"
     );
 }
 

@@ -44,7 +44,17 @@
 // are still there — see `waiting()`.
 
 import { DurableObject } from "cloudflare:workers";
-import { NOTICE, UPGRADES_PER_MINUTE, decide, frameVerdict, refusal, roomHasSpace, target } from "./room.js";
+import {
+  NOTICE,
+  RATE_LIMIT_RETRY_AFTER_S,
+  UNAVAILABLE_RETRY_AFTER_S,
+  UPGRADES_PER_MINUTE,
+  decide,
+  frameVerdict,
+  refusal,
+  roomHasSpace,
+  target,
+} from "./room.js";
 
 export default {
   /**
@@ -80,14 +90,30 @@ export default {
       const key = request.headers.get("cf-connecting-ip") ?? "unknown";
       const { success } = await env.RATE_LIMIT.limit({ key });
       if (!success) {
-        const r = refusal(429, `more than ${UPGRADES_PER_MINUTE} connections a minute from one address`);
+        const r = refusal(
+          429,
+          `more than ${UPGRADES_PER_MINUTE} connections a minute from one address`,
+          RATE_LIMIT_RETRY_AFTER_S,
+        );
         return new Response(r.body, { status: r.status, headers: r.headers });
       }
     }
 
     // One object per rendezvous id, addressed by name. Deterministic, so both
     // ends reach the same one without anything being stored anywhere.
-    return env.ROOM.getByName(asked.rendezvous).fetch(request);
+    //
+    // A failure to reach the object (an overloaded or reset object, or the
+    // account's Durable Object limits) is "try later", not a bug in the
+    // request: answered as a 503 with Retry-After instead of escaping as an
+    // uncaught exception, which the platform turns into a bare 500 that a
+    // client cannot tell from anything else.
+    try {
+      return await env.ROOM.getByName(asked.rendezvous).fetch(request);
+    } catch (e) {
+      console.error(`the room could not be reached: ${e}`);
+      const r = refusal(503, "the relay cannot take this connection right now", UNAVAILABLE_RETRY_AFTER_S);
+      return new Response(r.body, { status: r.status, headers: r.headers });
+    }
   },
 };
 
@@ -144,7 +170,7 @@ export class RelayRoom extends DurableObject {
     // A cap on live sockets per rendezvous, so one id cannot pin an unbounded
     // number of them in this object (MAX_SOCKETS_PER_ROOM in room.js).
     if (!roomHasSpace(this.ctx.getWebSockets().filter(isOpen).length)) {
-      const r = refusal(503, "this rendezvous has too many connections");
+      const r = refusal(503, "this rendezvous has too many connections", RATE_LIMIT_RETRY_AFTER_S);
       return new Response(r.body, { status: r.status, headers: r.headers });
     }
     const verdict = decide(asked.role, this.waiting() !== null);

@@ -327,8 +327,9 @@ busctl call --expect-reply=no org.rimeos.Rimed1 /org/rimeos/Rimed1 org.rimeos.Ri
 
 **Hyprland.** `rime ui hypr-boost` (started by `rime/session.lua`) follows
 Hyprland's event socket and asks for 500 ms on `openwindow`, `closewindow`,
-`workspace`/`workspacev2`, `activespecial`, `fullscreen` and `movewindow`, at
-most once per 100 ms, fire-and-forget. Those events arrive as the animation
+`workspace`/`workspacev2`, `activespecial`, `fullscreen`, `movewindow` and
+`openlayer`/`closelayer` (any layer surface mapping or unmapping, which is how
+every Shell panel opens and closes), at most once per 100 ms, fire-and-forget. Those events arrive as the animation
 starts; the Shell's call on the input event is the one that lands before the
 first frame.
 

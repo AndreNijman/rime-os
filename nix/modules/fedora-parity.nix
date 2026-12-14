@@ -279,6 +279,9 @@ in
       # bluez's mpris-proxy runs in every Rime session on Fedora (globally enabled user unit; active on katana):
       # a Bluetooth headset's play/pause/next buttons reach the Shell's media controls through it.
       systemd.user.services.mpris-proxy.wantedBy = [ "default.target" ];
+      # It once held a shutdown for 45 s on SIGTERM and stops in milliseconds otherwise
+      # (bootc: files/system/units/10-rime-mpris-proxy-stop.conf).
+      systemd.user.services.mpris-proxy.serviceConfig.TimeoutStopSec = "5s";
     })
   ]);
 }

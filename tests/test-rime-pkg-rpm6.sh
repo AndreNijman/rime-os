@@ -596,6 +596,36 @@ if [ "$rc" = 0 ] && [ "$(cd /c4 && ls)" = "$(cd "$RPM_CACHE" && ls -A)" ]; then
 else
     bad "a build of another set prunes the cache to that set" "rc=$rc cache: $(ls -A "$RPM_CACHE" | tr '\n' ' ')"
 fi
+
+# ── a local repository in the set, against the real dnf5 ───────────────────
+# twin_pass resolves through a repository it writes itself (--repofrompath, the
+# image's 32-bit twins from Koji). dnf5's --url prints no line for a package
+# that resolves from there, so download_set, which refuses any file its listing
+# did not name, refused every twin: "the repositories changed during the
+# download (<twin> was not in the resolved set)", on every try. rimesys stands
+# in for a twin, htop and its dependency come from Fedora's repositories.
+rm -rf /twd /tws; mkdir -p /twd /tws
+cp "$f_sys" /twd/
+if twin_repo_index /twd; then
+    mapfile -t trepo < <(twin_repo_args /twd)
+    listed=$(dnf5 -q download --resolve "${trepo[@]}" --url rimesys htop 2>/dev/null)
+    if [[ "$listed" == *htop-* && "$listed" != *rimesys* ]]; then
+        ok "real dnf5: --url names no package that resolves from a local repository"
+    else
+        bad "real dnf5: --url names no package that resolves from a local repository" "listing: $(printf '%s' "$listed" | tr '\n' ' ')"
+    fi
+    out=$( (download_set /tws "$RPM_CACHE" -y download --resolve --destdir /tws "${trepo[@]}" rimesys htop; \
+            echo "rc=$? FETCHED=${RPM_FETCHED[*]:-} REFUSED=${RPM_SET_REFUSED:-}") 2>&1 )
+    if [[ "$out" == *"rc=0 FETCHED="*rimesys-1.0.rpm* ]] && cmp -s "$f_sys" /tws/rimesys-1.0.rpm \
+       && compgen -G '/tws/htop-*.rpm' >/dev/null; then
+        ok "real dnf5: a package from a local repository is part of the downloaded set, with the cache on"
+    else
+        bad "real dnf5: a package from a local repository is part of the downloaded set, with the cache on" "$(printf '%s' "$out" | tail -2 | tr '\n' ' ')"
+    fi
+    twin_repo_forget
+else
+    bad "real dnf5: a local repository for the twin case" "twin_repo_index failed"
+fi
 echo PROBE_DONE
 PROBE_EOF
 

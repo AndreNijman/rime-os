@@ -256,7 +256,7 @@ esp_candidates() {
 # 3. Otherwise the only ESP on that disk that holds MokManager.
 # Anything else is ambiguous, and this does nothing rather than guess.
 mount_esp() {  # $1 = mount point to use; prints the ESP directory to use
-  local mp="$1" bootuuid dev hit="" with_mm=() probe
+  local mp="$1" bootuuid dev hit="" with_mm=() unread=() probe err
   if mountpoint -q "$P/boot/efi" 2>/dev/null && [ -f "$P/boot/efi/$MOKMANAGER_REL" ]; then
     printf '%s\n' "$P/boot/efi"
     return 0
@@ -266,7 +266,14 @@ mount_esp() {  # $1 = mount point to use; prints the ESP directory to use
   mkdir -p "$probe" || return 1
   while read -r dev; do
     [ -n "$dev" ] || continue
-    mount -o ro "$dev" "$probe" 2>/dev/null || continue
+    # A read-only probe of an ESP that is mounted read-write elsewhere fails
+    # ("would change RO state"), most likely what happened on a test machine
+    # while bootloader-update.service ran. Say so instead of counting it as
+    # no ESP.
+    if ! err=$(mount -o ro "$dev" "$probe" 2>&1); then
+      unread+=("$dev (${err//$'\n'/ })")
+      continue
+    fi
     if [ -f "$probe/$MOKMANAGER_REL" ]; then
       with_mm+=("$dev")
       if [ -n "$bootuuid" ] && grep -qiF "$bootuuid" "$probe/EFI/fedora/bootuuid.cfg" 2>/dev/null; then
@@ -280,6 +287,12 @@ mount_esp() {  # $1 = mount point to use; prints the ESP directory to use
   if [ -z "$hit" ]; then
     if [ "${#with_mm[@]}" = 1 ]; then
       hit="${with_mm[0]}"
+    elif [ "${#with_mm[@]}" = 0 ] && [ "${#unread[@]}" -gt 0 ]; then
+      log "could not read the ESP on the /boot disk to look for MokManager: ${unread[*]}"
+      return 1
+    elif [ "${#with_mm[@]}" = 0 ]; then
+      log "no ESP on the /boot disk holds MokManager ($MOKMANAGER_REL)"
+      return 1
     else
       log "found ${#with_mm[@]} ESPs with MokManager on the /boot disk and none names /boot ($bootuuid): not choosing"
       return 1
@@ -299,7 +312,7 @@ booted_loader() {  # the LoaderInfo string ("GRUB 2.12", "systemd-boot 258.x"), 
 }
 
 cmd_ensure() {
-  local kstate want esp="" mp rc=0 remounted=0
+  local kstate want esp="" mp remounted=0
   if [ ! -d "$P/sys/firmware/efi" ]; then
     log "not booted with UEFI: nothing to do"; return 0
   fi
@@ -341,22 +354,33 @@ cmd_ensure() {
       remounted=1 ;;
   esac
   mp="$P/run/rime-secureboot-key/esp"
+  local esp_ok=1 block_ok=1
   if ! esp=$(mount_esp "$mp"); then
-    rc=1
+    esp_ok=0
   fi
-  if [ "$rc" = 0 ]; then
-    place_cert "$esp" "$CERT_SRC" || rc=1
+  if [ "$esp_ok" = 1 ]; then
+    place_cert "$esp" "$CERT_SRC" || esp_ok=0
   fi
   # The menu entry is written even when the ESP half failed: its own text
   # says what to do when it cannot find the key file.
-  place_block "$P/boot" || rc=1
+  place_block "$P/boot" || block_ok=0
   [ "$esp" = "$mp" ] && umount "$mp" 2>/dev/null
   [ "$remounted" = 1 ] && mount -o remount,ro "$P/boot" 2>/dev/null
-  if [ "$rc" = 0 ]; then
+  # One closing line that says what is and is not in place, so the lines
+  # above (a menu entry written, an ESP not found) do not read as a
+  # contradiction when the unit fails.
+  if [ "$esp_ok" = 1 ] && [ "$block_ok" = 1 ]; then
     mkdir -p "$STATE_DIR" && printf '%s\n' "$want" >"$STATE_DIR/stamp"
     log "the Secure Boot key entry is in place"
+    return 0
+  elif [ "$block_ok" = 1 ]; then
+    log "the boot menu entry is in place, but the key file is not on the ESP; trying again at the next boot"
+  elif [ "$esp_ok" = 1 ]; then
+    log "the key file is on the ESP, but the boot menu entry could not be written; trying again at the next boot"
+  else
+    log "neither the key file nor the boot menu entry could be put in place; trying again at the next boot"
   fi
-  return "$rc"
+  return 1
 }
 
 cmd_place() {

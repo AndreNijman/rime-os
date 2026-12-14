@@ -112,7 +112,8 @@ wave-1 key `hostlayer`), not to the NixOS defaults:
 
 - `/etc/udev/rules.d/60-bfq-nvme.rules` (NVMe → bfq)
 - `/etc/udev/rules.d/99-dualsense-touchpad.rules`
-- `/etc/sysctl.d/90-desktop-writeback.conf` (`vm.dirty_bytes` 1 GiB, `vm.dirty_background_bytes` 256 MiB)
+- `/etc/sysctl.d/90-desktop-writeback.conf` (`vm.dirty_bytes` 1 GiB, `vm.dirty_background_bytes` 256 MiB; since
+  2026-12 the bootc image ships the same values in `/usr/lib/sysctl.d/90-rime-desktop-writeback.conf`)
 
 `vm.swappiness = 100` and `vm.page-cluster = 0` on katana appear in no `sysctl.d` file there: they are the CachyOS
 kernel tree's own defaults (`mm/vmscan.c`: `int vm_swappiness = 100;` under `#ifdef CONFIG_CACHY`, `mm/swap.c`

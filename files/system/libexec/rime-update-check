@@ -34,6 +34,8 @@
 #  * It never downloads or stages an update. That is `sudo rime update`.
 #  * It never reports "available" on a guess. An unreachable registry, a bootc
 #    failure or output it does not recognise leaves the previous answer alone.
+#    A registry it could not connect to at all (no network yet) exits 75, which
+#    the unit retries a few minutes later; anything else exits 0.
 #  * It reports "none" while an update is already staged: the user has done
 #    their part and needs a reboot, not a reminder to update.
 # ─────────────────────────────────────────────────────────────────────────────
@@ -166,7 +168,19 @@ if printf '%s' "$status" | grep -Eq '"staged"[[:space:]]*:[[:space:]]*\{'; then
     exit 0
 fi
 
-out="$("$BOOTC" upgrade --check 2>&1)" || { log "bootc upgrade --check failed; keeping the last answer"; exit 0; }
+if ! out="$("$BOOTC" upgrade --check 2>&1)"; then
+    # The registry was never reached: no DNS answer, no route, no connection
+    # (Go's net package, which bootc's image fetch goes through, words each of
+    # these "dial tcp …"). That is "not now", not an answer: exit 75 and the
+    # unit runs this again minutes later (RestartForceExitStatus=75). Every
+    # other failure keeps the last answer until the next timer run, as before.
+    if [[ "$out" == *"dial tcp"* ]]; then
+        log "could not reach the registry ($(printf '%s\n' "$out" | tail -n 1)); trying again in a few minutes"
+        exit 75
+    fi
+    log "bootc upgrade --check failed; keeping the last answer"
+    exit 0
+fi
 
 if printf '%s\n' "$out" | grep '^No changes in:' >/dev/null; then
     write_state none

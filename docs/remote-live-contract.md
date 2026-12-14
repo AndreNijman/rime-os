@@ -223,8 +223,11 @@ features". `lan` is the current list of addresses this machine listens on
   and only pings sent after the last sign of life count as missed: a pong
   queued behind a file the device is sending is late, not missing.
 - Relay waiting socket: a read deadline (no frame for 75 s despite 30 s pings →
-  re-dial); re-dial backoff capped at **10 s** (was 60); a `409` meaning "a host
-  is already waiting" is not counted as a failure.
+  re-dial); re-dial backoff capped at **10 s** (was 60) for a dial that never
+  reached the relay (TCP, DNS, TLS); a dial the relay refused backs off from
+  10 s to **15 min** (a `429` at least 5 min; `Retry-After` on a `429` or `503`
+  honoured up to 1 h), and opening a pairing code cuts the wait short; a `409`
+  meaning "a host is already waiting" is not counted as a failure.
 
 ### 2.3 `nex`: the agent harness, through the same pairing
 

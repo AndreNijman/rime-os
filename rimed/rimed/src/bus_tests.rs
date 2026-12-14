@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rimed_core::gpu::MockNvidiaSmi;
 use rimed_core::syswriter::MockWriter;
@@ -425,7 +425,7 @@ async fn an_ac_change_is_announced_and_holds_keep_the_tier() {
     let mut ch = props_stream(&c, ppd::PATH).await;
     let mut degraded = String::new();
     set_ac(&r.sys, false);
-    crate::ac_tick(&r.ctx, &r.rimed, &mut degraded).await;
+    crate::ac_tick(&r.ctx, &r.rimed, &mut degraded, &mut crate::AcSettle::new(Duration::ZERO), Instant::now()).await;
     assert_eq!(r.ctx.state.lock().await.tier, Tier::PowerSaver);
     assert!(
         saw_change(&mut ch, ppd::NAME, "ActiveProfile", Value::from("power-saver")).await,
@@ -434,7 +434,7 @@ async fn an_ac_change_is_announced_and_holds_keep_the_tier() {
     // A hold keeps the tier through an AC change, and its release lands on what auto-switch wants then.
     let cookie = hold(&c, "performance", "org.example.Build").await.unwrap();
     set_ac(&r.sys, true);
-    crate::ac_tick(&r.ctx, &r.rimed, &mut degraded).await;
+    crate::ac_tick(&r.ctx, &r.rimed, &mut degraded, &mut crate::AcSettle::new(Duration::ZERO), Instant::now()).await;
     assert_eq!(active(&c).await, "performance");
     c.call_method(Some(ppd::NAME), ppd::PATH, Some(ppd::NAME), "ReleaseProfile", &(cookie)).await.unwrap();
     assert_eq!(active(&c).await, "balanced", "the AC default, not the tier before the hold");
@@ -443,8 +443,62 @@ async fn an_ac_change_is_announced_and_holds_keep_the_tier() {
     let d = r.sys.join("bus/platform/devices/thinkpad_acpi");
     std::fs::create_dir_all(&d).unwrap();
     std::fs::write(d.join("dytc_lapmode"), "1\n").unwrap();
-    crate::ac_tick(&r.ctx, &r.rimed, &mut degraded).await;
+    crate::ac_tick(&r.ctx, &r.rimed, &mut degraded, &mut crate::AcSettle::new(Duration::ZERO), Instant::now()).await;
     assert!(saw_change(&mut ch, ppd::NAME, "PerformanceDegraded", Value::from("lap-detected")).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unplug_shorter_than_the_settle_time_keeps_the_tier() {
+    // 46 of 77 unplugs on one laptop had AC back within 10 s; each flipped the tier down and up.
+    let r = rig("blip").await;
+    let mut degraded = String::new();
+    let mut settle = crate::AcSettle::new(crate::AC_UNPLUG_SETTLE);
+    let secs = Duration::from_secs;
+    let tier = || async { r.ctx.state.lock().await.tier };
+    let t0 = Instant::now();
+    set_ac(&r.sys, false);
+    crate::ac_tick(&r.ctx, &r.rimed, &mut degraded, &mut settle, t0).await;
+    assert!(!r.ctx.state.lock().await.on_ac, "OnAcPower follows the plug at once");
+    assert_eq!(tier().await, Tier::Balanced, "the tier waits out the settle time");
+    crate::ac_tick(&r.ctx, &r.rimed, &mut degraded, &mut settle, t0 + secs(8)).await;
+    assert_eq!(tier().await, Tier::Balanced, "8 s in, still waiting");
+    set_ac(&r.sys, true);
+    crate::ac_tick(&r.ctx, &r.rimed, &mut degraded, &mut settle, t0 + secs(9)).await;
+    assert_eq!(tier().await, Tier::Balanced, "AC back at 9 s: the tier never moved");
+    assert!(settle.off_since.is_none(), "and the unplug is forgotten");
+    crate::ac_tick(&r.ctx, &r.rimed, &mut degraded, &mut settle, t0 + secs(30)).await;
+    assert_eq!(tier().await, Tier::Balanced, "nothing switches later either");
+
+    // A real unplug: the battery tier at the settle time, not before.
+    let t1 = t0 + secs(60);
+    set_ac(&r.sys, false);
+    crate::ac_tick(&r.ctx, &r.rimed, &mut degraded, &mut settle, t1).await;
+    crate::ac_tick(&r.ctx, &r.rimed, &mut degraded, &mut settle, t1 + secs(9)).await;
+    assert_eq!(tier().await, Tier::Balanced, "9 s after a real unplug: not yet");
+    crate::ac_tick(&r.ctx, &r.rimed, &mut degraded, &mut settle, t1 + crate::AC_UNPLUG_SETTLE).await;
+    assert_eq!(tier().await, Tier::PowerSaver, "10 s after: the battery tier");
+    assert!(settle.off_since.is_none());
+    crate::ac_tick(&r.ctx, &r.rimed, &mut degraded, &mut settle, t1 + secs(20)).await;
+    assert_eq!(tier().await, Tier::PowerSaver, "applied once, then left alone");
+
+    // Plugging in is not delayed.
+    set_ac(&r.sys, true);
+    crate::ac_tick(&r.ctx, &r.rimed, &mut degraded, &mut settle, t1 + secs(21)).await;
+    assert_eq!(tier().await, Tier::Balanced, "the AC tier on the first tick after plugging in");
+
+    // A tier picked during a blip (on battery, so it is the battery pick) does not outlive it:
+    // AC back inside the settle time applies the AC tier.
+    let c = client(&r.bus).await;
+    let t2 = t1 + secs(60);
+    set_ac(&r.sys, false);
+    crate::ac_tick(&r.ctx, &r.rimed, &mut degraded, &mut settle, t2).await;
+    c.call_method(Some(RIMED), RIMED_PATH, Some("org.rimeos.Rimed1.Power"), "SetTier", &("power-saver"))
+        .await
+        .unwrap();
+    assert_eq!(tier().await, Tier::PowerSaver, "the pick applies at once");
+    set_ac(&r.sys, true);
+    crate::ac_tick(&r.ctx, &r.rimed, &mut degraded, &mut settle, t2 + secs(5)).await;
+    assert_eq!(tier().await, Tier::Balanced, "AC back: the AC tier, not the battery pick");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -597,10 +651,10 @@ async fn a_choice_drops_the_holds_and_is_kept_and_a_release_that_changes_nothing
     // An AC change and back: auto-switch follows the choice, not the profile's AC default.
     let mut degraded = String::new();
     set_ac(&r.sys, false);
-    crate::ac_tick(&r.ctx, &r.rimed, &mut degraded).await;
+    crate::ac_tick(&r.ctx, &r.rimed, &mut degraded, &mut crate::AcSettle::new(Duration::ZERO), Instant::now()).await;
     assert_eq!(active(&c).await, "power-saver", "the profile's battery tier");
     set_ac(&r.sys, true);
-    crate::ac_tick(&r.ctx, &r.rimed, &mut degraded).await;
+    crate::ac_tick(&r.ctx, &r.rimed, &mut degraded, &mut crate::AcSettle::new(Duration::ZERO), Instant::now()).await;
     assert_eq!(active(&c).await, "performance", "the user's AC choice");
 }
 

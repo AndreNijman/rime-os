@@ -918,5 +918,365 @@ kb_seed() {  # $1 layout, $2 variant -> prints "layout|variant"
     && ok "a layout xkbcommon cannot build falls back to us" \
     || bad "a layout xkbcommon cannot build falls back to us ($(kb_seed xx ''))"
 
+section "hypridle.conf: a kept copy must lock this session"
+# The managed-copy block, cut from the shipped script with the helpers defined
+# inside it, and run against throwaway HOMEs and shell trees. The paths in the
+# fixtures live under the work directory, so whether this machine has a
+# /usr/share/rime-shell (or an old alias) changes nothing.
+IB="${WORK}/hypridle-block.sh"
+sed -n '/^# ── hypridle: the IMAGE copy is authoritative/,/^fi$/p' "$SRC" > "$IB"
+grep -q 'hypridle_replace_unreachable "' "$IB" && grep -q '^lock_cmd_reaches_shell() {$' "$IB" \
+    || { printf 'could not extract the hypridle block\n' >&2; exit 1; }
+I="${WORK}/idle"; mkdir -p "$I"
+LIVE_REL=".local/share/apex-shell-live"   # rime-rename: keep — where an old copy of the shell sat in a home
+
+# The shell's hypridle.conf: "dim" = the Shell that dims through its own IPC,
+# "old" = the brightnessctl pair it replaced. @S@ is the shell's directory.
+idle_image() {  # $1 dim|old
+    printf '%s\n' '# rime-shell idle daemon config (hypridle).' \
+        'general {' \
+        '    lock_cmd = qs -c @S@ ipc call lockscreen lock' \
+        '    before_sleep_cmd = loginctl lock-session' \
+        '    after_sleep_cmd = @S@/src/scripts/DpmsControl.sh on' \
+        '}' 'listener {' '    timeout = 300'
+    if [ "$1" = dim ]; then
+        printf '%s\n' '    on-timeout = qs -c @S@ ipc call idle dim' \
+                      '    on-resume = qs -c @S@ ipc call idle wake'
+    else
+        printf '%s\n' '    on-timeout = brightnessctl -s set 10%' '    on-resume = brightnessctl -r'
+    fi
+    printf '%s\n' '}' 'listener {' '    timeout = 330' '    on-timeout = loginctl lock-session' '}' \
+        'listener {' '    timeout = 360' \
+        '    on-timeout = @S@/src/scripts/DpmsControl.sh off; qs -c @S@ ipc call idle screenOff' \
+        '    on-resume = @S@/src/scripts/DpmsControl.sh on; qs -c @S@ ipc call idle wake' '}' \
+        'listener {' '    timeout = 900' '    on-timeout = loginctl suspend' '}'
+}
+mk_shell() {  # $1 directory, $2 dim|old
+    mkdir -p "$1/src/config" "$1/src/scripts"
+    echo 'ShellRoot {}' > "$1/shell.qml"
+    printf '#!/bin/sh\n' > "$1/src/scripts/DpmsControl.sh"
+    idle_image "$2" | sed "s#@S@#$1#g" > "$1/src/config/hypridle.conf"
+}
+# The copy a machine moved from the bootc edition kept: an older image's
+# managed copy plus the rename's chain, with an old copy of the shell first.
+# $1 = home, $2 = where that image kept the shell, $3 = the renamed shell path.
+legacy_idle() {
+    printf '%s\n' '# MANAGED COPY of the old shell'"'"'s hypridle.conf' \
+        'general {' \
+        "    lock_cmd = qs -p $1/$LIVE_REL ipc call lockscreen lock || qs -c $2 ipc call lockscreen lock || qs -c $3 ipc call lockscreen lock" \
+        '    before_sleep_cmd = loginctl lock-session' \
+        '    inhibit_sleep = 3' \
+        "    after_sleep_cmd = $2/src/scripts/DpmsControl.sh on" \
+        '}' 'listener {' '    timeout = 300' \
+        '    on-timeout = brightnessctl -s set 10%' '    on-resume = brightnessctl -r' '}' \
+        'listener {' '    timeout = 330' '    on-timeout = loginctl lock-session' '}' \
+        'listener {' '    timeout = 360' \
+        "    on-timeout = $2/src/scripts/DpmsControl.sh off" \
+        "    on-resume = $2/src/scripts/DpmsControl.sh on" '}' \
+        'listener {' '    timeout = 900' '    on-timeout = loginctl suspend' '}'
+}  # rime-rename: keep — the function writes the pre-rename names a real copy holds
+# One login's run of the block: stdout to <home>.out, stderr to <home>.err.
+# EXTRA_PATH puts stubs first.
+run_idle() {  # $1 home, $2 shell dir, [$3 block]
+    env -u XDG_STATE_HOME -u RIME_SHELL_DIR -u APEX_SHELL_DIR \
+        HOME="$1" SRC_DIR="$2" PATH="${EXTRA_PATH:+${EXTRA_PATH}:}$PATH" \
+        bash -c 'set -euo pipefail; log() { printf "[rime-shell-firstrun] %s\n" "$*"; }; source "$1"' \
+        -- "${3:-$IB}" > "$1.out" 2> "$1.err"
+}
+saves() { find "$1/.config/hypr" -maxdepth 1 -name 'hypridle.conf.rime-saved-*' | sort; }
+nsaves() { saves "$1" | grep -c . || true; }
+stamp_of() { tr -d '[:space:]' 2>/dev/null < "$1/.local/state/rime/hypridle.conf.sha256"; }
+sum_of() { sha256sum "$1" | cut -d' ' -f1; }
+
+S="${I}/sys/share/rime-shell"; mk_shell "$S" dim
+OLD="${I}/sys/share/apex-shell"    # rime-rename: keep — the old image's path, absent here
+OLDR="${I}/usr/share/rime-shell"   # the bootc path, absent on the other edition
+
+# (a) the moved machine's copy, with the old shell copy still in the home: it
+#     has a shell.qml and no shell runs from it.
+for stale in with without; do
+    h="${I}/home-a-${stale}"; mkdir -p "$h/.config/hypr"
+    if [ "$stale" = with ]; then
+        mkdir -p "$h/.local/share/apex-shell-live"   # rime-rename: keep
+        echo 'ShellRoot {}' > "$h/.local/share/apex-shell-live/shell.qml"   # rime-rename: keep
+    fi
+    legacy_idle "$h" "$OLD" "$OLDR" > "$h/.config/hypr/hypridle.conf"
+    cp -p "$h/.config/hypr/hypridle.conf" "${I}/orig-a-${stale}"
+    run_idle "$h" "$S"
+    sv="$(saves "$h")"
+    if cmp -s "$h/.config/hypr/hypridle.conf" "$S/src/config/hypridle.conf" \
+       && [ "$(nsaves "$h")" = 1 ] && cmp -s "$sv" "${I}/orig-a-${stale}" \
+       && [ "$(stamp_of "$h")" = "$(sum_of "$S/src/config/hypridle.conf")" ] \
+       && pipe_has -F "could not lock this session (its lock_cmd names $h/.local/share/apex-shell-live $OLD $OLDR, not $S): saved it as $sv" "$h.out"; then  # rime-rename: keep
+        ok "an old copy that cannot lock is saved and replaced (old shell copy ${stale} in the home)"
+    else
+        bad "an old copy that cannot lock is saved and replaced (old shell copy ${stale} in the home): saves=$(nsaves "$h") out=$(cat "$h.out")"
+    fi
+    [ ! -s "$h.err" ] && ok "…and nothing on stderr (${stale})" || bad "…and nothing on stderr (${stale}): $(cat "$h.err")"
+    run_idle "$h" "$S"
+    if [ "$(nsaves "$h")" = 1 ] && cmp -s "$h/.config/hypr/hypridle.conf" "$S/src/config/hypridle.conf" \
+       && [ ! -s "$h.out" ] && [ ! -s "$h.err" ]; then
+        ok "…and the next login does nothing (${stale})"
+    else
+        bad "…and the next login does nothing (${stale}): saves=$(nsaves "$h") out=$(cat "$h.out") err=$(cat "$h.err")"
+    fi
+done
+
+# (a1) after a replace, two more logins: still exactly one save.
+h="${I}/home-a1"; mkdir -p "$h/.config/hypr"
+legacy_idle "$h" "$OLD" "$OLDR" > "$h/.config/hypr/hypridle.conf"
+run_idle "$h" "$S"; run_idle "$h" "$S"; run_idle "$h" "$S"
+if [ "$(nsaves "$h")" = 1 ] && cmp -s "$h/.config/hypr/hypridle.conf" "$S/src/config/hypridle.conf"; then
+    ok "a replace happens once: three logins, exactly one save"
+else
+    bad "a replace happens once: three logins, $(nsaves "$h") saves"
+fi
+
+# (a4) an image copy that cannot lock this session either (its lock_cmd names
+#      another path): the user's file is not replaced by it, on any login.
+S_BAD="${I}/sys-bad/share/rime-shell"; mk_shell "$S_BAD" dim
+sed -i "s#^\(    lock_cmd = qs -c \)[^ ]*#\1${I}/elsewhere/rime-shell#" "$S_BAD/src/config/hypridle.conf"
+h="${I}/home-a4"; mkdir -p "$h/.config/hypr"
+legacy_idle "$h" "$OLD" "$OLDR" > "$h/.config/hypr/hypridle.conf"
+cp -p "$h/.config/hypr/hypridle.conf" "${I}/orig-a4"
+run_idle "$h" "$S_BAD"
+first_ok=0
+if cmp -s "$h/.config/hypr/hypridle.conf" "${I}/orig-a4" && [ "$(nsaves "$h")" = 0 ] \
+   && pipe_has -F 'neither your ~/.config/hypr/hypridle.conf nor the image copy' "$h.out" && [ ! -s "$h.err" ]; then
+    first_ok=1
+fi
+run_idle "$h" "$S_BAD"
+if [ "$first_ok" = 1 ] && cmp -s "$h/.config/hypr/hypridle.conf" "${I}/orig-a4" && [ "$(nsaves "$h")" = 0 ]; then
+    ok "an image copy that cannot lock either is not installed, and no save is made, on two logins"
+else
+    bad "an image copy that cannot lock either is not installed: saves=$(nsaves "$h") out=$(cat "$h.out")"
+fi
+
+# (a2) a save never overwrites an earlier one, even in the same second.
+DBIN="${I}/date-bin"; mkdir -p "$DBIN"
+printf '#!/bin/sh\necho 20261214-101010\n' > "$DBIN/date"; chmod +x "$DBIN/date"
+h="${I}/home-a2"; mkdir -p "$h/.config/hypr"
+legacy_idle "$h" "$OLD" "$OLDR" > "$h/.config/hypr/hypridle.conf"
+cp -p "$h/.config/hypr/hypridle.conf" "${I}/orig-a2"
+echo 'an earlier save' > "$h/.config/hypr/hypridle.conf.rime-saved-20261214-101010"
+EXTRA_PATH="$DBIN" run_idle "$h" "$S"
+if [ "$(cat "$h/.config/hypr/hypridle.conf.rime-saved-20261214-101010")" = 'an earlier save' ] \
+   && cmp -s "$h/.config/hypr/hypridle.conf.rime-saved-20261214-101010-1" "${I}/orig-a2" \
+   && cmp -s "$h/.config/hypr/hypridle.conf" "$S/src/config/hypridle.conf"; then
+    ok "a second save in the same second gets its own name; the earlier one is untouched"
+else
+    bad "a second save in the same second gets its own name: $(saves "$h" | tr '\n' ' ')"
+fi
+
+# (a3) when the save fails, the file is not replaced.
+CBIN="${I}/cp-bin"; mkdir -p "$CBIN"
+cat > "$CBIN/cp" <<'SH'
+#!/bin/sh
+for a in "$@"; do case "$a" in *rime-saved-*) echo "cp: cannot create '$a'" >&2; exit 1 ;; esac; done
+PATH="${PATH#*:}" exec cp "$@"
+SH
+chmod +x "$CBIN/cp"
+h="${I}/home-a3"; mkdir -p "$h/.config/hypr"
+legacy_idle "$h" "$OLD" "$OLDR" > "$h/.config/hypr/hypridle.conf"
+cp -p "$h/.config/hypr/hypridle.conf" "${I}/orig-a3"
+EXTRA_PATH="$CBIN" run_idle "$h" "$S"
+if cmp -s "$h/.config/hypr/hypridle.conf" "${I}/orig-a3" && [ -z "$(stamp_of "$h")" ] \
+   && pipe_has -F 'saving a copy of it to' "$h.out"; then
+    ok "a copy that cannot be saved is left in place, and the run says so"
+else
+    bad "a copy that cannot be saved is left in place: out=$(cat "$h.out")"
+fi
+
+# (c) a customised copy that locks this session: kept, and only the old dim
+#     pair is rewritten. The user's own listener, odd spacing and a comment
+#     quoting the old command all stay.
+kept_idle() {  # $1 shell dir
+    printf '%s\n' '# my idle config' \
+        'general {' "    lock_cmd = qs -c $1 ipc call lockscreen lock" \
+        '    before_sleep_cmd = loginctl lock-session' '}' \
+        '# on-timeout = brightnessctl -s set 10%   (what the image used to do)' \
+        'listener {' '    timeout = 120' '    on-timeout = notify-send "idle soon"' '}' \
+        'listener {' '    timeout = 300' \
+        '    on-timeout   =  brightnessctl  -s set 10%' '	on-resume = brightnessctl -r  ' '}' \
+        'listener {' '    timeout = 600' '    on-timeout = loginctl lock-session' '}'
+}
+h="${I}/home-c"; mkdir -p "$h/.config/hypr"
+kept_idle "$S" > "$h/.config/hypr/hypridle.conf"; cp -p "$h/.config/hypr/hypridle.conf" "${I}/orig-c"
+run_idle "$h" "$S"
+changed="$(diff "${I}/orig-c" "$h/.config/hypr/hypridle.conf" | grep '^>' || true)"
+want="$(printf '%s\n' "> 	on-resume = qs -c $S ipc call idle wake  " ">     on-timeout   =  qs -c $S ipc call idle dim" | sort)"
+if [ "$(printf '%s\n' "$changed" | sort)" = "$want" ] \
+   && [ "$(wc -l < "$h/.config/hypr/hypridle.conf")" = "$(wc -l < "${I}/orig-c")" ] \
+   && cmp -s "$h/.config/hypr/hypridle.conf.pre-idle-dim.bak" "${I}/orig-c" \
+   && pipe_has -F 'on-timeout = notify-send "idle soon"' "$h/.config/hypr/hypridle.conf" \
+   && pipe_has -F '# on-timeout = brightnessctl -s set 10%   (what the image used to do)' "$h/.config/hypr/hypridle.conf" \
+   && [ "$(nsaves "$h")" = 0 ] && [ -z "$(stamp_of "$h")" ] \
+   && pipe_has -F 'the idle dim now goes through the shell' "$h.out" \
+   && pipe_has -F 'keeping your customised' "$h.out" && [ ! -s "$h.err" ]; then
+    ok "a kept copy that locks: only the old dim pair is rewritten, with a backup"
+else
+    bad "a kept copy that locks: only the old dim pair is rewritten: changed=[$changed] out=$(cat "$h.out") err=$(cat "$h.err")"
+fi
+cp -p "$h/.config/hypr/hypridle.conf" "${I}/after-c"
+run_idle "$h" "$S"
+if cmp -s "$h/.config/hypr/hypridle.conf" "${I}/after-c" && ! pipe_has -F 'idle dim' "$h.out" \
+   && pipe_has -F 'brightnessctl  -s set 10%' "$h/.config/hypr/hypridle.conf.pre-idle-dim.bak"; then
+    ok "…and the next login changes nothing, backup included"
+else
+    bad "…and the next login changes nothing: out=$(cat "$h.out")"
+fi
+# The user puts the old pair back by hand: it is repaired again, and the first
+# backup (the file before any repair) is the one that stays.
+cp "${I}/orig-c" "$h/.config/hypr/hypridle.conf"
+printf '# put back by hand\n' >> "$h/.config/hypr/hypridle.conf"
+run_idle "$h" "$S"
+if cmp -s "$h/.config/hypr/hypridle.conf.pre-idle-dim.bak" "${I}/orig-c" \
+   && pipe_has -F 'the idle dim now goes through the shell' "$h.out"; then
+    ok "…and a later repair never overwrites the first backup"
+else
+    bad "…and a later repair never overwrites the first backup: out=$(cat "$h.out")"
+fi
+
+# (c-old) the same copy under a shell that still dims with brightnessctl: the
+#     image decides, so nothing is rewritten.
+S_OLD="${I}/sys-old/share/rime-shell"; mk_shell "$S_OLD" old
+h="${I}/home-c-old"; mkdir -p "$h/.config/hypr"
+kept_idle "$S_OLD" > "$h/.config/hypr/hypridle.conf"; cp -p "$h/.config/hypr/hypridle.conf" "${I}/orig-c-old"
+run_idle "$h" "$S_OLD"
+if cmp -s "$h/.config/hypr/hypridle.conf" "${I}/orig-c-old" && [ ! -e "$h/.config/hypr/hypridle.conf.pre-idle-dim.bak" ]; then
+    ok "under a shell that does not dim through IPC, the old pair stays"
+else
+    bad "under a shell that does not dim through IPC, the old pair stays: out=$(cat "$h.out")"
+fi
+
+# (c-half) an on-timeout without its on-resume is not half rewritten.
+h="${I}/home-c-half"; mkdir -p "$h/.config/hypr"
+kept_idle "$S" | grep -v 'on-resume = brightnessctl -r' > "$h/.config/hypr/hypridle.conf"
+cp -p "$h/.config/hypr/hypridle.conf" "${I}/orig-c-half"
+run_idle "$h" "$S"
+if cmp -s "$h/.config/hypr/hypridle.conf" "${I}/orig-c-half" && pipe_has -F 'left the old brightnessctl dim' "$h.out"; then
+    ok "an old dim with no matching on-resume is left alone, and the run says so"
+else
+    bad "an old dim with no matching on-resume is left alone: out=$(cat "$h.out")"
+fi
+
+# (c2) command paths under a shell directory that is gone point at this shell.
+#     A gone path outside a shell directory, a file this shell does not have
+#     and a comment are left as they are.
+h="${I}/home-c2"; mkdir -p "$h/.config/hypr"
+printf '%s\n' 'general {' "    lock_cmd = qs -c $OLD ipc call lockscreen lock || qs -c $S ipc call lockscreen lock" \
+    "    after_sleep_cmd = $OLD/src/scripts/DpmsControl.sh on" '}' \
+    "# after_sleep_cmd = $OLD/src/scripts/DpmsControl.sh on" \
+    'listener {' '    timeout = 360' \
+    "    on-timeout = $OLD/src/scripts/DpmsControl.sh off && ~/$LIVE_REL/src/scripts/DpmsControl.sh off" \
+    "    on-resume = $OLD/src/scripts/DpmsControl.sh on" '}' \
+    'listener {' '    timeout = 400' "    on-timeout = ${I}/gone/tool.sh; $OLD/src/scripts/Gone.sh" '}' \
+    > "$h/.config/hypr/hypridle.conf"   # rime-rename: keep — the old copy's path
+cp -p "$h/.config/hypr/hypridle.conf" "${I}/orig-c2"
+run_idle "$h" "$S"
+want="$(printf '%s\n' 'general {' "    lock_cmd = qs -c $OLD ipc call lockscreen lock || qs -c $S ipc call lockscreen lock" \
+    "    after_sleep_cmd = $S/src/scripts/DpmsControl.sh on" '}' \
+    "# after_sleep_cmd = $OLD/src/scripts/DpmsControl.sh on" \
+    'listener {' '    timeout = 360' \
+    "    on-timeout = $S/src/scripts/DpmsControl.sh off && $S/src/scripts/DpmsControl.sh off" \
+    "    on-resume = $S/src/scripts/DpmsControl.sh on" '}' \
+    'listener {' '    timeout = 400' "    on-timeout = ${I}/gone/tool.sh; $OLD/src/scripts/Gone.sh" '}')"
+if [ "$(cat "$h/.config/hypr/hypridle.conf")" = "$want" ] \
+   && cmp -s "$h/.config/hypr/hypridle.conf.pre-shell-paths.bak" "${I}/orig-c2" \
+   && pipe_has -F '4 command path(s) under a shell directory' "$h.out" && [ ! -s "$h.err" ]; then
+    ok "dead command paths under an old shell directory now point at this shell, with a backup"
+else
+    bad "dead command paths under an old shell directory: $(diff <(printf '%s\n' "$want") "$h/.config/hypr/hypridle.conf") out=$(cat "$h.out")"
+fi
+run_idle "$h" "$S"
+! pipe_has -F 'command path' "$h.out" && ok "…and the next login changes nothing" \
+    || bad "…and the next login changes nothing: $(cat "$h.out")"
+
+# (d) a lock_cmd with no quickshell: the user locks with another program, and
+#     the file is left exactly as it is, old dim and dead path included.
+h="${I}/home-d"; mkdir -p "$h/.config/hypr"
+printf '%s\n' 'general {' '    lock_cmd = pidof hyprlock || hyprlock' "    after_sleep_cmd = $OLD/src/scripts/DpmsControl.sh on" '}' \
+    'listener {' '    timeout = 300' '    on-timeout = brightnessctl -s set 10%' '    on-resume = brightnessctl -r' '}' \
+    > "$h/.config/hypr/hypridle.conf"
+cp -p "$h/.config/hypr/hypridle.conf" "${I}/orig-d"
+run_idle "$h" "$S"
+if cmp -s "$h/.config/hypr/hypridle.conf" "${I}/orig-d" && [ "$(find "$h/.config/hypr" -name 'hypridle.conf?*' | grep -c . || true)" = 0 ] \
+   && pipe_has -F 'keeping your customised' "$h.out" && [ ! -s "$h.err" ]; then
+    ok "a lock_cmd that calls no quickshell: the file is not touched"
+else
+    bad "a lock_cmd that calls no quickshell: the file is not touched: out=$(cat "$h.out")"
+fi
+
+# (e) the managed copy: refreshed from a changed image, exactly as before.
+h="${I}/home-e"; mkdir -p "$h/.config/hypr" "$h/.local/state/rime"
+cp "$S_OLD/src/config/hypridle.conf" "$h/.config/hypr/hypridle.conf"
+sum_of "$h/.config/hypr/hypridle.conf" > "$h/.local/state/rime/hypridle.conf.sha256"
+run_idle "$h" "$S"
+if cmp -s "$h/.config/hypr/hypridle.conf" "$S/src/config/hypridle.conf" \
+   && [ "$(stamp_of "$h")" = "$(sum_of "$S/src/config/hypridle.conf")" ] \
+   && [ "$(cat "$h.out")" = '[rime-shell-firstrun] refreshed ~/.config/hypr/hypridle.conf from the image (you had not modified it)' ] \
+   && [ "$(nsaves "$h")" = 0 ]; then
+    ok "the managed copy is refreshed from the image"
+else
+    bad "the managed copy is refreshed from the image: out=$(cat "$h.out")"
+fi
+
+# (f) no stamp, nothing to do: no output at all, on either stream.
+h="${I}/home-f"; mkdir -p "$h/.config/hypr"
+cp "$S/src/config/hypridle.conf" "$h/.config/hypr/hypridle.conf"
+run_idle "$h" "$S"
+if [ ! -s "$h.err" ] && [ ! -s "$h.out" ] && [ "$(stamp_of "$h")" = "$(sum_of "$S/src/config/hypridle.conf")" ]; then
+    ok "a copy with no stamp yet: adopted, and no error output"
+else
+    bad "a copy with no stamp yet: err=$(cat "$h.err")"
+fi
+
+# (g) the NixOS edition: the script as rime-libexec.nix rewrites it (its own FHS
+#     table, read out of the package) and the shell's hypridle.conf as
+#     rime-shell.nix rewrites it, under a /run/current-system/sw/share path.
+NIXPKG="${ROOT}/nix/pkgs/rime-libexec.nix"
+python3 - "$NIXPKG" > "${I}/fhs.sed" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+block = text[text.index("fhsRules = ["):]
+block = block[:block.index("\n  ];")]
+for a, b in re.findall(r'^\s*\[ "((?:[^"\\]|\\.)*)" "((?:[^"\\]|\\.)*)" \]', block, re.M):
+    print(f"s#{a.replace(chr(92) * 2, chr(92))}#{b}#g")
+PY
+NIXFR="${I}/rime-shell-firstrun.nix"
+sed -f "${I}/fhs.sed" "$SRC" > "$NIXFR"
+IBN="${I}/hypridle-block.nix.sh"
+sed -n '/^# ── hypridle: the IMAGE copy is authoritative/,/^fi$/p' "$NIXFR" > "$IBN"
+if [ "$(grep -c . "${I}/fhs.sed")" -ge 20 ] && pipe_has -F 'SRC_DIR="/run/current-system/sw/share/rime-shell"' "$NIXFR" \
+   && grep -q 'hypridle_repair_kept$' "$IBN" && ! grep -n '/usr/' "$IBN" >/dev/null; then
+    ok "the NixOS rewrite of the script: SRC_DIR moves and the block names no /usr path"
+else
+    bad "the NixOS rewrite of the script: $(grep -c . "${I}/fhs.sed") rules; $(grep -n '/usr/' "$IBN" | head -3)"
+fi
+SN="${I}/nix/run/current-system/sw/share/rime-shell"
+mk_shell "$SN" dim
+idle_image dim | sed "s#@S@#/usr/share/rime-shell#g" | sed "s#/usr/share/rime-shell#$SN#g" \
+    > "$SN/src/config/hypridle.conf"
+h="${I}/home-g"; mkdir -p "$h/.config/hypr" "$h/.local/share/apex-shell-live"   # rime-rename: keep
+echo 'ShellRoot {}' > "$h/.local/share/apex-shell-live/shell.qml"   # rime-rename: keep
+legacy_idle "$h" /usr/share/apex-shell /usr/share/rime-shell > "$h/.config/hypr/hypridle.conf"   # rime-rename: keep
+cp -p "$h/.config/hypr/hypridle.conf" "${I}/orig-g"
+run_idle "$h" "$SN" "$IBN"
+if cmp -s "$h/.config/hypr/hypridle.conf" "$SN/src/config/hypridle.conf" && cmp -s "$(saves "$h")" "${I}/orig-g" \
+   && pipe_has -F "not $SN): saved it as" "$h.out" && [ ! -s "$h.err" ]; then
+    ok "NixOS: the moved machine's copy naming /usr/share paths is saved and replaced"
+else
+    bad "NixOS: the moved machine's copy is saved and replaced: out=$(cat "$h.out") err=$(cat "$h.err")"
+fi
+h="${I}/home-g2"; mkdir -p "$h/.config/hypr"
+kept_idle "$SN" > "$h/.config/hypr/hypridle.conf"
+run_idle "$h" "$SN" "$IBN"
+if pipe_has -Fx "    on-timeout   =  qs -c $SN ipc call idle dim" "$h/.config/hypr/hypridle.conf" \
+   && pipe_has -F "on-resume = qs -c $SN ipc call idle wake" "$h/.config/hypr/hypridle.conf"; then
+    ok "NixOS: a kept copy's old dim pair names the NixOS shell path"
+else
+    bad "NixOS: a kept copy's old dim pair names the NixOS shell path: out=$(cat "$h.out")"
+fi
+
 printf '\nrime-shell-firstrun: %d passed, %d failed, %d skipped\n' "$pass" "$fail" "$skipped"
 [ "$fail" -eq 0 ]

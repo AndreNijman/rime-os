@@ -4,6 +4,7 @@
 
 [Unit]
 Description=Watch for a Rime OS update announcement
+ConditionUser=!@system
 
 [Path]
 PathChanged=/run/rime-update/state

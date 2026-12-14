@@ -82,6 +82,32 @@ grep -q '^state=available$' "$W/run/state" && ok "a failed check keeps the last 
 echo 'weird output' > "$W/check"; echo 0 > "$W/check.rc"; run_check
 grep -q '^state=available$' "$W/run/state" && ok "unrecognised output keeps the last answer" || bad "unrecognised"
 
+sec "check: no network yet"
+# The registry never reached (no DNS answer right after a resume): exit 75, which the unit retries in
+# minutes, and the last answer stays. A registry that answered, or any other failure, is exit 0 as before.
+rc_check() { RIME_BOOTC_BIN="$W/bootc" RIME_UPDATE_DIR="$W/run" RIME_OSTREE_BIN="$W/ostree" RIME_OSTREE_REPO="$W" \
+             RIME_SKOPEO_BIN="$W/skopeo" RIME_RELEASE_JSON="$W/release.json" bash "$CHECK" 2>"$W/check.err" >/dev/null; echo $?; }
+echo '{"status":{"staged":null}}' > "$W/status"; echo 'No changes in: docker://ghcr.io/x/rime-os:daily' > "$W/check"
+echo 0 > "$W/check.rc"; run_check
+printf 'error: Upgrading: Creating importer: failed to invoke method OpenImage: pinging container registry ghcr.io: Get "https://ghcr.io/v2/": dial tcp: lookup ghcr.io: no such host\n' > "$W/check"
+echo 1 > "$W/check.rc"
+[[ "$(rc_check)" == 75 ]] && ok "no DNS answer: exit 75 (the unit retries)" || bad "offline exit" "$(cat "$W/check.err")"
+grep -q '^state=none$' "$W/run/state" && ok "  and the last answer is kept" || bad "  offline kept state" "$(cat "$W/run/state")"
+grep -q 'could not reach the registry' "$W/check.err" && ok "  and the journal says why" || bad "  offline log" "$(cat "$W/check.err")"
+printf 'error: ... Get "https://ghcr.io/v2/": dial tcp 192.0.2.1:443: connect: network is unreachable\n' > "$W/check"
+[[ "$(rc_check)" == 75 ]] && ok "no route: exit 75" || bad "no route exit"
+avail "$D2"
+[[ "$(rc_check)" == 0 ]] && grep -q "^digest=$D2\$" "$W/run/state" \
+    && ok "DNS failure, then success on the retry: the update is recorded" || bad "retry success" "$(cat "$W/run/state")"
+printf 'error: ... reading manifest daily in ghcr.io/x/rime-os: unauthorized: authentication required\n' > "$W/check"
+echo 1 > "$W/check.rc"
+[[ "$(rc_check)" == 0 ]] && grep -q "^digest=$D2\$" "$W/run/state" \
+    && ok "registry answered with a refusal: not a retry, last answer kept" || bad "refusal" "$(cat "$W/check.err")"
+grep -q '^RestartForceExitStatus=75$' "$U/rime-update-check.service" && grep -q '^RestartSec=' "$U/rime-update-check.service" \
+    && grep -q '^RestartMaxDelaySec=' "$U/rime-update-check.service" && ! grep -q '^Restart=' "$U/rime-update-check.service" \
+    && ! grep -qE '^SuccessExitStatus=.*75' "$U/rime-update-check.service" \
+    && ok "unit retries exit 75 only, with a growing delay" || bad "unit retry settings"
+
 sec "check: the release on offer and the release running"
 # release= / running= (the NixOS checker's keys): the image's org.rimeos.release.id, from ostree's cache
 # of the config `bootc upgrade --check` fetched, else from the registry by digest; display data, so

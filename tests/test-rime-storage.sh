@@ -174,6 +174,70 @@ has 'systemd/user' "$REPO/Containerfile.base" "the unit ships as a user unit"
 hasnt '[Install]' "$SVC" "the service itself is not enabled; the timer is"
 has 'Persistent=true' "$TIMER" "a machine that was off checks when it returns"
 
+sec "free space is said early, per level, and not every hour"
+# A daily check first spoke at 0.7 GiB free on a 954 GB disk, and missed one
+# that filled 56 minutes after it ran. The check is hourly now, which only
+# works if the "0.7 GiB free" moving between runs does not re-announce.
+has 'OnUnitActiveSec=1h' "$TIMER" "the timer runs hourly"
+has 'OnUnitActiveSec = "1h";' "$REPO/nix/modules/base.nix" "and so does the NixOS one"
+has 'pub const SPACE_LOW_NOTE: &str = "running low:";' "$CORE" "rimed-core names the low level"
+has 'pub const SPACE_FULL_NOTE: &str = "almost full:";' "$CORE" "and the full one"
+has 'LOW_NOTE="running low:"' "$NOTICE" "the notifier reads the same words"
+has 'FULL_NOTE="almost full:"' "$NOTICE" "for both levels"
+LV="$(mktemp -d)"
+cat > "$LV/rime" <<EOF
+#!/usr/bin/env bash
+[[ "\$1 \$2" == "storage warnings" ]] || exit 64
+cat "$LV/rows"
+[[ -s "$LV/rows" ]] && exit 1
+exit 0
+EOF
+cat > "$LV/notify-send" <<EOF
+#!/usr/bin/env bash
+a="\$*"
+printf '%s\n' "\${a//\$'\n'/ | }" >> "$LV/notified"
+EOF
+chmod +x "$LV/rime" "$LV/notify-send"
+printf 'boot-1\n' > "$LV/boot"
+rows() { : > "$LV/rows"; (($#)) && printf '%s\n' "$@" > "$LV/rows"; }
+said() { if [[ -f "$LV/notified" ]]; then wc -l < "$LV/notified"; else echo 0; fi; }
+lvrun() {
+    HOME="$LV/home" XDG_STATE_HOME="$LV/state" RIME_BIN="$LV/rime" RIME_BOOT_ID_FILE="$LV/boot" \
+        PATH="$LV:$PATH" "$NOTICE" >/dev/null 2>&1
+}
+expect() {  # expect <count> <message>
+    local got; got="$(said)"
+    [[ "$got" == "$1" ]] && ok "$2" || bad "$2 — notified $got times, wanted $1"
+}
+last() { tail -n 1 "$LV/notified" 2>/dev/null; }
+LOW1='[attention] btrfs on /sysroot            running low: 95% used, 40.1 GiB free'
+LOW2='[attention] btrfs on /sysroot            running low: 96% used, 31.4 GiB free'
+FULL='[attention] btrfs on /sysroot            almost full: 99% used, 0.7 GiB free'
+SMART='[attention] /dev/nvme0n1 health          SMART says this disk is FAILING'
+rows "$LOW1"; lvrun; expect 1 "running low is said"
+case "$(last)" in *"--urgency=normal"*"running low on space"*) ok "at normal urgency, as running low" ;;
+    *) bad "running low notice: $(last)" ;; esac
+rows "$LOW2"; lvrun; expect 1 "the free figure moving an hour later says nothing"
+rows "$FULL"; lvrun; expect 2 "getting worse (almost full) is said"
+case "$(last)" in *"--urgency=critical"*"almost full"*"0.7 GiB free"*) ok "at critical urgency, with the figure" ;;
+    *) bad "almost full notice: $(last)" ;; esac
+rows "$FULL"; lvrun; expect 2 "almost full again: nothing"
+rows "$LOW2"; lvrun; expect 2 "getting better (back to low): nothing"
+rows "$FULL"; lvrun; expect 2 "and full again in the same boot: nothing (already said)"
+printf 'boot-2\n' > "$LV/boot"
+rows "$LOW1"; lvrun; expect 3 "the next boot, still low: said once more"
+lvrun; expect 3 "and only once"
+rows; lvrun; expect 3 "space came back: nothing to say"
+[[ ! -e "$LV/state/rime/storage-space.seen" ]] && ok "and the level is forgotten" || bad "level kept after space came back"
+rows "$LOW1"; lvrun; expect 4 "low again after that: said again"
+rows "$LOW1" "$SMART"; lvrun; expect 5 "a failing disk beside a standing low is said"
+case "$(last)" in *"--urgency=critical"*"Storage needs attention"*) ok "as before: critical, needs attention" ;;
+    *) bad "health notice: $(last)" ;; esac
+rows "$LOW2" "$SMART"; lvrun; expect 5 "neither repeats"
+rows "$FULL" "$SMART"; lvrun; expect 6 "the low one getting worse is said; the failing disk is not new"
+case "$(last)" in *"A disk is almost full"*) ok "titled for the space" ;; *) bad "title: $(last)" ;; esac
+rm -rf "$LV"
+
 # ── the erase path, read as source ──────────────────────────────────────────
 #
 # Structural because these are claims about which code CANNOT run, and a test
@@ -758,6 +822,22 @@ printf '4000000000000 400000000000\n' > "$FIX/.fixture/space/boot_efi"
 has '90% used' "$TMP/out" "a 4 TB filesystem is 90% used"
 hasnt '[attention] vfat' "$TMP/out" "and 400 GB free is not an alert"
 printf '629145600 500000000\n' > "$FIX/.fixture/space/boot_efi"
+
+sec "a big filesystem is running low long before it is almost full"
+saved_sysroot="$(cat "$FIX/.fixture/space/sysroot")"
+printf '954000000000 43000000000\n' > "$FIX/.fixture/space/sysroot"     # 40 GiB of 954 GB
+"$Rime" storage status > "$TMP/out" 2>&1
+has '[attention] btrfs on /sysroot' "$TMP/out" "40 GiB free on 954 GB is an alert"
+has 'running low: 95% used, 40.0 GiB free' "$TMP/out" "at the running-low level"
+"$Rime" storage warnings > "$TMP/warn" 2>&1; rc=$?
+[[ "$rc" -eq 1 ]] && ok "and rime storage warnings exits 1 for it" || bad "warnings exited $rc for a low disk"
+printf '954000000000 751619276\n' > "$FIX/.fixture/space/sysroot"      # 0.7 GiB
+"$Rime" storage status > "$TMP/out" 2>&1
+has 'almost full: 99% used, 0.7 GiB free' "$TMP/out" "0.7 GiB free is the almost-full level"
+printf '954000000000 98784247808\n' > "$FIX/.fixture/space/sysroot"     # 92 GiB
+"$Rime" storage status > "$TMP/out" 2>&1
+hasnt '[attention] btrfs on /sysroot' "$TMP/out" "92 GiB free on 954 GB is not an alert"
+printf '%s\n' "$saved_sysroot" > "$FIX/.fixture/space/sysroot"
 
 sec "a partition nobody could look at is never called unencrypted"
 mv "$FIX/run/udev/data/b259:3" "$TMP/udev-p3.saved"
