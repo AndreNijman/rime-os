@@ -160,6 +160,20 @@ Not wrapped: `bootc upgrade` typed directly. The bridge masks the update timers
 and `bootc-fetch-apply-updates` is already masked in the image, so nothing on
 the old side runs it by itself.
 
+### A start the power took
+
+`start` rolls itself back on any error, but not when the power goes or the
+process is killed: the record then says neither done nor rolled back, and every
+verb above stays refused. `rime-migrate-recover.service` runs
+`rime-migrate recover` at every boot of the bootc system, before the update
+check. When the start never wrote the NixOS boot entry (custom.cfg's rime-boot
+block, `rime-nixos.cfg`), it deletes what the start made (`@nixos`, `@nix`,
+`@home`, then `@pre-nixos`), puts the label back, unmasks the old side, records
+the start rolled back and starts the update timers. A start that did write the
+entry is past its commit point: GRUB boots NixOS by default, and `recover`
+refuses by name (`committed`) and removes nothing. Without such a record it
+changes nothing.
+
 ## The payload signature
 
 The bridge checks the payload itself, at the point it reads it

@@ -181,6 +181,21 @@ record() {   # record NAME -> $W/rec/NAME/var/lib/rime/nixos-bridge/state.json
 for r in moved running rolledback halfrolled rbnofail garbage absent; do record "$r"; done
 statefile() { echo "$W/rec/$1/var/lib/rime/nixos-bridge/state.json"; }
 
+# A start the power took: rime-migrate-recover.service rolls it back at the next
+# bootc boot, before the update timer reads the record (tests/rime-migrate
+# Recover covers what it removes and when it refuses).
+RU="$REPO/files/system/units/rime-migrate-recover.service"
+if [[ -f $RU ]] && grep -qx 'ExecStart=/usr/libexec/rime-migrate recover' "$RU" \
+        && grep -qx 'ConditionPathExists=/run/ostree-booted' "$RU" \
+        && grep -qE '^Before=.*rime-update-check\.service' "$RU" && grep -qx 'WantedBy=multi-user.target' "$RU" \
+        && pipe_has -F 'systemctl enable rime-migrate-recover.service' "$REPO/Containerfile.base"; then
+    ok "rime-migrate-recover.service runs recover at every bootc boot, before the update check"
+else
+    bad "rime-migrate-recover.service" "missing, not enabled in Containerfile.base, or not ordered before the check"
+fi
+"$PROG" --help 2>&1 | pipe_has -E '^usage: rime-migrate .*[{,]recover[,}]' && ok "recover is a verb of the program" \
+    || bad "rime-migrate has no recover verb"
+
 # ── 1b. the automatic move, and its one gate ───────────────────────────────
 # `rime update` runs /usr/libexec/rime-nixos-move before the bootc update. It
 # ships OFF: the gate file says {"automatic": false, "payload": ""} and this

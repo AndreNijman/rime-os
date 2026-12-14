@@ -1,0 +1,27 @@
+# Rime OS — roll back a move to NixOS that stopped half way (SYSTEM unit, root).
+#
+# `rime migrate start` rolls itself back on any error, but not when the power
+# goes or the process is killed: its record then says neither done nor rolled
+# back, and every bootc verb refuses on it for good. At boot, before the update
+# timer reads that record, `rime-migrate recover` removes what such a start
+# made, as its rollback would have, when the start never wrote the NixOS boot
+# entry. With no record, or a finished or rolled-back one, it changes nothing.
+
+[Unit]
+Description=Roll back a move to Rime OS on NixOS that stopped half way
+Documentation=file:///usr/libexec/rime-migrate
+ConditionPathExists=/run/ostree-booted
+ConditionPathExists=/var/lib/rime/nixos-bridge/state.json
+RequiresMountsFor=/var/lib/rime /boot
+After=local-fs.target
+Before=rime-update-check.service rime-update-check.timer
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/rime-migrate recover
+# Deleting subvolumes and fsyncing a record: seconds, but a slow disk must not
+# hang the boot transaction.
+TimeoutStartSec=10min
+
+[Install]
+WantedBy=multi-user.target

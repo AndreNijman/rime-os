@@ -41,6 +41,14 @@
       one of those subvolumes is mounted. Without --yes it says what it would do and changes nothing (the top level
       mounted read-only). The old system and its home are never touched.
 
+  recover
+      A start that stopped without finishing or rolling itself back (the power went, the process was killed): on the
+      booted bootc system, removes what that start made, as its own rollback would have, and records it rolled back,
+      so `rime update` and a new start work again. Only when the start never wrote the NixOS boot entry (custom.cfg's
+      rime-boot block, rime-nixos.cfg): a start that did is past its commit point and is refused by name (`committed`),
+      nothing removed. With no such record it changes nothing. rime-migrate-recover.service runs it at every boot of
+      the bootc system.
+
 Exit codes: 0 ok, 2 usage, 3 refused (by name: "REFUSED [name] ..."), 10 failed.
 Never runs bootctl, grub2-install or efibootmgr, and never uses NIXOS_LUSTRATE.
 """
@@ -2654,6 +2662,106 @@ def cmd_undo(a):
         run(["umount", top], check=False)
 
 
+RECOVERED = "stopped without finishing (power lost or killed); rolled back by `rime migrate recover`"
+
+
+def cmd_recover(a):
+    rec = start_record()
+    if rec is None:
+        print("recover: no start record; nothing to recover")
+        return EXIT_OK
+    if "unreadable" in rec:
+        raise Refused("start-record-unreadable", f"{os.path.join(STATE, 'state.json')} cannot be read "
+                      f"({rec['unreadable']}); nothing was changed")
+    steps = rec.get("steps") if isinstance(rec.get("steps"), list) else []
+    if rec.get("done") is not None or ("failed" in rec and steps and steps[-1] == "rolled back"):
+        print("recover: the last start finished or rolled itself back; nothing to recover")
+        return EXIT_OK
+    lock = start_lock()  # a start that is RUNNING holds it: never roll back under a live start
+    try:
+        return recover_unfinished(rec, steps)
+    finally:
+        lock.close()
+
+
+def recover_unfinished(rec, steps):
+    facts = undo_facts()
+    if facts.get("mode") != "live":
+        raise Refused("not-live", "recover runs on the booted bootc system only")
+    root = facts["root"]
+    dev = root["luks"]["mapper"] if root.get("luks") else root["device"]
+    top = os.path.join(RUN_DIR, "top")
+    os.makedirs(top, exist_ok=True)
+    mount("-o", "subvolid=5", dev, top)
+    try:
+        bdir = os.path.join(top, "boot") if facts["boot"]["kind"] == "top-level-dir" else "/boot"
+        if not facts["boot"].get("mounted"):
+            raise Refused("boot-unmounted", "/boot is not mounted: recover cannot tell whether the start wrote its "
+                          "boot entry; nothing was changed")
+        custom = read_whole(os.path.join(bdir, "grub2/custom.cfg"))
+        if hook_block_span(custom or "") or os.path.lexists(os.path.join(bdir, "grub2/rime-nixos.cfg")):
+            raise Refused("committed", "the start wrote the NixOS boot entry before it stopped, so the move is past "
+                          f"its commit point (last step {steps[-1] if steps else 'none'!r}); nothing was removed. "
+                          "Choose Rime OS on NixOS in the boot menu")
+        busy = mounted_subvols({root["device"], dev, os.path.realpath(dev)}, UNDO_SUBVOLS)
+        if busy:
+            raise Refused("subvolume-in-use", "mounted: " + ", ".join(f"{n} at {shown(m)}" for n, m in busy))
+        targets = undo_targets(top)
+        if targets is None:
+            raise Refused("subvolumes-unlisted", f"`btrfs subvolume list {top}` failed; nothing was changed")
+        label_back = (rec["relabelled_from"] or "") if ("relabelled_from" in rec
+                                                         and root.get("label") == ROOT_LABEL) else None
+
+        def save():
+            p = os.path.join(STATE, "state.json")
+            with open(p + ".tmp", "w") as f:
+                json.dump(rec, f, indent=1, sort_keys=True)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(p + ".tmp", p)
+            dfd = os.open(STATE, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(dfd)
+            finally:
+                os.close(dfd)
+
+        def step(s):
+            rec.setdefault("steps", []).append(s)
+            save()
+            print(f"== {s}", flush=True)
+
+        print(f"recover: the start of {rec.get('started', 'unknown')} stopped at step "
+              f"{steps[-1] if steps else 'none'!r} before its boot entry; removing what it made: "
+              + (", ".join(targets) or "no subvolumes"), flush=True)
+        rec.setdefault("recover_started", datetime.datetime.now(datetime.timezone.utc).isoformat())
+        # Each step is idempotent: a recover the power also took runs again at the next boot and continues.
+        step("recover")
+        rec["recover_boot"] = undo_boot_hook(bdir)
+        save()
+        for p in targets:
+            run(["btrfs", "subvolume", "delete", os.path.join(top, p)])
+        rec["recover_deleted"] = targets
+        save()
+        if label_back is not None:
+            run(["btrfs", "filesystem", "label", top, label_back])
+        left = len(rec.get("old_side_left", []))
+        unmask_old_side(rec, start_timers=False)
+        if len(rec["old_side_left"]) > left:
+            save()
+            raise Failed("the old side's units were not all restored: " + "; ".join(rec["old_side_left"][left:]))
+        rec["failed"] = RECOVERED
+        step("rolled back")
+        bad = start_old_timers(rec)
+        if bad:
+            save()
+            print(f"{PROG}: recovered, but {', '.join(bad)} did not start (the next boot starts them)",
+                  file=sys.stderr)
+        print("recover: the old system is as it was before the start; `rime update` works again")
+        return EXIT_OK
+    finally:
+        run(["umount", top], check=False)
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     ap = argparse.ArgumentParser(prog=PROG, description=__doc__.split("\n\n")[0])
@@ -2676,6 +2784,8 @@ def main(argv=None):
     u = sub.add_parser("undo")
     u.add_argument("--yes", action="store_true")
     u.set_defaults(disk=[], backup=None, payload=None)
+    v = sub.add_parser("recover")
+    v.set_defaults(disk=[], backup=None, payload=None)
     a = ap.parse_args(argv)
     if os.geteuid() != 0:
         print(f"{PROG}: needs root (sudo rime migrate {a.cmd})", file=sys.stderr)
@@ -2683,7 +2793,7 @@ def main(argv=None):
     in_private_namespace(argv)
     try:
         return {"check": cmd_check, "repair-e": cmd_repair_e, "key-export": cmd_key_export,
-                "start": cmd_start, "undo": cmd_undo}[a.cmd](a)
+                "start": cmd_start, "undo": cmd_undo, "recover": cmd_recover}[a.cmd](a)
     except Refused as e:
         print(f"REFUSED [{e.name}] {e}")
         return EXIT_REFUSED

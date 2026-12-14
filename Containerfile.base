@@ -1774,6 +1774,8 @@ RUN set -eux; \
 # GitHub environment. tests/test-rime-migrate.sh pins the path and checks the
 # key line (docs/nixos-move.md).
 COPY --chmod=0755 files/system/libexec/rime-migrate /usr/libexec/rime-migrate
+# A start the power took is rolled back at the next boot (`rime-migrate recover`).
+COPY files/system/units/rime-migrate-recover.service /usr/lib/systemd/system/rime-migrate-recover.service
 COPY --chmod=0644 files/system/trust/nixos-bridge-payload.pub /usr/share/rime-os/trust/nixos-bridge-payload.pub
 RUN set -eux; \
     test -x /usr/libexec/rime-migrate; \
@@ -1784,7 +1786,9 @@ RUN set -eux; \
     /usr/libexec/rime-migrate --help >/dev/null; \
     : '── what the bridge runs on the old side ──'; \
     command -v btrfs lsblk findmnt mount umount unshare chroot tar zstd cp systemctl ostree cryptsetup; \
-    echo "rime-migrate installed"
+    systemctl enable rime-migrate-recover.service; \
+    test -L /etc/systemd/system/multi-user.target.wants/rime-migrate-recover.service; \
+    echo "rime-migrate installed, rime-migrate-recover enabled"
 
 # ── the automatic move (bootc sunset): ONE gate, shipped off ─────────────────
 # /usr/share/rime-os/nixos-move.json is the only thing that turns the

@@ -1885,5 +1885,152 @@ def iso(t):
     return B.datetime.datetime.fromtimestamp(t, B.datetime.timezone.utc).isoformat()
 
 
+
+class Recover(unittest.TestCase):
+    """`recover` (rime-migrate-recover.service, at every bootc boot): a start the power took, i.e. a record with
+    neither `done` nor `rolled back`. Before the boot entry it removes what the start made as the start's own
+    rollback would; after it (custom.cfg's block or rime-nixos.cfg written) it refuses by name and touches nothing.
+    The fixture is Undo's disk, with the record and the boot side of a start that stopped at `install closure`."""
+
+    NAMES, SB, HOOK, SUBS = Undo.NAMES, Undo.SB, Undo.HOOK, ["@pre-nixos", "@nixos", "@nix", "@home"]
+    tearDown, fake_run, write_record, record, deleted = (Undo.tearDown, Undo.fake_run, Undo.write_record,
+                                                         Undo.record, Undo.deleted)
+
+    def setUp(self):
+        Undo.setUp(self)
+        g = os.path.join(self.top, "boot/grub2")
+        # the start never reached the boot entry: custom.cfg as the user had it, no menu file; the hook may have
+        # copied a kernel already (rime-boot writes kernels before the menu)
+        pathlib.Path(g, "custom.cfg").write_text(self.user + "\n" + self.SB)
+        os.unlink(os.path.join(g, "rime-nixos.cfg"))
+        self.rec = {"started": iso(self.done - 600), "relabelled_from": "apex-root", "masked": self.masked,
+                    "timers_running": ["rime-update-check.timer"],
+                    "steps": ["old side", "fsck gate before", "snapshot @pre-nixos", "home (reflink copy)",
+                              "install closure"],
+                    "topology": {"topology": "A"}, "backup": None}
+        self.write_record()
+
+    def recover(self):
+        a = B.argparse.Namespace(cmd="recover", disk=[], backup=None, payload=None)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = B.cmd_recover(a)
+        return rc, out.getvalue()
+
+    def test_an_unfinished_start_before_its_boot_entry_is_rolled_back(self):
+        self.assertEqual(B.record_refusal(B.start_record())[0], "start-unfinished")
+        rc, out = self.recover()
+        self.assertEqual(rc, B.EXIT_OK, out)
+        order = self.deleted()
+        self.assertEqual(sorted(order), sorted(self.SUBS))
+        self.assertEqual(order[-1], "@pre-nixos", "the restore point went before the rest")
+        for sub in self.SUBS:
+            self.assertFalse(os.path.exists(os.path.join(self.top, sub)), sub)
+        self.assertEqual(pathlib.Path(self.top, "boot/grub2/custom.cfg").read_text(), self.user + "\n" + self.SB)
+        self.assertFalse(os.path.lexists(os.path.join(self.top, "boot/rime")), "the hook's kernel stayed")
+        self.assertEqual(pathlib.Path(self.top, "boot/grub2/grub.cfg").read_text(), "ostree's\n")
+        self.assertIn(["btrfs", "filesystem", "label", self.top, "apex-root"], self.calls)
+        for u in self.masked:
+            self.assertFalse(os.path.lexists(os.path.join(B.SYSTEMD_ETC, u)), u)
+        self.assertIn(["systemctl", "start", "rime-update-check.timer"], self.calls)
+        rec = self.record()
+        self.assertEqual(rec["failed"], B.RECOVERED)
+        self.assertEqual(rec["steps"][-2:], ["recover", "rolled back"])
+        self.assertIsNone(B.record_refusal(B.start_record()), "rime update and a new start are still refused")
+        self.assertIn(["umount", self.top], self.calls)
+        # a second boot: nothing left to do, nothing touched
+        self.calls = []
+        rc, out = self.recover()
+        self.assertEqual(rc, B.EXIT_OK)
+        self.assertIn("nothing to recover", out)
+        self.assertEqual(self.calls, [])
+
+    def test_a_timer_starts_only_once_the_record_is_rolled_back(self):
+        saw = {}
+        real = self.fake_run
+
+        def spy(cmd, *a, **k):
+            if list(cmd[:2]) == ["systemctl", "start"]:
+                saw.setdefault(cmd[2], self.record()["steps"][-1])   # the first start counts
+            return real(cmd, *a, **k)
+        B.run = spy
+        self.recover()
+        self.assertEqual(saw, {"rime-update-check.timer": "rolled back"})
+
+    def test_past_the_commit_point_nothing_is_removed(self):
+        for what in ("block", "menu"):
+            g = os.path.join(self.top, "boot/grub2")
+            if what == "block":
+                pathlib.Path(g, "custom.cfg").write_text(self.user + self.HOOK + "\n" + self.SB)
+            else:
+                pathlib.Path(g, "custom.cfg").write_text(self.user + "\n" + self.SB)
+                pathlib.Path(g, "rime-nixos.cfg").write_text("menuentry 'Rime (NixOS)' {}\n")
+            self.calls = []
+            with self.assertRaises(B.Refused) as e:
+                self.recover()
+            self.assertEqual(e.exception.name, "committed", what)
+            self.assertEqual(self.record(), self.rec, what)
+            self.assertEqual(self.deleted(), [], what)
+            for sub in self.SUBS:
+                self.assertTrue(os.path.isdir(os.path.join(self.top, sub)), (what, sub))
+            self.assertEqual([c for c in self.calls if c[:1] == ["systemctl"]], [], what)
+            self.assertTrue(all(os.path.islink(os.path.join(B.SYSTEMD_ETC, u)) for u in self.masked), what)
+
+    def test_finished_rolled_back_or_absent_records_are_left_alone(self):
+        for rec in ({"done": iso(self.done), "steps": ["done"]},
+                    {"failed": "x", "steps": ["old side", "rolled back"]},
+                    {"failed": B.UNDONE, "done": None, "steps": ["done", "undo", "rolled back"]}, None):
+            if rec is None:
+                os.unlink(os.path.join(B.STATE, "state.json"))
+            else:
+                self.rec = rec
+                self.write_record()
+            self.calls, self.mounts = [], []
+            rc, out = self.recover()
+            self.assertEqual(rc, B.EXIT_OK, rec)
+            self.assertIn("nothing to recover", out)
+            self.assertEqual((self.calls, self.mounts), ([], []), rec)
+
+    def test_an_unreadable_record_is_refused_untouched(self):
+        with open(os.path.join(B.STATE, "state.json"), "w") as f:
+            f.write("{half a rec")
+        with self.assertRaises(B.Refused) as e:
+            self.recover()
+        self.assertEqual(e.exception.name, "start-record-unreadable")
+        self.assertEqual(self.calls, [])
+
+    def test_never_under_a_running_start(self):
+        lock = B.start_lock()   # what a running start holds
+        try:
+            with self.assertRaises(B.Refused) as e:
+                self.recover()
+            self.assertEqual(e.exception.name, "start-running")
+            self.assertEqual(self.deleted(), [])
+        finally:
+            lock.close()
+
+    def test_a_recover_the_power_also_took_continues(self):
+        self.fail_delete = "@nix"
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(B.subprocess.CalledProcessError):
+            self.recover()
+        rec = self.record()
+        self.assertEqual(rec["steps"][-1], "recover")
+        self.assertEqual(B.record_refusal(rec)[0], "start-unfinished", "it said rolled back before it was")
+        self.assertTrue(os.path.isdir(os.path.join(self.top, "@pre-nixos")), "restore point deleted before the rest")
+        self.fail_delete, self.calls = None, []
+        rc, out = self.recover()
+        self.assertEqual(rc, B.EXIT_OK, out)
+        self.assertIsNone(B.record_refusal(B.start_record()))
+        for sub in self.SUBS:
+            self.assertFalse(os.path.exists(os.path.join(self.top, sub)), sub)
+
+    def test_mounted_subvolumes_are_refused(self):
+        B.mounted_subvols = lambda *a, **k: [("@nixos", "/mnt")]
+        with self.assertRaises(B.Refused) as e:
+            self.recover()
+        self.assertEqual(e.exception.name, "subvolume-in-use")
+        self.assertEqual(self.deleted(), [])
+
+
 if __name__ == "__main__":
     unittest.main()
