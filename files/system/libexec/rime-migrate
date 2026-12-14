@@ -2283,6 +2283,11 @@ def cmd_start(a):
         chroot(t, f"{nix}/bin/nix-store", "--verify", "--check-contents")
         chroot(t, f"{nix}/bin/nix-env", "-p", "/nix/var/nix/profiles/system", "--set", man["toplevel"])
         installed_boot_from_build(t, man["toplevel"])
+        # B5: the kernel this system will start, before anything is written to /boot
+        state["kernel_signature"] = verify_secureboot(in_root(t, man["toplevel"] + "/kernel"))
+        save()
+        print(f"Secure Boot: the payload kernel is signed by the Rime MOK (sha256 {state['kernel_signature']['sha256']})",
+              flush=True)
         step("carry /etc (rime-hostlayer)")
         os.makedirs(os.path.join(t, "run/rime-src"), exist_ok=True)
         for d in ("etc", "usr", "var"):
@@ -2345,6 +2350,11 @@ def cmd_start(a):
         print(f"first activation rc={r.returncode}", flush=True)
         chroot(t, "/nix/var/nix/profiles/system/bin/switch-to-configuration", "boot",
                env={"NIXOS_INSTALL_BOOTLOADER": "1"})
+        # B5, again on what GRUB will load: every kernel the menu file names (a failure rolls the entry back)
+        state["boot_kernels"] = [verify_secureboot(k) for k in menu_kernels(bdir)]
+        save()
+        print(f"Secure Boot: the {len(state['boot_kernels'])} kernel(s) in the menu file are signed by the Rime MOK",
+              flush=True)
         for p in reversed(("run/rime-src/etc", "run/rime-src/usr", "run/rime-src/var")):
             run(["umount", os.path.join(t, p)], check=False)
         run(["umount", "-R", os.path.join(t, "run")], check=False)
@@ -2494,6 +2504,209 @@ def parse_envblock(data):
             continue
         k, v = line.split("=", 1)
         out[k] = v
+    return out
+
+
+# ── The boot object's Secure Boot signature (B5) ──────────────────────────────────────────────────────────────
+# Under Secure Boot shim makes GRUB's `linux` refuse a kernel the Rime MOK did not sign, so an unsigned or wrongly signed
+# payload kernel is a machine that cannot start NixOS. start checks it twice and refuses either way: the kernel of the
+# installed toplevel before anything is written to /boot, and every kernel the menu file names after
+# switch-to-configuration, before the start is done (its rollback still takes the boot entry out). The check is
+# Authenticode as shim does it: the PE image hash (sha256) computed here, compared with the digest the signature
+# carries, and the PKCS#7 signature over that digest verified by openssl against the Rime MOK certificate alone.
+MOK_CERT = "/usr/share/rime-os/secureboot/rime-mok.der"
+OID_SPC_INDIRECT = bytes.fromhex("2b060104018237020104")   # 1.3.6.1.4.1.311.2.1.4
+OID_SHA256 = bytes.fromhex("608648016503040201")           # 2.16.840.1.101.3.4.2.1
+
+
+def der_tlv(b, i):
+    """(tag, value start, value end) of the DER element at B[i]."""
+    if i + 2 > len(b):
+        raise ValueError("DER: truncated")
+    tag, n = b[i], b[i + 1]
+    i += 2
+    if n & 0x80:
+        k = n & 0x7F
+        if k == 0 or k > 4 or i + k > len(b):
+            raise ValueError("DER: bad length")
+        n = int.from_bytes(b[i:i + k], "big")
+        i += k
+    if i + n > len(b):
+        raise ValueError("DER: element runs past its container")
+    return tag, i, i + n
+
+
+def der_children(b, start, end):
+    out, i = [], start
+    while i < end:
+        tag, vs, ve = der_tlv(b, i)
+        out.append((tag, i, vs, ve))
+        i = ve
+    return out
+
+
+def authenticode_parts(data):
+    """(sha256 Authenticode image hash, [PKCS#7 SignedData DER, ...]) of the PE image DATA. ValueError when DATA is not
+    a PE image the hash is defined for."""
+    if data[:2] != b"MZ" or len(data) < 0x40:
+        raise ValueError("not a PE image (no MZ header)")
+    pe = struct.unpack_from("<I", data, 0x3C)[0]
+    if data[pe:pe + 4] != b"PE\0\0":
+        raise ValueError("not a PE image (no PE signature)")
+    nsec, optsize = struct.unpack_from("<H", data, pe + 6)[0], struct.unpack_from("<H", data, pe + 20)[0]
+    opt = pe + 24
+    magic = struct.unpack_from("<H", data, opt)[0]
+    if magic not in (0x10B, 0x20B):
+        raise ValueError(f"PE optional header magic {magic:#x}")
+    csum = opt + 64
+    nrva_off = opt + (92 if magic == 0x10B else 108)
+    if struct.unpack_from("<I", data, nrva_off)[0] < 5:
+        raise ValueError("PE image without a certificate table entry")
+    cdir = nrva_off + 4 + 4 * 8
+    cert_off, cert_size = struct.unpack_from("<II", data, cdir)
+    hdr_size = struct.unpack_from("<I", data, opt + 60)[0]
+    h = hashlib.sha256()
+    h.update(data[:csum])
+    h.update(data[csum + 4:cdir])
+    h.update(data[cdir + 8:hdr_size])
+    done = hdr_size
+    secs = []
+    for k in range(nsec):
+        off = opt + optsize + 40 * k
+        size, ptr = struct.unpack_from("<II", data, off + 16)
+        if size:
+            secs.append((ptr, size))
+    for ptr, size in sorted(secs):
+        if ptr + size > len(data):
+            raise ValueError("a PE section runs past the end of the file")
+        h.update(data[ptr:ptr + size])
+        done += size
+    end = cert_off if cert_size else len(data)
+    if cert_size and cert_off + cert_size > len(data):
+        raise ValueError("the certificate table runs past the end of the file")
+    if end > done:
+        h.update(data[done:end])
+    sigs, i = [], cert_off
+    while cert_size and i + 8 <= cert_off + cert_size:
+        length, rev, typ = struct.unpack_from("<IHH", data, i)
+        if length < 8 or i + length > cert_off + cert_size:
+            raise ValueError("a malformed WIN_CERTIFICATE")
+        if typ == 0x0002:
+            sigs.append(data[i + 8:i + length])
+        i += (length + 7) & ~7
+    return h.digest(), sigs
+
+
+def spc_indirect(sig):
+    """(SpcIndirectDataContent as signed (its value bytes, as sbverify hands them to PKCS7_verify), the sha256 image
+    digest it names) of an Authenticode PKCS#7 SignedData."""
+    _, vs, ve = der_tlv(sig, 0)
+    ci = der_children(sig, vs, ve)                 # ContentInfo: OID signedData, [0] SignedData
+    _, sds, sde = der_tlv(sig, ci[1][2])
+    sd = der_children(sig, sds, sde)               # version, digestAlgorithms, contentInfo, ...
+    inner = der_children(sig, sd[2][2], sd[2][3])  # contentType, [0] content
+    if sig[inner[0][2]:inner[0][3]] != OID_SPC_INDIRECT:
+        raise ValueError("the signature's content is not SpcIndirectDataContent")
+    _, idc, _, idce = der_children(sig, inner[1][2], inner[1][3])[0]
+    _, ivs, ive = der_tlv(sig, idc)
+    parts = der_children(sig, ivs, ive)            # data, messageDigest (DigestInfo)
+    di = der_children(sig, parts[1][2], parts[1][3])
+    alg = der_children(sig, di[0][2], di[0][3])
+    if sig[alg[0][2]:alg[0][3]] != OID_SHA256:
+        raise ValueError("the signature's image digest is not sha256")
+    return sig[ivs:ive], sig[di[1][2]:di[1][3]]
+
+
+def verify_secureboot(path, cert=None):
+    """Raise Refused("payload-kernel-signature") unless PATH is a PE image signed (Authenticode) by the Rime MOK and
+    its image hash matches the signature. Returns what it verified."""
+    cert = cert or MOK_CERT
+    shown_path = shown(path)
+    try:
+        with open(cert, "rb") as f:
+            der = f.read()
+    except OSError as e:
+        raise Refused("payload-kernel-signature", f"the Rime MOK certificate {cert} cannot be read ({e}): the payload "
+                      "kernel's Secure Boot signature cannot be checked")
+    b64 = base64.b64encode(der).decode()
+    pem = ("-----BEGIN CERTIFICATE-----\n" + "\n".join(b64[i:i + 64] for i in range(0, len(b64), 64))
+           + "\n-----END CERTIFICATE-----\n")
+    try:
+        with open(path, "rb") as f:
+            digest, sigs = authenticode_parts(f.read())
+    except (OSError, ValueError, struct.error) as e:
+        raise Refused("payload-kernel-signature", f"{shown_path}: {e}")
+    if not sigs:
+        raise Refused("payload-kernel-signature", f"{shown_path} carries no Secure Boot signature: under Secure Boot it "
+                      "would not start")
+    why = []
+    work = tempfile.mkdtemp(prefix="rime-sbverify-")
+    try:
+        ca = os.path.join(work, "mok.pem")
+        with open(ca, "w") as f:
+            f.write(pem)
+        for k, sig in enumerate(sigs):
+            try:
+                content, signed = spc_indirect(sig)
+            except (ValueError, IndexError) as e:
+                why.append(f"signature {k}: {e}")
+                continue
+            if signed != digest:
+                why.append(f"signature {k}: it signs another image (sha256 {signed.hex()[:16]}..., this image "
+                           f"{digest.hex()[:16]}...)")
+                continue
+            sp, cp = os.path.join(work, f"sig{k}.der"), os.path.join(work, f"idc{k}.bin")
+            with open(sp, "wb") as f:
+                f.write(sig)
+            with open(cp, "wb") as f:
+                f.write(content)
+            r = run(["openssl", "smime", "-verify", "-inform", "DER", "-in", sp, "-content", cp, "-binary",
+                     "-CAfile", ca, "-partial_chain", "-no_check_time", "-purpose", "any", "-out", os.devnull],
+                    check=False)
+            if r.returncode == 0:
+                return {"path": path, "sha256": digest.hex(), "signature": k}
+            why.append(f"signature {k}: not by the Rime MOK ({(r.stderr or r.stdout).strip().splitlines()[-1:]})")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    raise Refused("payload-kernel-signature", f"{shown_path} is not signed by the Rime MOK: " + "; ".join(why))
+
+
+def in_root(root, path):
+    """PATH inside ROOT with every symbolic link resolved there (an absolute target is ROOT's, not this system's)."""
+    parts, cur, hops = [p for p in path.split("/") if p], "/", 0
+    while parts:
+        p = parts.pop(0)
+        if p == "..":
+            cur = os.path.dirname(cur.rstrip("/")) or "/"
+            continue
+        if p == ".":
+            continue
+        nxt = os.path.join(cur, p)
+        full = os.path.join(root, nxt.lstrip("/"))
+        if os.path.islink(full):
+            hops += 1
+            if hops > 40:
+                raise Failed(f"{path}: too many symbolic links in {root}")
+            target = os.readlink(full)
+            parts = [x for x in target.split("/") if x] + parts
+            if target.startswith("/"):
+                cur = "/"
+            continue
+        cur = nxt
+    return os.path.join(root, cur.lstrip("/"))
+
+
+def menu_kernels(bdir):
+    """Every kernel the menu file rime-boot wrote names (`linux` lines), as files under BDIR/rime/nixos."""
+    text = read(os.path.join(bdir, "grub2/rime-nixos.cfg"), "")
+    out = []
+    for path in re.findall(r"^\s*linux\s+(\S+)", text, re.M):
+        name = os.path.basename(path)
+        if not path.endswith("/rime/nixos/" + name):
+            raise Refused("payload-kernel-signature", f"the menu file starts a kernel outside rime/nixos: {path}")
+        out.append(os.path.join(bdir, "rime/nixos", name))
+    if not out:
+        raise Refused("payload-kernel-signature", "the menu file names no kernel")
     return out
 
 

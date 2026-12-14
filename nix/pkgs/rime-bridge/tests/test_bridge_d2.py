@@ -17,6 +17,8 @@ import json
 import pathlib
 import os
 import shutil
+import struct
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -906,11 +908,16 @@ class StartRecord(unittest.TestCase):
 
     NAMES = ("gather", "PAYLOAD_KEY_FILE", "mount", "run", "STATE", "RUN_DIR", "wait_units", "do_backup",
              "mask_old_side", "unmask_old_side", "fsck_gate", "containment_snapshot", "carry_preview", "boot_had",
-             "undo_boot", "test_restore_point", "chroot", "first_activation", "loader_esp", "boot_env_set")
+             "undo_boot", "test_restore_point", "chroot", "first_activation", "loader_esp", "boot_env_set",
+             "verify_secureboot", "menu_kernels")
 
     def setUp(self):
         self.d = tempfile.mkdtemp()
         self.saved = {n: getattr(B, n) for n in self.NAMES}
+        self.verified = []
+        B.verify_secureboot = lambda p, cert=None: self.verified.append(p) or {"path": p, "sha256": "0" * 64,
+                                                                                 "signature": 0}
+        B.menu_kernels = lambda bdir: [os.path.join(bdir, "rime/nixos/k-bzImage.efi")]
         keyfile = os.path.join(self.d, "nixos-bridge-payload.pub")
         pathlib.Path(keyfile).write_text(TEST_KEY + "\n")
         B.PAYLOAD_KEY_FILE = keyfile
@@ -1098,6 +1105,48 @@ class StartRecord(unittest.TestCase):
         # the start's own rollback puts custom.cfg back as it was
         self.assertEqual(pathlib.Path(g, "custom.cfg").read_text(), self.old_custom)
         self.assertEqual(self.record()["steps"][-1], "rolled back")
+
+    def test_an_unsigned_payload_kernel_rolls_back_before_boot_is_written(self):
+        g = self.to_the_boot_entry()
+
+        def refuse(p, cert=None):
+            self.verified.append(p)
+            raise B.Refused("payload-kernel-signature", "TEST not signed by the Rime MOK")
+        B.verify_secureboot = refuse
+        B.chroot = lambda t, *cmd, **kw: (self.fail("switch-to-configuration ran with an unsigned kernel")
+                                          if cmd and cmd[0].endswith("/bin/switch-to-configuration")
+                                          else B.subprocess.CompletedProcess(cmd, 0, "", ""))
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(B.Refused) as e:
+            self.start()
+        self.assertEqual(e.exception.name, "payload-kernel-signature")
+        self.assertEqual(len(self.verified), 1)
+        self.assertTrue(self.verified[0].endswith("/kernel") or "/nix/store/" in self.verified[0], self.verified)
+        self.assertEqual(self.record()["steps"][-2:], ["install closure", "rolled back"])
+        self.assertEqual(self.armed, [])
+        self.assertEqual(pathlib.Path(g, "custom.cfg").read_text(), self.old_custom)
+
+    def test_a_menu_kernel_that_fails_the_check_rolls_the_boot_entry_back(self):
+        g = self.to_the_boot_entry()
+        calls = []
+
+        def second_refuses(p, cert=None):
+            calls.append(p)
+            if len(calls) > 1:
+                raise B.Refused("payload-kernel-signature", "TEST the menu's kernel is not signed")
+            return {"path": p, "sha256": "0" * 64, "signature": 0}
+        B.verify_secureboot = second_refuses
+
+        def chroot(t, *cmd, **kw):
+            if cmd and cmd[0].endswith("/bin/switch-to-configuration"):
+                pathlib.Path(g, "rime-nixos.cfg").write_text("menuentry 'Rime' {\n  linux /boot/rime/nixos/k\n}\n")
+            return B.subprocess.CompletedProcess(cmd, 0, "", "")
+        B.chroot = chroot
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(B.Refused):
+            self.start()
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[1], os.path.join(B.RUN_DIR, "top", "boot", "rime/nixos/k-bzImage.efi"))
+        self.assertEqual(self.record()["steps"][-2:], ["first activation and boot entry", "rolled back"])
+        self.assertEqual(pathlib.Path(g, "custom.cfg").read_text(), self.old_custom)
 
     def test_a_loader_that_names_no_esp_rolls_back_before_the_commit_point(self):
         g = self.to_the_boot_entry()
@@ -2388,6 +2437,198 @@ class Fallback(unittest.TestCase):
         self.assertEqual(rc, B.EXIT_OK, out)
         self.assertEqual(pathlib.Path(self.g, "custom.cfg").read_text(), self.user + "\n" + self.SB)
         self.assertEqual(self.record()["failed"], B.RECOVERED)
+
+
+
+def der(tag, content):
+    n = len(content)
+    if n < 0x80:
+        return bytes([tag, n]) + content
+    k = (n.bit_length() + 7) // 8
+    return bytes([tag, 0x80 | k]) + n.to_bytes(k, "big") + content
+
+
+def oid(dotted):
+    a = [int(x) for x in dotted.split(".")]
+    out = bytes([40 * a[0] + a[1]])
+    for v in a[2:]:
+        enc = [v & 0x7F]
+        v >>= 7
+        while v:
+            enc.insert(0, 0x80 | (v & 0x7F))
+            v >>= 7
+        out += bytes(enc)
+    return der(0x06, out)
+
+
+def der_split(b):
+    """[(tag, whole element)] of the DER elements in B."""
+    out, i = [], 0
+    while i < len(b):
+        n, j = b[i + 1], i + 2
+        if n & 0x80:
+            k = n & 0x7F
+            n, j = int.from_bytes(b[j:j + k], "big"), j + k
+        out.append((b[i], b[i:j + n], b[j:j + n]))
+        i = j + n
+    return out
+
+
+def make_pe(body=b"\x90" * 300):
+    """A minimal PE32+ image: headers padded to 0x200, one section with BODY."""
+    sec = body + b"\0" * (-len(body) % 0x200)
+    h = bytearray(0x200)
+    h[0:2] = b"MZ"
+    struct.pack_into("<I", h, 0x3C, 0x40)
+    h[0x40:0x44] = b"PE\0\0"
+    struct.pack_into("<HHIIIHH", h, 0x44, 0x8664, 1, 0, 0, 0, 240, 0x22)
+    opt = 0x58
+    struct.pack_into("<H", h, opt, 0x20B)
+    struct.pack_into("<I", h, opt + 60, 0x200)        # SizeOfHeaders
+    struct.pack_into("<I", h, opt + 64, 0x1234)       # CheckSum (not hashed)
+    struct.pack_into("<I", h, opt + 108, 16)          # NumberOfRvaAndSizes
+    s = opt + 240
+    h[s:s + 5] = b".text"
+    struct.pack_into("<II", h, s + 16, len(sec), 0x200)
+    return bytes(h) + sec
+
+
+class Openssl:
+    def __init__(self, d, name):
+        self.key, self.pem, self.der = (os.path.join(d, f"{name}.{x}") for x in ("key", "pem", "der"))
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", self.key, "-out",
+                        self.pem, "-subj", f"/CN={name}", "-days", "2"], check=True, capture_output=True)
+        subprocess.run(["openssl", "x509", "-in", self.pem, "-outform", "DER", "-out", self.der], check=True)
+
+    def sign(self, data):
+        return subprocess.run(["openssl", "dgst", "-sha256", "-sign", self.key], input=data, check=True,
+                              capture_output=True).stdout
+
+
+def sign_pe(data, signer, digest=None):
+    """DATA with an Authenticode signature by SIGNER appended (PKCS#7 v1.5 SignedData over SpcIndirectDataContent, as
+    sbsign makes it). DIGEST: the image digest the signature names (default: B's hash of the padded image)."""
+    data = data + b"\0" * (-len(data) % 8)
+    digest = digest or B.authenticode_parts(data)[0]
+    sha256 = der(0x30, oid("2.16.840.1.101.3.4.2.1") + der(0x05, b""))
+    idc = der(0x30, der(0x30, oid("1.3.6.1.4.1.311.2.1.15") + der(0x30, der(0x03, b"\0")))
+              + der(0x30, sha256 + der(0x04, digest)))
+    idc_value = der_split(idc)[0][2]
+    attrs = sorted([der(0x30, oid("1.2.840.113549.1.9.3") + der(0x31, oid("1.3.6.1.4.1.311.2.1.4"))),
+                    der(0x30, oid("1.2.840.113549.1.9.4") + der(0x31, der(0x04, hashlib.sha256(idc_value).digest())))])
+    sig = signer.sign(der(0x31, b"".join(attrs)))
+    cert = open(signer.der, "rb").read()
+    tbs = der_split(der_split(der_split(cert)[0][2])[0][2])   # version, serial, sigalg, issuer, ...
+    serial, issuer = tbs[1][1], tbs[3][1]
+    si = der(0x30, der(0x02, b"\x01") + der(0x30, issuer + serial) + sha256 + der(0xA0, b"".join(attrs))
+             + der(0x30, oid("1.2.840.113549.1.1.1") + der(0x05, b"")) + der(0x04, sig))
+    sd = der(0x30, der(0x02, b"\x01") + der(0x31, sha256)
+             + der(0x30, oid("1.3.6.1.4.1.311.2.1.4") + der(0xA0, idc)) + der(0xA0, cert) + der(0x31, si))
+    p7 = der(0x30, oid("1.2.840.113549.1.7.2") + der(0xA0, sd))
+    wc = struct.pack("<IHH", 8 + len(p7), 0x0200, 0x0002) + p7
+    wc += b"\0" * (-len(wc) % 8)
+    out = bytearray(data)
+    struct.pack_into("<II", out, 0x58 + 112 + 4 * 8, len(data), len(wc))
+    return bytes(out) + wc
+
+
+@unittest.skipUnless(shutil.which("openssl"), "openssl is what verifies the signature, here and on the machine")
+class SecureBootSignature(unittest.TestCase):
+    """B5: start refuses a payload whose kernel the Rime MOK did not sign, before /boot is written and again on every
+    kernel the menu file names. The image hash, the digest in the signature and the PKCS#7 signature are each checked:
+    a valid signature over another image, or by another key, is refused like none."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.d = tempfile.mkdtemp()
+        cls.mok, cls.other = Openssl(cls.d, "rime-mok"), Openssl(cls.d, "someone-else")
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.d)
+
+    def check(self, data):
+        p = os.path.join(self.d, "kernel.efi")
+        pathlib.Path(p).write_bytes(data)
+        return B.verify_secureboot(p, self.mok.der)
+
+    def refused(self, data, why):
+        with self.assertRaises(B.Refused) as e:
+            self.check(data)
+        self.assertEqual(e.exception.name, "payload-kernel-signature")
+        self.assertIn(why, str(e.exception))
+
+    def test_a_kernel_signed_by_the_rime_mok_passes(self):
+        got = self.check(sign_pe(make_pe(), self.mok))
+        self.assertEqual(got["signature"], 0)
+
+    def test_an_unsigned_kernel_is_refused(self):
+        self.refused(make_pe(), "carries no Secure Boot signature")
+
+    def test_a_kernel_signed_by_another_key_is_refused(self):
+        self.refused(sign_pe(make_pe(), self.other), "not signed by the Rime MOK")
+
+    def test_a_kernel_changed_after_signing_is_refused(self):
+        data = bytearray(sign_pe(make_pe(), self.mok))
+        data[0x200 + 7] ^= 1    # one byte of the section
+        self.refused(bytes(data), "it signs another image")
+
+    def test_a_signature_naming_another_image_is_refused(self):
+        self.refused(sign_pe(make_pe(), self.mok, digest=b"\x11" * 32), "it signs another image")
+
+    def test_the_checksum_is_not_part_of_the_image_hash(self):
+        data = bytearray(sign_pe(make_pe(), self.mok))
+        struct.pack_into("<I", data, 0x58 + 64, 0xDEADBEEF)
+        self.assertEqual(self.check(bytes(data))["signature"], 0)
+
+    def test_a_second_signature_by_the_rime_mok_is_found(self):
+        # sbsign --detached + sbattach: a kernel may carry its distribution's signature and Rime's
+        first = sign_pe(make_pe(), self.other)
+        p7 = sign_pe(make_pe(), self.mok)
+        off, size = struct.unpack_from("<II", p7, 0x58 + 112 + 32)
+        data = bytearray(first)
+        o2, s2 = struct.unpack_from("<II", data, 0x58 + 112 + 32)
+        struct.pack_into("<II", data, 0x58 + 112 + 32, o2, s2 + size)
+        self.assertEqual(self.check(bytes(data) + p7[off:off + size])["signature"], 1)
+
+    def test_a_missing_certificate_refuses(self):
+        p = os.path.join(self.d, "k2.efi")
+        pathlib.Path(p).write_bytes(sign_pe(make_pe(), self.mok))
+        with self.assertRaises(B.Refused) as e:
+            B.verify_secureboot(p, os.path.join(self.d, "absent.der"))
+        self.assertIn("cannot be read", str(e.exception))
+
+    def test_the_menu_kernels_are_the_ones_under_rime_nixos(self):
+        b = os.path.join(self.d, "boot")
+        os.makedirs(os.path.join(b, "grub2"), exist_ok=True)
+        pathlib.Path(b, "grub2/rime-nixos.cfg").write_text(
+            "menuentry 'Rime' {\n  linux /boot/rime/nixos/a-bzImage.efi init=/x\n  initrd /boot/rime/nixos/i\n}\n"
+            "menuentry 'Rime 2' {\n  linux /rime/nixos/b-bzImage.efi\n}\n")
+        self.assertEqual(B.menu_kernels(b), [os.path.join(b, "rime/nixos/a-bzImage.efi"),
+                                             os.path.join(b, "rime/nixos/b-bzImage.efi")])
+        pathlib.Path(b, "grub2/rime-nixos.cfg").write_text("menuentry 'x' {\n  linux /EFI/evil.efi\n}\n")
+        with self.assertRaises(B.Refused):
+            B.menu_kernels(b)
+
+    def test_the_toplevel_kernel_link_resolves_inside_the_target(self):
+        t = os.path.join(self.d, "target")
+        store = os.path.join(t, "nix/store")
+        os.makedirs(os.path.join(store, "k-linux"), exist_ok=True)
+        os.makedirs(os.path.join(store, "s-system"), exist_ok=True)
+        pathlib.Path(store, "k-linux/bzImage.efi").write_bytes(b"k")
+        if not os.path.lexists(os.path.join(store, "s-system/kernel")):
+            os.symlink("/nix/store/k-linux/bzImage.efi", os.path.join(store, "s-system/kernel"))
+        self.assertEqual(B.in_root(t, "/nix/store/s-system/kernel"), os.path.join(store, "k-linux/bzImage.efi"))
+
+    def test_start_checks_the_kernel_before_boot_and_every_menu_kernel_after(self):
+        # the order inside start: the toplevel's kernel right after the closure, the menu's after the switch
+        src = open(PROG).read()
+        a = src.index('state["kernel_signature"] = verify_secureboot(')
+        self.assertLess(src.index('installed_boot_from_build(t, man["toplevel"])'), a)
+        self.assertLess(a, src.index('step("carry /etc (rime-hostlayer)")'))
+        b = src.index('state["boot_kernels"] = [verify_secureboot(k) for k in menu_kernels(bdir)]')
+        self.assertLess(src.index('"/nix/var/nix/profiles/system/bin/switch-to-configuration", "boot"'), b)
+        self.assertLess(b, src.index('step("fsck gate after")'))
 
 
 if __name__ == "__main__":

@@ -25,6 +25,7 @@
   btrfs-progs,
   coreutils,
   cryptsetup,
+  openssl,
 }:
 
 stdenvNoCC.mkDerivation {
@@ -61,6 +62,8 @@ stdenvNoCC.mkDerivation {
   '';
 
   doInstallCheck = true;
+  # the Secure Boot signature check (B5) verifies with openssl, as on the bootc machine
+  nativeInstallCheckInputs = [ openssl ];
   installCheckPhase = ''
     runHook preInstallCheck
     head -n1 $out/share/rime-bridge/rime-migrate | grep -qx '#!/usr/bin/python3 -I' \
