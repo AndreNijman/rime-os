@@ -238,6 +238,21 @@ mod tests {
     }
 
     #[test]
+    fn any_combination_of_desktops_is_one_variant() {
+        let desktop = |f: &str| f == "gnome" || f == "kde" || f == "cosmic";
+        assert_eq!(name("plain", &s(&["kde", "gnome", "cosmic", "gaming"])), "plain-cosmic-gaming-gnome-kde");
+        // A release with every combination (D3 superseded): GNOME and KDE together are one system.
+        let every = |v: &str| v.starts_with("plain");
+        let c = choose_keeping("plain", &s(&["gnome", "kde", "gaming"]), every, desktop).unwrap();
+        assert_eq!((c.chosen.as_str(), c.waiting.clone()), ("plain-gaming-gnome-kde", vec![]));
+        // A release built before (at most one desktop): one desktop is installed, the other waits, and the
+        // non-desktop features are kept.
+        let one = ["plain", "plain-gaming", "plain-gaming-gnome", "plain-gaming-kde", "plain-gnome", "plain-kde"];
+        let c = choose_keeping("plain", &s(&["gnome", "kde", "gaming"]), |v| one.contains(&v), desktop).unwrap();
+        assert_eq!((c.chosen.as_str(), c.waiting.clone()), ("plain-gaming-gnome", s(&["kde"])));
+    }
+
+    #[test]
     fn switch_files_name_the_features_that_are_on() {
         let d = std::env::temp_dir().join(format!("rime-variant-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);

@@ -1,13 +1,15 @@
-//! `rime install <desktop>` and `rime remove <desktop>` (docs/nixos/desktops.md §5): one other desktop beside Rime's
-//! own sessions, installed from the release this machine already runs.
+//! `rime install <desktop>` and `rime remove <desktop>` (docs/nixos/desktops.md §5): GNOME, KDE Plasma and COSMIC
+//! beside Rime's own sessions, in any combination, installed from the release this machine already runs.
 //!
-//! Install: root; a second desktop is refused by name; the disk must hold the floor of exactly the system the switches
-//! then select (nix/release/floors.nix); the switch file is written; then the running release installs the system
-//! with it (update::install_running_release: the channel is not read, so nothing newer comes with it). A release
-//! without that system keeps the switch and says `sudo rime update` brings it later.
+//! Install: root; the disk must hold the floor of exactly the system the switches then select
+//! (nix/release/floors.nix); the switch file is written; then the running release installs the system with it and
+//! every other switched-on desktop (update::install_running_release: the channel is not read, so nothing newer comes
+//! with it). A release without that system keeps the switch and says `sudo rime update` brings it later; so does one
+//! whose closest system leaves this desktop out.
 //!
-//! Remove: the switch file goes, the running release installs the system without it. While a session of that desktop
-//! is open the change waits for the next restart (stopping its services would end the session). User files stay.
+//! Remove: the switch file goes, the running release installs the system without it and with every other desktop
+//! still switched on. While a session of that desktop is open the change waits for the next restart (stopping its
+//! services would end the session). User files stay.
 
 use std::path::Path;
 
@@ -19,15 +21,6 @@ use super::variant;
 
 fn say(msg: impl AsRef<str>) {
     eprintln!("rime: {}", msg.as_ref());
-}
-
-/// The refusal for a second desktop: another desktop's switch is on. `on`: the features switched on now.
-pub fn second_desktop(cat: &Catalogue, feature: &str, on: &[String]) -> Option<String> {
-    let other = on.iter().find(|f| f.as_str() != feature && cat.is_desktop(f))?;
-    let title = cat.features.get(other).map_or(other.as_str(), |f| f.title.as_str());
-    Some(format!(
-        "{title} is installed; Rime adds one other desktop at a time: `sudo rime remove {other}` first"
-    ))
 }
 
 /// The floor of exactly the system `feature` plus the switches already on select, against the filesystem holding
@@ -57,9 +50,6 @@ pub fn install(cat: &Catalogue, name: &str, feature: &str) -> Result<(), String>
     }
     let f = cat.features.get(feature).ok_or_else(|| format!("the catalogue describes no feature '{feature}'"))?;
     let on = variant::switched_on(Some(cat));
-    if let Some(why) = second_desktop(cat, feature, &on) {
-        return Err(why);
-    }
     if let Some(size) = variant::fs_size("/nix/store") {
         if let Some(why) = floor_refusal(cat, &base(), &on, feature, size) {
             return Err(why);
@@ -162,17 +152,17 @@ mod tests {
     }
 
     #[test]
-    fn a_second_desktop_is_refused_by_name() {
+    fn desktops_are_marked_and_any_number_may_be_on() {
         let c = cat();
-        assert_eq!(
-            second_desktop(&c, "kde", &s(&["gaming", "gnome"])).as_deref(),
-            Some("GNOME is installed; Rime adds one other desktop at a time: `sudo rime remove gnome` first")
-        );
-        // The same desktop again, or beside a feature that is not a desktop: no refusal.
-        assert_eq!(second_desktop(&c, "gnome", &s(&["gnome", "gaming"])), None);
-        assert_eq!(second_desktop(&c, "kde", &s(&["gaming"])), None);
-        assert!(c.is_desktop("gnome") && !c.is_desktop("gaming"));
+        assert!(c.is_desktop("gnome") && c.is_desktop("kde") && !c.is_desktop("gaming"));
         assert_eq!(c.other_desktop_sessions(), ["gnome", "plasma"].map(String::from).into());
+        // KDE beside a switched-on GNOME (installed, or only switched on by an older client that refused KDE): the
+        // floor asked is plain-gnome-kde's, the system both select, and nothing refuses the second desktop.
+        let mut two = cat();
+        two.floors.insert("plain-gnome-kde".into(), variant::Floor { disk_gb: 21, store_bytes: 18_000_000_000 });
+        assert!(floor_refusal(&two, "plain", &s(&["gnome"]), "kde", 17_999_999_999).unwrap()
+            .starts_with("Rime's KDE Plasma system needs a disk of at least 21 GB"));
+        assert_eq!(floor_refusal(&two, "plain", &s(&["gnome"]), "kde", 18_000_000_000), None);
     }
 
     #[test]
