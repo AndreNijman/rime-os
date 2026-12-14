@@ -357,7 +357,7 @@ jobs:
           set -euo pipefail
           t="$RUNNER_TEMP"
           args=(--root "$(readlink -f "$t/base-toplevel")" --plan "$t/plan")
-          while read -r p; do args+=(--root "$p"); done < "$t/shared-outs.txt"
+          args+=(--roots-file "$t/shared-outs.txt")  # refused unless every line is a store path
           for c in "$t"/catalogue/*; do args+=(--catalogue-out "$(readlink -f "$c")"); done
           "$t/tool/bin/rime-nix-release" closure "${args[@]}" --out "$t/closure.json"
           "$t/tool/bin/rime-nix-release" split --closure "$t/closure.json" --upstream "$UPSTREAM_CACHE" --out "$t/split.json"

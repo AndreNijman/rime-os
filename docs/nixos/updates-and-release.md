@@ -486,7 +486,10 @@ not the daemon's `nix.conf`.
      download Nix was resuming, and Nix's own follow-on errors after one) runs again after 90 s, 180 s and 360 s
      (plus up to 50 %), four tries in all. A build failure, a refused signature or hash, a 404 or anything it does not
      recognise fails at once. `check_workflow.py` refuses a release job without the gate step, with Nix pointed at
-     Pages directly, or with a Nix command outside the wrapper.
+     Pages directly, or with a Nix command outside the wrapper. The wrapper writes its own status only to stderr: the
+     wrapped command's stdout is the command's alone (the base job captures `nix build --print-out-paths` from it, and
+     the gate's "answering" line there became a root that Nix could not find, nix-release run 49304964566). `closure
+     --roots-file` refuses any line of that file that is not a store path.
    - **Upstream paths with a different local narHash.** A path cache.nixos.org has, but which the build host built
      itself (upstream lacked it when the build ran, and the rebuild was non-reproducible), is treated as a Rime path:
      exported from the build host and uploaded, so `closure.json`, the cache and the manifest agree. A path both caches

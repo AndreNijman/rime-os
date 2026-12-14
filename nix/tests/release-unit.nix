@@ -46,6 +46,10 @@ open("gate-mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]
   }
   gmutant "a path the cache does not hold is sent to Pages" 'if m and m.group(1) not in self.hashes:' 'if False:'
   gmutant "an empty index is served" 'if not hashes:' 'if False:'
+  gmutant "the gate's status line on the wrapped command's stdout" "
+              file=sys.stderr, flush=True)
+        return 0" " flush=True)
+        return 0"
   gmutant "a listing without nix-cache-info is served" 'if "nix-cache-info" not in names:' 'if False:'
   gmutant "the listing is asked again at once" 'sleep(INDEX_DELAY * 2 ** (n - 1))' 'pass'
   gmutant "a 404 is retried" 'return "transient" if c == 429 or 500 <= c <= 599 else "fatal"' 'return "transient"'
@@ -183,6 +187,7 @@ open("mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))
   mutant "an unexpected error fails the early exit instead of building" \
     '    except Exception as e:  # noqa: BLE001' '    except (Refused, OSError, subprocess.SubprocessError) as e:  # noqa: BLE001'
   mutant "a re-run lifts a halt" '    if entry and entry.get("halt"):' '    if False:'
+  mutant "a roots file line that is not a store path reaches Nix" '                if not valid_store_path(ln):' '                if False:'
   mutant "the live tag moves before the signature" \
     'got = reg.push(src_dir, PENDING_PREFIX + tag)' 'got = reg.push(src_dir, tag)'
   mutant "a re-run offers a manifest without every variant" \

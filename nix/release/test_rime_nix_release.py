@@ -1294,6 +1294,31 @@ class Matrix(unittest.TestCase):
         finally:
             r.nix_path_info = saved
 
+    def test_a_roots_file_line_that_is_not_a_store_path_is_refused(self):
+        # nix-release run 49304964566: the cache gate's status line on the stdout captured from `nix build
+        # --print-out-paths` reached `closure` as a root, and Nix failed on it as a relative path.
+        rimed = sp(2, "rimed")
+        info = {rimed: {"nar_hash": nh(rimed), "nar_size": 1, "references": []}}
+        saved = r.nix_path_info
+        r.nix_path_info = lambda roots, recursive=False, **kw: info
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                f = os.path.join(d, "shared-outs.txt")
+                a = type("A", (), {"variant": [], "catalogue_out": [], "root": [], "roots_file": [f], "plan": None,
+                                   "out": os.path.join(d, "c.json")})()
+                for bad in ("cache_gate: answering, 5185 narinfos indexed (bd4d15ae8b67)", "", rimed + "/bin/rimed"):
+                    open(f, "w").write(rimed + "\n" + bad + "\n")
+                    with self.assertRaisesRegex(r.Refused, "line 2 is not a store path"):
+                        r.cmd_closure(a)
+                open(f, "w").write(rimed + "\n")
+                r.cmd_closure(a)
+                self.assertEqual(json.load(open(a.out))["roots"], [rimed])
+                open(f, "w").write("")  # no shared builds: no roots, nothing refused
+                a.root = [rimed]
+                r.cmd_closure(a)
+        finally:
+            r.nix_path_info = saved
+
     def test_a_release_without_every_variant_is_refused(self):
         base, leg_a, leg_b, plan, n = matrix_case()
         clo = {"variants": {**leg_a["variants"], **leg_b["variants"]}}

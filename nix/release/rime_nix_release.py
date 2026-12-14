@@ -327,6 +327,18 @@ def cmd_closure(a):
     # --root: the base job's shared builds (nix-release.yml), which are no variant of their own. `merge` keeps only
     # what a variant or a catalogue app reaches, so a build-time path among them is never published.
     extra = [os.path.realpath(p) for p in getattr(a, "root", None) or []]
+    # --roots-file: `nix build --print-out-paths` captured to a file. Every line must be a store path as written: a
+    # line of anything else that wrote to the same stdout (the cache gate's status line did, run 49304964566) must not
+    # reach Nix as a relative path.
+    for f in getattr(a, "roots_file", None) or []:
+        with open(f) as fh:
+            for i, ln in enumerate(fh.read().splitlines(), 1):
+                if not valid_store_path(ln):
+                    raise Refused(f"{f} line {i} is not a store path: {ln[:120]!r}")
+                extra.append(ln)
+    bad = [p for p in extra + cat if not valid_store_path(p)]
+    if bad:
+        raise Refused(f"not store paths: {bad[:5]}")
     roots = [v["toplevel"] for v in variants.values()] + cat + extra
     if not roots:
         raise Refused("closure needs at least one --variant, --catalogue-out or --root")
@@ -2782,6 +2794,8 @@ def main(argv=None):
     p.add_argument("--variant", action="append", default=[], help="name=toplevel")
     p.add_argument("--catalogue-out", action="append", default=[])
     p.add_argument("--root", action="append", default=[], help="another root, no variant (the base job's shared builds)")
+    p.add_argument("--roots-file", action="append", default=[],
+                   help="one store path per line (nix build --print-out-paths); any other line is refused")
     p.add_argument("--plan", help="refuse a path the plan lists as not redistributable (R14)")
     p.add_argument("--out", required=True)
     p.set_defaults(fn=cmd_closure)
