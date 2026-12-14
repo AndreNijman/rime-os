@@ -197,6 +197,11 @@ open("mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))
   mutant "a stage NAR is used unchecked" 'raise Refused(f"{src}: not the NAR closure.json names")' 'pass'
   mutant "one path without its NAR ends every delta" \
     '                return None, f"no NAR of the new path: {e}"' '                raise'
+  mutant "an unreachable delta's error rebinds the entry" "
+        except Refused as err:
+            code = str(err)" "
+        except Refused as e:
+            code = str(e)"
   mutant "the live tag moves before the signature" \
     'got = reg.push(src_dir, PENDING_PREFIX + tag)' 'got = reg.push(src_dir, tag)'
   mutant "a re-run offers a manifest without every variant" \

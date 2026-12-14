@@ -1771,8 +1771,11 @@ def publish_deltas(gh, release, artifact, entries):
         tag = url.rsplit("/", 2)[-2]
         try:
             code = http_reachable(url)
-        except Refused as e:  # still unreachable after its tries: the path ships without its delta, as on a 404
-            code = str(e)
+        # still unreachable after its tries: the path ships without its delta, as on a 404. Not `as e`: that would
+        # rebind the loop's entry and Python unbinds it after the block, so the log line below raised
+        # UnboundLocalError and ended publish after the NARs were on the cache and before the manifest.
+        except Refused as err:
+            code = str(err)
         if code != 200:
             log(f"deltas: {url} answered {code}; {e['path']} is published without its delta")
             continue

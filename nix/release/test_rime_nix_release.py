@@ -1062,6 +1062,32 @@ class Deltas(unittest.TestCase):
             self.assertEqual([s["path"] for s in table["skipped"]], [n["shell"]])
             self.assertIn("no NAR of the new path", table["skipped"][0]["why"])
 
+    def test_a_delta_still_unreachable_after_its_tries_ships_without_it(self):
+        # the fallback for an asset that never answers: publish goes on to the manifest without that delta
+        class GH:
+            def put_assets(self, release, files):
+                return {n: f"https://github.test/o/n/releases/download/{release}/{n}" for n in files}, len(files)
+
+        a, b = "a" * 52 + ".delta", "b" * 52 + ".delta"
+        entries = [{"path": sp(1, "rime-shell"), "name": a}, {"path": sp(2, "rimed"), "name": b}]
+        saved = r.http_reachable
+
+        def reachable(url):
+            if url.endswith(a):
+                raise r.Refused(f"{url}: no answer after 4 tries")
+            return 200
+
+        r.http_reachable = reachable
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                os.makedirs(os.path.join(d, "deltas"))
+                for n in (a, b):
+                    open(os.path.join(d, "deltas", n), "w").write(n)
+                out = r.publish_deltas(GH(), "2026.12.15", d, entries)
+        finally:
+            r.http_reachable = saved
+        self.assertEqual([(e["path"], e["file"]) for e in out], [(sp(2, "rimed"), "2026.12.15/" + b)])
+
     def test_bound_deltas_are_listed_and_validate(self):
         with tempfile.TemporaryDirectory() as d:
             clo, plan, sizes, prev, entry, n = delta_case(d)
