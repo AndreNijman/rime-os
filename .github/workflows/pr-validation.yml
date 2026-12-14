@@ -3897,8 +3897,12 @@ jobs:
       - name: Run greeter edge assertions
         if: ${{ !cancelled() }}
         run: |
+          # fedora:45 by digest (the index, resolved 2026-12-15), so the image
+          # cannot change under the same source revision. The packages still
+          # come from Fedora 45's repositories at run time.
           set +e
-          out="$(docker run --rm -v "$PWD":/w -w /w fedora:45 bash -c '
+          out="$(docker run --rm -v "$PWD":/w -w /w \
+                fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c bash -c '
                 dnf -y install --setopt=install_weak_deps=False \
                     qt6-qtdeclarative-devel qt6-qtwayland sway grim \
                     mesa-dri-drivers python3 \
@@ -3907,9 +3911,11 @@ jobs:
           rc=$?
           set -e
           printf '%s\n' "$out"
+          # Status 97: the packages did not install, so nothing was measured.
+          # That is a failure, not a pass: a suite that could not run proves nothing.
           if [ "$rc" -eq 97 ]; then
-              echo "could not install Qt and sway in the container; the greeter edge suite did not run"
-              exit 0
+              echo "::error::could not install Qt and sway in the container; the greeter edge suite did not run"
+              exit 1
           fi
           [ "$rc" -eq 0 ] || exit "$rc"
           printf '%s\n' "$out" | grep -qE '^rime-greet-edges: 10 passed, 0 failed, 0 skipped$' || {
