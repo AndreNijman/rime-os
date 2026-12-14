@@ -95,11 +95,26 @@ local browser     = "/usr/libexec/rime-open-browser"
 local fileManager = "thunar"
 local screenshot  = "bash /usr/share/rime-shell/src/scripts/screenshot.sh"
 
+-- An app launch first posts Hyprland's custom event `rime-launch` on its event
+-- socket, then execs. `rime ui hypr-boost` (session.lua) answers that event
+-- with the same bounded UI boost it gives a window or panel opening: on
+-- battery the app's start-up runs at the boost's EPP instead of the tier's,
+-- and the boost ends on rimed's timer (600 ms per ask, 1.5 s per window, then
+-- 1 s of no) whether or not a window ever appears. Without the event the first
+-- boost came with `openwindow`, after the app had done its start-up.
+local function launch(cmd)
+    return function()
+        hl.dispatch(hl.dsp.event("rime-launch"))
+        hl.dispatch(hl.dsp.exec_cmd(cmd))
+    end
+end
+M.launch = launch
+
 -- ── Apps and window management ───────────────────────────────────────────────
-bind(mod, "T", hl.dsp.exec_cmd(terminal),    { description = "Terminal" })
+bind(mod, "T", launch(terminal),             { description = "Terminal" })
 bind(mod, "Q", hl.dsp.window.close(),        { description = "Close window" })
-bind(mod, "W", hl.dsp.exec_cmd(browser),     { description = "Browser" })
-bind(mod, "E", hl.dsp.exec_cmd(fileManager), { description = "File manager" })
+bind(mod, "W", launch(browser),              { description = "Browser" })
+bind(mod, "E", launch(fileManager),          { description = "File manager" })
 
 -- Lock. Not a Rime Shell default keybind, so it is bound here.
 bind(mod, "L", hl.dsp.exec_cmd("rime shell lock"), { description = "Lock session" })

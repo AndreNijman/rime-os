@@ -329,7 +329,10 @@ busctl call --expect-reply=no org.rimeos.Rimed1 /org/rimeos/Rimed1 org.rimeos.Ri
 Hyprland's event socket and asks for 500 ms on `openwindow`, `closewindow`,
 `workspace`/`workspacev2`, `activespecial`, `fullscreen`, `movewindow` and
 `openlayer`/`closelayer` (any layer surface mapping or unmapping, which is how
-every Shell panel opens and closes), at most once per 100 ms, fire-and-forget. Those events arrive as the animation
+every Shell panel opens and closes), and on `custom>>rime-launch`, the event
+Rime's app keybinds and the Shell's launcher and dock post just before they
+start an app, so its start-up runs boosted. At most once per 100 ms,
+fire-and-forget. Those events arrive as the animation
 starts; the Shell's call on the input event is the one that lands before the
 first frame.
 
