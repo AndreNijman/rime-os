@@ -10,16 +10,22 @@ ok()  { pass=$((pass + 1)); echo "PASS  $1"; }
 bad() { fail=$((fail + 1)); echo "FAIL  $1"; }
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 
-# card <tree> <name> <driver|->: a card whose device/driver link names <driver>.
+# card <tree> <name> <driver|-> [untagged]: a card whose device/driver link names <driver>, with a dev number
+# (226:<n>, n counted per call) that udev has tagged "seat" unless the fourth argument says untagged.
+minor=0
 card() {
-    mkdir -p "$1/$2/device" "$T/drivers/$3"
+    mkdir -p "$1/$2/device" "$T/drivers/$3" "$1.tags/seat"
     [ "$3" = - ] || ln -sfn "$T/drivers/$3" "$1/$2/device/driver"
+    minor=$((minor + 1)); echo "226:$minor" > "$1/$2/dev"
+    [ "${4:-}" = untagged ] || : > "$1.tags/seat/c226:$minor"
 }
+# tag <tree> <name>: udev finishes with the card.
+tag() { : > "$1.tags/seat/c$(cat "$1/$2/dev")"; }
 # run <tree> <wait>: prints "<rc> <elapsed tenths> <output>"
 run() {
     local t0 t1 out rc
     t0=$(date +%s%N)
-    out="$(RIME_DRM_SYSFS="$1" RIME_GPU_WAIT="$2" bash "$S" 2>&1)"; rc=$?
+    out="$(RIME_DRM_SYSFS="$1" RIME_UDEV_TAGS="$1.tags" RIME_GPU_WAIT="$2" bash "$S" 2>&1)"; rc=$?
     t1=$(date +%s%N)
     echo "$rc $(( (t1 - t0) / 100000000 )) $out"
 }
@@ -54,6 +60,15 @@ read -r rc el out <<<"$(run "$D" 1)"
 D="$T/e"; card "$D" card0-eDP-1 amdgpu
 read -r rc el out <<<"$(run "$D" 1)"
 [ "$rc" = 0 ] && [ "$el" -ge 9 ] && ok "a connector entry is not taken for a card" || bad "connector taken for a card: ${el}00 ms"
+
+# e2. the real driver's card exists but udev has not tagged it for a seat yet: logind would refuse it ("No such
+#     device", the greeter's compositor exits), so the wait goes on until udev has, and no longer.
+D="$T/e2"; card "$D" card0 simple-framebuffer; card "$D" card1 amdgpu untagged
+read -r rc el out <<<"$(run "$D" 1)"
+[ "$rc" = 0 ] && [ "$el" -ge 9 ] && ok "a card udev has not tagged for a seat is not ready" || bad "untagged card taken: rc=$rc ${el}00 ms"
+( sleep 0.6; tag "$D" card1 ) &
+read -r rc el out <<<"$(run "$D" 5)"; wait
+[ "$rc" = 0 ] && [ "$el" -ge 5 ] && [ "$el" -le 20 ] && ok "udev tags it after 0.6 s: returned after ${el}00 ms" || bad "tag arrives late: rc=$rc ${el}00 ms"
 
 # f. a bad bound falls back to 5 s rather than looping for ever or not at all.
 D="$T/a"
