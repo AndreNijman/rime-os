@@ -1502,17 +1502,21 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: ./tests/test-rime-game-env.sh
 
-      # Shell start: Fedora's profile.d scripts as Rime's copies, the same
-      # variables and aliases as the Fedora originals in tests/fixtures and no
-      # process (counted with strace).
-      - name: Shell start runs no profile.d processes
+      # Shell start: Fedora's profile.d scripts as Rime's copies (the same
+      # variables and aliases, no processes) and the terminal greeting from its
+      # kept copy. Both compare against the real thing (the Fedora originals in
+      # tests/fixtures, fastfetch when installed) and count processes with strace.
+      - name: Shell start runs no profile.d or greeting processes
         if: ${{ !cancelled() }}
         run: |
           if ! command -v zsh >/dev/null || ! command -v strace >/dev/null; then
             sudo apt-get update -qq
             sudo apt-get install -y -qq --no-install-recommends zsh strace
           fi
+          sudo apt-get install -y -qq --no-install-recommends fastfetch \
+            || echo "note: fastfetch is not packaged here; the byte-for-byte greeting check skips"
           ./tests/test-profile-d-fast.sh
+          ./tests/test-rime-greeting-cache.sh
 
       # The MT7925 resume repair picks the card by its driver, not by the first
       # wl* name (a USB Wi-Fi adapter sorts first), and judges that card's own
@@ -5014,6 +5018,8 @@ jobs:
             files/system/src/scx/check-sched-ext-ops.sh \
             tests/test-rime-game-env.sh \
             tests/test-profile-d-fast.sh \
+            tests/test-rime-greeting-cache.sh \
+            files/desktop/shell/rime-greeting.sh \
             files/system/profile.d/fedora/flatpak.sh \
             files/system/profile.d/fedora/debuginfod.sh \
             files/system/profile.d/fedora/colorls.sh \
