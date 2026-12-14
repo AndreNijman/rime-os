@@ -817,7 +817,8 @@ RUN set -eux; \
     # the update's merge leaves alone) then has a dangling one, which the
     # `[ -r ]` in /etc/bashrc's and /etc/zshrc's loops skip.
     test ! -e /usr/share/console-login-helper-messages/profile.sh; \
-    ! grep -r -q -s 'console-login-helper-messages-profile' /usr/lib/tmpfiles.d /etc/tmpfiles.d; \
+    if grep -r -q -s 'console-login-helper-messages-profile' /usr/lib/tmpfiles.d /etc/tmpfiles.d; then \
+        echo "FATAL: a tmpfiles.d entry would recreate the failed-units banner"; exit 1; fi; \
     ( cd /etc/profile.d && sha256sum --strict -c /tmp/rime-profile-d/originals.sha256 ) \
         || { echo "FATAL: a Fedora profile.d script changed; review files/system/profile.d/fedora against it and update originals.sha256"; exit 1; }; \
     n=0; \
@@ -831,8 +832,10 @@ RUN set -eux; \
     rm -rf /tmp/rime-profile-d; \
     # Nothing left in profile.d asks systemd for failed units, and the grep
     # colour scripts no longer run grepconf.sh.
-    ! grep -q -s 'systemctl list-units' /etc/profile.d/*.sh; \
-    ! grep -q -E '^[^#]*grepconf\.sh -c' /etc/profile.d/colorgrep.sh /etc/profile.d/colorxzgrep.sh /etc/profile.d/colorzgrep.sh
+    if grep -q -s 'systemctl list-units' /etc/profile.d/*.sh; then \
+        echo "FATAL: a profile.d script still asks systemd for failed units"; exit 1; fi; \
+    if grep -q -E '^[^#]*grepconf\.sh -c' /etc/profile.d/colorgrep.sh /etc/profile.d/colorxzgrep.sh /etc/profile.d/colorzgrep.sh; then \
+        echo "FATAL: a grep colour script still runs grepconf.sh"; exit 1; fi
 
 # zsh-syntax-highlighting in the wallpaper accent instead of its built-in green.
 # Fedora's /etc/zshrc sources /etc/profile.d/*.sh before ~/.zshrc, and the plugin
@@ -4027,6 +4030,10 @@ RUN set -eux; \
     grep -q 'local terminal *= *"/usr/libexec/rime-open-terminal"' \
         /usr/share/rime/hypr/rime/keybindings.lua; \
     command -v timeout; command -v busctl; command -v xdg-terminal-exec; command -v alacritty; \
+    # Rime Shell's niri/labwc toggles write to the shell's IPC socket with
+    # socat (src/scripts/shell-ipc.sh); without it they fall back to `qs ipc
+    # call`, which works but is the 26 ms process start they exist to avoid.
+    command -v socat; \
     grep -q 'exec xdg-terminal-exec "\$@"' /usr/libexec/rime-open-terminal; \
     grep -q 'local browser *= *"/usr/libexec/rime-open-browser"' \
         /usr/share/rime/hypr/rime/keybindings.lua; \
