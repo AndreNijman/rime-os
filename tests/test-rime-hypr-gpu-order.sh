@@ -254,5 +254,42 @@ else
     bad "no shipped config line calls the module (it is opt-in)" "($callers)"
 fi
 
+# ── Part 3: the image build's own module/loader check ────────────────────────
+# Containerfile.base fails the build when a shipped rime/*.lua is not named in
+# hyprland.lua. gpu.lua must NOT be named (it is opt-in), so the check carries
+# an exception. Run the stanza itself, paths pointed at this repository, so a
+# missing exception fails here and not 50 minutes into an image build.
+sec "the image build's module check accepts the shipped tree"
+stanza="$(awk '/# Every static module named in the entry point/{on=1} on{print} on && /^    done; \\$/{n++; if(n==2) exit}' "$REPO/Containerfile.base")"
+if [[ "$(printf '%s\n' "$stanza" | grep -c '^    done; \\$')" -ne 2 ]]; then
+    bad "found the two module/loader loops in Containerfile.base"
+else
+    ok "found the two module/loader loops in Containerfile.base"
+    script="$(printf '%s\n' "$stanza" | grep -vE '^[[:space:]]*#' | sed -e 's/; \\$/;/' \
+        -e "s|/usr/share/rime/hypr|$REPO/files/desktop/hypr|g")"
+    # A separate `sh -e`, as the RUN's `set -eux` is: errexit is ignored inside
+    # an `if` condition in THIS shell, which would make the check vacuous.
+    sh -e -c "$script" >/dev/null 2>&1; rc=$?
+    if [[ $rc -eq 0 ]]; then
+        ok "the shipped tree passes the build's module/loader check"
+    else
+        bad "the shipped tree passes the build's module/loader check" "(exit $rc)"
+    fi
+    # Negative control: a shipped module the entry point does not name must fail
+    # the same check, or the step above proves nothing.
+    mkdir -p "$WORK/tree/rime"; cp "$REPO/files/desktop/hypr/hyprland.lua" "$WORK/tree/"
+    cp "$REPO"/files/desktop/hypr/rime/*.lua "$WORK/tree/rime/"; : > "$WORK/tree/rime/unwired.lua"
+    script2="$(printf '%s\n' "$stanza" | grep -vE '^[[:space:]]*#' | sed -e 's/; \\$/;/' \
+        -e "s|/usr/share/rime/hypr|$WORK/tree|g")"
+    # Named so it sorts FIRST: the check must fail on it, not merely end on it.
+    mv "$WORK/tree/rime/unwired.lua" "$WORK/tree/rime/aaa-unwired.lua"
+    sh -e -c "$script2" >/dev/null 2>&1; rc=$?
+    if [[ $rc -ne 0 ]]; then
+        ok "negative control: an unwired module fails the build's check"
+    else
+        bad "negative control: an unwired module fails the build's check"
+    fi
+fi
+
 printf '\nrime hypr-gpu-order: %d passed, %d failed, %d skipped\n' "$pass" "$fail" "$skipped"
 [[ "$fail" -eq 0 ]]

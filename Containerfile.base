@@ -3401,8 +3401,12 @@ RUN set -eux; \
         case "$m" in monitors|input|shell-keybinds|user-overrides) continue ;; esac; \
         test -f "/usr/share/rime/hypr/rime/${m}.lua"; \
     done; \
+    # gpu.lua is the one exception: an opt-in library that user-overrides.lua
+    # requires by hand (rime-hypr-gpu-order), and that the entry point must NOT
+    # name, so it is listed here instead of being wired up.
     for f in /usr/share/rime/hypr/rime/*.lua; do \
         m="$(basename "$f" .lua)"; \
+        case "$m" in gpu) continue ;; esac; \
         grep -q "^rime(\"${m}\")" /usr/share/rime/hypr/hyprland.lua; \
     done; \
     # A Rime Shell started again while the screen is locked must get the lock
