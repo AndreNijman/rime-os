@@ -42,17 +42,18 @@ fresh() {
         printf '[Desktop Entry]\nType=Application\nName=%s\nExec=%s %%u\nCategories=Network;WebBrowser;\nMimeType=x-scheme-handler/http;x-scheme-handler/https;\n' \
             "$p" "$C/bin/run-$p" > "$C/home/.local/share/applications/$p.desktop"
     done
-    # Recording stubs: they answer what the real tools answer for the fixture's
-    # user file (the first http= line), which is enough for the fallback path.
+    # Recording stubs, each with an answer of its own ($C/answer-<tool>, empty
+    # by default), so a case can tell which of them decided.
+    : > "$C/answer-xdg-settings"; : > "$C/answer-xdg-mime"
     cat > "$C/bin/xdg-settings" <<EOF
 #!/bin/sh
 echo xdg-settings >> "$C/stubs"
-sed -n 's/^x-scheme-handler\/http=//p' "$C/home/.config/mimeapps.list" 2>/dev/null | head -n1 | cut -d';' -f1
+cat "$C/answer-xdg-settings"
 EOF
     cat > "$C/bin/xdg-mime" <<EOF
 #!/bin/sh
 echo xdg-mime >> "$C/stubs"
-sed -n 's/^x-scheme-handler\/https=//p' "$C/home/.config/mimeapps.list" 2>/dev/null | head -n1 | cut -d';' -f1
+cat "$C/answer-xdg-mime"
 EOF
     chmod +x "$C/bin/xdg-settings" "$C/bin/xdg-mime"
 }
@@ -62,16 +63,23 @@ defaults() {
     printf '[Default Applications]\nx-scheme-handler/http=%s\nx-scheme-handler/https=%s\n' "$2" "$2" > "$1"
 }
 
-run() {   # the shipped script, waited for its launch
+run() {   # the shipped script; then up to LAUNCH_WAIT s for its detached launch
     env -i HOME="$C/home" PATH="$C/bin:/usr/bin:/bin" \
         XDG_DATA_HOME="$C/home/.local/share" XDG_CONFIG_HOME="$C/home/.config" \
         XDG_DATA_DIRS="$C/data" XDG_CONFIG_DIRS="$C/confdirs" \
-        XDG_CURRENT_DESKTOP="${DESKTOP:-Hyprland}" \
+        XDG_CURRENT_DESKTOP="${DESKTOP:-Hyprland}" ${CASE_BROWSER:+BROWSER="$CASE_BROWSER"} \
         bash "$script" > "$C/out" 2>&1
-    local _
-    for _ in $(seq 1 50); do [ -s "$C/launched" ] && break; sleep 0.05; done
+    # The browser is started detached by gio, so the helper returning says
+    # nothing about when it runs: a slow runner gets the whole wait, and a
+    # launch that never came is reported as that, not as a wrong browser.
+    local deadline=$(( $(date +%s) + ${LAUNCH_WAIT:-30} ))
+    while [ ! -s "$C/launched" ] && [ "$(date +%s)" -lt "$deadline" ]; do sleep 0.05; done
+    sleep 0.2   # a second launch, if there were one, would be in the log too
 }
-launched() { tr '\n' ' ' < "$C/launched" | sed 's/ $//'; }
+# launched: what ran, or TIMEOUT when nothing ran within the wait.
+launched() {
+    if [ -s "$C/launched" ]; then tr '\n' ' ' < "$C/launched" | sed 's/ $//'; else echo TIMEOUT; fi
+}
 stub_calls() { wc -l < "$C/stubs" | tr -d ' '; }
 
 # 1. The user's default is opened, and nothing slower was asked.
@@ -118,19 +126,54 @@ run
 # stale id as xdg-settings did, and the script's fallback then searches the
 # real /usr/share/applications, which a hermetic test cannot use.
 
-# 5. When gio gives no answer, xdg-settings is still asked.
+# A gio that records being asked for a default and has no answer.
+silent_gio() {
+    cat > "$C/bin/gio" <<EOF
+#!/bin/sh
+if [ "\$1" = mime ]; then echo mime >> "$C/gio-asked"; echo "No default applications for \"\$2\""; exit 0; fi
+exec "$gio_bin" "\$@"
+EOF
+    chmod +x "$C/bin/gio"
+}
+
+# 5. When gio gives no answer, xdg-settings is asked, and its answer is used:
+# the two stubs answer differently, so the browser that opens says which one
+# decided.
 fresh fallback
-defaults "$C/home/.config/mimeapps.list" probe-a.desktop
+silent_gio
+echo probe-a.desktop > "$C/answer-xdg-settings"
+echo probe-b.desktop > "$C/answer-xdg-mime"
+run
+[ "$(launched)" = "probe-a" ] && grep -qx xdg-settings "$C/stubs" \
+    && ok "with no answer from gio, xdg-settings's answer opens" \
+    || bad "with no answer from gio, xdg-settings's answer opens (launched: '$(launched)', stubs: $(tr '\n' ' ' < "$C/stubs"))"
+
+# 6. ...and with none from xdg-settings either, xdg-mime's.
+fresh fallback2
+silent_gio
+echo probe-b.desktop > "$C/answer-xdg-mime"
+run
+[ "$(launched)" = "probe-b" ] && grep -qx xdg-mime "$C/stubs" \
+    && ok "with no answer from gio or xdg-settings, xdg-mime's answer opens" \
+    || bad "with no answer from gio or xdg-settings, xdg-mime's answer opens (launched: '$(launched)')"
+
+# 7. $BROWSER is what xdg-settings answers first in this kind of session, so
+# with it set gio is not asked and xdg-settings decides, even against a
+# mimeapps.list that names another browser.
+fresh browser-env
+defaults "$C/home/.config/mimeapps.list" probe-b.desktop
+cp "$C/bin/xdg-settings" "$C/xs"; silent_gio; rm -f "$C/bin/gio"
 cat > "$C/bin/gio" <<EOF
 #!/bin/sh
-if [ "\$1" = mime ]; then echo "No default applications for \"\$2\""; exit 0; fi
+[ "\$1" = mime ] && echo mime >> "$C/gio-asked"
 exec "$gio_bin" "\$@"
 EOF
 chmod +x "$C/bin/gio"
-run
-[ "$(launched)" = "probe-a" ] && grep -qx xdg-settings "$C/stubs" \
-    && ok "with no answer from gio, xdg-settings decides" \
-    || bad "with no answer from gio, xdg-settings decides (launched: '$(launched)', stubs: $(tr '\n' ' ' < "$C/stubs"))"
+echo probe-c.desktop > "$C/answer-xdg-settings"
+CASE_BROWSER=run-probe-c run
+[ "$(launched)" = "probe-c" ] && [ ! -e "$C/gio-asked" ] \
+    && ok "with \$BROWSER set, gio is not asked and xdg-settings's answer opens" \
+    || bad "with \$BROWSER set, gio is not asked and xdg-settings's answer opens (launched: '$(launched)', gio asked: $([ -e "$C/gio-asked" ] && echo yes || echo no))"
 
 echo "test-rime-open-browser: passed=$pass failed=$fail"
 [ "$fail" -eq 0 ]
