@@ -131,7 +131,10 @@ def nixos_checks(a, vm, name):
                      " cat /etc/os-release | head -n 6; " + SB_STATE + "; for m in / /nix /var/home /boot; do"
                      " findmnt -no TARGET,SOURCE,FSTYPE -M $m; done; systemctl --failed --no-legend --no-pager;"
                      " systemctl is-active rime-boot-good.service; echo last-user=$(cat /var/lib/rime-greet/last-user"
-                     " 2>/dev/null); rime --version; cd ~ && sha256sum -c .rime-lab/sums && cat Documents/note.txt",
+                     " 2>/dev/null); rime --version; echo NVIDIA=$(modinfo -F version nvidia 2>&1 | head -n1);"
+                     " echo NVIDIA-SIGNER=$(modinfo -F signer nvidia 2>&1 | head -n1);"
+                     " ls /var/lib/rime/switch 2>&1 | sed 's/^/SWITCH /'; cat /var/lib/rime/update.toml 2>&1 | head -n 5;"
+                     " cd ~ && sha256sum -c .rime-lab/sums && cat Documents/note.txt",
                      timeout=300, ok=False)
     for want, why in (("greetd=active", "greetd is not active"), (": OK", "the user's files do not check")):
         if want not in out:

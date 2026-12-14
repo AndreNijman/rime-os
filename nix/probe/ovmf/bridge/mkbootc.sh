@@ -153,7 +153,15 @@ say "GRUB: bootupd's static config in /boot/grub2, shim + GRUB in \\EFI\\fedora 
 mkdir -p "$T/boot/grub2"
 static_inner > "$T/boot/grub2/grub.cfg"
 printf 'set BOOT_UUID="%s"\n' "${BOOT_UUID:-$ROOT_UUID}" > "$T/boot/grub2/bootuuid.cfg"
-cp -r /boot/grub2/fonts "$T/boot/grub2/"; cp /boot/grub2/grubenv "$T/boot/grub2/grubenv"
+if [[ -d /boot/grub2/fonts ]]; then
+  cp -r /boot/grub2/fonts "$T/boot/grub2/"; cp /boot/grub2/grubenv "$T/boot/grub2/grubenv"
+else
+  # Images from 2026-12 on carry no /boot/grub2 (measured on the 2026-12-14 image): the font from GRUB's package
+  # and an empty environment block, which is what a fresh bootupd install has before its first boot.
+  say "no /boot/grub2 in this image: font from /usr/share/grub, a new empty grubenv"
+  mkdir -p "$T/boot/grub2/fonts"; cp /usr/share/grub/unicode.pf2 "$T/boot/grub2/fonts/"
+  grub2-editenv "$T/boot/grub2/grubenv" create
+fi
 E=$W/esp; mkdir -p "$E"; mnt -o umask=0077 "$ESP" "$E"
 loaders "$E" fedora
 cp /usr/lib/efi/shim/*/EFI/fedora/BOOTX64.CSV "$E/EFI/fedora/"
