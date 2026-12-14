@@ -113,6 +113,28 @@ BACKUP_KEYS_ROOT = "/var/lib/rime-backup"
 # The system's Flatpak apps and runtimes, relative to the old /var (start reflink-copies them into the new system:
 # NixOS's /var/lib/flatpak is its own, so without the copy every system Flatpak was gone after the move).
 FLATPAK_REL = "lib/flatpak"
+# D1/D3: the rest of the old /var that holds the owner's data, reflink-copied into the new system the way Flatpak is
+# (same paths on NixOS). Everything else in the old /var/lib is listed in the carry report as left behind, by name:
+# it stays on the old system until `rime migrate finish` deletes it, and nothing goes without a line saying so.
+VAR_CARRY = (
+    ("lib/containers", "rootful podman images, containers and volumes"),
+    ("lib/libvirt", "libvirt virtual machines and their disk images"),
+    ("lib/rime-secretd", "credentials kept by rime-secretd"),
+    ("lib/fprint", "fingerprint enrolments"),
+    ("lib/rime-backup", "`rime backup` keys and settings"),
+)
+# The old system's own bookkeeping, which NixOS keeps its own of: reported as such, never as data.
+VAR_OLD_SYSTEM = ("alternatives", "authselect", "dnf", "rpm", "rpm-state", "selinux", "systemd", "os-prober",
+                  "logrotate", "plymouth", "sss", "tpm2-tss", "unbound", "chrony", "geoclue", "colord", "upower",
+                  "NetworkManager", "polkit-1", "gssproxy", "nfs", "rpcbind", "dbus", "private", "misc", "boltd",
+                  "fwupd")
+# Carried by other steps of the move: Flatpak (carry_flatpak), Bluetooth pairings (rime-hostlayer).
+VAR_CARRIED_ELSEWHERE = {"flatpak": "carried with the system Flatpak apps", "bluetooth": "pairings carried by "
+                         "rime-hostlayer"}
+# /var/lib/rime: the move writes host.toml and carries boot-migrate; pkg is the `rime install` list (named below);
+# the bridge's and the automatic move's own records stay with the old system.
+RIME_VAR_OWN = ("boot-migrate", "pkg", "nixos-bridge", "nixos-move", "host.toml")
+VAR_REPORT_REL = "lib/rime/carry/var-report.txt"
 # The payload's manifest is signed (docs/nixos/bridge.md "The payload is signed"). This program is the only verifier
 # (the readiness release's `rime migrate`, rimed/rime/src/nixos_bridge.rs, execs it with no check of its own); the
 # format is what payload-sign.sh writes and `openssl pkeyutl -verify -rawin` accepts:
@@ -607,6 +629,7 @@ def collect_live():
         facts["var_fsroot"] = v["fsroot"]
         facts["home"] = dict(du_tree("/var/home"), path="/var/home")
         facts["flatpak"] = du_tree(os.path.join("/var", FLATPAK_REL))
+        facts["var_carry"] = {rel: du_tree(os.path.join("/var", rel)) for rel, _ in VAR_CARRY}
         facts["migration"] = migration_facts("/var", top)
         facts["signer"] = signer_facts(["/"])
         facts["keymap"] = keymap_of("/etc")
@@ -656,6 +679,7 @@ def collect_disks(disks):
             facts["var_fsroot"] = "/" + os.path.relpath(var, top)
             facts["home"] = dict(du_tree(os.path.join(var, "home")), path=facts["var_fsroot"] + "/home")
             facts["flatpak"] = du_tree(os.path.join(var, FLATPAK_REL))
+            facts["var_carry"] = {rel: du_tree(os.path.join(var, rel)) for rel, _ in VAR_CARRY}
             if rdev.get("fstype") == "btrfs":
                 facts["home"].update(home_layout(top, facts["var_fsroot"]))
             facts["migration"] = migration_facts(var, top)
@@ -1005,9 +1029,10 @@ def space_plan(facts):
         return {"unmeasured": True}
     home = facts.get("home") or {}
     fp = facts.get("flatpak") or {}
-    hbytes = int(home.get("bytes", 0)) + int(fp.get("bytes", 0))
-    entries = int(home.get("entries", 0)) + int(fp.get("entries", 0))
-    small = int(home.get("small_bytes", 0)) + int(fp.get("small_bytes", 0))
+    trees = [home, fp] + list((facts.get("var_carry") or {}).values())
+    hbytes = sum(int(t.get("bytes", 0)) for t in trees)
+    entries = sum(int(t.get("entries", 0)) for t in trees)
+    small = sum(int(t.get("small_bytes", 0)) for t in trees)
     store = int((facts.get("ostree") or {}).get("store_bytes", 0))
     data_ratio = float(u["data_ratio"])
     meta_ratio = float(u["meta_ratio"])
@@ -2131,6 +2156,104 @@ def carry_flatpak(src, dst):
     return "carried"
 
 
+def nested_mounts(path):
+    """Directories under PATH on another filesystem or btrfs subvolume (a different st_dev): `cp --one-file-system`
+    would leave them out without a word."""
+    try:
+        dev = os.lstat(path).st_dev
+    except OSError:
+        return []
+    out = []
+    for d, dirs, _ in os.walk(path):
+        keep = []
+        for n in dirs:
+            q = os.path.join(d, n)
+            try:
+                st = os.lstat(q)
+            except OSError:
+                continue
+            if stat.S_ISDIR(st.st_mode) and st.st_dev != dev:
+                out.append(q)
+            else:
+                keep.append(n)
+        dirs[:] = keep
+    return out
+
+
+def carry_var(old_var, new_var):
+    """D1/D3: reflink-copy each VAR_CARRY tree of the old /var into the new one, and account for every other entry of
+    the old /var/lib. Returns {"carried": {rel: result}, "old_system": [...], "left_behind": [...], "packages":
+    [...]}. A tree that cannot be copied whole is not copied at all and says why; the move goes on (its data stays on
+    the old side until `finish`)."""
+    out = {"carried": {}, "old_system": [], "left_behind": [], "packages": []}
+    for rel, _ in VAR_CARRY:
+        src, dst = os.path.join(old_var, rel), os.path.join(new_var, rel)
+        if not os.path.isdir(src) or not os.listdir(src):
+            out["carried"][rel] = "none on the old system"
+            continue
+        nested = nested_mounts(src)
+        if nested:
+            out["carried"][rel] = ("not carried: it holds other btrfs subvolumes or filesystems (" +
+                                   ", ".join(shown(n) for n in nested[:5]) + ("..." if len(nested) > 5 else "") +
+                                   "), which a copy would leave out")
+            continue
+        if os.path.lexists(dst) and (not os.path.isdir(dst) or os.listdir(dst)):
+            out["carried"][rel] = f"not carried: {dst} already exists on the new system"
+            continue
+        if os.path.isdir(dst):
+            os.rmdir(dst)   # empty (above): `cp -a SRC DST` then makes DST itself, with SRC's owner and mode
+        os.makedirs(os.path.dirname(dst), mode=0o755, exist_ok=True)
+        try:
+            run(["cp", "-a", "--reflink=always", "--one-file-system", src, dst])
+        except (Failed, OSError, subprocess.CalledProcessError) as e:
+            log(f"/var/{rel} was not carried: {e}")
+            shutil.rmtree(dst, ignore_errors=True)
+            out["carried"][rel] = f"not carried: {e}"
+            continue
+        out["carried"][rel] = "carried"
+    carried = {rel.split("/", 1)[1] for rel, _ in VAR_CARRY}
+    lib = os.path.join(old_var, "lib")
+    for n in sorted(os.listdir(lib)) if os.path.isdir(lib) else []:
+        if n in carried or n in VAR_CARRIED_ELSEWHERE:
+            continue
+        p = os.path.join(lib, n)
+        if os.path.isdir(p) and not os.path.islink(p) and not os.listdir(p):
+            continue
+        if n == "rime":
+            out["left_behind"] += ["/var/lib/rime/" + m for m in sorted(os.listdir(p)) if m not in RIME_VAR_OWN]
+            continue
+        (out["old_system"] if n in VAR_OLD_SYSTEM else out["left_behind"]).append("/var/lib/" + n)
+    # D2: what `rime install` put on the old system is RPM names, which mean nothing to NixOS: named, never copied
+    # (NixOS reads its own /var/lib/rime/pkg/requested)
+    req = read(os.path.join(lib, "rime/pkg/requested"), "")
+    out["packages"] = [ln.strip() for ln in req.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+    return out
+
+
+def var_report(r):
+    """The carry report's /var half, the text start prints and leaves on the new system (0644: names only)."""
+    lines = ["Rime OS on NixOS: what came over from the old system's /var", ""]
+    for rel, what in VAR_CARRY:
+        lines.append(f"  /var/{rel} ({what}): {r['carried'].get(rel, 'not looked at')}")
+    for n, how in VAR_CARRIED_ELSEWHERE.items():
+        lines.append(f"  /var/lib/{n}: {how}")
+    lines.append("")
+    if r["packages"]:
+        lines.append("NOT carried, installed with `rime install` on the old system (RPM packages; install the NixOS "
+                     "ones with `rime install`):")
+        lines += [f"  {n}" for n in r["packages"]]
+        lines.append("")
+    if r["left_behind"]:
+        lines.append("NOT carried, left on the old system (deleted by `rime migrate finish`; copy what you need from "
+                     "the old system before then):")
+        lines += [f"  {n}" for n in r["left_behind"]]
+        lines.append("")
+    if r["old_system"]:
+        lines.append("Not carried, the old system's own bookkeeping (NixOS keeps its own): " +
+                     ", ".join(n.rsplit("/", 1)[1] for n in r["old_system"]))
+    return "\n".join(lines).rstrip() + "\n"
+
+
 def mount(*args):
     run(["mount", *args])
 
@@ -2311,6 +2434,16 @@ def cmd_start(a):
         state["flatpak_carried"] = carry_flatpak(os.path.join(top, facts["var_fsroot"].lstrip("/"), FLATPAK_REL),
                                                  os.path.join(t, "var", FLATPAK_REL))
         print(f"flatpak: {state['flatpak_carried']}", flush=True)
+        state["var_carried"] = carry_var(os.path.join(top, facts["var_fsroot"].lstrip("/")), os.path.join(t, "var"))
+        text = var_report(state["var_carried"])
+        rp = os.path.join(t, "var", VAR_REPORT_REL)
+        os.makedirs(os.path.dirname(rp), exist_ok=True)
+        with open(rp + ".tmp", "w") as f:
+            f.write(text)
+        os.chmod(rp + ".tmp", 0o644)
+        os.replace(rp + ".tmp", rp)
+        save()
+        print(text + f"(this list is /var/{VAR_REPORT_REL} on the new system)", flush=True)
         ht = os.path.join(t, "var/lib/rime/host.toml")
         state["boot_table"] = boot_table(facts)
         write_boot_table(ht, state["boot_table"])

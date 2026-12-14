@@ -17,6 +17,7 @@ import json
 import pathlib
 import os
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -1211,6 +1212,37 @@ class StartRecord(unittest.TestCase):
         cmds = [c[1] for c in self.calls if c[0] == "run"]
         self.assertIn(cp, cmds)
 
+    def test_start_carries_var_data_and_leaves_its_report_readable(self):
+        # D1-D4: in the same step, the old /var's data trees are copied and the rest named; the report is printed in
+        # the move's own output and left on the new system for everyone to read (names only, 0644)
+        self.no_backup()
+        B.test_restore_point = lambda *a: {"sampled": 0}
+        B.chroot = lambda t, *cmd, **kw: B.subprocess.CompletedProcess(cmd, 0, "", "")
+        top = os.path.join(B.RUN_DIR, "top")
+        old = os.path.join(top, self.facts["var_fsroot"].lstrip("/"))
+        os.makedirs(os.path.join(old, "lib/libvirt/images"))
+        os.makedirs(os.path.join(old, "lib/docker"))
+        pathlib.Path(old, "lib/docker/x").write_text("x")
+        saved = B.boot_table
+        B.boot_table = self.fails_in("the boot table, right after the carry")
+        out = io.StringIO()
+        a = B.argparse.Namespace(cmd="start", yes=True, backup=None, payload=self.payload, disk=[])
+        try:
+            with contextlib.redirect_stdout(out), self.assertRaises(B.Failed):
+                B.cmd_start(a)
+        finally:
+            B.boot_table = saved
+        rec = self.record()
+        self.assertEqual(rec["var_carried"]["carried"]["lib/libvirt"], "carried")
+        self.assertEqual(rec["var_carried"]["left_behind"], ["/var/lib/docker"])
+        cmds = [c[1] for c in self.calls if c[0] == "run"]
+        self.assertIn(("cp", "-a", "--reflink=always", "--one-file-system", os.path.join(old, "lib/libvirt"),
+                       os.path.join(B.RUN_DIR, "target", "var", "lib/libvirt")), cmds)
+        rp = os.path.join(B.RUN_DIR, "target", "var", B.VAR_REPORT_REL)
+        self.assertEqual(stat.S_IMODE(os.stat(rp).st_mode), 0o644)
+        self.assertIn("/var/lib/docker", pathlib.Path(rp).read_text())
+        self.assertIn("/var/lib/docker", out.getvalue())
+
     def test_start_without_backup_refuses_a_home_subvolume(self):
         self.no_backup()
         self.facts["home"]["in_top_level"] = False
@@ -1351,6 +1383,117 @@ class FlatpakCarry(unittest.TestCase):
         B.run = lambda *a, **k: self.fail("ran a copy of nothing")
         self.assertEqual(B.carry_flatpak(self.src, self.dst), "none on the old system")
         self.assertFalse(os.path.lexists(self.dst))
+
+
+
+class VarCarry(unittest.TestCase):
+    """D1-D4: the owner's data in the old /var (rootful podman, libvirt, rime-secretd, fingerprints, `rime backup`
+    keys) is reflink-copied into the new system; every other entry of the old /var/lib is named in the report as left
+    behind or as the old system's bookkeeping, and the `rime install` list is named, never copied."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.saved = {n: getattr(B, n) for n in ("run", "nested_mounts")}
+        self.old, self.new = os.path.join(self.d, "old/var"), os.path.join(self.d, "new/var")
+        for rel, f in (("lib/containers/storage/overlay", "layer"), ("lib/libvirt/images", "vm.qcow2"),
+                       ("lib/rime-secretd", "store"), ("lib/fprint/alex", "print"), ("lib/rime-backup", "key"),
+                       ("lib/docker", "x"), ("lib/tailscale", "state"), ("lib/AccountsService/icons", "alex"),
+                       ("lib/dnf", "history"), ("lib/flatpak/app", "x"), ("lib/bluetooth/70:1A", "settings"),
+                       ("lib/rime/channel", "edge"), ("lib/rime/lid", "x"), ("lib/rime/nixos-bridge", "state.json"),
+                       ("lib/rime/pkg", "state.json")):
+            os.makedirs(os.path.join(self.old, rel), exist_ok=True)
+            pathlib.Path(self.old, rel, f).write_text(rel)
+        os.makedirs(os.path.join(self.old, "lib/empty"))
+        os.chmod(os.path.join(self.old, "lib/rime-secretd"), 0o700)
+        pathlib.Path(self.old, "lib/rime/pkg/requested").write_text("# requested\nhtop\ndeb:some-tool\n\n")
+        os.makedirs(self.new)
+        self.cmds = []
+        B.run = self.copying_run
+        B.nested_mounts = lambda p: []
+
+    def tearDown(self):
+        for n, v in self.saved.items():
+            setattr(B, n, v)
+        shutil.rmtree(self.d)
+
+    def copying_run(self, cmd, **k):
+        self.cmds.append(list(cmd))
+        shutil.copytree(cmd[-2], cmd[-1], symlinks=True)
+        shutil.copystat(cmd[-2], cmd[-1])
+
+    def test_every_data_tree_is_carried_and_everything_else_is_named(self):
+        r = B.carry_var(self.old, self.new)
+        self.assertEqual(r["carried"], {rel: "carried" for rel, _ in B.VAR_CARRY})
+        for rel, _ in B.VAR_CARRY:
+            self.assertIn(["cp", "-a", "--reflink=always", "--one-file-system", os.path.join(self.old, rel),
+                           os.path.join(self.new, rel)], self.cmds)
+        self.assertTrue(os.path.isfile(os.path.join(self.new, "lib/libvirt/images/vm.qcow2")))
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.new, "lib/rime-secretd")).st_mode), 0o700)
+        self.assertEqual(r["left_behind"], ["/var/lib/AccountsService", "/var/lib/docker", "/var/lib/rime/channel",
+                                            "/var/lib/rime/lid", "/var/lib/tailscale"])
+        self.assertEqual(r["old_system"], ["/var/lib/dnf"])
+        self.assertEqual(r["packages"], ["htop", "deb:some-tool"])
+        text = B.var_report(r)
+        for line in ("/var/lib/docker", "/var/lib/rime/channel", "htop", "deb:some-tool", "rime migrate finish",
+                     "/var/lib/libvirt (libvirt virtual machines and their disk images): carried",
+                     "/var/lib/bluetooth: pairings carried by rime-hostlayer", "dnf"):
+            self.assertIn(line, text)
+
+    def test_a_tree_with_subvolumes_inside_is_not_copied_in_part(self):
+        nested = os.path.join(self.old, "lib/containers/storage/btrfs/subvolumes/abc")
+        B.nested_mounts = lambda p: [nested] if p.endswith("lib/containers") else []
+        r = B.carry_var(self.old, self.new)
+        self.assertIn("not carried: it holds other btrfs subvolumes", r["carried"]["lib/containers"])
+        self.assertFalse(os.path.exists(os.path.join(self.new, "lib/containers")))
+        self.assertEqual(r["carried"]["lib/libvirt"], "carried")
+
+    def test_nested_mounts_names_a_directory_on_another_device(self):
+        B.nested_mounts = self.saved["nested_mounts"]
+        top = os.path.join(self.old, "lib/containers")
+        self.assertEqual(B.nested_mounts(top), [])
+        sub = os.path.join(top, "storage/overlay")
+        real = os.lstat
+
+        class St:
+            def __init__(self, st):
+                self.st_mode, self.st_dev = st.st_mode, st.st_dev + 1
+
+        try:
+            os.lstat = lambda p, *a, **k: St(real(p)) if p == sub else real(p, *a, **k)
+            self.assertEqual(B.nested_mounts(top), [sub])
+        finally:
+            os.lstat = real
+
+    def test_a_failed_copy_is_removed_and_said(self):
+        def failing(cmd, **k):
+            os.makedirs(cmd[-1])
+            pathlib.Path(cmd[-1], "half").write_text("x")
+            raise B.subprocess.CalledProcessError(1, cmd)
+        B.run = failing
+        r = B.carry_var(self.old, self.new)
+        self.assertTrue(all(v.startswith("not carried:") for v in r["carried"].values()), r["carried"])
+        self.assertEqual(os.listdir(os.path.join(self.new, "lib")), [])
+
+    def test_an_existing_tree_on_the_new_system_is_not_overwritten(self):
+        os.makedirs(os.path.join(self.new, "lib/libvirt"))
+        pathlib.Path(self.new, "lib/libvirt/nixos-own").write_text("x")
+        os.makedirs(os.path.join(self.new, "lib/fprint"))   # empty: replaced by the old one
+        r = B.carry_var(self.old, self.new)
+        self.assertIn("already exists", r["carried"]["lib/libvirt"])
+        self.assertEqual(r["carried"]["lib/fprint"], "carried")
+        self.assertTrue(os.path.isfile(os.path.join(self.new, "lib/fprint/alex/print")))
+
+    def test_the_space_plan_counts_the_carried_trees(self):
+        base = {"root": {"fstype": "btrfs", "usage": {"data_ratio": 1.0, "meta_ratio": 2.0, "global_reserve": 0,
+                                                       "unallocated": 10 * GB, "data_size": 10 * GB,
+                                                       "data_used": GB, "meta_size": GB, "meta_used": GB // 10,
+                                                       "mixed": False}},
+                "home": {"bytes": GB, "entries": 1000, "small_bytes": 0}}
+        with_var = dict(base, var_carry={"lib/libvirt": {"bytes": 5 * GB, "entries": 2_000_000, "small_bytes": 7}})
+        a, b = B.space_plan(base), B.space_plan(with_var)
+        self.assertEqual(b["entries"] - a["entries"], 2_000_000)
+        self.assertEqual(b["home"] - a["home"], 5 * GB)
+        self.assertEqual(b["small_bytes"] - a["small_bytes"], 7)
 
 
 class OldSide(unittest.TestCase):

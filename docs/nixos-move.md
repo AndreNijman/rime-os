@@ -318,6 +318,38 @@ updates. `rime update --check` prints the program's one-line answer. No timer
 or unit runs it: the move happens inside an update the owner started, and takes
 effect at the next restart.
 
+## What comes over from /var
+
+`/etc` is carried by `rime-hostlayer` (its left-behind report is printed
+before `start` writes anything). From the old `/var`, `start` makes reflink
+copies, so the copies use no data space, of:
+
+- `/var/lib/flatpak`: the system Flatpak apps.
+- `/var/lib/containers`: rootful podman.
+- `/var/lib/libvirt`: virtual machines and their disk images.
+- `/var/lib/rime-secretd`: stored credentials.
+- `/var/lib/fprint`: fingerprints.
+- `/var/lib/rime-backup`: `rime backup` keys.
+
+Bluetooth pairings come over with `rime-hostlayer`. A tree that contains
+another btrfs subvolume, or that already exists on the new system, is not
+copied at all, and the report says why. The space check counts these trees'
+metadata the same way it counts home's.
+
+Everything else in the old `/var/lib` is named in the report:
+
+- as the old system's bookkeeping (`dnf`, `rpm`, `systemd` and similar), or
+- as left behind, together with what `rime install` had installed. Those are
+  RPM names, which mean nothing to NixOS.
+
+A left-behind item stays on the old system until `rime migrate finish` deletes
+it. The report is printed in the move's own output and stays on the new system
+as `/var/lib/rime/carry/var-report.txt`, readable by every user.
+
+Using the carried podman and libvirt data on NixOS needs the virtualization
+feature on. A moved machine lands on the plain variant, so that feature is
+off. That data is copied, not shown to be usable.
+
 ## When Rime OS on NixOS does not start
 
 `start` arms an automatic fallback before it writes the NixOS boot entry, and
