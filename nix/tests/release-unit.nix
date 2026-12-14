@@ -10,7 +10,8 @@ let
 in
 pkgs.runCommand "rime-release-unit"
 {
-  nativeBuildInputs = [ py pkgs.openssl pkgs.actionlint pkgs.shellcheck pkgs.gnugrep pkgs.zstd ];
+  # git: SourceAncestry builds real histories (publish's older-source guard)
+  nativeBuildInputs = [ py pkgs.openssl pkgs.actionlint pkgs.shellcheck pkgs.gnugrep pkgs.zstd pkgs.git ];
   plan = release.rime-release-plan;
   nextReleaseId = "${release.rime-nix-release}/libexec/rime-nix-release/next-release-id";
 } ''
@@ -211,6 +212,17 @@ open("mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))
   mutant "Pages passes without backoff" '            pause = min(PAGES_RETRY_MAX, pause * 2)' '            pause = PAGES_RETRY_FIRST'
   mutant "Pages queried at Nix's 25 connections" '            got = nix_path_info(todo, store=public, connections=PAGES_CONNECTIONS)' '            got = nix_path_info(todo, store=public)'
   mutant "a shared NAR asked about once per path" '        urls.setdefault(url, []).append(path)' '        urls.setdefault(url + "#" + path, []).append(path)'
+  mutant "a re-run of an older run moves the channel back" \
+    '    refuse_older_source(a, prev_manifest)  # before the release ID and before anything is uploaded' '    pass'
+  mutant "a resumed older release moves the channel back" '    refuse_older_source(a, now)' '    pass'
+  mutant "ancestry asked the wrong way round" '    rc = g("merge-base", "--is-ancestor", old, new).returncode' \
+    '    rc = g("merge-base", "--is-ancestor", new, old).returncode'
+  mutant "a shallow clone taken as proof" '    if p.stdout.strip() != b"false":' '    if False:'
+  mutant "a git error taken as an ancestor" '    return f"{old} is not in the history of {new}"' '    return None'
+  mutant "the rollback override always on" '    if getattr(a, "allow_older_source", False):' '    if True:'
+  mutant "rime-shell never checked" '    for key, flag in (("rime_os", "--os-history"), ("rime_shell", "--shell-history")):' \
+    '    for key, flag in (("rime_os", "--os-history"),):'
+  mutant "no history taken as proof" '        return "no history was given to show that"' '        return None'
   mutant "a broken stage only warns" '    if failed.get("stage-nar"):' '    if False:'
   mutant "a failed delta without its warning" '    if failed:
         # stdout' '    if False:
@@ -350,6 +362,11 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
   wmutant "one verify group for every ref" "format('nix-release-{0}-{1}'," "format('nix-release-{0}',"
   wmutant "publish without enough disk only warns" '            echo "::error::only ''${avail} GB free in $RUNNER_TEMP; publishing the release artifact needs 8 GB"
             exit 1' '            echo "::warning::only ''${avail} GB free in $RUNNER_TEMP; publishing the release artifact needs 8 GB"'
+  wmutant "the rollback override written in" '          if [ "$ROLLBACK" = true ]; then rb=(--allow-older-source); fi' '          rb=(--allow-older-source)'
+  wmutant "publish without the histories" '            --os-history "$GITHUB_WORKSPACE" --shell-history "$t/rime-shell.git" "''${rb[@]}" \' '            "''${rb[@]}" \'
+  wmutant "publish's checkout shallow" '          fetch-depth: 0
+          filter: blob:none' '          filter: blob:none'
+  wmutant "the rollback not from its input" '          ROLLBACK: ''${{ inputs.rollback }}' '          ROLLBACK: true'
   wmutant "a broken merged stage shipped without deltas" '              exit 1
             elif [ "$rc" -ne 0 ]; then' '            elif [ "$rc" -ne 0 ]; then'
   wmutant "a test variant published" '            --out "$t/out"' '            --allow-test-variants --out "$t/out"'

@@ -2129,5 +2129,129 @@ class PublicCheckPace(unittest.TestCase):
         self.assertEqual(len(asked), self.RIME + len(slept), "a pass while Pages lags asks one narinfo")
 
 
+class SourceAncestry(unittest.TestCase):
+    """publish never moves a channel to older source by accident: its rime-os and rime-shell commits must be what the
+    channel offers or descend from it, shown by a full git history; --allow-older-source is the rollback."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = os.path.join(self.tmp.name, "repo")
+        env = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null")
+        self.env = env
+
+        def git(*args, cwd=None):
+            # no background maintenance: `git commit` would otherwise detach `git maintenance run --auto`, whose
+            # orphans nobody reaps in the Nix sandbox (release-unit hit the container's 2048-pid limit with them)
+            return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+                                   "-c", "init.defaultBranch=main", "-c", "maintenance.auto=false", "-c", "gc.auto=0",
+                                   *args], cwd=cwd or self.repo, env=env, check=True,
+                                  capture_output=True).stdout.decode().strip()
+        os.makedirs(self.repo)
+        git("init", "-q")
+        commits = []
+        for i in range(3):
+            git("commit", "-q", "--allow-empty", "-m", f"c{i}")
+            commits.append(git("rev-parse", "HEAD"))
+        self.c0, self.c1, self.c2 = commits
+        git("checkout", "-q", "-b", "side", self.c0)
+        git("commit", "-q", "--allow-empty", "-m", "side")
+        self.side = git("rev-parse", "HEAD")
+        git("checkout", "-q", "main")
+        self.shallow = os.path.join(self.tmp.name, "shallow")
+        git("clone", "-q", "--depth", "1", "--branch", "main", "file://" + self.repo, self.shallow, cwd=self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_a_descendant_or_the_same_commit_passes(self):
+        self.assertIsNone(r.source_problem(self.repo, self.c0, self.c2))
+        self.assertIsNone(r.source_problem(self.repo, self.c2, self.c2))
+        self.assertIsNone(r.source_problem(None, self.c2, self.c2), "the same commit needs no history")
+
+    def test_an_older_or_unrelated_commit_is_refused(self):
+        self.assertIn("does not descend", r.source_problem(self.repo, self.c2, self.c0))
+        self.assertIn("does not descend", r.source_problem(self.repo, self.c1, self.side))
+        self.assertIn("is not in the history", r.source_problem(self.repo, "e" * 40, self.c2))
+
+    def test_what_cannot_show_ancestry_is_refused(self):
+        self.assertIn("shallow", r.source_problem(self.shallow, self.c1, self.c2))
+        self.assertIn("is not in", r.source_problem(self.repo, self.c0, "f" * 40))
+        self.assertIn("no history", r.source_problem(None, self.c0, self.c2))
+        self.assertIn("not a git repository", r.source_problem(self.tmp.name, self.c0, self.c2))
+
+    def ns(self, os_sha, shell_sha, **k):
+        import types
+        return types.SimpleNamespace(rime_os=os_sha, rime_shell=shell_sha, channel="edge", **k)
+
+    def prev(self, os_sha, shell_sha):
+        return {"release": "2026.12.15", "source": {"rime_os": os_sha, "rime_shell": shell_sha}}
+
+    def test_the_shell_is_checked_too(self):
+        # same rime-os, older rime-shell: a re-run of failed jobs keeps its old shell SHA
+        with self.assertRaisesRegex(r.Refused, "rime-shell .*does not descend.*--shell-history"):
+            r.refuse_older_source(self.ns(self.c2, self.c0, os_history=self.repo, shell_history=self.repo),
+                                  self.prev(self.c2, self.c2))
+        r.refuse_older_source(self.ns(self.c2, self.c2, os_history=None, shell_history=self.repo),
+                              self.prev(self.c2, self.c1))
+
+    def test_the_rollback_override_is_explicit(self):
+        older = self.ns(self.c0, self.c0, os_history=self.repo, shell_history=self.repo)
+        with self.assertRaisesRegex(r.Refused, "edge is left as it is.*--allow-older-source"):
+            r.refuse_older_source(older, self.prev(self.c2, self.c2))
+        older.allow_older_source = True
+        r.refuse_older_source(older, self.prev(self.c2, self.c2))
+        r.refuse_older_source(self.ns(self.c0, self.c0), None)  # nothing offered yet: nothing to compare
+
+    def test_publish_refuses_older_source_before_it_uploads_or_names_a_release(self):
+        calls = []
+        a = self.ns(self.c0, self.c0, os_history=self.repo, shell_history=self.repo, nixpkgs="0" * 40,
+                    repo="localhost:5000/rime", plain_http=True, cosign="cosign", out=os.path.join(self.tmp.name, "o"),
+                    plan=os.path.join(self.tmp.name, "plan.json"), allow_test_variants=False, artifact="art",
+                    cache_pubkey=[KEY], signer=None, release=None, backend="github")
+        json.dump({"variants": {}}, open(a.plan, "w"))
+
+        class Reg:
+            def __init__(self, *x, **k):
+                pass
+
+            def tag_state(self, tag):
+                return None
+        names = ("Registry", "load_artifact", "refuse_unpublishable", "refuse_non_redistributable",
+                 "refuse_incomplete", "live_channels", "next_release_id", "gh_fill", "fill")
+        saved = {k: getattr(r, k) for k in names}
+        r.Registry = Reg
+        r.load_artifact = lambda art: ({"paths": {}}, {})
+        r.refuse_unpublishable = r.refuse_non_redistributable = r.refuse_incomplete = lambda *x: None
+        r.live_channels = lambda reg, a, signers: (None, {"edge": self.prev(self.c2, self.c2)}, {})
+        r.next_release_id = lambda *x: calls.append("release id") or "2026.12.16"
+        r.gh_fill = r.fill = lambda *x, **k: calls.append("upload")
+        try:
+            with self.assertRaisesRegex(r.Refused, "rime-os .*does not descend"):
+                r.cmd_publish(a)
+        finally:
+            for k, v in saved.items():
+                setattr(r, k, v)
+        self.assertEqual(calls, [])
+
+    def test_a_resumed_release_of_older_source_is_not_offered(self):
+        res = PublishResume("test_a_released_pair_is_left_alone")
+        res.setUp()
+        try:
+            res.a.os_history = res.a.shell_history = self.repo
+            res.a.rime_os, res.a.rime_shell = self.c0, self.c0
+            tag = f"nix-{self.c0}-{self.c0}"
+            offered = res.manifest("2026.12.13", ["plain", "plain-gaming"])
+            offered["source"].update(rime_os=self.c2, rime_shell=self.c2)
+            res.channels(res.put("sha-new", offered), "2026.12.13")
+            mine = res.manifest("2026.12.14", ["plain", "plain-gaming"])
+            mine["source"].update(rime_os=self.c0, rime_shell=self.c0)
+            res.put(tag, mine)
+            with self.assertRaisesRegex(r.Refused, "does not descend"):
+                r.cmd_publish(res.a)
+            self.assertEqual(res.pushed, [])
+        finally:
+            res.tearDown()
+
+
 if __name__ == "__main__":
     unittest.main()

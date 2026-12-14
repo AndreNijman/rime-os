@@ -684,6 +684,18 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   refused connection, 429 or 5xx (five tries, 5 s doubling), never on another answer. The GitHub API calls of the
   fill already retried 5xx and connection failures (four tries); `skopeo` and `cosign` calls and the rime-cache push
   (retried only when main moved) are not retried by the tool.
+- **A channel never moves back by accident.** Re-running an OLD failed run on main after a newer release would get a
+  new date-based release ID from `next-release-id` and offer older source. So `publish`, before it names a release or
+  uploads anything (and again before a resumed manifest is offered), requires this release's rime-os commit to be the
+  one the channel's verified manifest names, or to descend from it (`git merge-base --is-ancestor`), and the same for
+  the rime-shell commit. The rime-shell check closes the case of two runs of one rime-os commit with different shell
+  heads: a "re-run failed jobs" keeps the older run's shell SHA. The publish job checks out rime-os with full history
+  (`fetch-depth: 0`, blobless) and clones rime-shell anonymously (commits only). A shallow clone, a commit not in the
+  clone, or any git answer other than "is an ancestor" is a refusal: the run exits non-zero, nothing is uploaded and
+  the channel is left as it is. A deliberate rollback is a dispatch with `action=release` and `rollback=true`, which
+  passes `--allow-older-source`; a push or the schedule never can. `check_workflow.py` requires the histories, the
+  full checkout, and the override only from that input. The test harnesses with made-up commit SHAs (the stand-ins,
+  update-e2e, update-delta) pass the override; release-github uses real commits and checks the refusal.
 - **GitHub's rate limits at 16 variants.** The GitHub API and asset-upload calls also wait out a rate limit: a 403 or
   429 with `retry-after` (waited as given), with `x-ratelimit-remaining: 0` (waited until `x-ratelimit-reset`), or
   whose message names the secondary rate limit (60 s, doubled). One wait is at most 15 minutes and one request waits

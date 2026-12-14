@@ -99,6 +99,10 @@ on:
         description: "promote: why (shown to users when halted)"
         type: string
         default: ""
+      rollback:
+        description: "release: a deliberate rollback, offered even though its rime-os or rime-shell commit does not descend from what edge offers"
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -703,9 +707,13 @@ jobs:
       state: ${{ steps.publish.outputs.state }}
       release: ${{ steps.publish.outputs.release }}
     steps:
+      # Full history (commits and trees; blobs only for the checked-out tree): publish shows that this rime-os commit
+      # descends from the one the channel offers, and a shallow clone cannot show that (rime_nix_release.source_problem).
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
 
       - name: Install Nix (pinned, hash-checked)
         run: |
@@ -783,6 +791,12 @@ jobs:
             echo "shell=$(printf '%s' "$labels" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("org.rimeos.rime-shell.ref",""))')"
           } >> "$GITHUB_OUTPUT"
 
+      # rime-shell's history for the same check of its commit: public, so cloned without credentials, commits only.
+      - name: rime-shell's history
+        run: |
+          set -euo pipefail
+          git clone --quiet --bare --filter=tree:0 --no-tags https://github.com/AndreNijman/rime-shell "$RUNNER_TEMP/rime-shell.git"
+
       - name: Fill the cache and publish
         id: publish
         env:
@@ -793,9 +807,14 @@ jobs:
           BOOTC_SHELL: ${{ steps.bootc.outputs.shell }}
           CACHE_KEY: ${{ secrets.RIME_NIX_CACHE_KEY }}
           RIME_CACHE_TOKEN: ${{ secrets.RIME_CACHE_TOKEN }}
+          ROLLBACK: ${{ inputs.rollback }}
         run: |
           set -euo pipefail
           t="$RUNNER_TEMP"
+          # A release whose rime-os or rime-shell commit does not descend from what edge offers is refused (a re-run
+          # of an older run) unless the dispatch asked for a rollback. A push or the schedule has no inputs: never.
+          rb=()
+          if [ "$ROLLBACK" = true ]; then rb=(--allow-older-source); fi
           for v in CACHE_KEY RIME_CACHE_TOKEN; do
             [ -n "${!v}" ] || { echo "::error::$v is not set in the nix-release environment"; exit 1; }
           done
@@ -816,6 +835,7 @@ jobs:
             --rime-os "$OS_SHA" --rime-shell "$SHELL_SHA" --nixpkgs "$(cat "$t/nixpkgs-rev")" \
             --today "$(TZ=Australia/Perth date +%Y.%m.%d)" \
             --bootc-release-id "$BOOTC_ID" --bootc-revision "$BOOTC_REV" --bootc-shell "$BOOTC_SHELL" \
+            --os-history "$GITHUB_WORKSPACE" --shell-history "$t/rime-shell.git" "${rb[@]}" \
             --out "$t/out"
           cat "$t/out/published.json"
           # The payload job runs only when this run published (state "exists" means the pair was released before).

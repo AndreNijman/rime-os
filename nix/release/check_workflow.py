@@ -21,6 +21,8 @@ Refuses, for every workflow given:
   - pull_request_target, a workflow-level permission grant, the stand-in's test-only switches (--test-signing,
     --allow-test-variants, RIME_TEST_BEFORE_PUSH) and the VM tests' fast stage (--test-stage-level: a release stages
     at zstd level 19, delta.md §8);
+  - for nix-release.yml, a publish without its older-source guard: no --os-history "$GITHUB_WORKSPACE" or
+    --shell-history, a checkout that is not full history, or --allow-older-source other than from the rollback input;
   - for nix-release.yml, a publish job with no free-disk check (df, exit 1) before its artifact download;
   - for nix-release.yml, a deltas step that does not fail the job on exit 3 (a broken merged stage);
   - for nix-release.yml, a concurrency that, evaluated for every trigger, ref and action (concurrency_problems), does
@@ -59,6 +61,7 @@ PUSH_RE = re.compile(r"oras\"?\s+push\b")
 # level 19 (update-e2e's; `stage` takes no abbreviation of it, so the full name is the only spelling)
 TEST_ONLY = ("--test-signing", "--allow-test-variants", "RIME_TEST_BEFORE_PUSH", "--test-stage-level")
 FORK_GUARD = "github.event.pull_request.head.repo.full_name == github.repository"
+ROLLBACK_LINE = 'if [ "$ROLLBACK" = true ]; then rb=(--allow-older-source); fi'
 SERIALIZED_GROUP = "nix-release"
 CONCURRENCY_REFS = ("refs/heads/main", "refs/heads/feat/nixos", "refs/heads/feat/other")
 CONCURRENCY_RUNS = (("push", None), ("schedule", None), ("workflow_dispatch", "release"),
@@ -573,6 +576,19 @@ def check(path):
             if dl is None or not any("df --output=avail" in str(st.get("run", "")) and "exit 1" in str(st.get("run", ""))
                                      for st in steps[:dl]):
                 bad.append(f"job {jname}: publish must check the free disk (df, exit 1) before it downloads the artifact")
+            # The older-source guard (rime_nix_release.refuse_older_source): both histories, a full checkout, and the
+            # rollback override only from the dispatch input, never written in.
+            pub = next(st for st in steps if "rime-nix-release\" publish" in str(st.get("run", "")))
+            run_text = str(pub.get("run", ""))
+            if "--os-history \"$GITHUB_WORKSPACE\"" not in run_text or "--shell-history" not in run_text:
+                bad.append(f"job {jname}: publish must pass --os-history \"$GITHUB_WORKSPACE\" and --shell-history")
+            co = next((st for st in steps if str(st.get("uses", "")).startswith("actions/checkout@")), None)
+            if co is None or (co.get("with") or {}).get("fetch-depth") != 0:
+                bad.append(f"job {jname}: publish's checkout must be full history (fetch-depth: 0)")
+            override = [ln.strip() for ln in run_text.splitlines() if "--allow-older-source" in ln]
+            if override != [ROLLBACK_LINE] or (pub.get("env") or {}).get("ROLLBACK") != "${{ inputs.rollback }}":
+                bad.append(f"job {jname}: --allow-older-source only as `{ROLLBACK_LINE}`, with ROLLBACK from "
+                           "inputs.rollback")
         # deltas exits 3 when a staged NAR does not read back as closure.json says: the merged stage is broken and
         # the job must fail there, not ship it "without deltas" (rime_nix_release.STAGE_BROKEN_EXIT).
         deltas = [r for r in runs if "rime-nix-release\" deltas" in r or "rime-nix-release deltas" in r]

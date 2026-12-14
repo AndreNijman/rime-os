@@ -2621,6 +2621,53 @@ def refuse_unpublishable(plan, allow_test_variants):
             raise Refused(f"variant {name} is not publishable ({v.get('note', 'test configuration')})")
 
 
+def source_problem(repo, old, new):
+    """None when commit `old` is `new` or an ancestor of it in the git repository `repo`; else why that is not shown.
+    Only `new`'s own full history is needed: an ancestor of it is in it. A shallow clone proves nothing (a missing
+    ancestor reads like "not an ancestor"), so it is refused, and so is every git answer other than "is ancestor"."""
+    if old == new:
+        return None
+    if not repo:
+        return "no history was given to show that"
+    def g(*args):
+        return subprocess.run(["git", "-C", repo, *args], capture_output=True)
+    p = g("rev-parse", "--is-shallow-repository")
+    if p.returncode != 0:
+        return f"{repo} is not a git repository"
+    if p.stdout.strip() != b"false":
+        return f"{repo} is a shallow clone, whose history cannot show that"
+    if g("cat-file", "-e", f"{new}^{{commit}}").returncode != 0:
+        return f"{new} is not in {repo}"
+    rc = g("merge-base", "--is-ancestor", old, new).returncode
+    if rc == 0:
+        return None
+    if rc == 1:
+        return f"{new} does not descend from {old}"
+    return f"{old} is not in the history of {new}"
+
+
+def refuse_older_source(a, prev):
+    """A channel never moves to older source by accident. Re-running an OLD failed run after a newer release gets a
+    new, date-based release ID and would offer the older commits; so the rime-os and rime-shell commits of this
+    release must each be the commit `prev` (what a.channel offers now, verified) names, or descend from it.
+    --allow-older-source is the deliberate rollback (the workflow's rollback input)."""
+    if not prev:
+        return
+    src = prev.get("source") or {}
+    if getattr(a, "allow_older_source", False):
+        log(f"source: --allow-older-source: {a.channel} offers {prev['release']} (rime-os {src.get('rime_os')}, "
+            f"rime-shell {src.get('rime_shell')}); not checking that this release descends from it (a rollback)")
+        return
+    for key, flag in (("rime_os", "--os-history"), ("rime_shell", "--shell-history")):
+        why = source_problem(getattr(a, key.replace("rime_", "") + "_history", None), src.get(key), getattr(a, key))
+        if why:
+            name = key.replace("_", "-")
+            raise Refused(f"{a.channel} offers release {prev['release']} from {name} {src.get(key)}, and this run is "
+                          f"{name} {getattr(a, key)}: {why} ({flag}). A re-run of an older run would move "
+                          f"{a.channel} back to older source, so {a.channel} is left as it is. A deliberate rollback "
+                          "is released with --allow-older-source (the workflow's rollback input).")
+
+
 def cmd_publish(a):
     for k in ("rime_os", "rime_shell", "nixpkgs"):
         if not SHA40_RE.match(getattr(a, k)):
@@ -2646,6 +2693,7 @@ def cmd_publish(a):
     signers = a.signer or [NIX_SIGNER]
     cur_doc, offered, entry_releases = live_channels(reg, a, signers)
     prev_manifest = offered.get(a.channel)
+    refuse_older_source(a, prev_manifest)  # before the release ID and before anything is uploaded
     # next-release-id's published-* inputs: the newer of bootc's :daily labels and the Nix edge release (§2).
     candidates = [{"id": a.bootc_release_id, "os": a.bootc_revision, "shell": a.bootc_shell}]
     if "edge" in offered:
@@ -2828,6 +2876,7 @@ def resume_existing(a, reg, tag, status):
                       f"halt: offer {m['release']} with promote ({tag})")
     refuse_incomplete({"variants": {n: {"toplevel": m["paths"][v["toplevel"]]["path"]}
                                     for n, v in m["variants"].items()}}, plan)
+    refuse_older_source(a, now)
     log(f"{tag} exists ({digest}, release {m['release']}) and verifies, but {a.channel} offers "
         f"{now['release'] if now else 'nothing'}: a run stopped before the channel document; offering it now")
     status.update(state="published", resumed=True)
@@ -3143,6 +3192,12 @@ def main(argv=None):
     p.add_argument("--bootc-shell", default="")
     p.add_argument("--issued", type=int)
     p.add_argument("--allow-test-variants", action="store_true")
+    p.add_argument("--os-history", help="a full (not shallow) git clone of rime-os holding --rime-os: shows that this "
+                                        "release descends from the one the channel offers")
+    p.add_argument("--shell-history", help="the same for rime-shell and --rime-shell")
+    p.add_argument("--allow-older-source", action="store_true",
+                   help="a deliberate rollback: offer this release even if its sources do not descend from the "
+                        "channel's")
     p.add_argument("--test-signing", help="TEST ONLY: a directory with cosign.key, leaf.pem, chain.pem")
     p.add_argument("--cosign", default=os.environ.get("RIME_COSIGN", "cosign"))
     p.add_argument("--out", required=True)
