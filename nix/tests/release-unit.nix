@@ -317,9 +317,13 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
   wmutant "a run cancelled by the next" "$cancel" "cancel-in-progress: true"
   wmutant "a release on main cancelled by the next push" "$cancel" \
     'cancel-in-progress: ''${{ github.ref != '"'"'refs/heads/feat/nixos'"'"' }}'
-  wmutant "main in a group of its own per ref" \
-    'group: ''${{ github.ref == '"'"'refs/heads/main'"'"' && '"'"'nix-release'"'"' || format('"'"'nix-release-{0}'"'"', github.ref) }}' \
-    'group: ''${{ format('"'"'nix-release-{0}'"'"', github.ref) }}'
+  wmutant "main in a group of its own per ref" "    && 'nix-release'
+" "    && format('nix-release-{0}', github.ref)
+"
+  wmutant "a verify on main in the release group" \
+    "github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.action == 'verify')" \
+    "github.ref == 'refs/heads/main'"
+  wmutant "one verify group for every ref" "format('nix-release-{0}-{1}'," "format('nix-release-{0}',"
   wmutant "a test variant published" '            --out "$t/out"' '            --allow-test-variants --out "$t/out"'
   wmutant "the stand-in's push hook in a workflow" '          RIME_CACHE_TOKEN: ''${{ secrets.RIME_CACHE_TOKEN }}' \
     '          RIME_CACHE_TOKEN: ''${{ secrets.RIME_CACHE_TOKEN }}

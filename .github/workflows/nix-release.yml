@@ -102,10 +102,18 @@ on:
 
 permissions: {}
 
-# Never shared with build-image.yml. On main one group, and a running release is never cancelled (§7); every other
-# ref has its own group, and the next push there cancels the dry-run proof still running.
+# Never shared with build-image.yml. On main, the runs that can publish or move a channel (push, schedule, and a
+# dispatch of release, refresh or promote) share one group and are never cancelled (§7). A verify publishes nothing
+# and gets a group of its own ref: GitHub keeps ONE pending run per group and replaces it with the next one even when
+# cancel-in-progress is false, so a verify in the release group could displace a queued push release. Every other ref
+# has its own group, and the next push there cancels the dry-run proof still running. check_workflow.py evaluates
+# this for every trigger, ref and action.
 concurrency:
-  group: ${{ github.ref == 'refs/heads/main' && 'nix-release' || format('nix-release-{0}', github.ref) }}
+  group: >-
+    ${{ github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.action == 'verify')
+    && 'nix-release'
+    || format('nix-release-{0}-{1}', github.event_name == 'workflow_dispatch' && inputs.action == 'verify' && 'verify'
+    || 'build', github.ref) }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:

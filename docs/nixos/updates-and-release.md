@@ -651,7 +651,17 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   fix died in merge with run 49315656345's error and in deltas on `nix-store --dump`.
 - **A dry run of the whole release.** `gh workflow run nix-release.yml --ref <branch> -f action=verify` runs every job
   up to and including `assemble` on any ref, with no secret: publish and payload need `main` and `action=release`.
-  A push to the same branch cancels it (the per-ref group).
+  It runs in a group of its own, `nix-release-verify-<ref>`, on main too.
+- **Who waits for whom.** On main, the runs that can publish or move a channel share the group `nix-release` and are
+  never cancelled: a push, the daily schedule, and a dispatch of `release`, `refresh` or `promote`. GitHub keeps ONE
+  pending run per group: when a third run is queued behind a running one, it replaces the run already pending, which
+  is cancelled before it starts, even with `cancel-in-progress: false`. A verify therefore has its own group (it would
+  otherwise replace a queued push release and publish nothing). A push release that another queued run of the group
+  replaces is not lost work: the replacing push, or the next push or daily schedule, builds HEAD, which contains the
+  displaced commit (the schedule's early exit builds whenever HEAD's pair is not on `edge`). A `refresh` or `promote`
+  that replaces a queued push release delays it to the next push or schedule. Off main, every ref has its own groups
+  and the next run there cancels the dry run still running. `check_workflow.py` evaluates the concurrency block for
+  every trigger, ref and action and refuses any other arrangement.
 - **A re-run finishes or refuses.** When the manifest tag of the commit pair exists, `publish` does not report
   "released" on its face: it verifies the manifest's signature, checks it names this pair and carries every variant
   of the plan, and offers it on the channel if the channel offers an older release and is not halted (a run that
