@@ -83,10 +83,13 @@ local function bind(mods, key, dispatcher, opts)
 end
 
 local mod         = "SUPER"
--- Not a terminal name either: xdg-terminal-exec opens the user's default terminal
--- (xdg-terminals.list: Settings -> Misc -> Default terminal; Ghostty, then Alacritty
--- on NixOS, Alacritty on bootc), the same launcher every Rime Shell launch uses.
-local terminal    = "xdg-terminal-exec"
+-- Not a terminal name either: rime-open-terminal opens the user's default
+-- terminal (xdg-terminals.list: Settings -> Misc -> Default terminal; Ghostty,
+-- then Alacritty on NixOS, Alacritty on bootc). When that terminal is already
+-- running in this session it asks it for a new window (Alacritty and Ghostty);
+-- otherwise, and for anything it is not sure of, it runs xdg-terminal-exec, the
+-- same launcher every Rime Shell launch uses.
+local terminal    = "/usr/libexec/rime-open-terminal"
 -- Not a browser name. `rime-open-browser` opens whatever the user has set as
 -- their default, so installing another browser and making it default changes
 -- this key too. It used to say `firefox`, which meant SUPER+W contradicted the
@@ -95,11 +98,28 @@ local browser     = "/usr/libexec/rime-open-browser"
 local fileManager = "thunar"
 local screenshot  = "bash /usr/share/rime-shell/src/scripts/screenshot.sh"
 
+-- An app launch first posts Hyprland's custom event `rime-launch` on its event
+-- socket, then execs. `rime ui hypr-boost` (session.lua) answers that event
+-- with the same bounded UI boost it gives a window or panel opening: on
+-- battery the app's start-up runs at the boost's EPP instead of the tier's,
+-- and the boost ends on rimed's timer (600 ms per ask, 1.5 s per window, then
+-- 1 s of no) whether or not a window ever appears. Without the event the first
+-- boost came with `openwindow`, after the app had done its start-up.
+-- The event is dispatched under pcall: should a Hyprland ever lack
+-- hl.dsp.event, the key still starts its app.
+local function launch(cmd)
+    return function()
+        pcall(function() hl.dispatch(hl.dsp.event("rime-launch")) end)
+        hl.dispatch(hl.dsp.exec_cmd(cmd))
+    end
+end
+M.launch = launch
+
 -- ── Apps and window management ───────────────────────────────────────────────
-bind(mod, "T", hl.dsp.exec_cmd(terminal),    { description = "Terminal" })
+bind(mod, "T", launch(terminal),             { description = "Terminal" })
 bind(mod, "Q", hl.dsp.window.close(),        { description = "Close window" })
-bind(mod, "W", hl.dsp.exec_cmd(browser),     { description = "Browser" })
-bind(mod, "E", hl.dsp.exec_cmd(fileManager), { description = "File manager" })
+bind(mod, "W", launch(browser),              { description = "Browser" })
+bind(mod, "E", launch(fileManager),          { description = "File manager" })
 
 -- Lock. Not a Rime Shell default keybind, so it is bound here.
 bind(mod, "L", hl.dsp.exec_cmd("rime shell lock"), { description = "Lock session" })

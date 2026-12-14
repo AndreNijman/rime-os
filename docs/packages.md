@@ -727,7 +727,8 @@ a storage warning on day one. Machines that already have it keep it, and
 **Firefox stays the default.** Zen is a Firefox fork with an opinionated
 interface (vertical tabs, workspaces, a compact chrome), and
 `files/desktop/xdg/mimeapps.list` keeps `x-scheme-handler/http` and `https`
-pointed at `firefox.desktop`.
+pointed at `org.mozilla.firefox.desktop`, the id Fedora's firefox package
+installs (NixOS's list names nixpkgs' `firefox.desktop`).
 
 The build asserts that, because nothing else holds it in place: a Flatpak's
 exported `.desktop` can win the handler race depending on XDG data directory
@@ -833,7 +834,8 @@ is `codex`, not `chatgpt`. Both come from the apps' own desktop entries.
 ChatGPT's desktop entry also registers `x-scheme-handler/http` and `https` for
 itself, so it appears in the "Open With" list for any web link. It does **not**
 become the default browser: `files/desktop/xdg/mimeapps.list` keeps http and
-https pointed at `firefox.desktop`, and the build asserts that.
+https pointed at `org.mozilla.firefox.desktop`, and the build asserts that and
+that every id in the list is installed.
 
 Both apps are Electron, and Electron defaults to X11. `/etc/environment` sets
 `ELECTRON_OZONE_PLATFORM_HINT=auto` so they run as native Wayland clients under

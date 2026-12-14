@@ -786,6 +786,57 @@ RUN set -eux; \
     TERM=xterm-ghostty tput colors; \
     infocmp -x xterm-ghostty | grep -F 'xterm-ghostty|'
 
+# ── Shell start without processes (Fedora's profile.d) ──────────────────────
+# Fedora's /etc/bashrc and /etc/zshrc source every /etc/profile.d/*.sh in every
+# interactive shell, so each new terminal paid them again: 77 ms of the 120 ms
+# from a terminal's shell start to its prompt on a 12th-gen i7 (measured
+# 2026-12-14, timestamped xtrace).
+#
+# console-login-helper-messages-profile.sh (37 ms of that) runs `systemctl
+# list-units --state=failed` and prints any failed unit, a server login notice;
+# a terminal on a desktop is not where that belongs, so it is removed rather
+# than copied. The package's other parts (issue/motd for the console) stay. Its
+# tmpfiles.d entry recreates the /etc link at every boot (`L`), so that entry
+# goes too, or the next boot would put the banner back.
+#
+# The other seven (flatpak, debuginfod, colorls, colorgrep, colorxzgrep,
+# colorzgrep, which2) are replaced by copies that give the same variables and
+# aliases without a process on the common path (files/system/profile.d/fedora;
+# tests/test-profile-d-fast.sh compares each with its original). The copies were
+# written against the Fedora files originals.sha256 lists: a Fedora update that
+# changes one stops this build until its copy has been looked at again, rather
+# than installing an old copy over a new file.
+COPY files/system/profile.d/fedora/ /tmp/rime-profile-d/
+RUN set -eux; \
+    rm -f /etc/profile.d/console-login-helper-messages-profile.sh \
+          /usr/lib/tmpfiles.d/console-login-helper-messages-profile.conf \
+          /usr/share/console-login-helper-messages/profile.sh; \
+    test ! -e /etc/profile.d/console-login-helper-messages-profile.sh; \
+    test ! -L /etc/profile.d/console-login-helper-messages-profile.sh; \
+    # The link's target goes too: a machine whose /etc kept the link (an /etc
+    # the update's merge leaves alone) then has a dangling one, which the
+    # `[ -r ]` in /etc/bashrc's and /etc/zshrc's loops skip.
+    test ! -e /usr/share/console-login-helper-messages/profile.sh; \
+    if grep -r -q -s 'console-login-helper-messages-profile' /usr/lib/tmpfiles.d /etc/tmpfiles.d; then \
+        echo "FATAL: a tmpfiles.d entry would recreate the failed-units banner"; exit 1; fi; \
+    ( cd /etc/profile.d && sha256sum --strict -c /tmp/rime-profile-d/originals.sha256 ) \
+        || { echo "FATAL: a Fedora profile.d script changed; review files/system/profile.d/fedora against it and update originals.sha256"; exit 1; }; \
+    n=0; \
+    for f in /tmp/rime-profile-d/*.sh; do \
+        install -m 0644 "$f" "/etc/profile.d/${f##*/}"; \
+        cmp -s "$f" "/etc/profile.d/${f##*/}"; \
+        sh -n "/etc/profile.d/${f##*/}"; bash -n "/etc/profile.d/${f##*/}"; zsh -n "/etc/profile.d/${f##*/}"; \
+        n=$((n + 1)); \
+    done; \
+    [ "$n" = "$(wc -l < /tmp/rime-profile-d/originals.sha256)" ]; \
+    rm -rf /tmp/rime-profile-d; \
+    # Nothing left in profile.d asks systemd for failed units, and the grep
+    # colour scripts no longer run grepconf.sh.
+    if grep -q -s 'systemctl list-units' /etc/profile.d/*.sh; then \
+        echo "FATAL: a profile.d script still asks systemd for failed units"; exit 1; fi; \
+    if grep -q -E '^[^#]*grepconf\.sh -c' /etc/profile.d/colorgrep.sh /etc/profile.d/colorxzgrep.sh /etc/profile.d/colorzgrep.sh; then \
+        echo "FATAL: a grep colour script still runs grepconf.sh"; exit 1; fi
+
 # zsh-syntax-highlighting in the wallpaper accent instead of its built-in green.
 # Fedora's /etc/zshrc sources /etc/profile.d/*.sh before ~/.zshrc, and the plugin
 # only fills styles that are unset, so this reaches existing accounts without
@@ -3951,14 +4002,29 @@ COPY files/system/units/rime-flathub-setup.service \
 # heard of.
 COPY --chmod=0755 files/system/libexec/rime-open-browser \
      /usr/libexec/rime-open-browser
+# SUPER+T (Hyprland, labwc; niri on NixOS): a new window in the user's terminal
+# when it already runs in this session, else xdg-terminal-exec, which stays the
+# terminal launcher (tests/test-rime-open-terminal.sh).
+COPY --chmod=0755 files/system/libexec/rime-open-terminal \
+     /usr/libexec/rime-open-terminal
 RUN set -eux; \
     # No first-boot browser install. Its absence is asserted, not assumed: a
     # unit file that comes back is 2 GB back on every new machine.
     test ! -e /usr/lib/systemd/system/rime-flatpak-preinstall.service; \
     # FIREFOX owns the web handlers in the shipped defaults. If this ever
     # fails, an image has silently changed every user's default browser.
-    grep -q '^x-scheme-handler/http=firefox.desktop$'  /etc/xdg/mimeapps.list; \
-    grep -q '^x-scheme-handler/https=firefox.desktop$' /etc/xdg/mimeapps.list; \
+    grep -q '^x-scheme-handler/http=org.mozilla.firefox.desktop$'  /etc/xdg/mimeapps.list; \
+    grep -q '^x-scheme-handler/https=org.mozilla.firefox.desktop$' /etc/xdg/mimeapps.list; \
+    # Every handler named there is installed. A name nothing installs (these
+    # said firefox.desktop, which Fedora does not ship) is skipped by every
+    # lookup, silently: the grep above passed on it for months.
+    n=0; \
+    for id in $(sed -n 's/^[^#=[][^=]*=//p' /etc/xdg/mimeapps.list | tr ';' '\n' | sort -u); do \
+        test -f "/usr/share/applications/$id" \
+            || { echo "FATAL: /etc/xdg/mimeapps.list names $id, which is not installed"; exit 1; }; \
+        n=$((n + 1)); \
+    done; \
+    [ "$n" -ge 1 ]; \
     # And no second browser shipped as a system .desktop, which would put it in
     # the handler race at build time.
     test ! -e /usr/share/applications/app.zen_browser.zen.desktop; \
@@ -3966,6 +4032,18 @@ RUN set -eux; \
     # until someone changes their default and wonders why SUPER+W ignores it.
     test -x /usr/libexec/rime-open-browser; \
     bash -n /usr/libexec/rime-open-browser; \
+    # The terminal key goes through rime-open-terminal, which needs these to
+    # ask a running terminal and falls back to xdg-terminal-exec.
+    test -x /usr/libexec/rime-open-terminal; \
+    bash -n /usr/libexec/rime-open-terminal; \
+    grep -q 'local terminal *= *"/usr/libexec/rime-open-terminal"' \
+        /usr/share/rime/hypr/rime/keybindings.lua; \
+    command -v timeout; command -v busctl; command -v xdg-terminal-exec; command -v alacritty; \
+    # Rime Shell's niri/labwc toggles write to the shell's IPC socket with
+    # socat (src/scripts/shell-ipc.sh); without it they fall back to `qs ipc
+    # call`, which works but is the 26 ms process start they exist to avoid.
+    command -v socat; \
+    grep -q 'exec xdg-terminal-exec "\$@"' /usr/libexec/rime-open-terminal; \
     grep -q 'local browser *= *"/usr/libexec/rime-open-browser"' \
         /usr/share/rime/hypr/rime/keybindings.lua; \
     if grep -qE 'local browser *= *"(firefox|zen)' /usr/share/rime/hypr/rime/keybindings.lua \
