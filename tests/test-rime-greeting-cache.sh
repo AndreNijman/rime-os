@@ -190,8 +190,10 @@ if [ -n "$real_fastfetch" ]; then
     rm -f "$cache"
     GPATH="$W/realbin:/usr/bin:/bin"
     mkdir -p "$W/realbin"; cp "$W/bin/gsettings" "$W/realbin/"
-    # One attempt, then once more if the uptime minute turned between the two.
-    for _ in 1 2; do
+    # The two runs read uptime and memory a moment apart, so a turned uptime
+    # minute or memory in use moving by 0.01 GiB (a busy host does that) makes
+    # one attempt differ. Up to five attempts; the format is what is compared.
+    for _ in 1 2 3 4 5; do
         GPATH="$GPATH" greet real1; GPATH="$GPATH" greet real2
         env -i HOME="$HOMEDIR" PATH=/usr/bin:/bin USER=tester TERM=xterm-256color \
             "$real_fastfetch" --config "$W/etc/fastfetch/config.jsonc" --logo-color-1 white \
