@@ -106,6 +106,12 @@ Item {
 
     // Blurred + dimmed wallpaper; hidden if the image fails to load,
     // revealing the gradient underneath.
+    //
+    // autoPaddingEnabled is off so the blur samples the wallpaper's own edge
+    // pixels. With the default padding it blurred the wallpaper against
+    // transparent pixels outside the screen, so its outer ~48 px faded out and
+    // the gradient above showed through: a light frame round every output,
+    // white with a white accent (its bottom colour).
     MultiEffect {
         anchors.fill: parent
         source:      wallImg
@@ -113,6 +119,7 @@ Item {
         blurEnabled: true
         blur:        1.0
         blurMax:     48
+        autoPaddingEnabled: false
         brightness: -0.30
         saturation: -0.10
     }
