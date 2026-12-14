@@ -913,7 +913,9 @@ derivations that contain it): about 12 paths, 0.012 GB measured for a one-line c
 4. a session that locks between planning and acting: the helper exits 3, and the engine undoes the activation
    (`switch-to-configuration test` on the generation that was running before) and records Deferred(locked), exactly
    as `activate()` does today;
-5. any other failure: the same undo, recorded FailedRolledBack; the update still applies at the next restart.
+5. any other failure: the same undo, recorded FailedRolledBack; the update still applies at the next restart. An
+   exit 4 that names only services already waiting in auto-restart before the switch, which did not run during it
+   and which it did not act on, is not a failure (docs/nixos/update-client.md, step 11).
 
 The undo is a forward activation of the old generation, not a transaction rollback: what the new generation's
 activation already did outside the store (users and groups created, tmpfiles, activation-script state) stays. That is
