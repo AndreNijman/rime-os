@@ -73,7 +73,7 @@ ok()  { echo "  PASS  $1"; pass=$((pass + 1)); }
 bad() { echo "  FAIL  $1"; fail=$((fail + 1)); }
 has() { grep -qxF "$1" <<<"$out"; }
 
-has 'SUPER + T => event(rime-launch) exec_cmd(xdg-terminal-exec)' \
+has 'SUPER + T => event(rime-launch) exec_cmd(/usr/libexec/rime-open-terminal)' \
     && ok "SUPER+T posts rime-launch, then opens the default terminal" \
     || bad "SUPER+T posts rime-launch, then opens the default terminal"
 has 'SUPER + W => event(rime-launch) exec_cmd(/usr/libexec/rime-open-browser)' \
@@ -82,7 +82,7 @@ has 'SUPER + W => event(rime-launch) exec_cmd(/usr/libexec/rime-open-browser)' \
 has 'SUPER + E => event(rime-launch) exec_cmd(thunar)' \
     && ok "SUPER+E posts rime-launch, then opens the file manager" \
     || bad "SUPER+E posts rime-launch, then opens the file manager"
-has 'no-event SUPER + T => exec_cmd(xdg-terminal-exec)' \
+has 'no-event SUPER + T => exec_cmd(/usr/libexec/rime-open-terminal)' \
     && ok "without hl.dsp.event, SUPER+T still opens the terminal" \
     || bad "without hl.dsp.event, SUPER+T still opens the terminal"
 has 'SUPER + Q => window.close' && ok "SUPER+Q still closes the window, with no event" \

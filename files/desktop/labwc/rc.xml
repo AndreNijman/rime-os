@@ -294,7 +294,7 @@
       <action name="Execute" command="thunar"/>
     </keybind>
     <keybind key="W-t">
-      <action name="Execute" command="xdg-terminal-exec"/>
+      <action name="Execute" command="/usr/libexec/rime-open-terminal"/>
     </keybind>
     <keybind key="W-A-i">
       <action name="Execute" command="bash /usr/share/rime-shell/src/scripts/shell-ipc.sh fc068f94d8964950c5fdd9877ab89564 audioIn-toggle"/>

@@ -954,6 +954,14 @@ jobs:
       # SUPER+W opens the user's default browser (user file, desktop-specific
       # list, system file), asking glib first: xdg-settings took 30 of the
       # 38 ms between the key and the browser's exec.
+      # SUPER+T: a new window in the user's running terminal (Alacritty, Ghostty)
+      # only when that is safe, else exactly xdg-terminal-exec. Stub terminals
+      # for every branch: no instance, request fails or hangs, stale socket,
+      # another display or environment, arguments, another default.
+      - name: The terminal key reuses a running terminal only when safe
+        if: ${{ !cancelled() }}
+        run: ./tests/test-rime-open-terminal.sh
+
       - name: SUPER+W resolves the default browser through gio
         if: ${{ !cancelled() }}
         run: |
@@ -4975,6 +4983,8 @@ jobs:
             files/system/libexec/rime-session-activate \
             tests/test-rime-session-activate.sh \
             files/system/libexec/rime-open-browser \
+            files/system/libexec/rime-open-terminal \
+            tests/test-rime-open-terminal.sh \
             tests/test-rime-open-browser.sh \
             files/system/libexec/rime-crash-record \
             files/system/libexec/rime-crash-notice \

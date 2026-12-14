@@ -3990,6 +3990,11 @@ COPY files/system/units/rime-flathub-setup.service \
 # heard of.
 COPY --chmod=0755 files/system/libexec/rime-open-browser \
      /usr/libexec/rime-open-browser
+# SUPER+T (Hyprland, labwc; niri on NixOS): a new window in the user's terminal
+# when it already runs in this session, else xdg-terminal-exec, which stays the
+# terminal launcher (tests/test-rime-open-terminal.sh).
+COPY --chmod=0755 files/system/libexec/rime-open-terminal \
+     /usr/libexec/rime-open-terminal
 RUN set -eux; \
     # No first-boot browser install. Its absence is asserted, not assumed: a
     # unit file that comes back is 2 GB back on every new machine.
@@ -4015,6 +4020,14 @@ RUN set -eux; \
     # until someone changes their default and wonders why SUPER+W ignores it.
     test -x /usr/libexec/rime-open-browser; \
     bash -n /usr/libexec/rime-open-browser; \
+    # The terminal key goes through rime-open-terminal, which needs these to
+    # ask a running terminal and falls back to xdg-terminal-exec.
+    test -x /usr/libexec/rime-open-terminal; \
+    bash -n /usr/libexec/rime-open-terminal; \
+    grep -q 'local terminal *= *"/usr/libexec/rime-open-terminal"' \
+        /usr/share/rime/hypr/rime/keybindings.lua; \
+    command -v timeout; command -v busctl; command -v xdg-terminal-exec; command -v alacritty; \
+    grep -q 'exec xdg-terminal-exec "\$@"' /usr/libexec/rime-open-terminal; \
     grep -q 'local browser *= *"/usr/libexec/rime-open-browser"' \
         /usr/share/rime/hypr/rime/keybindings.lua; \
     if grep -qE 'local browser *= *"(firefox|zen)' /usr/share/rime/hypr/rime/keybindings.lua \

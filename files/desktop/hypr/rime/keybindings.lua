@@ -83,10 +83,13 @@ local function bind(mods, key, dispatcher, opts)
 end
 
 local mod         = "SUPER"
--- Not a terminal name either: xdg-terminal-exec opens the user's default terminal
--- (xdg-terminals.list: Settings -> Misc -> Default terminal; Ghostty, then Alacritty
--- on NixOS, Alacritty on bootc), the same launcher every Rime Shell launch uses.
-local terminal    = "xdg-terminal-exec"
+-- Not a terminal name either: rime-open-terminal opens the user's default
+-- terminal (xdg-terminals.list: Settings -> Misc -> Default terminal; Ghostty,
+-- then Alacritty on NixOS, Alacritty on bootc). When that terminal is already
+-- running in this session it asks it for a new window (Alacritty and Ghostty);
+-- otherwise, and for anything it is not sure of, it runs xdg-terminal-exec, the
+-- same launcher every Rime Shell launch uses.
+local terminal    = "/usr/libexec/rime-open-terminal"
 -- Not a browser name. `rime-open-browser` opens whatever the user has set as
 -- their default, so installing another browser and making it default changes
 -- this key too. It used to say `firefox`, which meant SUPER+W contradicted the

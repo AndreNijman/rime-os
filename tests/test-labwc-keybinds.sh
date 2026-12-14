@@ -295,7 +295,7 @@ printf '%s\n' "$block" | pipe_has -E 'command="(firefox|zen|zen-browser|chromium
     && bad "no generated bind hardcodes a browser" \
     || ok "no generated bind hardcodes a browser"
 
-printf '%s\n' "$block" | pipe_has 'command="xdg-terminal-exec"' \
+printf '%s\n' "$block" | pipe_has 'command="/usr/libexec/rime-open-terminal"' \
     && ok "\$terminal opens the user's default terminal" \
     || bad "\$terminal opens the user's default terminal"
 

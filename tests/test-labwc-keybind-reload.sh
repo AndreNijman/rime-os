@@ -163,7 +163,10 @@ STUB
 chmod +x "${WORK}/bin/xdg-terminal-exec"
 export PATH="${WORK}/bin:${PATH}"
 
-cp "$RC_TMPL" "${XDG_CONFIG_HOME}/labwc/rc.xml"
+# The seeded SUPER+T runs /usr/libexec/rime-open-terminal, which is not on a
+# test machine: pointed at the stub instead (this suite is about the reload,
+# not about which terminal opens; test-labwc-keybinds.sh checks the command).
+sed 's#command="/usr/libexec/rime-open-terminal"#command="xdg-terminal-exec"#' "$RC_TMPL" > "${XDG_CONFIG_HOME}/labwc/rc.xml"
 RC="${XDG_CONFIG_HOME}/labwc/rc.xml"
 
 export WLR_BACKENDS=headless

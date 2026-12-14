@@ -195,8 +195,8 @@ let
 
   # niri's default config as the system offers it (sw/share/doc/niri/default-config.kdl, which rime-shell-firstrun
   # copies to ~/.config/niri/config.kdl on a machine that has none). Upstream's file, with ONE line changed: its
-  # Mod+T spawns alacritty, every other terminal bind Rime ships runs xdg-terminal-exec (the default terminal,
-  # Ghostty: terminal.nix), so here it does too. Decided here rather than in rime-shell-firstrun, which bootc
+  # Mod+T spawns alacritty, every other terminal bind Rime ships runs rime-open-terminal (the default terminal,
+  # Ghostty: terminal.nix; a new window in it when it already runs, else xdg-terminal-exec), so here it does too. Decided here rather than in rime-shell-firstrun, which bootc
   # shares: the file is NixOS's own build output, bootc is unchanged, and a user's existing config.kdl (a migrated
   # machine's) is theirs and is left alone (its Mod+T still works: terminal.nix installs Alacritty).
   # The build fails if upstream's line is not there exactly once, or if niri rejects the result.
@@ -208,10 +208,10 @@ let
     mkdir -p $out/share/doc/niri
     awk -v stock="$stock" '
       { line = $0; sub(/^[ \t]+/, "", line) }
-      line == stock { sub(/\{ spawn "alacritty"; \}/, "{ spawn \"xdg-terminal-exec\"; }"); sub(/: alacritty"/, "\"") }
+      line == stock { sub(/\{ spawn "alacritty"; \}/, "{ spawn \"/run/current-system/sw/libexec/rime-open-terminal\"; }"); sub(/: alacritty"/, "\"") }
       { print }
     ' "$src" > $out/share/doc/niri/default-config.kdl
-    grep -F 'Mod+T hotkey-overlay-title="Open a Terminal" { spawn "xdg-terminal-exec"; }' \
+    grep -F 'Mod+T hotkey-overlay-title="Open a Terminal" { spawn "/run/current-system/sw/libexec/rime-open-terminal"; }' \
       $out/share/doc/niri/default-config.kdl
     if grep -F 'spawn "alacritty"' $out/share/doc/niri/default-config.kdl; then exit 1; fi
     [ "$(diff "$src" $out/share/doc/niri/default-config.kdl | grep -c '^[<>]')" = 2 ]

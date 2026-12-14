@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# rime-open-terminal — "open a terminal" for Rime's keybinds: a new window in
+# the user's terminal if it is already running here, else xdg-terminal-exec.
+#
+#     rime-open-terminal                 # SUPER+T on Hyprland, niri and labwc
+#     rime-open-terminal [ARGS...]       # anything else: exactly xdg-terminal-exec ARGS
+#
+# WHY
+#
+# Starting a terminal process costs what a new window in a running one does
+# not: Alacritty took 59.5 ms from start to window against 21.4 ms for
+# `alacritty msg create-window`, Ghostty 95 ms against 46 ms (measured
+# 2026-12-14, compositor on the iGPU). Both terminals can open a window in
+# their running process natively, and both exit when their last window
+# closes, so nothing here keeps a process alive: the window joins a process
+# the user started, which ends with its last window as before. The trade is
+# that windows sharing a process share its fate: a terminal crash closes all
+# of them.
+#
+# WHAT IT DOES, IN ORDER (any step that does not hold means: xdg-terminal-exec)
+#
+#   1. Arguments given (a command to run, --dir, a Terminal=true entry):
+#      xdg-terminal-exec with them, untouched.
+#   2. Find a candidate instance of a terminal Rime knows how to ask, running
+#      for THIS user in THIS session: its environment must be this one's
+#      (same WAYLAND_DISPLAY, XDG_RUNTIME_DIR, compositor instance, session
+#      bus and everything else; only _, SHLVL, PWD and OLDPWD may differ).
+#      A terminal started from another compositor (nested, a second login),
+#      from a sandboxed or agent session, or by hand from a shell with its own
+#      environment is never asked: its new window would land there, or carry
+#      that environment. No candidate: xdg-terminal-exec, without asking it
+#      anything first (the common first start pays only this script).
+#        Alacritty: $XDG_RUNTIME_DIR/Alacritty-$WAYLAND_DISPLAY-<pid>.sock,
+#                   its pid alive and an alacritty.
+#        Ghostty:   the owner of the session-bus name com.mitchellh.ghostty.
+#   3. Ask xdg-terminal-exec which terminal is the user's default
+#      (--print-id: its own resolution, so a default changed in Settings, a
+#      per-desktop list or a user override all count, mid-session included).
+#      Reuse only when that IS the candidate's terminal.
+#   4. Ask the instance for a window, bounded by RIME_TERMINAL_REUSE_MS
+#      (default 100 ms). Any error, refusal, stale socket or timeout:
+#      xdg-terminal-exec at once.
+#        Alacritty: `alacritty msg --socket <sock> create-window
+#                    --working-directory <this cwd>`: the cwd a fresh start
+#                   from this keybind would get, not the instance's.
+#        Ghostty:   the app action `new-window` over D-Bus, with
+#                   --auto-start=no: if the instance has just gone, D-Bus must
+#                   not START one. (`ghostty +new-window` asks D-Bus to start
+#                   its service, which runs `--initial-window=false`: a
+#                   windowless Ghostty the user did not start. Not used.) The
+#                   window opens in the instance's working-directory setting.
+#
+# A terminal instance that accepts the request late (after the bound, hung for
+# longer) may still open its window after the fallback has started a new
+# process: two windows rather than none.
+set -u
+
+fallback() { exec xdg-terminal-exec "$@"; }
+
+[ "$#" -eq 0 ] || fallback "$@"
+[ -n "${WAYLAND_DISPLAY:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] || fallback
+
+bound_ms="${RIME_TERMINAL_REUSE_MS:-100}"
+case "$bound_ms" in ""|*[!0-9]*) bound_ms=100 ;; esac
+printf -v bound '%d.%03d' $(( bound_ms / 1000 )) $(( bound_ms % 1000 ))
+
+# same_env PID: the process started with this script's environment, apart
+# from what a shell or launcher in between rewrites (_, SHLVL, PWD, OLDPWD).
+same_env() {
+    local pid=$1 kv
+    local -A mine=() theirs=()
+    while IFS= read -r -d '' kv; do
+        case "${kv%%=*}" in _|SHLVL|PWD|OLDPWD) continue ;; esac
+        mine["${kv%%=*}"]="${kv#*=}"
+    done < "/proc/$$/environ" || return 1
+    while IFS= read -r -d '' kv; do
+        case "${kv%%=*}" in _|SHLVL|PWD|OLDPWD) continue ;; esac
+        theirs["${kv%%=*}"]="${kv#*=}"
+    done 2>/dev/null < "/proc/$pid/environ" || return 1
+    [ "${#mine[@]}" -eq "${#theirs[@]}" ] || return 1
+    for kv in "${!mine[@]}"; do
+        [ "${theirs[$kv]+set}" = set ] && [ "${theirs[$kv]}" = "${mine[$kv]}" ] || return 1
+    done
+    return 0
+}
+
+# ── 2. a candidate ──────────────────────────────────────────────────────────
+kind="" sock="" pid=""
+shopt -s nullglob
+for s in "$XDG_RUNTIME_DIR/Alacritty-${WAYLAND_DISPLAY}-"*.sock; do
+    p="${s##*-}"; p="${p%.sock}"
+    case "$p" in ""|*[!0-9]*) continue ;; esac
+    [ -S "$s" ] || continue
+    read -r comm 2>/dev/null < "/proc/$p/comm" || continue
+    [ "$comm" = alacritty ] || continue
+    same_env "$p" || continue
+    kind=alacritty sock="$s" pid="$p"
+    break
+done
+if [ -z "$kind" ] && command -v busctl >/dev/null 2>&1 \
+   && [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+    owner="$(timeout "$bound" busctl --user call org.freedesktop.DBus /org/freedesktop/DBus \
+             org.freedesktop.DBus GetConnectionUnixProcessID s com.mitchellh.ghostty 2>/dev/null)"
+    p="${owner#u }"
+    case "$owner" in "u "*) ;; *) p="" ;; esac
+    case "$p" in ""|*[!0-9]*) p="" ;; esac
+    if [ -n "$p" ] && read -r comm 2>/dev/null < "/proc/$p/comm" \
+       && [ "$comm" = ghostty ] && same_env "$p"; then
+        kind=ghostty pid="$p"
+    fi
+fi
+[ -n "$kind" ] || fallback
+
+# ── 3. is it the user's default? ────────────────────────────────────────────
+id="$(xdg-terminal-exec --print-id 2>/dev/null)"
+id="${id%%$'\n'*}"
+case "$kind:$id" in
+    alacritty:Alacritty.desktop|alacritty:com.alacritty.Alacritty.desktop|alacritty:alacritty.desktop) ;;
+    ghostty:com.mitchellh.ghostty.desktop|ghostty:ghostty.desktop) ;;
+    *) fallback ;;
+esac
+
+# ── 4. ask, bounded ─────────────────────────────────────────────────────────
+case "$kind" in
+    alacritty)
+        timeout -k 0.05 "$bound" alacritty msg --socket "$sock" create-window \
+            --working-directory "$PWD" >/dev/null 2>&1 && exit 0
+        ;;
+    ghostty)
+        timeout -k 0.05 "$bound" busctl --user call --auto-start=no com.mitchellh.ghostty \
+            /com/mitchellh/ghostty org.gtk.Actions Activate 'sava{sv}' new-window 0 0 \
+            >/dev/null 2>&1 && exit 0
+        ;;
+esac
+fallback
