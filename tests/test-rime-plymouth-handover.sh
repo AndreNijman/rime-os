@@ -91,6 +91,28 @@ if kill -0 "$daemon" 2>/dev/null; then bad "an unanswering plymouthd was left ru
 else ok "an unanswering plymouthd is stopped after ${el}00 ms, exit $rc"; wait "$daemon" 2>/dev/null; daemon=""; fi
 [ "$el" -ge 45 ] && [ "$el" -le 70 ] && ok "...bounded at 5 s" || bad "bound: ${el}00 ms"
 
+# g2. the plymouthd that was asked exits while the client waits, and its pid names another process by the time the
+#     5 s are up: that process is not killed. /proc is a fixture here (RIME_PROC), so the "same pid, other process"
+#     case is real rather than left to a pid wrapping around: its comm and start time are rewritten mid-wait.
+sleep 300 & victim=$!
+P="$T/proc/$victim"; mkdir -p "$P"; echo "$victim" > "$T/pid"
+printf 'plymouthd\n' > "$P/comm"
+stat_line() { echo "$victim (plymouthd) S 1 $victim $victim 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 $1 0 0"; }
+stat_line 4242 > "$P/stat"
+( sleep 1; printf 'sleep\n' > "$P/comm"; stat_line 9999 > "$P/stat" ) &
+read -r rc el <<<"$(RIME_TEST_HANG=1 RIME_PROC="$T/proc" run deactivate)"; wait $!
+kill -0 "$victim" 2>/dev/null && ok "a process that took the unanswering plymouthd's pid is left running" \
+                              || bad "the process that took plymouthd's pid was killed"
+grep -q 'nothing stopped' "$T/out" && ok "...and the log says nothing was stopped" || bad "no log: $(cat "$T/out")"
+# g3. the same plymouthd (same pid, same start time) after the 5 s is the one stopped.
+printf 'plymouthd\n' > "$P/comm"; stat_line 4242 > "$P/stat"
+read -r rc el <<<"$(RIME_TEST_HANG=1 RIME_PROC="$T/proc" run deactivate)"
+sleep 0.2
+kill -0 "$victim" 2>/dev/null && { bad "the same plymouthd, identified by pid and start time, was not stopped"; kill "$victim"; } \
+                              || ok "the plymouthd that was asked, still the same process, is stopped"
+wait "$victim" 2>/dev/null
+rm -rf "$T/proc"
+
 # h. unknown verbs never fail a login.
 read -r rc el <<<"$(run bogus)"
 [ "$rc" = 0 ] && ok "an unknown verb exits 0" || bad "unknown verb: rc=$rc"
