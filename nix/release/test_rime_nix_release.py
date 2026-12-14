@@ -1404,6 +1404,57 @@ class Matrix(unittest.TestCase):
             with self.assertRaisesRegex(r.Refused, "hold two different builds"):
                 self.merge(t, arts)
 
+    def point_at(self, art, path, nar, data=None):
+        """Make `path`'s narinfo in stage `art` name nar/<nar>; write `data` there unless None (leave what is there)."""
+        f = os.path.join(art, "cache", os.path.basename(path)[:32] + ".narinfo")
+        text = open(f).read()
+        old = r.parse_narinfo(text)["URL"]
+        open(f, "w").write(text.replace("URL: " + old, "URL: nar/" + nar))
+        if data is not None:
+            open(os.path.join(art, "cache", "nar", nar), "w").write(data)
+        return old
+
+    def test_merge_takes_one_nar_that_two_paths_of_one_stage_share(self):
+        # run 49315656345: two paths with the same content, so one content-addressed NAR, in the base job's stage
+        with tempfile.TemporaryDirectory() as t:
+            arts, plan, n = self.stage_three(t)
+            shared = self.point_at(arts[2], n["top_b"], "0" * 52 + ".nar.zst", "the same bytes")
+            os.remove(os.path.join(arts[2], "cache", shared))
+            self.point_at(arts[2], n["glue"], "0" * 52 + ".nar.zst")
+            out = self.merge(t, arts)
+            _, _, _, staged = r.check_stage(out, plan)
+            for p in (n["top_b"], n["glue"]):
+                self.assertEqual(r.parse_narinfo(staged[p][0])["URL"], "nar/" + "0" * 52 + ".nar.zst")
+            self.assertEqual(open(os.path.join(out, "cache", "nar", "0" * 52 + ".nar.zst")).read(), "the same bytes")
+
+    def test_merge_takes_one_nar_that_two_stages_both_hold(self):
+        with tempfile.TemporaryDirectory() as t:
+            arts, plan, n = self.stage_three(t)
+            self.point_at(arts[1], n["top_a"], "1" * 52 + ".nar.zst", "the same bytes")
+            self.point_at(arts[2], n["top_b"], "1" * 52 + ".nar.zst", "the same bytes")
+            out = self.merge(t, arts)
+            r.check_stage(out, plan)
+            self.assertEqual(open(os.path.join(out, "cache", "nar", "1" * 52 + ".nar.zst")).read(), "the same bytes")
+
+    def test_merge_refuses_one_nar_name_with_two_contents(self):
+        with tempfile.TemporaryDirectory() as t:
+            arts, _, n = self.stage_three(t)
+            self.point_at(arts[1], n["top_a"], "2" * 52 + ".nar.zst", "these bytes")
+            self.point_at(arts[2], n["top_b"], "2" * 52 + ".nar.zst", "other bytes")
+            with self.assertRaisesRegex(r.Refused, "stage different bytes under one NAR name") as e:
+                self.merge(t, arts)
+            self.assertIn("leg-plain", str(e.exception))  # both stages are named
+            self.assertIn("leg-gaming", str(e.exception))
+        with tempfile.TemporaryDirectory() as t:
+            # the same bytes, but not the ones the second narinfo's FileHash names
+            arts, _, n = self.stage_three(t)
+            self.point_at(arts[1], n["top_a"], "3" * 52 + ".nar.zst", "these bytes")
+            self.point_at(arts[2], n["top_b"], "3" * 52 + ".nar.zst", "these bytes")
+            f = os.path.join(arts[2], "cache", os.path.basename(n["top_b"])[:32] + ".narinfo")
+            open(f, "a").write("FileHash: sha256:" + "4" * 52 + "\nFileSize: 11\n")
+            with self.assertRaisesRegex(r.Refused, "stage different bytes under one NAR name"):
+                self.merge(t, arts)
+
     def test_merge_refuses_a_variant_twice_and_a_path_nobody_staged(self):
         with tempfile.TemporaryDirectory() as t:
             arts, _, _ = self.stage_three(t)

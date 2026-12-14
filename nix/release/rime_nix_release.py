@@ -1051,6 +1051,19 @@ def cmd_check_stage(a):
         f"{len(staged)} Rime-built and staged, {len(split['upstream'])} from upstream")
 
 
+def same_nar(first, art, src, dst, ni):
+    """A NAR name merge has placed already (from stage `first`) and stage `art` names again: fine if and only if it is
+    the same file or the same bytes, and those bytes are what this narinfo's FileHash/FileSize say. Else Refused."""
+    if os.path.samefile(src, dst):
+        return
+    size, digest = os.path.getsize(dst), sha256_file_raw(dst)
+    want_size, want_hash = ni.get("FileSize"), ni.get("FileHash")
+    if (os.path.getsize(src) != size or sha256_file_raw(src) != digest
+            or (want_size is not None and int(want_size) != size)
+            or (want_hash is not None and want_hash != "sha256:" + nix32_raw(digest))):
+        raise Refused(f"{ni['URL']}: {first} and {art} stage different bytes under one NAR name")
+
+
 def cmd_merge(a):
     """Assemble job: the base job's stage and every leg's into the one artifact `publish` takes (closure.json,
     split.json, cache/), as the single build job wrote it before the matrix. Refused: a path two artifacts name with
@@ -1103,13 +1116,23 @@ def cmd_merge(a):
     cache = os.path.join(a.out, "cache")
     os.makedirs(os.path.join(cache, "nar"))
     open(os.path.join(cache, "nix-cache-info"), "w").write(GH_CACHE_INFO)
+    # A staged NAR is named by the hash of its compressed bytes (nar/<FileHash>.nar.zst), so two paths with the same
+    # content share one file: within one stage (run 49315656345: two narinfos of the base stage, one NAR) and across
+    # stages. One name is placed once; a later one is accepted only as the same bytes.
+    placed = {}
     for p in keep_rime:
         art, text, ni = staged_in[p]
         src, dst = os.path.join(art, "cache", ni["URL"]), os.path.join(cache, ni["URL"])
-        try:
-            os.link(src, dst)  # the same bytes; a link saves copying gigabytes within one runner's disk
-        except OSError:
-            shutil.copy(src, dst)
+        if ni["URL"] in placed:
+            same_nar(placed[ni["URL"]], art, src, dst, ni)
+        else:
+            try:
+                os.link(src, dst)  # the same bytes; a link saves copying gigabytes within one runner's disk
+            except FileExistsError:
+                raise Refused(f"{dst} exists before merge placed it")
+            except OSError:
+                shutil.copy(src, dst)  # another filesystem
+            placed[ni["URL"]] = art
         open(os.path.join(cache, os.path.basename(p)[:32] + ".narinfo"), "w").write(text)
     doc = {"schema": 1, "variants": dict(sorted(variants.items())), "catalogue_outs": sorted(cat),
            "paths": {p: paths[p] for p in sorted(keep)}}

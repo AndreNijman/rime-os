@@ -188,6 +188,10 @@ open("mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))
     '    except Exception as e:  # noqa: BLE001' '    except (Refused, OSError, subprocess.SubprocessError) as e:  # noqa: BLE001'
   mutant "a re-run lifts a halt" '    if entry and entry.get("halt"):' '    if False:'
   mutant "a roots file line that is not a store path reaches Nix" '                if not valid_store_path(ln):' '                if False:'
+  # run 49315656345: two narinfos of one stage name one content-addressed NAR
+  mutant "a NAR two paths share is placed twice" '        if ni["URL"] in placed:' '        if False:'
+  mutant "a NAR name with other bytes is taken" 'or sha256_file_raw(src) != digest' 'or False'
+  mutant "a NAR name whose FileHash disagrees is taken" 'want_hash != "sha256:" + nix32_raw(digest)' 'False'
   mutant "the live tag moves before the signature" \
     'got = reg.push(src_dir, PENDING_PREFIX + tag)' 'got = reg.push(src_dir, tag)'
   mutant "a re-run offers a manifest without every variant" \
