@@ -212,6 +212,17 @@ in
               print(f"{m}: taint {taint!r}, sig_id {sig!r}")
           machine.fail("journalctl -k --no-pager --grep 'module verification failed'")
 
+      with subtest("the early kernel log survives the module-certificate lines (log_buf_len)"):
+          # One "Loaded X.509 cert" line per module certificate; in the default 128 KiB buffer they pushed out
+          # everything before them before journald read it (a laptop: "Missed 6041 kernel messages").
+          machine.succeed("grep -qw log_buf_len=2M /proc/cmdline")
+          certs = int(machine.succeed("dmesg | grep -c 'Loaded X.509 cert'").strip())
+          assert certs > 1000, f"only {certs} certificate lines: is this the kmodigest image?"
+          first = machine.succeed("dmesg | sed -n 1p").strip()
+          assert "Linux version" in first, f"the log no longer starts at the kernel banner: {first!r}"
+          machine.fail("journalctl -b --no-pager | grep -E 'Missed [0-9]+ kernel messages'")
+          print(f"{certs} certificate lines, the log from 'Linux version' on kept, no kernel message missed")
+
       with subtest("out-of-tree modules are built for this kernel"):
           path = machine.succeed("modinfo -n msi-ec").strip()
           assert "/updates/" in path, f"msi-ec resolves to {path}, not updates/ (the in-tree one has no Cooler Boost)"
