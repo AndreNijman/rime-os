@@ -205,7 +205,7 @@ _rime_greet_fastfetch() {
     _rime_greet_live='(swap|disk|battery|poweradapter|datetime|date|time|loadavg|processes|cpuusage|netio|diskio|publicip|localip|media|player|weather|bluetooth|wifi|sound|brightness|packages|users|terminalsize|display|monitor|theme|icons|font|cursor|wallpaper|camera|gamepad|btrfs|zpool|physicaldisk|physicalmemory|dns|netusage|keyboard|mouse|tpm)'
     # A module is named either as "type": "<name>" or as a bare "<name>" in the
     # modules list (a key such as "display": { is followed by a colon instead).
-    if grep -q -i -E "\"type\": *\"${_rime_greet_live}\"|\"${_rime_greet_live}\"[[:space:]]*([],]|\$)" "$_rime_greet_conf" \
+    if grep -q -i -E "\"type\": *\"${_rime_greet_live}\"|\"${_rime_greet_live}\" *([],]|\$)" "$_rime_greet_conf" \
        || { grep -q '"type": *"command"' "$_rime_greet_conf" \
             && grep '"type": *"command"' "$_rime_greet_conf" | grep -v -q -F '"text": "uname -r | cut -d- -f1"'; } \
        || ! mkdir -p "${_rime_greet_cache%/*}" 2>/dev/null; then
