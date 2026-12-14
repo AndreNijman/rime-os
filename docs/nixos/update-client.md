@@ -52,7 +52,12 @@ not change. Dispatch is one `if is_nixos()` at the top of `ops::update`, `ops::p
     and the hook runs again for the old one (§8.7).
 11. **Live.** It runs `switch-to-configuration dry-activate` and applies the rule below. If the rule allows a
     switch, it runs `switch-to-configuration test` and then the per-session activators. If that fails, it runs
-    `test` on the old generation, and the update stays installed for the next boot.
+    `test` on the old generation, and the update stays installed for the next boot. One failure is not counted:
+    `test` exits 4 whenever a service on the machine waits in auto-restart after a non-zero exit, and one that was
+    already waiting before the switch, which the switch did not stop, start, restart or reload, did not come from the
+    update (`rime-update-check.service` waits like that for 5 min to 6 h when the server was unreachable). Any other
+    failure in that run, or a unit that failed during it, still undoes the switch
+    (`failures_not_caused_by_switch` in `rimed-core/src/nixrel/activation.rs`).
 12. Then come the Flatpak pass (system remotes) and the fwupd pass (shared with bootc: `ops::firmware_pass`).
 
 **The update notice.** `rime-update-check.timer` (two minutes after boot, then every six hours, as on bootc) runs

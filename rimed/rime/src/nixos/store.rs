@@ -207,6 +207,26 @@ pub fn switch_to_configuration(toplevel: &str, action: &str) -> Result<super::Ra
     run_visible(&prog, &[action], None)
 }
 
+/// The services waiting in auto-restart now. `switch-to-configuration` resets every failed unit before it reloads
+/// systemd, but names a service still waiting in auto-restart after a non-zero exit as failed when it ends. (It skips
+/// one whose last exit was 0; this keeps it, which only means a unit already cycling before a switch is not counted
+/// against it.) Empty when systemctl cannot answer, which excuses nothing.
+pub fn waiting_to_restart() -> BTreeSet<String> {
+    let args = ["list-units", "--all", "--state=auto-restart", "--plain", "--no-legend", "--full", "--no-pager"];
+    match run(rime_paths::SYSTEMCTL, &args, None) {
+        Ok(r) if r.ok => listed_units(&r.stdout),
+        _ => BTreeSet::new(),
+    }
+}
+
+/// The first column of `systemctl list-units --plain --no-legend`, without the bullet a failed unit carries.
+fn listed_units(text: &str) -> BTreeSet<String> {
+    text.lines()
+        .filter_map(|l| l.trim_start().trim_start_matches('\u{25cf}').split_whitespace().next())
+        .map(str::to_string)
+        .collect()
+}
+
 /// The same with output captured (dry-activate).
 pub fn dry_activate(toplevel: &str) -> Result<super::Ran, String> {
     let prog = format!("{toplevel}/bin/switch-to-configuration");
@@ -341,5 +361,14 @@ error: unable to download 'http://127.0.0.1:37601/nar/1dikbm0p80imkqq7pn8ppp5mwy
         std::fs::write(d.join("boot.json"), "{}").unwrap();
         assert!(boot_facts(&d).unwrap_err().contains("bootspec"));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn units_are_read_from_systemctls_list() {
+        let text = "rime-update-check.service loaded activating auto-restart Check whether a Rime OS update is available\n\
+                    \u{25cf} x.service                loaded failed     failed       x\n";
+        let want: BTreeSet<String> = ["rime-update-check.service", "x.service"].map(String::from).into();
+        assert_eq!(listed_units(text), want);
+        assert!(listed_units("").is_empty());
     }
 }

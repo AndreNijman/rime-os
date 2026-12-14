@@ -353,10 +353,22 @@ pkgs.testers.runNixOSTest {
           refused("wrong cache key", "did not match its signature")
           client.fail(f"nix-store --check-validity {D}")
 
-      with subtest("release D and E install live (two more generations)"):
+      with subtest("release D and E install live (two more generations); a unit waiting to restart does not undo it"):
+          # A unit waiting to retry after exit 75, as the update check does for 5 min to 6 h once it found the server
+          # unreachable. switch-to-configuration names it as failed and exits 4; this update did not cause it.
+          client.execute("systemd-run --unit=rime-test-retry -p Type=oneshot -p RestartForceExitStatus=75 -p RestartSec=1h /bin/sh -c 'exit 75'")
+          s = client.succeed("systemctl show rime-test-retry.service -p SubState -p ExecMainStatus")
+          assert "SubState=auto-restart" in s and "ExecMainStatus=75" in s, s
           channel(release("2026.11.06", D), "2026.11.06")
           code, out = update()
           assert code == 0 and "is active now" in out, out
+          lines = out.splitlines()
+          assert any(l.startswith("warning: the following units failed: ") and "rime-test-retry.service" in l for l in lines), out
+          assert any("was already waiting to restart after a failure before this update" in l and "rime-test-retry.service" in l for l in lines), out
+          assert link("/run/current-system") == D
+          s = client.succeed("systemctl show rime-test-retry.service -p SubState -p ExecMainStatus")
+          assert "SubState=auto-restart" in s and "ExecMainStatus=75" in s, s
+          client.succeed("systemctl stop rime-test-retry.service")
           channel(release("2026.11.07", E), "2026.11.07")
           code, out = update()
           assert code == 0 and "is active now" in out, out

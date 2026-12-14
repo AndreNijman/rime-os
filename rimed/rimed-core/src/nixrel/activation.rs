@@ -161,6 +161,51 @@ pub enum DryActivate {
     Failed(String),
 }
 
+/// The failed units a `switch-to-configuration test` that exited 4 named, when none of them is the switch's doing.
+///
+/// switch-to-configuration-ng (src/main.rs at the pin) resets every failed unit before it reloads systemd, and exits
+/// 4 when, once it is done, any unit on the machine is failed again or is a service waiting in auto-restart after a
+/// non-zero exit ("warning: the following units failed: …"). It does not ask whether the switch had anything to do
+/// with that. rime-update-check.service waits in auto-restart for 5 min to 6 h after it found the release server
+/// unreachable (exit 75), and any `Restart=on-failure` service waits there between tries.
+///
+/// `Some(units)` only when exit 4 has no other cause in `output` (a job that failed, "Failed to …"; a user
+/// activation that failed), and every unit it names was already waiting in auto-restart before the switch
+/// (`failed_before`) and is not one the switch stopped, started, restarted or reloaded, by the dry run or by the
+/// switch's own lists. `None` for anything else, which undoes the activation as before: a unit that failed during the
+/// switch cannot be told apart from one the switch caused.
+pub fn failures_not_caused_by_switch(code: i32, output: &str, dry: &DryRun, failed_before: &BTreeSet<String>) -> Option<Vec<String>> {
+    if code != 4 {
+        return None;
+    }
+    let mut failed: Vec<String> = Vec::new();
+    let mut acted: BTreeSet<String> = dry.disruptive.iter().chain(&dry.reload).chain(&dry.start).cloned().collect();
+    for line in output.lines() {
+        if let Some(rest) = line.strip_prefix("warning: the following units failed: ") {
+            failed.extend(units(rest));
+            continue;
+        }
+        // The other failures the switch prints at the pin: a job or a call that failed, the activation script (its
+        // exit 2 is overwritten by a later 4), and a user manager's activation. A list of what is known: a cause a
+        // later nixpkgs adds with other words would not be seen here, so a nixpkgs bump rereads src/main.rs.
+        if ["Failed to ", "Unable to ", "warning: user activation ", "warning: failed to stat ", "warning: the following user units failed"]
+            .iter()
+            .any(|p| line.starts_with(p))
+        {
+            return None;
+        }
+        for verb in ["stopping", "restarting", "starting", "reloading"] {
+            for what in ["units", "user units"] {
+                if let Some(rest) = line.strip_prefix(&format!("{verb} the following {what}: ")) {
+                    acted.extend(units(rest));
+                }
+            }
+        }
+    }
+    let ok = !failed.is_empty() && failed.iter().all(|u| failed_before.contains(u) && !acted.contains(u));
+    ok.then_some(failed)
+}
+
 /// The closures, grouped by component ([`super::classify::by_component`]).
 pub type ByComponent = BTreeMap<Component, BTreeSet<String>>;
 
@@ -743,5 +788,53 @@ mod tests {
         assert_eq!(d.skipped, ["greetd.service".to_string()].into());
         assert_eq!(d.start, ["e.service".to_string()].into());
         assert!(d.unrecognised.is_empty());
+    }
+
+    fn set(units: &[&str]) -> BTreeSet<String> {
+        units.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn exit_4_for_a_unit_waiting_to_restart_before_the_switch_is_not_the_switchs_doing() {
+        // A Shell-only release's switch at the pin, with the update check waiting to retry (exit 75, auto-restart):
+        // the units it names, then `systemctl status` of each.
+        let dry = parse_dry_activate("would stop the following units: polkit.service\nwould start the following units: polkit.service\n");
+        let out = "stopping the following units: polkit.service\nactivating the configuration...\nsetting up /etc...\n\
+                   reloading user units for rime...\nrestarting sysinit-reactivation.target\n\
+                   starting the following units: polkit.service\n\
+                   warning: the following units failed: rime-update-check.service\n\
+                   \u{25cf} rime-update-check.service - Check whether a Rime OS update is available\n\
+                   \x20    Loaded: loaded (/etc/systemd/system/rime-update-check.service; linked; preset: ignored)\n\
+                   \x20    Active: activating (auto-restart) (Result: exit-code) since Mon 2026-12-14 16:35:46 UTC; 3s ago\n\
+                   Dec 14 16:35:46 client systemd[1]: Failed to start Check whether a Rime OS update is available.\n";
+        let before = set(&["rime-update-check.service"]);
+        assert_eq!(failures_not_caused_by_switch(4, out, &dry, &before), Some(vec!["rime-update-check.service".to_string()]));
+        // Two, both already waiting.
+        let two = out.replace("failed: rime-update-check.service", "failed: rime-update-check.service, x.service");
+        assert_eq!(failures_not_caused_by_switch(4, &two, &dry, &set(&["rime-update-check.service", "x.service"])).map(|v| v.len()), Some(2));
+
+        // Any unit that was not waiting before the switch: it may be the switch's doing (a unit pulled in by one it
+        // started, sysinit-reactivation.target's), or a timer's run that failed meanwhile: it cannot be told apart.
+        assert_eq!(failures_not_caused_by_switch(4, &two, &dry, &before), None);
+        assert_eq!(failures_not_caused_by_switch(4, out, &dry, &set(&[])), None);
+        // One the switch acted on, by the dry run or by its own lists, even if it was waiting before.
+        let restarted = out.replace("failed: rime-update-check.service", "failed: polkit.service");
+        assert_eq!(failures_not_caused_by_switch(4, &restarted, &dry, &set(&["polkit.service"])), None);
+        let listed = out.replace("starting the following units: polkit.service", "starting the following units: polkit.service, rime-update-check.service");
+        assert_eq!(failures_not_caused_by_switch(4, &listed, &dry, &before), None);
+        let reloaded = parse_dry_activate("would reload the following units: rime-update-check.service\n");
+        assert_eq!(failures_not_caused_by_switch(4, out, &reloaded, &before), None);
+        // Another cause alongside: a job that failed, a user activation that failed, and the activation script,
+        // whose exit 2 a later exit 4 overwrites at the pin.
+        for other in ["Failed to run activate script", "Failed to restart polkit.service", "Failed to start polkit.service: Unit not found",
+                      "warning: user activation for rime failed", "Unable to list users with logind: x",
+                      "warning: the following user units failed: a.service"] {
+            let o = format!("{other}\n{out}");
+            assert_eq!(failures_not_caused_by_switch(4, &o, &dry, &before), None, "{other}");
+        }
+        // Any other exit, and an exit 4 that names no failed unit.
+        assert_eq!(failures_not_caused_by_switch(1, out, &dry, &before), None);
+        assert_eq!(failures_not_caused_by_switch(2, out, &dry, &before), None);
+        assert_eq!(failures_not_caused_by_switch(4, "stopping the following units: polkit.service\n", &dry, &before), None);
     }
 }
