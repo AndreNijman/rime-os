@@ -75,7 +75,8 @@ case "\$*" in *"$S"*) cat "$T/rpm-staged" ;; *) cat "$T/rpm-booted" ;; esac
 STUB
 # rime-remoted is a USER unit (Containerfile.base): the system manager answers
 # for it the way the real one did on 2026-12-14, and each user manager from
-# $T/remoted-state (is-active) and $T/remoted-rc (the restart's exit code).
+# $T/remoted-state (is-active) and $T/remoted-rc (the restart's exit code; a
+# restart that works leaves it active).
 # rimed's restart exits $T/rimed-rc.
 cat > "$T/bin/systemctl" <<STUB
 #!/bin/sh
@@ -83,7 +84,8 @@ echo "systemctl \$*" >> "$T/calls"
 case "\$*" in
   "--user --machine="*"is-active rime-remoted.service")
     st=\$(cat "$T/remoted-state" 2>/dev/null || echo active); echo "\$st"; [ "\$st" = active ] ;;
-  "--user --machine="*"try-restart rime-remoted.service") exit \$(cat "$T/remoted-rc" 2>/dev/null || echo 0) ;;
+  "--user --machine="*"try-restart rime-remoted.service")
+    rc=\$(cat "$T/remoted-rc" 2>/dev/null || echo 0); [ "\$rc" = 0 ] && echo active > "$T/remoted-state"; exit "\$rc" ;;
   "--user --machine="*"show -p MainPID --value rime-remoted.service") echo 4343 ;;
   *rime-remoted.service*) [ "\$1" = --user ] && exit 0
     echo "Failed to \$1 rime-remoted.service: Unit rime-remoted.service not found." >&2; exit 5 ;;
@@ -275,15 +277,23 @@ else bad "rime-remoted user restart" "rc=$rc $(sys_remoted) $(cat "$T/out")"; fi
 remoted_setup; : > "$T/nobody"
 rc=$(apply)
 [ "$rc" = 0 ] && ! grep -q 'rime-remoted' "$T/calls" && grep -q 'nobody is logged in' "$T/out" && [ -e "$L/usr/bin/rime-remoted" ] \
-    && ok "nobody logged in: rime-remoted installed live, picked up at the next login" || bad "rime-remoted nobody" "rc=$rc $(cat "$T/out")"
+    && [ "$(comp_state rime-services)" = active-at-next-use ] && ok "nobody logged in: rime-remoted installed live, picked up at the next login" || bad "rime-remoted nobody" "rc=$rc $(cat "$T/out")"
 remoted_setup; echo inactive > "$T/remoted-state"
 rc=$(apply)
-[ "$rc" = 0 ] && ! grep -q 'try-restart' "$T/calls" && grep -q 'inactive there, not restarted' "$T/out" \
-    && ok "a stopped rime-remoted is left stopped" || bad "rime-remoted stopped" "rc=$rc $(cat "$T/out")"
+[ "$rc" = 0 ] && ! grep -q 'try-restart' "$T/calls" && grep -q 'rime-remoted.service is inactive' "$T/out" \
+    && [ "$(comp_state rime-services)" = active-at-next-use ] && ok "a stopped rime-remoted is left stopped" || bad "rime-remoted stopped" "rc=$rc $(cat "$T/out")"
 remoted_setup; echo 1 > "$T/remoted-rc"
 rc=$(apply)
-[ "$rc" = 0 ] && [ -e "$L/usr/bin/rime-remoted" ] && grep -q 'did not take' "$T/out" \
-    && ok "a per-user restart that fails is reported, and the update still succeeds" || bad "rime-remoted restart fails" "rc=$rc $(cat "$T/out")"
+[ "$rc" = 0 ] && [ -e "$L/usr/bin/rime-remoted" ] && grep -q 'was NOT restarted' "$T/out" \
+    && grep -q 'warning: rime-remoted.service could not be restarted for andre' "$T/out" \
+    && [ "$(comp_state rime-services)" = active-at-next-use ] && ! grep -q 'active now' "$T/out" \
+    && ok "a per-user restart that fails is reported as not restarted, and the update still succeeds" \
+    || bad "rime-remoted restart fails" "rc=$rc state=$(comp_state rime-services) $(cat "$T/out")"
+# A copy still starting counts as running: it is restarted once it settles.
+remoted_setup; echo activating > "$T/remoted-state"
+rc=$(apply)
+[ "$rc" = 0 ] && grep -qx 'systemctl --user --machine=andre@.host try-restart rime-remoted.service' "$T/calls" \
+    && [ "$(comp_state rime-services)" = active ] && ok "an activating rime-remoted is restarted too" || bad "rime-remoted activating" "rc=$rc $(cat "$T/out")"
 # Undoing an activation re-runs its restarts: the user one must not turn the
 # undo into a failure either. The shell helper fails, the step rolls back.
 remoted_setup; echo 1 > "$T/helper-rc"

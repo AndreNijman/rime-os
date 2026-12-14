@@ -975,6 +975,10 @@ fn verify_files(paths: &Paths, staged: &Path, set: &[Change]) -> Result<(), Stri
 #[derive(Debug)]
 pub(crate) enum ActResult {
     Done(String),
+    /// The files are in place and the running copy was not restarted (none
+    /// running, or the restart could not be delivered or did not take): the
+    /// new code runs from its next start. Not a failure.
+    Installed(String),
     /// Did not run, for a reason that is not a failure (a session locked
     /// between planning and acting).
     Deferred(DeferReason),
@@ -1013,53 +1017,80 @@ fn restart_in(paths: &Paths, scope: &[&str], verb: &str, unit: &str) -> Result<S
 }
 
 /// Restart a restart-safe USER unit (`classify::USER_UNITS`) in the manager of
-/// each person with a local graphical session, where it is running. The
-/// system manager has no such unit and is never asked.
+/// each person with a local graphical session, where it is running or
+/// starting. The system manager has no such unit and is never asked.
 ///
-/// Never a failure: the new binary is already what /usr reads, so a copy that
-/// is not running, a person this cannot reach, or a restart that does not take
-/// starts the new version at that person's next login or the next start of
-/// the unit, and the evidence says which. Withdrawing the live layer over it
-/// would not help either: the staged image carries the same binary.
+/// Never a failure of the activation: the files are already what /usr reads,
+/// and withdrawing them would not help, since the staged image carries the
+/// same ones. But the result says what happened. `Done` only when every copy
+/// that was running is now running again from the installed files; anything
+/// else (nobody logged in, no copy running, a manager that does not answer, a
+/// restart that does not take) is `Installed`, which the activation reports as
+/// "used from its next start", never as running now. A restart that was tried
+/// and did not take is also printed as a warning. The same call re-runs when
+/// an activation is undone, so its wording names "the version now installed",
+/// which is the restored one then.
+///
 /// `try-restart` leaves a stopped unit stopped (`systemctl --user disable
-/// --now` stays off). The restart is the user's own manager's job, as at any
-/// start of the unit: rime-remoted's `Wants=rime-agentd.service` restarts
-/// nothing in a running agent runtime (its PTYs are untouched), and starts it
-/// only if it is stopped. Users with no local graphical
-/// session (ssh, tty, linger) are not in `sessions` and keep the old process
-/// until it next starts.
+/// --now` stays off); a unit still `activating` or `reloading` counts as
+/// running, and `try-restart` turns into a restart for it. The restart is the
+/// user's own manager's job, as at any start of the unit: rime-remoted's
+/// `Wants=rime-agentd.service` restarts nothing in a running agent runtime
+/// (its PTYs are untouched), and starts it only if it is stopped. Users with
+/// no local graphical session (ssh, tty, linger) are not in `sessions` and
+/// keep the old process until it next starts.
 fn restart_user_unit(paths: &Paths, unit: &str, sessions: &[SessionState]) -> ActResult {
-    let mut seen = HashSet::new();
     let mut notes = Vec::new();
+    let mut all_current = true;
+    let mut restarted = 0;
+    let later = "it runs the version now installed from its next start";
+    let mut seen = HashSet::new();
     for s in sessions.iter().filter(|s| seen.insert(s.uid)) {
         if s.user.is_empty() || !s.user.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) {
-            notes.push(format!("session {}: owner unknown, so {unit} there was not restarted; its next start uses the new version", s.session_id));
+            notes.push(format!("session {}: owner unknown, so {unit} there was not restarted; {later}", s.session_id));
+            all_current = false;
             continue;
         }
         let machine = format!("--machine={}@.host", s.user);
         let scope = ["--user", machine.as_str()];
-        // `is-active` exits non-zero for every state but active, with the
-        // state on stdout; no state at all means the manager did not answer.
+        // `is-active` exits non-zero for most states, with the state on
+        // stdout; no state at all means the manager did not answer.
         let state = Command::new("systemctl")
             .args(scope)
             .args(["is-active", unit])
             .output()
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
             .unwrap_or_default();
-        if state != "active" {
-            let state = if state.is_empty() { "not reachable".to_string() } else { format!("{state} there") };
-            notes.push(format!("{}: {unit} {state}, not restarted; its next start uses the new version", s.user));
+        if state.is_empty() {
+            notes.push(format!("{}: user manager not reachable, so {unit} was not restarted; {later}", s.user));
+            all_current = false;
+            continue;
+        }
+        if !matches!(state.as_str(), "active" | "activating" | "reloading") {
+            // Nothing runs the old files here.
+            notes.push(format!("{}: {unit} is {state}; {later}", s.user));
             continue;
         }
         match restart_in(paths, &scope, "try-restart", unit) {
-            Ok(ev) => notes.push(format!("{}: {ev}", s.user)),
-            Err(e) => notes.push(format!("{}: restarting {unit} did not take ({e}); its next start uses the new version", s.user)),
+            Ok(ev) => {
+                restarted += 1;
+                notes.push(format!("{}: {ev}", s.user));
+            }
+            Err(e) => {
+                eprintln!("rime: warning: {unit} could not be restarted for {}: {e}", s.user);
+                notes.push(format!("{}: {unit} was NOT restarted ({e}); {later}", s.user));
+                all_current = false;
+            }
         }
     }
     if notes.is_empty() {
-        notes.push(format!("nobody is logged in; {unit} starts with the new version at the next login"));
+        notes.push(format!("nobody is logged in; {unit} runs the version now installed from the next login"));
     }
-    ActResult::Done(notes.join("; "))
+    if all_current && restarted > 0 {
+        ActResult::Done(notes.join("; "))
+    } else {
+        ActResult::Installed(notes.join("; "))
+    }
 }
 
 /// Run the per-session helper as `user` in their own service manager.
@@ -1122,7 +1153,7 @@ fn run_action(paths: &Paths, a: &Activator, sessions: &[SessionState], rev: &str
             let mut done = Vec::new();
             for s in graphical(sessions) {
                 match session_helper(s, verb, rev)? {
-                    ActResult::Done(e) => done.push(e),
+                    ActResult::Done(e) | ActResult::Installed(e) => done.push(e),
                     d @ ActResult::Deferred(_) => return Ok(d),
                 }
             }
@@ -1138,7 +1169,10 @@ fn run_action(paths: &Paths, a: &Activator, sessions: &[SessionState], rev: &str
 fn components_of(a: &Activator, plan: &Plan, inputs: &[Classified]) -> BTreeSet<Component> {
     inputs
         .iter()
-        .filter(|c| c.class.activator.as_ref() == Some(a) || matches!((a, &c.class.activator), (Activator::DaemonReload, Some(Activator::RestartUnit(_)))))
+        .filter(|c| {
+            c.class.activator.as_ref() == Some(a)
+                || matches!((a, &c.class.activator), (Activator::DaemonReload, Some(Activator::RestartUnit(_))))
+        })
         .map(|c| c.class.component)
         .filter(|c| plan.component(*c).is_some_and(|p| matches!(p.decision, Decision::Activate { .. })))
         .collect()
@@ -1439,7 +1473,9 @@ fn activate(paths: &Paths, t: &mut Txn, m: &Measured, p: &Plan) -> i32 {
             !activating.contains(&comp)
         })
         .collect();
-    type Evidence = Vec<(Component, String)>;
+    // (component, what its activator did, whether the running copy is still
+    // the old one: then it is reported as used from its next start)
+    type Evidence = Vec<(Component, String, bool)>;
     // (what went wrong, the component it happened in, and the deferral when it
     // is not a failure but a session that locked between planning and acting)
     type Stop = (String, Option<Component>, Option<DeferReason>);
@@ -1454,7 +1490,12 @@ fn activate(paths: &Paths, t: &mut Txn, m: &Measured, p: &Plan) -> i32 {
             match run_action(paths, a, &m.machine.sessions, &rev) {
                 Ok(ActResult::Done(ev)) => {
                     for c in comps {
-                        results.push((c, ev.clone()));
+                        results.push((c, ev.clone(), false));
+                    }
+                }
+                Ok(ActResult::Installed(ev)) => {
+                    for c in comps {
+                        results.push((c, ev.clone(), true));
                     }
                 }
                 Ok(ActResult::Deferred(r)) => {
@@ -1474,11 +1515,13 @@ fn activate(paths: &Paths, t: &mut Txn, m: &Measured, p: &Plan) -> i32 {
                 let cp = p.component(*c).unwrap();
                 let ev = results
                     .iter()
-                    .filter(|(rc, _)| rc == c)
-                    .map(|(_, r)| r.clone())
+                    .filter(|(rc, _, _)| rc == c)
+                    .map(|(_, r, _)| r.clone())
                     .collect::<Vec<_>>()
                     .join("; ");
+                let not_restarted = results.iter().any(|(rc, _, old)| rc == c && *old);
                 let o = match cp.requirement {
+                    _ if not_restarted => Outcome::ActiveAtNextUse { evidence: ev },
                     Requirement::NextUse | Requirement::AppRestart => Outcome::ActiveAtNextUse {
                         evidence: if ev.is_empty() { format!("{} file(s) verified on disk", cp.files) } else { ev },
                     },
