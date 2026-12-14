@@ -174,6 +174,15 @@ entry is past its commit point: GRUB boots NixOS by default, and `recover`
 refuses by name (`committed`) and removes nothing. Without such a record it
 changes nothing.
 
+The automatic move records its attempt as `starting` before it runs `start`.
+A start the power took is therefore counted: the next `sudo rime update`
+tries it once more (the download survives the cut and resumes), and when the
+second one also stops without finishing, the attempt is recorded as
+`start-interrupted` and the move is not tried again on its own. Measured in a
+KVM guest under Secure Boot (2026-12-14): power cut 20 s into the closure
+install, the next boot rolled the start back by itself, and `rime update`
+was allowed again.
+
 ## The payload signature
 
 The bridge checks the payload itself, at the point it reads it

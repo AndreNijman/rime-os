@@ -67,6 +67,10 @@ SPACE_MARGIN = 1 << 30      # on top of the download and start's own need
 CHUNK = 1 << 20
 TRIES = 4
 # Stops that say "not now" rather than "not this machine as it is".
+# A start the power took (or that took the computer down with it) is rolled back at the next boot by
+# rime-migrate-recover.service. It is tried once more on its own; a second one that stops without finishing is left to
+# a person, so a start that crashes the machine every time cannot do so at every update.
+START_TRIES = 2
 DEFERRALS = ("on-battery", "download-interrupted", "payload-unreachable", "bootc-first")
 # Set by tests to a function that answers instead of the network; None in the product.
 OPENER = None
@@ -146,9 +150,9 @@ def read_attempt():
         return {}
 
 
-def write_attempt(ref, result, name, text):
+def write_attempt(ref, result, name, text, **extra):
     os.makedirs(ATTEMPT_DIR, mode=0o700, exist_ok=True)
-    rec = {"payload": ref, "result": result, "name": name, "text": text, "time": now()}
+    rec = {"payload": ref, "result": result, "name": name, "text": text, "time": now(), **extra}
     tmp = attempt_path() + ".tmp"
     with open(tmp, "w") as f:
         json.dump(rec, f, indent=1, sort_keys=True)
@@ -465,6 +469,10 @@ def cmd_status():
     if att.get("payload") == ref and att.get("result") == "installed" and rec is not None:
         print("the move to Rime OS on NixOS was undone on this computer; it is not retried on its own")
         return EXIT_REFUSED
+    if att.get("payload") == ref and att.get("result") == "starting" and att.get("tries", 1) >= START_TRIES:
+        print(f"the move to Rime OS on NixOS stopped {att.get('tries', 1)} times without finishing and was rolled "
+              "back; it is not retried on its own")
+        return EXIT_REFUSED
     print("the next `sudo rime update` moves this computer to Rime OS on NixOS (a download of about 4.5 GB, then "
           "a restart)")
     return EXIT_MOVED
@@ -500,6 +508,14 @@ def cmd_run():
             say("it is not tried again on its own with the same release. This update keeps the current system "
                 "up to date.")
             return EXIT_REFUSED
+        interrupted = att.get("tries", 1) if att.get("payload") == ref and att.get("result") == "starting" else 0
+        if interrupted >= START_TRIES:
+            text = (f"the move stopped {interrupted} times without finishing (the power was lost or the computer "
+                    "stopped) and was rolled back each time")
+            write_attempt(ref, "failed", "start-interrupted", text)
+            say(f"the move to Rime OS on NixOS: {text}.")
+            say("it is not tried again on its own; this update keeps the current system up to date.")
+            return EXIT_FAILED
         newer = bootc_newer()
         if newer:
             raise Stop("bootc-first", newer)
@@ -540,6 +556,8 @@ def cmd_run():
                 remove_download_dir()
             raise Stop(name, text + (f" (and {len(refusals) - 1} more)" if len(refusals) > 1 else ""))
         say("installing Rime OS on NixOS beside this system")
+        # Recorded before start runs: a start the power takes leaves this behind, and the next update counts it.
+        write_attempt(ref, "starting", "", "", tries=interrupted + 1)
         r = subprocess.run([BRIDGE, "start", "--payload", DOWNLOAD, "--yes"])
         remove_download_dir()
         if r.returncode == 0:

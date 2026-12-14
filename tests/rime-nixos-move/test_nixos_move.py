@@ -521,6 +521,59 @@ class Download(Base):
         self.assertEqual(self.run_move(), self.m.EXIT_FAILED)
         self.assertEqual(self.attempt()["result"], "failed")
 
+    def interrupted_before(self, tries):
+        """A start the power took: its attempt still says starting, and recover rolled its record back."""
+        os.makedirs(self.m.ATTEMPT_DIR, exist_ok=True)
+        with open(os.path.join(self.m.ATTEMPT_DIR, "attempt.json"), "w") as f:
+            json.dump({"payload": f"reg.test/rime/payload@{self.reg.digest}", "result": "starting", "tries": tries}, f)
+        os.makedirs(os.path.dirname(self.m.START_RECORD), exist_ok=True)
+        with open(self.m.START_RECORD, "w") as f:
+            json.dump({"failed": "stopped without finishing", "steps": ["old side", "recover", "rolled back"]}, f)
+
+    def test_the_attempt_says_starting_while_start_runs(self):
+        self.gate()
+        seen = self.spy_start()
+        self.assertEqual(self.run_move(), self.m.EXIT_MOVED, self.out)
+        self.assertEqual([(x["result"], x["tries"]) for x in seen], [("starting", 1)])
+        self.assertEqual(self.attempt()["result"], "installed")
+
+    def spy_start(self):
+        seen, real = [], self.m.subprocess.run
+
+        def spy(argv, *a, **k):
+            if argv[1:2] == ["start"]:
+                seen.append(self.attempt())
+            return real(argv, *a, **k)
+        self.m.subprocess.run = spy
+        self.addCleanup(setattr, self.m.subprocess, "run", real)
+        return seen
+
+    def test_a_start_the_power_took_is_tried_once_more(self):
+        self.gate()
+        self.interrupted_before(1)
+        seen = self.spy_start()
+        self.assertEqual(self.run_move(), self.m.EXIT_MOVED, self.out)
+        # the retry is counted before it runs: if the power takes it too, the next update stops
+        self.assertEqual([(x["result"], x["tries"]) for x in seen], [("starting", 2)])
+
+    def test_a_second_start_the_power_took_is_left_to_a_person(self):
+        self.gate()
+        self.interrupted_before(2)
+        self.assertEqual(self.run_move(), self.m.EXIT_FAILED, self.out)
+        self.assertIn("stopped 2 times without finishing", self.out)
+        self.assertEqual(self.bridge_calls(), [], "the bridge ran after two interrupted starts")
+        self.assertEqual((self.attempt()["result"], self.attempt()["name"]), ("failed", "start-interrupted"))
+        self.assertEqual(self.run_move(), self.m.EXIT_FAILED)
+        self.assertEqual(self.bridge_calls(), [])
+
+    def test_status_names_two_interrupted_starts(self):
+        self.gate()
+        self.interrupted_before(2)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(self.m.main(["status"]), self.m.EXIT_REFUSED)
+        self.assertIn("without finishing", out.getvalue())
+
     def test_an_undone_move_is_not_redone_with_the_same_payload(self):
         self.gate()
         self.assertEqual(self.run_move(), self.m.EXIT_MOVED)
