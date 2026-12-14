@@ -894,6 +894,9 @@ fn layer_actions(entries: &[String]) -> Vec<Activator> {
             }
             Some(Activator::UserDaemonReload) => {
                 actions.insert((2, Activator::UserDaemonReload));
+                if let Some(u) = rimed_core::live::classify::user_unit_file_of(rel) {
+                    actions.insert((rimed_core::live::classify::restart_rank(&u), Activator::RestartUnit(u)));
+                }
             }
             Some(Activator::Shell) => {
                 actions.insert((3, Activator::Shell));
@@ -1016,6 +1019,26 @@ fn restart_in(paths: &Paths, scope: &[&str], verb: &str, unit: &str) -> Result<S
     Ok(format!("{unit} restarted, pid {pid} runs {exe_s}"))
 }
 
+/// The sessions a user-manager action reaches, read again when it acts. The
+/// snapshot was taken when the update was measured; someone who logged in
+/// since has a manager, and possibly a running relay, it does not list. If
+/// the sessions cannot be read now, the snapshot is used.
+fn sessions_now(snapshot: &[SessionState]) -> Vec<SessionState> {
+    sessions().unwrap_or_else(|e| {
+        eprintln!("rime: could not list sessions again ({e}); using the ones measured earlier");
+        snapshot.to_vec()
+    })
+}
+
+/// One session per user: each has one user manager, whatever the session
+/// runs (a gamescope session's user has one too). The user daemon-reload and
+/// a user unit's restart reach the same managers, so a restart never runs
+/// under a definition its manager has not re-read.
+fn user_managers(sessions: &[SessionState]) -> Vec<&SessionState> {
+    let mut seen = HashSet::new();
+    sessions.iter().filter(|s| seen.insert(s.uid)).collect()
+}
+
 /// Restart a restart-safe USER unit (`classify::USER_UNITS`) in the manager of
 /// each person with a local graphical session, where it is running or
 /// starting. The system manager has no such unit and is never asked.
@@ -1044,8 +1067,7 @@ fn restart_user_unit(paths: &Paths, unit: &str, sessions: &[SessionState]) -> Ac
     let mut all_current = true;
     let mut restarted = 0;
     let later = "it runs the version now installed from its next start";
-    let mut seen = HashSet::new();
-    for s in sessions.iter().filter(|s| seen.insert(s.uid)) {
+    for s in user_managers(sessions) {
         if s.user.is_empty() || !s.user.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) {
             notes.push(format!("session {}: owner unknown, so {unit} there was not restarted; {later}", s.session_id));
             all_current = false;
@@ -1132,7 +1154,7 @@ fn run_action(paths: &Paths, a: &Activator, sessions: &[SessionState], rev: &str
     match a {
         Activator::DaemonReload => output("systemctl", &["daemon-reload"]).map(|_| ActResult::Done("system manager reloaded".into())),
         Activator::UserDaemonReload => {
-            for s in graphical(sessions) {
+            for s in user_managers(&sessions_now(sessions)) {
                 let m = format!("--machine={}@.host", s.user);
                 output("systemctl", &["--user", &m, "daemon-reload"])?;
             }
@@ -1143,7 +1165,7 @@ fn run_action(paths: &Paths, a: &Activator, sessions: &[SessionState], rev: &str
                 return Err(format!("{u} is not in the restart-safe list"));
             }
             if rimed_core::live::classify::is_user_unit(u) {
-                Ok(restart_user_unit(paths, u, sessions))
+                Ok(restart_user_unit(paths, u, &sessions_now(sessions)))
             } else {
                 restart_unit(paths, u)
             }
@@ -1172,6 +1194,7 @@ fn components_of(a: &Activator, plan: &Plan, inputs: &[Classified]) -> BTreeSet<
         .filter(|c| {
             c.class.activator.as_ref() == Some(a)
                 || matches!((a, &c.class.activator), (Activator::DaemonReload, Some(Activator::RestartUnit(_))))
+                || matches!(a, Activator::RestartUnit(u) if rimed_core::live::classify::user_unit_file_of(&c.change.path).as_ref() == Some(u))
         })
         .map(|c| c.class.component)
         .filter(|c| plan.component(*c).is_some_and(|p| matches!(p.decision, Decision::Activate { .. })))
@@ -2217,6 +2240,12 @@ mod tests {
         );
         let entries = ["/usr/bin/rimed".to_string()];
         assert_eq!(layer_actions(&entries), vec![Activator::RestartUnit("rimed.service".into())]);
+        // The unit file alone: a running relay holds the old definition.
+        let entries = ["/usr/lib/systemd/user/rime-remoted.service".to_string()];
+        assert_eq!(
+            layer_actions(&entries),
+            vec![Activator::UserDaemonReload, Activator::RestartUnit("rime-remoted.service".into())]
+        );
     }
 
     #[test]

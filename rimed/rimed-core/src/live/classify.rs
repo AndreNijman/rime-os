@@ -91,6 +91,14 @@ pub fn is_user_unit(unit: &str) -> bool {
     USER_UNITS.contains(&unit)
 }
 
+/// The restart-safe USER unit a path defines, through its unit file or a
+/// drop-in, if any. A running copy keeps the old definition until it restarts,
+/// so a change to that file restarts it too, after the user managers re-read
+/// their units.
+pub fn user_unit_file_of(path: &str) -> Option<String> {
+    unit_of(path).filter(|(u, user)| *user && is_user_unit(u)).map(|(u, _)| u)
+}
+
 /// Where a [`Activator::RestartUnit`] runs in the activation order: a system
 /// unit after the system manager's daemon-reload (0), a user unit after the
 /// user managers' daemon-reload (2), so a release that changes both its unit
@@ -403,6 +411,10 @@ mod tests {
             classify_path("/usr/lib/systemd/user/rime-remoted.service").activator,
             Some(Activator::UserDaemonReload)
         );
+        assert_eq!(user_unit_file_of("/usr/lib/systemd/user/rime-remoted.service").as_deref(), Some("rime-remoted.service"));
+        assert_eq!(user_unit_file_of("/usr/lib/systemd/user/rime-remoted.service.d/10-x.conf").as_deref(), Some("rime-remoted.service"));
+        assert_eq!(user_unit_file_of("/usr/lib/systemd/user/rime-agentd.service"), None, "not restart-safe");
+        assert_eq!(user_unit_file_of("/usr/lib/systemd/system/rimed.service"), None, "a system unit");
     }
 
     #[test]

@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::classify::{restart_rank, Activator, Classified, RESTART_SAFE_UNITS};
+use super::classify::{restart_rank, user_unit_file_of, Activator, Classified, RESTART_SAFE_UNITS};
 use super::diff::{Change, ChangeKind, PackageChange};
 use super::{Component, DeferReason, MachineState, Requirement};
 
@@ -358,6 +358,14 @@ pub fn plan(inp: &Inputs) -> Plan {
                 }
             }
         }
+        // A restart-safe user unit: whether it runs is known only to each
+        // user manager, so the restart is always planned and the executor
+        // restarts only the copies that are running.
+        if c.class.activator == Some(Activator::UserDaemonReload) {
+            if let Some(u) = user_unit_file_of(&c.change.path) {
+                actions.insert((restart_rank(&u), Activator::RestartUnit(u)));
+            }
+        }
     }
 
     let components: Vec<ComponentPlan> = plans.into_values().collect();
@@ -493,6 +501,23 @@ mod tests {
             p.actions,
             vec![Activator::UserDaemonReload, Activator::RestartUnit("rime-remoted.service".into())]
         );
+    }
+
+    #[test]
+    fn a_new_relay_unit_file_restarts_the_running_relay() {
+        // Only the unit file changes: a running relay keeps its old
+        // definition until it restarts.
+        let p = plan(&inputs(
+            vec![ch(ChangeKind::Modified, "/usr/lib/systemd/user/rime-remoted.service.d/10-relay.conf")],
+            idle_unlocked(),
+        ));
+        assert_eq!(
+            p.actions,
+            vec![Activator::UserDaemonReload, Activator::RestartUnit("rime-remoted.service".into())]
+        );
+        // Not for a user unit outside the restart-safe list.
+        let p = plan(&inputs(vec![ch(ChangeKind::Modified, "/usr/lib/systemd/user/rime-agentd.service")], idle_unlocked()));
+        assert_eq!(p.actions, vec![Activator::UserDaemonReload]);
     }
 
     #[test]

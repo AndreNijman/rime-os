@@ -112,8 +112,10 @@ STUB
 cat > "$T/bin/loginctl" <<STUB
 #!/bin/sh
 case "\$1" in
-  list-sessions) [ -f "$T/nobody" ] || echo "4 1000 andre seat0 2684 user tty1 no -" ;;
-  show-session) printf 'Type=wayland\nClass=user\nRemote=no\nState=active\nDesktop=hyprland\nService=greetd\nName=andre\nUser=1000\nLockedHint=%s\n' "\$(cat "$T/locked")" ;;
+  list-sessions)
+    if [ -f "$T/late-login" ]; then rm -f "$T/late-login"; exit 0; fi
+    [ -f "$T/nobody" ] || echo "4 1000 andre seat0 2684 user tty1 no -" ;;
+  show-session) printf 'Type=wayland\nClass=user\nRemote=no\nState=active\nDesktop=%s\nService=greetd\nName=andre\nUser=1000\nLockedHint=%s\n' "\$(cat "$T/desktop" 2>/dev/null || echo hyprland)" "\$(cat "$T/locked")" ;;
 esac
 STUB
 cat > "$T/bin/systemd-run" <<STUB
@@ -131,7 +133,7 @@ mkfile() { mkdir -p "$(dirname "$1")"; printf '%s' "$2" > "$1"; }
 
 setup() {
     rm -rf "$R" "$T/calls" "$T/helper-rc" "$T/sysext.fail" "$T/dlonly" "$T/soft" \
-        "$T/nobody" "$T/remoted-state" "$T/remoted-rc" "$T/rimed-rc"
+        "$T/nobody" "$T/remoted-state" "$T/remoted-rc" "$T/rimed-rc" "$T/desktop" "$T/late-login"
     mkdir -p "$R/proc/sys/kernel/random" "$R/proc/4242" "$R/proc/4343" "$R/var/lib/rime/pkg" "$R/run/extensions"
     echo "boot-1" > "$R/proc/sys/kernel/random/boot_id"
     for d in "$BD" "$SD"; do
@@ -294,6 +296,20 @@ remoted_setup; echo activating > "$T/remoted-state"
 rc=$(apply)
 [ "$rc" = 0 ] && grep -qx 'systemctl --user --machine=andre@.host try-restart rime-remoted.service' "$T/calls" \
     && [ "$(comp_state rime-services)" = active ] && ok "an activating rime-remoted is restarted too" || bad "rime-remoted activating" "rc=$rc $(cat "$T/out")"
+# Someone logs in after the update was measured: the restart still reaches them.
+remoted_setup; : > "$T/late-login"
+rc=$(apply)
+[ "$rc" = 0 ] && grep -qx 'systemctl --user --machine=andre@.host try-restart rime-remoted.service' "$T/calls" \
+    && [ "$(comp_state rime-services)" = active ] && ok "a login after measuring is reached by the restart" || bad "rime-remoted late login" "rc=$rc $(cat "$T/out")"
+# Only the unit file changes: the running relay is restarted under the new
+# definition, after its manager re-read it. In a gamescope-only session too.
+remoted_setup; echo gamescope > "$T/desktop"
+mkfile "$SD/usr/lib/systemd/user/rime-remoted.service" "[Service]"
+printf 'A    /usr/lib/systemd/user/rime-remoted.service\n' > "$T/ostree-diff"
+rc=$(apply)
+seq_="$(grep -E -- '--user --machine=andre@.host (daemon-reload|try-restart)' "$T/calls" | sed 's/.*@.host //' | tr '\n' '|')"
+[ "$rc" = 0 ] && [ "$seq_" = "daemon-reload|try-restart rime-remoted.service|" ] \
+    && ok "a new relay unit file: user manager reloaded, then the relay restarted (gamescope session)" || bad "rime-remoted unit file" "rc=$rc seq=$seq_ $(cat "$T/out")"
 # Undoing an activation re-runs its restarts: the user one must not turn the
 # undo into a failure either. The shell helper fails, the step rolls back.
 remoted_setup; echo 1 > "$T/helper-rc"
