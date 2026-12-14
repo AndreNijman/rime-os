@@ -1864,11 +1864,14 @@ def unmask_old_side(state, start_timers=True):
         start_old_timers(state)
 
 
-def start_old_timers(state):
-    """Start the timers STATE says were running; a failure is recorded like unmask_old_side's. Returns the failures."""
+def start_old_timers(state, block=True):
+    """Start the timers STATE says were running; a failure is recorded like unmask_old_side's. Returns the failures.
+    block=False queues the start (--no-block): recover runs inside rime-migrate-recover.service, which is ordered
+    Before= rime-update-check.timer, so a waiting start of that timer would wait for recover itself until the unit's
+    timeout (measured in a KVM guest, 2026-12-14: the unit still activating after its record said rolled back)."""
     failed = []
     for u in state.get("timers_running", []):
-        r = run(["systemctl", "start", u], check=False)
+        r = run(["systemctl", "start", *([] if block else ["--no-block"]), u], check=False)
         if r.returncode != 0:
             failed.append(u)
             state.setdefault("old_side_left", []).append(f"systemctl start {u} exited {r.returncode}")
@@ -2755,7 +2758,7 @@ def recover_unfinished(rec, steps):
             raise Failed("the old side's units were not all restored: " + "; ".join(rec["old_side_left"][left:]))
         rec["failed"] = RECOVERED
         step("rolled back")
-        bad = start_old_timers(rec)
+        bad = start_old_timers(rec, block=False)
         if bad:
             save()
             print(f"{PROG}: recovered, but {', '.join(bad)} did not start (the next boot starts them)",

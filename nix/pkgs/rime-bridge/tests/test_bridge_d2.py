@@ -1946,7 +1946,7 @@ class Recover(unittest.TestCase):
         self.assertIn(["btrfs", "filesystem", "label", self.top, "apex-root"], self.calls)
         for u in self.masked:
             self.assertFalse(os.path.lexists(os.path.join(B.SYSTEMD_ETC, u)), u)
-        self.assertIn(["systemctl", "start", "rime-update-check.timer"], self.calls)
+        self.assertIn(["systemctl", "start", "--no-block", "rime-update-check.timer"], self.calls)
         rec = self.record()
         self.assertEqual(rec["failed"], B.RECOVERED)
         self.assertEqual(rec["steps"][-2:], ["recover", "rolled back"])
@@ -1965,11 +1965,13 @@ class Recover(unittest.TestCase):
 
         def spy(cmd, *a, **k):
             if list(cmd[:2]) == ["systemctl", "start"]:
-                saw.setdefault(cmd[2], self.record()["steps"][-1])   # the first start counts
+                saw.setdefault(cmd[-1], (self.record()["steps"][-1], "--no-block" in cmd))   # the first start counts
             return real(cmd, *a, **k)
         B.run = spy
         self.recover()
-        self.assertEqual(saw, {"rime-update-check.timer": "rolled back"})
+        # queued, not waited for: rime-migrate-recover.service is ordered before rime-update-check.timer, and a
+        # waiting `systemctl start` of it from inside that unit waits for the unit itself (measured in a KVM guest)
+        self.assertEqual(saw, {"rime-update-check.timer": ("rolled back", True)})
 
     def test_past_the_commit_point_nothing_is_removed(self):
         for what in ("block", "menu"):
