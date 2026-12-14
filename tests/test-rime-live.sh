@@ -73,11 +73,22 @@ cat > "$T/bin/rpm" <<STUB
 #!/bin/sh
 case "\$*" in *"$S"*) cat "$T/rpm-staged" ;; *) cat "$T/rpm-booted" ;; esac
 STUB
+# rime-remoted is a USER unit (Containerfile.base): the system manager answers
+# for it the way the real one did on 2026-12-14, and each user manager from
+# $T/remoted-state (is-active) and $T/remoted-rc (the restart's exit code).
+# rimed's restart exits $T/rimed-rc.
 cat > "$T/bin/systemctl" <<STUB
 #!/bin/sh
 echo "systemctl \$*" >> "$T/calls"
 case "\$*" in
+  "--user --machine="*"is-active rime-remoted.service")
+    st=\$(cat "$T/remoted-state" 2>/dev/null || echo active); echo "\$st"; [ "\$st" = active ] ;;
+  "--user --machine="*"try-restart rime-remoted.service") exit \$(cat "$T/remoted-rc" 2>/dev/null || echo 0) ;;
+  "--user --machine="*"show -p MainPID --value rime-remoted.service") echo 4343 ;;
+  *rime-remoted.service*) [ "\$1" = --user ] && exit 0
+    echo "Failed to \$1 rime-remoted.service: Unit rime-remoted.service not found." >&2; exit 5 ;;
   *list-units*) printf 'rimed.service loaded active running Rime\n' ;;
+  "restart rimed.service") exit \$(cat "$T/rimed-rc" 2>/dev/null || echo 0) ;;
   *"is-active rimed.service"*) echo active ;;
   *"show -p MainPID --value rimed.service"*) echo 4242 ;;
 esac
@@ -99,7 +110,7 @@ STUB
 cat > "$T/bin/loginctl" <<STUB
 #!/bin/sh
 case "\$1" in
-  list-sessions) echo "4 1000 andre seat0 2684 user tty1 no -" ;;
+  list-sessions) [ -f "$T/nobody" ] || echo "4 1000 andre seat0 2684 user tty1 no -" ;;
   show-session) printf 'Type=wayland\nClass=user\nRemote=no\nState=active\nDesktop=hyprland\nService=greetd\nName=andre\nUser=1000\nLockedHint=%s\n' "\$(cat "$T/locked")" ;;
 esac
 STUB
@@ -117,8 +128,9 @@ export PATH="$T/bin:$PATH" RIME_LIVE_ROOT="$R"
 mkfile() { mkdir -p "$(dirname "$1")"; printf '%s' "$2" > "$1"; }
 
 setup() {
-    rm -rf "$R" "$T/calls" "$T/helper-rc" "$T/sysext.fail" "$T/dlonly" "$T/soft"
-    mkdir -p "$R/proc/sys/kernel/random" "$R/proc/4242" "$R/var/lib/rime/pkg" "$R/run/extensions"
+    rm -rf "$R" "$T/calls" "$T/helper-rc" "$T/sysext.fail" "$T/dlonly" "$T/soft" \
+        "$T/nobody" "$T/remoted-state" "$T/remoted-rc" "$T/rimed-rc"
+    mkdir -p "$R/proc/sys/kernel/random" "$R/proc/4242" "$R/proc/4343" "$R/var/lib/rime/pkg" "$R/run/extensions"
     echo "boot-1" > "$R/proc/sys/kernel/random/boot_id"
     for d in "$BD" "$SD"; do
         mkfile "$d/usr/lib/os-release" $'ID=fedora\nVERSION_ID=45\n'
@@ -137,6 +149,7 @@ setup() {
     chmod 0755 "$SD/usr/bin/rimed"
     cp -a "$BD/usr" "$R/usr"
     ln -s /usr/bin/rimed "$R/proc/4242/exe"
+    ln -s /usr/bin/rime-remoted "$R/proc/4343/exe"
     echo no > "$T/locked"
     printf 'systemd 0:262-3.fc45 x86_64\n' > "$T/rpm-booted"
     printf 'systemd 0:262-3.fc45 x86_64\n' > "$T/rpm-staged"
@@ -233,6 +246,66 @@ mkfile "$SD/usr/bin/rimed" "new rimed"
 printf 'M    /usr/bin/rimed\nM    /usr/share/rime/release.json\n' > "$T/ostree-diff"
 rc=$(apply)
 if [ "$rc" = 0 ] && grep -q 'systemctl restart rimed.service' "$T/calls" && [ "$(comp_state rime-daemon)" = active ]; then ok "rimed restarted live and verified"; else bad "rimed" "rc=$rc $(cat "$T/out")"; fi
+
+# 7b. rimed's restart fails: a failed SYSTEM unit restart still rolls back and
+# fails the step, as before.
+setup; echo 1 > "$T/rimed-rc"
+mkfile "$SD/usr/bin/rimed" "new rimed"
+printf 'M    /usr/bin/rimed\nM    /usr/share/rime/release.json\n' > "$T/ostree-diff"
+rc=$(apply)
+[ "$rc" = 1 ] && [ ! -e "$L/usr/bin/rimed" ] && [ "$(comp_state rime-daemon)" = failed ] \
+    && ok "a failed rimed restart is reported and the layer withdrawn" || bad "rimed restart failure" "rc=$rc state=$(comp_state rime-daemon) $(cat "$T/out")"
+
+# 7c-7g. rime-remoted is a USER unit: restarted in the logged-in person's
+# manager, never through the system manager (which has no such unit), and a
+# per-user restart that cannot be delivered never fails the update.
+remoted_setup() {
+    setup
+    for d in "$BD" "$SD"; do mkfile "$d/usr/bin/rime-remoted" "old remoted"; done
+    mkfile "$SD/usr/bin/rime-remoted" "new remoted"
+    printf 'M    /usr/bin/rime-remoted\nM    /usr/share/rime/release.json\n' > "$T/ostree-diff"
+}
+sys_remoted() { grep -E '^systemctl (restart|try-restart|is-active|show) .*rime-remoted' "$T/calls"; }
+remoted_setup
+rc=$(apply)
+if [ "$rc" = 0 ] && grep -qx 'systemctl --user --machine=andre@.host try-restart rime-remoted.service' "$T/calls" \
+    && ! sys_remoted && [ "$(cat "$R/usr/bin/rime-remoted")" = "new remoted" ] && [ "$(comp_state rime-services)" = active ]; then
+    ok "rime-remoted restarted in the user's own manager, not the system one"
+else bad "rime-remoted user restart" "rc=$rc $(sys_remoted) $(cat "$T/out")"; fi
+remoted_setup; : > "$T/nobody"
+rc=$(apply)
+[ "$rc" = 0 ] && ! grep -q 'rime-remoted' "$T/calls" && grep -q 'nobody is logged in' "$T/out" && [ -e "$L/usr/bin/rime-remoted" ] \
+    && ok "nobody logged in: rime-remoted installed live, picked up at the next login" || bad "rime-remoted nobody" "rc=$rc $(cat "$T/out")"
+remoted_setup; echo inactive > "$T/remoted-state"
+rc=$(apply)
+[ "$rc" = 0 ] && ! grep -q 'try-restart' "$T/calls" && grep -q 'inactive there, not restarted' "$T/out" \
+    && ok "a stopped rime-remoted is left stopped" || bad "rime-remoted stopped" "rc=$rc $(cat "$T/out")"
+remoted_setup; echo 1 > "$T/remoted-rc"
+rc=$(apply)
+[ "$rc" = 0 ] && [ -e "$L/usr/bin/rime-remoted" ] && grep -q 'did not take' "$T/out" \
+    && ok "a per-user restart that fails is reported, and the update still succeeds" || bad "rime-remoted restart fails" "rc=$rc $(cat "$T/out")"
+# Undoing an activation re-runs its restarts: the user one must not turn the
+# undo into a failure either. The shell helper fails, the step rolls back.
+remoted_setup; echo 1 > "$T/helper-rc"
+printf 'M    /usr/bin/rime-remoted\nM    /usr/share/rime-shell/shell.qml\n' > "$T/ostree-diff"
+rc=$(apply)
+[ "$rc" = 1 ] && [ "$(jq_ "d['state']")" = rolled-back ] && ! sys_remoted \
+    && [ "$(grep -c 'try-restart rime-remoted' "$T/calls")" = 2 ] \
+    && ok "rollback restarts rime-remoted in the user's manager and completes" || bad "rime-remoted rollback" "rc=$rc state=$(jq_ "d['state']") $(cat "$T/out")"
+
+# The table of user units in the engine matches where the image installs each
+# restart-safe unit: a system unit under /usr/lib/systemd/system, a user unit
+# under /usr/lib/systemd/user.
+CL="$REPO/rimed/rimed-core/src/live/classify.rs"
+safe=$(sed -n 's/^pub const RESTART_SAFE_UNITS: \[&str; [0-9]*\] = \[\(.*\)\];$/\1/p' "$CL" | tr -d '" ' | tr ',' ' ')
+users=$(sed -n 's/^pub const USER_UNITS: \[&str; [0-9]*\] = \[\(.*\)\];$/\1/p' "$CL" | tr -d '" ' | tr ',' ' ')
+scope_bad=""
+[ -n "$safe" ] && [ -n "$users" ] || scope_bad="could not read the tables from $CL"
+for u in $safe; do
+    case " $users " in *" $u "*) want=user ;; *) want=system ;; esac
+    grep -Eq "^COPY [^ ]+ /usr/lib/systemd/$want/$u\$" "$REPO/Containerfile.base" || scope_bad="$scope_bad $u is not installed as a $want unit;"
+done
+[ -z "$scope_bad" ] && ok "restart-safe units ($safe) are restarted in the manager the image installs them in" || bad "unit scope table" "$scope_bad"
 
 # 8. A Rime binary whose libraries cannot be proven is deferred, with its dependents.
 setup

@@ -25,7 +25,9 @@ pub enum Activator {
     DaemonReload,
     /// `systemctl --user daemon-reload` in every session's manager.
     UserDaemonReload,
-    /// Restart one system unit the engine knows is safe to restart.
+    /// Restart one unit the engine knows is safe to restart, in the manager
+    /// the image installs it in: the system manager, or, for a unit in
+    /// [`USER_UNITS`], each logged-in person's own manager.
     RestartUnit(String),
     /// Replace (or reload) Rime Shell in every unlocked graphical session.
     Shell,
@@ -75,6 +77,31 @@ pub fn ignored(path: &str) -> bool {
 /// `rime-lid` (holds the lid inhibitor; a restart is a window in which closing
 /// the lid suspends work the user asked to keep running), `rime-aid`.
 pub const RESTART_SAFE_UNITS: [&str; 2] = ["rimed.service", "rime-remoted.service"];
+
+/// The entries of [`RESTART_SAFE_UNITS`] that the image installs as USER
+/// units (`/usr/lib/systemd/user`, Containerfile.base). The system manager has
+/// no such unit: `systemctl restart rime-remoted.service` there exits 5, "Unit
+/// rime-remoted.service not found" (measured on a VM update, 2026-12-14). They
+/// are restarted in each logged-in person's manager instead, after that
+/// manager has re-read its unit files.
+pub const USER_UNITS: [&str; 1] = ["rime-remoted.service"];
+
+/// Whether a restart-safe unit lives in the user managers, not the system one.
+pub fn is_user_unit(unit: &str) -> bool {
+    USER_UNITS.contains(&unit)
+}
+
+/// Where a [`Activator::RestartUnit`] runs in the activation order: a system
+/// unit after the system manager's daemon-reload (0), a user unit after the
+/// user managers' daemon-reload (2), so a release that changes both its unit
+/// file and its binary restarts it under the new definition.
+pub fn restart_rank(unit: &str) -> u8 {
+    if is_user_unit(unit) {
+        2
+    } else {
+        1
+    }
+}
 
 fn unit_name(path: &str) -> Option<&str> {
     let name = path.rsplit('/').next()?;
@@ -354,6 +381,28 @@ mod tests {
         assert_eq!(class("/usr/bin/rime-agentd"), (Component::RimeServices, Requirement::AppRestart, true));
         assert!(!RESTART_SAFE_UNITS.contains(&"rime-agentd.service"));
         assert!(!RESTART_SAFE_UNITS.contains(&"rime-lid.service"));
+    }
+
+    #[test]
+    fn the_phone_relay_is_restarted_as_the_user_unit_the_image_installs() {
+        // Containerfile.base installs rime-remoted under /usr/lib/systemd/user
+        // and rimed under /usr/lib/systemd/system (tests/test-rime-live.sh
+        // checks the table against the Containerfile).
+        assert_eq!(
+            classify_path("/usr/bin/rime-remoted").activator,
+            Some(Activator::RestartUnit("rime-remoted.service".into()))
+        );
+        assert!(is_user_unit("rime-remoted.service"));
+        assert!(!is_user_unit("rimed.service"));
+        assert!(USER_UNITS.iter().all(|u| RESTART_SAFE_UNITS.contains(u)), "only a restart-safe unit is restarted");
+        // A user unit restarts after the user managers re-read their units; a
+        // system unit after the system manager does.
+        assert!(restart_rank("rime-remoted.service") >= 2);
+        assert_eq!(restart_rank("rimed.service"), 1);
+        assert_eq!(
+            classify_path("/usr/lib/systemd/user/rime-remoted.service").activator,
+            Some(Activator::UserDaemonReload)
+        );
     }
 
     #[test]
