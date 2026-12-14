@@ -1796,7 +1796,7 @@ RUN set -eux; \
 # which does nothing while "automatic" is false. Turning it on is a reviewed
 # edit of files/system/nixos-move/nixos-move.json ("automatic": true and the
 # payload BY DIGEST) together with the assertion below and the one in
-# tests/test-rime-nixos-move.sh; no option, environment variable or /etc file
+# tests/test-rime-migrate.sh; no option, environment variable or /etc file
 # can do it (docs/nixos-move.md "The automatic move").
 COPY --chmod=0755 files/system/libexec/rime-nixos-move /usr/libexec/rime-nixos-move
 COPY --chmod=0644 files/system/nixos-move/nixos-move.json /usr/share/rime-os/nixos-move.json
