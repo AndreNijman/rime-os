@@ -99,13 +99,20 @@ EOF
 }
 
 # same <label> <script> [env…]: Fedora's and Rime's give the same, in bash and zsh.
+# With "words" as the first env argument, both outputs are compared as sorted
+# words (split at spaces and =), for a result whose order Fedora's script leaves to the file system.
 same() {
     local label=$1 script=$2; shift 2
-    local sh
+    local sh words=
+    if [ "${1:-}" = words ]; then words=1; shift; fi
     for sh in bash zsh; do
         command -v "$sh" >/dev/null || continue
         run "f-$sh" "$sh" "$R/fedora-$script" "$@"
         run "r-$sh" "$sh" "$R/rime-$script" "$@"
+        if [ -n "$words" ]; then
+            tr ' =' '\n\n' < "$W/f-$sh" | sort > "$W/f-$sh.w" && mv "$W/f-$sh.w" "$W/f-$sh"
+            tr ' =' '\n\n' < "$W/r-$sh" | sort > "$W/r-$sh.w" && mv "$W/r-$sh.w" "$W/r-$sh"
+        fi
         if cmp -s "$W/f-$sh" "$W/r-$sh"; then
             ok "[$sh] $script: $label"
         else
@@ -132,8 +139,17 @@ same "no flatpak installed" flatpak.sh "$D" "XDG_DATA_DIRS=/usr/share"
 fresh dbg
 same "Fedora's urls and certpath" debuginfod.sh
 same "DEBUGINFOD_URLS already set" debuginfod.sh "DEBUGINFOD_URLS=https://example.invalid/"
+# Fedora's find reads the files in the directory's own order, which differs
+# between file systems (tmpfs and ext4 disagree); the copy reads them sorted.
+# So a file whose last line has no newline is compared on its own, and two
+# files are compared as a set of URLs.
+mv "$R/etc/debuginfod/elfutils.urls" "$W/elfutils.urls"
 printf 'https://a.invalid/\nhttps://b.invalid/' > "$R/etc/debuginfod/zz-nonl.urls"
-same "a second file, its last line without a newline" debuginfod.sh
+same "a file whose last line has no newline" debuginfod.sh
+rm -f "$R/etc/debuginfod/zz-nonl.urls"
+mv "$W/elfutils.urls" "$R/etc/debuginfod/elfutils.urls"
+printf 'https://a.invalid/\nhttps://b.invalid/\n' > "$R/etc/debuginfod/zz-second.urls"
+same "a second file (as a set of URLs)" debuginfod.sh words
 rm -f "$R"/etc/debuginfod/*
 same "no files" debuginfod.sh
 
