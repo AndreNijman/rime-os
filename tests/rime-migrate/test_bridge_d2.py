@@ -988,6 +988,42 @@ class StartRecord(unittest.TestCase):
             self.start()
         self.assert_rolled_back(["rime-update-check.timer"])
 
+    def test_every_save_of_the_record_is_atomic_and_durable(self):
+        # A power cut inside start must find the old record or the new one, never half of one, and a saved step must
+        # be on disk before its work begins: measured in a KVM guest, in-place writes left the record two steps behind.
+        writes, synced, replaced = [], [], []
+        real_open, real_fsync, real_replace = open, os.fsync, os.replace
+        rec_path = os.path.join(B.STATE, "state.json")
+
+        def spy_open(path, mode="r", *a, **k):
+            if "w" in mode or "a" in mode:
+                writes.append(str(path))
+            return real_open(path, mode, *a, **k)
+
+        def spy_fsync(fd):
+            synced.append(fd)
+            return real_fsync(fd)
+
+        def spy_replace(src, dst):
+            replaced.append((str(src), str(dst)))
+            return real_replace(src, dst)
+        B.open = spy_open
+        B.os.fsync, B.os.replace = spy_fsync, spy_replace
+        try:
+            B.do_backup = self.fails_in("backup")
+            B.mask_old_side = self.masks
+            with self.assertRaises(B.Failed):
+                self.start()
+        finally:
+            del B.open
+            B.os.fsync, B.os.replace = real_fsync, real_replace
+        self.assertNotIn(rec_path, writes, "the record was rewritten in place")
+        saves = writes.count(rec_path + ".tmp")
+        self.assertGreaterEqual(saves, 2, writes)   # the first step, then "rolled back"
+        self.assertEqual(replaced.count((rec_path + ".tmp", rec_path)), saves)
+        self.assertGreaterEqual(len(synced), 2 * saves)   # the file and its directory, every time
+        self.assert_rolled_back([])
+
     def no_backup(self):
         del self.facts["backup"]
         self.facts["home"]["in_top_level"] = True

@@ -2184,8 +2184,7 @@ def cmd_start(a):
     os.makedirs(STATE, mode=0o700, exist_ok=True)
 
     def save():
-        with open(os.path.join(STATE, "state.json"), "w") as f:
-            json.dump(state, f, indent=1, sort_keys=True)
+        write_record(state)
 
     def step(s):
         state["steps"].append(s)
@@ -2338,6 +2337,24 @@ UNDO_SUBVOLS = SUBVOLS + ("@pre-nixos",)  # the restore point goes last: until t
 HOOK_BEGIN = "### BEGIN rime-boot"   # rime-boot.py BLOCK_BEGIN starts with this
 HOOK_END = "### END rime-boot ###"  # rime-boot.py BLOCK_END
 UNDONE = "undone by `rime migrate undo`"
+
+
+def write_record(rec):
+    """Write STATE/state.json atomically and durably: a power cut mid-save leaves the old record or the new one, never
+    half of one (an unreadable record is refused by every verb, recover included, and strands the machine), and a
+    saved step is on disk before the work it names begins (measured in a KVM guest, 2026-12-14: start's in-place
+    writes left the record two steps behind the step the power took)."""
+    p = os.path.join(STATE, "state.json")
+    with open(p + ".tmp", "w") as f:
+        json.dump(rec, f, indent=1, sort_keys=True)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(p + ".tmp", p)
+    dfd = os.open(STATE, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
 
 
 def undo_record_refusal(rec):
@@ -2603,19 +2620,7 @@ def cmd_undo(a):
             return EXIT_OK
 
         def save():
-            # atomic: a power cut mid-save must leave the old record or the new one, never half of one (an
-            # unreadable record is refused, and the undo could not be continued)
-            p = os.path.join(STATE, "state.json")
-            with open(p + ".tmp", "w") as f:
-                json.dump(rec, f, indent=1, sort_keys=True)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(p + ".tmp", p)
-            dfd = os.open(STATE, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(dfd)
-            finally:
-                os.close(dfd)
+            write_record(rec)   # atomic: an undo the power took must be able to continue
 
         def step(s):
             rec["steps"].append(s)
@@ -2720,17 +2725,7 @@ def recover_unfinished(rec, steps):
                                                          and root.get("label") == ROOT_LABEL) else None
 
         def save():
-            p = os.path.join(STATE, "state.json")
-            with open(p + ".tmp", "w") as f:
-                json.dump(rec, f, indent=1, sort_keys=True)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(p + ".tmp", p)
-            dfd = os.open(STATE, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(dfd)
-            finally:
-                os.close(dfd)
+            write_record(rec)
 
         def step(s):
             rec.setdefault("steps", []).append(s)
