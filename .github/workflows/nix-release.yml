@@ -99,13 +99,25 @@ on:
         description: "promote: why (shown to users when halted)"
         type: string
         default: ""
+      rollback:
+        description: "release: a deliberate rollback, offered even though its rime-os or rime-shell commit does not descend from what edge offers"
+        type: boolean
+        default: false
 
 permissions: {}
 
-# Never shared with build-image.yml. On main one group, and a running release is never cancelled (§7); every other
-# ref has its own group, and the next push there cancels the dry-run proof still running.
+# Never shared with build-image.yml. On main, the runs that can publish or move a channel (push, schedule, and a
+# dispatch of release, refresh or promote) share one group and are never cancelled (§7). A verify publishes nothing
+# and gets a group of its own ref: GitHub keeps ONE pending run per group and replaces it with the next one even when
+# cancel-in-progress is false, so a verify in the release group could displace a queued push release. Every other ref
+# has its own group, and the next push there cancels the dry-run proof still running. check_workflow.py evaluates
+# this for every trigger, ref and action.
 concurrency:
-  group: ${{ github.ref == 'refs/heads/main' && 'nix-release' || format('nix-release-{0}', github.ref) }}
+  group: >-
+    ${{ github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.action == 'verify')
+    && 'nix-release'
+    || format('nix-release-{0}-{1}', github.event_name == 'workflow_dispatch' && inputs.action == 'verify' && 'verify'
+    || 'build', github.ref) }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
@@ -654,15 +666,24 @@ jobs:
           # closure), so a runner without the room skips deltas instead of failing the release. --jobs 4: zstd -19
           # is one thread per path; the mass rebuild's 8,262 CPU-s is ~35 min on 4 cores (delta.md §6). The time
           # limit keeps a slow delta run from eating the job's minutes.
+          # Exit 3 (STAGE_BROKEN_EXIT): a staged NAR does not read back as closure.json says. The merged stage is
+          # broken and publish would refuse it, so the job fails here. Any other failure ships without deltas.
           avail=$(df --output=avail -B1G /nix | tail -1 | tr -d ' ')
           if [ "$avail" -lt 25 ]; then
             echo "::warning::no deltas for this release: only ${avail} GB free for the delta bases (clients download whole paths)"
-          elif ! timeout 150m "$t/tool/bin/rime-nix-release" deltas --artifact "$t/artifact" --repo "$IMAGE_REPO" \
+          else
+            rc=0
+            timeout 150m "$t/tool/bin/rime-nix-release" deltas --artifact "$t/artifact" --repo "$IMAGE_REPO" \
               --fulcio-root files/system/trust/fulcio-root.pem --signer "$NIX_SIGNER" --upstream "$UPSTREAM_CACHE" \
               --substituter "$CACHE_URL" --trusted-key "$RIME_CACHE_PUBKEY" \
-              --substituter "$UPSTREAM_CACHE" --trusted-key "$UPSTREAM_KEY" --tmp "$t" --jobs 4; then
-            echo "::warning::no deltas for this release: rime-nix-release deltas failed (clients download whole paths)"
-            rm -rf "$t/artifact/deltas" "$t/artifact/deltas.json"
+              --substituter "$UPSTREAM_CACHE" --trusted-key "$UPSTREAM_KEY" --tmp "$t" --jobs 4 || rc=$?
+            if [ "$rc" -eq 3 ]; then
+              echo "::error::the merged stage is broken: a staged NAR does not match closure.json (see the log)"
+              exit 1
+            elif [ "$rc" -ne 0 ]; then
+              echo "::warning::no deltas for this release: rime-nix-release deltas exited $rc (clients download whole paths)"
+              rm -rf "$t/artifact/deltas" "$t/artifact/deltas.json"
+            fi
           fi
           du -sh "$t/artifact/deltas" 2>/dev/null || true
 
@@ -690,9 +711,13 @@ jobs:
       state: ${{ steps.publish.outputs.state }}
       release: ${{ steps.publish.outputs.release }}
     steps:
+      # Full history (commits and trees; blobs only for the checked-out tree): publish shows that this rime-os commit
+      # descends from the one the channel offers, and a shallow clone cannot show that (rime_nix_release.source_problem).
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
 
       - name: Install Nix (pinned, hash-checked)
         run: |
@@ -709,10 +734,36 @@ jobs:
         with:
           cosign-release: v2.5.2
 
+      # The artifact holds every variant: 1.15 GB of base stage in dry run 2, plus about 24 MB of legs and dry run 3's
+      # 52.5 MB of deltas. The tool's Nix closure and a depth-1 clone of the narinfo repo come on top, so 8 GB is
+      # asked for before the download and 4 GB after it; a full disk mid-publish would leave assets without narinfos.
+      - name: Disk for the release artifact
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/.ghcup /usr/share/swift /usr/local/share/boost
+          df -h / "$RUNNER_TEMP"
+          avail=$(df --output=avail -B1G "$RUNNER_TEMP" | tail -1 | tr -d ' ')
+          if [ "$avail" -lt 8 ]; then
+            echo "::error::only ${avail} GB free in $RUNNER_TEMP; publishing the release artifact needs 8 GB"
+            exit 1
+          fi
+
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: nix-release-${{ needs.changes.outputs.os }}-${{ needs.changes.outputs.shell }}
           path: ${{ runner.temp }}/artifact
+
+      - name: Disk after the download
+        run: |
+          set -euo pipefail
+          du -sh "$RUNNER_TEMP/artifact"
+          df -h / "$RUNNER_TEMP"
+          avail=$(df --output=avail -B1G "$RUNNER_TEMP" | tail -1 | tr -d ' ')
+          if [ "$avail" -lt 4 ]; then
+            echo "::error::only ${avail} GB free after the download; the tool build and the narinfo clone need 4 GB"
+            exit 1
+          fi
 
       - name: Build the release tool and the plan from this checkout
         env:
@@ -744,6 +795,12 @@ jobs:
             echo "shell=$(printf '%s' "$labels" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("org.rimeos.rime-shell.ref",""))')"
           } >> "$GITHUB_OUTPUT"
 
+      # rime-shell's history for the same check of its commit: public, so cloned without credentials, commits only.
+      - name: rime-shell's history
+        run: |
+          set -euo pipefail
+          git clone --quiet --bare --filter=tree:0 --no-tags https://github.com/AndreNijman/rime-shell "$RUNNER_TEMP/rime-shell.git"
+
       - name: Fill the cache and publish
         id: publish
         env:
@@ -754,9 +811,14 @@ jobs:
           BOOTC_SHELL: ${{ steps.bootc.outputs.shell }}
           CACHE_KEY: ${{ secrets.RIME_NIX_CACHE_KEY }}
           RIME_CACHE_TOKEN: ${{ secrets.RIME_CACHE_TOKEN }}
+          ROLLBACK: ${{ inputs.rollback }}
         run: |
           set -euo pipefail
           t="$RUNNER_TEMP"
+          # A release whose rime-os or rime-shell commit does not descend from what edge offers is refused (a re-run
+          # of an older run) unless the dispatch asked for a rollback. A push or the schedule has no inputs: never.
+          rb=()
+          if [ "$ROLLBACK" = true ]; then rb=(--allow-older-source); fi
           for v in CACHE_KEY RIME_CACHE_TOKEN; do
             [ -n "${!v}" ] || { echo "::error::$v is not set in the nix-release environment"; exit 1; }
           done
@@ -777,6 +839,7 @@ jobs:
             --rime-os "$OS_SHA" --rime-shell "$SHELL_SHA" --nixpkgs "$(cat "$t/nixpkgs-rev")" \
             --today "$(TZ=Australia/Perth date +%Y.%m.%d)" \
             --bootc-release-id "$BOOTC_ID" --bootc-revision "$BOOTC_REV" --bootc-shell "$BOOTC_SHELL" \
+            --os-history "$GITHUB_WORKSPACE" --shell-history "$t/rime-shell.git" "${rb[@]}" \
             --out "$t/out"
           cat "$t/out/published.json"
           # The payload job runs only when this run published (state "exists" means the pair was released before).

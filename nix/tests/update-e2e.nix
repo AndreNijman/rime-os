@@ -270,6 +270,8 @@ pkgs.testers.runNixOSTest {
               f" --public {PAGES} --cache-pubkey \"$(cat /root/cache.pub)\" --cache-url-hint {PAGES}"
               f" --repo {REPO} --plain-http --fulcio-root /root/sign/fulcio-root.pem"
               f" --rime-os {os_sha} --rime-shell {SHELL_SHA} --nixpkgs {NIXPKGS} --release {rid}"
+              # made-up commit SHAs: no history to show descent (release-github tests the guard with real commits)
+              f" --allow-older-source"
               f" --allow-test-variants --test-signing /root/sign --out {d}/out 2>&1")
           print(log)
           assert rc == 0, f"publish {name} failed"

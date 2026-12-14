@@ -133,7 +133,8 @@ common=(--plan "$STANDIN_PLAN" --secret-key-file "$work/keys/rime-test-cache-1.s
         --upstream "$upstream" --upstream-key "$upstream_key" --cache-pubkey "$cache_pub"
         --repo "$repo" --plain-http --fulcio-root "$work/signing/fulcio-root.pem"
         --rime-os "$os_rev" --rime-shell "$shell_rev" --nixpkgs "$nixpkgs_rev" --today "$today"
-        --allow-test-variants --test-signing "$work/signing" --out "$work/out")
+        --allow-test-variants --test-signing "$work/signing" --out "$work/out"
+        --allow-older-source)  # made-up revisions with no history: a re-run may name any pair
 if [ "$backend" = s3 ]; then
     rime-nix-release export --closure "$work/build/closure.json" --split "$work/build/split.json" --out "$work/artifact"
     # ── the publish job ──

@@ -654,9 +654,30 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   sharing a NAR, two legs sharing a NAR name, a previous release as a signed cache): merge, `check-stage`, deltas
   (7 of 7 paths, 691 B instead of 3.0 MB) and publish's sign-and-verify-with-contents all passed; the tool before the
   fix died in merge with run 49315656345's error and in deltas on `nix-store --dump`.
+- **Why a path has no delta, and when that fails the job.** `deltas.json` gives every skipped path a `reason`. Two
+  are expected: `no-earlier-version` (nothing in the previous release to pair with) and `over-ratio` (the delta would
+  be over 80 % of the whole download). Five are failures: `no-download-size`, `store-nar` (a new upstream path this
+  host could not get), `no-base` (no base could be realised or dumped), `local-nar` (this host could not unpack a
+  staged NAR whose source tests sound with `zstd -t`, such as a full `--tmp`) and `stage-nar` (a staged NAR that is
+  missing, not valid zstd, or not the bytes closure.json names). The log prints the count per reason and one line per failed path; any failure adds a
+  `::warning::` annotation to the job, so a systematic failure does not pass as a low count. A `stage-nar` failure,
+  even one, exits 3 and fails the assemble job: it means the merged stage is broken, and `publish` verifies every
+  staged NAR's contents and would refuse the release later anyway. Every other `deltas` failure still ships the
+  release without deltas, with a warning. Dry run 3 (head 7e11f0e11) printed "63 of 962 new paths against
+  2026.12.15, 52.5 MB instead of 156 MB; 899 without", with no split by reason.
 - **A dry run of the whole release.** `gh workflow run nix-release.yml --ref <branch> -f action=verify` runs every job
   up to and including `assemble` on any ref, with no secret: publish and payload need `main` and `action=release`.
-  A push to the same branch cancels it (the per-ref group).
+  It runs in a group of its own, `nix-release-verify-<ref>`, on main too.
+- **Who waits for whom.** On main, the runs that can publish or move a channel share the group `nix-release` and are
+  never cancelled: a push, the daily schedule, and a dispatch of `release`, `refresh` or `promote`. GitHub keeps ONE
+  pending run per group: when a third run is queued behind a running one, it replaces the run already pending, which
+  is cancelled before it starts, even with `cancel-in-progress: false`. A verify therefore has its own group (it would
+  otherwise replace a queued push release and publish nothing). A push release that another queued run of the group
+  replaces is not lost work: the replacing push, or the next push or daily schedule, builds HEAD, which contains the
+  displaced commit (the schedule's early exit builds whenever HEAD's pair is not on `edge`). A `refresh` or `promote`
+  that replaces a queued push release delays it to the next push or schedule. Off main, every ref has its own groups
+  and the next run there cancels the dry run still running. `check_workflow.py` evaluates the concurrency block for
+  every trigger, ref and action and refuses any other arrangement.
 - **A re-run finishes or refuses.** When the manifest tag of the commit pair exists, `publish` does not report
   "released" on its face: it verifies the manifest's signature, checks it names this pair and carries every variant
   of the plan, and offers it on the channel if the channel offers an older release and is not halted (a run that
@@ -668,6 +689,35 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   refused connection, 429 or 5xx (five tries, 5 s doubling), never on another answer. The GitHub API calls of the
   fill already retried 5xx and connection failures (four tries); `skopeo` and `cosign` calls and the rime-cache push
   (retried only when main moved) are not retried by the tool.
+- **A channel never moves back by accident.** Re-running an OLD failed run on main after a newer release would get a
+  new date-based release ID from `next-release-id` and offer older source. So `publish`, before it names a release or
+  uploads anything (and again before a resumed manifest is offered), requires this release's rime-os commit to be the
+  one the channel's verified manifest names, or to descend from it (`git merge-base --is-ancestor`), and the same for
+  the rime-shell commit. The rime-shell check closes the case of two runs of one rime-os commit with different shell
+  heads: a "re-run failed jobs" keeps the older run's shell SHA. The publish job checks out rime-os with full history
+  (`fetch-depth: 0`, blobless) and clones rime-shell anonymously (commits only). A shallow clone, a commit not in the
+  clone, or any git answer other than "is an ancestor" is a refusal: the run exits non-zero, nothing is uploaded and
+  the channel is left as it is. A deliberate rollback is a dispatch with `action=release` and `rollback=true`, which
+  passes `--allow-older-source`; a push or the schedule never can. `check_workflow.py` requires the histories, the
+  full checkout, and the override only from that input. The test harnesses with made-up commit SHAs (the stand-ins,
+  update-e2e, update-delta) pass the override; release-github uses real commits and checks the refusal.
+- **GitHub's rate limits at 16 variants.** The GitHub API and asset-upload calls also wait out a rate limit: a 403 or
+  429 with `retry-after` (waited as given), with `x-ratelimit-remaining: 0` (waited until `x-ratelimit-reset`), or
+  whose message names the secondary rate limit (60 s, doubled). One wait is at most 15 minutes and one request waits
+  at most an hour in all; a 403 that says none of these is a refusal and is returned at once. A rate limit refuses
+  the request before it is processed, so an upload is asked again with the same bytes. The public check's requests,
+  counted for dry run 3's 1990 Rime-built paths of 8017: 1990 narinfo GETs at Pages, one HEAD per distinct NAR URL at
+  github.com (at most 1990; paths with the same contents share one), and 6027 narinfo GETs at cache.nixos.org. Pages
+  answered a burst with 429 before (runs 44028935235, 44046948160), so its narinfos are queried 8 connections at a
+  time instead of Nix's 25. While the push is not served yet, each later pass asks for one missing narinfo and asks
+  for the rest only once that one is served, so a deploy that takes the whole wait costs one request per pass, not
+  1990. Passes wait 20 s, doubled up to 120 s; a narinfo once served as closure.json says is not asked for again. NAR
+  URLs are asked one at a time, as before, once per URL. The wait stays 30 minutes: GitHub stops a Pages deployment after 10, so a longer wait
+  would only delay the refusal of a deploy that failed.
+- **Disk for publish.** The publish job downloads every variant's stage: about 1.23 GB (dry run 2's 1.15 GB base
+  stage, about 24 MB of legs, dry run 3's 52.5 MB of deltas). It frees the same preinstalled toolchains as the other
+  jobs, prints the free space before and after the download, and fails with an error before downloading when
+  `$RUNNER_TEMP` has under 8 GB free, or after it when under 4 GB remain for the tool build and the narinfo clone.
 - **The daily run stops early only for a released pair.** On the schedule, the `variants` job runs
   `rime-nix-release released`: when the pair's manifest verifies, names this pair, carries every variant the flake
   lists and is what `edge` offers, `base` and `checks` are skipped and so is everything after them (the refresh job

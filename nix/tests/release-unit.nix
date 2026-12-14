@@ -10,7 +10,8 @@ let
 in
 pkgs.runCommand "rime-release-unit"
 {
-  nativeBuildInputs = [ py pkgs.openssl pkgs.actionlint pkgs.shellcheck pkgs.gnugrep pkgs.zstd ];
+  # git: SourceAncestry builds real histories (publish's older-source guard)
+  nativeBuildInputs = [ py pkgs.openssl pkgs.actionlint pkgs.shellcheck pkgs.gnugrep pkgs.zstd pkgs.git ];
   plan = release.rime-release-plan;
   nextReleaseId = "${release.rime-nix-release}/libexec/rime-nix-release/next-release-id";
 } ''
@@ -194,9 +195,54 @@ open("mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))
   mutant "a NAR name whose FileHash disagrees is taken" 'want_hash != "sha256:" + nix32_raw(digest)' 'False'
   # the assemble job's store does not hold the release: deltas read the new NARs from the stage
   mutant "deltas ask the host's store for a new Rime path" '                if p in staged:' '                if False:'
-  mutant "a stage NAR is used unchecked" 'raise Refused(f"{src}: not the NAR closure.json names")' 'pass'
+  mutant "a stage NAR is used unchecked" 'raise StageNarBroken(f"{src}: not the NAR closure.json names")' 'pass'
   mutant "one path without its NAR ends every delta" \
-    '                return None, f"no NAR of the new path: {e}"' '                raise'
+    '                return None, "local-nar" if p in staged else "store-nar", f"no NAR of the new path: {e}"' \
+    '                raise'
+  mutant "a GitHub rate limit is not waited out" '                if wait is not None and waited + wait <= RATE_LIMIT_BUDGET:' '                if False:'
+  mutant "every 403 is taken for a rate limit" '    else:
+        return None
+    return max(1, min(RATE_LIMIT_MAX_WAIT, wait))' '    else:
+        wait = 60
+    return max(1, min(RATE_LIMIT_MAX_WAIT, wait))'
+  mutant "rate-limit waits without a budget" '                if wait is not None and waited + wait <= RATE_LIMIT_BUDGET:' '                if wait is not None:'
+  mutant "Retry-After ignored" '    if retry_after is not None and retry_after.strip().isdigit():' '    if False:'
+  mutant "a lagging Pages deploy asked for every narinfo each pass" '            if passes and len(todo) > 1:' '            if False:'
+  mutant "a served narinfo asked about again" '            todo = [p for p in todo if p in bad]' '            todo = list(rime)'
+  mutant "Pages passes without backoff" '            pause = min(PAGES_RETRY_MAX, pause * 2)' '            pause = PAGES_RETRY_FIRST'
+  mutant "Pages queried at Nix's 25 connections" '            got = nix_path_info(todo, store=public, connections=PAGES_CONNECTIONS)' '            got = nix_path_info(todo, store=public)'
+  mutant "a shared NAR asked about once per path" '        urls.setdefault(url, []).append(path)' '        urls.setdefault(url + "#" + path, []).append(path)'
+  mutant "a re-run of an older run moves the channel back" \
+    '    refuse_older_source(a, prev_manifest)  # before the release ID and before anything is uploaded' '    pass'
+  mutant "a resumed older release moves the channel back" '    refuse_older_source(a, now)' '    pass'
+  mutant "ancestry asked the wrong way round" '    rc = g("merge-base", "--is-ancestor", old, new).returncode' \
+    '    rc = g("merge-base", "--is-ancestor", new, old).returncode'
+  mutant "a shallow clone taken as proof" '    if p.stdout.strip() != b"false":' '    if False:'
+  mutant "a git error taken as an ancestor" '    return f"{old} is not in the history of {new}"' '    return None'
+  mutant "the rollback override always on" '    if getattr(a, "allow_older_source", False):' '    if True:'
+  mutant "rime-shell never checked" '    for key, flag in (("rime_os", "--os-history"), ("rime_shell", "--shell-history")):' \
+    '    for key, flag in (("rime_os", "--os-history"),):'
+  mutant "no history taken as proof" '        return "no history was given to show that"' '        return None'
+  mutant "a broken stage only warns" '    if failed.get("stage-nar"):' '    if False:'
+  mutant "a failed delta without its warning" '    if failed:
+        # stdout' '    if False:
+        # stdout'
+  mutant "a broken stage NAR counted as a local failure" '                return None, "stage-nar", f"no NAR of the new path: {e}"' '                return None, "local-nar", f"no NAR of the new path: {e}"'
+  mutant "a full --tmp fails assemble" '"local-nar" if p in staged else "store-nar"' '"stage-nar" if p in staged else "store-nar"'
+  mutant "a full disk blamed on the stage" '                raise StageNarBroken(why)
+            raise Refused(why)' '                raise StageNarBroken(why)
+            raise StageNarBroken(why)'
+  mutant "a broken stage exits 1 like any refusal" 'return getattr(e, "exit_code", 1)' 'return 1'
+  mutant "merge links wherever a narinfo's URL points" \
+    'why = narinfo_binds(ni, p, clo["paths"][p]) or staged_nar_url_problem(ni)' 'why = narinfo_binds(ni, p, clo["paths"][p])'
+  mutant "a malformed narinfo in merge is a traceback" 'except ValueError as e:
+                raise Refused(f"{art} stage {f}: {e}")' 'except KeyError as e:
+                raise Refused(f"{art} stage {f}: {e}")'
+  mutant "an unreachable delta's error rebinds the entry" "
+        except Refused as err:
+            code = str(err)" "
+        except Refused as e:
+            code = str(e)"
   mutant "the live tag moves before the signature" \
     'got = reg.push(src_dir, PENDING_PREFIX + tag)' 'got = reg.push(src_dir, tag)'
   mutant "a re-run offers a manifest without every variant" \
@@ -307,9 +353,22 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
   wmutant "a run cancelled by the next" "$cancel" "cancel-in-progress: true"
   wmutant "a release on main cancelled by the next push" "$cancel" \
     'cancel-in-progress: ''${{ github.ref != '"'"'refs/heads/feat/nixos'"'"' }}'
-  wmutant "main in a group of its own per ref" \
-    'group: ''${{ github.ref == '"'"'refs/heads/main'"'"' && '"'"'nix-release'"'"' || format('"'"'nix-release-{0}'"'"', github.ref) }}' \
-    'group: ''${{ format('"'"'nix-release-{0}'"'"', github.ref) }}'
+  wmutant "main in a group of its own per ref" "    && 'nix-release'
+" "    && format('nix-release-{0}', github.ref)
+"
+  wmutant "a verify on main in the release group" \
+    "github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.action == 'verify')" \
+    "github.ref == 'refs/heads/main'"
+  wmutant "one verify group for every ref" "format('nix-release-{0}-{1}'," "format('nix-release-{0}',"
+  wmutant "publish without enough disk only warns" '            echo "::error::only ''${avail} GB free in $RUNNER_TEMP; publishing the release artifact needs 8 GB"
+            exit 1' '            echo "::warning::only ''${avail} GB free in $RUNNER_TEMP; publishing the release artifact needs 8 GB"'
+  wmutant "the rollback override written in" '          if [ "$ROLLBACK" = true ]; then rb=(--allow-older-source); fi' '          rb=(--allow-older-source)'
+  wmutant "publish without the histories" '            --os-history "$GITHUB_WORKSPACE" --shell-history "$t/rime-shell.git" "''${rb[@]}" \' '            "''${rb[@]}" \'
+  wmutant "publish's checkout shallow" '          fetch-depth: 0
+          filter: blob:none' '          filter: blob:none'
+  wmutant "the rollback not from its input" '          ROLLBACK: ''${{ inputs.rollback }}' '          ROLLBACK: true'
+  wmutant "a broken merged stage shipped without deltas" '              exit 1
+            elif [ "$rc" -ne 0 ]; then' '            elif [ "$rc" -ne 0 ]; then'
   wmutant "a test variant published" '            --out "$t/out"' '            --allow-test-variants --out "$t/out"'
   wmutant "the stand-in's push hook in a workflow" '          RIME_CACHE_TOKEN: ''${{ secrets.RIME_CACHE_TOKEN }}' \
     '          RIME_CACHE_TOKEN: ''${{ secrets.RIME_CACHE_TOKEN }}

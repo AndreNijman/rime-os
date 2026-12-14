@@ -21,9 +21,15 @@ Refuses, for every workflow given:
   - pull_request_target, a workflow-level permission grant, the stand-in's test-only switches (--test-signing,
     --allow-test-variants, RIME_TEST_BEFORE_PUSH) and the VM tests' fast stage (--test-stage-level: a release stages
     at zstd level 19, delta.md §8);
-  - for nix-release.yml, a concurrency other than: group nix-release, never cancelled; or exactly PER_REF_GROUP and
-    PER_REF_CANCEL below (main keeps that group and is never cancelled; other refs, which only dry-run, get a group
-    of their own and cancel). Anything else could let one push cancel a release running on main;
+  - for nix-release.yml, a publish without its older-source guard: no --os-history "$GITHUB_WORKSPACE" or
+    --shell-history, a checkout that is not full history, or --allow-older-source other than from the rollback input;
+  - for nix-release.yml, a publish job with no free-disk check (df, exit 1) before its artifact download;
+  - for nix-release.yml, a deltas step that does not fail the job on exit 3 (a broken merged stage);
+  - for nix-release.yml, a concurrency that, evaluated for every trigger, ref and action (concurrency_problems), does
+    not put exactly the runs that can publish or move a channel (main: push, schedule, dispatch of release, refresh or
+    promote) in group nix-release, never cancelled, and every other run (verify on any ref, anything off main) in a
+    group of its own ref outside it. GitHub keeps one PENDING run per group and replaces it with the next even when
+    cancel-in-progress is false, so a verify sharing the group could displace a queued push release;
   - for nix-release.yml, a release that leaves the class 2 catalogue out: no `closure --catalogue-out`, no build of
     .#rime-release-catalogue, or no run of checks.release-plan;
   - for nix-release.yml, a variant matrix that is not exactly the flake's variant set: a matrix other than
@@ -55,8 +61,12 @@ PUSH_RE = re.compile(r"oras\"?\s+push\b")
 # level 19 (update-e2e's; `stage` takes no abbreviation of it, so the full name is the only spelling)
 TEST_ONLY = ("--test-signing", "--allow-test-variants", "RIME_TEST_BEFORE_PUSH", "--test-stage-level")
 FORK_GUARD = "github.event.pull_request.head.repo.full_name == github.repository"
-PER_REF_GROUP = "${{ github.ref == 'refs/heads/main' && 'nix-release' || format('nix-release-{0}', github.ref) }}"
-PER_REF_CANCEL = "${{ github.ref != 'refs/heads/main' }}"
+ROLLBACK_LINE = 'if [ "$ROLLBACK" = true ]; then rb=(--allow-older-source); fi'
+SERIALIZED_GROUP = "nix-release"
+CONCURRENCY_REFS = ("refs/heads/main", "refs/heads/feat/nixos", "refs/heads/feat/other")
+CONCURRENCY_RUNS = (("push", None), ("schedule", None), ("workflow_dispatch", "release"),
+                    ("workflow_dispatch", "verify"), ("workflow_dispatch", "refresh"),
+                    ("workflow_dispatch", "promote"))
 # The variant matrix comes from the flake (nix/release/variants.nix) and from nowhere else.
 VARIANT_NAMES = ".#legacyPackages.x86_64-linux.rime-release.names"
 MATRIX_FROM_FLAKE = "${{ fromJSON(needs.variants.outputs.matrix) }}"
@@ -66,6 +76,142 @@ VARIANT_LITERAL_RE = re.compile(r"\bplain-[a-z]")
 
 
 MAIN_ONLY = "github.ref == 'refs/heads/main'"
+
+_EXPR_TOKEN = re.compile(r"\s*(?:('(?:[^']|'')*')|(&&|\|\||==|!=|!|\(|\)|,)|([A-Za-z_][A-Za-z0-9_.-]*))")
+
+
+def gh_expr(text, ctx):
+    """The value of a GitHub expression (`${{ ... }}`, or a plain value) under `ctx` ({"github.ref": ..., ...}). The
+    subset the workflow's concurrency uses: string literals, context names, == != (case-insensitive, as GitHub
+    compares strings), ! && || with GitHub's short-circuit values, parentheses and format(). Anything else raises."""
+    if not isinstance(text, str):
+        return text
+    m = re.fullmatch(r"\s*\$\{\{(.*)\}\}\s*", text, re.S)
+    if not m:
+        return text
+    toks, pos, src = [], 0, m.group(1)
+    while pos < len(src):
+        t = _EXPR_TOKEN.match(src, pos)
+        if not t or t.end() == pos:
+            if src[pos:].strip() == "":
+                break
+            raise ValueError(f"unsupported expression at {src[pos:]!r}")
+        pos = t.end()
+        if t.group(1):
+            toks.append(("str", t.group(1)[1:-1].replace("''", "'")))
+        elif t.group(2):
+            toks.append(("op", t.group(2)))
+        elif t.group(3):
+            toks.append(("name", t.group(3)))
+    i = 0
+
+    def peek():
+        return toks[i] if i < len(toks) else (None, None)
+
+    def take(kind=None, val=None):
+        nonlocal i
+        k, v = peek()
+        if (kind and k != kind) or (val and v != val):
+            raise ValueError(f"expected {val or kind} at token {i} of {src!r}")
+        i += 1
+        return v
+
+    truthy = lambda v: v not in (None, False, 0, "")
+
+    def primary():
+        k, v = peek()
+        if k == "str":
+            return take()
+        if (k, v) == ("op", "("):
+            take()
+            x = or_()
+            take("op", ")")
+            return x
+        if (k, v) == ("op", "!"):
+            take()
+            return not truthy(primary())
+        if k == "name":
+            take()
+            if v in ("true", "false"):
+                return v == "true"
+            if peek() == ("op", "("):
+                if v != "format":
+                    raise ValueError(f"unsupported function {v}")
+                take()
+                args = [or_()]
+                while peek() == ("op", ","):
+                    take()
+                    args.append(or_())
+                take("op", ")")
+                return re.sub(r"\{(\d+)\}", lambda g: str(args[1 + int(g.group(1))] or ""), args[0])
+            if v not in ctx:
+                raise ValueError(f"unknown context {v}")
+            return ctx[v]
+        raise ValueError(f"unexpected token {v!r} in {src!r}")
+
+    def cmp_():
+        x = primary()
+        while peek() in (("op", "=="), ("op", "!=")):
+            op = take()
+            y = primary()
+            same = (str(x).lower() if x is not None else None) == (str(y).lower() if y is not None else None)
+            x = same if op == "==" else not same
+        return x
+
+    def and_():
+        x = cmp_()
+        while peek() == ("op", "&&"):
+            take()
+            y = cmp_()
+            x = y if truthy(x) else x
+        return x
+
+    def or_():
+        x = and_()
+        while peek() == ("op", "||"):
+            take()
+            y = and_()
+            x = x if truthy(x) else y
+        return x
+
+    out = or_()
+    if i != len(toks):
+        raise ValueError(f"trailing tokens in {src!r}")
+    return out
+
+
+def concurrency_problems(c):
+    """What is wrong with nix-release.yml's concurrency block `c`, evaluated for every trigger, ref and action."""
+    bad = []
+    groups = {}
+    for ref in CONCURRENCY_REFS:
+        for event, action in CONCURRENCY_RUNS:
+            ctx = {"github.ref": ref, "github.event_name": event, "inputs.action": action}
+            try:
+                group = gh_expr(c.get("group"), ctx)
+                cancel = gh_expr(c.get("cancel-in-progress"), ctx)
+            except ValueError as e:
+                return [f"concurrency: {e}"]
+            cancel = cancel not in (None, False, 0, "", "false")
+            run = f"{event}{'/' + action if action else ''} on {ref}"
+            publishes = ref == "refs/heads/main" and action != "verify"
+            if publishes and (group != SERIALIZED_GROUP or cancel):
+                bad.append(f"concurrency: {run} can publish, so it must be in group {SERIALIZED_GROUP} and never "
+                           f"cancelled (group {group!r}, cancel {cancel})")
+            if not publishes and group == SERIALIZED_GROUP:
+                bad.append(f"concurrency: {run} publishes nothing, so it must not be in group {SERIALIZED_GROUP}: "
+                           "it would displace a queued release")
+            if ref == "refs/heads/main" and cancel:
+                bad.append(f"concurrency: {run} is cancelled by the next run")
+            if ref != "refs/heads/main" and not publishes and not cancel and action != "verify":
+                bad.append(f"concurrency: {run} is a superseded dry run and must cancel")
+            if not publishes:
+                groups.setdefault(group, set()).add(ref)
+    for g, refs in groups.items():
+        if len(refs) > 1:
+            bad.append(f"concurrency: group {g!r} is shared by {sorted(refs)}; a run that publishes nothing gets a "
+                       "group of its own ref")
+    return bad
 
 
 def _top_level(expr, sep):
@@ -415,11 +561,7 @@ def check(path):
         if t in text:
             bad.append(f"{t} is for tests only; it never appears in a workflow")
     if path.endswith("nix-release.yml"):
-        c = wf.get("concurrency") or {}
-        fixed = c.get("group") == "nix-release" and c.get("cancel-in-progress") is False
-        per_ref = c.get("group") == PER_REF_GROUP and c.get("cancel-in-progress") == PER_REF_CANCEL
-        if not (fixed or per_ref):
-            bad.append("concurrency must keep main in group nix-release and never cancel it there")
+        bad += concurrency_problems(wf.get("concurrency") or {})
         # The class 2 catalogue ships with the release (§3.1): the closure step names every app build, and the
         # build step runs checks.release-plan, which fails when a buildable catalogue app has no build.
         runs = [str(st.get("run", "")) for job in (wf.get("jobs") or {}).values() for st in (job.get("steps") or [])]
@@ -430,6 +572,34 @@ def check(path):
         # The base job's stage (closure --root: build-time paths among it) is a downloadable artifact: R14 there too.
         if any("--root" in r and "--plan" not in r for r in closure):
             bad.append("a closure with --root (the base job's) must pass --plan (R14 before the artifact upload)")
+        # The publish job downloads every variant's stage: it checks the free space before the download, and fails.
+        for jname, job in (wf.get("jobs") or {}).items():
+            steps = job.get("steps") or []
+            if not any("rime-nix-release\" publish" in str(st.get("run", "")) for st in steps):
+                continue
+            dl = next((i for i, st in enumerate(steps) if str(st.get("uses", "")).startswith("actions/download-artifact@")),
+                      None)
+            if dl is None or not any("df --output=avail" in str(st.get("run", "")) and "exit 1" in str(st.get("run", ""))
+                                     for st in steps[:dl]):
+                bad.append(f"job {jname}: publish must check the free disk (df, exit 1) before it downloads the artifact")
+            # The older-source guard (rime_nix_release.refuse_older_source): both histories, a full checkout, and the
+            # rollback override only from the dispatch input, never written in.
+            pub = next(st for st in steps if "rime-nix-release\" publish" in str(st.get("run", "")))
+            run_text = str(pub.get("run", ""))
+            if "--os-history \"$GITHUB_WORKSPACE\"" not in run_text or "--shell-history" not in run_text:
+                bad.append(f"job {jname}: publish must pass --os-history \"$GITHUB_WORKSPACE\" and --shell-history")
+            co = next((st for st in steps if str(st.get("uses", "")).startswith("actions/checkout@")), None)
+            if co is None or (co.get("with") or {}).get("fetch-depth") != 0:
+                bad.append(f"job {jname}: publish's checkout must be full history (fetch-depth: 0)")
+            override = [ln.strip() for ln in run_text.splitlines() if "--allow-older-source" in ln]
+            if override != [ROLLBACK_LINE] or (pub.get("env") or {}).get("ROLLBACK") != "${{ inputs.rollback }}":
+                bad.append(f"job {jname}: --allow-older-source only as `{ROLLBACK_LINE}`, with ROLLBACK from "
+                           "inputs.rollback")
+        # deltas exits 3 when a staged NAR does not read back as closure.json says: the merged stage is broken and
+        # the job must fail there, not ship it "without deltas" (rime_nix_release.STAGE_BROKEN_EXIT).
+        deltas = [r for r in runs if "rime-nix-release\" deltas" in r or "rime-nix-release deltas" in r]
+        if not deltas or not all(re.search(r'if \[ "\$rc" -eq 3 \]; then\n[^\n]*\n\s*exit 1\n', r) for r in deltas):
+            bad.append("the deltas step must fail the job when deltas exits 3 (a broken merged stage)")
         # A real build with an out-link the closure step reads, not only the dry run's mention of it.
         lines = [ln for r in runs for ln in r.splitlines()]
         if not any("nix build" in ln and ".#rime-release-catalogue" in ln and "--dry-run" not in ln

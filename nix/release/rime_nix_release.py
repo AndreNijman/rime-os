@@ -221,14 +221,15 @@ def run(cmd, *, data=None, check=True, env=None, stdout=subprocess.PIPE, quiet=F
     return p
 
 
-def nix_path_info(paths, store=None, recursive=False):
-    """{path: info|None}; info = nar_hash (SRI), nar_size, file_size (binary caches), references, signatures, url."""
+def nix_path_info(paths, store=None, recursive=False, connections=None):
+    """{path: info|None}; info = nar_hash (SRI), nar_size, file_size (binary caches), references, signatures, url.
+    `connections`: Nix's http-connections for this query (its default is 25 at once)."""
     if not paths:
         return {}
     out = {}
     paths = list(paths)
     for i in range(0, len(paths), 500):
-        raw = _path_info_chunk(paths[i:i + 500], store, recursive, out)
+        raw = _path_info_chunk(paths[i:i + 500], store, recursive, out, connections)
         if isinstance(raw, list):  # Nix < 2.19
             raw = {e["path"]: (None if e.get("valid") is False else e) for e in raw}
         for path, info in raw.items():
@@ -249,13 +250,14 @@ def nix_path_info(paths, store=None, recursive=False):
     return out
 
 
-def _path_info_chunk(chunk, store, recursive, out):
+def _path_info_chunk(chunk, store, recursive, out, connections=None):
     """One `nix path-info --json` call. Nix 2.35 does not answer `null` for a path the store lacks: it fails with
     "don't know how to build these paths:" and lists them. Those are recorded as missing (None in `out`) and the
     call is repeated without them; any other failure, or a listed path that was not asked about, is a refusal."""
     chunk = list(chunk)
     while chunk:
         cmd = NIX + ["path-info", "--json"] + FRESH + QUERY_ONLY + (["--store", store] if store else []) \
+            + (["--option", "http-connections", str(connections)] if connections else []) \
             + (["-r"] if recursive else []) + chunk
         p = run(cmd, check=False, quiet=True)
         if p.returncode == 0:
@@ -868,6 +870,17 @@ def skipped_as_staged(clo, split, other):
     return held
 
 
+STAGED_NAR_URL_RE = re.compile(r"^nar/[0-9a-z]{52}\.nar(\.[a-z0-9]+)?$")
+
+
+def staged_nar_url_problem(ni):
+    """None if a staged narinfo's URL is nar/<nix32>.nar[.ext] (inside the stage's cache/), else the reason."""
+    url = ni.get("URL", "")
+    if not STAGED_NAR_URL_RE.match(url):
+        return f"URL {url!r} is not a staged NAR"
+    return None
+
+
 def load_stage(artifact):
     """closure.json, split.json and {path: (narinfo text, fields)} of the stage, bound to closure.json."""
     clo, split = load_artifact(artifact)
@@ -890,9 +903,9 @@ def load_stage(artifact):
         why = narinfo_binds(ni, p, clo["paths"][p])
         if why:
             raise Refused(f"stage {n}: {why}")
-        url = ni.get("URL", "")
-        if not re.match(r"^nar/[0-9a-z]{52}\.nar(\.[a-z0-9]+)?$", url):
-            raise Refused(f"stage {n}: URL {url!r} is not a staged NAR")
+        why = staged_nar_url_problem(ni)
+        if why:
+            raise Refused(f"stage {n}: {why}")
         staged[p] = (text, ni)
     lacking = [p for p in split["rime"] if p not in staged]
     if lacking:
@@ -1098,8 +1111,12 @@ def cmd_merge(a):
             if p is None:
                 raise Refused(f"{art} stages {f}, which is not one of its Rime-built paths")
             text = open(os.path.join(cache, f)).read()
-            ni = parse_narinfo(text)
-            why = narinfo_binds(ni, p, clo["paths"][p])
+            try:
+                ni = parse_narinfo(text)
+            except ValueError as e:
+                raise Refused(f"{art} stage {f}: {e}")
+            # The URL names the file merge links and later writes beside: only nar/<hash> inside the stage's cache.
+            why = narinfo_binds(ni, p, clo["paths"][p]) or staged_nar_url_problem(ni)
             if why:
                 raise Refused(f"{art} stage {f}: {why}")
             staged_in.setdefault(p, (art, text, ni))
@@ -1144,6 +1161,32 @@ def cmd_merge(a):
         f"Rime-built), {dropped} paths no variant or catalogue app reaches dropped")
 
 
+# GitHub's rate limits (docs: "Rate limits for the REST API"): a primary limit answers 403 or 429 with
+# x-ratelimit-remaining: 0 and x-ratelimit-reset (epoch seconds); a secondary limit answers 403 or 429 with
+# retry-after, or without it and a message naming the secondary rate limit (wait at least a minute, then longer).
+# A 403 that says neither is a real refusal and is never retried. One request waits at most RATE_LIMIT_BUDGET in all.
+RATE_LIMIT_BUDGET = 3600
+RATE_LIMIT_MAX_WAIT = 900
+
+
+def rate_limit_wait(code, headers, body, n, now=None):
+    """Seconds to wait before asking again (the n-th rate-limit retry, from 0), or None: not a rate limit."""
+    if code not in (403, 429):
+        return None
+    get = lambda k: next((v for hk, v in (headers or {}).items() if hk.lower() == k), None)
+    text = (body or b"").decode(errors="replace").lower() if isinstance(body, bytes) else str(body or "").lower()
+    retry_after = get("retry-after")
+    if retry_after is not None and retry_after.strip().isdigit():
+        wait = int(retry_after)
+    elif get("x-ratelimit-remaining") == "0" and (get("x-ratelimit-reset") or "").strip().isdigit():
+        wait = int(get("x-ratelimit-reset")) - int(now if now is not None else time.time()) + 1
+    elif "secondary rate limit" in text or (code == 429 and "rate limit" in text):
+        wait = 60 * 2 ** n
+    else:
+        return None
+    return max(1, min(RATE_LIMIT_MAX_WAIT, wait))
+
+
 class GitHub:
     """The few REST calls the publisher needs (the same ones `gh release create/upload` makes). The base URLs are
     parameters so the stand-in can serve them; production is api.github.com / uploads.github.com / github.com."""
@@ -1170,7 +1213,8 @@ class GitHub:
             h["Content-Type"] = "application/json"
         if length is not None:
             h["Content-Length"] = str(length)
-        for attempt in range(4):
+        attempt, limited, waited = 0, 0, 0
+        while attempt < 4:
             if hasattr(data, "seek"):
                 data.seek(0)
             req = urllib.request.Request(url, data=data, method=method, headers=h)
@@ -1182,13 +1226,23 @@ class GitHub:
                 raw = e.read()
                 if e.code in ok:
                     return e.code, None
+                # A rate limit refuses the request before it is processed (no asset is created), so asking again,
+                # after the wait GitHub names, is safe for uploads too. Its retries do not use up the 5xx ones.
+                wait = rate_limit_wait(e.code, dict(e.headers or {}), raw, limited)
+                if wait is not None and waited + wait <= RATE_LIMIT_BUDGET:
+                    log(f"github: {method} {url.split('?')[0]} rate limited ({e.code}); asking again in {wait} s")
+                    time.sleep(wait)
+                    limited, waited = limited + 1, waited + wait
+                    continue
                 if e.code >= 500 and attempt < 3:
                     time.sleep(2 ** attempt)
+                    attempt += 1
                     continue
                 return e.code, raw[:500]
             except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
                 if attempt < 3:
                     time.sleep(2 ** attempt)
+                    attempt += 1
                     continue
                 raise Refused(f"{method} {url}: {e}")
         raise Refused(f"{method} {url}: no answer")
@@ -1407,10 +1461,24 @@ def http_reachable(url):
     return 200 if code in (200, 206) else code
 
 
+# The pace of the GitHub-backend public check (check_public_github). Its requests at 16 variants (dry run 3: 1990
+# Rime-built paths of 8017): one narinfo GET per Rime path at Pages, one HEAD per distinct NAR URL at github.com
+# (redirected to the asset host), and one narinfo GET per upstream path at cache.nixos.org. Pages answers a burst with
+# 429 (runs 44028935235, 44046948160), so its queries use PAGES_CONNECTIONS at once, not Nix's 25, and a pass that
+# finds the deploy not served yet asks ONE missing path the next time, and the rest only once that one is served: a
+# Pages deploy that takes the whole wait costs one request per pass, not 1990. Passes wait PAGES_RETRY_FIRST seconds,
+# doubled up to PAGES_RETRY_MAX. NAR URLs are asked one at a time, as before, but once per URL, each through
+# http_request (429 and 5xx asked again after 5 to 40 s).
+PAGES_CONNECTIONS = 8
+PAGES_RETRY_FIRST = 20
+PAGES_RETRY_MAX = 120
+
+
 def check_public_github(closure, split, public, keys, upstream, upstream_keys, report=None, wait=0):
     """The GitHub-backend public check, with no credentials: Rime paths from the Pages origin (narinfo bound to
     closure.json, Rime signature, ABSOLUTE URL on another origin that answers), upstream paths from the upstream
-    cache with its key. Pages deploys a push after a delay: the Rime side is retried for up to `wait` seconds."""
+    cache with its key. Pages deploys a push after a delay: the Rime side is retried for up to `wait` seconds, and a
+    path once served as closure.json says is not asked about again."""
     import urllib.parse
     clo = closure if isinstance(closure, dict) else load_json(closure)
     split = split if isinstance(split, dict) else load_json(split)
@@ -1418,42 +1486,59 @@ def check_public_github(closure, split, public, keys, upstream, upstream_keys, r
     base = public.split("?", 1)[0].rstrip("/")
     origin = urllib.parse.urlparse(base).netloc
     deadline = time.time() + wait
+
+    def problems(paths, got):
+        out = {}
+        for p in paths:
+            i = got.get(p)
+            if i is None:
+                out[p] = f"{p}: no narinfo at {public}"
+            elif i["nar_hash"] != clo["paths"][p]["nar_hash"] or i["nar_size"] != clo["paths"][p]["nar_size"] \
+                    or sorted(i["references"]) != sorted(clo["paths"][p]["references"]):
+                out[p] = f"{p}: the public narinfo does not match closure.json"
+            elif not i.get("file_size"):
+                out[p] = f"{p}: the public narinfo has no FileSize"
+        return out
+
+    pub, todo, passes, pause = {}, list(rime), 0, PAGES_RETRY_FIRST
     while True:
         try:
             info = http_get(f"{base}/nix-cache-info")
             if info is None or info.decode(errors="replace") != GH_CACHE_INFO:
                 raise Refused(f"public check: {base}/nix-cache-info is {info!r}, not {GH_CACHE_INFO!r}")
-            pub = nix_path_info(rime, store=public)
-            problems = []
-            for p in rime:
-                i = pub.get(p)
-                if i is None:
-                    problems.append(f"{p}: no narinfo at {public}")
-                elif i["nar_hash"] != clo["paths"][p]["nar_hash"] or i["nar_size"] != clo["paths"][p]["nar_size"] \
-                        or sorted(i["references"]) != sorted(clo["paths"][p]["references"]):
-                    problems.append(f"{p}: the public narinfo does not match closure.json")
-                elif not i.get("file_size"):
-                    problems.append(f"{p}: the public narinfo has no FileSize")
-            if problems:
-                raise Refused("public check: " + "; ".join(problems[:10]))
+            if passes and len(todo) > 1:  # is the deploy served yet? One path says so.
+                bad = problems(todo[:1], nix_path_info(todo[:1], store=public, connections=PAGES_CONNECTIONS))
+                if bad:
+                    raise Refused("public check: " + "; ".join(bad.values()))
+            got = nix_path_info(todo, store=public, connections=PAGES_CONNECTIONS)
+            bad = problems(todo, got)
+            pub.update((p, got[p]) for p in todo if p not in bad)
+            todo = [p for p in todo if p in bad]
+            if bad:
+                raise Refused("public check: " + "; ".join(list(bad.values())[:10]))
             break
         except Refused:
             if time.time() >= deadline:
                 raise
-            log("public check: Pages does not serve the pushed narinfos yet; retrying in 20 s")
-            time.sleep(20)
+            passes += 1
+            log(f"public check: Pages does not serve {len(todo)} of {len(rime)} pushed narinfos yet; "
+                f"asking again in {pause} s")
+            time.sleep(pause)
+            pause = min(PAGES_RETRY_MAX, pause * 2)
     if rime:
         verify_served_signatures(pub, keys, rime, "public check: narinfo signatures")
-    gone = []
+    gone, urls = [], {}
     for path in rime:
         url = pub[path].get("url") or ""
         why = nar_url_problem(url, origin)
         if why:
             gone.append(f"{path}: {why}")
             continue
+        urls.setdefault(url, []).append(path)  # paths with the same contents share one NAR file
+    for url, paths in urls.items():  # one at a time, as before: github.com is not asked for more at once
         code = http_reachable(url)
         if code != 200:
-            gone.append(f"{path}: {url} answered {code}")
+            gone += [f"{path}: {url} answered {code}" for path in paths]
     if gone:
         raise Refused("public check: " + "; ".join(gone[:10]))
     sizes = {p: pub[p]["file_size"] for p in rime}
@@ -1524,23 +1609,34 @@ def dump_checked(path, dest, nar_hash, nar_size):
         raise Refused(f"{path}: the local copy is not the NAR the manifest names")
 
 
+class StageNarBroken(Refused):
+    """The stage itself is wrong: its NAR is missing, not valid zstd, or not the bytes closure.json names."""
+
+
 def nar_from_stage(artifact, ni, dest, nar_hash, nar_size):
     """The NAR a staged narinfo names, decompressed into dest; Refused unless it is exactly `nar_hash`/`nar_size`.
     The assemble job (nix-release.yml) holds the release's Rime-built paths only in the merged stage, never in its
-    own store, so `nix-store --dump` cannot give them."""
+    own store, so `nix-store --dump` cannot give them. StageNarBroken when the stage is at fault; a plain Refused
+    (or OSError) when only this host failed, such as a full --tmp."""
     src = os.path.join(artifact, "cache", ni.get("URL", ""))
     comp = ni.get("Compression", "none")
+    if not os.path.isfile(src):
+        raise StageNarBroken(f"{src}: not in the stage")
     if comp == "zstd":
         with open(dest, "wb") as f:
             p = subprocess.run(["zstd", "-q", "-d", "-c", src], stdout=f, stderr=subprocess.PIPE)
         if p.returncode != 0:
-            raise Refused(f"zstd -d {src}: {p.stderr.decode(errors='replace').strip()[-300:]}")
+            why = f"zstd -d {src}: {p.stderr.decode(errors='replace').strip()[-300:]}"
+            # zstd also fails when it cannot write dest (ENOSPC): only a source that fails its own test is broken
+            if subprocess.run(["zstd", "-q", "-t", src], stderr=subprocess.DEVNULL).returncode != 0:
+                raise StageNarBroken(why)
+            raise Refused(why)
     elif comp == "none":
         shutil.copyfile(src, dest)
     else:
-        raise Refused(f"{src}: Compression {comp!r}, where a stage writes zstd")
+        raise StageNarBroken(f"{src}: Compression {comp!r}, where a stage writes zstd")
     if os.path.getsize(dest) != int(nar_size) or "sha256-" + base64.b64encode(sha256_file_raw(dest)).decode() != sri(nar_hash):
-        raise Refused(f"{src}: not the NAR closure.json names")
+        raise StageNarBroken(f"{src}: not the NAR closure.json names")
 
 
 def make_delta(base_nar, new_nar, new_hash, wlog, dest, level=DELTA_LEVEL):
@@ -1590,6 +1686,19 @@ def download_sizes(staged, split, upstream):
     return sizes
 
 
+# Why a new path has no delta (deltas.json `skipped[].reason`). The first two are expected: nothing to pair with, or a
+# delta that would not save enough. The rest are FAILURES, warned about in the job. A stage NAR that is missing, not
+# valid zstd or not the bytes closure.json names (stage-nar) means the merged stage itself is broken, and publish (which verifies every staged NAR's
+# contents) would refuse the release later anyway, so `deltas` exits STAGE_BROKEN_EXIT and the assemble job fails.
+DELTA_SKIP_EXPECTED = ("no-earlier-version", "over-ratio")
+DELTA_SKIP_FAILURES = ("no-download-size", "stage-nar", "local-nar", "store-nar", "no-base")
+STAGE_BROKEN_EXIT = 3
+
+
+class StageBroken(Refused):
+    exit_code = STAGE_BROKEN_EXIT
+
+
 def cmd_deltas(a):
     """Build job (GitHub backend): artifact/deltas/<nix32 sha256>.delta and artifact/deltas.json."""
     import concurrent.futures
@@ -1634,7 +1743,8 @@ def cmd_deltas(a):
         if found:
             pairs[p] = [c["path"] for c in found]
         else:
-            result["skipped"].append({"path": p, "why": "no earlier version in the previous release"})
+            result["skipped"].append({"path": p, "reason": "no-earlier-version",
+                                      "why": "no earlier version in the previous release"})
     sizes = download_sizes(staged, split, a.upstream)
     # The new upstream paths are realised with the bases: neither is in the assemble job's store.
     here = realise_bases({b for bs in pairs.values() for b in bs} | {p for p in pairs if p not in staged},
@@ -1646,7 +1756,7 @@ def cmd_deltas(a):
         new = clo["paths"][p]
         full = sizes.get(p)
         if not full:
-            return None, f"no download size known for {p}"
+            return None, "no-download-size", f"no download size known for {p}"
         tmp = tempfile.mkdtemp(dir=a.tmp or None, prefix="rime-delta-")
         try:
             new_nar = os.path.join(tmp, "new.nar")
@@ -1655,8 +1765,10 @@ def cmd_deltas(a):
                     nar_from_stage(a.artifact, staged[p][1], new_nar, new["nar_hash"], new["nar_size"])
                 else:
                     dump_checked(p, new_nar, new["nar_hash"], new["nar_size"])
-            except Refused as e:
-                return None, f"no NAR of the new path: {e}"  # this path only; the others still get theirs
+            except StageNarBroken as e:
+                return None, "stage-nar", f"no NAR of the new path: {e}"
+            except (Refused, OSError) as e:  # this host, this path only (a full --tmp); the others still get theirs
+                return None, "local-nar" if p in staged else "store-nar", f"no NAR of the new path: {e}"
             best = None
             for b in pairs[p]:
                 if b not in bases:
@@ -1680,31 +1792,46 @@ def cmd_deltas(a):
                     os.replace(d, keep)
                     best = (b, size, w)
             if best is None:
-                return None, "no usable base on the build host"
+                return None, "no-base", "no usable base on the build host"
             b, size, w = best
             if size > a.max_ratio * full:
-                return None, f"the delta ({size} B) is over {a.max_ratio:.0%} of the whole download ({full} B)"
+                return None, "over-ratio", f"the delta ({size} B) is over {a.max_ratio:.0%} of the whole download ({full} B)"
             digest = sha256_file_raw(os.path.join(tmp, "best.delta"))
             name = nix32_raw(digest) + ".delta"
             os.replace(os.path.join(tmp, "best.delta"), os.path.join(out, name))
             be = prev_by_path[b]
             return {"path": p, "base": b, "base_nar_hash": sri(be["nar_hash"]), "base_nar_size": be["nar_size"],
                     "name": name, "file_hash": "sha256-" + base64.b64encode(digest).decode(), "file_size": size,
-                    "window_log": w, "full_size": full}, None
+                    "window_log": w, "full_size": full}, None, None
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, a.jobs)) as ex:
-        for p, (entry, why) in zip(sorted(pairs), ex.map(one, sorted(pairs))):
+        for p, (entry, reason, why) in zip(sorted(pairs), ex.map(one, sorted(pairs))):
             if entry:
                 result["files"].append(entry)
             else:
-                result["skipped"].append({"path": p, "why": why})
+                result["skipped"].append({"path": p, "reason": reason, "why": why})
+                if reason in DELTA_SKIP_FAILURES:
+                    log(f"deltas: {p}: {reason}: {why}")
     write_json(table, result)
     saved = sum(e["full_size"] - e["file_size"] for e in result["files"])
+    counts = {}
+    for e in result["skipped"]:
+        counts[e["reason"]] = counts.get(e["reason"], 0) + 1
     log(f"deltas: {len(result['files'])} of {len(added)} new paths against {prev['release']}, "
         f"{sum(e['file_size'] for e in result['files'])} B instead of {sum(e['full_size'] for e in result['files'])} B "
-        f"({saved} B saved); {len(result['skipped'])} without")
+        f"({saved} B saved); {len(result['skipped'])} without: "
+        + (", ".join(f"{k} {counts[k]}" for k in DELTA_SKIP_EXPECTED + DELTA_SKIP_FAILURES if k in counts) or "none"))
+    failed = {k: counts[k] for k in DELTA_SKIP_FAILURES if k in counts}
+    if failed:
+        # stdout: a workflow command the job shows as an annotation (the log lines go to stderr)
+        print(f"::warning title=deltas::{sum(failed.values())} new paths have no delta because something failed: "
+              + ", ".join(f"{k} {v}" for k, v in failed.items()) + " (each is in the log and in deltas.json)",
+              flush=True)
+    if failed.get("stage-nar"):
+        raise StageBroken(f"{failed['stage-nar']} staged NARs do not read back as closure.json says: the merged stage "
+                          "is broken, and publish would refuse it")
     return 0
 
 
@@ -1771,8 +1898,11 @@ def publish_deltas(gh, release, artifact, entries):
         tag = url.rsplit("/", 2)[-2]
         try:
             code = http_reachable(url)
-        except Refused as e:  # still unreachable after its tries: the path ships without its delta, as on a 404
-            code = str(e)
+        # still unreachable after its tries: the path ships without its delta, as on a 404. Not `as e`: that would
+        # rebind the loop's entry and Python unbinds it after the block, so the log line below raised
+        # UnboundLocalError and ended publish after the NARs were on the cache and before the manifest.
+        except Refused as err:
+            code = str(err)
         if code != 200:
             log(f"deltas: {url} answered {code}; {e['path']} is published without its delta")
             continue
@@ -2491,6 +2621,53 @@ def refuse_unpublishable(plan, allow_test_variants):
             raise Refused(f"variant {name} is not publishable ({v.get('note', 'test configuration')})")
 
 
+def source_problem(repo, old, new):
+    """None when commit `old` is `new` or an ancestor of it in the git repository `repo`; else why that is not shown.
+    Only `new`'s own full history is needed: an ancestor of it is in it. A shallow clone proves nothing (a missing
+    ancestor reads like "not an ancestor"), so it is refused, and so is every git answer other than "is ancestor"."""
+    if old == new:
+        return None
+    if not repo:
+        return "no history was given to show that"
+    def g(*args):
+        return subprocess.run(["git", "-C", repo, *args], capture_output=True)
+    p = g("rev-parse", "--is-shallow-repository")
+    if p.returncode != 0:
+        return f"{repo} is not a git repository"
+    if p.stdout.strip() != b"false":
+        return f"{repo} is a shallow clone, whose history cannot show that"
+    if g("cat-file", "-e", f"{new}^{{commit}}").returncode != 0:
+        return f"{new} is not in {repo}"
+    rc = g("merge-base", "--is-ancestor", old, new).returncode
+    if rc == 0:
+        return None
+    if rc == 1:
+        return f"{new} does not descend from {old}"
+    return f"{old} is not in the history of {new}"
+
+
+def refuse_older_source(a, prev):
+    """A channel never moves to older source by accident. Re-running an OLD failed run after a newer release gets a
+    new, date-based release ID and would offer the older commits; so the rime-os and rime-shell commits of this
+    release must each be the commit `prev` (what a.channel offers now, verified) names, or descend from it.
+    --allow-older-source is the deliberate rollback (the workflow's rollback input)."""
+    if not prev:
+        return
+    src = prev.get("source") or {}
+    if getattr(a, "allow_older_source", False):
+        log(f"source: --allow-older-source: {a.channel} offers {prev['release']} (rime-os {src.get('rime_os')}, "
+            f"rime-shell {src.get('rime_shell')}); not checking that this release descends from it (a rollback)")
+        return
+    for key, flag in (("rime_os", "--os-history"), ("rime_shell", "--shell-history")):
+        why = source_problem(getattr(a, key.replace("rime_", "") + "_history", None), src.get(key), getattr(a, key))
+        if why:
+            name = key.replace("_", "-")
+            raise Refused(f"{a.channel} offers release {prev['release']} from {name} {src.get(key)}, and this run is "
+                          f"{name} {getattr(a, key)}: {why} ({flag}). A re-run of an older run would move "
+                          f"{a.channel} back to older source, so {a.channel} is left as it is. A deliberate rollback "
+                          "is released with --allow-older-source (the workflow's rollback input).")
+
+
 def cmd_publish(a):
     for k in ("rime_os", "rime_shell", "nixpkgs"):
         if not SHA40_RE.match(getattr(a, k)):
@@ -2516,6 +2693,7 @@ def cmd_publish(a):
     signers = a.signer or [NIX_SIGNER]
     cur_doc, offered, entry_releases = live_channels(reg, a, signers)
     prev_manifest = offered.get(a.channel)
+    refuse_older_source(a, prev_manifest)  # before the release ID and before anything is uploaded
     # next-release-id's published-* inputs: the newer of bootc's :daily labels and the Nix edge release (§2).
     candidates = [{"id": a.bootc_release_id, "os": a.bootc_revision, "shell": a.bootc_shell}]
     if "edge" in offered:
@@ -2698,6 +2876,7 @@ def resume_existing(a, reg, tag, status):
                       f"halt: offer {m['release']} with promote ({tag})")
     refuse_incomplete({"variants": {n: {"toplevel": m["paths"][v["toplevel"]]["path"]}
                                     for n, v in m["variants"].items()}}, plan)
+    refuse_older_source(a, now)
     log(f"{tag} exists ({digest}, release {m['release']}) and verifies, but {a.channel} offers "
         f"{now['release'] if now else 'nothing'}: a run stopped before the channel document; offering it now")
     status.update(state="published", resumed=True)
@@ -3013,6 +3192,12 @@ def main(argv=None):
     p.add_argument("--bootc-shell", default="")
     p.add_argument("--issued", type=int)
     p.add_argument("--allow-test-variants", action="store_true")
+    p.add_argument("--os-history", help="a full (not shallow) git clone of rime-os holding --rime-os: shows that this "
+                                        "release descends from the one the channel offers")
+    p.add_argument("--shell-history", help="the same for rime-shell and --rime-shell")
+    p.add_argument("--allow-older-source", action="store_true",
+                   help="a deliberate rollback: offer this release even if its sources do not descend from the "
+                        "channel's")
     p.add_argument("--test-signing", help="TEST ONLY: a directory with cosign.key, leaf.pem, chain.pem")
     p.add_argument("--cosign", default=os.environ.get("RIME_COSIGN", "cosign"))
     p.add_argument("--out", required=True)
@@ -3056,7 +3241,7 @@ def main(argv=None):
         return a.fn(a) or 0
     except Refused as e:
         log(f"REFUSED: {e}")
-        return 1
+        return getattr(e, "exit_code", 1)
 
 
 if __name__ == "__main__":

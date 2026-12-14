@@ -1008,7 +1008,7 @@ def delta_case(d, payload=b"delta-bytes" * 3, full=100):
 
 
 class Deltas(unittest.TestCase):
-    def deltas_on_a_host_without_the_release(self, d, corrupt=False):
+    def deltas_on_a_host_without_the_release(self, d, corrupt=False, upstream_new=False):
         """`rime-nix-release deltas` as the assemble job runs it: the release's Rime-built paths are in the merged stage
         and NOT in this host's store; the previous release's paths (the bases) are. Real NARs, real zstd."""
         import types
@@ -1020,10 +1020,18 @@ class Deltas(unittest.TestCase):
         sri_of = lambda b: "sha256-" + base64.b64encode(hashlib.sha256(b).digest()).decode()
         clo["paths"][n["shell"]].update(nar_hash=sri_of(new), nar_size=len(new))
         art = write_artifact(d, "artifact", clo, {n["shell"]}, [n["shell"]])
+        if upstream_new:  # the new path is an upstream one: not staged, and this store cannot get it either
+            split = json.load(open(os.path.join(art, "split.json")))
+            split = {"rime": [], "upstream": sorted(split["rime"] + split["upstream"])}
+            json.dump(split, open(os.path.join(art, "split.json"), "w"))
+            for f in os.listdir(os.path.join(art, "cache")):
+                if f.endswith(".narinfo"):
+                    os.remove(os.path.join(art, "cache", f))
         ni_file = os.path.join(art, "cache", os.path.basename(n["shell"])[:32] + ".narinfo")
-        nar = os.path.join(art, "cache", r.parse_narinfo(open(ni_file).read())["URL"])
-        subprocess.run(["zstd", "-q", "-19", "-f", "-o", nar], input=new if not corrupt else new + b"x", check=True)
-        open(ni_file, "a").write(f"FileSize: {os.path.getsize(nar)}\n")
+        if not upstream_new:
+            nar = os.path.join(art, "cache", r.parse_narinfo(open(ni_file).read())["URL"])
+            subprocess.run(["zstd", "-q", "-19", "-f", "-o", nar], input=new if not corrupt else new + b"x", check=True)
+            open(ni_file, "a").write(f"FileSize: {os.path.getsize(nar)}\n")
         prev = manifest(release="2026.11.01")
         for e in prev["paths"]:
             if e["path"] == n["shell"]:
@@ -1038,14 +1046,23 @@ class Deltas(unittest.TestCase):
                 raise r.Refused(f"nix-store --dump {path}: path is not valid")
             open(dest, "wb").write(old)
 
-        saved = (r.dump_checked, r.realise_bases)
+        import contextlib
+        import io
+        saved = (r.dump_checked, r.realise_bases, r.download_sizes)
         r.dump_checked, r.realise_bases = dump, (lambda want, subs, keys: {old_shell} & set(want))
+        if upstream_new:  # its download size from the upstream cache
+            r.download_sizes = lambda staged, split, upstream: {n["shell"]: 150000}
+        stdout, err = io.StringIO(), None
         try:
-            r.cmd_deltas(types.SimpleNamespace(
-                artifact=art, previous_manifest=os.path.join(d, "prev.json"), level=19, max_ratio=r.DELTA_MAX_RATIO,
-                upstream=None, substituter=[], trusted_key=[], tmp=d, jobs=2))
+            with contextlib.redirect_stdout(stdout):
+                r.cmd_deltas(types.SimpleNamespace(
+                    artifact=art, previous_manifest=os.path.join(d, "prev.json"), level=19,
+                    max_ratio=r.DELTA_MAX_RATIO, upstream=None, substituter=[], trusted_key=[], tmp=d, jobs=2))
+        except r.Refused as e:
+            err = e
         finally:
-            r.dump_checked, r.realise_bases = saved
+            r.dump_checked, r.realise_bases, r.download_sizes = saved
+        self.last = (stdout.getvalue(), err)
         return json.load(open(os.path.join(art, "deltas.json"))), dumped, n, old_shell
 
     def test_deltas_on_the_assemble_host_read_the_new_nar_from_the_stage(self):
@@ -1054,13 +1071,84 @@ class Deltas(unittest.TestCase):
             self.assertEqual([(e["path"], e["base"]) for e in table["files"]], [(n["shell"], old_shell)])
             self.assertLess(table["files"][0]["file_size"], 2000)
             self.assertNotIn(n["shell"], dumped, "the new path was asked of a store that does not hold it")
+            self.assertEqual(self.last, ("", None), "a clean run warns or fails")
 
-    def test_a_new_nar_that_does_not_check_is_skipped_not_fatal(self):
+    def test_a_staged_nar_that_does_not_check_fails_the_step(self):
+        # the merged stage is broken: publish would refuse it, so assemble stops here, with the table written
         with tempfile.TemporaryDirectory() as d:
             table, _, n, _ = self.deltas_on_a_host_without_the_release(d, corrupt=True)
+            out, err = self.last
+            self.assertIsInstance(err, r.StageBroken)
+            self.assertEqual(err.exit_code, 3)
             self.assertEqual(table["files"], [])
-            self.assertEqual([s["path"] for s in table["skipped"]], [n["shell"]])
+            self.assertEqual([(s["path"], s["reason"]) for s in table["skipped"]], [(n["shell"], "stage-nar")])
             self.assertIn("no NAR of the new path", table["skipped"][0]["why"])
+            self.assertIn("::warning title=deltas::1 new paths have no delta because something failed: stage-nar 1",
+                          out)
+
+    def test_a_stage_nar_this_host_cannot_write_is_warned_not_fatal(self):
+        saved = r.nar_from_stage
+
+        def full(*a):
+            raise r.Refused("zstd -d: No space left on device")
+        r.nar_from_stage = full
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                table, _, n, _ = self.deltas_on_a_host_without_the_release(d)
+        finally:
+            r.nar_from_stage = saved
+        out, err = self.last
+        self.assertIsNone(err)
+        self.assertEqual([(s["path"], s["reason"]) for s in table["skipped"]], [(n["shell"], "local-nar")])
+        self.assertIn("something failed: local-nar 1", out)
+
+    def test_a_new_upstream_path_this_store_cannot_get_is_warned_not_fatal(self):
+        with tempfile.TemporaryDirectory() as d:
+            table, dumped, n, _ = self.deltas_on_a_host_without_the_release(d, upstream_new=True)
+            out, err = self.last
+            self.assertIsNone(err)
+            self.assertIn(n["shell"], dumped)
+            self.assertEqual([(s["path"], s["reason"]) for s in table["skipped"]], [(n["shell"], "store-nar")])
+            self.assertIn("::warning title=deltas::1 new paths have no delta because something failed: store-nar 1",
+                          out)
+
+    def test_main_exits_3_on_a_broken_stage_and_1_on_a_refusal(self):
+        saved = r.cmd_check_stage
+        try:
+            for exc, code in ((r.StageBroken("broken"), 3), (r.Refused("no"), 1)):
+                def boom(a, exc=exc):
+                    raise exc
+                r.cmd_check_stage = boom
+                with self.subTest(code=code):
+                    self.assertEqual(r.main(["check-stage", "--artifact", "x", "--plan", "y"]), code)
+        finally:
+            r.cmd_check_stage = saved
+
+    def test_a_delta_still_unreachable_after_its_tries_ships_without_it(self):
+        # the fallback for an asset that never answers: publish goes on to the manifest without that delta
+        class GH:
+            def put_assets(self, release, files):
+                return {n: f"https://github.test/o/n/releases/download/{release}/{n}" for n in files}, len(files)
+
+        a, b = "a" * 52 + ".delta", "b" * 52 + ".delta"
+        entries = [{"path": sp(1, "rime-shell"), "name": a}, {"path": sp(2, "rimed"), "name": b}]
+        saved = r.http_reachable
+
+        def reachable(url):
+            if url.endswith(a):
+                raise r.Refused(f"{url}: no answer after 4 tries")
+            return 200
+
+        r.http_reachable = reachable
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                os.makedirs(os.path.join(d, "deltas"))
+                for n in (a, b):
+                    open(os.path.join(d, "deltas", n), "w").write(n)
+                out = r.publish_deltas(GH(), "2026.12.15", d, entries)
+        finally:
+            r.http_reachable = saved
+        self.assertEqual([(e["path"], e["file"]) for e in out], [(sp(2, "rimed"), "2026.12.15/" + b)])
 
     def test_bound_deltas_are_listed_and_validate(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1509,6 +1597,25 @@ class Matrix(unittest.TestCase):
             with self.assertRaisesRegex(r.Refused, "stage different bytes under one NAR name"):
                 self.merge(t, arts)
 
+    def test_merge_refuses_a_narinfo_url_outside_the_stage(self):
+        with tempfile.TemporaryDirectory() as t:
+            arts, _, n = self.stage_three(t)
+            open(os.path.join(t, "escaped.txt"), "w").write("outside")
+            f = os.path.join(arts[1], "cache", os.path.basename(n["top_a"])[:32] + ".narinfo")
+            text = open(f).read()
+            open(f, "w").write(text.replace("URL: " + r.parse_narinfo(text)["URL"], "URL: ../../../escaped.txt"))
+            with self.assertRaisesRegex(r.Refused, "leg-plain stage .*URL '../../../escaped.txt' is not a staged NAR"):
+                self.merge(t, arts)
+            self.assertFalse(os.path.exists(os.path.join(t, "merged")), "merge wrote before it refused")
+
+    def test_merge_refuses_a_malformed_narinfo(self):
+        with tempfile.TemporaryDirectory() as t:
+            arts, _, n = self.stage_three(t)
+            f = os.path.join(arts[2], "cache", os.path.basename(n["glue"])[:32] + ".narinfo")
+            open(f, "a").write("no separator on this line\n")
+            with self.assertRaisesRegex(r.Refused, "leg-gaming stage .*malformed narinfo line"):
+                self.merge(t, arts)
+
     def test_deltas_take_a_new_nar_from_the_stage(self):
         nar = b"nix-archive-1 the new path's NAR" * 50
         with tempfile.TemporaryDirectory() as t:
@@ -1525,8 +1632,30 @@ class Matrix(unittest.TestCase):
                                  len(nar))
             with self.assertRaisesRegex(r.Refused, "not the NAR closure.json names"):
                 r.nar_from_stage(t, ni, dest, want, len(nar) + 1)
-            with self.assertRaisesRegex(r.Refused, "Compression 'xz'"):
+            with self.assertRaisesRegex(r.StageNarBroken, "Compression 'xz'"):
                 r.nar_from_stage(t, dict(ni, Compression="xz"), dest, want, len(nar))
+            with self.assertRaisesRegex(r.StageNarBroken, "not in the stage"):
+                r.nar_from_stage(t, dict(ni, URL="nar/" + "6" * 52 + ".nar.zst"), dest, want, len(nar))
+
+    def test_a_stage_nar_is_broken_only_when_the_stage_is_at_fault(self):
+        nar = b"nix-archive-1 the new path's NAR" * 50
+        with tempfile.TemporaryDirectory() as t:
+            os.makedirs(os.path.join(t, "cache", "nar"))
+            z = os.path.join(t, "cache", "nar", "5" * 52 + ".nar.zst")
+            subprocess.run(["zstd", "-q", "-19", "-o", z], input=nar, check=True)
+            ni = {"URL": "nar/" + "5" * 52 + ".nar.zst", "Compression": "zstd"}
+            want = "sha256-" + base64.b64encode(hashlib.sha256(nar).digest()).decode()
+            for wrong in (lambda: r.nar_from_stage(t, ni, os.path.join(t, "a"), want, len(nar) + 1),
+                          lambda: r.nar_from_stage(t, ni, os.path.join(t, "b"), "sha256-" + "A" * 43 + "=", len(nar))):
+                self.assertRaises(r.StageNarBroken, wrong)
+            # this host cannot write the NAR (ENOSPC): zstd fails, the source is fine, the stage is not blamed
+            if os.path.exists("/dev/full"):
+                with self.assertRaises(r.Refused) as cm:
+                    r.nar_from_stage(t, ni, "/dev/full", want, len(nar))
+                self.assertNotIsInstance(cm.exception, r.StageNarBroken)
+            # a source that is not valid zstd is the stage's fault
+            open(z, "wb").write(b"not zstd at all")
+            self.assertRaises(r.StageNarBroken, lambda: r.nar_from_stage(t, ni, os.path.join(t, "c"), want, len(nar)))
 
     def test_merge_refuses_a_variant_twice_and_a_path_nobody_staged(self):
         with tempfile.TemporaryDirectory() as t:
@@ -1855,6 +1984,273 @@ class HttpRetry(unittest.TestCase):
         with self.assertRaisesRegex(r.Refused, "timed out .asked 5 times."):
             self.run_with([urllib.error.URLError("timed out")] * r.HTTP_TRIES, lambda: r.http_status("https://x/y"))
         self.assertEqual(self.run_with([503] * r.HTTP_TRIES, lambda: r.http_status("https://x/y")), (503, 5))
+
+
+class GitHubRateLimit(unittest.TestCase):
+    """GitHub answers a rate limit with 403 or 429; _req waits as told and asks again, a bounded time in all. A 403
+    that names no rate limit is a real refusal and is returned at once."""
+
+    def req(self, answers, method="GET", body=None):
+        import io
+        import urllib.error
+        import urllib.request
+        seen, slept = [], []
+
+        class Resp:
+            status = 200
+
+            def read(self):
+                return b'{"ok": true}'
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def urlopen(req, timeout=None):
+            seen.append(req)
+            a = answers.pop(0)
+            if a == 200:
+                return Resp()
+            code, headers, text = a
+            raise urllib.error.HTTPError("u", code, "x", headers, io.BytesIO(text.encode()))
+        saved = (urllib.request.urlopen, r.time.sleep)
+        urllib.request.urlopen, r.time.sleep = urlopen, slept.append
+        try:
+            gh = r.GitHub("o/n", "t", api="https://api.x", uploads="https://up.x")
+            return gh._req(method, "https://api.x/repos/o/n/releases", body), len(seen), slept
+        finally:
+            urllib.request.urlopen, r.time.sleep = saved
+
+    def test_a_secondary_limit_with_retry_after_waits_that_long(self):
+        got, n, slept = self.req([(403, {"Retry-After": "7"}, '{"message": "You have exceeded a secondary rate limit"}'),
+                                  200])
+        self.assertEqual((got, n, slept), ((200, {"ok": True}), 2, [7]))
+
+    def test_a_429_upload_is_asked_again_with_its_body(self):
+        import io
+        f = io.BytesIO(b"nar bytes")
+        got, n, slept = self.req([(429, {"retry-after": "3"}, "slow down"), 200], method="POST", body=f)
+        self.assertEqual((got[0], n, slept), (200, 2, [3]))
+
+    def test_an_exhausted_primary_limit_waits_until_its_reset(self):
+        import time as t
+        reset = str(int(t.time()) + 42)
+        got, n, slept = self.req([(403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": reset},
+                                   '{"message": "API rate limit exceeded"}'), 200])
+        self.assertEqual((got[0], n), (200, 2))
+        self.assertTrue(40 <= slept[0] <= 44, slept)
+
+    def test_a_secondary_limit_without_headers_backs_off_from_a_minute(self):
+        msg = '{"message": "You have exceeded a secondary rate limit. Please wait a few minutes."}'
+        got, n, slept = self.req([(403, {}, msg), (403, {}, msg), 200])
+        self.assertEqual((got[0], n, slept), (200, 3, [60, 120]))
+
+    def test_a_permission_403_is_not_asked_again(self):
+        got, n, slept = self.req([(403, {"x-ratelimit-remaining": "4999"},
+                                   '{"message": "Resource not accessible by integration"}')])
+        self.assertEqual((got[0], n, slept), (403, 1, []))
+
+    def test_the_rate_limit_waits_are_bounded(self):
+        many = [(429, {"Retry-After": str(r.RATE_LIMIT_MAX_WAIT)}, "")] * 20
+        got, n, slept = self.req(many)
+        self.assertEqual(got[0], 429)
+        self.assertLessEqual(sum(slept), r.RATE_LIMIT_BUDGET)
+        self.assertEqual(n, r.RATE_LIMIT_BUDGET // r.RATE_LIMIT_MAX_WAIT + 1)
+
+    def test_a_wait_longer_than_the_cap_is_cut_to_it(self):
+        self.assertEqual(r.rate_limit_wait(429, {"Retry-After": "86400"}, b"", 0), r.RATE_LIMIT_MAX_WAIT)
+        self.assertIsNone(r.rate_limit_wait(404, {"Retry-After": "5"}, b"", 0))
+
+
+class PublicCheckPace(unittest.TestCase):
+    """check_public_github at the size of 16 variants: what it asks of Pages and github.com while Pages deploys."""
+
+    RIME = 1990  # Rime-built paths of dry run 3 (16 variants)
+
+    def run_check(self, served_at, partial_at=None, wait=1800):
+        paths = [f"/nix/store/{i:032x}-p{i}" for i in range(self.RIME)]
+        clo = {"paths": {p: {"nar_hash": "sha256-" + "A" * 43 + "=", "nar_size": 10, "references": []}
+                         for p in paths}}
+        # two paths per NAR file: identical contents share one name
+        url = {p: f"https://github.com/o/n/releases/download/r/{i // 2:052d}.nar.zst" for i, p in enumerate(paths)}
+        clock, asked, heads, conns, slept = [0.0], [], [], set(), []
+
+        def path_info(ps, store=None, recursive=False, connections=None):
+            asked.extend(ps)
+            conns.add(connections)
+            half = set(paths[: len(paths) // 2])
+            def served(p):
+                return clock[0] >= served_at or (partial_at is not None and clock[0] >= partial_at and p in half)
+            return {p: ({"nar_hash": clo["paths"][p]["nar_hash"], "nar_size": 10, "references": [],
+                         "file_size": 9, "url": url[p], "signatures": []} if served(p) else None) for p in ps}
+
+        def sleep(t):
+            slept.append(t)
+            clock[0] += t
+        saved = (r.nix_path_info, r.http_get, r.http_reachable, r.verify_served_signatures, r.time.sleep, r.time.time)
+        r.nix_path_info, r.http_get = path_info, (lambda u: r.GH_CACHE_INFO.encode())
+        r.http_reachable = lambda u: heads.append(u) or 200
+        r.verify_served_signatures = lambda *a: None
+        r.time.sleep, r.time.time = sleep, (lambda: clock[0])
+        self.counts = (asked, slept)
+        try:
+            sizes = r.check_public_github(clo, {"rime": paths, "upstream": []}, "https://cache.x", ["k:x"], None, None,
+                                          wait=wait)
+        finally:
+            (r.nix_path_info, r.http_get, r.http_reachable, r.verify_served_signatures, r.time.sleep,
+             r.time.time) = saved
+        return sizes, asked, heads, conns, slept
+
+    def test_a_slow_deploy_costs_one_narinfo_per_pass(self):
+        sizes, asked, heads, conns, slept = self.run_check(served_at=600)
+        self.assertEqual(len(sizes), self.RIME)
+        passes = len(slept)
+        self.assertEqual(slept[:5], [20, 40, 80, 120, 120])
+        # first pass: every path; each later pass: one path, then (once served) the rest
+        self.assertLessEqual(len(asked), 2 * self.RIME + passes, f"{len(asked)} narinfo requests in {passes} passes")
+        self.assertEqual(conns, {r.PAGES_CONNECTIONS})
+        self.assertLessEqual(r.PAGES_CONNECTIONS, 8)
+        self.assertEqual(len(heads), self.RIME // 2, "one HEAD per NAR file, not per path")
+
+    def test_a_path_once_served_is_not_asked_again(self):
+        sizes, asked, _, _, slept = self.run_check(served_at=300, partial_at=0)
+        self.assertEqual(len(sizes), self.RIME)
+        half = self.RIME // 2
+        self.assertLessEqual(len(asked), self.RIME + half + len(slept))
+
+    def test_a_deploy_never_served_ends_at_the_wait(self):
+        with self.assertRaisesRegex(r.Refused, "no narinfo at"):
+            self.run_check(served_at=10 ** 9, wait=1800)
+        asked, slept = self.counts
+        self.assertGreaterEqual(sum(slept), 1800)
+        self.assertLessEqual(sum(slept), 1800 + r.PAGES_RETRY_MAX)
+        self.assertEqual(len(asked), self.RIME + len(slept), "a pass while Pages lags asks one narinfo")
+
+
+class SourceAncestry(unittest.TestCase):
+    """publish never moves a channel to older source by accident: its rime-os and rime-shell commits must be what the
+    channel offers or descend from it, shown by a full git history; --allow-older-source is the rollback."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = os.path.join(self.tmp.name, "repo")
+        env = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null")
+        self.env = env
+
+        def git(*args, cwd=None):
+            # no background maintenance: `git commit` would otherwise detach `git maintenance run --auto`, whose
+            # orphans nobody reaps in the Nix sandbox (release-unit hit the container's 2048-pid limit with them)
+            return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+                                   "-c", "init.defaultBranch=main", "-c", "maintenance.auto=false", "-c", "gc.auto=0",
+                                   *args], cwd=cwd or self.repo, env=env, check=True,
+                                  capture_output=True).stdout.decode().strip()
+        os.makedirs(self.repo)
+        git("init", "-q")
+        commits = []
+        for i in range(3):
+            git("commit", "-q", "--allow-empty", "-m", f"c{i}")
+            commits.append(git("rev-parse", "HEAD"))
+        self.c0, self.c1, self.c2 = commits
+        git("checkout", "-q", "-b", "side", self.c0)
+        git("commit", "-q", "--allow-empty", "-m", "side")
+        self.side = git("rev-parse", "HEAD")
+        git("checkout", "-q", "main")
+        self.shallow = os.path.join(self.tmp.name, "shallow")
+        git("clone", "-q", "--depth", "1", "--branch", "main", "file://" + self.repo, self.shallow, cwd=self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_a_descendant_or_the_same_commit_passes(self):
+        self.assertIsNone(r.source_problem(self.repo, self.c0, self.c2))
+        self.assertIsNone(r.source_problem(self.repo, self.c2, self.c2))
+        self.assertIsNone(r.source_problem(None, self.c2, self.c2), "the same commit needs no history")
+
+    def test_an_older_or_unrelated_commit_is_refused(self):
+        self.assertIn("does not descend", r.source_problem(self.repo, self.c2, self.c0))
+        self.assertIn("does not descend", r.source_problem(self.repo, self.c1, self.side))
+        self.assertIn("is not in the history", r.source_problem(self.repo, "e" * 40, self.c2))
+
+    def test_what_cannot_show_ancestry_is_refused(self):
+        self.assertIn("shallow", r.source_problem(self.shallow, self.c1, self.c2))
+        self.assertIn("is not in", r.source_problem(self.repo, self.c0, "f" * 40))
+        self.assertIn("no history", r.source_problem(None, self.c0, self.c2))
+        self.assertIn("not a git repository", r.source_problem(self.tmp.name, self.c0, self.c2))
+
+    def ns(self, os_sha, shell_sha, **k):
+        import types
+        return types.SimpleNamespace(rime_os=os_sha, rime_shell=shell_sha, channel="edge", **k)
+
+    def prev(self, os_sha, shell_sha):
+        return {"release": "2026.12.15", "source": {"rime_os": os_sha, "rime_shell": shell_sha}}
+
+    def test_the_shell_is_checked_too(self):
+        # same rime-os, older rime-shell: a re-run of failed jobs keeps its old shell SHA
+        with self.assertRaisesRegex(r.Refused, "rime-shell .*does not descend.*--shell-history"):
+            r.refuse_older_source(self.ns(self.c2, self.c0, os_history=self.repo, shell_history=self.repo),
+                                  self.prev(self.c2, self.c2))
+        r.refuse_older_source(self.ns(self.c2, self.c2, os_history=None, shell_history=self.repo),
+                              self.prev(self.c2, self.c1))
+
+    def test_the_rollback_override_is_explicit(self):
+        older = self.ns(self.c0, self.c0, os_history=self.repo, shell_history=self.repo)
+        with self.assertRaisesRegex(r.Refused, "edge is left as it is.*--allow-older-source"):
+            r.refuse_older_source(older, self.prev(self.c2, self.c2))
+        older.allow_older_source = True
+        r.refuse_older_source(older, self.prev(self.c2, self.c2))
+        r.refuse_older_source(self.ns(self.c0, self.c0), None)  # nothing offered yet: nothing to compare
+
+    def test_publish_refuses_older_source_before_it_uploads_or_names_a_release(self):
+        calls = []
+        a = self.ns(self.c0, self.c0, os_history=self.repo, shell_history=self.repo, nixpkgs="0" * 40,
+                    repo="localhost:5000/rime", plain_http=True, cosign="cosign", out=os.path.join(self.tmp.name, "o"),
+                    plan=os.path.join(self.tmp.name, "plan.json"), allow_test_variants=False, artifact="art",
+                    cache_pubkey=[KEY], signer=None, release=None, backend="github")
+        json.dump({"variants": {}}, open(a.plan, "w"))
+
+        class Reg:
+            def __init__(self, *x, **k):
+                pass
+
+            def tag_state(self, tag):
+                return None
+        names = ("Registry", "load_artifact", "refuse_unpublishable", "refuse_non_redistributable",
+                 "refuse_incomplete", "live_channels", "next_release_id", "gh_fill", "fill")
+        saved = {k: getattr(r, k) for k in names}
+        r.Registry = Reg
+        r.load_artifact = lambda art: ({"paths": {}}, {})
+        r.refuse_unpublishable = r.refuse_non_redistributable = r.refuse_incomplete = lambda *x: None
+        r.live_channels = lambda reg, a, signers: (None, {"edge": self.prev(self.c2, self.c2)}, {})
+        r.next_release_id = lambda *x: calls.append("release id") or "2026.12.16"
+        r.gh_fill = r.fill = lambda *x, **k: calls.append("upload")
+        try:
+            with self.assertRaisesRegex(r.Refused, "rime-os .*does not descend"):
+                r.cmd_publish(a)
+        finally:
+            for k, v in saved.items():
+                setattr(r, k, v)
+        self.assertEqual(calls, [])
+
+    def test_a_resumed_release_of_older_source_is_not_offered(self):
+        res = PublishResume("test_a_released_pair_is_left_alone")
+        res.setUp()
+        try:
+            res.a.os_history = res.a.shell_history = self.repo
+            res.a.rime_os, res.a.rime_shell = self.c0, self.c0
+            tag = f"nix-{self.c0}-{self.c0}"
+            offered = res.manifest("2026.12.13", ["plain", "plain-gaming"])
+            offered["source"].update(rime_os=self.c2, rime_shell=self.c2)
+            res.channels(res.put("sha-new", offered), "2026.12.13")
+            mine = res.manifest("2026.12.14", ["plain", "plain-gaming"])
+            mine["source"].update(rime_os=self.c0, rime_shell=self.c0)
+            res.put(tag, mine)
+            with self.assertRaisesRegex(r.Refused, "does not descend"):
+                r.cmd_publish(res.a)
+            self.assertEqual(res.pushed, [])
+        finally:
+            res.tearDown()
 
 
 if __name__ == "__main__":
