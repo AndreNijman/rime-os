@@ -6,6 +6,12 @@
 # timer reads that record, `rime-migrate recover` removes what such a start
 # made, as its rollback would have, when the start never wrote the NixOS boot
 # entry. With no record, or a finished or rolled-back one, it changes nothing.
+#
+# The automatic fallback: when Rime OS on NixOS did not start well twice, GRUB
+# starts this system again (EFI/rime/boot.env on the ESP says `fellback`), and
+# at that boot recover takes the move back (`rime migrate undo`), keeping
+# NixOS's subvolumes if anything may have written them, so this system updates
+# again with nobody doing anything.
 
 [Unit]
 Description=Roll back a move to Rime OS on NixOS that stopped half way

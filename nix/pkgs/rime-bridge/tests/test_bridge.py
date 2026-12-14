@@ -11,6 +11,7 @@ import copy
 import importlib.machinery
 import importlib.util
 import os
+import pathlib
 import shutil
 import struct
 import subprocess
@@ -743,6 +744,43 @@ class Containment(unittest.TestCase):
         block = "### BEGIN rime-boot ###\nsource $prefix/rime-nixos.cfg\n### END rime-boot ###\n"
         self.assertEqual(B.custom_outside_block(user + block), B.custom_outside_block(user))
         self.assertNotEqual(B.custom_outside_block(user + "set timeout=0\n" + block), B.custom_outside_block(user))
+
+    def test_the_fallback_blocks_are_ours_too(self):
+        user = "if true; then echo user; fi\n"
+        armed = B.custom_with_fallback(user)
+        self.assertEqual(B.custom_outside_block(armed), B.custom_outside_block(user))
+        self.assertNotEqual(B.custom_outside_block(armed.replace("set timeout=5", "set timeout=0")),
+                            B.custom_outside_block(user) + "x")
+        self.assertNotEqual(B.custom_outside_block(armed + "set timeout=0\n"), B.custom_outside_block(user))
+
+    def test_the_fallback_count_is_the_one_esp_file_the_move_writes(self):
+        d = tempfile.mkdtemp()
+        saved = B.lsblk, B.Mounts, B.deployment_dirs
+        try:
+            os.makedirs(os.path.join(d, "boot", "grub2"))
+            os.makedirs(os.path.join(d, "esp", "EFI", "fedora"))
+            pathlib.Path(d, "esp", "EFI", "fedora", "grub.cfg").write_text("c")
+
+            class M:
+                def ro(self, dev, fstype, *opts):
+                    return os.path.join(d, "esp")
+
+                def close(self):
+                    pass
+            B.Mounts = M
+            B.lsblk = lambda: [{"name": "/dev/vda2", "parttype": B.ESP_TYPE, "fstype": "vfat"}]
+            B.deployment_dirs = lambda top: []
+            facts = {"boot": {"kind": "top-level-dir"}}
+            before = B.containment_snapshot(d, facts)
+            os.makedirs(os.path.join(d, "esp", "EFI", "rime"))
+            pathlib.Path(d, "esp", "EFI", "rime", "boot.env").write_bytes(B.envblock({"rime_move": "armed"}))
+            self.assertEqual(B.containment_diff(before, B.containment_snapshot(d, facts)), {})
+            pathlib.Path(d, "esp", "EFI", "rime", "other.efi").write_bytes(b"x")
+            self.assertEqual(B.containment_diff(before, B.containment_snapshot(d, facts)),
+                             {"esp:/dev/vda2": ["EFI/rime/other.efi"]})
+        finally:
+            B.lsblk, B.Mounts, B.deployment_dirs = saved
+            shutil.rmtree(d)
 
 
 class LoadOption(unittest.TestCase):

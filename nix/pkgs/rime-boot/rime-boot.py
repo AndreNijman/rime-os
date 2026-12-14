@@ -40,8 +40,11 @@ GRUB was loaded from (EFI/rime/boot.env, a GRUB environment block: GRUB can writ
 clears it on every start before booting; `rime-boot mark-good` (rime-boot-good.service, once the system reached
 multi-user.target and the greeter) sets it again. A start that never gets there leaves it cleared, so the next
 start shows the menu. Every failure (no flag file, GRUB cannot write it, no ESP found, an entry for another system
-in custom.cfg) ends in the menu being shown. There is no boot counting (no automatic fallback): bootupd's static
-GRUB config has no counting scripts. See nix/pkgs/rime-boot/README.md.
+in custom.cfg) ends in the menu being shown. This hook counts no starts between NixOS generations: bootupd's static
+GRUB config has no counting scripts. The one count is the bridge's, for a machine moved from bootc: blocks of its own
+around this hook's include block in custom.cfg, kept byte for byte by custom_cfg(), read this flag to decide whether
+NixOS ever started well (files/system/libexec/rime-migrate, "The automatic fallback"). See
+nix/pkgs/rime-boot/README.md.
 
 `rime-boot mark-good` finds the ESP by the LoaderDevicePartUUID EFI variable (the Boot Loader Interface; Fedora's
 GRUB sets it to the partition it was loaded from, the same device as GRUB's $cmdpath), mounts it in the unit's

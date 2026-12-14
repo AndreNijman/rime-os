@@ -1089,6 +1089,18 @@ def evaluate(facts, backup=None):
     if t in ACCEPTED:
         ok, why = chain_ok(facts)
         (notes if ok else refusals).append(why if ok else ("boot-chain-unverified", why))
+        le = facts.get("loader_esp")  # live mode only: the ESP the automatic fallback is armed on (B1)
+        if le is not None:
+            esp = next((e for e in facts.get("esps", []) if le.get("partuuid") and e.get("partuuid") == le["partuuid"]),
+                       None)
+            if esp is None:
+                refusals.append(("fallback-unavailable", "the boot loader did not say which ESP it started from (no "
+                                 "LoaderDevicePartUUID, or no ESP with that PARTUUID), so the automatic fallback to "
+                                 "this system cannot be armed: update bootc first, or reinstall"))
+            elif is_windows_esp(esp):
+                refusals.append(("fallback-windows-esp", f"the boot loader starts from {esp['device']}, which holds "
+                                 "Windows Boot Manager; Rime never writes Windows' ESP, so the automatic fallback to "
+                                 "this system cannot be armed: reinstall Rime OS with its own ESP"))
         b = facts.get("boot") or {}
         if b.get("kind") == "partition":
             # The installer's LUKS layout (installer/rime-install): /boot is ext4 on its own partition. start records
@@ -1248,6 +1260,8 @@ def gather(a):
         facts["existing_subvols"] = existing_subvols(facts["root"]["device"])
         if facts.get("var_fsroot") and isinstance(facts.get("home"), dict):
             facts["home"].update(home_in_top_level(facts["root"]["device"], facts["var_fsroot"]))
+    if not a.disk:
+        facts["loader_esp"] = {"partuuid": loader_partuuid()}
     if getattr(a, "backup", None):
         facts["backup"] = backup_facts(a.backup)
     return facts
@@ -1646,9 +1660,12 @@ def tree_sums(base, rels=None):
 
 
 def custom_outside_block(text):
-    """sha256 of custom.cfg without the boot hook's own block: everything else in it belongs to the user."""
-    return hashlib.sha256(re.sub(r"### BEGIN rime-boot.*?### END rime-boot ###\n?", "", text,
-                                 flags=re.S).encode()).hexdigest()
+    """sha256 of custom.cfg without the boot hook's own block and the fallback's two blocks: everything else in it
+    belongs to the user."""
+    text = re.sub(r"### BEGIN rime-boot.*?### END rime-boot ###\n?", "", text, flags=re.S)
+    text = re.sub(r"### BEGIN rime-migrate-fallback(-apply)? ###.*?### END rime-migrate-fallback(-apply)? ###\n?", "",
+                  text, flags=re.S)
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def containment_diff(before, after):
@@ -1673,7 +1690,10 @@ def containment_snapshot(top, facts):
         for d in lsblk():
             if d["parttype"] == ESP_TYPE and d.get("fstype") == "vfat":
                 p = m.ro(d["name"], "vfat")
-                snap["esp:" + d["name"]] = tree_sums(p) if p else None
+                # EFI/rime/boot.env is the one file the move writes on an ESP (the fallback's count); GRUB and
+                # rime-boot write it at every start from then on
+                snap["esp:" + d["name"]] = ({k: v for k, v in tree_sums(p).items() if k.lower() != "efi/rime/boot.env"}
+                                            if p else None)
     finally:
         m.close()
     return snap
@@ -2290,6 +2310,30 @@ def cmd_start(a):
         state["boot_table"] = boot_table(facts)
         write_boot_table(ht, state["boot_table"])
         chroot(t, f"{man['toplevel']}/sw/bin/rime-hostlayer", "host", "validate", "--file", "/var/lib/rime/host.toml")
+        step("arm the fallback")
+        # Before the commit point (rime-nixos.cfg): every state in which GRUB can boot NixOS has the fallback armed.
+        esp = loader_esp()
+        if esp is None:
+            raise Failed("the boot loader did not say which ESP it started from (no LoaderDevicePartUUID, or no ESP "
+                         "with that PARTUUID): the automatic fallback cannot be armed")
+        state["fallback_esp"] = {"device": esp["name"], "partuuid": esp["partuuid"]}
+        boot_env_set(esp, {MOVE_VAR: "armed", "rime_boot_ok": "0"})
+        state["fallback"] = "armed"
+        save()
+        cpath = os.path.join(bdir, "grub2/custom.cfg")
+        new_custom = custom_with_fallback(old_custom)
+        with open(cpath + ".rime-start", "w") as f:
+            f.write(new_custom)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(cpath + ".rime-start", cpath)
+        dfd = os.open(os.path.dirname(cpath), os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+        print(f"fallback armed: {esp['name']} EFI/rime/boot.env {MOVE_VAR}=armed; custom.cfg has the fallback blocks",
+              flush=True)
         step("first activation and boot entry")
         open(os.path.join(t, "etc/NIXOS"), "a").close()
         if os.path.lexists(os.path.join(t, "etc/mtab")):
@@ -2337,6 +2381,259 @@ UNDO_SUBVOLS = SUBVOLS + ("@pre-nixos",)  # the restore point goes last: until t
 HOOK_BEGIN = "### BEGIN rime-boot"   # rime-boot.py BLOCK_BEGIN starts with this
 HOOK_END = "### END rime-boot ###"  # rime-boot.py BLOCK_END
 UNDONE = "undone by `rime migrate undo`"
+FELL_BACK_KEPT = ("taken back after the boot loader's fallback; NixOS's subvolumes were kept because something may "
+                  "have written them")
+# What a take-back after GRUB's fallback does not refuse over: each of these only protects or enables the deletion of
+# NixOS's subvolumes, so the fallback takes the move back and keeps them instead (cmd_undo, B1).
+KEEP_ON_FALLBACK = ("nixos-used", "home-changed-since-move", "home-unreadable", "subvolume-in-use", "mounts-unreadable",
+                    "subvolumes-unlisted")
+
+# ── The automatic fallback (B1) ────────────────────────────────────────────────────────────────────────────────────
+# Until Rime OS on NixOS has started well once, GRUB counts its starts and, after FALLBACK_TRIES that did not get
+# there, boots the system this machine ran before the move again; `recover` (rime-migrate-recover.service, at that
+# boot) then takes the move back, so the machine keeps updating with nobody doing anything.
+#
+# "Started well" is rime-boot's own flag: `rime-boot mark-good` (rime-boot-good.service, once NixOS reached
+# multi-user.target and the greeter) sets rime_boot_ok=1 in EFI/rime/boot.env on the ESP GRUB was loaded from. That
+# is a GRUB environment block, which GRUB can write on FAT (not on btrfs). The count lives beside it (rime_move):
+#   armed -> tried1 -> tried2 -> fellback   (a start of either system counts: the block runs before the menu)
+#   any of armed/tried1/tried2 with rime_boot_ok=1 -> blessed (final: the block does nothing from then on)
+# `start` arms it before its commit point and writes custom.cfg as FALLBACK_BLOCK, rime-boot's include block (inert
+# until rime-nixos.cfg exists), FALLBACK_APPLY_BLOCK: rime-boot replaces its block in place and keeps the rest byte for
+# byte, so the order holds for every later `switch-to-configuration`. A missing or unreadable boot.env, or one that
+# GRUB cannot write, leaves NixOS the default (the behaviour before this existed); no state but `fellback` ever puts
+# the old system back.
+LOADER_GUID = "4a67b082-0a4c-41cf-b6c7-440b29bb8c4f"  # the Boot Loader Interface's vendor GUID (rime-boot.py's)
+BOOT_ENV_REL = ("EFI", "rime", "boot.env")           # rime-boot.py GOOD_ENV_REL
+ENVBLK_HEADER = "# GRUB Environment Block\n"
+ENVBLK_SIZE = 1024
+MOVE_VAR = "rime_move"
+FALLBACK_TRIES = 2
+INCLUDE_BLOCK = (  # rime-boot.py INCLUDE_BLOCK, byte for byte (tests/rime-migrate/test_bridge_d2.py compares them)
+    "### BEGIN rime-boot (written by rime-boot; do not edit inside this block) ###\n"
+    "if [ -f ${prefix}/rime-nixos.cfg ]; then\n"
+    "  source ${prefix}/rime-nixos.cfg\n"
+    "fi\n"
+    "### END rime-boot ###\n"
+)
+FB_BEGIN = "### BEGIN rime-migrate-fallback ###"
+FB_END = "### END rime-migrate-fallback ###"
+FB_APPLY_BEGIN = "### BEGIN rime-migrate-fallback-apply ###"
+FB_APPLY_END = "### END rime-migrate-fallback-apply ###"
+FALLBACK_BLOCK = FB_BEGIN + r"""
+# Rime OS: written by `rime migrate start` (the move to Rime OS on NixOS); do not edit inside this block.
+# Until Rime OS on NixOS has started well once, each start is counted in EFI/rime/boot.env on this ESP; after two
+# that did not get there, the system from before the move is the default again (the block after rime-boot's), and
+# `rime migrate recover` takes the move back at that start.
+set rime_move_back=
+set rime_move_default="${default}"
+set rime_move_esp=
+regexp --set=1:rime_move_esp '^(\([^)]+\))/' "${cmdpath}"
+if [ -z "${rime_move_esp}" ]; then
+  regexp --set=1:rime_move_esp '^(\([^)]+\))/' "${fw_path}"
+fi
+if [ -n "${rime_move_esp}" ]; then
+  if [ -f ${rime_move_esp}/EFI/rime/boot.env ]; then
+    set rime_move=
+    set rime_boot_ok=
+    load_env --file ${rime_move_esp}/EFI/rime/boot.env rime_move rime_boot_ok
+    set rime_move_next=
+    if [ "${rime_move}" = "armed" ]; then
+      set rime_move_next=tried1
+    elif [ "${rime_move}" = "tried1" ]; then
+      set rime_move_next=tried2
+    elif [ "${rime_move}" = "tried2" ]; then
+      set rime_move_next=fellback
+    elif [ "${rime_move}" = "fellback" ]; then
+      set rime_move_back=1
+    fi
+    if [ -n "${rime_move_next}" ]; then
+      if [ "${rime_boot_ok}" = "1" ]; then
+        set rime_move_next=blessed
+      fi
+      set rime_move="${rime_move_next}"
+      if save_env --file ${rime_move_esp}/EFI/rime/boot.env rime_move; then
+        if [ "${rime_move}" = "fellback" ]; then
+          set rime_move_back=1
+        fi
+      fi
+    fi
+  fi
+fi
+""" + FB_END + "\n"
+FALLBACK_APPLY_BLOCK = FB_APPLY_BEGIN + r"""
+# Rime OS: the rime-migrate-fallback block above decided; this puts the old system back as the default.
+if [ "${rime_move_back}" = "1" ]; then
+  if [ -n "${rime_move_default}" ]; then
+    set default="${rime_move_default}"
+  else
+    set default=0
+  fi
+  set timeout_style=menu
+  set timeout=5
+fi
+""" + FB_APPLY_END + "\n"
+
+
+def envblock(values):
+    """A GRUB environment block (grub-editenv's format; rime-boot.py's envblock): header, name=value lines, '#' to
+    1024 bytes."""
+    body = ENVBLK_HEADER + "".join(f"{k}={v}\n" for k, v in values.items())
+    if len(body) > ENVBLK_SIZE:
+        raise Failed("GRUB environment block too large")
+    return (body + "#" * (ENVBLK_SIZE - len(body))).encode()
+
+
+def parse_envblock(data):
+    """{name: value} of a GRUB environment block, or None when DATA is not one (rime-boot.py's parse_envblock)."""
+    if data is None or len(data) != ENVBLK_SIZE or not data.startswith(ENVBLK_HEADER.encode()):
+        return None
+    out = {}
+    for line in data[len(ENVBLK_HEADER):].decode("utf-8", "replace").split("\n"):
+        if line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        out[k] = v
+    return out
+
+
+def loader_partuuid():
+    """LoaderDevicePartUUID (lower case), the partition GRUB was started from, or None when the loader did not set
+    it."""
+    try:
+        with open(os.path.join(EFIVARS, f"LoaderDevicePartUUID-{LOADER_GUID}"), "rb") as f:
+            raw = f.read()
+    except OSError:
+        return None
+    uuid = raw[4:].decode("utf-16-le", "replace").rstrip("\0").strip().lower()
+    return uuid if re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", uuid) else None
+
+
+def loader_esp():
+    """The ESP GRUB was started from (LoaderDevicePartUUID, which Fedora's GRUB sets; the same partition as GRUB's
+    $cmdpath/$fw_path), as an lsblk device, or None when the loader did not say or no ESP has that PARTUUID."""
+    uuid = loader_partuuid()
+    if uuid is None:
+        return None
+    for d in lsblk():
+        if d.get("partuuid") == uuid and d.get("parttype") == ESP_TYPE and d.get("fstype") == "vfat":
+            return d
+    return None
+
+
+def boot_env_read(dev):
+    """{name: value} of DEV's EFI/rime/boot.env, read through a read-only mount; None when there is none or it is not
+    a GRUB environment block."""
+    m = Mounts()
+    try:
+        p = m.ro(dev["name"], "vfat")
+        if not p:
+            return None
+        q = find_ci(p, "/".join(BOOT_ENV_REL))
+        if not q:
+            return None
+        with open(q, "rb") as f:
+            return parse_envblock(f.read())
+    finally:
+        m.close()
+
+
+def boot_env_set(dev, values):
+    """Set VALUES in DEV's EFI/rime/boot.env, keeping its other names: an existing block is rewritten in place (as
+    GRUB's save_env does, so GRUB and rime-boot keep finding the same 1024 bytes), a missing or damaged one is made
+    whole; fsynced and read back. Never writes an ESP that holds Windows Boot Manager. Returns the block's values."""
+    where = os.path.join(RUN_DIR, "esp")
+    os.makedirs(where, exist_ok=True)
+    run(["mount", "-t", "vfat", "-o", "rw,nodev,nosuid,noexec", dev["name"], where])
+    try:
+        if find_ci(where, "EFI/Microsoft/Boot/bootmgfw.efi"):
+            raise Failed(f"{dev['name']} holds Windows Boot Manager: Rime never writes Windows' ESP, so the automatic "
+                         "fallback cannot be armed")
+        d = os.path.join(where, *BOOT_ENV_REL[:-1])
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, BOOT_ENV_REL[-1])
+        try:
+            with open(path, "rb") as f:
+                old = parse_envblock(f.read())
+        except FileNotFoundError:
+            old = None
+        new_values = {**(old or {}), **values}
+        new = envblock(new_values)
+        if old is not None:
+            with open(path, "r+b") as f:
+                f.write(new)
+                f.flush()
+                os.fsync(f.fileno())
+        else:
+            with open(path + ".tmp", "wb") as f:
+                f.write(new)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(path + ".tmp", path)
+        dfd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+        with open(path, "rb") as f:
+            if f.read() != new:
+                raise Failed(f"{dev['name']} EFI/rime/boot.env: read back, it is not what was written")
+        return new_values
+    finally:
+        run(["umount", where], check=False)
+
+
+def block_spans(text, begin, end):
+    """[(start, end)] of every whole-line block from a BEGIN line through its END line in TEXT. A BEGIN with no END,
+    an END with no BEGIN or a nested marker raises Refused: nothing is taken out of a file that cannot be read
+    exactly."""
+    spans, pos, cur = [], 0, None
+    for ln in text.splitlines(keepends=True):
+        bare = ln.rstrip("\n")
+        if bare == begin:
+            if cur is not None:
+                raise Refused("fallback-block-unclear", f"custom.cfg: two {begin!r} lines with no END between them")
+            cur = pos
+        elif bare == end:
+            if cur is None:
+                raise Refused("fallback-block-unclear", f"custom.cfg: {end!r} with no BEGIN")
+            spans.append((cur, pos + len(ln)))
+            cur = None
+        pos += len(ln)
+    if cur is not None:
+        raise Refused("fallback-block-unclear", f"custom.cfg: {begin!r} with no END")
+    return spans
+
+
+def without_fallback_blocks(text):
+    """TEXT without the fallback's two blocks (everything else byte for byte)."""
+    spans = sorted(block_spans(text, FB_BEGIN, FB_END) + block_spans(text, FB_APPLY_BEGIN, FB_APPLY_END))
+    out, last = [], 0
+    for a, b in spans:
+        out.append(text[last:a])
+        last = b
+    out.append(text[last:])
+    return "".join(out)
+
+
+def custom_with_fallback(old):
+    """custom.cfg for start, before its commit point: the old file (any earlier fallback blocks out) then the
+    fallback block, rime-boot's include block and the apply block. Refused when it already has a rime-boot block."""
+    base = without_fallback_blocks(old or "")
+    if hook_block_span(base) is not None:
+        raise Refused("boot-hook-present", "custom.cfg already has a rime-boot block: a NixOS entry is already there")
+    sep = "" if base == "" or base.endswith("\n") else "\n"
+    return base + sep + FALLBACK_BLOCK + INCLUDE_BLOCK + FALLBACK_APPLY_BLOCK
+
+
+def fallback_state():
+    """rime_move in the boot loader's ESP's boot.env ("fellback" = GRUB put the old system back), or None when it
+    cannot be read."""
+    dev = loader_esp()
+    if dev is None:
+        return None
+    values = boot_env_read(dev)
+    return (values or {}).get(MOVE_VAR)
 
 
 def write_record(rec):
@@ -2481,8 +2778,10 @@ def undo_boot_hook(bdir):
     p = os.path.join(bdir, "grub2/custom.cfg")
     old = read_whole(p)
     span = hook_block_span(old) if old is not None else None
-    if span:
-        new = old[:span[0]] + old[span[1]:]
+    fb = old is not None and without_fallback_blocks(old) != old
+    if span or fb:
+        new = old[:span[0]] + old[span[1]:] if span else old
+        new = without_fallback_blocks(new)
         for path, text in ((p + ".pre-undo", old), (p + ".rime-undo", new)):
             with open(path, "w") as f:
                 f.write(text)
@@ -2492,7 +2791,7 @@ def undo_boot_hook(bdir):
         if read_whole(p) != new:
             raise Failed(f"{p}: read back, it is not the old file without the rime-boot block "
                          f"(the old file is {p}.pre-undo)")
-        removed.append("custom.cfg rime-boot block")
+        removed.append("custom.cfg rime-boot block" + (" and the fallback blocks" if fb else ""))
     menu = os.path.join(bdir, "grub2/rime-nixos.cfg")
     if os.path.lexists(menu):
         os.unlink(menu)
@@ -2549,6 +2848,7 @@ def cmd_undo(a):
     why = undo_record_refusal(rec)
     if why:
         raise Refused(*why)
+    fallback = getattr(a, "fallback", False)  # recover, at the boot GRUB's fallback started (B1)
     facts = undo_facts()
     if facts.get("mode") != "live":
         raise Refused("not-live", "undo runs on the booted bootc system only")
@@ -2600,6 +2900,17 @@ def cmd_undo(a):
                 hook_block_span(read_whole(os.path.join(bdir, "grub2/custom.cfg")) or "")
             except Refused as e:
                 refusals.append((e.name, str(e)))
+        kept, kept_why = [], []
+        if fallback:
+            # Rime OS on NixOS did not start well twice and the boot loader put this system back. Undo's data
+            # refusals protect what NixOS may have written; here they decide only whether its subvolumes are deleted:
+            # the move is taken back either way (the old system is what runs, so it must update), and anything NixOS
+            # wrote stays where it is.
+            kept_why = [(n, t) for n, t in refusals if n in KEEP_ON_FALLBACK]
+            if kept_why:
+                refusals = [(n, t) for n, t in refusals if n not in KEEP_ON_FALLBACK]
+                kept = targets if targets is not None else [s for s in UNDO_SUBVOLS if "/" not in s]
+                targets = []
         if refusals:
             for name, text in refusals:
                 print(f"REFUSED [{name}] {text}")
@@ -2610,7 +2921,11 @@ def cmd_undo(a):
         print(f"undo of the move finished {rec['done']}:")
         print(f"  boot: the NixOS entry out of {bdir}/grub2 (custom.cfg's rime-boot block, rime-nixos.cfg) and "
               f"{bdir}/rime/nixos; the ostree entries and custom.cfg's other blocks stay")
-        print("  delete: " + (", ".join(targets) or "nothing (already gone)"))
+        if kept:
+            print("  keep: " + ", ".join(kept) + " (in the btrfs top level; delete them with `btrfs subvolume "
+                  "delete` once nothing in them is needed): " + "; ".join(f"[{n}] {t}" for n, t in kept_why))
+        else:
+            print("  delete: " + (", ".join(targets) or "nothing (already gone)"))
         label_text = "unchanged" if label_back is None else f"{ROOT_LABEL} -> {label_back or '(none)'}"
         print(f"  label: {label_text}")
         print(f"  old side: unmask {', '.join(rec.get('masked', [])) or 'nothing'}; start its update timers")
@@ -2629,6 +2944,10 @@ def cmd_undo(a):
 
         rec.setdefault("steps", [])
         rec.setdefault("undo_started", datetime.datetime.now(datetime.timezone.utc).isoformat())
+        if fallback:
+            rec["fallback"] = "fellback"
+        if kept:
+            rec["fallback_kept"] = {"subvolumes": kept, "why": [[n, t] for n, t in kept_why]}
         # The record keeps `done` until the very end: an undo that stops half way still reads as moved (every bootc
         # verb refused) and `undo` continues it; each step below is idempotent.
         step("undo")
@@ -2657,18 +2976,23 @@ def cmd_undo(a):
         rec["undone"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
         rec["done_before_undo"] = rec["done"]
         rec["done"] = None
-        rec["failed"] = UNDONE
+        rec["failed"] = FELL_BACK_KEPT if kept else UNDONE
         step("rolled back")
         # The timers start only now: one that fires at once (rime-update-check's OnBootSec passed long ago) must read
-        # a record that no longer says moved, or its check is refused and the unit left failed.
-        bad = start_old_timers(rec)
+        # a record that no longer says moved, or its check is refused and the unit left failed. From recover
+        # (rime-migrate-recover.service, ordered before rime-update-check.timer) the start is queued, never waited for.
+        bad = start_old_timers(rec, block=not fallback)
         if bad:
             save()
             print(f"{PROG}: undone, but {', '.join(bad)} did not start: run `sudo systemctl start {' '.join(bad)}` "
                   "(they are enabled, so the next boot starts them too)", file=sys.stderr)
             return EXIT_FAILED
-        print("undone: the old system is as it was before the move; `rime update` works again. The disk space comes "
-              "back over the next minutes (btrfs frees deleted subvolumes in the background)")
+        if kept:
+            print("taken back: the old system is as it was before the move and `rime update` works again; "
+                  f"{', '.join(kept)} stay in the btrfs top level with whatever NixOS wrote in them")
+        else:
+            print("undone: the old system is as it was before the move; `rime update` works again. The disk space "
+                  "comes back over the next minutes (btrfs frees deleted subvolumes in the background)")
         return EXIT_OK
     finally:
         run(["umount", top], check=False)
@@ -2686,17 +3010,27 @@ def cmd_recover(a):
         raise Refused("start-record-unreadable", f"{os.path.join(STATE, 'state.json')} cannot be read "
                       f"({rec['unreadable']}); nothing was changed")
     steps = rec.get("steps") if isinstance(rec.get("steps"), list) else []
-    if rec.get("done") is not None or ("failed" in rec and steps and steps[-1] == "rolled back"):
-        print("recover: the last start finished or rolled itself back; nothing to recover")
+    if "failed" in rec and steps and steps[-1] == "rolled back":
+        print("recover: the last start rolled itself back; nothing to recover")
         return EXIT_OK
+    # GRUB's fallback (B1): only a start that armed it is asked, and only `fellback` (two starts of NixOS that never
+    # got to rime-boot mark-good, then GRUB put this system back) changes anything.
+    fell = rec.get("fallback") is not None and fallback_state() == "fellback"
+    if rec.get("done") is not None:
+        if not fell:
+            print("recover: the last start finished; nothing to recover")
+            return EXIT_OK
+        print(f"recover: Rime OS on NixOS did not start well in {FALLBACK_TRIES} starts, so the boot loader started "
+              "this system again; taking the move back (`rime migrate undo`)", flush=True)
+        return cmd_undo(argparse.Namespace(yes=True, fallback=True))
     lock = start_lock()  # a start that is RUNNING holds it: never roll back under a live start
     try:
-        return recover_unfinished(rec, steps)
+        return recover_unfinished(rec, steps, fell)
     finally:
         lock.close()
 
 
-def recover_unfinished(rec, steps):
+def recover_unfinished(rec, steps, fell=False):
     facts = undo_facts()
     if facts.get("mode") != "live":
         raise Refused("not-live", "recover runs on the booted bootc system only")
@@ -2711,7 +3045,16 @@ def recover_unfinished(rec, steps):
             raise Refused("boot-unmounted", "/boot is not mounted: recover cannot tell whether the start wrote its "
                           "boot entry; nothing was changed")
         custom = read_whole(os.path.join(bdir, "grub2/custom.cfg"))
-        if hook_block_span(custom or "") or os.path.lexists(os.path.join(bdir, "grub2/rime-nixos.cfg")):
+        block = hook_block_span(custom or "")
+        # The commit point is the menu file. A start that armed the fallback writes rime-boot's include block itself
+        # before it (inert without the menu file); an older start's block came with the menu file, so it counts.
+        committed = os.path.lexists(os.path.join(bdir, "grub2/rime-nixos.cfg")) or (block and "fallback" not in rec)
+        if committed and fell:
+            print("recover: the start wrote the NixOS boot entry, but Rime OS on NixOS did not start well in "
+                  f"{FALLBACK_TRIES} starts and the boot loader started this system again: rolling the start back",
+                  flush=True)
+            rec["fallback"] = "fellback"
+        elif committed:
             raise Refused("committed", "the start wrote the NixOS boot entry before it stopped, so the move is past "
                           f"its commit point (last step {steps[-1] if steps else 'none'!r}); nothing was removed. "
                           "Choose Rime OS on NixOS in the boot menu")

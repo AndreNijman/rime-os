@@ -531,6 +531,31 @@ class Download(Base):
         with open(self.m.START_RECORD, "w") as f:
             json.dump({"failed": "stopped without finishing", "steps": ["old side", "recover", "rolled back"]}, f)
 
+    def fell_back(self, attempt):
+        """GRUB's fallback put the old system back and recover/undo took the move back (B1)."""
+        os.makedirs(self.m.ATTEMPT_DIR, exist_ok=True)
+        with open(os.path.join(self.m.ATTEMPT_DIR, "attempt.json"), "w") as f:
+            json.dump({"payload": f"reg.test/rime/payload@{self.reg.digest}", **attempt}, f)
+        os.makedirs(os.path.dirname(self.m.START_RECORD), exist_ok=True)
+        with open(self.m.START_RECORD, "w") as f:
+            json.dump({"failed": "undone", "fallback": "fellback", "done": None,
+                       "steps": ["first activation and boot entry", "undo", "rolled back"]}, f)
+
+    def test_a_move_the_fallback_took_back_is_never_retried(self):
+        # a cut past the commit point leaves the attempt `starting` (one try); a finished move leaves it `installed`:
+        # either way, a system that did not start is not installed again
+        for attempt in ({"result": "starting", "tries": 1}, {"result": "installed"}):
+            self.gate()
+            self.fell_back(attempt)
+            started = self.spy_start()
+            self.assertEqual(self.run_move(), self.m.EXIT_FAILED, self.out)
+            self.assertEqual(started, [], attempt)
+            self.assertIn("did not start on this computer", self.out)
+            self.assertEqual((self.attempt()["result"], self.attempt()["name"]), ("failed", "nixos-did-not-start"))
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(self.m.main(["status"]), self.m.EXIT_REFUSED)
+            self.assertIn("did not start on this computer", out.getvalue())
+
     def test_the_attempt_is_on_disk_before_start_runs(self):
         # the file AND its directory are fsynced, so the rename survives a power cut
         synced = []

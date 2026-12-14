@@ -906,7 +906,7 @@ class StartRecord(unittest.TestCase):
 
     NAMES = ("gather", "PAYLOAD_KEY_FILE", "mount", "run", "STATE", "RUN_DIR", "wait_units", "do_backup",
              "mask_old_side", "unmask_old_side", "fsck_gate", "containment_snapshot", "carry_preview", "boot_had",
-             "undo_boot", "test_restore_point", "chroot", "first_activation")
+             "undo_boot", "test_restore_point", "chroot", "first_activation", "loader_esp", "boot_env_set")
 
     def setUp(self):
         self.d = tempfile.mkdtemp()
@@ -1057,6 +1057,60 @@ class StartRecord(unittest.TestCase):
         checks = [i for i, c in enumerate(chroots) if c[:2] == (f"{man['toplevel']}/sw/bin/sh", "-c")]
         self.assertEqual(len(checks), 1)
         self.assertLess(sets[0], checks[0], "the check ran before the system was installed")
+
+    def to_the_boot_entry(self):
+        """A start that gets to `switch-to-configuration boot`, with /boot a directory of the btrfs top level in this
+        test's own tree (never this machine's /boot)."""
+        self.no_backup()
+        B.test_restore_point = lambda *a: {"sampled": 0}
+        self.facts["boot"] = {**self.facts["boot"], "kind": "top-level-dir", "mounted": True}
+        g = os.path.join(B.RUN_DIR, "top", "boot", "grub2")
+        os.makedirs(g)
+        self.old_custom = "menuentry 'Windows' {\n  chainloader /EFI/Microsoft/Boot/bootmgfw.efi\n}\n"
+        pathlib.Path(g, "custom.cfg").write_text(self.old_custom)
+        self.assertTrue(g.startswith(self.d))
+        B.undo_boot = self.saved["undo_boot"]   # the real rollback of the boot side, on this test's tree
+        B.first_activation = lambda *a, **k: B.subprocess.CompletedProcess(a, 0, "", "")
+        self.armed = []
+        B.loader_esp = lambda: {"name": "/dev/vda1", "partuuid": "11111111-2222-3333-4444-555555555555"}
+        B.boot_env_set = lambda dev, values: self.armed.append((dev["name"], dict(values))) or values
+        return g
+
+    def test_start_arms_the_fallback_before_its_commit_point(self):
+        g = self.to_the_boot_entry()
+        seen = {}
+
+        def chroot(t, *cmd, **kw):
+            if cmd and cmd[0].endswith("/bin/switch-to-configuration"):
+                # the commit point: by now GRUB's count is armed and custom.cfg holds the blocks around the include
+                seen["armed"] = list(self.armed)
+                seen["custom"] = pathlib.Path(g, "custom.cfg").read_text()
+                seen["record"] = self.record()
+                raise B.Failed("TEST stop at switch-to-configuration")
+            return B.subprocess.CompletedProcess(cmd, 0, "", "")
+        B.chroot = chroot
+        with self.assertRaises(B.Failed):
+            self.start()
+        self.assertEqual(seen["armed"], [("/dev/vda1", {B.MOVE_VAR: "armed", "rime_boot_ok": "0"})])
+        self.assertEqual(seen["custom"], self.old_custom + B.FALLBACK_BLOCK + B.INCLUDE_BLOCK + B.FALLBACK_APPLY_BLOCK)
+        self.assertEqual(seen["record"]["fallback"], "armed")
+        self.assertEqual(seen["record"]["steps"][-2:], ["arm the fallback", "first activation and boot entry"])
+        # the start's own rollback puts custom.cfg back as it was
+        self.assertEqual(pathlib.Path(g, "custom.cfg").read_text(), self.old_custom)
+        self.assertEqual(self.record()["steps"][-1], "rolled back")
+
+    def test_a_loader_that_names_no_esp_rolls_back_before_the_commit_point(self):
+        g = self.to_the_boot_entry()
+        B.loader_esp = lambda: None
+        B.chroot = lambda t, *cmd, **kw: (self.fail("switch-to-configuration ran without a fallback")
+                                          if cmd and cmd[0].endswith("/bin/switch-to-configuration")
+                                          else B.subprocess.CompletedProcess(cmd, 0, "", ""))
+        with self.assertRaises(B.Failed) as e:
+            self.start()
+        self.assertIn("fallback cannot be armed", str(e.exception))
+        self.assertEqual(self.armed, [])
+        self.assertEqual(pathlib.Path(g, "custom.cfg").read_text(), self.old_custom)
+        self.assertEqual(self.record()["steps"][-2:], ["arm the fallback", "rolled back"])
 
     def test_start_without_backup_tests_the_snapshot_as_its_restore_point(self):
         # No drive: start goes on with no backup step; the read-only @pre-nixos snapshot is restore-tested right after
@@ -2082,6 +2136,258 @@ class Recover(unittest.TestCase):
             self.recover()
         self.assertEqual(e.exception.name, "subvolume-in-use")
         self.assertEqual(self.deleted(), [])
+
+
+
+def rime_boot_module():
+    """nix/pkgs/rime-boot/rime-boot.py, found upward from this file (the repository copy and the Nix package's copy sit
+    at different depths), or None when this tree does not carry it."""
+    d = os.path.dirname(os.path.abspath(__file__))
+    for _ in range(6):
+        cand = os.path.join(d, "nix", "pkgs", "rime-boot", "rime-boot.py")
+        if os.path.isfile(cand):
+            loader = importlib.machinery.SourceFileLoader("rime_boot_for_bridge_tests", cand)
+            spec = importlib.util.spec_from_loader("rime_boot_for_bridge_tests", loader)
+            mod = importlib.util.module_from_spec(spec)
+            loader.exec_module(mod)
+            return mod
+        d = os.path.dirname(d)
+    return None
+
+
+class Fallback(unittest.TestCase):
+    """B1, the automatic fallback: start arms it before its commit point (EFI/rime/boot.env on the boot loader's ESP and
+    custom.cfg's fallback blocks around rime-boot's include block); GRUB counts NixOS starts that never got to
+    rime-boot mark-good and puts the old system back after two; recover, at that boot, takes the move back. The GRUB
+    side runs only in firmware (nix/probe/ovmf/bridge/sunset-drive.py, scenario first-boot-fails); here: the files,
+    the order rime-boot keeps, and what recover and undo do with the state."""
+
+    NAMES = Undo.NAMES + ("fallback_state", "loader_esp", "boot_env_set", "cmd_undo")
+    SB, HOOK, SUBS = Undo.SB, Undo.HOOK, Undo.SUBS
+    tearDown, fake_run, write_record, record, deleted = (Undo.tearDown, Undo.fake_run, Undo.write_record,
+                                                         Undo.record, Undo.deleted)
+
+    def setUp(self):
+        Undo.setUp(self)
+        self.g = os.path.join(self.top, "boot/grub2")
+        self.custom = self.user + B.FALLBACK_BLOCK + self.HOOK + B.FALLBACK_APPLY_BLOCK + "\n" + self.SB
+        pathlib.Path(self.g, "custom.cfg").write_text(self.custom)
+        self.rec["fallback"] = "armed"
+        self.write_record()
+        self.state = "fellback"
+        B.fallback_state = lambda: self.state
+
+    def recover(self):
+        a = B.argparse.Namespace(cmd="recover", disk=[], backup=None, payload=None)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = B.cmd_recover(a)
+        return rc, out.getvalue()
+
+    def test_the_include_block_is_rime_boots_byte_for_byte(self):
+        rb = rime_boot_module()
+        if rb is None:
+            self.skipTest("nix/pkgs/rime-boot/rime-boot.py is not in this tree")
+        self.assertEqual(B.INCLUDE_BLOCK, rb.INCLUDE_BLOCK)
+        self.assertEqual(B.INCLUDE_BLOCK, self.HOOK)
+        self.assertEqual(tuple(B.BOOT_ENV_REL), tuple(rb.GOOD_ENV_REL))
+        self.assertEqual(B.LOADER_GUID, rb.LOADER_GUID)
+        self.assertEqual(B.envblock({"a": "1"}), rb.envblock({"a": "1"}))
+
+    def test_rime_boot_keeps_the_fallback_blocks_around_its_own(self):
+        # every later switch-to-configuration rewrites custom.cfg: its block in place, the rest byte for byte, the
+        # Secure Boot block to the end; the fallback block must stay before it and the apply block after it
+        rb = rime_boot_module()
+        if rb is None:
+            self.skipTest("nix/pkgs/rime-boot/rime-boot.py is not in this tree")
+        for old in (None, "", self.user, self.user + "\n" + self.SB):
+            new = B.custom_with_fallback(old)
+            for sb in (False, True):
+                out = rb.custom_cfg(new, sb)
+                self.assertEqual(rb.custom_cfg(out, sb), out, "not a fixed point")
+                a, h, z = out.index(B.FB_BEGIN), out.index(self.HOOK), out.index(B.FB_APPLY_BEGIN)
+                self.assertLess(a, h)
+                self.assertLess(h, z)
+                self.assertEqual(out.count(self.HOOK), 1)
+                if sb:
+                    self.assertGreater(out.index(rb.SB_BEGIN), z, "the Secure Boot block is not last")
+                # the blocks hold no menu entry: rime-boot still hides the menu after a good start
+                self.assertEqual(rb.other_entries(out), bool(old and "menuentry" in old))
+
+    def test_start_refuses_to_write_over_an_existing_rime_boot_block(self):
+        with self.assertRaises(B.Refused) as e:
+            B.custom_with_fallback(self.user + self.HOOK)
+        self.assertEqual(e.exception.name, "boot-hook-present")
+
+    def test_the_boot_env_keeps_its_other_names_and_is_rewritten_in_place(self):
+        esp = os.path.join(B.RUN_DIR, "esp")
+        envdir = os.path.join(esp, "EFI", "rime")
+        os.makedirs(envdir)
+        old = B.envblock({"rime_boot_ok": "1", "other": "x"})
+        pathlib.Path(envdir, "boot.env").write_bytes(old)
+        ino = os.stat(os.path.join(envdir, "boot.env")).st_ino
+        got = B.boot_env_set({"name": "/dev/vda1"}, {B.MOVE_VAR: "armed", "rime_boot_ok": "0"})
+        self.assertEqual(got, {"rime_boot_ok": "0", "other": "x", B.MOVE_VAR: "armed"})
+        data = pathlib.Path(envdir, "boot.env").read_bytes()
+        self.assertEqual(len(data), B.ENVBLK_SIZE)
+        self.assertEqual(B.parse_envblock(data), got)
+        self.assertEqual(os.stat(os.path.join(envdir, "boot.env")).st_ino, ino, "not rewritten in place")
+        self.assertIn(["mount", "-t", "vfat", "-o", "rw,nodev,nosuid,noexec", "/dev/vda1", esp], self.calls)
+        self.assertIn(["umount", esp], self.calls)
+
+    def test_the_boot_env_is_never_written_on_windows_esp(self):
+        esp = os.path.join(B.RUN_DIR, "esp")
+        os.makedirs(os.path.join(esp, "EFI", "Microsoft", "Boot"))
+        pathlib.Path(esp, "EFI", "Microsoft", "Boot", "bootmgfw.efi").write_bytes(b"MZ")
+        with self.assertRaises(B.Failed):
+            B.boot_env_set({"name": "/dev/vda1"}, {B.MOVE_VAR: "armed"})
+        self.assertFalse(os.path.exists(os.path.join(esp, "EFI", "rime")))
+        self.assertIn(["umount", esp], self.calls)
+
+    def test_undo_takes_the_fallback_blocks_out_with_rime_boots(self):
+        removed = B.undo_boot_hook(os.path.join(self.top, "boot"))
+        self.assertEqual(pathlib.Path(self.g, "custom.cfg").read_text(), self.user + "\n" + self.SB)
+        self.assertIn("custom.cfg rime-boot block and the fallback blocks", removed)
+
+    def test_a_finished_move_grub_fell_back_from_is_taken_back_at_that_boot(self):
+        rc, out = self.recover()
+        self.assertEqual(rc, B.EXIT_OK, out)
+        rec = self.record()
+        self.assertIsNone(rec["done"])
+        self.assertEqual(rec["failed"], B.UNDONE)
+        self.assertEqual(rec["fallback"], "fellback")
+        self.assertEqual(rec["steps"][-2:], ["undo", "rolled back"])
+        self.assertIsNone(B.record_refusal(B.start_record()), "rime update is still refused")
+        self.assertEqual(pathlib.Path(self.g, "custom.cfg").read_text(), self.user + "\n" + self.SB)
+        self.assertFalse(os.path.lexists(os.path.join(self.g, "rime-nixos.cfg")))
+        for sub in ("@nixos", "@nix", "@home", "@pre-nixos"):
+            self.assertFalse(os.path.exists(os.path.join(self.top, sub)), sub)
+        # from the recover unit the timers are queued, never waited for (it is ordered before them)
+        self.assertIn(["systemctl", "start", "--no-block", "rime-update-check.timer"], self.calls)
+        self.assertNotIn(["systemctl", "start", "rime-update-check.timer"], self.calls)
+
+    def test_nothing_is_taken_back_until_grub_fell_back(self):
+        for state in ("armed", "tried1", "tried2", "blessed", None):
+            self.state = state
+            self.calls = []
+            rc, out = self.recover()
+            self.assertEqual(rc, B.EXIT_OK, out)
+            self.assertIn("nothing to recover", out)
+            self.assertEqual(self.deleted(), [], state)
+            self.assertEqual(pathlib.Path(self.g, "custom.cfg").read_text(), self.custom)
+            self.assertIsNotNone(self.record()["done"])
+
+    def test_a_record_that_never_armed_the_fallback_is_left_alone(self):
+        del self.rec["fallback"]
+        self.write_record()
+        rc, out = self.recover()
+        self.assertEqual(rc, B.EXIT_OK, out)
+        self.assertEqual(self.deleted(), [])
+        self.assertIsNotNone(self.record()["done"])
+
+    def test_a_used_nixos_is_taken_back_with_its_subvolumes_kept(self):
+        # NixOS reached multi-user.target (good-boots.json) but never rime-boot mark-good: undo would refuse, which
+        # left the old system booting with a record that refused every update. The fallback takes the move back and
+        # keeps what NixOS may have written.
+        nb = os.path.join(self.top, "@nixos/var/lib/rime/nixos-bridge")
+        os.makedirs(nb)
+        pathlib.Path(nb, "good-boots.json").write_text(json.dumps({"boots": ["2026-12-15T01:00:00Z"]}))
+        pathlib.Path(self.top, "@home/alex/notes.txt").write_text("written on NixOS\n")
+        rc, out = self.recover()
+        self.assertEqual(rc, B.EXIT_OK, out)
+        self.assertEqual(self.deleted(), [])
+        self.assertEqual(pathlib.Path(self.top, "@home/alex/notes.txt").read_text(), "written on NixOS\n")
+        rec = self.record()
+        self.assertEqual(rec["failed"], B.FELL_BACK_KEPT)
+        self.assertEqual(rec["steps"][-1], "rolled back")
+        self.assertIn("@home", rec["fallback_kept"]["subvolumes"])
+        self.assertEqual([n for n, _ in rec["fallback_kept"]["why"]], ["nixos-used"])
+        self.assertIsNone(B.record_refusal(B.start_record()), "rime update is still refused")
+        self.assertEqual(pathlib.Path(self.g, "custom.cfg").read_text(), self.user + "\n" + self.SB)
+        self.assertFalse(os.path.lexists(os.path.join(self.g, "rime-nixos.cfg")))
+        self.assertIn("keep: ", out)
+
+    def test_undo_by_hand_still_refuses_a_used_nixos(self):
+        # the keep is the fallback's alone: `rime migrate undo --yes` keeps refusing
+        nb = os.path.join(self.top, "@nixos/var/lib/rime/nixos-bridge")
+        os.makedirs(nb)
+        pathlib.Path(nb, "good-boots.json").write_text(json.dumps({"boots": ["2026-12-15T01:00:00Z"]}))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = B.cmd_undo(B.argparse.Namespace(yes=True))
+        self.assertEqual(rc, B.EXIT_REFUSED, out.getvalue())
+        self.assertIn("REFUSED [nixos-used]", out.getvalue())
+        self.assertIsNotNone(self.record()["done"])
+
+    def test_a_cut_during_the_fallback_take_back_continues_at_the_next_boot(self):
+        self.fail_delete = "@nix"
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(B.Failed):
+            self.recover()
+        rec = self.record()
+        self.assertIsNotNone(rec["done"], "it said rolled back before it was")
+        self.assertEqual(rec["fallback"], "fellback")
+        self.fail_delete, self.calls = None, []
+        rc, out = self.recover()   # GRUB has no fallback blocks now; boot.env still says fellback
+        self.assertEqual(rc, B.EXIT_OK, out)
+        self.assertIsNone(B.record_refusal(B.start_record()))
+        for sub in ("@nixos", "@nix", "@home", "@pre-nixos"):
+            self.assertFalse(os.path.exists(os.path.join(self.top, sub)), sub)
+
+    def check_refusals(self, loader, esps):
+        facts = {"loader_esp": {"partuuid": loader}, "esps": esps}
+        saved = B.classify, B.chain_ok
+        B.classify = lambda f: {"topology": "A"}
+        B.chain_ok = lambda f: (True, "chain ok")
+        try:
+            _, refusals, _ = B.evaluate(facts)
+        finally:
+            B.classify, B.chain_ok = saved
+        return [n for n, _ in refusals if n.startswith("fallback-")]
+
+    def test_check_refuses_a_machine_the_fallback_cannot_be_armed_on(self):
+        own = {"device": "/dev/vda1", "partuuid": "11111111-2222-3333-4444-555555555555", "dirs": ["fedora", "BOOT"]}
+        win = {"device": "/dev/vda2", "partuuid": "66666666-2222-3333-4444-555555555555",
+               "dirs": ["Microsoft", "fedora", "BOOT"]}
+        self.assertEqual(self.check_refusals(own["partuuid"], [own, win]), [])
+        self.assertEqual(self.check_refusals(None, [own]), ["fallback-unavailable"])
+        self.assertEqual(self.check_refusals("77777777-2222-3333-4444-555555555555", [own]), ["fallback-unavailable"])
+        self.assertEqual(self.check_refusals(win["partuuid"], [own, win]), ["fallback-windows-esp"])
+
+    def unfinished(self, menu):
+        self.rec["done"] = None
+        self.rec["steps"] = self.rec["steps"][:-2]   # stopped after its boot entry, before `done`
+        self.write_record()
+        if not menu:
+            os.unlink(os.path.join(self.g, "rime-nixos.cfg"))
+
+    def test_an_unfinished_start_past_its_commit_point_is_rolled_back_after_a_fallback(self):
+        self.unfinished(menu=True)
+        rc, out = self.recover()
+        self.assertEqual(rc, B.EXIT_OK, out)
+        rec = self.record()
+        self.assertEqual(rec["failed"], B.RECOVERED)
+        self.assertEqual(rec["fallback"], "fellback")
+        self.assertEqual(pathlib.Path(self.g, "custom.cfg").read_text(), self.user + "\n" + self.SB)
+        self.assertFalse(os.path.lexists(os.path.join(self.g, "rime-nixos.cfg")))
+        self.assertIsNone(B.record_refusal(B.start_record()))
+
+    def test_an_unfinished_start_past_its_commit_point_stays_without_a_fallback(self):
+        self.unfinished(menu=True)
+        for state in ("armed", "tried1", "tried2", "blessed", None):
+            self.state = state
+            with self.assertRaises(B.Refused) as e:
+                self.recover()
+            self.assertEqual(e.exception.name, "committed")
+            self.assertEqual(self.deleted(), [])
+
+    def test_the_include_block_alone_is_not_the_commit_point(self):
+        # a cut between custom.cfg's fallback blocks and rime-nixos.cfg: GRUB sources nothing new, so it rolls back
+        self.unfinished(menu=False)
+        self.state = "armed"
+        rc, out = self.recover()
+        self.assertEqual(rc, B.EXIT_OK, out)
+        self.assertEqual(pathlib.Path(self.g, "custom.cfg").read_text(), self.user + "\n" + self.SB)
+        self.assertEqual(self.record()["failed"], B.RECOVERED)
 
 
 if __name__ == "__main__":

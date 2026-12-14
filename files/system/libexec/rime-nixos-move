@@ -477,6 +477,9 @@ def cmd_status():
         print("this computer's move to Rime OS on NixOS has already started; restart into it")
         return EXIT_OFF
     att = read_attempt()
+    if fell_back(rec):
+        print(f"{FELL_BACK}; it is not retried on its own")
+        return EXIT_REFUSED
     if att.get("payload") == ref and att.get("result") == "failed":
         print(f"the move to Rime OS on NixOS failed here before and undid itself ({att.get('text')}); "
               "it is not retried on its own")
@@ -491,6 +494,16 @@ def cmd_status():
     print("the next `sudo rime update` moves this computer to Rime OS on NixOS (a download of about 4.5 GB, then "
           "a restart)")
     return EXIT_MOVED
+
+
+FELL_BACK = ("Rime OS on NixOS did not start on this computer, so the computer went back to this system by itself and "
+             "the move was taken back")
+
+
+def fell_back(rec):
+    """True when the bridge's record says GRUB's fallback put the old system back (rime-migrate recover/undo set
+    `fallback` to `fellback` when they take the move back after it)."""
+    return rec is not None and rolled_back(rec) and rec.get("fallback") == "fellback"
 
 
 def is_root():
@@ -512,6 +525,18 @@ def cmd_run():
         if rec is not None and not rolled_back(rec):
             return EXIT_OFF   # the guard in `rime` refuses the bootc verbs on such a record; nothing to start
         att = read_attempt()
+        if fell_back(rec):
+            # GRUB's fallback put this system back after Rime OS on NixOS did not start, and recover took the move
+            # back: the same payload would not start either. Never retried on its own, whatever the attempt says.
+            if att.get("result") != "failed":
+                write_attempt(ref, "failed", "nixos-did-not-start", FELL_BACK)
+            say(f"the move to Rime OS on NixOS: {FELL_BACK}.")
+            kept = (rec.get("fallback_kept") or {}).get("subvolumes") or []
+            if kept:
+                say(f"what Rime OS on NixOS may have written is kept in {', '.join(kept)} (the root filesystem's top "
+                    "level); `rime migrate undo` does not remove them, `btrfs subvolume delete` does")
+            say("it is not tried again on its own; this update keeps the current system up to date.")
+            return EXIT_FAILED
         if att.get("payload") == ref and att.get("result") == "failed":
             say("the move to Rime OS on NixOS failed on this computer before and undid itself:")
             say(f"  {att.get('text')}")

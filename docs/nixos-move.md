@@ -317,6 +317,38 @@ update runs as it always did, so a machine that cannot move keeps receiving
 updates. `rime update --check` prints the program's one-line answer. No timer
 or unit runs it: the move happens inside an update the owner started, and takes
 effect at the next restart.
+
+## When Rime OS on NixOS does not start
+
+`start` arms an automatic fallback before it writes the NixOS boot entry, and
+nothing has to be done at the machine for it to work:
+
+- It writes `EFI/rime/boot.env` on the ESP the boot loader started from (the
+  `LoaderDevicePartUUID` EFI variable), a GRUB environment block holding
+  `rime_move=armed` next to rime-boot's `rime_boot_ok`. It never writes an ESP
+  that holds Windows Boot Manager. `check` refuses a machine where this cannot
+  be done (`fallback-unavailable`, `fallback-windows-esp`), before anything is
+  downloaded.
+- It puts two blocks of its own in `/boot/grub2/custom.cfg`, one before
+  rime-boot's include block and one after it. Every GRUB start counts once:
+  `armed`, `tried1`, `tried2`, `fellback`. `rime-boot mark-good` runs once
+  NixOS has reached `multi-user.target` and the greeter, and the next start
+  then reads `blessed` and stops counting for good. NixOS gets two starts. At
+  the third, GRUB makes the bootc system the default again and shows the menu
+  for 5 seconds. A start of the old system, picked from the menu, counts too.
+- At that boot `rime-migrate-recover.service` takes the move back with
+  `rime migrate undo`. If NixOS reached `multi-user.target` or anything wrote
+  its home, undo by hand refuses. The fallback goes ahead anyway: it removes the
+  boot entry and the masks but keeps `@nixos`, `@nix`, `@home` and
+  `@pre-nixos`, records them in the start record (`fallback_kept`) and says
+  so. Either way the record reads rolled back, so `rime update` updates the
+  bootc system again. The automatic move does not retry that payload, and it
+  says why. A take-back that the power interrupts continues at the next boot.
+
+A power cut at any point before the commit point leaves the NixOS menu file
+unwritten, and recover rolls the start back as it always did. A cut after it
+is a start like any other, and it counts.
+
 ## Disk encryption docs
 
 `rime-luks-enroll --replace-recovery` is a NixOS-side change and does not ship
