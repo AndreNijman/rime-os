@@ -99,6 +99,8 @@
 // import ./gnome-unlock.nix { inherit pkgs self; }
 # desktop-lock-{gnome,kde,cosmic} (VM; docs/nixos/desktops.md §12.4, §12.5; + gnome .mutants)
 // import ./desktop-lock.nix { inherit pkgs self; }
+# greet-lock-edges{,-gnome,-kde,-cosmic} (VM: no light frame round the greeter and the lock; + .mutants.padding)
+// import ./greet-lock-edges.nix { inherit pkgs self; }
 # avahi-resolvconf (+ .mutants: no-ready-gate, unprivileged-cleanup; nix/modules/avahi-resolvconf.nix)
 // { avahi-resolvconf = import ./avahi-resolvconf.nix { inherit pkgs self; }; }
 # gnome-keyring-client-race (+ .mutants.unpatched; nix/modules/gnome-keyring-client-race.nix)
