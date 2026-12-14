@@ -197,6 +197,11 @@ open("mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))
   mutant "a stage NAR is used unchecked" 'raise Refused(f"{src}: not the NAR closure.json names")' 'pass'
   mutant "one path without its NAR ends every delta" \
     '                return None, f"no NAR of the new path: {e}"' '                raise'
+  mutant "merge links wherever a narinfo's URL points" \
+    'why = narinfo_binds(ni, p, clo["paths"][p]) or staged_nar_url_problem(ni)' 'why = narinfo_binds(ni, p, clo["paths"][p])'
+  mutant "a malformed narinfo in merge is a traceback" 'except ValueError as e:
+                raise Refused(f"{art} stage {f}: {e}")' 'except KeyError as e:
+                raise Refused(f"{art} stage {f}: {e}")'
   mutant "an unreachable delta's error rebinds the entry" "
         except Refused as err:
             code = str(err)" "

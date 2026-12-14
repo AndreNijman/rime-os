@@ -1535,6 +1535,25 @@ class Matrix(unittest.TestCase):
             with self.assertRaisesRegex(r.Refused, "stage different bytes under one NAR name"):
                 self.merge(t, arts)
 
+    def test_merge_refuses_a_narinfo_url_outside_the_stage(self):
+        with tempfile.TemporaryDirectory() as t:
+            arts, _, n = self.stage_three(t)
+            open(os.path.join(t, "escaped.txt"), "w").write("outside")
+            f = os.path.join(arts[1], "cache", os.path.basename(n["top_a"])[:32] + ".narinfo")
+            text = open(f).read()
+            open(f, "w").write(text.replace("URL: " + r.parse_narinfo(text)["URL"], "URL: ../../../escaped.txt"))
+            with self.assertRaisesRegex(r.Refused, "leg-plain stage .*URL '../../../escaped.txt' is not a staged NAR"):
+                self.merge(t, arts)
+            self.assertFalse(os.path.exists(os.path.join(t, "merged")), "merge wrote before it refused")
+
+    def test_merge_refuses_a_malformed_narinfo(self):
+        with tempfile.TemporaryDirectory() as t:
+            arts, _, n = self.stage_three(t)
+            f = os.path.join(arts[2], "cache", os.path.basename(n["glue"])[:32] + ".narinfo")
+            open(f, "a").write("no separator on this line\n")
+            with self.assertRaisesRegex(r.Refused, "leg-gaming stage .*malformed narinfo line"):
+                self.merge(t, arts)
+
     def test_deltas_take_a_new_nar_from_the_stage(self):
         nar = b"nix-archive-1 the new path's NAR" * 50
         with tempfile.TemporaryDirectory() as t:

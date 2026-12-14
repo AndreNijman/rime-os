@@ -868,6 +868,17 @@ def skipped_as_staged(clo, split, other):
     return held
 
 
+STAGED_NAR_URL_RE = re.compile(r"^nar/[0-9a-z]{52}\.nar(\.[a-z0-9]+)?$")
+
+
+def staged_nar_url_problem(ni):
+    """None if a staged narinfo's URL is nar/<nix32>.nar[.ext] (inside the stage's cache/), else the reason."""
+    url = ni.get("URL", "")
+    if not STAGED_NAR_URL_RE.match(url):
+        return f"URL {url!r} is not a staged NAR"
+    return None
+
+
 def load_stage(artifact):
     """closure.json, split.json and {path: (narinfo text, fields)} of the stage, bound to closure.json."""
     clo, split = load_artifact(artifact)
@@ -890,9 +901,9 @@ def load_stage(artifact):
         why = narinfo_binds(ni, p, clo["paths"][p])
         if why:
             raise Refused(f"stage {n}: {why}")
-        url = ni.get("URL", "")
-        if not re.match(r"^nar/[0-9a-z]{52}\.nar(\.[a-z0-9]+)?$", url):
-            raise Refused(f"stage {n}: URL {url!r} is not a staged NAR")
+        why = staged_nar_url_problem(ni)
+        if why:
+            raise Refused(f"stage {n}: {why}")
         staged[p] = (text, ni)
     lacking = [p for p in split["rime"] if p not in staged]
     if lacking:
@@ -1098,8 +1109,12 @@ def cmd_merge(a):
             if p is None:
                 raise Refused(f"{art} stages {f}, which is not one of its Rime-built paths")
             text = open(os.path.join(cache, f)).read()
-            ni = parse_narinfo(text)
-            why = narinfo_binds(ni, p, clo["paths"][p])
+            try:
+                ni = parse_narinfo(text)
+            except ValueError as e:
+                raise Refused(f"{art} stage {f}: {e}")
+            # The URL names the file merge links and later writes beside: only nar/<hash> inside the stage's cache.
+            why = narinfo_binds(ni, p, clo["paths"][p]) or staged_nar_url_problem(ni)
             if why:
                 raise Refused(f"{art} stage {f}: {why}")
             staged_in.setdefault(p, (art, text, ni))
