@@ -693,8 +693,32 @@ in
       # and one that does not finish stops plymouthd (SIGKILL, by its pid file: a stopped process ignores SIGTERM), so
       # the boot and the greeter go on without a splash. checks.desktop-plymouth-stuck freezes plymouthd to prove it.
       systemd.services.plymouth-read-write.serviceConfig = plymouthBounded "15s";
-      systemd.services.plymouth-quit.serviceConfig = plymouthBounded "15s";
       systemd.services.plymouth-quit-wait.serviceConfig = plymouthBounded "60s";
+      # Draw on the firmware framebuffer from the first frame. plymouthd otherwise ignores simpledrm until its
+      # DeviceTimeout (8 s) runs out, and no GPU driver is in the initrd (checks.kernel-boot-budget), so the splash
+      # waited for the GPU driver in the real root: on a laptop with amdgpu it never drew at all (plymouth.debug,
+      # "no displays available to show splash on", then quit 5 s later), and an encrypted disk's passphrase prompt
+      # was not drawn for the first 8 s. The firmware framebuffer is the panel's native mode on a UEFI laptop; on a
+      # 640x480, 800x600 or 1024x768 one plymouth still waits for the real driver (its drm plugin's own check).
+      boot.plymouth.extraConfig = "UseSimpledrm=1";
+      # The splash stays up while greetd starts and is handed to the login screen, never to the text console
+      # (files/system/libexec/rime-plymouth-handover): greetd no longer waits for plymouth-quit-wait; greetd's PAM
+      # session stack has plymouthd drop the display (below, after greetd has switched VT 1 to text mode, which the
+      # display could not show while plymouthd held it); plymouth-quit ends the splash, keeping its last frame,
+      # once the login screen has drawn. checks.seamless-boot samples the screen through all of it.
+      services.greetd.greeterManagesPlymouth = true;
+      systemd.services.plymouth-quit = {
+        after = [ "greetd.service" ];
+        serviceConfig = plymouthBounded "30s" // {
+          ExecStart = [ "" "${pkgs.rime.rime-libexec}/libexec/rime-plymouth-handover quit ${cfg.greeterUser}" ];
+        };
+      };
+      security.pam.services.greetd.rules.session.rime-plymouth-handover = {
+        order = config.security.pam.services.greetd.rules.session.login.order + 50;
+        control = "optional";
+        modulePath = "${pkgs.pam}/lib/security/pam_exec.so";
+        args = [ "quiet" "${pkgs.rime.rime-libexec}/libexec/rime-plymouth-handover" "deactivate" cfg.greeterUser ];
+      };
       # nixpkgs' plymouth has the bootc image's crash on hide (files/system/src/plymouth/README.md): when the initrd
       # draws on simpledrm and the real DRM device comes up without a usable display, the script plugin (the Rime
       # theme) keeps a freed keyboard and plymouthd segfaults hiding the splash. Same patch as Containerfile.core.

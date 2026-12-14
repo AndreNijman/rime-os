@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# rime-plymouth-handover: the boot splash is handed to the login screen, never to the text console
+# (files/system/libexec/rime-plymouth-handover says how). Runs the shipped script against a stand-in plymouthd (a
+# process whose comm is "plymouthd", named in a fixture pid file) and a stand-in `plymouth` client on PATH that
+# records what it was asked; then checks both editions wire it in.
+set -u
+cd "$(dirname "$0")/.." || exit 1
+S=files/system/libexec/rime-plymouth-handover
+pass=0; fail=0
+ok()  { pass=$((pass + 1)); echo "PASS  $1"; }
+bad() { fail=$((fail + 1)); echo "FAIL  $1"; }
+T="$(mktemp -d)"
+daemon=""
+cleanup() { [ -n "$daemon" ] && kill "$daemon" 2>/dev/null; rm -rf "$T"; }
+trap cleanup EXIT
+
+mkdir -p "$T/bin" "$T/run/user/$(id -u)"
+# the client: records its arguments; RIME_TEST_HANG makes it never answer
+cat > "$T/bin/plymouth" <<EOF
+#!/bin/sh
+echo "\$*" >> "$T/asked"
+[ -n "\${RIME_TEST_HANG:-}" ] && exec sleep 60
+exit 0
+EOF
+chmod +x "$T/bin/plymouth"
+ln -s "$(command -v sleep)" "$T/plymouthd"
+
+start_daemon() { "$T/plymouthd" 300 & daemon=$!; echo "$daemon" > "$T/pid"; }
+stop_daemon() { [ -n "$daemon" ] && kill "$daemon" 2>/dev/null; wait "$daemon" 2>/dev/null; daemon=""; }
+# run <args...>: prints "<rc> <elapsed tenths>"; the client's calls are in $T/asked
+run() {
+    local t0 t1 rc
+    : > "$T/asked"
+    t0=$(date +%s%N)
+    PATH="$T/bin:$PATH" RIME_PLYMOUTH_PIDFILE="$T/pid" RIME_USER_RUNTIME="$T/run/user" \
+        sh "$S" "$@" > "$T/out" 2>&1; rc=$?
+    t1=$(date +%s%N)
+    echo "$rc $(( (t1 - t0) / 100000000 ))"
+}
+me="$(id -un)"; marker="$T/run/user/$(id -u)/rime-greet-drawn"
+
+# a. no plymouthd: nothing to do, the client is never run.
+rm -f "$T/pid"
+read -r rc el <<<"$(run deactivate)"
+[ "$rc" = 0 ] && [ ! -s "$T/asked" ] && ok "deactivate with no splash: nothing asked, exit 0" || bad "deactivate with no splash: rc=$rc asked='$(cat "$T/asked")'"
+read -r rc el <<<"$(run quit "$me")"
+[ "$rc" = 0 ] && [ ! -s "$T/asked" ] && [ "$el" -le 3 ] && ok "quit with no splash: returns at once" || bad "quit with no splash: rc=$rc ${el}00 ms"
+
+# b. a stale pid file naming some other process is not a splash.
+sleep 300 & other=$!; echo "$other" > "$T/pid"
+read -r rc el <<<"$(run deactivate)"
+[ ! -s "$T/asked" ] && kill -0 "$other" 2>/dev/null && ok "a pid file naming another process is ignored" || bad "stale pid file acted on"
+kill "$other"; wait "$other" 2>/dev/null
+
+# c. deactivate asks plymouthd to drop the display; for the login screen's own session that is all.
+start_daemon
+read -r rc el <<<"$(PAM_USER=greetd run deactivate greetd)"
+[ "$rc" = 0 ] && [ "$(cat "$T/asked")" = "deactivate" ] && ok "deactivate asks 'plymouth deactivate'" || bad "deactivate asked '$(cat "$T/asked")' rc=$rc"
+# c2. a session greetd starts without the login screen (the Gaming Mode switch, an autologin): no greeter will say it
+#     has drawn, so the splash ends there, keeping its last frame, instead of plymouth-quit waiting 20 s.
+read -r rc el <<<"$(PAM_USER=someone run deactivate greetd)"
+[ "$rc" = 0 ] && [ "$(tr '\n' '|' < "$T/asked")" = "deactivate|quit --retain-splash|" ] \
+    && ok "a session without the login screen ends the splash at once, keeping its frame" \
+    || bad "direct session: asked '$(tr '\n' '|' < "$T/asked")'"
+
+# d. quit waits for the login screen to say it has drawn, then quits keeping the splash's last frame.
+rm -f "$marker"
+( sleep 0.6; : > "$marker" ) &
+read -r rc el <<<"$(run quit "$me")"; wait $!
+[ "$rc" = 0 ] && [ "$(cat "$T/asked")" = "quit --retain-splash" ] && [ "$el" -ge 5 ] && [ "$el" -le 20 ] \
+    && ok "quit waits for the greeter (${el}00 ms) and keeps the last frame (--retain-splash)" \
+    || bad "quit: rc=$rc ${el}00 ms asked '$(cat "$T/asked")'"
+
+# e. a login screen that never draws: the splash ends without --retain-splash after the bound, and says so.
+rm -f "$marker"
+read -r rc el <<<"$(RIME_HANDOVER_WAIT=1 run quit "$me")"
+[ "$rc" = 0 ] && [ "$(cat "$T/asked")" = "quit" ] && [ "$el" -ge 9 ] && [ "$el" -le 25 ] \
+    && ok "no greeter frame within the bound: plain quit after ${el}00 ms" || bad "no greeter: rc=$rc ${el}00 ms asked '$(cat "$T/asked")'"
+grep -q 'did not draw within 1 s' "$T/out" && ok "...and says why" || bad "no reason given: $(cat "$T/out")"
+
+# f. plymouthd goes away while quit waits: nothing more to do.
+( sleep 0.4; kill "$daemon" ) &
+read -r rc el <<<"$(RIME_HANDOVER_WAIT=5 run quit "$me")"; wait $!; wait "$daemon" 2>/dev/null; daemon=""
+[ "$rc" = 0 ] && [ ! -s "$T/asked" ] && [ "$el" -le 15 ] && ok "splash gone during the wait: returns without asking" || bad "splash gone: rc=$rc ${el}00 ms asked '$(cat "$T/asked")'"
+
+# g. a plymouthd that does not answer is stopped after 5 s, so the compositor can take the display.
+start_daemon
+read -r rc el <<<"$(RIME_TEST_HANG=1 run deactivate)"
+sleep 0.2
+if kill -0 "$daemon" 2>/dev/null; then bad "an unanswering plymouthd was left running"; stop_daemon
+else ok "an unanswering plymouthd is stopped after ${el}00 ms, exit $rc"; wait "$daemon" 2>/dev/null; daemon=""; fi
+[ "$el" -ge 45 ] && [ "$el" -le 70 ] && ok "...bounded at 5 s" || bad "bound: ${el}00 ms"
+
+# h. unknown verbs never fail a login.
+read -r rc el <<<"$(run bogus)"
+[ "$rc" = 0 ] && ok "an unknown verb exits 0" || bad "unknown verb: rc=$rc"
+
+# i. the NixOS edition wires it in: simpledrm from the first frame, greetd not after plymouth-quit-wait, plymouthd
+#    deactivated from greetd's PAM session stack, plymouth-quit running the handover.
+D=nix/modules/desktop.nix
+grep -q 'boot.plymouth.extraConfig = "UseSimpledrm=1";' "$D" && ok "NixOS: plymouthd draws on simpledrm from the start" || bad "NixOS: UseSimpledrm missing"
+grep -q 'services.greetd.greeterManagesPlymouth = true;' "$D" && ok "NixOS: greetd does not wait for plymouth-quit-wait" || bad "NixOS: greetd still after plymouth-quit-wait"
+grep -q 'libexec/rime-plymouth-handover quit ${cfg.greeterUser}' "$D" && ok "NixOS: plymouth-quit runs the handover" || bad "NixOS: plymouth-quit not wired"
+grep -q 'rules.session.rime-plymouth-handover' "$D" && grep -q '"deactivate" cfg.greeterUser \]' "$D" && ok "NixOS: greetd's PAM session deactivates the splash" || bad "NixOS: PAM rule missing"
+
+echo "rime-plymouth-handover: $pass passed, $fail failed"
+[ "$fail" = 0 ]

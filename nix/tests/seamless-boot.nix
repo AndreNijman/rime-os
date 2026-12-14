@@ -1,0 +1,368 @@
+# checks.seamless-boot and checks.seamless-boot-luks: power-on to the login screen is one picture.
+#
+# Both boot through UEFI firmware (OVMF loads the kernel itself, so the kernel gets the firmware's framebuffer and
+# simpledrm drives it) with the GPU driver outside the initrd (bochs, the std VGA's driver, loads in the real root, as
+# amdgpu does on a laptop: checks.kernel-boot-budget keeps every GPU driver out of the shipped initrd).
+#
+# seamless-boot   The screen is sampled from QEMU (screendump, as fast as the monitor answers) from power-on until the
+#                 login screen is up, and every sample is put on the guest's own clock. Each is classed by its pixels:
+#                 splash (black, the Origin mark in the lockup's box at 46 % of the height, nothing else lit), black
+#                 (black, no mark), text (black ground with lit pixels outside the lockup's box: a text console),
+#                 greeter (a lit ground: the login screen's wallpaper or gradient). Asserted:
+#                   - the splash is drawn in the initrd, on the firmware framebuffer, within 3 s of plymouthd starting
+#                     (a splash sample before switch-root);
+#                   - from the first splash sample to the greeter there is no text sample, and no black one before the
+#                     greeter's compositor (sway) starts: the mark stays on the screen across the GPU driver's takeover
+#                     and greetd's start. sway's own first frame is black until its background client draws the
+#                     splash's frame; that black is allowed (under 2 s, printed) and must end in the splash's frame;
+#                   - VT 1's text buffer holds nothing the greeter printed, and the kernel's framebuffer console never
+#                     took VT 1 over during the boot (no "fbcon: Taking over console": nothing printed on the console);
+#                   - plymouthd let go of the display from greetd's PAM session and quit keeping its last frame
+#                     (--retain-splash) after the greeter said it had drawn (rime-plymouth-handover's kernel log lines).
+# seamless-boot-luks  An encrypted volume the initrd must open. The passphrase prompt is on the screen within 3 s of
+#                 plymouthd starting (on simpledrm: no GPU driver in the initrd), and the passphrase typed at it opens
+#                 the volume. Before UseSimpledrm, plymouthd ignored simpledrm for its DeviceTimeout (8 s) and the
+#                 prompt was not drawn until then.
+#
+# Mutants (nix build path:.#checks.x86_64-linux.seamless-boot.mutants.<name>; each must FAIL):
+#   no-simpledrm   UseSimpledrm removed: no splash in the initrd                          (seamless-boot, and -luks)
+#   no-handover    plymouth quits before greetd, as plymouth ships it                     (seamless-boot)
+#   no-retain      plymouth quits after the greeter drew, without --retain-splash         (seamless-boot)
+#   no-splash-bg   the greeter starts without the splash's frame (black, no mark)         (seamless-boot)
+#   loud           kernel messages on the console (loglevel 7 instead of `quiet`)         (seamless-boot)
+#   agent-outside-initrd  plymouth built against pkgs.systemd: no agent answers the prompt (seamless-boot-luks)
+{ pkgs, self }:
+
+let
+  inherit (pkgs) lib;
+
+  ovmf = "${pkgs.OVMF.fd}/FV/OVMF.fd";
+  pw = "rime-lab-passphrase";
+
+  mutantModules = {
+    no-simpledrm = { lib, ... }: { boot.plymouth.extraConfig = lib.mkForce ""; };
+    no-handover = { lib, pkgs, config, ... }: {
+      services.greetd.greeterManagesPlymouth = lib.mkForce false;
+      systemd.services.plymouth-quit.after = lib.mkForce [ ];
+      systemd.services.plymouth-quit.serviceConfig.ExecStart = lib.mkForce [ "" "-${config.boot.plymouth.package}/bin/plymouth quit" ];
+      security.pam.services.greetd.rules.session.rime-plymouth-handover.enable = lib.mkForce false;
+    };
+    no-retain = { lib, pkgs, config, ... }: {
+      systemd.services.plymouth-quit.serviceConfig.ExecStart = lib.mkForce [ "" (pkgs.writeShellScript "rime-test-quit" ''
+        f=/run/user/$(${pkgs.coreutils}/bin/id -u greetd)/rime-greet-drawn
+        for _ in $(${pkgs.coreutils}/bin/seq 200); do [ -e "$f" ] && break; ${pkgs.coreutils}/bin/sleep 0.1; done
+        exec ${config.boot.plymouth.package}/bin/plymouth quit
+      '') ];
+    };
+    no-splash-bg = { pkgs, ... }: {
+      systemd.services.rime-test-no-splash-frame = {
+        after = [ "rime-greet-publish.service" ];
+        before = [ "greetd.service" ];
+        wantedBy = [ "greetd.service" ];
+        serviceConfig.Type = "oneshot";
+        script = "rm -f /var/lib/rime-greet/wallpapers/.splash.png /var/lib/rime-greet/wallpapers/.splash-hd.png";
+      };
+    };
+    loud = { lib, ... }: { boot.consoleLogLevel = lib.mkForce 7; };
+    # plymouth built against pkgs.systemd again (as before the fix): its password agent unit names a binary the
+    # initrd does not carry.
+    agent-outside-initrd = { lib, pkgs, ... }: {
+      boot.plymouth.package = lib.mkForce pkgs.plymouth;
+    };
+  };
+
+  common = { lib, pkgs, ... }: {
+    imports = [ self.nixosModules.default ];
+    rime.desktop.enable = true;
+    virtualisation = {
+      memorySize = 4096;
+      cores = 4;
+      # OVMF boots the kernel QEMU hands it (-kernel), as a firmware boots a loader's kernel: through the EFI stub,
+      # with the firmware's framebuffer (GOP) described to the kernel, which simpledrm then drives. std VGA: the
+      # firmware's display and, once bochs loads in the real root, the kernel's own driver for the same panel.
+      qemu.options = [ "-bios ${ovmf}" "-vga none" "-device VGA,xres=1280,yres=800,edid=on" ];
+    };
+    # The real root loads the GPU driver, never the initrd (the shipped initrd has none: checks.kernel-boot-budget);
+    # the test asserts that bochs came up after switch-root.
+    boot.kernelModules = [ "bochs" ];
+    # As in checks.desktop: the greeter host renders with pixman on QEMU's display.
+    environment.sessionVariables = {
+      WLR_RENDERER = "pixman";
+      QT_QUICK_BACKEND = "software";
+    };
+    systemd.services.rime-flathub-setup.enable = lib.mkForce false;
+    # What happened around the handover, on the guest's clock (the test prints it next to the screen samples).
+    environment.systemPackages = [
+      (pkgs.writeShellScriptBin "rime-test-handover-events" ''
+        journalctl -b -o short-monotonic --no-pager \
+          | grep -E 'Switching root|Initialized (bochs|simpledrm)|Started greetd|class .greeter.|Terminate Plymouth|rime-plymouth-handover|Taking over console' \
+          | cut -c1-150
+        tck=$(getconf CLK_TCK)
+        for c in sway .swaybg-wrapped .quickshell-wra; do
+          for p in $(pgrep -x "$c"); do echo "$c started $(awk -v t="$tck" '{printf "%.2f", $22/t}' /proc/"$p"/stat)"; done
+        done
+      '')
+    ];
+    # The test VM's kernel also writes to a serial console (ttyS0), which plymouthd would otherwise drive in text
+    # mode instead of the splash (as in checks.branding-surfaces); a laptop has none.
+    # No plymouth.debug: with the test framework's console=tty0 plymouthd writes its trace on VT 1, which makes the
+    # framebuffer console take the screen; the handover's own log lines say what plymouthd was asked.
+    boot.kernelParams = [ "plymouth.ignore-serial-consoles" ];
+    # The shipped console log level (desktop.nix: 3, with `quiet`); the test framework raises it to 7 for its own
+    # serial log, which would print the whole kernel log on the screen the test watches.
+    boot.consoleLogLevel = lib.mkOverride 60 3;
+  };
+
+  mk = mutant: pkgs.testers.runNixOSTest {
+    name = "rime-seamless-boot" + lib.optionalString (mutant != null) "-mutant-${mutant}";
+    node.pkgsReadOnly = false;
+    globalTimeout = 2400;
+    passthru.mutants = lib.optionalAttrs (mutant == null) (lib.mapAttrs (name: _: mk name) mutantModules);
+    extraPythonPackages = p: [ p.pillow ];
+
+    nodes.machine = { lib, ... }: {
+      imports = [ common ] ++ lib.optional (mutant != null) mutantModules.${mutant};
+    };
+
+    testScript = ''
+      import os, threading, time
+      from PIL import Image, ImageChops, ImageStat
+
+      frames = []          # (wall time, class, detail)
+      keep = {}            # class -> first image of that class after the splash, kept as evidence
+      stop = threading.Event()
+      shots = os.path.join(machine.out_dir, "frames")
+      os.makedirs(shots, exist_ok=True)
+
+      def classify(img):
+          w, h = img.size
+          img = img.convert("RGB")
+          # the lockup's box: the splash draws it centred, its middle at 46 % of the height, 112/1200 of it tall
+          bw, bh = int(h * 0.22), int(h * 0.07)
+          box = (w // 2 - bw, int(h * 0.46) - bh, w // 2 + bw, int(h * 0.46) + bh)
+          corners = [img.crop((x, y, x + 40, y + 40)) for x, y in ((0, 0), (w - 40, 0), (0, h - 40), (w - 40, h - 40))]
+          ground = max(max(ImageStat.Stat(c).mean) for c in corners)
+          lit = img.convert("L").point(lambda v: 255 if v > 40 else 0)
+          lit_all = lit.histogram()[255]
+          lit_box = lit.crop(box).histogram()[255]
+          r, g, b = img.crop(box).split()
+          blue = ImageChops.multiply(ImageChops.subtract(b, r).point(lambda v: 255 if v > 20 else 0),
+                                     b.point(lambda v: 255 if v > 60 else 0)).histogram()[255]
+          outside = lit_all - lit_box
+          if ground > 3:
+              cls = "greeter"
+          elif outside > 40:
+              cls = "text"
+          elif blue > 200:
+              cls = "splash"
+          else:
+              cls = "black"
+          return cls, f"ground={ground:.0f} outside={outside} mark={blue}"
+
+      def sample():
+          while not stop.is_set():
+              p = os.path.join(shots, "cur.ppm")
+              t = time.monotonic()
+              try:
+                  machine.send_monitor_command(f"screendump {p}")
+                  img = Image.open(p)
+                  img.load()
+              except Exception:
+                  time.sleep(0.05)
+                  continue
+              cls, det = classify(img)
+              # every change of class is kept as evidence (the first sample of each run)
+              if (not frames or frames[-1][1] != cls) and len(keep) < 80:
+                  keep[len(frames)] = cls
+                  img.convert("RGB").save(os.path.join(shots, f"{len(frames):04d}-{cls}.png"))
+              frames.append((t, cls, det))
+
+      machine.start()
+      th = threading.Thread(target=sample, daemon=True)
+      th.start()
+      machine.wait_for_unit("greetd.service", timeout=600)
+      machine.wait_until_succeeds("test -e /run/user/$(id -u greetd)/rime-greet-drawn", timeout=300)
+      machine.wait_until_fails("pgrep -x plymouthd", timeout=120)
+      time.sleep(4)
+      stop.set(); th.join()
+
+      # Put every sample on the guest's clock (CLOCK_MONOTONIC from kernel start).
+      t0 = time.monotonic(); up = float(machine.succeed("cut -d' ' -f1 /proc/uptime")); t1 = time.monotonic()
+      off = (t0 + t1) / 2 - up
+      g = [(t - off, c, d) for t, c, d in frames]
+
+      def journal_time(pattern, unit_opts=""):
+          # (no match is an answer, None: the pipeline's status is sed's)
+          _, out = machine.execute(f"journalctl -b -o short-monotonic --no-pager {unit_opts} | grep -m1 -E {pattern!r} | sed -E 's/^\\[ *([0-9.]+)\\].*/\\1/'")
+          return float(out.strip()) if out.strip() else None
+
+      # the events around the handover, on the same clock
+      print(machine.succeed("rime-test-handover-events"))
+      t_root = journal_time("Switching root")
+      t_greetd = journal_time("Started greetd.service")
+      t_drawn = float(machine.succeed("stat -c %.9Y /run/user/$(id -u greetd)/rime-greet-drawn").strip()) - (time.time() - float(machine.succeed("cut -d' ' -f1 /proc/uptime")))
+      print(f"{len(g)} samples; switch-root {t_root}, greetd {t_greetd}, greeter drawn {t_drawn:.2f}")
+      last = None
+      for t, c, d in g:
+          if c != last:
+              print(f"  {t:7.2f}  {c:8s} {d}")
+              last = c
+
+      with subtest("the splash is drawn in the initrd, on the firmware framebuffer"):
+          first_splash = next((t for t, c, _ in g if c == "splash"), None)
+          assert first_splash is not None, "the splash never showed"
+          assert t_root is not None and first_splash < t_root, f"first splash at {first_splash}, switch-root at {t_root}"
+          # within 3 s of plymouthd, not after its 8 s DeviceTimeout (the mark is a few pixels in its first 0.4 s)
+          t_ply = journal_time("Starting Show Plymouth")
+          print(f"plymouthd started {t_ply}, first splash sample {first_splash:.2f}")
+          assert t_ply is not None, "no plymouthd start in the journal"
+          assert first_splash - t_ply < 3.0, f"the splash took {first_splash - t_ply:.1f} s to show"
+          machine.succeed("journalctl -b -k --no-pager | grep -q 'Initialized simpledrm'")
+          # the GPU driver arrived in the real root, after the splash was up
+          t_bochs = journal_time("Initialized bochs", "-k")
+          assert t_bochs is not None and t_bochs > t_root, f"bochs at {t_bochs}, switch-root at {t_root}"
+
+      with subtest("from the splash to the greeter: no text console; the mark leaves only while the compositor starts"):
+          # The one gap left: sway's own first frame (its output enable, before any client has drawn) is black until
+          # its background client draws the splash's frame. Black is allowed from the compositor's start and must end
+          # in that frame, never in the greeter or text; before the compositor starts the splash may not leave at all.
+          t_sway = float(machine.succeed("awk -v t=$(getconf CLK_TCK) '{printf \"%.2f\", $22/t}' /proc/$(pgrep -u greetd -x sway)/stat"))
+          first_greeter = next((t for t, c, _ in g if c == "greeter" and t > t_greetd), None)
+          assert first_greeter is not None, "the greeter never showed"
+          between = [(t, c, d) for t, c, d in g if first_splash <= t < first_greeter]
+          print(f"{len(between)} samples from the first splash to the greeter ({first_greeter - first_splash:.1f} s); compositor started {t_sway:.2f}")
+          assert len(between) >= 20, f"only {len(between)} samples: too few to say"
+          # QEMU's std VGA cannot hand its firmware mode to bochs as a laptop's GPU does (amdgpu's seamless boot,
+          # i915's fastboot): when plymouthd's first frame on bochs sets the mode, QEMU shows one garbage frame.
+          # That moment, within 3 s of bochs registering, may hold up to 0.3 s of anything; it is printed.
+          glitch = [x for x in between if x[1] != "splash" and t_bochs <= x[0] <= t_bochs + 3.0 and x[0] < t_sway]
+          if glitch:
+              print(f"GPU driver takeover (VM only): {len(glitch)} samples from {glitch[0][0]:.2f} to {glitch[-1][0]:.2f}: {glitch[0][1]} {glitch[0][2]}")
+              assert glitch[-1][0] - glitch[0][0] <= 0.3, "the GPU driver's takeover left the splash for more than 0.3 s"
+          between = [x for x in between if x not in glitch]
+          text = [x for x in between if x[1] not in ("splash", "black")]
+          assert not text, "text or another screen between the splash and the greeter: " + "; ".join(f"{t:.2f} {c} {d}" for t, c, d in text[:8])
+          early = [x for x in between if x[1] == "black" and x[0] < t_sway]
+          assert not early, "the splash left before the compositor started: " + "; ".join(f"{t:.2f} {c}" for t, c, _ in early[:8])
+          black = [t for t, c, _ in between if c == "black"]
+          if black:
+              print(f"black from {black[0]:.2f} to {black[-1]:.2f} ({black[-1] - black[0]:.2f} s, {len(black)} samples)")
+              assert black[-1] - black[0] < 2.0, "the compositor's black lasted 2 s or more"
+          assert between[-1][1] == "splash", f"the last sample before the greeter is {between[-1][1]}, not the splash's frame"
+
+      with subtest("VT 1 never showed text: nothing printed on it, the framebuffer console never took it over"):
+          # (plymouth.debug traces onto VT 1 in this VM, whose kernel has console=tty0; a laptop's VT 1 is empty)
+          vt = machine.succeed("cat /dev/vcs1 | tr -s ' '")
+          for sign in ("rime-greet-session", "[wlr]", "Launching config", "quickshell", "Found config"):
+              assert sign not in vt, f"the greeter printed on VT 1 ({sign!r}): {vt[:300]!r}"
+          # with `quiet` and the console log level at 3 nothing writes to it, so it is never taken over at all
+          t_fbcon = journal_time("fbcon: Taking over console", "-k")
+          print(f"fbcon took the console over at {t_fbcon} (None: never)")
+          assert t_fbcon is None, f"the framebuffer console took VT 1 over at {t_fbcon}"
+
+      with subtest("plymouthd quit keeping its last frame, once the greeter had drawn"):
+          hl = machine.succeed("journalctl -b -k --no-pager | grep rime-plymouth-handover || true")
+          print(hl)
+          assert "the splash let go of the display for the login screen" in hl, "plymouthd was never deactivated"
+          assert "the splash ended, keeping its last frame" in hl, "plymouthd did not quit with --retain-splash"
+          machine.succeed("test \"$(cat /sys/class/tty/tty0/active)\" = tty1")
+    '';
+  };
+
+  mkLuks = mutant: pkgs.testers.runNixOSTest {
+    name = "rime-seamless-boot-luks" + lib.optionalString (mutant != null) "-mutant-${mutant}";
+    node.pkgsReadOnly = false;
+    globalTimeout = 1800;
+    passthru.mutants = lib.optionalAttrs (mutant == null) {
+      no-simpledrm = mkLuks "no-simpledrm";
+      agent-outside-initrd = mkLuks "agent-outside-initrd";
+    };
+    extraPythonPackages = p: [ p.pillow ];
+
+    nodes.machine = { lib, pkgs, ... }: {
+      imports = [ common ] ++ lib.optional (mutant != null) mutantModules.${mutant};
+      # A LUKS2 volume made at build time; the initrd asks for its passphrase through plymouth.
+      virtualisation.qemu.drives = [{
+        name = "crypt";
+        file = "/tmp/rime-crypt.img";
+        driveExtraOpts = { format = "raw"; };
+        # named, since the list's order decides which of vda/vdb it is
+        deviceExtraOpts = { serial = "rimecrypt"; };
+      }];
+      # mkOverride 9: the test VM's module empties boot.initrd.luks.devices with mkVMOverride (10).
+      boot.initrd.luks.devices = lib.mkOverride 9 {
+        cryptdata = {
+          device = "/dev/disk/by-id/virtio-rimecrypt";
+          crypttabExtraOpts = [ "tries=0" ];
+        };
+      };
+      # Not a root device, so nothing would wait for it: the initrd must open it before switching root, as it must
+      # an encrypted root.
+      boot.initrd.systemd.targets.initrd = {
+        wants = [ "systemd-cryptsetup@cryptdata.service" ];
+        after = [ "systemd-cryptsetup@cryptdata.service" ];
+      };
+      testing.initrdBackdoor = true;
+    };
+
+    testScript = ''
+      import os, subprocess, time
+      from PIL import Image
+
+      # The volume's disk; the first boot finds no LUKS header on it (the initrd's unit fails, nothing waits on it), and
+      # the volume is made from the running system. The second boot is the one measured.
+      subprocess.run(["${pkgs.coreutils}/bin/truncate", "-s", "32M", "/tmp/rime-crypt.img"], check=True)
+      machine.start()
+      machine.switch_root()
+      machine.wait_for_unit("multi-user.target", timeout=900)
+      machine.succeed("echo -n ${pw} | ${pkgs.cryptsetup}/bin/cryptsetup luksFormat --type luks2 -q --pbkdf pbkdf2 --iter-time 1 /dev/disk/by-id/virtio-rimecrypt -")
+      machine.shutdown()
+      machine.start()
+
+      def prompt_on_screen():
+          machine.screenshot("luks-now")
+          rgb = Image.open(os.path.join(machine.out_dir, "luks-now.png")).convert("RGB")
+          w, h = rgb.size
+          # the splash's mark in Rime Blue (#91C2DC) in the lockup's box, not the firmware's logo: Rime Blue's
+          # proportions (r:g:b = 0.66:0.88:1) at any brightness, since the prompt dims the mark
+          box = rgb.crop((w // 2 - int(h * 0.22), int(h * 0.39), w // 2 + int(h * 0.22), int(h * 0.53)))
+          raw = box.tobytes()
+          blue = sum(1 for i in range(0, len(raw), 3)
+                     if raw[i + 2] > 60 and 0.55 < raw[i] / raw[i + 2] < 0.78 and 0.78 < raw[i + 1] / raw[i + 2] < 0.98)
+          # the prompt sits under the lockup (which ends at about 51 % of the height): lit pixels from 54 % to 66 %
+          band = rgb.convert("L").crop((w // 4, int(h * 0.54), 3 * w // 4, int(h * 0.66))).point(lambda v: 255 if v > 120 else 0)
+          return blue > 300 and band.histogram()[255] > 150
+
+      t_seen = None
+      for _ in range(600):
+          if prompt_on_screen():
+              t_seen = time.monotonic()
+              break
+          time.sleep(0.1)
+      assert t_seen is not None, "the passphrase prompt never showed"
+      machine.screenshot("luks-prompt")
+      # put the moment it was seen on the guest's clock, and compare with plymouthd's start (initrd backdoor)
+      t0 = time.monotonic(); up = float(machine.succeed("cut -d' ' -f1 /proc/uptime")); t1 = time.monotonic()
+      seen = up - ((t0 + t1) / 2 - t_seen)
+      # plymouthd's start, from its own /proc entry (field 22, in clock ticks: 100 a second on x86_64); the initrd has
+      # no grep or sed, so the journal is read here
+      pid = machine.succeed("cat /run/plymouth/pid").strip()
+      started = int(machine.succeed(f"cat /proc/{pid}/stat").rsplit(")", 1)[1].split()[19]) / 100
+      jl = machine.succeed("journalctl -b -k -o short-monotonic --no-pager").splitlines()
+      print(f"plymouthd started {started:.2f} s, the prompt was on screen by {seen:.2f} s")
+      with subtest("the passphrase prompt is drawn on the firmware framebuffer within 3 s of plymouthd"):
+          assert seen - started < 3.0, f"the prompt took {seen - started:.1f} s to show"
+          assert any("Initialized simpledrm" in x for x in jl), "simpledrm did not drive the firmware framebuffer"
+          assert not any("Initialized bochs" in x for x in jl), "a GPU driver was loaded in the initrd"
+      with subtest("the passphrase typed at it opens the volume"):
+          machine.send_chars("${pw}\n")
+          machine.switch_root()
+          machine.wait_for_unit("multi-user.target", timeout=600)
+          machine.succeed("test -b /dev/mapper/cryptdata")
+    '';
+  };
+in
+{
+  seamless-boot = mk null;
+  seamless-boot-luks = mkLuks null;
+}

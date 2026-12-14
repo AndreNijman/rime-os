@@ -1,0 +1,103 @@
+#!/bin/sh
+# ─────────────────────────────────────────────────────────────────────────────
+#  Rime OS — hand the screen from the boot splash to the login screen
+#
+#  The boot splash (plymouthd) holds the display's DRM master until something
+#  takes the screen from it. The login screen's compositor needs that master,
+#  and plymouth only lets root ask for it. Done the plain way (`plymouth quit`
+#  before greetd starts, what plymouth-quit.service does), the screen goes to
+#  the text console in between: greetd switches VT 1 to text mode and clears
+#  it at every session start, the kernel's framebuffer console draws it, and
+#  everything the greeter's compositor printed before it took the screen shows.
+#
+#  So the splash stays up across greetd's start, and is handed over in two
+#  steps, both run as root:
+#
+#    deactivate USER
+#                 from greetd's PAM session stack (pam_exec), which runs after
+#                 greetd has put VT 1 into text mode and before it starts the
+#                 session's program. plymouthd drops the DRM master and stops
+#                 drawing; its last frame stays on the screen until the
+#                 compositor's first frame replaces it. While plymouthd held the
+#                 master, the text-mode switch could not reach the screen.
+#                 When the session is not USER's login screen (greetd starting
+#                 a session directly: the desktop <-> Gaming Mode switch, an
+#                 autologin), no login screen will say it has drawn, so the
+#                 splash also ends here, keeping its last frame.
+#    quit USER    plymouth-quit.service. Waits until USER's login screen has
+#                 drawn (rime-greet touches $XDG_RUNTIME_DIR/rime-greet-drawn
+#                 once its surface is up), then `plymouth quit --retain-splash`:
+#                 plymouthd exits without clearing the screen, which by then
+#                 shows the login screen. A login screen that never draws ends
+#                 the splash without --retain-splash after RIME_HANDOVER_WAIT
+#                 seconds (default 20), so the text console, and what went
+#                 wrong, is on the screen.
+#
+#  Neither step ever fails a login or a boot: no plymouthd means nothing to do,
+#  and a plymouthd that does not answer within 5 s is stopped (SIGKILL by its
+#  pid file, as rime-plymouth-unstick does) so the compositor can take the
+#  display. Exit status is always 0.
+# ─────────────────────────────────────────────────────────────────────────────
+set -u
+PIDFILE="${RIME_PLYMOUTH_PIDFILE:-/run/plymouth/pid}"
+RUNDIR="${RIME_USER_RUNTIME:-/run/user}"
+WAIT="${RIME_HANDOVER_WAIT:-20}"
+case "$WAIT" in ''|*[!0-9]*) WAIT=20 ;; esac
+
+log() { echo "<5>rime-plymouth-handover: $*" > /dev/kmsg 2>/dev/null || echo "rime-plymouth-handover: $*" >&2; }
+
+# The running plymouthd's pid, or nothing. A stale pid file must not name some other process.
+splash_pid() {
+    p="$(cat "$PIDFILE" 2>/dev/null)" || return 1
+    case "$p" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$(cat "/proc/$p/comm" 2>/dev/null)" = plymouthd ] || return 1
+    printf '%s' "$p"
+}
+
+ask() {  # $@ = plymouth's arguments; bounded, and a plymouthd that does not answer is stopped
+    pid="$(splash_pid)" || return 0
+    if timeout 5 plymouth "$@"; then
+        return 0
+    fi
+    log "plymouthd (pid $pid) did not answer '$*'; stopping it so the login screen can take the display"
+    kill -KILL "$pid" 2>/dev/null
+    return 0
+}
+
+case "${1:-}" in
+    deactivate)
+        greeter="${2:-}"
+        splash_pid >/dev/null || exit 0
+        ask deactivate && log "the splash let go of the display for the login screen"
+        if [ -n "${PAM_USER:-}" ] && [ "$PAM_USER" != "$greeter" ]; then
+            ask quit --retain-splash && log "a session started without the login screen; the splash ended, keeping its last frame"
+        fi
+        ;;
+    quit)
+        user="${2:-}"
+        splash_pid >/dev/null || exit 0
+        uid=""
+        [ -n "$user" ] && uid="$(id -u -- "$user" 2>/dev/null)"
+        drawn=""
+        if [ -n "$uid" ]; then
+            tries=0
+            while [ "$tries" -lt $(( WAIT * 10 )) ]; do
+                if [ -e "$RUNDIR/$uid/rime-greet-drawn" ]; then drawn=1; break; fi
+                splash_pid >/dev/null || exit 0
+                sleep 0.1
+                tries=$(( tries + 1 ))
+            done
+        fi
+        if [ -n "$drawn" ]; then
+            ask quit --retain-splash && log "the login screen has drawn; the splash ended, keeping its last frame"
+        else
+            log "the login screen did not draw within ${WAIT} s; ending the splash without keeping its last frame"
+            ask quit
+        fi
+        ;;
+    *)
+        echo "usage: rime-plymouth-handover deactivate GREETER | quit GREETER" >&2
+        exit 0
+        ;;
+esac
+exit 0
