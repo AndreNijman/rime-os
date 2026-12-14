@@ -147,6 +147,14 @@ greet disk1; greet disk2
 cp "$W/etc/fastfetch/config.jsonc.bak" "$W/etc/fastfetch/config.jsonc"
 greet back; greet back2
 [ "$(ran fastfetch)" = 0 ] && ok "  and the shipped config is kept again" || bad "  and the shipped config is kept again"
+# A config naming uptime as a bare module (the placeholder cannot reach it)
+# is never kept, or the uptime would stop for the rest of the boot.
+cp "$config" "$W/etc/fastfetch/config.jsonc.bak2"
+sed -i 's/{ "type": "uptime", "key": "│ uptime   │" },/"uptime",/' "$W/etc/fastfetch/config.jsonc"
+greet bare1; greet bare2
+[ "$(ran fastfetch)" = 1 ] && ok "a bare \"uptime\" module (no placeholder) is never kept" \
+    || bad "a bare \"uptime\" module (no placeholder) is never kept (ran $(ran fastfetch))"
+cp "$W/etc/fastfetch/config.jsonc.bak2" "$W/etc/fastfetch/config.jsonc"
 greet optout RIME_NO_GREETING=1
 [ ! -s "$W/optout.out" ] || cat -v "$W/optout.out" >&2; [ ! -s "$W/optout.out" ] && [ "$(ran fastfetch)" = 0 ] && ok "RIME_NO_GREETING=1 prints nothing" \
     || bad "RIME_NO_GREETING=1 prints nothing"

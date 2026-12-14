@@ -212,10 +212,10 @@ index 83330a5..39efb16 100644
  
      // ── Shared greeter state + auth backend ───────────────────────
 diff --git a/desktop/shell/rime-greeting.sh b/desktop/shell/rime-greeting.sh
-index 3f93642..518e1b9 100644
+index 84aae25..a663328 100644
 --- a/desktop/shell/rime-greeting.sh
 +++ b/desktop/shell/rime-greeting.sh
-@@ -227,17 +227,58 @@
+@@ -238,17 +238,58 @@
      RIME_GREETED=1
      export RIME_GREETED
      if ! _rime_greet_from_cache; then
@@ -285,7 +285,7 @@ index 3f93642..518e1b9 100644
      _rime_accent_file="${XDG_CACHE_HOME:-$HOME/.cache}/rime-shell/accent-ansi"
      _rime_accent=""
      if [ -r "${_rime_accent_file}" ]; then
-@@ -250,20 +291,38 @@
+@@ -261,20 +302,38 @@
          ""|*[!0-9\;]*) _rime_accent="" ;;
      esac
  

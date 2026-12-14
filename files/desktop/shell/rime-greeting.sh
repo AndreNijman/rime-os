@@ -129,7 +129,8 @@ _rime_greet_values() {
     fi
 }
 
-# _rime_greet_print: the kept copy, with the two values put in.
+# _rime_greet_print FILE: a copy (two header lines, then fastfetch's output),
+# with the two values put in.
 _rime_greet_print() {
     {
         IFS= read -r _rime_greet_l          # the key
@@ -149,7 +150,7 @@ _rime_greet_print() {
             _rime_greet_sub
             printf '%s' "$_rime_greet_l"
         fi
-    } < "$_rime_greet_cache"
+    } < "$1"
 }
 # fastfetch ends a value given as a custom format with a reset (ESC [ m) it
 # does not print after its own uptime and memory text, so it goes with the
@@ -177,13 +178,16 @@ _rime_greet_from_cache() {
     [ "$_rime_greet_l" = "$_rime_greet_k" ] || return 1
     [ "$_rime_greet_accent_file" -nt "$_rime_greet_cache" ] && return 1
     [ /etc/fastfetch/config.jsonc -nt "$_rime_greet_cache" ] && return 1
-    _rime_greet_print
+    _rime_greet_print "$_rime_greet_cache"
 }
 
 # _rime_greet_fastfetch CONFIG ARGS...: run fastfetch once with uptime and
 # memory as placeholders, keep the output, and print it. A config that shows
 # something else that changes within a boot (a module named below, or a
 # command other than the kernel line's) is never kept: it runs as it always did.
+# Nor is one that names uptime or memory in a form the placeholder did not
+# reach (a bare "uptime" in the module list, or a format of its own): the
+# output is kept only when each of the two it names came back as a placeholder.
 _rime_greet_fastfetch() {
     _rime_greet_conf=$1
     shift
@@ -213,10 +217,17 @@ _rime_greet_fastfetch() {
         "$_rime_greet_conf" > "$_rime_greet_cache.$$.jsonc"
     if { printf '%s\n#pc \033[%sm \033[93m \033[91m \033[m\n' "$_rime_greet_k" "$_rime_greet_green"
          fastfetch --config "$_rime_greet_cache.$$.jsonc" --pipe false "$@"; } \
-            > "$_rime_greet_cache.$$" 2>/dev/null \
-       && mv -f "$_rime_greet_cache.$$" "$_rime_greet_cache"; then
+            > "$_rime_greet_cache.$$" 2>/dev/null; then
         rm -f "$_rime_greet_cache.$$.jsonc"
-        _rime_greet_print
+        if { ! grep -q -E '"uptime"' "$_rime_greet_conf" || grep -q '@RIME_UPTIME@' "$_rime_greet_cache.$$"; } \
+           && { ! grep -q -E '"memory"' "$_rime_greet_conf" || grep -q '@RIME_MEMORY@' "$_rime_greet_cache.$$"; } \
+           && mv -f "$_rime_greet_cache.$$" "$_rime_greet_cache"; then
+            _rime_greet_print "$_rime_greet_cache"
+        else
+            # Shown once, as it is, and not kept.
+            _rime_greet_print "$_rime_greet_cache.$$"
+            rm -f "$_rime_greet_cache.$$"
+        fi
     else
         rm -f "$_rime_greet_cache.$$.jsonc" "$_rime_greet_cache.$$"
         fastfetch --config "$_rime_greet_conf" "$@"
