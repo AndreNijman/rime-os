@@ -167,6 +167,13 @@ def write_attempt(ref, result, name, text, **extra):
         f.flush()
         os.fsync(f.fileno())
     os.rename(tmp, attempt_path())
+    # the rename must reach the disk before `start` runs: a `starting` attempt the power took counts the interrupted
+    # starts, and a lost one would let a start that crashes the machine run at every update
+    dfd = os.open(ATTEMPT_DIR, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
     return rec
 
 

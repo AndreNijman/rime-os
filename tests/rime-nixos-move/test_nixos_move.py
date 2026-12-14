@@ -13,6 +13,7 @@ import io
 import json
 import os
 import shutil
+import stat
 import sys
 import tempfile
 import unittest
@@ -529,6 +530,21 @@ class Download(Base):
         os.makedirs(os.path.dirname(self.m.START_RECORD), exist_ok=True)
         with open(self.m.START_RECORD, "w") as f:
             json.dump({"failed": "stopped without finishing", "steps": ["old side", "recover", "rolled back"]}, f)
+
+    def test_the_attempt_is_on_disk_before_start_runs(self):
+        # the file AND its directory are fsynced, so the rename survives a power cut
+        synced = []
+        real = os.fsync
+
+        def spy(fd):
+            synced.append(stat.S_ISDIR(os.fstat(fd).st_mode))
+            return real(fd)
+        self.m.os.fsync = spy
+        try:
+            self.m.write_attempt("ref", "starting", "", "", tries=1)
+        finally:
+            self.m.os.fsync = real
+        self.assertEqual(sorted(synced), [False, True])
 
     def test_the_attempt_says_starting_while_start_runs(self):
         self.gate()
