@@ -1502,6 +1502,18 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: ./tests/test-rime-game-env.sh
 
+      # Shell start: Fedora's profile.d scripts as Rime's copies, the same
+      # variables and aliases as the Fedora originals in tests/fixtures and no
+      # process (counted with strace).
+      - name: Shell start runs no profile.d processes
+        if: ${{ !cancelled() }}
+        run: |
+          if ! command -v zsh >/dev/null || ! command -v strace >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends zsh strace
+          fi
+          ./tests/test-profile-d-fast.sh
+
       # The MT7925 resume repair picks the card by its driver, not by the first
       # wl* name (a USB Wi-Fi adapter sorts first), and judges that card's own
       # route and link.
@@ -5001,6 +5013,14 @@ jobs:
             tests/kernel/scx-selftest/collect.sh tests/kernel/scx-selftest/init.sh \
             files/system/src/scx/check-sched-ext-ops.sh \
             tests/test-rime-game-env.sh \
+            tests/test-profile-d-fast.sh \
+            files/system/profile.d/fedora/flatpak.sh \
+            files/system/profile.d/fedora/debuginfod.sh \
+            files/system/profile.d/fedora/colorls.sh \
+            files/system/profile.d/fedora/colorgrep.sh \
+            files/system/profile.d/fedora/colorxzgrep.sh \
+            files/system/profile.d/fedora/colorzgrep.sh \
+            files/system/profile.d/fedora/which2.sh \
             files/system/libexec/rime-game-env \
             files/system/profile.d/rime-game-env.sh \
             tests/test-rime-wifi-resume.sh \

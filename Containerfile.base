@@ -786,6 +786,49 @@ RUN set -eux; \
     TERM=xterm-ghostty tput colors; \
     infocmp -x xterm-ghostty | grep -F 'xterm-ghostty|'
 
+# ── Shell start without processes (Fedora's profile.d) ──────────────────────
+# Fedora's /etc/bashrc and /etc/zshrc source every /etc/profile.d/*.sh in every
+# interactive shell, so each new terminal paid them again: 77 ms of the 120 ms
+# from a terminal's shell start to its prompt on a 12th-gen i7 (measured
+# 2026-12-14, timestamped xtrace).
+#
+# console-login-helper-messages-profile.sh (37 ms of that) runs `systemctl
+# list-units --state=failed` and prints any failed unit, a server login notice;
+# a terminal on a desktop is not where that belongs, so it is removed rather
+# than copied. The package's other parts (issue/motd for the console) stay. Its
+# tmpfiles.d entry recreates the /etc link at every boot (`L`), so that entry
+# goes too, or the next boot would put the banner back.
+#
+# The other seven (flatpak, debuginfod, colorls, colorgrep, colorxzgrep,
+# colorzgrep, which2) are replaced by copies that give the same variables and
+# aliases without a process on the common path (files/system/profile.d/fedora;
+# tests/test-profile-d-fast.sh compares each with its original). The copies were
+# written against the Fedora files originals.sha256 lists: a Fedora update that
+# changes one stops this build until its copy has been looked at again, rather
+# than installing an old copy over a new file.
+COPY files/system/profile.d/fedora/ /tmp/rime-profile-d/
+RUN set -eux; \
+    rm -f /etc/profile.d/console-login-helper-messages-profile.sh \
+          /usr/lib/tmpfiles.d/console-login-helper-messages-profile.conf; \
+    test ! -e /etc/profile.d/console-login-helper-messages-profile.sh; \
+    test ! -L /etc/profile.d/console-login-helper-messages-profile.sh; \
+    ! grep -r -q -s 'console-login-helper-messages-profile' /usr/lib/tmpfiles.d /etc/tmpfiles.d; \
+    ( cd /etc/profile.d && sha256sum --strict -c /tmp/rime-profile-d/originals.sha256 ) \
+        || { echo "FATAL: a Fedora profile.d script changed; review files/system/profile.d/fedora against it and update originals.sha256"; exit 1; }; \
+    n=0; \
+    for f in /tmp/rime-profile-d/*.sh; do \
+        install -m 0644 "$f" "/etc/profile.d/${f##*/}"; \
+        cmp -s "$f" "/etc/profile.d/${f##*/}"; \
+        sh -n "/etc/profile.d/${f##*/}"; bash -n "/etc/profile.d/${f##*/}"; zsh -n "/etc/profile.d/${f##*/}"; \
+        n=$((n + 1)); \
+    done; \
+    [ "$n" = "$(wc -l < /tmp/rime-profile-d/originals.sha256)" ]; \
+    rm -rf /tmp/rime-profile-d; \
+    # Nothing left in profile.d asks systemd for failed units, and the grep
+    # colour scripts no longer run grepconf.sh.
+    ! grep -q -s 'systemctl list-units' /etc/profile.d/*.sh; \
+    ! grep -q -E '^[^#]*grepconf\.sh -c' /etc/profile.d/colorgrep.sh /etc/profile.d/colorxzgrep.sh /etc/profile.d/colorzgrep.sh
+
 # zsh-syntax-highlighting in the wallpaper accent instead of its built-in green.
 # Fedora's /etc/zshrc sources /etc/profile.d/*.sh before ~/.zshrc, and the plugin
 # only fills styles that are unset, so this reaches existing accounts without
