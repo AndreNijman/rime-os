@@ -354,7 +354,8 @@ def recover_unit(vm, name):
                      " rime-migrate-recover.service; journalctl -b -u rime-migrate-recover.service --no-pager -o cat |"
                      " tail -n 20; /usr/libexec/rime-nixos-move status; rime update --check 2>&1 | tail -n 5",
                      timeout=300, ok=False)
-    props = dict(re.findall(r"^(ActiveState|Result|ExecMainStatus)=(\S+)", out, re.M))
+    # not anchored: the shell's OSC 3008 prompt sequence sits in front of the first line on the serial console
+    props = dict(re.findall(r"(ActiveState|Result|ExecMainStatus)=(\w+)", out))
     say(f"[{vm.name}] rime-migrate-recover.service: {props}")
     return props, out
 
@@ -368,7 +369,8 @@ def cut_and_recover(a, vm, w, mode):
     vm = VM(a, "after-cut", w)
     bootc_up(a, vm)
     props, out = recover_unit(vm, "recover")
-    if props.get("ActiveState") == "activating" or props.get("Result") != "success":
+    # Result reads "success" while the start job still runs, so ActiveState must say it finished
+    if props.get("ActiveState") != "inactive" or props.get("Result") != "success":
         raise Timeout(f"[cut-{mode}] rime-migrate-recover.service did not finish cleanly: {props}")
     rc2, rec = bootc_records(vm, "after-recover")
     if '"rolled back"' not in rec or "rime migrate recover" not in rec:
