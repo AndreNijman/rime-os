@@ -6,6 +6,7 @@ sunset.sh made (today's published bootc image + this tree's layer with the autom
             payload and moves the machine; the next boot is NixOS (GRUB's default) and reaches the greeter; the user
             logs in at the greeter with the OLD password and their files are there; `rime update` runs on NixOS;
             the old system is still in the menu and boots, and refuses the bootc verbs by name.
+  after-move  `move` from its first NixOS boot on, on the disk the last `move` left (no second download).
   refused   the same machine with its disk too full for the move: `rime update` names the refusal, moves nothing,
             and the bootc update runs as before; the next boot is bootc.
   cut-early the power is cut (qemu killed) while `start` unpacks the closure, before its boot entry: the next bootc
@@ -134,9 +135,13 @@ test "$(grep -cE '^\s*linux .*console=ttyS0,115200' $M)" = "$n"; grep -nE '^\s*l
            ok=True)
 
 
-def nixos_up(a, vm, name):
-    vm.expect(r"Booting `", 600, fail=FAIL_BOOT)
+def nixos_up(a, vm, name, hidden_ok=False):
+    """Up to the serial login. The first NixOS boot draws GRUB's menu; once rime-boot-good has blessed a boot the
+    menu is hidden and GRUB boots the default without drawing it (hidden_ok: an empty menu is then the answer)."""
+    vm.expect(r"Booting `" + (r"|Reached target" if hidden_ok else ""), 600, fail=FAIL_BOOT)
     menu = grub_menu(vm, name)
+    if hidden_ok and not menu:
+        say(f"[{name}] GRUB drew no menu (hidden after a blessed boot)")
     vm.expect(r"Welcome to (NixOS|Rime OS)|login: ", 900, fail=FAIL_BOOT)
     say(f"[{name}] NixOS is up on the serial console")
     return menu
@@ -149,8 +154,8 @@ def nixos_checks(a, vm, name):
                      " findmnt -no TARGET,SOURCE,FSTYPE -M $m; done; systemctl --failed --no-legend --no-pager;"
                      " systemctl is-active rime-boot-good.service; echo last-user=$(cat /var/lib/rime-greet/last-user"
                      " 2>/dev/null); rime --version; echo NVIDIA=$(modinfo -F version nvidia 2>&1 | head -n1);"
-                     " echo NVIDIA-SIGNER=$(modinfo -F signer nvidia 2>&1 | head -n1);"
-                     " ls /var/lib/rime/switch 2>&1 | sed 's/^/SWITCH /'; cat /var/lib/rime/update.toml 2>&1 | head -n 5;"
+                     " echo NVIDIA-SIG=$(modinfo -F sig_id nvidia 2>&1 | head -n1)/$(modinfo -F sig_hashalgo nvidia 2>&1 | head -n1);"
+                     " ls /var/lib/rime/switch 2>&1 | sed 's/^/SWITCH /'; cat /etc/rime/update.toml 2>&1 | head -n 5;"
                      " cd ~ && sha256sum -c .rime-lab/sums && cat Documents/note.txt",
                      timeout=300, ok=False)
     for want, why in (("greetd=active", "greetd is not active"), (": OK", "the user's files do not check")):
@@ -173,6 +178,7 @@ def greeter_login(a, vm, prefilled):
     say("[nixos] the OLD password typed at the greeter")
     time.sleep(60)
     vm.screendump(os.path.join(a.logs, "nixos-desktop.png"))
+    vm.login()   # the serial console logged out after the checks: back in as the user to read the sessions
     rc, out = record(vm, "nixos-graphical-session",
                      "for i in $(seq 120); do loginctl list-sessions --no-legend | grep -q seat0 && break; sleep 1;"
                      " done; for s in $(loginctl list-sessions --no-legend | awk '{print $1}'); do echo --;"
@@ -207,25 +213,100 @@ def scenario_move(a):
     D.poweroff(vm)
     if a.scenario == "sb-off":
         return
+    after_move(a, w)
+
+
+def scenario_after_move(a):
+    """The NixOS half of `move` on the disk a previous `move` left in its work directory (no second download)."""
+    w = os.path.join(a.lab, "sunset-move")
+    if not os.path.exists(os.path.join(w, "disk.qcow2")):
+        raise Timeout("[after-move] no moved disk: run the move scenario first")
+    after_move(a, w, resumed=True)
+
+
+def nixos_root(vm):
+    """A root shell on the moved system. Rime on NixOS gives wheel passwordless sudo (nix/modules/security.nix,
+    passwordlessSudo): there is no password prompt to answer, unlike on bootc."""
+    vm.send("sudo -S -p 'SUDO''PW:' -i\n")
+    m = vm.expect(r"SUDOPW:|root in |\]# ", 60)
+    if m.group(0) == b"SUDOPW:":
+        vm.send(PASS + "\n")
+    time.sleep(2)
+    vm.send("unset PROMPT_COMMAND; export PS1='ROOT# '; dmesg -n 1; stty cols 1000\n")
+    vm.expect(r"ROOT# ", 60)
+
+
+def pick_old(vm):
+    """The old system from a menu rime-boot may have hidden (a blessed boot waits 1 s hidden; Esc, F4 or Shift shows
+    it). Once the firmware has handed over to shim (BdsDxe's "starting" line; Esc before that is the firmware's own
+    menu), F4 until GRUB draws the menu, then the first entry, which is the old system."""
+    t0 = time.time()
+    while time.time() - t0 < 120:
+        with vm.lock:
+            b = vm.buf
+        if b"BdsDxe: starting" in b:
+            break
+        time.sleep(0.05)
+    while time.time() - t0 < 180:
+        with vm.lock:
+            b = vm.buf
+        # A key stops GRUB's countdown, so "The highlighted entry will be executed" may never be drawn: the help
+        # line above the entries is the sign the menu is up.
+        if b"highlighted entry" in b or b"Press enter to boot" in b:
+            time.sleep(0.5)
+            for _ in range(6):
+                vm.key("up")
+                time.sleep(0.2)
+            vm.key("ret")
+            say(f"[{vm.name}] menu shown with F4; the first entry picked")
+            return
+        if b"Linux version" in b or b"Booting `" in b:
+            break
+        vm.key("f4")
+        time.sleep(0.1)
+    raise Timeout(f"[{vm.name}] GRUB's menu could not be shown to pick the old system")
+
+
+def after_move(a, w, resumed=False):
     vm = VM(a, "nixos1", w)
-    menu = nixos_up(a, vm, "nixos1")
-    if "Rime" not in menu:
+    menu = nixos_up(a, vm, "nixos1", hidden_ok=resumed)
+    if "Rime" not in menu and not (resumed and not menu):
         raise Timeout("[nixos1] the menu has no Rime entry")
     vm.login()
     out = nixos_checks(a, vm, "nixos1-checks")
     vm.send("exit\n")
     greeter_login(a, vm, "last-user=alex" in out)
-    vm.login()
-    vm.root()
+    nixos_root(vm)
     record(vm, "nixos-rime-update-check", "rime update --check 2>&1 | tail -n 30; echo EXIT=$?", timeout=900, ok=False)
     rc, out = record(vm, "nixos-rime-update", "rime update 2>&1 | tail -n 60; echo EXIT=${PIPESTATUS[0]}",
                      timeout=5400, ok=False)
-    record(vm, "nixos-generations", "rime generations 2>&1 | tail -n 20; ls -la /nix/var/nix/profiles/ | tail -n 8;"
-           " grep -nE 'menuentry' /boot/grub2/rime-nixos.cfg | head", ok=False)
+    rc, gens = record(vm, "nixos-generations", "readlink /run/current-system; ls -la /nix/var/nix/profiles/ | tail -n 8;"
+                      " grep -nE 'menuentry' /boot/grub2/rime-nixos.cfg | head", ok=False)
+    links = dict(re.findall(r"(system-\d+)-link -> (/nix/store/\S+)", gens))
+    if len(links) < 2:
+        raise Timeout(f"[nixos1] rime update made no new generation: {sorted(links)}")
+    newest = max(links, key=lambda k: int(k.split("-")[1]))
+    older = max((k for k in links if k != newest), key=lambda k: int(k.split("-")[1]))
     D.poweroff(vm)
+    # the new generation boots, then `rime rollback` makes the older one the default and it boots
+    for name, want, then in (("nixos2", newest, "rime rollback 2>&1 | tail -n 8; echo EXIT=${PIPESTATUS[0]}"),
+                             ("nixos3", older, None)):
+        vm = VM(a, name, w)
+        nixos_up(a, vm, name, hidden_ok=True)
+        vm.login()
+        nixos_root(vm)
+        rc, out = record(vm, f"{name}-booted", "readlink /run/current-system; systemctl is-active greetd", ok=False)
+        if links[want] not in out:
+            raise Timeout(f"[{name}] booted {out.strip()[-120:]!r}, not {want} ({links[want]})")
+        say(f"[{name}] booted {want}")
+        if then:
+            rc, out = record(vm, f"{name}-rollback", then, timeout=600, ok=False)
+            if "EXIT=0" not in out:
+                raise Timeout(f"[{name}] rime rollback failed")
+        D.poweroff(vm)
     # the way back: the ostree entry is still in the menu and boots the old system, which refuses the bootc verbs
     vm = VM(a, "back", w)
-    pick_ostree(vm)
+    pick_old(vm)
     bootc_up(a, vm)
     rc, out = record(vm, "back-guard", "rime update; echo rc=$?; cd /var/home/alex && sha256sum -c .rime-lab/sums",
                      ok=False)
@@ -300,18 +381,19 @@ def scenario_cut(a, early):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("scenario", choices=["move", "refused", "cut-early", "cut-late", "sb-off"])
+    ap.add_argument("scenario", choices=["move", "after-move", "refused", "cut-early", "cut-late", "sb-off"])
     ap.add_argument("--lab", default="/lab")
     ap.add_argument("--logs", default="/art")
     ap.add_argument("--code", default="/ovmf/code-secboot.raw")
     a = ap.parse_args()
     a.kind, a.payload, a.no_backup, a.nic = "A", None, True, "user,model=virtio-net-pci"
+    a.mem = 4096   # the build host runs other VMs and builds: 4 GB and 4 vCPUs per guest, one guest at a time
     a.sb = a.scenario != "sb-off"
     a.vars = os.path.join(a.lab, "fw", "vars-sb-sunset.fd") if a.sb else "/ovmf/vars-sb-off.fd"
     a.work = None
     os.makedirs(a.logs, exist_ok=True)
     say(f"sunset {a.scenario}: Secure Boot {'ON (Rime MOK only)' if a.sb else 'OFF'}, network on")
-    {"move": scenario_move, "sb-off": scenario_move, "refused": scenario_refused,
+    {"move": scenario_move, "after-move": scenario_after_move, "sb-off": scenario_move, "refused": scenario_refused,
      "cut-early": lambda a: scenario_cut(a, True), "cut-late": lambda a: scenario_cut(a, False)}[a.scenario](a)
     say(f"SUNSET {a.scenario}: PASS")
 

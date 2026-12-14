@@ -31,7 +31,7 @@ BASE=${BASE:-ghcr.io/andrenijman/rime-os@sha256:7b3826a72e38ff97d3dc0ade090b66c7
 PAYLOAD=${PAYLOAD:-ghcr.io/andrenijman/rime-os-nixos-payload@sha256:69fc8f8126ded85414b0a65f6dcc80c1095372ee1af97ac1f78d374e1a80e7f8}
 TARGET=${TARGET:-ostree-unverified-registry:rime-lab.invalid/rime-os:lab}
 OVMF_WORK=${OVMF_WORK:-/var/lab/rime-nix/artifacts/ovmf/work}
-PROBE() { sudo -n podman run --rm --security-opt label=disable -v "$LAB:/lab" -v "$TREE:/tree:ro" --entrypoint bash \
+PROBE() { sudo -n podman run --rm $LIMITS --security-opt label=disable -v "$LAB:/lab" -v "$TREE:/tree:ro" --entrypoint bash \
   localhost/rime-ovmf-probe -c "$1"; }
 say() { printf '>> %s\n' "$*"; }
 mkdir -p "$LAB/keys" "$LAB/fw" "$ART"
@@ -58,7 +58,7 @@ step_image() {
   mkdir -p "$c" "$l/usr/bin" "$l/usr/libexec" "$l/usr/share/rime-os" "$l/usr/lib/systemd/system/multi-user.target.wants"
   git -C "$TREE" archive HEAD rimed config | tar -C "$c" -xf -
   # As Containerfile.base's rime-builder stage: FROM the image, rust + cargo, CARGO_HOME in the build tree.
-  sudo -n podman run --rm --security-opt label=disable -v "$c:/build" -e CARGO_HOME=/build/.cargo \
+  sudo -n podman run --rm $LIMITS --security-opt label=disable -v "$c:/build" -e CARGO_HOME=/build/.cargo \
     -e CARGO_TARGET_DIR=/build/target --entrypoint bash "$BASE" -c 'set -eux
       dnf5 -y install --setopt=install_weak_deps=False rust cargo >/dev/null
       cd /build/rimed && cargo build --release --locked --bin rime -j "$(nproc)"
@@ -87,16 +87,28 @@ step_oci() {
 }
 
 step_disk() {
-  sudo -n podman run --rm --privileged --security-opt label=disable -e RIME_LAB_PASS=rime-lab-OLD-1 \
+  wait_for_memory
+  sudo -n podman run --rm $LIMITS --privileged --security-opt label=disable -e RIME_LAB_PASS=rime-lab-OLD-1 \
     -e RIME_LAB_LUKS=rimelabluks1 -e DM_DISABLE_UDEV=1 -e RIME_LAB_TARGET="$TARGET" \
     -e RIME_LAB_IMAGE="$BASE + sunset layer ($(git -C "$TREE" rev-parse --short HEAD))" \
     -v "$LAB:/lab" -v "$RIG:/rig:ro" --entrypoint bash "$BASE" /rig/mkbootc.sh "$1" 2>&1 | tee "$ART/mkbootc-$1.log"
 }
 
+# This host is also the build box and runs other agents' VMs: every container is capped, and a heavy step waits
+# until the host has room for it rather than pushing it into swap.
+LIMITS="--memory=14g --memory-swap=14g"
+wait_for_memory() {
+  local need_kb=$((16 * 1024 * 1024)) avail
+  while avail=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo); [ "$avail" -lt "$need_kb" ]; do
+    say "waiting for memory: $((avail / 1024 / 1024)) GB available, 16 GB wanted"; sleep 60
+  done
+}
+
 step_run() {
   local scen=$1; shift
+  wait_for_memory
   mkdir -p "$ART/$scen"
-  "$TREE/tests/lab/nvram-guard" -- sudo -n podman run --rm --device /dev/kvm --security-opt label=disable \
+  "$TREE/tests/lab/nvram-guard" -- sudo -n podman run --rm $LIMITS --device /dev/kvm --security-opt label=disable \
     -v "$LAB:/lab" -v "$ART/$scen:/art" -v "$OVMF_WORK:/ovmf:ro" -v "$RIG:/rig:ro" \
     --entrypoint python3 localhost/rime-ovmf-probe -u /rig/sunset-drive.py "$scen" "$@" 2>&1 | tee "$ART/$scen/driver.log"
   return "${PIPESTATUS[0]}"

@@ -93,7 +93,7 @@ class VM:
             drives.append(("rime-payload", f"file={a.payload},format=raw,readonly=on"))
         if not a.no_backup:  # --no-backup: the guest has no second disk to lean on
             drives.append(("rime-backup", f"file={self.w}/backup.qcow2,format=qcow2"))
-        cmd = ["qemu-system-x86_64", "-machine", "q35,smm=on,accel=kvm", "-cpu", "host", "-m", "6144", "-smp", "4",
+        cmd = ["qemu-system-x86_64", "-machine", "q35,smm=on,accel=kvm", "-cpu", "host", "-m", str(getattr(a, "mem", 6144)), "-smp", "4",
                "-global", "driver=cfi.pflash01,property=secure,value=on", "-global", "ICH9-LPC.disable_s3=1",
                "-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={a.code}",
                "-drive", f"if=pflash,unit=1,format=raw,file={self.w}/vars.fd"]
