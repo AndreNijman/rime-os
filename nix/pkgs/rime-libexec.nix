@@ -155,6 +155,7 @@ let
     rime-greet-wait-gpu = [ ];
     rime-greetd = [ ];
     rime-guest-wipe = [ getent systemd ];
+    rime-hypr-gpu-order = [ ];
     rime-hypr-migrate = [ util-linux ];
     rime-input-apply = [ procps util-linux systemd libxkbcommon ]; # xkbcli: a layout is compiled before it is written
     rime-keyring-login = [ ];
@@ -163,6 +164,7 @@ let
     rime-media-key = [ playerctl ];
     rime-mux = [ ];
     rime-open-browser = [ glib ];
+    rime-open-terminal = [ systemd ]; # busctl: the Ghostty instance's pid and its new-window action
     rime-plugin = [ jq nodejs-slim ];
     rime-plymouth-accent = [ util-linux bash ];
     rime-plymouth-handover = [ ];
@@ -220,6 +222,9 @@ let
     "rime-hostlayer"
     # desktop-only tools with large closures (gcr/gtk3, perl Net-DBus): the desktop module installs them
     "gnome-keyring-daemon" "xdg-mime" "xdg-settings"
+    # the user's terminal and its launcher (nix/modules/terminal.nix): rime-open-terminal asks a running one for a
+    # window and otherwise runs xdg-terminal-exec
+    "xdg-terminal-exec" "alacritty" "ghostty"
   ];
 
   # The FHS table, applied in this order to every text file in $out. Longest and most specific first.

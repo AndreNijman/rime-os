@@ -43,8 +43,22 @@ pub const HYPR_BOOST_MS: u32 = 500;
 /// rate (20 a second) so a scrub is never answered `LimitsExceeded`.
 pub const MIN_GAP: Duration = Duration::from_millis(100);
 
-/// Whether a socket2 line starts an animation worth a boost.
+/// The data of the custom event (`hl.dsp.event`) Rime sends when it starts an
+/// application: Rime's app keybinds (`rime/keybindings.lua` and the Shell's
+/// generated binds) and the Shell's launcher and dock dispatch it just before
+/// they exec. Hyprland posts it on socket2 as `custom>>rime-launch`, the
+/// earliest sign of a launch there is, and well before the `openwindow` that
+/// otherwise brought the first boost after the app had done its start-up.
+pub const LAUNCH_EVENT: &str = "rime-launch";
+
+/// Whether a socket2 line starts an animation (or an app launch) worth a
+/// boost. The boost is the same bounded one either way: rimed caps a call at
+/// 600 ms, a window at 1.5 s, then answers 0 for 1 s, so repeated launches
+/// cannot hold the CPU policy up.
 pub fn wants_boost(line: &str) -> bool {
+    if let Some(("custom", data)) = line.split_once(">>") {
+        return data == LAUNCH_EVENT;
+    }
     let event = line.split_once(">>").map_or(line, |(e, _)| e);
     matches!(
         event,
@@ -210,6 +224,20 @@ mod tests {
             "",
         ] {
             assert!(!wants_boost(l), "{l}");
+        }
+    }
+
+    #[test]
+    fn rimes_launch_event_asks_and_other_custom_events_do_not() {
+        assert!(wants_boost("custom>>rime-launch"));
+        for line in [
+            "custom>>rime-launchx",
+            "custom>>something-else",
+            "custom>>",
+            "custom",
+            "customx>>rime-launch",
+        ] {
+            assert!(!wants_boost(line), "{line} must not ask for a boost");
         }
     }
 

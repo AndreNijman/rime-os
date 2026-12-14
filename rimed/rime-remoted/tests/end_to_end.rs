@@ -4552,6 +4552,21 @@ fn handoff_cards(h: &Harness) -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// The handoff cards once B's stub holds at least `n`, or all it holds after
+/// five seconds. A `shown` answer means B queued the card for its
+/// notification worker (mirror.rs, "Posting never holds the link"), not that
+/// the worker has written it yet, so a card is waited for, never read once.
+fn handoff_cards_once(h: &Harness, n: usize) -> Vec<serde_json::Value> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let cards = handoff_cards(h);
+        if cards.len() >= n || Instant::now() > deadline {
+            return cards;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// The links B's stub was asked to open.
 fn opened_links(h: &Harness) -> Vec<String> {
     notify_lines(h, 0)
@@ -4580,7 +4595,7 @@ fn a_link_offered_to_a_paired_computer_is_a_card_there_and_opens_only_when_open_
     assert_eq!(rc, 0, "{said}");
     let reply: serde_json::Value = serde_json::from_str(said.lines().next().unwrap_or("")).expect("json");
     assert_eq!((reply["shown"].clone(), reply["id"].clone()), (serde_json::json!(true), serde_json::json!(b_on_a)), "{reply}");
-    let cards = handoff_cards(&b);
+    let cards = handoff_cards_once(&b, 1);
     assert_eq!(cards.len(), 1, "{cards:?}");
     // B's own name for A, the host first, the title as plain text, one button.
     assert_eq!(cards[0]["summary"], format!("Open a link from {a_name}?"));
@@ -4599,7 +4614,7 @@ fn a_link_offered_to_a_paired_computer_is_a_card_there_and_opens_only_when_open_
     let (rc, said) = rime_remote(&a, &["computers", "open", &b_on_a, "-"], b"https://example.com/stdin\n");
     assert_eq!(rc, 0, "{said}");
     assert!(said.contains("shows the link"), "{said}");
-    let cards = handoff_cards(&b);
+    let cards = handoff_cards_once(&b, 2);
     assert_eq!(cards.len(), 2, "{cards:?}");
     assert!(cards[1]["body"].as_str().unwrap().starts_with("example.com\n"), "{}", cards[1]);
     close_here(&b, &cards[1]["id"], 2);
@@ -4654,9 +4669,9 @@ fn a_link_offered_to_a_paired_computer_is_a_card_there_and_opens_only_when_open_
     let reply: serde_json::Value = serde_json::from_str(said.lines().next().unwrap_or("")).expect("json");
     assert_eq!((reply["shown"].clone(), reply["why"].clone()), (serde_json::json!(false), serde_json::json!("busy")), "{reply}");
     // The same link again replaces its card in place.
-    let before = handoff_cards(&b);
+    let before = handoff_cards_once(&b, 5);
     assert_eq!(peer.call(&card(1)), serde_json::json!({"reply": "peer_handoff", "shown": true}));
-    let after = handoff_cards(&b);
+    let after = handoff_cards_once(&b, before.len() + 1);
     assert_eq!(after.len(), before.len() + 1, "{after:?}");
     assert_eq!(after.last().unwrap()["replaces"], before[before.len() - 3]["id"], "{after:?}");
     // And too soon after that.
@@ -4705,7 +4720,7 @@ fn a_computer_whose_cards_are_off_or_that_was_removed_shows_nothing() {
     assert!(said.contains("links shown"), "{said}");
     let (rc, said) = rime_remote(&a, &["computers", "open", &b_on_a, "https://example.com/waiting"], b"");
     assert_eq!(rc, 0, "{said}");
-    let card = handoff_cards(&b).pop().expect("a card");
+    let card = handoff_cards_once(&b, 1).pop().expect("a card");
     let removed = b.control(&serde_json::json!({"cmd": "computer_remove", "computer": a_on_b}).to_string());
     assert_eq!(removed["reply"], "computer_removed", "{removed}");
     assert!(
@@ -4770,7 +4785,7 @@ fn a_computer_a_phone_introduced_shows_no_card_until_a_person_allows_it() {
     }
     let (rc, said) = rime_remote(&a, &["computers", "open", &b_on_a, "https://example.com/allowed"], b"");
     assert_eq!(rc, 0, "{said}");
-    assert_eq!(handoff_cards(&b).len(), 1);
+    assert_eq!(handoff_cards_once(&b, 1).len(), 1);
     assert!(opened_links(&b).is_empty());
 }
 

@@ -949,6 +949,33 @@ jobs:
         if: ${{ !cancelled() }}
         run: ./tests/test-rime-gpu-notice.sh
 
+      # Opt-in rendering on the GPU that drives the external monitor: the helper
+      # against fake /sys trees for every kind of machine, then the shipped
+      # rime/gpu.lua under LuaJIT. A skipped Lua half is a could-not-run, so it
+      # fails here rather than passing on the helper half alone.
+      - name: Hyprland GPU order — only on hybrid, AC, external on the other GPU
+        if: ${{ !cancelled() }}
+        run: |
+          # LuaJIT pinned to the Ubuntu 24.04 RELEASE-pocket build, which never
+          # changes (updates and security pockets do), with the two library
+          # packages of the same source at the same version so apt cannot pair
+          # them with a newer one. The installed version is read back.
+          LUAJIT_VERSION=2.1.0+git20231223.c525bcb+dfsg-1
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            "luajit=${LUAJIT_VERSION}" \
+            "libluajit-5.1-2=${LUAJIT_VERSION}" \
+            "libluajit-5.1-common=${LUAJIT_VERSION}"
+          got="$(dpkg-query -W -f='${Version}' luajit)"
+          [ "$got" = "$LUAJIT_VERSION" ] || { echo "::error::luajit is $got, not the pinned $LUAJIT_VERSION"; exit 1; }
+          [ "$(command -v luajit)" = /usr/bin/luajit ] || { echo "::error::luajit on PATH is $(command -v luajit), not the pinned package"; exit 1; }
+          rc=0; out="$(./tests/test-rime-hypr-gpu-order.sh 2>&1)" || rc=$?
+          printf '%s\n' "$out"
+          [ "$rc" = 0 ] || { echo "::error::test-rime-hypr-gpu-order.sh exited $rc"; exit 1; }
+          if printf '%s\n' "$out" | grep -q '^SKIP'; then
+            echo "::error::test-rime-hypr-gpu-order.sh skipped its Lua half"; exit 1
+          fi
+
       # greetd execs the compositor with no session manager: graphical-session.target
       # is reached only through rime-session-activate, and a target left over from
       # an earlier login is restarted rather than kept (its portals point at a
@@ -956,6 +983,26 @@ jobs:
       - name: Compositor session reaches graphical-session.target (portals)
         if: ${{ !cancelled() }}
         run: ./tests/test-rime-session-activate.sh
+
+      # SUPER+W opens the user's default browser (user file, desktop-specific
+      # list, system file), asking glib first: xdg-settings took 30 of the
+      # 38 ms between the key and the browser's exec.
+      # SUPER+T: a new window in the user's running terminal (Alacritty, Ghostty)
+      # only when that is safe, else exactly xdg-terminal-exec. Stub terminals
+      # for every branch: no instance, request fails or hangs, stale socket,
+      # another display or environment, arguments, another default.
+      - name: The terminal key reuses a running terminal only when safe
+        if: ${{ !cancelled() }}
+        run: ./tests/test-rime-open-terminal.sh
+
+      - name: SUPER+W resolves the default browser through gio
+        if: ${{ !cancelled() }}
+        run: |
+          if ! command -v gio >/dev/null 2>&1 || ! command -v update-desktop-database >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends libglib2.0-bin desktop-file-utils
+          fi
+          ./tests/test-rime-open-browser.sh
 
       # A service account whose ID an image update gave to another account
       # (rtkit vs systemd-oom on one machine: rtkit hung, the portal with it)
@@ -1495,6 +1542,36 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: ${{ github.workspace }}
         run: ./tests/test-rime-game-env.sh
+
+      # Shell start: Fedora's profile.d scripts as Rime's copies (the same
+      # variables and aliases, no processes) and the terminal greeting from its
+      # kept copy. Both compare against the real thing (the Fedora originals in
+      # tests/fixtures, fastfetch when installed) and count processes with strace.
+      # SUPER+T/W/E post Hyprland's rime-launch event before they exec, which
+      # rime ui hypr-boost answers with the bounded UI boost. The shipped Lua
+      # run under luajit with a recording hl table.
+      - name: App keybinds post the launch event first
+        if: ${{ !cancelled() }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          command -v luajit >/dev/null || {
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends luajit
+          }
+          ./tests/test-rime-hypr-launch-event.sh
+
+      - name: Shell start runs no profile.d or greeting processes
+        if: ${{ !cancelled() }}
+        working-directory: ${{ github.workspace }}
+        run: |
+          if ! command -v zsh >/dev/null || ! command -v strace >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends zsh strace
+          fi
+          sudo apt-get install -y -qq --no-install-recommends fastfetch \
+            || echo "note: fastfetch is not packaged here; the byte-for-byte greeting check skips"
+          ./tests/test-profile-d-fast.sh
+          ./tests/test-rime-greeting-cache.sh
 
       # The MT7925 resume repair picks the card by its driver, not by the first
       # wl* name (a USB Wi-Fi adapter sorts first), and judges that card's own
@@ -4938,8 +5015,14 @@ jobs:
             files/system/libexec/rime-screen-reader \
             files/system/libexec/rime-gpu-notice \
             tests/test-rime-gpu-notice.sh \
+            files/system/libexec/rime-hypr-gpu-order \
+            tests/test-rime-hypr-gpu-order.sh \
             files/system/libexec/rime-session-activate \
             tests/test-rime-session-activate.sh \
+            files/system/libexec/rime-open-browser \
+            files/system/libexec/rime-open-terminal \
+            tests/test-rime-open-terminal.sh \
+            tests/test-rime-open-browser.sh \
             files/system/libexec/rime-crash-record \
             files/system/libexec/rime-crash-notice \
             tests/test-rime-crash.sh \
@@ -4994,6 +5077,17 @@ jobs:
             tests/kernel/scx-selftest/collect.sh tests/kernel/scx-selftest/init.sh \
             files/system/src/scx/check-sched-ext-ops.sh \
             tests/test-rime-game-env.sh \
+            tests/test-profile-d-fast.sh \
+            tests/test-rime-hypr-launch-event.sh \
+            tests/test-rime-greeting-cache.sh \
+            files/desktop/shell/rime-greeting.sh \
+            files/system/profile.d/fedora/flatpak.sh \
+            files/system/profile.d/fedora/debuginfod.sh \
+            files/system/profile.d/fedora/colorls.sh \
+            files/system/profile.d/fedora/colorgrep.sh \
+            files/system/profile.d/fedora/colorxzgrep.sh \
+            files/system/profile.d/fedora/colorzgrep.sh \
+            files/system/profile.d/fedora/which2.sh \
             files/system/libexec/rime-game-env \
             files/system/profile.d/rime-game-env.sh \
             tests/test-rime-wifi-resume.sh \

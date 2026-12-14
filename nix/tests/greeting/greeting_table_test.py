@@ -42,9 +42,12 @@ def setup(root):
         with open(f"{root}/share/rime/branding/png/symbol/rime-symbol-{v}-512.png", "wb") as f:
             f.write(b"\x89PNG shipped " + v.encode())
     with open(f"{root}/etc/fastfetch/config.jsonc", "w") as f:
-        f.write("{}\n")
+        f.write('{"modules": [ { "type": "uptime" } ]}\n')
     with open(f"{root}/bin/fastfetch", "w") as f:
-        f.write('#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done > "$FF_LOG"\n')
+        # The config it was given is kept beside the argv: the greeting hands
+        # fastfetch a copy of the system config with uptime as a placeholder.
+        f.write('#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done > "$FF_LOG"\n'
+                'p=; for a in "$@"; do [ "$p" = --config ] && cat "$a" > "$FF_LOG.conf"; p=$a; done\n')
     with open(f"{root}/bin/gsettings", "w") as f:
         f.write('#!/bin/sh\necho "${STUB_SCHEME:-default}"\n')
     with open(f"{root}/libexec/rime-term-graphics", "w") as f:
@@ -73,6 +76,13 @@ def run_case(root, shell, env_extra, interactive=True, tty=True):
     for p in logs.values():
         if os.path.exists(p):
             os.remove(p)
+    # Each case is the choice on a greeting that has no kept copy yet: the copy
+    # (~/.cache/rime-shell/greeting) and its reuse are tests/test-rime-greeting-cache.sh's.
+    if os.path.exists(f"{root}/ff.log.conf"):
+        os.remove(f"{root}/ff.log.conf")
+    kept = f"{root}/home/.cache/rime-shell/greeting"
+    if os.path.exists(kept):
+        os.remove(kept)
     env = {
         "PATH": f"{root}/bin:" + os.environ["PATH"],
         "HOME": f"{root}/home",
@@ -121,6 +131,10 @@ def run_case(root, shell, env_extra, interactive=True, tty=True):
     }
 
 
+def logs_conf(root):
+    return f"{root}/ff.log.conf"
+
+
 def arg(ff, flag):
     if ff is None or flag not in ff:
         return None
@@ -163,7 +177,9 @@ def cases(root, shell):
            (r["tg"] or "").split() == ["--rows", "8", "--image", f"{cache}/rime-mark-dark.png"], r["tg"])
     expect(f"[{sh}] accent passed to fastfetch",
            arg(ff, "--color") == "38;2;10;20;30" and arg(ff, "--percent-color-green") == "38;2;10;20;30", ff)
-    expect(f"[{sh}] system config used", arg(ff, "--config") == f"{root}/etc/fastfetch/config.jsonc", ff)
+    given = open(logs_conf(root)).read() if os.path.exists(logs_conf(root)) else None
+    expect(f"[{sh}] system config used (uptime as the kept copy's placeholder)",
+           given == '{"modules": [ { "type": "uptime", "format": "@RIME_UPTIME@" } ]}\n', (arg(ff, "--config"), given))
     expect(f"[{sh}] RIME_TERM_GRAPHICS exported for this terminal",
            "RTG=kitty-direct@/dev/pts/0,xterm-256color,-" in r["out"], r["out"])
     expect(f"[{sh}] caller's positional parameters untouched", "POS=first second arg" in r["out"], r["out"])
