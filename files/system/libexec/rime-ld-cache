@@ -308,14 +308,24 @@ def links_out_of(path, usr):
     change while /usr does not. Each is described by its target."""
     out = []
     for d in scanned(path):
+        dreal = os.path.realpath(d)
+        if dreal != usr and not dreal.startswith(usr + "/"):
+            # A glibc-hwcaps subdirectory that leads out of /usr: nothing
+            # here describes what is in it.
+            raise Unknown("%s leads out of /usr" % d)
         with os.scandir(d) as it:
-            entries = sorted(it, key=lambda e: e.name)
-        for e in entries:
-            if not e.is_symlink():
+            links = [e.path for e in it if e.is_symlink()]
+        for f in sorted(links):
+            # A bare name (libfoo.so -> libfoo.so.1) is an entry of this same
+            # directory: a regular file in /usr, or a symlink this loop judges
+            # on its own. Only a target with a "/" in it can leave, and
+            # resolving every link costs ~0.1 s on /usr/lib64.
+            dest = os.readlink(f)
+            if "/" not in dest and dest not in (".", ".."):
                 continue
-            real = os.path.realpath(e.path)
+            real = os.path.realpath(f)
             if real != usr and not real.startswith(usr + "/"):
-                out.append("link %s => %s" % (e.path[len(ROOT):] if ROOT else e.path, target(e.path)))
+                out.append("link %s => %s" % (f[len(ROOT):] if ROOT else f, target(f)))
     return out
 
 

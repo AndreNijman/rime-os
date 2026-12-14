@@ -246,6 +246,20 @@ cases() {
     ln -sfn ../../opt/alt2/libalt.so.1 "$R/etc/alternatives/libalt.so.1"
     expect "the alternative switched (/usr unchanged)" run
     ldconfig_boot
+    # A bare-name link (not resolved, for speed) onto that same /usr link: the
+    # chain still leaves /usr through the link it names, which is judged.
+    ln -s libalt.so.1 "$R/usr/lib64/libalt.so"; ldconfig_boot
+    expect "a bare-name /usr link onto an alternatives link, unchanged" skip
+    ln -sfn ../../opt/alt1/libalt.so.1 "$R/etc/alternatives/libalt.so.1"
+    expect "the alternative behind a bare-name link switched" run
+    ldconfig_boot
+    # A glibc-hwcaps subdirectory of /usr/lib64 that leads out of /usr: its
+    # content is described by nothing, so it is never proven unchanged.
+    mkdir -p "$R/opt/hwcaps-v3" "$R/usr/lib64/glibc-hwcaps"
+    ln -s ../../../opt/hwcaps-v3 "$R/usr/lib64/glibc-hwcaps/x86-64-v3"; ldconfig_boot
+    expect "a glibc-hwcaps directory that leads out of /usr" run
+    rm "$R/usr/lib64/glibc-hwcaps/x86-64-v3"; rmdir "$R/usr/lib64/glibc-hwcaps"; ldconfig_boot
+    expect "no glibc-hwcaps directory out of /usr again" skip
     # An input that changes while ldconfig runs must not be stamped with the
     # cache that ldconfig wrote before it changed.
     mkdir -p "$WORK/run"; LDC prepare >/dev/null
@@ -409,6 +423,8 @@ run_mutants() {
     mutant "relative directories accepted" "a relative directory in ld.so.conf.d" '                        if not d.startswith("/"):' '                        if False:'
     mutant "directories outside /usr not listed" "a library added outside /usr" 'out.append("dir %s list=%s" % (d, listing(real)))' 'out.append("dir %s" % d)'
     mutant "symlink targets not described" "the symlink's target changed" '            link = (os.readlink(f) + " => " + target(f)) if stat.S_ISLNK(st.st_mode) else ""' '            link = os.readlink(f) if stat.S_ISLNK(st.st_mode) else ""'
+    mutant "glibc-hwcaps directories out of /usr accepted" "a glibc-hwcaps directory that leads out of /usr" '            raise Unknown("%s leads out of /usr" % d)' '            pass'
+    mutant "every /usr symlink taken for a bare name" "the alternative switched" '            if "/" not in dest and dest not in (".", ".."):' '            if True:'
     mutant "/usr symlinks out of /usr not described" "the alternative switched" '                    out += links_out_of(real, usr)' '                    pass'
     mutant "record does not compare with prepare" "an input that changed while ldconfig ran is not stamped" '        if lines != before:' '        if False:'
     mutant "record without a prepare" "no prepare before ldconfig: no stamp" '            raise Unknown("no description of the inputs from before ldconfig ran")' '            before = state()'
