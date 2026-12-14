@@ -697,6 +697,10 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   1990. Passes wait 20 s, doubled up to 120 s; a narinfo once served as closure.json says is not asked for again. NAR
   URLs are asked one at a time, as before, once per URL. The wait stays 30 minutes: GitHub stops a Pages deployment after 10, so a longer wait
   would only delay the refusal of a deploy that failed.
+- **Disk for publish.** The publish job downloads every variant's stage: about 1.23 GB (dry run 2's 1.15 GB base
+  stage, about 24 MB of legs, dry run 3's 52.5 MB of deltas). It frees the same preinstalled toolchains as the other
+  jobs, prints the free space before and after the download, and fails with an error before downloading when
+  `$RUNNER_TEMP` has under 8 GB free, or after it when under 4 GB remain for the tool build and the narinfo clone.
 - **The daily run stops early only for a released pair.** On the schedule, the `variants` job runs
   `rime-nix-release released`: when the pair's manifest verifies, names this pair, carries every variant the flake
   lists and is what `edge` offers, `base` and `checks` are skipped and so is everything after them (the refresh job

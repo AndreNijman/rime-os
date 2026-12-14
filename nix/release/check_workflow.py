@@ -21,6 +21,7 @@ Refuses, for every workflow given:
   - pull_request_target, a workflow-level permission grant, the stand-in's test-only switches (--test-signing,
     --allow-test-variants, RIME_TEST_BEFORE_PUSH) and the VM tests' fast stage (--test-stage-level: a release stages
     at zstd level 19, delta.md §8);
+  - for nix-release.yml, a publish job with no free-disk check (df, exit 1) before its artifact download;
   - for nix-release.yml, a deltas step that does not fail the job on exit 3 (a broken merged stage);
   - for nix-release.yml, a concurrency that, evaluated for every trigger, ref and action (concurrency_problems), does
     not put exactly the runs that can publish or move a channel (main: push, schedule, dispatch of release, refresh or
@@ -562,6 +563,16 @@ def check(path):
         # The base job's stage (closure --root: build-time paths among it) is a downloadable artifact: R14 there too.
         if any("--root" in r and "--plan" not in r for r in closure):
             bad.append("a closure with --root (the base job's) must pass --plan (R14 before the artifact upload)")
+        # The publish job downloads every variant's stage: it checks the free space before the download, and fails.
+        for jname, job in (wf.get("jobs") or {}).items():
+            steps = job.get("steps") or []
+            if not any("rime-nix-release\" publish" in str(st.get("run", "")) for st in steps):
+                continue
+            dl = next((i for i, st in enumerate(steps) if str(st.get("uses", "")).startswith("actions/download-artifact@")),
+                      None)
+            if dl is None or not any("df --output=avail" in str(st.get("run", "")) and "exit 1" in str(st.get("run", ""))
+                                     for st in steps[:dl]):
+                bad.append(f"job {jname}: publish must check the free disk (df, exit 1) before it downloads the artifact")
         # deltas exits 3 when a staged NAR does not read back as closure.json says: the merged stage is broken and
         # the job must fail there, not ship it "without deltas" (rime_nix_release.STAGE_BROKEN_EXIT).
         deltas = [r for r in runs if "rime-nix-release\" deltas" in r or "rime-nix-release deltas" in r]
