@@ -1447,7 +1447,8 @@ class PublishResume(unittest.TestCase):
         self.top_a, self.top_b = sp(1, "nixos-system-rime-plain"), sp(2, "nixos-system-rime-plain-gaming")
         self.plan = {"variants": {"plain": {"toplevel": self.top_a, "publishable": True},
                                   "plain-gaming": {"toplevel": self.top_b, "publishable": True}}, "catalogue": []}
-        self.objects = {}   # ref -> (digest, bytes, signed)
+        self.objects = {}   # ref -> (digest, bytes)
+        self.signed = set()  # digests with a signature
         self.pushed = []
         test = self
 
@@ -1460,16 +1461,15 @@ class PublishResume(unittest.TestCase):
 
             def push(self, d, tag):
                 test.pushed.append(tag)
-                test.objects[tag] = test.packed[d] + (False,)
+                test.objects[tag] = test.packed[d]
+                return test.packed[d][0]
 
             def sign(self, digest, test_signing=False):
-                for k, (dg, data, _) in list(test.objects.items()):
-                    if dg == digest:
-                        test.objects[k] = (dg, data, True)
+                test.signed.add(digest)
 
         def verify_object(reg, ref, media, fulcio_root, signers, issuer, work):
             o = test.objects.get(ref) or next((v for v in test.objects.values() if v[0] == ref), None)
-            if o is None or not o[2]:
+            if o is None or o[0] not in test.signed:
                 raise r.Refused(f"cosign: no signature for {ref}")
             return o[0], o[1], "signer", None
 
@@ -1495,7 +1495,9 @@ class PublishResume(unittest.TestCase):
     def put(self, ref, obj, signed=True):
         data = r.canonical(obj)
         d = "sha256:" + hashlib.sha256(data).hexdigest()
-        self.objects[ref] = (d, data, signed)
+        self.objects[ref] = (d, data)
+        if signed:
+            self.signed.add(d)
         return d
 
     def manifest(self, release, variants):
@@ -1525,7 +1527,9 @@ class PublishResume(unittest.TestCase):
         self.channels(older, "2026.12.13")
         d = self.put(self.TAG, self.manifest("2026.12.14", ["plain", "plain-gaming"]))
         self.assertEqual(r.cmd_publish(self.a), 0)
-        self.assertEqual(self.pushed, [r.CHANNELS_TAG])
+        # pushed under the pending tag, signed, then the live tag moved to the signed digest
+        self.assertEqual(self.pushed, [r.PENDING_PREFIX + r.CHANNELS_TAG, r.CHANNELS_TAG])
+        self.assertIn(self.objects[r.CHANNELS_TAG][0], self.signed)
         doc = json.loads(self.objects[r.CHANNELS_TAG][1])
         self.assertEqual([(e["channel"], e["digest"], e["release"]) for e in doc["channels"]],
                          [("edge", d, "2026.12.14")])
@@ -1543,6 +1547,34 @@ class PublishResume(unittest.TestCase):
         with self.assertRaisesRegex(r.Refused, "holds 1 of the plan's 2 variants; missing plain-gaming"):
             r.cmd_publish(self.a)
         self.assertEqual(self.pushed, [])
+
+    def test_a_halted_channel_is_not_lifted_by_a_re_run(self):
+        older = self.put("sha-old", self.manifest("2026.12.13", ["plain", "plain-gaming"]))
+        doc = r.next_channels(None, self.a.repo, time.time(), set_entry={
+            "channel": "edge", "digest": older, "release": "2026.12.13", "halt": True, "reason": "bad"})
+        self.put(r.CHANNELS_TAG, doc)
+        self.put(self.TAG, self.manifest("2026.12.14", ["plain", "plain-gaming"]))
+        with self.assertRaisesRegex(r.Refused, "edge is halted"):
+            r.cmd_publish(self.a)
+        self.assertEqual(self.pushed, [])
+
+    def test_the_live_tag_never_names_an_unsigned_object(self):
+        """push_signed: a signing failure leaves the live tag where it was."""
+        test = self
+
+        class Fail(Exception):
+            pass
+
+        class Reg:
+            def push(self, d, tag):
+                test.pushed.append(tag)
+                return "sha256:" + "1" * 64
+
+            def sign(self, digest, test_signing=None):
+                raise Fail()
+        with self.assertRaises(Fail):
+            r.push_signed(Reg(), "dir", r.CHANNELS_TAG, "sha256:" + "1" * 64, None)
+        self.assertEqual(self.pushed, [r.PENDING_PREFIX + r.CHANNELS_TAG])
 
     def test_a_released_pair_is_left_alone(self):
         d = self.put(self.TAG, self.manifest("2026.12.14", ["plain"]))

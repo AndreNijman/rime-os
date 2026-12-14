@@ -2505,8 +2505,7 @@ def cmd_publish(a):
     # Re-read right before the push: never overwrite a manifest tag.
     if reg.tag_state(tag):
         raise Refused(f"{tag} appeared while this run was filling the cache; not overwriting it")
-    reg.push(mdir, tag)
-    reg.sign(digest, a.test_signing)
+    push_signed(reg, mdir, tag, digest, a.test_signing)
     with tempfile.TemporaryDirectory() as w:
         got, data, signer, _ = verify_object(reg, tag, MEDIA_RELEASE, a.fulcio_root, signers, a.issuer, w)
     if got != digest or data != payload:
@@ -2515,6 +2514,23 @@ def cmd_publish(a):
     status.update(state="published", release=release, manifest_digest=digest, manifest_tag=tag,
                   deltas=len((m.get("delta") or {}).get("files", [])))
     return offer(a, reg, signers, cur_doc, entry_releases, tag, digest, release, status)
+
+
+# The tag an object is pushed under before it is signed (push_signed). Not `nix-*`: nothing that lists the release
+# tags may take a pending one for a release.
+PENDING_PREFIX = "pending-"
+
+
+def push_signed(reg, src_dir, tag, digest, test_signing):
+    """Push the object under PENDING_PREFIX + tag, sign its digest, then move `tag` to it: the live tag never names an
+    object without its signature. A run that stops before the last push leaves `tag` where it was (the pending tag is
+    left behind: deleting a tag on GHCR deletes the manifest under every tag that names it)."""
+    got = reg.push(src_dir, PENDING_PREFIX + tag)
+    if got != digest:
+        raise Refused(f"pushed {got} for {tag}, not the packed {digest}")
+    reg.sign(digest, test_signing)
+    if reg.push(src_dir, tag) != digest:
+        raise Refused(f"{tag} does not name the signed {digest}")
 
 
 def live_channels(reg, a, signers):
@@ -2543,8 +2559,7 @@ def offer(a, reg, signers, cur_doc, entry_releases, tag, digest, release, status
     ddir = os.path.join(out, "channels-oci")
     ddigest = pack(dpay, MEDIA_CHANNELS, ddir, {"org.rimeos.product": "nixos",
                                                "org.opencontainers.image.revision": a.rime_os})
-    reg.push(ddir, CHANNELS_TAG)
-    reg.sign(ddigest, a.test_signing)
+    push_signed(reg, ddir, CHANNELS_TAG, ddigest, a.test_signing)
     with tempfile.TemporaryDirectory() as w:
         got, data, _, _ = verify_object(reg, CHANNELS_TAG, MEDIA_CHANNELS, a.fulcio_root, signers, a.issuer, w)
     if got != ddigest or json.loads(data)["expires"] - time.time() < DOC_MIN_LEFT:
@@ -2561,8 +2576,8 @@ def resume_existing(a, reg, tag, status):
     after pushing it and before the channel document offered it. A manifest tag is never overwritten, so a re-run
     finishes that run's work or refuses: it offers the manifest on a.channel only when it verifies (signed by the
     release identity), names this pair, carries every variant of THIS checkout's plan, and is newer than what the
-    channel offers. One that does not verify (the run stopped between push and sign) is refused, never reported as
-    released: release again from a new commit."""
+    channel offers, and never onto a halted channel. One that does not verify (pushed before it was signed, which
+    push_signed no longer does) is refused, never reported as released: release again from a new commit."""
     signers = a.signer or [NIX_SIGNER]
     with tempfile.TemporaryDirectory() as w:
         try:
@@ -2583,6 +2598,10 @@ def resume_existing(a, reg, tag, status):
         status.update(state="exists")
         write_json(os.path.join(a.out, "published.json"), status)
         return 0
+    entry = next((e for e in (cur_doc or {}).get("channels", []) if e["channel"] == a.channel), None)
+    if entry and entry.get("halt"):
+        raise Refused(f"{a.channel} is halted ({entry.get('reason', 'no reason given')}); a re-run does not lift a "
+                      f"halt: offer {m['release']} with promote ({tag})")
     plan = load_json(a.plan)
     refuse_incomplete({"variants": {n: {"toplevel": m["paths"][v["toplevel"]]["path"]}
                                     for n, v in m["variants"].items()}}, plan)
@@ -2622,8 +2641,7 @@ def cmd_refresh(a):
     doc = next_channels(cur, a.repo, time.time(), set_entry=entry, entry_releases=releases)
     os.makedirs(a.out, exist_ok=True)
     d = pack(canonical(doc), MEDIA_CHANNELS, os.path.join(a.out, "channels-oci"), {"org.rimeos.product": "nixos"})
-    reg.push(os.path.join(a.out, "channels-oci"), CHANNELS_TAG)
-    reg.sign(d, a.test_signing)
+    push_signed(reg, os.path.join(a.out, "channels-oci"), CHANNELS_TAG, d, a.test_signing)
     with tempfile.TemporaryDirectory() as w:
         got, data, _, _ = verify_object(reg, CHANNELS_TAG, MEDIA_CHANNELS, a.fulcio_root, signers, a.issuer, w)
     if got != d or json.loads(data)["expires"] - time.time() < DOC_MIN_LEFT:

@@ -171,6 +171,9 @@ open("mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))
   # a re-run of a publish that stopped after pushing the manifest tag
   mutant "a re-run reports a never-offered manifest as released" \
     'if now is not None and parse_release(now["release"]) >= parse_release(m["release"]):' 'if True:'
+  mutant "a re-run lifts a halt" '    if entry and entry.get("halt"):' '    if False:'
+  mutant "the live tag moves before the signature" \
+    'got = reg.push(src_dir, PENDING_PREFIX + tag)' 'got = reg.push(src_dir, tag)'
   mutant "a re-run offers a manifest without every variant" \
     '    refuse_incomplete({"variants": {n: {"toplevel": m["paths"][v["toplevel"]]["path"]}' \
     '    ({"variants": {n: {"toplevel": m["paths"][v["toplevel"]]["path"]}'

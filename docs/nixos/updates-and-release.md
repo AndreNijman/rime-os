@@ -636,9 +636,11 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   A push to the same branch cancels it (the per-ref group).
 - **A re-run finishes or refuses.** When the manifest tag of the commit pair exists, `publish` does not report
   "released" on its face: it verifies the manifest's signature, checks it names this pair and carries every variant
-  of the plan, and offers it on the channel if the channel offers an older release (a run that stopped after the
-  push). A tag that does not verify (a run that stopped between push and sign) is refused; a tag is never
-  overwritten. Every HTTP request of the public checks is asked again on a timeout, a
+  of the plan, and offers it on the channel if the channel offers an older release and is not halted (a run that
+  stopped after the push). A tag that does not verify is refused; a tag is never overwritten. The manifest and the
+  channel document are pushed under `pending-<tag>` first, signed by digest, and only then is the live tag moved,
+  so a failed signature leaves the live tag where it was (the pending tags stay: deleting a tag on GHCR deletes the
+  manifest under every tag naming it). Every HTTP request of the public checks is asked again on a timeout, a
   refused connection, 429 or 5xx (five tries, 5 s doubling), never on another answer. The GitHub API calls of the
   fill already retried 5xx and connection failures (four tries); `skopeo` and `cosign` calls and the rime-cache push
   (retried only when main moved) are not retried by the tool.
