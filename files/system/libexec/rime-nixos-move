@@ -150,6 +150,14 @@ def read_attempt():
         return {}
 
 
+def interrupted_starts(att, ref):
+    """How many starts of REF the power took so far: the count of a `starting` attempt, or the count a later deferral
+    or refusal carried (an on-battery deferral is the likeliest thing to follow a power cut, and must not reset it)."""
+    if att.get("payload") != ref:
+        return 0
+    return att.get("tries", 1) if att.get("result") == "starting" else att.get("interrupted", 0)
+
+
 def write_attempt(ref, result, name, text, **extra):
     os.makedirs(ATTEMPT_DIR, mode=0o700, exist_ok=True)
     rec = {"payload": ref, "result": result, "name": name, "text": text, "time": now(), **extra}
@@ -469,8 +477,8 @@ def cmd_status():
     if att.get("payload") == ref and att.get("result") == "installed" and rec is not None:
         print("the move to Rime OS on NixOS was undone on this computer; it is not retried on its own")
         return EXIT_REFUSED
-    if att.get("payload") == ref and att.get("result") == "starting" and att.get("tries", 1) >= START_TRIES:
-        print(f"the move to Rime OS on NixOS stopped {att.get('tries', 1)} times without finishing and was rolled "
+    if interrupted_starts(att, ref) >= START_TRIES:
+        print(f"the move to Rime OS on NixOS stopped {interrupted_starts(att, ref)} times without finishing and was rolled "
               "back; it is not retried on its own")
         return EXIT_REFUSED
     print("the next `sudo rime update` moves this computer to Rime OS on NixOS (a download of about 4.5 GB, then "
@@ -491,6 +499,7 @@ def cmd_run():
         if "off in this release" not in why:
             say(why)
         return EXIT_OFF
+    interrupted = 0
     try:
         rec = start_record()
         if rec is not None and not rolled_back(rec):
@@ -508,7 +517,7 @@ def cmd_run():
             say("it is not tried again on its own with the same release. This update keeps the current system "
                 "up to date.")
             return EXIT_REFUSED
-        interrupted = att.get("tries", 1) if att.get("payload") == ref and att.get("result") == "starting" else 0
+        interrupted = interrupted_starts(att, ref)
         if interrupted >= START_TRIES:
             text = (f"the move stopped {interrupted} times without finishing (the power was lost or the computer "
                     "stopped) and was rolled back each time")
@@ -580,7 +589,7 @@ def cmd_run():
             write_attempt(ref, "failed", e.name, str(e))
         else:
             write_attempt(ref, "deferred" if e.name in DEFERRALS else "refused",
-                          e.name, str(e))
+                          e.name, str(e), **({"interrupted": interrupted} if interrupted else {}))
         say(f"the move to Rime OS on NixOS did not run: REFUSED [{e.name}] {e}")
         say(f"  what to do: {explain_refusal(e.name)}")
         say("  this update keeps the current system up to date.")

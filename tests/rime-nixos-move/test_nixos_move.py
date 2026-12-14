@@ -566,6 +566,19 @@ class Download(Base):
         self.assertEqual(self.run_move(), self.m.EXIT_FAILED)
         self.assertEqual(self.bridge_calls(), [])
 
+    def test_a_deferral_between_two_cuts_keeps_the_count(self):
+        # cut, then a run on battery (deferred), then the retry is cut too: the next update must stop
+        self.gate()
+        self.interrupted_before(1)
+        self.supply("BAT0", type="Battery", scope="System", status="Discharging")
+        self.supply("AC", type="Mains", online="0")
+        self.assertEqual(self.run_move(), self.m.EXIT_REFUSED, self.out)
+        self.assertEqual((self.attempt()["result"], self.attempt().get("interrupted")), ("deferred", 1))
+        shutil.rmtree(self.m.POWER_SUPPLY)
+        seen = self.spy_start()
+        self.assertEqual(self.run_move(), self.m.EXIT_MOVED, self.out)
+        self.assertEqual([(x["result"], x["tries"]) for x in seen], [("starting", 2)])
+
     def test_status_names_two_interrupted_starts(self):
         self.gate()
         self.interrupted_before(2)
