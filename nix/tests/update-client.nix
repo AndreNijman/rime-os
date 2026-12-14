@@ -119,6 +119,11 @@ pkgs.testers.runNixOSTest {
       virtualisation.containers.registries.settings.registry = [ { location = "server:5000"; insecure = true; } ];
 
       rime.services.enable = true;
+      # The test starts every check itself. The check's timer fires 2-22 min after boot, at a delay systemd draws again
+      # at each state change of the check, so a check the test starts can set it off. Started while a check waits to
+      # retry, it runs the check again at once ("Scheduled restart job immediately on client request"), and the
+      # retry subtest read SubState=start instead of auto-restart.
+      systemd.timers.rime-update-check.enable = lib.mkForce false;
       services.greetd = {
         enable = true;
         settings.default_session.command = "${config.services.greetd.package}/bin/agreety --cmd /bin/sh";
