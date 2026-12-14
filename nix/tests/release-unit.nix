@@ -194,9 +194,20 @@ open("mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))
   mutant "a NAR name whose FileHash disagrees is taken" 'want_hash != "sha256:" + nix32_raw(digest)' 'False'
   # the assemble job's store does not hold the release: deltas read the new NARs from the stage
   mutant "deltas ask the host's store for a new Rime path" '                if p in staged:' '                if False:'
-  mutant "a stage NAR is used unchecked" 'raise Refused(f"{src}: not the NAR closure.json names")' 'pass'
+  mutant "a stage NAR is used unchecked" 'raise StageNarBroken(f"{src}: not the NAR closure.json names")' 'pass'
   mutant "one path without its NAR ends every delta" \
-    '                return None, f"no NAR of the new path: {e}"' '                raise'
+    '                return None, "local-nar" if p in staged else "store-nar", f"no NAR of the new path: {e}"' \
+    '                raise'
+  mutant "a broken stage only warns" '    if failed.get("stage-nar"):' '    if False:'
+  mutant "a failed delta without its warning" '    if failed:
+        # stdout' '    if False:
+        # stdout'
+  mutant "a broken stage NAR counted as a local failure" '                return None, "stage-nar", f"no NAR of the new path: {e}"' '                return None, "local-nar", f"no NAR of the new path: {e}"'
+  mutant "a full --tmp fails assemble" '"local-nar" if p in staged else "store-nar"' '"stage-nar" if p in staged else "store-nar"'
+  mutant "a full disk blamed on the stage" '                raise StageNarBroken(why)
+            raise Refused(why)' '                raise StageNarBroken(why)
+            raise StageNarBroken(why)'
+  mutant "a broken stage exits 1 like any refusal" 'return getattr(e, "exit_code", 1)' 'return 1'
   mutant "merge links wherever a narinfo's URL points" \
     'why = narinfo_binds(ni, p, clo["paths"][p]) or staged_nar_url_problem(ni)' 'why = narinfo_binds(ni, p, clo["paths"][p])'
   mutant "a malformed narinfo in merge is a traceback" 'except ValueError as e:
@@ -324,6 +335,8 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
     "github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.action == 'verify')" \
     "github.ref == 'refs/heads/main'"
   wmutant "one verify group for every ref" "format('nix-release-{0}-{1}'," "format('nix-release-{0}',"
+  wmutant "a broken merged stage shipped without deltas" '              exit 1
+            elif [ "$rc" -ne 0 ]; then' '            elif [ "$rc" -ne 0 ]; then'
   wmutant "a test variant published" '            --out "$t/out"' '            --allow-test-variants --out "$t/out"'
   wmutant "the stand-in's push hook in a workflow" '          RIME_CACHE_TOKEN: ''${{ secrets.RIME_CACHE_TOKEN }}' \
     '          RIME_CACHE_TOKEN: ''${{ secrets.RIME_CACHE_TOKEN }}

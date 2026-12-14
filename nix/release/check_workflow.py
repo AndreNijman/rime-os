@@ -21,6 +21,7 @@ Refuses, for every workflow given:
   - pull_request_target, a workflow-level permission grant, the stand-in's test-only switches (--test-signing,
     --allow-test-variants, RIME_TEST_BEFORE_PUSH) and the VM tests' fast stage (--test-stage-level: a release stages
     at zstd level 19, delta.md §8);
+  - for nix-release.yml, a deltas step that does not fail the job on exit 3 (a broken merged stage);
   - for nix-release.yml, a concurrency that, evaluated for every trigger, ref and action (concurrency_problems), does
     not put exactly the runs that can publish or move a channel (main: push, schedule, dispatch of release, refresh or
     promote) in group nix-release, never cancelled, and every other run (verify on any ref, anything off main) in a
@@ -561,6 +562,11 @@ def check(path):
         # The base job's stage (closure --root: build-time paths among it) is a downloadable artifact: R14 there too.
         if any("--root" in r and "--plan" not in r for r in closure):
             bad.append("a closure with --root (the base job's) must pass --plan (R14 before the artifact upload)")
+        # deltas exits 3 when a staged NAR does not read back as closure.json says: the merged stage is broken and
+        # the job must fail there, not ship it "without deltas" (rime_nix_release.STAGE_BROKEN_EXIT).
+        deltas = [r for r in runs if "rime-nix-release\" deltas" in r or "rime-nix-release deltas" in r]
+        if not deltas or not all(re.search(r'if \[ "\$rc" -eq 3 \]; then\n[^\n]*\n\s*exit 1\n', r) for r in deltas):
+            bad.append("the deltas step must fail the job when deltas exits 3 (a broken merged stage)")
         # A real build with an out-link the closure step reads, not only the dry run's mention of it.
         lines = [ln for r in runs for ln in r.splitlines()]
         if not any("nix build" in ln and ".#rime-release-catalogue" in ln and "--dry-run" not in ln

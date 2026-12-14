@@ -1539,23 +1539,34 @@ def dump_checked(path, dest, nar_hash, nar_size):
         raise Refused(f"{path}: the local copy is not the NAR the manifest names")
 
 
+class StageNarBroken(Refused):
+    """The stage itself is wrong: its NAR is missing, not valid zstd, or not the bytes closure.json names."""
+
+
 def nar_from_stage(artifact, ni, dest, nar_hash, nar_size):
     """The NAR a staged narinfo names, decompressed into dest; Refused unless it is exactly `nar_hash`/`nar_size`.
     The assemble job (nix-release.yml) holds the release's Rime-built paths only in the merged stage, never in its
-    own store, so `nix-store --dump` cannot give them."""
+    own store, so `nix-store --dump` cannot give them. StageNarBroken when the stage is at fault; a plain Refused
+    (or OSError) when only this host failed, such as a full --tmp."""
     src = os.path.join(artifact, "cache", ni.get("URL", ""))
     comp = ni.get("Compression", "none")
+    if not os.path.isfile(src):
+        raise StageNarBroken(f"{src}: not in the stage")
     if comp == "zstd":
         with open(dest, "wb") as f:
             p = subprocess.run(["zstd", "-q", "-d", "-c", src], stdout=f, stderr=subprocess.PIPE)
         if p.returncode != 0:
-            raise Refused(f"zstd -d {src}: {p.stderr.decode(errors='replace').strip()[-300:]}")
+            why = f"zstd -d {src}: {p.stderr.decode(errors='replace').strip()[-300:]}"
+            # zstd also fails when it cannot write dest (ENOSPC): only a source that fails its own test is broken
+            if subprocess.run(["zstd", "-q", "-t", src], stderr=subprocess.DEVNULL).returncode != 0:
+                raise StageNarBroken(why)
+            raise Refused(why)
     elif comp == "none":
         shutil.copyfile(src, dest)
     else:
-        raise Refused(f"{src}: Compression {comp!r}, where a stage writes zstd")
+        raise StageNarBroken(f"{src}: Compression {comp!r}, where a stage writes zstd")
     if os.path.getsize(dest) != int(nar_size) or "sha256-" + base64.b64encode(sha256_file_raw(dest)).decode() != sri(nar_hash):
-        raise Refused(f"{src}: not the NAR closure.json names")
+        raise StageNarBroken(f"{src}: not the NAR closure.json names")
 
 
 def make_delta(base_nar, new_nar, new_hash, wlog, dest, level=DELTA_LEVEL):
@@ -1605,6 +1616,19 @@ def download_sizes(staged, split, upstream):
     return sizes
 
 
+# Why a new path has no delta (deltas.json `skipped[].reason`). The first two are expected: nothing to pair with, or a
+# delta that would not save enough. The rest are FAILURES, warned about in the job. A stage NAR that is missing, not
+# valid zstd or not the bytes closure.json names (stage-nar) means the merged stage itself is broken, and publish (which verifies every staged NAR's
+# contents) would refuse the release later anyway, so `deltas` exits STAGE_BROKEN_EXIT and the assemble job fails.
+DELTA_SKIP_EXPECTED = ("no-earlier-version", "over-ratio")
+DELTA_SKIP_FAILURES = ("no-download-size", "stage-nar", "local-nar", "store-nar", "no-base")
+STAGE_BROKEN_EXIT = 3
+
+
+class StageBroken(Refused):
+    exit_code = STAGE_BROKEN_EXIT
+
+
 def cmd_deltas(a):
     """Build job (GitHub backend): artifact/deltas/<nix32 sha256>.delta and artifact/deltas.json."""
     import concurrent.futures
@@ -1649,7 +1673,8 @@ def cmd_deltas(a):
         if found:
             pairs[p] = [c["path"] for c in found]
         else:
-            result["skipped"].append({"path": p, "why": "no earlier version in the previous release"})
+            result["skipped"].append({"path": p, "reason": "no-earlier-version",
+                                      "why": "no earlier version in the previous release"})
     sizes = download_sizes(staged, split, a.upstream)
     # The new upstream paths are realised with the bases: neither is in the assemble job's store.
     here = realise_bases({b for bs in pairs.values() for b in bs} | {p for p in pairs if p not in staged},
@@ -1661,7 +1686,7 @@ def cmd_deltas(a):
         new = clo["paths"][p]
         full = sizes.get(p)
         if not full:
-            return None, f"no download size known for {p}"
+            return None, "no-download-size", f"no download size known for {p}"
         tmp = tempfile.mkdtemp(dir=a.tmp or None, prefix="rime-delta-")
         try:
             new_nar = os.path.join(tmp, "new.nar")
@@ -1670,8 +1695,10 @@ def cmd_deltas(a):
                     nar_from_stage(a.artifact, staged[p][1], new_nar, new["nar_hash"], new["nar_size"])
                 else:
                     dump_checked(p, new_nar, new["nar_hash"], new["nar_size"])
-            except Refused as e:
-                return None, f"no NAR of the new path: {e}"  # this path only; the others still get theirs
+            except StageNarBroken as e:
+                return None, "stage-nar", f"no NAR of the new path: {e}"
+            except (Refused, OSError) as e:  # this host, this path only (a full --tmp); the others still get theirs
+                return None, "local-nar" if p in staged else "store-nar", f"no NAR of the new path: {e}"
             best = None
             for b in pairs[p]:
                 if b not in bases:
@@ -1695,31 +1722,46 @@ def cmd_deltas(a):
                     os.replace(d, keep)
                     best = (b, size, w)
             if best is None:
-                return None, "no usable base on the build host"
+                return None, "no-base", "no usable base on the build host"
             b, size, w = best
             if size > a.max_ratio * full:
-                return None, f"the delta ({size} B) is over {a.max_ratio:.0%} of the whole download ({full} B)"
+                return None, "over-ratio", f"the delta ({size} B) is over {a.max_ratio:.0%} of the whole download ({full} B)"
             digest = sha256_file_raw(os.path.join(tmp, "best.delta"))
             name = nix32_raw(digest) + ".delta"
             os.replace(os.path.join(tmp, "best.delta"), os.path.join(out, name))
             be = prev_by_path[b]
             return {"path": p, "base": b, "base_nar_hash": sri(be["nar_hash"]), "base_nar_size": be["nar_size"],
                     "name": name, "file_hash": "sha256-" + base64.b64encode(digest).decode(), "file_size": size,
-                    "window_log": w, "full_size": full}, None
+                    "window_log": w, "full_size": full}, None, None
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, a.jobs)) as ex:
-        for p, (entry, why) in zip(sorted(pairs), ex.map(one, sorted(pairs))):
+        for p, (entry, reason, why) in zip(sorted(pairs), ex.map(one, sorted(pairs))):
             if entry:
                 result["files"].append(entry)
             else:
-                result["skipped"].append({"path": p, "why": why})
+                result["skipped"].append({"path": p, "reason": reason, "why": why})
+                if reason in DELTA_SKIP_FAILURES:
+                    log(f"deltas: {p}: {reason}: {why}")
     write_json(table, result)
     saved = sum(e["full_size"] - e["file_size"] for e in result["files"])
+    counts = {}
+    for e in result["skipped"]:
+        counts[e["reason"]] = counts.get(e["reason"], 0) + 1
     log(f"deltas: {len(result['files'])} of {len(added)} new paths against {prev['release']}, "
         f"{sum(e['file_size'] for e in result['files'])} B instead of {sum(e['full_size'] for e in result['files'])} B "
-        f"({saved} B saved); {len(result['skipped'])} without")
+        f"({saved} B saved); {len(result['skipped'])} without: "
+        + (", ".join(f"{k} {counts[k]}" for k in DELTA_SKIP_EXPECTED + DELTA_SKIP_FAILURES if k in counts) or "none"))
+    failed = {k: counts[k] for k in DELTA_SKIP_FAILURES if k in counts}
+    if failed:
+        # stdout: a workflow command the job shows as an annotation (the log lines go to stderr)
+        print(f"::warning title=deltas::{sum(failed.values())} new paths have no delta because something failed: "
+              + ", ".join(f"{k} {v}" for k, v in failed.items()) + " (each is in the log and in deltas.json)",
+              flush=True)
+    if failed.get("stage-nar"):
+        raise StageBroken(f"{failed['stage-nar']} staged NARs do not read back as closure.json says: the merged stage "
+                          "is broken, and publish would refuse it")
     return 0
 
 
@@ -3074,7 +3116,7 @@ def main(argv=None):
         return a.fn(a) or 0
     except Refused as e:
         log(f"REFUSED: {e}")
-        return 1
+        return getattr(e, "exit_code", 1)
 
 
 if __name__ == "__main__":

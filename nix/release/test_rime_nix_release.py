@@ -1008,7 +1008,7 @@ def delta_case(d, payload=b"delta-bytes" * 3, full=100):
 
 
 class Deltas(unittest.TestCase):
-    def deltas_on_a_host_without_the_release(self, d, corrupt=False):
+    def deltas_on_a_host_without_the_release(self, d, corrupt=False, upstream_new=False):
         """`rime-nix-release deltas` as the assemble job runs it: the release's Rime-built paths are in the merged stage
         and NOT in this host's store; the previous release's paths (the bases) are. Real NARs, real zstd."""
         import types
@@ -1020,10 +1020,18 @@ class Deltas(unittest.TestCase):
         sri_of = lambda b: "sha256-" + base64.b64encode(hashlib.sha256(b).digest()).decode()
         clo["paths"][n["shell"]].update(nar_hash=sri_of(new), nar_size=len(new))
         art = write_artifact(d, "artifact", clo, {n["shell"]}, [n["shell"]])
+        if upstream_new:  # the new path is an upstream one: not staged, and this store cannot get it either
+            split = json.load(open(os.path.join(art, "split.json")))
+            split = {"rime": [], "upstream": sorted(split["rime"] + split["upstream"])}
+            json.dump(split, open(os.path.join(art, "split.json"), "w"))
+            for f in os.listdir(os.path.join(art, "cache")):
+                if f.endswith(".narinfo"):
+                    os.remove(os.path.join(art, "cache", f))
         ni_file = os.path.join(art, "cache", os.path.basename(n["shell"])[:32] + ".narinfo")
-        nar = os.path.join(art, "cache", r.parse_narinfo(open(ni_file).read())["URL"])
-        subprocess.run(["zstd", "-q", "-19", "-f", "-o", nar], input=new if not corrupt else new + b"x", check=True)
-        open(ni_file, "a").write(f"FileSize: {os.path.getsize(nar)}\n")
+        if not upstream_new:
+            nar = os.path.join(art, "cache", r.parse_narinfo(open(ni_file).read())["URL"])
+            subprocess.run(["zstd", "-q", "-19", "-f", "-o", nar], input=new if not corrupt else new + b"x", check=True)
+            open(ni_file, "a").write(f"FileSize: {os.path.getsize(nar)}\n")
         prev = manifest(release="2026.11.01")
         for e in prev["paths"]:
             if e["path"] == n["shell"]:
@@ -1038,14 +1046,23 @@ class Deltas(unittest.TestCase):
                 raise r.Refused(f"nix-store --dump {path}: path is not valid")
             open(dest, "wb").write(old)
 
-        saved = (r.dump_checked, r.realise_bases)
+        import contextlib
+        import io
+        saved = (r.dump_checked, r.realise_bases, r.download_sizes)
         r.dump_checked, r.realise_bases = dump, (lambda want, subs, keys: {old_shell} & set(want))
+        if upstream_new:  # its download size from the upstream cache
+            r.download_sizes = lambda staged, split, upstream: {n["shell"]: 150000}
+        stdout, err = io.StringIO(), None
         try:
-            r.cmd_deltas(types.SimpleNamespace(
-                artifact=art, previous_manifest=os.path.join(d, "prev.json"), level=19, max_ratio=r.DELTA_MAX_RATIO,
-                upstream=None, substituter=[], trusted_key=[], tmp=d, jobs=2))
+            with contextlib.redirect_stdout(stdout):
+                r.cmd_deltas(types.SimpleNamespace(
+                    artifact=art, previous_manifest=os.path.join(d, "prev.json"), level=19,
+                    max_ratio=r.DELTA_MAX_RATIO, upstream=None, substituter=[], trusted_key=[], tmp=d, jobs=2))
+        except r.Refused as e:
+            err = e
         finally:
-            r.dump_checked, r.realise_bases = saved
+            r.dump_checked, r.realise_bases, r.download_sizes = saved
+        self.last = (stdout.getvalue(), err)
         return json.load(open(os.path.join(art, "deltas.json"))), dumped, n, old_shell
 
     def test_deltas_on_the_assemble_host_read_the_new_nar_from_the_stage(self):
@@ -1054,13 +1071,58 @@ class Deltas(unittest.TestCase):
             self.assertEqual([(e["path"], e["base"]) for e in table["files"]], [(n["shell"], old_shell)])
             self.assertLess(table["files"][0]["file_size"], 2000)
             self.assertNotIn(n["shell"], dumped, "the new path was asked of a store that does not hold it")
+            self.assertEqual(self.last, ("", None), "a clean run warns or fails")
 
-    def test_a_new_nar_that_does_not_check_is_skipped_not_fatal(self):
+    def test_a_staged_nar_that_does_not_check_fails_the_step(self):
+        # the merged stage is broken: publish would refuse it, so assemble stops here, with the table written
         with tempfile.TemporaryDirectory() as d:
             table, _, n, _ = self.deltas_on_a_host_without_the_release(d, corrupt=True)
+            out, err = self.last
+            self.assertIsInstance(err, r.StageBroken)
+            self.assertEqual(err.exit_code, 3)
             self.assertEqual(table["files"], [])
-            self.assertEqual([s["path"] for s in table["skipped"]], [n["shell"]])
+            self.assertEqual([(s["path"], s["reason"]) for s in table["skipped"]], [(n["shell"], "stage-nar")])
             self.assertIn("no NAR of the new path", table["skipped"][0]["why"])
+            self.assertIn("::warning title=deltas::1 new paths have no delta because something failed: stage-nar 1",
+                          out)
+
+    def test_a_stage_nar_this_host_cannot_write_is_warned_not_fatal(self):
+        saved = r.nar_from_stage
+
+        def full(*a):
+            raise r.Refused("zstd -d: No space left on device")
+        r.nar_from_stage = full
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                table, _, n, _ = self.deltas_on_a_host_without_the_release(d)
+        finally:
+            r.nar_from_stage = saved
+        out, err = self.last
+        self.assertIsNone(err)
+        self.assertEqual([(s["path"], s["reason"]) for s in table["skipped"]], [(n["shell"], "local-nar")])
+        self.assertIn("something failed: local-nar 1", out)
+
+    def test_a_new_upstream_path_this_store_cannot_get_is_warned_not_fatal(self):
+        with tempfile.TemporaryDirectory() as d:
+            table, dumped, n, _ = self.deltas_on_a_host_without_the_release(d, upstream_new=True)
+            out, err = self.last
+            self.assertIsNone(err)
+            self.assertIn(n["shell"], dumped)
+            self.assertEqual([(s["path"], s["reason"]) for s in table["skipped"]], [(n["shell"], "store-nar")])
+            self.assertIn("::warning title=deltas::1 new paths have no delta because something failed: store-nar 1",
+                          out)
+
+    def test_main_exits_3_on_a_broken_stage_and_1_on_a_refusal(self):
+        saved = r.cmd_check_stage
+        try:
+            for exc, code in ((r.StageBroken("broken"), 3), (r.Refused("no"), 1)):
+                def boom(a, exc=exc):
+                    raise exc
+                r.cmd_check_stage = boom
+                with self.subTest(code=code):
+                    self.assertEqual(r.main(["check-stage", "--artifact", "x", "--plan", "y"]), code)
+        finally:
+            r.cmd_check_stage = saved
 
     def test_a_delta_still_unreachable_after_its_tries_ships_without_it(self):
         # the fallback for an asset that never answers: publish goes on to the manifest without that delta
@@ -1570,8 +1632,30 @@ class Matrix(unittest.TestCase):
                                  len(nar))
             with self.assertRaisesRegex(r.Refused, "not the NAR closure.json names"):
                 r.nar_from_stage(t, ni, dest, want, len(nar) + 1)
-            with self.assertRaisesRegex(r.Refused, "Compression 'xz'"):
+            with self.assertRaisesRegex(r.StageNarBroken, "Compression 'xz'"):
                 r.nar_from_stage(t, dict(ni, Compression="xz"), dest, want, len(nar))
+            with self.assertRaisesRegex(r.StageNarBroken, "not in the stage"):
+                r.nar_from_stage(t, dict(ni, URL="nar/" + "6" * 52 + ".nar.zst"), dest, want, len(nar))
+
+    def test_a_stage_nar_is_broken_only_when_the_stage_is_at_fault(self):
+        nar = b"nix-archive-1 the new path's NAR" * 50
+        with tempfile.TemporaryDirectory() as t:
+            os.makedirs(os.path.join(t, "cache", "nar"))
+            z = os.path.join(t, "cache", "nar", "5" * 52 + ".nar.zst")
+            subprocess.run(["zstd", "-q", "-19", "-o", z], input=nar, check=True)
+            ni = {"URL": "nar/" + "5" * 52 + ".nar.zst", "Compression": "zstd"}
+            want = "sha256-" + base64.b64encode(hashlib.sha256(nar).digest()).decode()
+            for wrong in (lambda: r.nar_from_stage(t, ni, os.path.join(t, "a"), want, len(nar) + 1),
+                          lambda: r.nar_from_stage(t, ni, os.path.join(t, "b"), "sha256-" + "A" * 43 + "=", len(nar))):
+                self.assertRaises(r.StageNarBroken, wrong)
+            # this host cannot write the NAR (ENOSPC): zstd fails, the source is fine, the stage is not blamed
+            if os.path.exists("/dev/full"):
+                with self.assertRaises(r.Refused) as cm:
+                    r.nar_from_stage(t, ni, "/dev/full", want, len(nar))
+                self.assertNotIsInstance(cm.exception, r.StageNarBroken)
+            # a source that is not valid zstd is the stage's fault
+            open(z, "wb").write(b"not zstd at all")
+            self.assertRaises(r.StageNarBroken, lambda: r.nar_from_stage(t, ni, os.path.join(t, "c"), want, len(nar)))
 
     def test_merge_refuses_a_variant_twice_and_a_path_nobody_staged(self):
         with tempfile.TemporaryDirectory() as t:

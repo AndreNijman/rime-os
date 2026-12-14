@@ -320,7 +320,9 @@ this section is now what the code does; each item names the recommendation it cl
    of its full download is skipped (fetched whole). `publish` binds the table into the signed manifest
    (`delta.files`: path, base, base NarHash/NarSize, file, file sha256/size, window; `delta.delta_size`) and uploads
    the `.delta` files as release assets beside the NARs. The new Rime-built NARs are read from the merged stage,
-   not from the store, which on the assemble runner does not hold them (updates-and-release.md §7). On the hosted runner: `--jobs 4` (the mass rebuild's 8,262
+   not from the store, which on the assemble runner does not hold them (updates-and-release.md §7). Each path
+   without a delta has a reason in deltas.json; failures are warned about, and a staged NAR that does not match
+   fails the assemble job (same section). On the hosted runner: `--jobs 4` (the mass rebuild's 8,262
    CPU-s is ~35 min), a 150-minute limit, and only with 25 GB free for the bases; any failure warns and ships the
    release without deltas, so clients download whole paths. The tool's S3 backend (not used by the workflow)
    publishes none.
