@@ -2137,19 +2137,28 @@ COPY files/system/units/50-rime-ld-cache.conf \
      /usr/lib/systemd/system/ldconfig.service.d/50-rime-ld-cache.conf
 RUN set -eux; \
     python3 -m py_compile /usr/libexec/rime-ld-cache; \
-    # The drop-in only ADDS a condition and a post step; it relies on the stock
-    # unit still running ldconfig itself on ConditionNeedsUpdate. Re-read the
-    # drop-in if Fedora's unit stops looking like this.
+    # The drop-in only ADDS a condition, a pre step and a post step; it relies
+    # on the stock unit still running ldconfig itself on ConditionNeedsUpdate.
+    # Re-read the drop-in if Fedora's unit stops looking like this.
     grep -qx 'ExecStart=ldconfig -X' /usr/lib/systemd/system/ldconfig.service; \
     grep -qx 'ConditionNeedsUpdate=|/etc' /usr/lib/systemd/system/ldconfig.service; \
     grep -qx 'ConditionPathExists=!/run/rime-ld-cache/unchanged' \
         /usr/lib/systemd/system/ldconfig.service.d/50-rime-ld-cache.conf; \
+    grep -qx 'ExecStartPre=-/usr/libexec/rime-ld-cache prepare' \
+        /usr/lib/systemd/system/ldconfig.service.d/50-rime-ld-cache.conf; \
     # Fail safe, measured in this image: with no stamp and no deployment on the
-    # command line, check must not skip and record must not leave a stamp.
-    RIME_LDC_STAMP=/tmp/ldc.stamp RIME_LDC_FLAG=/tmp/ldc/unchanged /usr/libexec/rime-ld-cache check; \
+    # command line, check must not skip, and record must not leave a stamp
+    # either after a prepare or without one.
+    export RIME_LDC_STAMP=/tmp/ldc.stamp RIME_LDC_FLAG=/tmp/ldc/unchanged RIME_LDC_PENDING=/tmp/ldc.pending; \
+    /usr/libexec/rime-ld-cache check; \
     test ! -e /tmp/ldc/unchanged; \
-    RIME_LDC_STAMP=/tmp/ldc.stamp RIME_LDC_FLAG=/tmp/ldc/unchanged /usr/libexec/rime-ld-cache record; \
+    /usr/libexec/rime-ld-cache record; \
     test ! -e /tmp/ldc.stamp; \
+    /usr/libexec/rime-ld-cache prepare; \
+    /usr/libexec/rime-ld-cache record; \
+    test ! -e /tmp/ldc.stamp; \
+    rm -f /tmp/ldc.pending; \
+    unset RIME_LDC_STAMP RIME_LDC_FLAG RIME_LDC_PENDING; \
     rm -rf /tmp/ldc; \
     # No machine starts from a stamp this build made.
     test ! -e /var/lib/rime/ld-cache.stamp

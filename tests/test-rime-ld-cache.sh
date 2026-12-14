@@ -111,10 +111,16 @@ chmod +x "$WORK/systemctl"
 LDC() {
     RIME_LDC_SYSTEMCTL="$WORK/systemctl" RIME_LDC_ROOT="$R" RIME_LDC_SYSROOT="$S" RIME_LDC_CMDLINE="$WORK/cmdline" \
     RIME_LDC_MOUNTINFO="$WORK/mountinfo" RIME_LDC_STAMP="$WORK/var/lib/rime/ld-cache.stamp" \
-    RIME_LDC_FLAG="$WORK/run/rime-ld-cache/unchanged" python3 -I "${TOOL_UNDER_TEST:-$TOOL}" "$@"
+    RIME_LDC_FLAG="$WORK/run/rime-ld-cache/unchanged" RIME_LDC_PENDING="$WORK/run/rime-ld-cache.pending" \
+    python3 -I "${TOOL_UNDER_TEST:-$TOOL}" "$@"
 }
-# "ldconfig ran": a new cache, then the ExecStartPost.
-ldconfig_boot() { printf 'CACHE-%s' "$RANDOM$RANDOM" > "$R/etc/ld.so.cache"; LDC record >/dev/null; }
+# "ldconfig ran": the ExecStartPre, a new cache, then the ExecStartPost.
+ldconfig_boot() {
+    mkdir -p "$WORK/run"
+    LDC prepare >/dev/null
+    printf 'CACHE-%s' "$RANDOM$RANDOM" > "$R/etc/ld.so.cache"
+    LDC record >/dev/null
+}
 decide() {
     LAST_OUT="$(LDC check 2>&1)"
     if [[ -e "$WORK/run/rime-ld-cache/unchanged" ]]; then DECISION=skip; else DECISION=run; fi
@@ -125,7 +131,9 @@ expect() {  # expect NAME skip|run
 }
 
 cases() {
-    MERGED=()
+    # Everything a case may change is set here, so a run never inherits state
+    # from the run before it (the mutants run this again).
+    MERGED=(); unset MUTABLE MOUNTID
     sec "baseline"
     fixture; expect "first boot (no stamp has ever been written)" run
     ldconfig_boot; expect "next boot, nothing changed" skip
@@ -188,9 +196,15 @@ cases() {
     printf 'rime-user\nghost\n' > "$R/usr/.systemd-sysext/extensions"
     expect "extension list and origin disagree" run
     merge "${MERGED[@]}"; ldconfig_boot
-    printf '63 60 0:54 / /usr rw - overlay overlay rw,lowerdir=/usr,upperdir=/var/tmp/u,workdir=/var/tmp/w\n' >> "$WORK/mountinfo"
+    printf '63 60 0:54 / /usr ro - overlay overlay ro,lowerdir=/usr,upperdir=/var/tmp/u,workdir=/var/tmp/w\n' >> "$WORK/mountinfo"
     expect "a writable overlay on /usr (usr-overlay)" run
     sed -i '$d' "$WORK/mountinfo"; expect "writable overlay gone" skip
+    printf '64 60 0:53 /lib /usr/lib64/vendor rw,relatime - btrfs /dev/mapper/root rw\n' >> "$WORK/mountinfo"
+    expect "a read-write bind mount under /usr" run
+    sed -i '$d' "$WORK/mountinfo"
+    sed -i '1s| / / ro,relatime | / / rw,relatime |' "$WORK/mountinfo"
+    expect "a read-write root (the /usr under the sysext overlay)" run
+    sed -i '1s| / / rw,relatime | / / ro,relatime |' "$WORK/mountinfo"; expect "read-only again" skip
 
     sec "ld.so.conf and the cache"
     printf '/opt/vendor/lib\n' > "$R/etc/ld.so.conf.d/vendor.conf"; expect "a new ld.so.conf.d file" run
@@ -204,6 +218,47 @@ cases() {
     printf '/usr/local/lib\n' > "$R/etc/ld.so.conf.d/local.conf"; ldconfig_boot
     printf 'x' > "$R/var/usrlocal/lib/libfoo.so.2"; expect "a library added in /usr/local (a symlink into /var)" run
     ldconfig_boot; expect "/usr/local unchanged" skip
+    # glibc takes `include` followed by any blank; a tab hid the include.
+    printf 'include\tld.so.conf.d/*.conf\n' > "$R/etc/ld.so.conf"; ldconfig_boot
+    expect "a tab-separated include, unchanged" skip
+    printf '/opt/vendor/lib\n' > "$R/etc/ld.so.conf.d/vendor.conf"
+    expect "a file behind a tab-separated include changed" run
+    printf '/opt/vendor/lib64\n' > "$R/etc/ld.so.conf.d/vendor.conf"
+    printf 'include ld.so.conf.d/*.conf\n' > "$R/etc/ld.so.conf"; ldconfig_boot
+    printf 'opt/relative\n' > "$R/etc/ld.so.conf.d/rel.conf"; ldconfig_boot
+    expect "a relative directory in ld.so.conf.d" run
+    rm -f "$R/etc/ld.so.conf.d/rel.conf"; ldconfig_boot
+    # ldconfig reads the file a symlink points at, wherever that is.
+    mkdir -p "$R/opt/elsewhere"; printf 'v1' > "$R/opt/elsewhere/libx.so.1.0"
+    ln -s ../../elsewhere/libx.so.1.0 "$R/opt/vendor/lib64/libx.so.1"; ldconfig_boot
+    expect "a symlink to a library outside the listed directories, unchanged" skip
+    printf 'v2-other-soname' > "$R/opt/elsewhere/libx.so.1.0"
+    expect "the symlink's target changed (the symlink did not)" run
+    ldconfig_boot; rm -f "$R/opt/elsewhere/libx.so.1.0"
+    expect "the symlink's target removed" run
+    ldconfig_boot
+    # A symlink inside the read-only /usr that leads out of it (alternatives).
+    mkdir -p "$R/etc/alternatives" "$R/opt/alt1" "$R/opt/alt2"
+    printf 'a1' > "$R/opt/alt1/libalt.so.1"; printf 'a2' > "$R/opt/alt2/libalt.so.1"
+    ln -s ../../opt/alt1/libalt.so.1 "$R/etc/alternatives/libalt.so.1"
+    ln -s ../../etc/alternatives/libalt.so.1 "$R/usr/lib64/libalt.so.1"; ldconfig_boot
+    expect "a /usr symlink into /etc/alternatives, unchanged" skip
+    ln -sfn ../../opt/alt2/libalt.so.1 "$R/etc/alternatives/libalt.so.1"
+    expect "the alternative switched (/usr unchanged)" run
+    ldconfig_boot
+    # An input that changes while ldconfig runs must not be stamped with the
+    # cache that ldconfig wrote before it changed.
+    mkdir -p "$WORK/run"; LDC prepare >/dev/null
+    printf 'late' > "$R/opt/vendor/lib64/liblate.so.1"
+    printf 'CACHE-%s' "$RANDOM" > "$R/etc/ld.so.cache"; LDC record >/dev/null
+    if [[ -e "$WORK/var/lib/rime/ld-cache.stamp" ]]; then bad "an input that changed while ldconfig ran is not stamped"
+    else ok "an input that changed while ldconfig ran is not stamped"; fi
+    expect "after an input changed while ldconfig ran" run
+    ldconfig_boot
+    rm -f "$WORK/run/rime-ld-cache.pending"; printf 'CACHE-%s' "$RANDOM" > "$R/etc/ld.so.cache"; LDC record >/dev/null
+    if [[ -e "$WORK/var/lib/rime/ld-cache.stamp" ]]; then bad "no prepare before ldconfig: no stamp"
+    else ok "no prepare before ldconfig: no stamp"; fi
+    ldconfig_boot
     printf 'CACHE-OTHER' > "$R/etc/ld.so.cache"; expect "the cache is not the one ldconfig wrote" run
     ldconfig_boot; : > "$R/etc/ld.so.cache"; expect "the cache is empty" run
     ldconfig_boot; rm -f "$R/etc/ld.so.cache"; expect "the cache is missing" run
@@ -241,9 +296,15 @@ grep -q 'RIME_LDC_FLAG", "/run/rime-ld-cache/unchanged"' "$TOOL" \
     && ok "script and drop-in name the same flag" || bad "flag path differs between script and drop-in"
 grep -qx 'ExecStartPost=-/usr/libexec/rime-ld-cache record' "$DROPIN" \
     && ok "the stamp is recorded only after ExecStart (ldconfig) succeeded" || bad "ExecStartPost record"
-if grep -Eq '^(ExecStart|ExecCondition|Condition[A-Za-z]*)=$' "$DROPIN"; then
-    bad "the drop-in resets the stock ExecStart or conditions"
-else ok "the drop-in keeps stock ExecStart and conditions (only adds one)"; fi
+# Every directive, exactly: anything more (a reset, another condition that is
+# false on a normal boot, another Exec) changes when ldconfig runs.
+want_dropin=$'[Unit]\nWants=rime-ld-cache-check.service\nAfter=rime-ld-cache-check.service\nConditionPathExists=!/run/rime-ld-cache/unchanged\n[Service]\nExecStartPre=-/usr/libexec/rime-ld-cache prepare\nExecStartPost=-/usr/libexec/rime-ld-cache record'
+got_dropin="$(grep -Ev '^[[:space:]]*(#|;|$)' "$DROPIN")"
+if [[ "$got_dropin" == "$want_dropin" ]]; then
+    ok "the drop-in holds exactly its seven lines: stock ExecStart and conditions kept, one condition added"
+else bad "the drop-in holds other directives than the intended ones" "$(diff <(printf '%s\n' "$want_dropin") <(printf '%s\n' "$got_dropin") | tr '\n' ' ')"; fi
+grep -qx 'ExecStartPre=-/usr/libexec/rime-ld-cache prepare' "$DROPIN" \
+    && ok "the inputs are described before ldconfig runs (ExecStartPre)" || bad "ExecStartPre prepare"
 grep -qx 'Wants=rime-ld-cache-check.service' "$DROPIN" && grep -qx 'After=rime-ld-cache-check.service' "$DROPIN" \
     && ok "ldconfig.service pulls in and waits for the check" || bad "Wants/After on the check unit"
 grep -Eq '^After=.*systemd-sysext\.service' "$UNIT" \
@@ -280,9 +341,12 @@ cases
 
 # ── mutants: break one rule at a time; the cases above must notice ───────────
 sec "mutants (each must make at least one case fail)"
-mutant() {  # mutant NAME PYTHON-SOURCE-FIND PYTHON-SOURCE-REPLACE
-    local name="$1" m="$WORK/mutant"
-    python3 -I - "$TOOL" "$m" "$2" "$3" <<'PY' || { bad "mutant $name did not apply"; return; }
+mutant() {  # mutant NAME TARGET-CASE PYTHON-SOURCE-FIND PYTHON-SOURCE-REPLACE
+    # Killed only when the case that exercises the rule fails (TARGET-CASE is
+    # the start of its line after "FAIL  "); any other failure is reported and
+    # does not count.
+    local name="$1" target="$2" m="$WORK/mutant"; shift 2
+    python3 -I - "$TOOL" "$m" "$1" "$2" <<'PY' || { bad "mutant $name did not apply"; return; }
 import sys
 src, dst, find, repl = sys.argv[1:]
 text = open(src).read()
@@ -293,36 +357,76 @@ PY
     local out
     # A subshell: the cases' own PASS/FAIL counts stay out of this suite's.
     out="$(TOOL_UNDER_TEST="$m" cases 2>&1)"
-    if grep -q '^FAIL' <<<"$out"; then
-        ok "mutant caught: $name ($(grep -c '^FAIL' <<<"$out") cases fail, e.g. $(grep -m1 '^FAIL' <<<"$out" | cut -c7-80))"
+    if grep -qF -- "FAIL  $target" <<<"$out"; then
+        ok "mutant caught: $name, by \"$target\" ($(grep -c '^FAIL' <<<"$out") cases fail)"
     else
-        bad "mutant NOT caught: $name"
+        bad "mutant NOT caught by its case: $name" "(wanted \"$target\"; failures: $(grep '^FAIL' <<<"$out" | cut -c7-60 | tr '\n' ';'))"
     fi
 }
+# Two edits at once: the include parser AND the relative-directory guard, the
+# two layers that each keep a tab-separated include from hiding a change.
+mutant2() {  # mutant2 NAME TARGET-CASE FIND1 REPL1 FIND2 REPL2
+    local name="$1" target="$2" m="$WORK/mutant" out
+    python3 -I - "$TOOL" "$m" "$3" "$4" "$5" "$6" <<'PY' || { bad "mutant $name did not apply"; return; }
+import sys
+src, dst, f1, r1, f2, r2 = sys.argv[1:]
+text = open(src).read()
+for f, r in ((f1, r1), (f2, r2)):
+    if text.count(f) != 1:
+        sys.exit("pattern found %d times" % text.count(f))
+    text = text.replace(f, r)
+open(dst, "w").write(text)
+PY
+    out="$(TOOL_UNDER_TEST="$m" cases 2>&1)"
+    if grep -qF -- "FAIL  $target" <<<"$out"; then ok "mutant caught: $name, by \"$target\""
+    else bad "mutant NOT caught by its case: $name" "(failures: $(grep '^FAIL' <<<"$out" | cut -c7-60 | tr '\n' ';'))"; fi
+}
 run_mutants() {
-    mutant "soft reboots not considered" '    first_userspace()
-    no_writable_usr()' '    no_writable_usr()'
-    mutant "deployment left out of the state" 'lines = ["deployment " + deployment()]' 'lines = []'
-    mutant "extensions left out of the state" '    lines += extensions()' '    pass'
-    mutant "extension mtime/ctime not compared" 'st.st_ino, st.st_size, st.st_mtime_ns,
+    # The control: an unchanged copy must not count as caught, or a failure
+    # unrelated to the mutation would pass as a kill.
+    cp "$TOOL" "$WORK/control"
+    if grep -q '^FAIL' <<<"$(TOOL_UNDER_TEST="$WORK/control" cases 2>&1)"; then
+        bad "control: an unchanged copy fails a case, so a failure proves nothing about a mutant"
+    else ok "control: an unchanged copy fails no case (fixture state does not leak between runs)"; fi
+    mutant "soft reboots not considered" "soft-rebooted userspace, stale flag" '    first_userspace()
+    usr_read_only()' '    usr_read_only()'
+    mutant "deployment left out of the state" "new deployment (update)" 'lines = ["deployment " + deployment()]' 'lines = []'
+    mutant "extensions left out of the state" "extension added (rime install)" '    lines += extensions()' '    pass'
+    mutant "extension mtime/ctime not compared" "extension rewritten in place" 'st.st_ino, st.st_size, st.st_mtime_ns,
                           st.st_ctime_ns,' 'st.st_ino, st.st_size, 0,
                           0,'
-    mutant "onMountId compared (changes every boot)" 'handle = (e.get("fileHandle") or {}).get("handle", "")' 'handle = str(e.get("onMountId"))'
-    mutant "directory extensions accepted" 'if not stat.S_ISREG(st.st_mode):' 'if False:'
-    mutant "mutable mode accepted" 'if mode != "no":' 'if False:'
-    mutant "unlocked deployment accepted" 'if re.search(r"^\s*unlocked\s*=", origin, re.M):' 'if False:'
-    mutant "writable /usr overlay accepted" 'if "upperdir=" in post:' 'if False:'
-    mutant "included ld.so.conf.d files not followed" '                        read(inc[len(ROOT):] if ROOT else inc)' '                        pass'
-    mutant "directories outside /usr not listed" 'out.append("dir %s list=%s" % (d, listing(real)))' 'out.append("dir %s" % d)'
-    mutant "cache hash not compared" 'if cache_hash() != old_cache:' 'if False:'
-    mutant "stamp header not checked" 'if (len(lines) < 4 or lines[0] != STAMP_MAGIC or' 'if (len(lines) < 4 or'
-    mutant "old stamp kept when record cannot describe the state" '        os.unlink(STAMP)
-    except FileNotFoundError:' '        pass
-    except FileNotFoundError:'
-    mutant "flag not cleared before deciding" 'def check():
+    mutant "onMountId compared (changes every boot)" "extensions re-merged with a new mount id" 'handle = (e.get("fileHandle") or {}).get("handle", "")' 'handle = str(e.get("onMountId"))'
+    mutant "directory extensions accepted" "a directory extension" 'if not stat.S_ISREG(st.st_mode):' 'if False:'
+    mutant "mutable mode accepted" "extensions merged in mutable mode" 'if mode != "no":' 'if False:'
+    mutant "unlocked deployment accepted" "deployment unlocked" 'if re.search(r"^\s*unlocked\s*=", origin, re.M):' 'if False:'
+    mutant "writable /usr overlay accepted" "a writable overlay on /usr" 'if "upperdir=" in post:' 'if False:'
+    mutant "read-write mounts accepted" "a read-write bind mount under /usr" 'if "ro" not in f[5].split(","):' 'if False:'
+    mutant "included ld.so.conf.d files not followed" "a new ld.so.conf.d file" '                        read(inc[len(ROOT):] if ROOT else inc)' '                        pass'
+    mutant "include split on a space only" "a tab-separated include, unchanged" '            parts = line.split(None, 1)' '            parts = line.split(" ", 1)'
+    mutant2 "include split on a space only, relative directories accepted" "a file behind a tab-separated include changed" \
+        '            parts = line.split(None, 1)' '            parts = line.split(" ", 1)' \
+        '                        if not d.startswith("/"):' '                        if False:'
+    mutant "relative directories accepted" "a relative directory in ld.so.conf.d" '                        if not d.startswith("/"):' '                        if False:'
+    mutant "directories outside /usr not listed" "a library added outside /usr" 'out.append("dir %s list=%s" % (d, listing(real)))' 'out.append("dir %s" % d)'
+    mutant "symlink targets not described" "the symlink's target changed" '            link = (os.readlink(f) + " => " + target(f)) if stat.S_ISLNK(st.st_mode) else ""' '            link = os.readlink(f) if stat.S_ISLNK(st.st_mode) else ""'
+    mutant "/usr symlinks out of /usr not described" "the alternative switched" '                    out += links_out_of(real, usr)' '                    pass'
+    mutant "record does not compare with prepare" "an input that changed while ldconfig ran is not stamped" '        if lines != before:' '        if False:'
+    mutant "record without a prepare" "no prepare before ldconfig: no stamp" '            raise Unknown("no description of the inputs from before ldconfig ran")' '            before = state()'
+    mutant "cache hash not compared" "the cache is not the one ldconfig wrote" 'if cache_hash() != old_cache:' 'if False:'
+    mutant "stamp header not checked" "stamp from another format version" 'if (len(lines) < 4 or lines[0] != STAMP_MAGIC or' 'if (len(lines) < 4 or'
+    mutant "old stamp kept when record cannot describe the state" "record with an unknown deployment removes the old stamp" '        os.unlink(STAMP)
+    except FileNotFoundError:
+        pass
+    try:
+        try:' '        pass
+    except FileNotFoundError:
+        pass
+    try:
+        try:'
+    mutant "flag not cleared before deciding" "flag from an earlier check is cleared" 'def check():
     remove_flag()' 'def check():
     pass'
-    mutant "no stamp treated as unchanged" 'raise Unknown("no stamp yet (first boot, or the last ldconfig did not finish)")' 'return [l for l in state()], cache_hash()'
+    mutant "no stamp treated as unchanged" "first boot (no stamp has ever been written)" 'raise Unknown("no stamp yet (first boot, or the last ldconfig did not finish)")' 'return [l for l in state()], cache_hash()'
 }
 run_mutants
 
