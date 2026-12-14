@@ -2506,7 +2506,7 @@ COPY files/system/units/rime-store-compact.service \
      /usr/lib/systemd/system/
 RUN set -eux; \
     bash -n /usr/libexec/rime-store-compact; \
-    for t in btrfs filefrag unshare findmnt flock split comm xargs sync df; do \
+    for t in btrfs filefrag unshare findmnt flock split comm xargs sync df cmp awk date; do \
         command -v "$t" >/dev/null || { echo "FATAL: rime-store-compact needs $t"; exit 1; }; \
     done; \
     printf '%s\n' 'd /var/lib/rime/store-compact 0700 root root -' \

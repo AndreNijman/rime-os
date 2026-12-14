@@ -16,6 +16,11 @@
 #      extent does not move), and neither is ostree metadata;
 #    - a second run rewrites nothing; a new object is the only thing the next
 #      run touches; a pruned object leaves the list;
+#    - a store with nothing added since a complete pass is skipped without
+#      being listed, and never one with a new object: added to an existing
+#      objects/xx directory, in a new one, after the listing began, after a
+#      failed batch, with no list, or inside the racy window (each with a
+#      mutant of the engine that must fail it);
 #    - a batch that fails stays off the list and is retried;
 #    - a store that is not on btrfs is left alone;
 #    - /sysroot is made writable only inside the compactor's own namespace.
@@ -112,7 +117,9 @@ encoded() {  # FILE: every extent compressed or inline
 }
 physical() { $SUDO filefrag -v "$1" | awk '/^ *0:/ { print $4; exit }'; }
 digest() { $SUDO sha256sum "$1" | cut -d' ' -f1; }
-run() { $SUDO env RIME_COMPACT_NAMESPACED=1 RIME_COMPACT_SYSROOT="$M/sysroot" \
+# RIME_COMPACT_RACY_S=0: the fixture's objects are seconds old, and the default
+# 2 s racy window would keep every run here from recording a stamp.
+run() { $SUDO env RIME_COMPACT_NAMESPACED=1 RIME_COMPACT_SYSROOT="$M/sysroot" RIME_COMPACT_RACY_S=0 \
             RIME_COMPACT_FLATPAK="$M/flatpak" RIME_COMPACT_STATE="$ST" "$ENGINE" 2>&1; }
 
 a=$(object "$OS" a text); b=$(object "$OS" b text); c=$(object "$OS" c text)
@@ -175,10 +182,12 @@ declare -A at
 for f in "$a" "$b" "$c" "$r" "$f1"; do at[$f]=$(physical "$f"); done
 out=$(run); rc=$?
 is "it exits 0" 0 "$rc"
-if grep -q 'os: compressed 0 new objects' <<<"$out" && grep -q 'flatpak: compressed 0 new objects' <<<"$out"; then
-    ok "nothing is new, so nothing is compressed"
+if grep -q 'os: no object added or removed since the last complete pass; skipped' <<<"$out" \
+   && grep -q 'flatpak: no object added or removed since the last complete pass; skipped' <<<"$out" \
+   && ! grep -q 'compressed' <<<"$out"; then
+    ok "nothing is new, so neither store is even listed"
 else
-    bad "nothing is new, so nothing is compressed"; printf '%s\n' "$out" | sed 's/^/      /'
+    bad "nothing is new, so neither store is even listed"; printf '%s\n' "$out" | sed 's/^/      /'
 fi
 moved=0; for f in "${!at[@]}"; do [ "$(physical "$f")" = "${at[$f]}" ] || moved=1; done
 is "  ...and no object was rewritten, the incompressible one included" 0 "$moved"
@@ -252,6 +261,128 @@ if grep -q 'Removed images\|pruning unused images' <<<"$all_out"; then
 else
     ok "no run above pruned images (the engine was pointed away from /sysroot)"
 fi
+
+section "skipping a store with nothing new, never one with a new object"
+# Each scenario runs on its own fresh stores, so the same checks judge the
+# engine and every mutant below. One "ok|bad NAME DETAIL" line per check.
+REAL_FIND=$(command -v find); REAL_BTRFS=$(command -v btrfs)
+# put FILE: an object written the way libostree does, fallocated then filled.
+put() {
+    $SUDO mkdir -p "$(dirname "$1")"
+    $SUDO fallocate -l 2M "$1"
+    yes "rime store object $1" | head -c 2M | $SUDO dd of="$1" conv=notrunc status=none
+}
+one() { printf '%s' "$1" | paste -sd'|' -; }
+scenario() {  # $1 label, $2 engine
+    local R="$M/sc.$1" eng=$2 o fp e g l f x z prefix out shim
+    local os="$R/sysroot/ostree/repo/objects" st="$R/state"
+    srun() {  # [env...]: one run of the engine under test on this scenario's stores
+        $SUDO env RIME_COMPACT_NAMESPACED=1 RIME_COMPACT_SYSROOT="$R/sysroot" RIME_COMPACT_RACY_S=0 \
+            RIME_COMPACT_FLATPAK="$R/flatpak" RIME_COMPACT_STATE="$st" "$@" "$eng" 2>&1
+    }
+    o="$os/$(hex "$1-o" | cut -c1-2)/$(hex "$1-o").file"; put "$o"
+    fp="$R/flatpak/repo/objects/$(hex "$1-fp" | cut -c1-2)/$(hex "$1-fp").file"; put "$fp"
+    out=$(srun)
+    encoded "$o" && encoded "$fp" && echo "ok first-pass" || echo "bad first-pass $(one "$out")"
+    out=$(srun)
+    grep -q 'os: no object added or removed since the last complete pass; skipped' <<<"$out" \
+        && grep -q 'flatpak: no object added or removed since the last complete pass; skipped' <<<"$out" \
+        && echo "ok skip-unchanged" || echo "bad skip-unchanged $(one "$out")"
+
+    # An object added to an objects/xx directory that already exists.
+    e="$(dirname "$o")/$(hex "$1-e").file"; put "$e"
+    out=$(srun)
+    encoded "$e" && grep -q 'os: compressed 1 new objects' <<<"$out" \
+        && grep -q 'flatpak: no object added or removed' <<<"$out" \
+        && echo "ok existing-dir" || echo "bad existing-dir $(one "$out")"
+
+    # An object in an objects/xx directory that did not exist.
+    for prefix in $(printf '%02x ' $(seq 0 255)); do [ -e "$os/$prefix" ] || break; done
+    g="$os/$prefix/$(hex "$1-g" | cut -c3-).file"; put "$g"
+    srun >/dev/null
+    encoded "$g" && echo "ok new-dir" || echo "bad new-dir"
+
+    # An object that lands while the run lists the store (after find has
+    # read its directory): that run cannot see it, the next one must.
+    l="$(dirname "$o")/$(hex "$1-l").file"
+    shim="$T/fshim.$1"; mkdir -p "$shim"
+    cat > "$shim/find" <<EOF
+#!/bin/sh
+case " \$* " in
+    *" -name "*) "$REAL_FIND" "\$@"; rc=\$?
+                 fallocate -l 2M '$l' && yes late | head -c 2M | dd of='$l' conv=notrunc status=none
+                 exit \$rc ;;
+esac
+exec "$REAL_FIND" "\$@"
+EOF
+    chmod +x "$shim/find"
+    # w makes this run list the store (an unchanged one is skipped before find).
+    put "$(dirname "$o")/$(hex "$1-w").file"
+    out=$(srun PATH="$shim:$PATH")
+    if $SUDO test -e "$l" && ! encoded "$l" && grep -q 'os: compressed 1 new objects' <<<"$out"; then
+        echo "ok after-listing-setup"
+    else
+        echo "bad after-listing-setup $(one "$out")"
+    fi
+    out=$(srun)
+    encoded "$l" && echo "ok after-listing" || echo "bad after-listing $(one "$out")"
+
+    # A batch that fails: the object stays off the list and the next run,
+    # not a skip, compresses it.
+    x="$(dirname "$o")/$(hex "$1-x").file"; put "$x"
+    shim="$T/bshim.$1"; mkdir -p "$shim"
+    printf '#!/bin/sh\n[ "$1 $2" = "filesystem defragment" ] && exit 1\nexec "%s" "$@"\n' "$REAL_BTRFS" > "$shim/btrfs"
+    chmod +x "$shim/btrfs"
+    srun PATH="$shim:$PATH" >/dev/null
+    out=$(srun)
+    encoded "$x" && echo "ok failed-batch" || echo "bad failed-batch $(one "$out")"
+
+    # No list: never skipped, whatever the stamp says.
+    srun >/dev/null
+    $SUDO rm -f "$st/os.done"
+    out=$(srun)
+    grep -q 'os: first run, classifying' <<<"$out" && echo "ok no-list" || echo "bad no-list $(one "$out")"
+
+    # A store that changed within the racy window records no stamp, so the
+    # next run lists it.
+    z="$(dirname "$o")/$(hex "$1-z").file"; put "$z"
+    out=$(srun RIME_COMPACT_RACY_S=3600)
+    if encoded "$z" && ! $SUDO test -e "$st/os.stamp" && grep -q 'os: the store changed in the last 3600s' <<<"$out"; then
+        echo "ok racy-no-stamp"
+    else
+        echo "bad racy-no-stamp $(one "$out")"
+    fi
+    out=$(srun)
+    grep -q 'os: compressed 0 new objects' <<<"$out" && echo "ok racy-next-lists" || echo "bad racy-next-lists $(one "$out")"
+    # The scenario's state lives beside the stores; nothing was written into a store.
+    f=$($SUDO find "$R/sysroot" "$R/flatpak" -type f ! -name '*.file' | head -n 1)
+    [ -z "$f" ] && echo "ok store-untouched" || echo "bad store-untouched $f"
+}
+while read -r verdict name why; do
+    if [ "$verdict" = ok ]; then ok "skip: $name"; else bad "skip: $name — $why"; fi
+done < <(scenario real "$ENGINE")
+
+# Mutants of the engine: each must fail the check named.
+smutant() {  # $1 label, $2 check that must fail, $3 sed expression
+    local m="$T/engine.$1"
+    sed -e "$3" "$ENGINE" > "$m"; chmod +x "$m"
+    if cmp -s "$m" "$ENGINE"; then bad "mutant '$1' is caught — the sed did not change the engine"; return; fi
+    if scenario "$1" "$m" | grep -E "^bad $2( |$)" >/dev/null; then
+        ok "mutant '$1' is caught ($2)"
+    else
+        bad "mutant '$1' is caught — every check still passed"
+    fi
+}
+# The stamp read after the listing (here: at the end of the pass) instead of before it.
+smutant stamp-after-listing after-listing 's|^        mv "\$fresh" "\$stamp"$|        stamp_of "$obj" "$STATE/$name.stamp-find" > "$stamp"|'
+# Only objects/ itself stamped: an object added to an existing objects/xx is missed.
+smutant top-dir-only existing-dir 's|find "\$1" -type d -printf|find "$1" -maxdepth 0 -type d -printf|'
+# A pass with an object left off the list (a failed batch) still records a stamp.
+smutant stamp-on-failed-batch failed-batch '/\[ "\$(wc -l < "\$list")" = "\$(wc -l < "\$cur")" \] || complete=0/d'
+# A stamp skips the store even with its list gone.
+smutant skip-without-list no-list 's|elif \[ -f "\$list" \] && \[ -f "\$stamp" \]|elif [ -f "$stamp" ]|'
+# No racy window.
+smutant no-racy-window racy-no-stamp 's|{ r = 1 }|{ r = 0 }|'
 
 section "privilege"
 if [ "$(id -u)" != 0 ]; then
