@@ -90,6 +90,8 @@
 // import ./desktops.nix { inherit pkgs self; }
 # desktops-install-{gnome,kde,cosmic} (+ .mutants; docs/nixos/desktops.md §8.1)
 // import ./desktops-install.nix { inherit pkgs self; }
+# desktops-together-{install,login} (+ .mutants): several desktops on one machine (docs/nixos/desktops.md D3)
+// import ./desktops-together.nix { inherit pkgs self; }
 # settings-quicksettings-{gnome,kde,cosmic} (docs/nixos/desktops.md §8.2; + .mutants)
 // import ./settings-quicksettings.nix { inherit pkgs self; }
 // import ./settings-integrations-eval.nix { inherit pkgs self; }
