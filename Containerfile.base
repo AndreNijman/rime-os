@@ -3244,6 +3244,31 @@ RUN set -eux; \
     rm -f /tmp/coredump.merged; \
     echo "coredump storage bounded: MaxUse=256M KeepFree=2G (default was a 4 GiB cap)"
 
+# Writeback cap: the kernel's ratio defaults let 10 %/20 % of RAM pile up as
+# dirty pages, gigabytes on a 32-64 GB laptop, flushed in one burst that stalls
+# the desktop. The NixOS edition has shipped the same two values since its
+# first release (nix/modules/tuning.nix); tests/test-rime-writeback.sh keeps
+# them equal. See the file itself.
+COPY files/system/sysctl/90-rime-desktop-writeback.conf \
+     /usr/lib/sysctl.d/90-rime-desktop-writeback.conf
+RUN set -eux; \
+    grep -qx 'vm.dirty_background_bytes = 268435456' /usr/lib/sysctl.d/90-rime-desktop-writeback.conf; \
+    grep -qx 'vm.dirty_bytes = 1073741824' /usr/lib/sysctl.d/90-rime-desktop-writeback.conf; \
+    # What systemd-sysctl applies at boot, from the same search path it reads
+    # then: the last assignment of each key across every sysctl.d file. A build
+    # container cannot read the live value, so this is the effective setting.
+    /usr/lib/systemd/systemd-sysctl --cat-config > /tmp/sysctl.merged; \
+    last() { sed -n "s#^[[:space:]]*-\{0,1\}vm[./]$1[[:space:]]*=[[:space:]]*##p" /tmp/sysctl.merged | tail -n 1; }; \
+    test "$(last dirty_background_bytes)" = 268435456; \
+    test "$(last dirty_bytes)" = 1073741824; \
+    # A *_ratio written by another file would zero the matching *_bytes, in an
+    # order systemd-sysctl does not promise. Fedora sets neither ratio today.
+    if grep -E '^[[:space:]]*-?vm[./]dirty_(background_)?ratio[[:space:]]*=' /tmp/sysctl.merged; then \
+        echo "a sysctl.d file sets a dirty ratio; it would cancel the writeback cap" >&2; exit 1; \
+    fi; \
+    rm -f /tmp/sysctl.merged; \
+    echo "writeback capped: vm.dirty_background_bytes=256 MiB, vm.dirty_bytes=1 GiB"
+
 # One-shot de-branding migration for systems installed from a PRE-branding image.
 # The BLS entry titles, the EFI NVRAM label and a hand-written /etc/os-release
 # all live OUTSIDE the ostree deployment, so `bootc upgrade` never replaces them.

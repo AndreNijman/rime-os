@@ -916,6 +916,14 @@ jobs:
         if: ${{ !cancelled() }}
         run: ./tests/test-rime-storage.sh
 
+      # The writeback cap (vm.dirty_background_bytes / vm.dirty_bytes): bootc's
+      # sysctl.d file and nix/modules/tuning.nix must set the same values, and
+      # the image must install the file. In `static` because a change to either
+      # edition alone (a nix-only PR) has to run it.
+      - name: Writeback cap — both editions set the same vm.dirty_* values
+        if: ${{ !cancelled() }}
+        run: ./tests/test-rime-writeback.sh
+
       # An NVIDIA GPU older than the shipped driver (Maxwell, Pascal, Volta)
       # gets no driver on Rime. The notice says so once per state, never at
       # every login, and never when doctor has nothing to say or failed.
@@ -4934,6 +4942,7 @@ jobs:
             tests/test-rime-shell-autostart.sh \
             files/system/libexec/rime-shell-autostart \
             tests/test-rime-fstrim.sh files/system/libexec/rime-fstrim \
+            tests/test-rime-writeback.sh \
             tests/test-rime-plymouth-keyboard.sh \
             tests/test-rime-keyring-property-read.sh \
             files/system/src/gnome-keyring/build-rpms.sh \
