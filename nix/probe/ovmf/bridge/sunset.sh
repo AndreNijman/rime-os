@@ -115,7 +115,7 @@ step_run() {
   return "${PIPESTATUS[0]}"
 }
 
-MATRIX="move after-move refused cut-early cut-late sb-off sb-off-after"
+MATRIX="move refused cut-early cut-mid cut-late sb-off sb-off-after"
 case ${1:-} in
   run) shift; step_run "$@"; exit ;;
   matrix)

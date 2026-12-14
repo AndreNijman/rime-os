@@ -8,10 +8,17 @@ sunset.sh made (today's published bootc image + this tree's layer with the autom
             the old system is still in the menu and boots, and refuses the bootc verbs by name.
   after-move  `move` from its first NixOS boot on, on the disk the last `move` left (no second download).
   refused   the same machine with its disk too full for the move: `rime update` names the refusal, moves nothing,
-            and the bootc update runs as before; the next boot is bootc.
+            and goes on to the bootc update (which cannot succeed against the lab's unresolvable origin); the next
+            boot is bootc.
   cut-early the power is cut (qemu killed) while `start` unpacks the closure, before its boot entry: the next bootc
-            boot rolls the start back (rime-migrate-recover.service) and `rime update` is allowed again.
-  cut-late  the power is cut right after the commit point (`== fsck gate after`): the next boot is NixOS.
+            boot rolls the start back (rime-migrate-recover.service, which must end Result=success) and `rime update`
+            is allowed again.
+  cut-mid   the power is cut after the first activation, before switch-to-configuration writes the boot entry (the
+            last moment before the commit point): recover deletes all four subvolumes the start made and ends
+            Result=success; the next `rime update` retries the move once, it installs, and NixOS boots.
+  cut-late  the power is cut right after the commit point (`== fsck gate after`): the next boot is NixOS; the old
+            system from the menu has recover refuse by name (`committed`) and keep @nixos; then the whole NixOS half
+            of `move` (greeter login, update, rollback, the way back).
   sb-off    `move`'s first half with Secure Boot off (the move only; payload downloaded again).
   sb-off-after  `after-move` on the disk the last `sb-off` left, Secure Boot still off.
 
@@ -339,52 +346,115 @@ def scenario_refused(a):
     D.poweroff(vm)
 
 
-def scenario_cut(a, early):
+def recover_unit(vm, name):
+    """rime-migrate-recover.service once it has finished: ActiveState, Result and its journal. A unit still activating
+    after two minutes is a failure in itself (recover deletes subvolumes in seconds)."""
+    rc, out = record(vm, name, "for i in $(seq 120); do [ \"$(systemctl show -P ActiveState rime-migrate-recover.service)\""
+                     " = activating ] || break; sleep 1; done; systemctl show -p ActiveState -p Result -p ExecMainStatus"
+                     " rime-migrate-recover.service; journalctl -b -u rime-migrate-recover.service --no-pager -o cat |"
+                     " tail -n 20; /usr/libexec/rime-nixos-move status; rime update --check 2>&1 | tail -n 5",
+                     timeout=300, ok=False)
+    props = dict(re.findall(r"^(ActiveState|Result|ExecMainStatus)=(\S+)", out, re.M))
+    say(f"[{vm.name}] rime-migrate-recover.service: {props}")
+    return props, out
+
+
+def cut_and_recover(a, vm, w, mode):
+    """Cut the power at MODE's point inside `start`, then boot the old system: recover must roll the start back by
+    itself, end with Result=success, and leave nothing the start made."""
+    vm.p.kill()
+    vm.p.wait()
+    vm.s.close(); vm.q.close(); vm.log.close()
+    vm = VM(a, "after-cut", w)
+    bootc_up(a, vm)
+    props, out = recover_unit(vm, "recover")
+    if props.get("ActiveState") == "activating" or props.get("Result") != "success":
+        raise Timeout(f"[cut-{mode}] rime-migrate-recover.service did not finish cleanly: {props}")
+    rc2, rec = bootc_records(vm, "after-recover")
+    if '"rolled back"' not in rec or "rime migrate recover" not in rec:
+        raise Timeout(f"[cut-{mode}] the start was not rolled back by recover at boot")
+    if re.search(r"path @(nixos|nix|home|pre-nixos)$", rec, re.M):
+        raise Timeout(f"[cut-{mode}] a subvolume the start made is still there")
+    if "nixos-migration-started" in out:
+        raise Timeout(f"[cut-{mode}] rime update is still refused after the recovery")
+    m = re.search(r'"recover_deleted": \[([^\]]*)\]', rec)
+    deleted = sorted(re.findall(r'"(@[\w-]+)"', m.group(1))) if m else []
+    say(f"[cut-{mode}] recover deleted {deleted}")
+    if not re.search(r'"result": "starting"', rec):
+        raise Timeout(f"[cut-{mode}] the attempt does not say the start was interrupted")
+    return vm, deleted
+
+
+def scenario_cut(a, mode):
     w = fresh_work(a, a.scenario)
     vm = VM(a, "bootc1", w)
     bootc_up(a, vm, prep=True)
     network(vm)
-    at = r"== install closure" if early else r"== fsck gate after"
+    at = {"early": r"== install closure", "mid": r"first activation rc=\d+", "late": r"== fsck gate after"}[mode]
     vm.send(UPDATE + " 2>&1 | tee /var/log/sunset-update.log\n")
     vm.expect(at, 5400, fail=r"REFUSED \[|did not run")
-    if early:
+    if mode == "early":
         time.sleep(20)   # inside the closure unpack
     say(f"[{vm.name}] {at!r} seen: cutting the power (SIGKILL qemu)")
+    if mode == "early":
+        vm, deleted = cut_and_recover(a, vm, w, mode)
+        D.poweroff(vm)
+        return
+    if mode == "mid":
+        # Past the closure install, the /etc carry and the first activation; switch-to-configuration (which writes
+        # the boot entry, the commit point) has not run. Everything the start made has long been committed to disk.
+        vm, deleted = cut_and_recover(a, vm, w, mode)
+        if deleted != ["@home", "@nix", "@nixos", "@pre-nixos"]:
+            raise Timeout(f"[cut-mid] recover did not delete all four subvolumes the start made: {deleted}")
+        # the retry: one interrupted start is tried once more, and this one finishes
+        rc, out = run_update(vm, "rime-update-retry")
+        if rc != 0 or MOVED not in out:
+            raise Timeout(f"[cut-mid] the retried move did not install (exit {rc})")
+        rc2, rec = bootc_records(vm, "after-retry")
+        if '"done"' not in rec or '"installed"' not in rec:
+            raise Timeout("[cut-mid] after the retry the start record is not done or the attempt not installed")
+        lab_console(vm)
+        D.poweroff(vm)
+        vm = VM(a, "nixos1", w)
+        nixos_up(a, vm, "nixos1")
+        vm.login()
+        nixos_checks(a, vm, "nixos1-checks")
+        D.poweroff(vm)
+        return
     vm.p.kill()
     vm.p.wait()
     vm.s.close(); vm.q.close(); vm.log.close()
-    if early:
-        vm = VM(a, "after-cut", w)
-        bootc_up(a, vm)
-        rc, out = record(vm, "recover", "systemctl status --no-pager rime-migrate-recover.service | head -n 5;"
-                         " journalctl -b -u rime-migrate-recover.service --no-pager -o cat | tail -n 20;"
-                         " /usr/libexec/rime-nixos-move status; rime update --check 2>&1 | tail -n 5", ok=False)
-        rc2, rec = bootc_records(vm, "after-recover")
-        if '"rolled back"' not in rec or "rime migrate recover" not in rec:
-            raise Timeout("[cut-early] the start was not rolled back by recover at boot")
-        if re.search(r"path @(nixos|nix|home|pre-nixos)$", rec, re.M):
-            raise Timeout("[cut-early] a subvolume the start made is still there")
-        if "nixos-migration-started" in out:
-            raise Timeout("[cut-early] rime update is still refused after the recovery")
-        D.poweroff(vm)
-    else:
-        vm = VM(a, "after-cut", w)
-        vm.expect(r"Booting `", 600, fail=FAIL_BOOT)
-        menu = grub_menu(vm, "after-cut")
-        booting = re.search(r"Booting `([^']*)'", vm.buf.decode("utf-8", "replace"))
-        say(f"[after-cut] GRUB boots {booting.group(1) if booting else '?'}")
-        if not booting or "Rime" not in booting.group(1) or "ostree" in booting.group(1):
-            raise Timeout("[cut-late] past the commit point GRUB does not boot the NixOS entry")
-        time.sleep(150)
-        vm.screendump(os.path.join(a.logs, "cut-late-nixos.png"))
-        vm.qmp("system_powerdown")
-        vm.wait_off(300)
+    vm = VM(a, "after-cut", w)
+    vm.expect(r"Booting `", 600, fail=FAIL_BOOT)
+    grub_menu(vm, "after-cut")
+    booting = re.search(r"Booting `([^']*)'", vm.buf.decode("utf-8", "replace"))
+    say(f"[after-cut] GRUB boots {booting.group(1) if booting else '?'}")
+    if not booting or "Rime" not in booting.group(1) or "ostree" in booting.group(1):
+        raise Timeout("[cut-late] past the commit point GRUB does not boot the NixOS entry")
+    time.sleep(150)
+    vm.screendump(os.path.join(a.logs, "cut-late-nixos.png"))
+    vm.qmp("system_powerdown")
+    vm.wait_off(300)
+    # the old system, from the menu: recover refuses by name and removes nothing; the bootc verbs stay refused
+    vm = VM(a, "old-after-cut", w)
+    pick_old(vm)
+    bootc_up(a, vm)
+    props, out = recover_unit(vm, "recover-refuses")
+    if "REFUSED [committed]" not in out:
+        raise Timeout(f"[cut-late] recover did not refuse by name past the commit point: {props}")
+    rc2, rec = bootc_records(vm, "after-cut-records")
+    if not re.search(r"path @nixos$", rec, re.M):
+        raise Timeout("[cut-late] recover removed the NixOS system past the commit point")
+    lab_console(vm)
+    D.poweroff(vm)
+    # then the whole NixOS half, as after a finished move
+    after_move(a, w, resumed=True)
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("scenario", choices=["move", "after-move", "refused", "cut-early", "cut-late", "sb-off",
-                                         "sb-off-after"])
+    ap.add_argument("scenario", choices=["move", "after-move", "refused", "cut-early", "cut-mid", "cut-late",
+                                         "sb-off", "sb-off-after"])
     ap.add_argument("--lab", default="/lab")
     ap.add_argument("--logs", default="/art")
     ap.add_argument("--code", default="/ovmf/code-secboot.raw")
@@ -398,7 +468,8 @@ def main():
     say(f"sunset {a.scenario}: Secure Boot {'ON (Rime MOK only)' if a.sb else 'OFF'}, network on")
     {"move": scenario_move, "after-move": scenario_after_move, "sb-off": scenario_move,
      "sb-off-after": scenario_after_move, "refused": scenario_refused,
-     "cut-early": lambda a: scenario_cut(a, True), "cut-late": lambda a: scenario_cut(a, False)}[a.scenario](a)
+     "cut-early": lambda a: scenario_cut(a, "early"), "cut-mid": lambda a: scenario_cut(a, "mid"),
+     "cut-late": lambda a: scenario_cut(a, "late")}[a.scenario](a)
     say(f"SUNSET {a.scenario}: PASS")
 
 
