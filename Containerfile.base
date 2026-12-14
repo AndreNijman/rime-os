@@ -2205,6 +2205,11 @@ COPY --chmod=0755 files/system/libexec/rime-labwc-keybinds \
 # no-op thereafter.
 COPY --chmod=0755 files/system/libexec/rime-hypr-migrate \
      /usr/libexec/rime-hypr-migrate
+# Opt-in only: rime/gpu.lua runs it when user-overrides.lua asks for it, and
+# prints the AQ_DRM_DEVICES value that makes Hyprland render on the GPU driving
+# the external monitor. Nothing runs it by default.
+COPY --chmod=0755 files/system/libexec/rime-hypr-gpu-order \
+     /usr/libexec/rime-hypr-gpu-order
 
 # Agent Center helpers. Both exist so Rime Shell never has to know which
 # compositor is running (§6's adapter-layer rule) and never has to decide

@@ -943,6 +943,24 @@ jobs:
         if: ${{ !cancelled() }}
         run: ./tests/test-rime-gpu-notice.sh
 
+      # Opt-in rendering on the GPU that drives the external monitor: the helper
+      # against fake /sys trees for every kind of machine, then the shipped
+      # rime/gpu.lua under LuaJIT. A skipped Lua half is a could-not-run, so it
+      # fails here rather than passing on the helper half alone.
+      - name: Hyprland GPU order — only on hybrid, AC, external on the other GPU
+        if: ${{ !cancelled() }}
+        run: |
+          if ! command -v luajit >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends luajit
+          fi
+          rc=0; out="$(./tests/test-rime-hypr-gpu-order.sh 2>&1)" || rc=$?
+          printf '%s\n' "$out"
+          [ "$rc" = 0 ] || { echo "::error::test-rime-hypr-gpu-order.sh exited $rc"; exit 1; }
+          if printf '%s\n' "$out" | grep -q '^SKIP'; then
+            echo "::error::test-rime-hypr-gpu-order.sh skipped its Lua half"; exit 1
+          fi
+
       # greetd execs the compositor with no session manager: graphical-session.target
       # is reached only through rime-session-activate, and a target left over from
       # an earlier login is restarted rather than kept (its portals point at a
@@ -4932,6 +4950,8 @@ jobs:
             files/system/libexec/rime-screen-reader \
             files/system/libexec/rime-gpu-notice \
             tests/test-rime-gpu-notice.sh \
+            files/system/libexec/rime-hypr-gpu-order \
+            tests/test-rime-hypr-gpu-order.sh \
             files/system/libexec/rime-session-activate \
             tests/test-rime-session-activate.sh \
             files/system/libexec/rime-crash-record \

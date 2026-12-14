@@ -155,6 +155,7 @@ let
     rime-greet-wait-gpu = [ ];
     rime-greetd = [ ];
     rime-guest-wipe = [ getent systemd ];
+    rime-hypr-gpu-order = [ ];
     rime-hypr-migrate = [ util-linux ];
     rime-input-apply = [ procps util-linux systemd libxkbcommon ]; # xkbcli: a layout is compiled before it is written
     rime-keyring-login = [ ];
