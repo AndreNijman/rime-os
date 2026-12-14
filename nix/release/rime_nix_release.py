@@ -2571,13 +2571,10 @@ def offer(a, reg, signers, cur_doc, entry_releases, tag, digest, release, status
     return 0
 
 
-def resume_existing(a, reg, tag, status):
-    """The manifest tag of this rime-os + rime-shell pair exists: a run published it (state exists), or a run stopped
-    after pushing it and before the channel document offered it. A manifest tag is never overwritten, so a re-run
-    finishes that run's work or refuses: it offers the manifest on a.channel only when it verifies (signed by the
-    release identity), names this pair, carries every variant of THIS checkout's plan, and is newer than what the
-    channel offers, and never onto a halted channel. One that does not verify (pushed before it was signed, which
-    push_signed no longer does) is refused, never reported as released: release again from a new commit."""
+def existing_release(a, reg, tag):
+    """The manifest under `tag`, VERIFIED (signed by the release identity) and naming this rime-os + rime-shell pair,
+    with what the channels offer now: (digest, manifest, channel document, {channel: manifest}, {digest: release}).
+    Refused when it does not verify or names another pair."""
     signers = a.signer or [NIX_SIGNER]
     with tempfile.TemporaryDirectory() as w:
         try:
@@ -2589,26 +2586,87 @@ def resume_existing(a, reg, tag, status):
     src = m.get("source") or {}
     if src.get("rime_os") != a.rime_os or src.get("rime_shell") != a.rime_shell:
         raise Refused(f"{tag} names {src.get('rime_os')} + {src.get('rime_shell')}, not this pair")
-    status.update(manifest_digest=digest, manifest_tag=tag, release=m["release"])
     cur_doc, offered, entry_releases = live_channels(reg, a, signers)
-    now = offered.get(a.channel)
-    if now is not None and parse_release(now["release"]) >= parse_release(m["release"]):
-        log(f"{tag} exists ({digest}, release {m['release']}) and {a.channel} offers {now['release']}: "
-            "this rime-os + rime-shell pair was released; nothing new is published")
+    return digest, m, cur_doc, offered, entry_releases
+
+
+def refuse_missing_variants(tag, m, names):
+    """A manifest of this pair carries every variant `names` lists. It cannot be replaced (a manifest tag is never
+    overwritten), so a run that finds one without them fails loudly instead of calling the pair released."""
+    have, want = sorted(m.get("variants") or {}), sorted(names)
+    if not want:
+        raise Refused("the plan names no variants")
+    if have != want:
+        lacking, extra = sorted(set(want) - set(have)), sorted(set(have) - set(want))
+        raise Refused(f"{tag} holds {len(have)} of the plan's {len(want)} variants"
+                      + (f"; missing {', '.join(lacking)}" if lacking else "")
+                      + (f"; not in the plan {', '.join(extra)}" if extra else "")
+                      + ". A manifest tag is never overwritten; release from a new commit")
+
+
+def offers(offered, channel, m):
+    """The channel offers this manifest's release, or a newer one."""
+    now = offered.get(channel)
+    return now is not None and parse_release(now["release"]) >= parse_release(m["release"])
+
+
+def resume_existing(a, reg, tag, status):
+    """The manifest tag of this rime-os + rime-shell pair exists: a run published it (state exists), or a run stopped
+    after pushing it and before the channel document offered it. A manifest tag is never overwritten, so a re-run
+    finishes that run's work or refuses: it offers the manifest on a.channel only when it verifies (signed by the
+    release identity), names this pair, carries every variant of THIS checkout's plan, and is newer than what the
+    channel offers, and never onto a halted channel. One that does not verify, or lacks a variant of the plan, is
+    refused, never reported as released: release again from a new commit."""
+    signers = a.signer or [NIX_SIGNER]
+    digest, m, cur_doc, offered, entry_releases = existing_release(a, reg, tag)
+    status.update(manifest_digest=digest, manifest_tag=tag, release=m["release"])
+    plan = load_json(a.plan)
+    refuse_missing_variants(tag, m, list(plan.get("variants") or {}))
+    if offers(offered, a.channel, m):
+        log(f"{tag} exists ({digest}, release {m['release']}) and {a.channel} offers "
+            f"{offered[a.channel]['release']}: this rime-os + rime-shell pair was released; nothing new is published")
         status.update(state="exists")
         write_json(os.path.join(a.out, "published.json"), status)
         return 0
+    now = offered.get(a.channel)
     entry = next((e for e in (cur_doc or {}).get("channels", []) if e["channel"] == a.channel), None)
     if entry and entry.get("halt"):
         raise Refused(f"{a.channel} is halted ({entry.get('reason', 'no reason given')}); a re-run does not lift a "
                       f"halt: offer {m['release']} with promote ({tag})")
-    plan = load_json(a.plan)
     refuse_incomplete({"variants": {n: {"toplevel": m["paths"][v["toplevel"]]["path"]}
                                     for n, v in m["variants"].items()}}, plan)
     log(f"{tag} exists ({digest}, release {m['release']}) and verifies, but {a.channel} offers "
         f"{now['release'] if now else 'nothing'}: a run stopped before the channel document; offering it now")
     status.update(state="published", resumed=True)
     return offer(a, reg, signers, cur_doc, entry_releases, tag, digest, m["release"], status)
+
+
+def cmd_released(a):
+    """Before a scheduled run builds anything: is this rime-os + rime-shell pair released already? `released` is true
+    ONLY when its manifest exists, verifies, names this pair, carries every variant of the flake's variant set and is
+    what a.channel offers (or older than it). Anything else, a read error included, is false: the run builds, and
+    publish then finishes the release or refuses it loudly. Writes `released=true|false` to --out (GITHUB_OUTPUT)."""
+    tag = f"nix-{a.rime_os}-{a.rime_shell}"
+    names = load_json(a.names)
+    released, why = False, ""
+    try:
+        reg = Registry(a.repo, tls_verify=not a.plain_http, cosign=a.cosign)
+        if not reg.tag_state(tag):
+            why = f"{tag} does not exist"
+        else:
+            _, m, _, offered, _ = existing_release(a, reg, tag)
+            refuse_missing_variants(tag, m, names)
+            if offers(offered, a.channel, m):
+                released, why = True, f"{tag} is release {m['release']}, verified, with all {len(names)} variants, " \
+                                      f"and {a.channel} offers {offered[a.channel]['release']}"
+            else:
+                why = f"{tag} verifies but {a.channel} does not offer it yet"
+    except (Refused, OSError, subprocess.SubprocessError) as e:
+        why = f"cannot call it released: {e}"
+    log(("released: " if released else "not released: ") + why)
+    with open(a.out, "a") as f:
+        f.write(f"released={'true' if released else 'false'}\n")
+    return 0
 
 
 def cmd_refresh(a):
@@ -2894,6 +2952,16 @@ def main(argv=None):
     p.add_argument("--cosign", default=os.environ.get("RIME_COSIGN", "cosign"))
     p.add_argument("--out", required=True)
     p.set_defaults(fn=cmd_publish)
+
+    p = sub.add_parser("released")
+    registry_args(p)
+    p.add_argument("--rime-os", required=True)
+    p.add_argument("--rime-shell", required=True)
+    p.add_argument("--names", required=True, help="the variant names, as JSON (rime-release.names)")
+    p.add_argument("--channel", default="edge", choices=CHANNELS)
+    p.add_argument("--cosign", default=os.environ.get("RIME_COSIGN", "cosign"))
+    p.add_argument("--out", required=True)
+    p.set_defaults(fn=cmd_released)
 
     p = sub.add_parser("refresh")
     registry_args(p)

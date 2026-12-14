@@ -637,14 +637,20 @@ NAR means no client ever sees a narinfo whose NAR is gone.
 - **A re-run finishes or refuses.** When the manifest tag of the commit pair exists, `publish` does not report
   "released" on its face: it verifies the manifest's signature, checks it names this pair and carries every variant
   of the plan, and offers it on the channel if the channel offers an older release and is not halted (a run that
-  stopped after the push). A tag that does not verify is refused; a tag is never overwritten. The manifest and the
+  stopped after the push). A tag that does not verify, or lacks a variant of the plan, is refused; a tag is never
+  overwritten. The manifest and the
   channel document are pushed under `pending-<tag>` first, signed by digest, and only then is the live tag moved,
   so a failed signature leaves the live tag where it was (the pending tags stay: deleting a tag on GHCR deletes the
   manifest under every tag naming it). Every HTTP request of the public checks is asked again on a timeout, a
   refused connection, 429 or 5xx (five tries, 5 s doubling), never on another answer. The GitHub API calls of the
   fill already retried 5xx and connection failures (four tries); `skopeo` and `cosign` calls and the rime-cache push
   (retried only when main moved) are not retried by the tool.
-- **Fork PRs never reach a self-hosted runner.** The `build` job carries the guard today's self-hosted jobs use:
+- **The daily run stops early only for a released pair.** On the schedule, the `variants` job runs
+  `rime-nix-release released`: when the pair's manifest verifies, names this pair, carries every variant the flake
+  lists and is what `edge` offers, `base` and `checks` are skipped and so is everything after them (the refresh job
+  still runs). Any other state, a registry read error included, builds the whole matrix, and publish finishes the
+  release or refuses it. A push or a dispatch never stops early.
+- **Fork PRs never reach a self-hosted runner.** The `base`, `variant` and `checks` jobs carry the guard today's self-hosted jobs use:
   `if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository`,
   and never `pull_request_target`.
 - **Before the pivot reaches `main`.** On `feat/nixos` the workflow builds and tests but the `publish` job does not

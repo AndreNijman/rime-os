@@ -1548,6 +1548,16 @@ class PublishResume(unittest.TestCase):
             r.cmd_publish(self.a)
         self.assertEqual(self.pushed, [])
 
+    def test_a_signed_manifest_of_other_toplevels_is_not_offered(self):
+        older = self.put("sha-old", self.manifest("2026.12.13", ["plain", "plain-gaming"]))
+        self.channels(older, "2026.12.13")
+        m = self.manifest("2026.12.14", ["plain", "plain-gaming"])
+        m["paths"][1]["path"] = sp(3, "nixos-system-rime-plain-gaming")
+        self.put(self.TAG, m)
+        with self.assertRaisesRegex(r.Refused, "variant plain-gaming: the plan's toplevel"):
+            r.cmd_publish(self.a)
+        self.assertEqual(self.pushed, [])
+
     def test_a_halted_channel_is_not_lifted_by_a_re_run(self):
         older = self.put("sha-old", self.manifest("2026.12.13", ["plain", "plain-gaming"]))
         doc = r.next_channels(None, self.a.repo, time.time(), set_entry={
@@ -1577,10 +1587,68 @@ class PublishResume(unittest.TestCase):
         self.assertEqual(self.pushed, [r.PENDING_PREFIX + r.CHANNELS_TAG])
 
     def test_a_released_pair_is_left_alone(self):
-        d = self.put(self.TAG, self.manifest("2026.12.14", ["plain"]))
+        d = self.put(self.TAG, self.manifest("2026.12.14", ["plain", "plain-gaming"]))
         self.channels(d, "2026.12.14")
         self.assertEqual(r.cmd_publish(self.a), 0)
         self.assertEqual((self.pushed, self.state()["state"]), ([], "exists"))
+
+    def test_an_offered_manifest_without_every_variant_is_not_called_released(self):
+        """It cannot be replaced (the tag is never overwritten): the run fails loudly instead of reporting `exists`."""
+        d = self.put(self.TAG, self.manifest("2026.12.14", ["plain"]))
+        self.channels(d, "2026.12.14")
+        with self.assertRaisesRegex(r.Refused, "holds 1 of the plan's 2 variants; missing plain-gaming"):
+            r.cmd_publish(self.a)
+        self.assertEqual(self.pushed, [])
+
+    # `released`: the scheduled run's early exit, before any build.
+    def released(self, reg_error=None):
+        names = os.path.join(self.tmp.name, "names.json")
+        json.dump(["plain-gaming", "plain"], open(names, "w"))
+        out = os.path.join(self.tmp.name, "gh-output")
+        if os.path.exists(out):
+            os.remove(out)
+        a = argparse_ns(self.a, names=names, out=out)
+        if reg_error:
+            saved = r.Registry.tag_state
+
+            def boom(*_):
+                raise reg_error
+            r.Registry.tag_state = boom
+            try:
+                self.assertEqual(r.cmd_released(a), 0)
+            finally:
+                r.Registry.tag_state = saved
+        else:
+            self.assertEqual(r.cmd_released(a), 0)
+        return open(out).read()
+
+    def test_released_only_for_a_verified_complete_offered_manifest(self):
+        self.assertEqual(self.released(), "released=false\n")          # no tag: a new pair
+        d = self.put(self.TAG, self.manifest("2026.12.14", ["plain", "plain-gaming"]))
+        older = self.put("sha-old", self.manifest("2026.12.13", ["plain", "plain-gaming"]))
+        self.channels(older, "2026.12.13")
+        self.assertEqual(self.released(), "released=false\n")          # not offered yet: publish offers it
+        self.channels(d, "2026.12.14")
+        self.assertEqual(self.released(), "released=true\n")
+        self.assertEqual(self.pushed, [])
+
+    def test_not_released_when_the_manifest_does_not_verify(self):
+        d = self.put(self.TAG, self.manifest("2026.12.14", ["plain", "plain-gaming"]), signed=False)
+        self.channels(d, "2026.12.14")
+        self.assertEqual(self.released(), "released=false\n")
+
+    def test_not_released_when_the_manifest_lacks_a_variant(self):
+        d = self.put(self.TAG, self.manifest("2026.12.14", ["plain"]))
+        self.channels(d, "2026.12.14")
+        self.assertEqual(self.released(), "released=false\n")
+
+    def test_not_released_when_the_registry_cannot_be_read(self):
+        self.assertEqual(self.released(reg_error=r.Refused("cannot read")), "released=false\n")
+
+
+def argparse_ns(base, **extra):
+    import types
+    return types.SimpleNamespace(**{**vars(base), **extra})
 
 
 class HttpRetry(unittest.TestCase):

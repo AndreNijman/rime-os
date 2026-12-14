@@ -379,6 +379,20 @@ def matrix_shape(text, jobs):
         if any(re.search(r'rime-nix-release"? publish\b', ln) for ln in _logical_lines(r)):
             if not any(c in _needs(jobs[n]) for c in checked):
                 bad.append(f"job {n}: publishes without needing the job that merged and checked every variant")
+    # The schedule's early exit: only a scheduled run may stop before building, and the job that builds what the
+    # variants share must wait for the answer and stop on it (otherwise the daily run builds every leg again).
+    early = [(n, st) for n, j in jobs.items() for st in (j.get("steps") or [])
+             if any(re.search(r'rime-nix-release"? released\b', ln) for ln in _logical_lines(str(st.get("run", ""))))]
+    for n, st in early:
+        if str(st.get("if", "")).strip() != "github.event_name == 'schedule'":
+            bad.append(f"job {n}: `rime-nix-release released` runs only on the schedule "
+                       "(if: github.event_name == 'schedule')")
+    for n, r in runs.items():
+        if any(re.search(r'rime-nix-release"? shared\b', ln) for ln in _logical_lines(r)):
+            cond = re.sub(r"\s+", " ", str(jobs[n].get("if", "")))
+            if not early or not any(e in _needs(jobs[n]) for e, _ in early) \
+                    or not any(f"needs.{e}.outputs.released != 'true'" in cond for e, _ in early):
+                bad.append(f"job {n}: must need the early-exit job and stop when its `released` output is 'true'")
     return bad
 
 

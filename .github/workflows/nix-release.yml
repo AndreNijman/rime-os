@@ -66,7 +66,9 @@ on:
       - ".github/workflows/nix-release.yml"
   schedule:
     # Daily: the channel document refresh, and the rime-shell pickup (A15): a new rime-shell head is a new release
-    # even when rime-os did not move; an unchanged pair publishes nothing (the tag already exists).
+    # even when rime-os did not move. An unchanged pair whose release verifies, carries every variant and is what
+    # edge offers stops after the variants job (rime-nix-release released); any other state builds, and publish
+    # finishes the release or refuses it.
     - cron: "23 2 * * *"
   workflow_dispatch:
     inputs:
@@ -202,6 +204,7 @@ jobs:
     outputs:
       matrix: ${{ steps.set.outputs.matrix }}
       count: ${{ steps.set.outputs.count }}
+      released: ${{ steps.released.outputs.released }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -234,6 +237,20 @@ jobs:
               f.write(f"count={len(names)}\n")
           print(f"{len(names)} variants: {' '.join(sorted(names))}")
           PY
+      - name: On the schedule, stop here when this pair is released already
+        id: released
+        if: github.event_name == 'schedule'
+        env:
+          OS_SHA: ${{ needs.changes.outputs.os }}
+          SHELL_SHA: ${{ needs.changes.outputs.shell }}
+        run: |
+          set -euo pipefail
+          # Anonymous reads of the public manifest and channel document; `released=true` only when the manifest
+          # verifies, names this pair, carries every variant above and is what edge offers. A read error is false.
+          nix build --out-link "$RUNNER_TEMP/tool" .#rime-nix-release
+          "$RUNNER_TEMP/tool/bin/rime-nix-release" released --repo "$IMAGE_REPO" \
+            --fulcio-root files/system/trust/fulcio-root.pem --signer "$NIX_SIGNER" \
+            --rime-os "$OS_SHA" --rime-shell "$SHELL_SHA" --names "$RUNNER_TEMP/names.json" --out "$GITHUB_OUTPUT"
 
   # What two or more variants would each build, built ONCE (rime-nix-release shared): rimed, the Shell, the kernel
   # when it moved, a feature's own packages (steam-run's fhsenv rootfs, COSMIC's patched initial setup). Without this
@@ -245,10 +262,11 @@ jobs:
   # refuses both). The owner's gaming laptop is never a release builder.
   base:
     name: build what the variants share, and stage it
-    needs: [changes, kernel-sign]
+    needs: [changes, kernel-sign, variants]
     runs-on: ubuntu-24.04
     if: >-
       always() && needs.changes.result == 'success' && needs.changes.outputs.build == 'full'
+      && needs.variants.result == 'success' && needs.variants.outputs.released != 'true'
       && (needs.kernel-sign.result == 'success' || needs.kernel-sign.result == 'skipped')
       && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     permissions:
@@ -471,11 +489,13 @@ jobs:
   # cargo test. Off main, a push gets the dry-run proof here instead (header).
   checks:
     name: evaluate the flake and run the release checks
-    needs: [changes, kernel-sign]
+    needs: [changes, kernel-sign, variants]
     runs-on: ubuntu-24.04
     if: >-
       always() && needs.changes.result == 'success'
       && (needs.changes.outputs.action == 'release' || needs.changes.outputs.action == 'verify')
+      && (needs.variants.result == 'success' || needs.variants.result == 'skipped')
+      && needs.variants.outputs.released != 'true'
       && (needs.kernel-sign.result == 'success' || needs.kernel-sign.result == 'skipped')
       && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     permissions:

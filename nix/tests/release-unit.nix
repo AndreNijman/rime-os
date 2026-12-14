@@ -170,7 +170,16 @@ open("mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))
                 pass'
   # a re-run of a publish that stopped after pushing the manifest tag
   mutant "a re-run reports a never-offered manifest as released" \
-    'if now is not None and parse_release(now["release"]) >= parse_release(m["release"]):' 'if True:'
+    'return now is not None and parse_release(now["release"]) >= parse_release(m["release"])' 'return True'
+  mutant "an offered manifest without every variant is called released" \
+    '    refuse_missing_variants(tag, m, list(plan.get("variants") or {}))' '    pass'
+  # the scheduled run's early exit (released)
+  mutant "the early exit skips a manifest without every variant" \
+    '            refuse_missing_variants(tag, m, names)' '            pass'
+  mutant "the early exit skips a manifest the channel does not offer" \
+    '            if offers(offered, a.channel, m):' '            if True:'
+  mutant "a registry error ends the run early" \
+    "        why = f\"cannot call it released: {e}\"" "        released, why = True, str(e)"
   mutant "a re-run lifts a halt" '    if entry and entry.get("halt"):' '    if False:'
   mutant "the live tag moves before the signature" \
     'got = reg.push(src_dir, PENDING_PREFIX + tag)' 'got = reg.push(src_dir, tag)'
@@ -360,6 +369,13 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
   # the end, and publish waits for the job that merged every leg and checked the set.
   wmutant "the base stage uploaded without the R14 check" \
     'args=(--root "$(readlink -f "$t/base-toplevel")" --plan "$t/plan")' 'args=(--root "$(readlink -f "$t/base-toplevel")")'
+  wmutant "the daily run builds every leg of a released pair" \
+    "&& needs.variants.result == 'success' && needs.variants.outputs.released != 'true'" "&& needs.variants.result == 'success'"
+  wmutant "a push or a dispatch stops early" \
+    "        if: github.event_name == 'schedule'
+        env:
+          OS_SHA" "        env:
+          OS_SHA"
   wmutant "a hand-written matrix" \
     'matrix: ''${{ fromJSON(needs.variants.outputs.matrix) }}' 'matrix:
         variant: [plain, plain-gaming]'
