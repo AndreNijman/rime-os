@@ -342,6 +342,9 @@ def cmd_closure(a):
     }
     if extra:
         doc["roots"] = sorted(set(extra))
+    if getattr(a, "plan", None):
+        # The base job uploads its stage as a workflow artifact before any variant is merged: R14 holds there too.
+        refuse_non_redistributable(doc, load_json(a.plan))
     for name, v in variants.items():
         clo = closure_of(v["toplevel"], {p: i["references"] for p, i in doc["paths"].items()})
         for k in ("kernel", "initrd", "kernel_modules"):
@@ -908,6 +911,24 @@ def will_be_built(text):
     return out
 
 
+def fixed_output(drvs):
+    """The fixed-output derivations among `drvs` (`nix derivation show`: an output with a `hash`)."""
+    out = set()
+    for i in range(0, len(drvs), 500):
+        chunk = drvs[i:i + 500]
+        shown = json.loads(run(NIX + ["derivation", "show"] + chunk, quiet=True).stdout)
+        # Nix keys the answer by store path or, in newer formats, by base name; a "derivations" wrapper is possible.
+        shown = shown.get("derivations", shown) if isinstance(shown, dict) else {}
+        by_name = {os.path.basename(k): v for k, v in shown.items()}
+        for d in chunk:
+            spec = by_name.get(os.path.basename(d))
+            if spec is None:
+                raise Refused(f"nix derivation show did not describe {d}")
+            if any(isinstance(o, dict) and o.get("hash") for o in (spec.get("outputs") or {}).values()):
+                out.add(d)
+    return out
+
+
 def cmd_shared(a):
     """Base job: the derivations two or more variants would each build (nix build --dry-run says it would build them
     and they are in two or more toplevels' derivation closures). The base job builds these once and the legs
@@ -933,9 +954,15 @@ def cmd_shared(a):
         raise Refused(f"the dry run would build {len(stray)} derivations no variant needs, e.g. {stray[0]}")
     # A dry run the gate ran twice (a transient failure) lists its derivations twice.
     shared = sorted({d for d in build if count[d] >= 2 and d not in tops})
+    # Fixed-output derivations (source downloads) are left out: their content is fixed by hash, so a leg that fetches
+    # one again gets the same path, and a download that is only a build input (a vendor's installer among them) must
+    # not become a root of the base job's stage, whose artifact anyone can download.
+    fixed = fixed_output(shared)
+    shared = [d for d in shared if d not in fixed]
     with open(a.out, "w") as f:
         f.writelines(d + "^*\n" for d in shared)
-    log(f"shared: {len(set(build))} derivations to build for {len(drvs)} variants, {len(shared)} of them in two or more")
+    log(f"shared: {len(set(build))} derivations to build for {len(drvs)} variants, {len(shared)} of them in two or more "
+        f"(and {len(fixed)} downloads left to the legs)")
 
 
 def cmd_substituter(a):
@@ -2679,6 +2706,7 @@ def main(argv=None):
     p.add_argument("--variant", action="append", default=[], help="name=toplevel")
     p.add_argument("--catalogue-out", action="append", default=[])
     p.add_argument("--root", action="append", default=[], help="another root, no variant (the base job's shared builds)")
+    p.add_argument("--plan", help="refuse a path the plan lists as not redistributable (R14)")
     p.add_argument("--out", required=True)
     p.set_defaults(fn=cmd_closure)
 

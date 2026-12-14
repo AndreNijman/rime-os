@@ -156,6 +156,9 @@ open("mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))
     'if (False'
   mutant "a derivation one variant needs is built in the base job" 'if count[d] >= 2 and d not in tops' 'if count[d] >= 1 and d not in tops'
   mutant "the dry run's count unchecked" '    if len(out) != want:' '    if False:'
+  mutant "a download becomes a root of the base stage" \
+    'shared = [d for d in shared if d not in fixed]' 'shared = list(shared)'
+  mutant "the base stage skips R14" 'refuse_non_redistributable(doc, load_json(a.plan))' 'None'
   mutant "the leg's substituter never verified" \
     'run(NIX + ["store", "verify", "--no-contents", "--store", url, "--sigs-needed", "1",' \
     'list(NIX + ["store", "verify", "--no-contents", "--store", url, "--sigs-needed", "1",'
@@ -352,6 +355,8 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
     'nix build -L --no-link --print-out-paths "''${rime_release_shared[@]}"'
   # The matrix (check_workflow.matrix_shape): the variant set comes from the flake and nowhere else, every leg runs to
   # the end, and publish waits for the job that merged every leg and checked the set.
+  wmutant "the base stage uploaded without the R14 check" \
+    'args=(--root "$(readlink -f "$t/base-toplevel")" --plan "$t/plan")' 'args=(--root "$(readlink -f "$t/base-toplevel")")'
   wmutant "a hand-written matrix" \
     'matrix: ''${{ fromJSON(needs.variants.outputs.matrix) }}' 'matrix:
         variant: [plain, plain-gaming]'

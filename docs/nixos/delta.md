@@ -219,7 +219,7 @@ What the client pays, measured:
 
 `nix/release/delta/lab/g3-vm.sh` runs `nix/tests/update-delta.nix` with `pair` = the weekly pair of §3 (old
 `nixos-system-rime-vm-26.11.20261023.3ec6363`, new `…20261030.1c89083`). A server VM (4 vCPUs, 6 GiB) runs the
-release pipeline as the build job does: `stage` (level 19) and `publish` of the old release, then `stage`, `deltas`
+release pipeline as the release workflow does: `stage` (level 19) and `publish` of the old release, then `stage`, `deltas`
 (against the old release, fetched from the channel and verified with cosign, `--jobs 2`) and `publish` of the new
 one, to the fake GitHub with TEST keys. A client VM (4 vCPUs, 8 GiB, the client's Nix 2.34.9, its own 6.12 kernel so
 the pair's kernel is not already on its disk) holds the old closure and runs `rime update --download-only` four
@@ -313,8 +313,8 @@ the first real delta of Rime's own modules.
 The measurement recommended deltas for P4. They shipped on `nix/deltas` instead, with G3's VM timing (§5.2), so
 this section is now what the code does; each item names the recommendation it closes.
 
-1. **Pipeline** (`rime-nix-release deltas`, `nix/release/rime_nix_release.py`; the build job's step "Deltas against
-   the previous release (github backend)" in `.github/workflows/nix-release.yml`). One delta per changed path
+1. **Pipeline** (`rime-nix-release deltas`, `nix/release/rime_nix_release.py`; the assemble job's step "Deltas against
+   the previous release" in `.github/workflows/nix-release.yml`). One delta per changed path
    against the channel's **previous release only**, verified with cosign as a client verifies it; `zstd -19
    --long=27 --patch-from`; every delta decoded again and compared with the NAR; a path whose delta is over **80 %**
    of its full download is skipped (fetched whole). `publish` binds the table into the signed manifest

@@ -101,9 +101,12 @@ let
   # list written in the workflow, and checks.release-plan compares it with its own count of the feature subsets.
   # Reading `names` evaluates no system (attrNames of variants.nix). `toplevel.<name>` is what one matrix leg
   # builds; `drvPaths` is every toplevel's derivation, from which the base job works out what two or more legs would
-  # otherwise each build (rime-nix-release shared).
+  # otherwise each build (rime-nix-release shared). `base` is the variant with no feature, which every other one
+  # extends: the base job stages its Rime paths once, so a leg does not stage again, at zstd 19, what Rime's cache
+  # already served unchanged (the dry run lists only what is BUILT, not what is fetched).
   matrix = {
     names = lib.attrNames variants;
+    base = variants.plain.system.config.system.build.toplevel;
     toplevel = lib.mapAttrs (_: v: v.system.config.system.build.toplevel) variants;
     drvPaths = lib.mapAttrs (_: v: str v.system.config.system.build.toplevel.drvPath) variants;
   };

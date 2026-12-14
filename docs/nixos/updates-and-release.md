@@ -623,8 +623,11 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   leg's success, `check-stage` refuses a stage that lacks a variant of the plan, and `publish` refuses it again before
   it uploads anything (`refuse_incomplete`). Before the matrix, `build_manifest` only refused a variant the plan
   lacked, so a stage with four of the sixteen planned variants published (release 2026.12.14.5 lists four).
-- **One build per path.** A path two variants need is built in the base job and substituted by the legs; a leg that
-  built one again with another content is refused by `stage --skip-staged` and by `merge`, because the cache holds
+- **One build per path.** A path two variants need is built in the base job and substituted by the legs (downloads,
+  fixed-output derivations, are left to the legs: a fixed hash cannot differ, and a build-time download must not
+  become part of the base job's artifact, which `closure --plan` also checks against R14). The base job also stages
+  the featureless variant, so what Rime's cache serves unchanged is staged once, not once per leg. A leg that
+  built a base path again with another content is refused by `stage --skip-staged` and by `merge`, because the cache holds
   one narHash per path. The leg trusts the base stage only through a key it generates itself: without that key Nix
   ignores the unsigned stage and builds the path again (measured: two fresh stores, `nix build` without the key
   rebuilt both base paths, with it copied them from the stage).
@@ -635,8 +638,10 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   "released" on its face: it verifies the manifest's signature, checks it names this pair and carries every variant
   of the plan, and offers it on the channel if the channel offers an older release (a run that stopped after the
   push). A tag that does not verify (a run that stopped between push and sign) is refused; a tag is never
-  overwritten. Every HTTP request of the public checks is asked again on a timeout, a refused connection, 429 or 5xx
-  (five tries, 5 s doubling), never on another answer.
+  overwritten. Every HTTP request of the public checks is asked again on a timeout, a
+  refused connection, 429 or 5xx (five tries, 5 s doubling), never on another answer. The GitHub API calls of the
+  fill already retried 5xx and connection failures (four tries); `skopeo` and `cosign` calls and the rime-cache push
+  (retried only when main moved) are not retried by the tool.
 - **Fork PRs never reach a self-hosted runner.** The `build` job carries the guard today's self-hosted jobs use:
   `if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository`,
   and never `pull_request_target`.

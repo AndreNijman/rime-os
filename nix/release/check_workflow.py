@@ -166,7 +166,8 @@ def payload_order(steps):
 
 # What builds rimed or a variant from source: a variant's toplevel (the matrix leg), what the variants share (the base
 # job: rimed among it), every toplevel at once, and the bridge payload's closure.
-RELEASE_BUILDS = (".#legacyPackages.x86_64-linux.rime-release.toplevel.", "rime_release_shared",
+RELEASE_BUILDS = (".#legacyPackages.x86_64-linux.rime-release.toplevel.", ".#legacyPackages.x86_64-linux.rime-release.base",
+                  "rime_release_shared",
                   ".#rime-release-toplevels", ".#rime-bridge-payload-closure")
 
 
@@ -406,6 +407,9 @@ def check(path):
         # The base job's closure carries the catalogue; a leg's carries one variant (merge unions them).
         if not closure or not any("--catalogue-out" in r for r in closure):
             bad.append("the closure step must pass every catalogue app build (--catalogue-out)")
+        # The base job's stage (closure --root: build-time paths among it) is a downloadable artifact: R14 there too.
+        if any("--root" in r and "--plan" not in r for r in closure):
+            bad.append("a closure with --root (the base job's) must pass --plan (R14 before the artifact upload)")
         # A real build with an out-link the closure step reads, not only the dry run's mention of it.
         lines = [ln for r in runs for ln in r.splitlines()]
         if not any("nix build" in ln and ".#rime-release-catalogue" in ln and "--dry-run" not in ln

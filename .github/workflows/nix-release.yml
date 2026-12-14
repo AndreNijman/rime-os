@@ -23,8 +23,9 @@
 #            from the PUBLIC URL (and every upstream path from cache.nixos.org), then pushes the release manifest
 #            (nix-<os sha>-<shell sha>), cosign-signs it, self-checks it, updates the channel document
 #            (nix-channels), signs and self-checks that. Fixed order (§3.3, §6.3, §18).
-#            The repository variable RIME_NIX_CACHE_BACKEND=s3 selects the fallback (an S3 bucket holding the
-#            whole closure, docs §6); unset or github is production.
+#            The repository variable RIME_NIX_CACHE_BACKEND=s3 selected the fallback (an S3 bucket holding the
+#            whole closure, docs §6); the matrix stages for the github backend only and the base job refuses s3
+#            until the S3 export is merged across legs. Unset or github is production.
 #   payload  main only, environment nix-release, after a publish that published: the bridge payload (what
 #            `rime migrate start --payload` installs on a bootc machine) of the release's plain toplevel, signed with
 #            rime-bridge-payload-1 (RIME_BRIDGE_PAYLOAD_KEY), checked with the bridge's own verify_payload, pushed to
@@ -329,6 +330,10 @@ jobs:
             python3 nix/release/cache_gate.py retry --ensure -- nix build -L --no-link --print-out-paths "${rime_release_shared[@]}" > "$t/shared-outs.txt"
           fi
           python3 nix/release/cache_gate.py retry --ensure -- nix build "${o[@]}" -L --out-link "$RUNNER_TEMP/catalogue" .#rime-release-catalogue
+          # The featureless variant too (rime-release.base): what every leg shares even when Rime's cache already
+          # serves it, so no leg stages it again. And the plan, for R14 on this stage (closure --plan).
+          python3 nix/release/cache_gate.py retry --ensure -- nix build "${o[@]}" -L --out-link "$t/base-toplevel" .#legacyPackages.x86_64-linux.rime-release.base
+          python3 nix/release/cache_gate.py retry --ensure -- nix build "${o[@]}" --out-link "$t/plan" .#rime-release-plan
           echo "Shared builds: ${#rime_release_shared[@]} derivations, $(wc -l < "$t/shared-outs.txt") outputs" | tee -a "$GITHUB_STEP_SUMMARY"
           curl -sS "$RIME_CACHE_GATE/_gate/health" || true  # what the gate was asked: redirected, not_held
 
@@ -340,7 +345,7 @@ jobs:
           t="$RUNNER_TEMP"
           # The matrix stages for the GitHub backend; the S3 fallback's `export` is the single-job format.
           [ "$BACKEND" = github ] || { echo "::error::the matrix release stages for the github backend only (RIME_NIX_CACHE_BACKEND=$BACKEND)"; exit 1; }
-          args=()
+          args=(--root "$(readlink -f "$t/base-toplevel")" --plan "$t/plan")
           while read -r p; do args+=(--root "$p"); done < "$t/shared-outs.txt"
           for c in "$t"/catalogue/*; do args+=(--catalogue-out "$(readlink -f "$c")"); done
           "$t/tool/bin/rime-nix-release" closure "${args[@]}" --out "$t/closure.json"

@@ -1242,18 +1242,27 @@ class Matrix(unittest.TestCase):
             r.will_be_built("these 3 derivations will be built:\n  " + a + "\n  " + b + "\n")
 
     def test_shared_builds_are_those_two_variants_need(self):
-        rimed, glue_a, glue_b, top_a, top_b, upstream_only = (sp(i, n + ".drv") for i, n in enumerate(
-            ["rimed", "glue-a", "glue-b", "top-a", "top-b", "gcc"]))
-        reqs = {top_a: [top_a, rimed, glue_a, upstream_only], top_b: [top_b, rimed, glue_b, upstream_only]}
+        rimed, glue_a, glue_b, top_a, top_b, upstream_only, src = (sp(i, n + ".drv") for i, n in enumerate(
+            ["rimed", "glue-a", "glue-b", "top-a", "top-b", "gcc", "vendor-installer"]))
+        reqs = {top_a: [top_a, rimed, glue_a, upstream_only, src], top_b: [top_b, rimed, glue_b, upstream_only, src]}
+
+        def fake(cmd, **kw):
+            if cmd[-2:] != ["--requisites", cmd[-1]] and "derivation" in cmd:
+                # a fixed-output download (`hash`) and input-addressed builds (`path`), keyed by base name
+                shown = {os.path.basename(x): {"outputs": {"out": {"hash": "abc"} if x == src else {"path": "/p"}}}
+                         for x in cmd[cmd.index("show") + 1:]}
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(shown).encode(), b"")
+            return subprocess.CompletedProcess(cmd, 0, "\n".join(reqs[cmd[-1]]).encode(), b"")
         real = r.run
-        r.run = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "\n".join(reqs[cmd[-1]]).encode(), b"")
+        r.run = fake
         try:
             with tempfile.TemporaryDirectory() as d:
                 json.dump({"plain": top_a, "plain-gaming": top_b}, open(os.path.join(d, "drvs.json"), "w"))
-                # upstream_only is in both but substitutable: the dry run does not list it.
+                # upstream_only is in both but substitutable: the dry run does not list it. src is a download both
+                # need that no cache serves: the legs fetch it themselves.
                 open(os.path.join(d, "dry.txt"), "w").write(
-                    "these 5 derivations will be built:\n" + "".join(f"  {x}\n" for x in
-                                                                    (rimed, glue_a, glue_b, top_a, top_b)))
+                    "these 6 derivations will be built:\n" + "".join(f"  {x}\n" for x in
+                                                                    (rimed, glue_a, glue_b, top_a, top_b, src)))
                 a = type("A", (), {"drvs": os.path.join(d, "drvs.json"), "dry_run": os.path.join(d, "dry.txt"),
                                    "out": os.path.join(d, "shared.txt")})()
                 r.cmd_shared(a)
@@ -1264,6 +1273,26 @@ class Matrix(unittest.TestCase):
                     r.cmd_shared(a)
         finally:
             r.run = real
+
+    def test_the_base_closure_refuses_a_path_that_may_not_be_redistributed(self):
+        vendor, rimed = sp(1, "vendor-installer"), sp(2, "rimed")
+        info = {p: {"nar_hash": nh(p), "nar_size": 1, "references": []} for p in (vendor, rimed)}
+        saved = r.nix_path_info
+        r.nix_path_info = lambda roots, recursive=False, **kw: info
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                json.dump({"variants": {}, "catalogue": [], "non_redistributable": [vendor]},
+                          open(os.path.join(d, "plan.json"), "w"))
+                a = type("A", (), {"variant": [], "catalogue_out": [], "root": [vendor, rimed],
+                                   "plan": os.path.join(d, "plan.json"), "out": os.path.join(d, "c.json")})()
+                with self.assertRaisesRegex(r.Refused, "may not be redistributed"):
+                    r.cmd_closure(a)
+                a.root = [rimed]
+                info.pop(vendor)
+                r.cmd_closure(a)
+                self.assertEqual(sorted(json.load(open(a.out))["paths"]), [rimed])
+        finally:
+            r.nix_path_info = saved
 
     def test_a_release_without_every_variant_is_refused(self):
         base, leg_a, leg_b, plan, n = matrix_case()
