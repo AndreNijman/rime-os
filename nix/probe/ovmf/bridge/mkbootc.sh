@@ -23,7 +23,9 @@ set -euo pipefail
 KIND=$1
 L=/lab
 W=$L/disks/$KIND
-IMGREF_TARGET=ostree-unverified-registry:ghcr.io/andrenijman/rime-os:rime
+# The origin the deployment records. RIME_LAB_TARGET overrides it (sunset.sh: an unresolvable name, so a guest with a
+# network never finds the published :rime "newer" than the lab's layered image and defers the move to it).
+IMGREF_TARGET=${RIME_LAB_TARGET:-ostree-unverified-registry:ghcr.io/andrenijman/rime-os:rime}
 case $KIND in
   A) ROOT_UUID=3a7d2c10-7b4e-4a51-8d1c-a1a1a1a1a1a1 ;;
   L) ROOT_UUID=0c0c0c0c-7b4e-4a51-8d1c-c1c1c1c1c1c1 LUKS_UUID=0d0d0d0d-7b4e-4a51-8d1c-d1d1d1d1d1d1
