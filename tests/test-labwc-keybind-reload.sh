@@ -163,10 +163,15 @@ STUB
 chmod +x "${WORK}/bin/xdg-terminal-exec"
 export PATH="${WORK}/bin:${PATH}"
 
-# The seeded SUPER+T runs /usr/libexec/rime-open-terminal, which is not on a
-# test machine: pointed at the stub instead (this suite is about the reload,
-# not about which terminal opens; test-labwc-keybinds.sh checks the command).
+# SUPER+T runs /usr/libexec/rime-open-terminal, which is not on a test
+# machine. This suite is about the reload, not about which terminal opens
+# (test-labwc-keybinds.sh checks that command), so both the seeded rc.xml and
+# the tool that rewrites it are pointed at the PATH stub instead: a copy of
+# the shipped tool with that one string changed and nothing else.
 sed 's#command="/usr/libexec/rime-open-terminal"#command="xdg-terminal-exec"#' "$RC_TMPL" > "${XDG_CONFIG_HOME}/labwc/rc.xml"
+sed 's#"/usr/libexec/rime-open-terminal"#"xdg-terminal-exec"#' "$TOOL" > "${WORK}/rime-labwc-keybinds"
+cmp -s "$TOOL" "${WORK}/rime-labwc-keybinds" && { bad "the tool no longer names /usr/libexec/rime-open-terminal; update this suite"; finish; exit 1; }
+TOOL="${WORK}/rime-labwc-keybinds"
 RC="${XDG_CONFIG_HOME}/labwc/rc.xml"
 
 export WLR_BACKENDS=headless

@@ -1519,6 +1519,7 @@ jobs:
       # run under luajit with a recording hl table.
       - name: App keybinds post the launch event first
         if: ${{ !cancelled() }}
+        working-directory: ${{ github.workspace }}
         run: |
           command -v luajit >/dev/null || {
             sudo apt-get update -qq
@@ -1528,6 +1529,7 @@ jobs:
 
       - name: Shell start runs no profile.d or greeting processes
         if: ${{ !cancelled() }}
+        working-directory: ${{ github.workspace }}
         run: |
           if ! command -v zsh >/dev/null || ! command -v strace >/dev/null; then
             sudo apt-get update -qq
