@@ -1051,6 +1051,19 @@ def cmd_check_stage(a):
         f"{len(staged)} Rime-built and staged, {len(split['upstream'])} from upstream")
 
 
+def same_nar(first, art, src, dst, ni):
+    """A NAR name merge has placed already (from stage `first`) and stage `art` names again: fine if and only if it is
+    the same file or the same bytes, and those bytes are what this narinfo's FileHash/FileSize say. Else Refused."""
+    if os.path.samefile(src, dst):
+        return
+    size, digest = os.path.getsize(dst), sha256_file_raw(dst)
+    want_size, want_hash = ni.get("FileSize"), ni.get("FileHash")
+    if (os.path.getsize(src) != size or sha256_file_raw(src) != digest
+            or (want_size is not None and int(want_size) != size)
+            or (want_hash is not None and want_hash != "sha256:" + nix32_raw(digest))):
+        raise Refused(f"{ni['URL']}: {first} and {art} stage different bytes under one NAR name")
+
+
 def cmd_merge(a):
     """Assemble job: the base job's stage and every leg's into the one artifact `publish` takes (closure.json,
     split.json, cache/), as the single build job wrote it before the matrix. Refused: a path two artifacts name with
@@ -1103,13 +1116,23 @@ def cmd_merge(a):
     cache = os.path.join(a.out, "cache")
     os.makedirs(os.path.join(cache, "nar"))
     open(os.path.join(cache, "nix-cache-info"), "w").write(GH_CACHE_INFO)
+    # A staged NAR is named by the hash of its compressed bytes (nar/<FileHash>.nar.zst), so two paths with the same
+    # content share one file: within one stage (run 49315656345: two narinfos of the base stage, one NAR) and across
+    # stages. One name is placed once; a later one is accepted only as the same bytes.
+    placed = {}
     for p in keep_rime:
         art, text, ni = staged_in[p]
         src, dst = os.path.join(art, "cache", ni["URL"]), os.path.join(cache, ni["URL"])
-        try:
-            os.link(src, dst)  # the same bytes; a link saves copying gigabytes within one runner's disk
-        except OSError:
-            shutil.copy(src, dst)
+        if ni["URL"] in placed:
+            same_nar(placed[ni["URL"]], art, src, dst, ni)
+        else:
+            try:
+                os.link(src, dst)  # the same bytes; a link saves copying gigabytes within one runner's disk
+            except FileExistsError:
+                raise Refused(f"{dst} exists before merge placed it")
+            except OSError:
+                shutil.copy(src, dst)  # another filesystem
+            placed[ni["URL"]] = art
         open(os.path.join(cache, os.path.basename(p)[:32] + ".narinfo"), "w").write(text)
     doc = {"schema": 1, "variants": dict(sorted(variants.items())), "catalogue_outs": sorted(cat),
            "paths": {p: paths[p] for p in sorted(keep)}}
@@ -1501,6 +1524,25 @@ def dump_checked(path, dest, nar_hash, nar_size):
         raise Refused(f"{path}: the local copy is not the NAR the manifest names")
 
 
+def nar_from_stage(artifact, ni, dest, nar_hash, nar_size):
+    """The NAR a staged narinfo names, decompressed into dest; Refused unless it is exactly `nar_hash`/`nar_size`.
+    The assemble job (nix-release.yml) holds the release's Rime-built paths only in the merged stage, never in its
+    own store, so `nix-store --dump` cannot give them."""
+    src = os.path.join(artifact, "cache", ni.get("URL", ""))
+    comp = ni.get("Compression", "none")
+    if comp == "zstd":
+        with open(dest, "wb") as f:
+            p = subprocess.run(["zstd", "-q", "-d", "-c", src], stdout=f, stderr=subprocess.PIPE)
+        if p.returncode != 0:
+            raise Refused(f"zstd -d {src}: {p.stderr.decode(errors='replace').strip()[-300:]}")
+    elif comp == "none":
+        shutil.copyfile(src, dest)
+    else:
+        raise Refused(f"{src}: Compression {comp!r}, where a stage writes zstd")
+    if os.path.getsize(dest) != int(nar_size) or "sha256-" + base64.b64encode(sha256_file_raw(dest)).decode() != sri(nar_hash):
+        raise Refused(f"{src}: not the NAR closure.json names")
+
+
 def make_delta(base_nar, new_nar, new_hash, wlog, dest, level=DELTA_LEVEL):
     """One delta, decoded again with the window a client allows; Refused unless it rebuilds the exact NAR."""
     p = subprocess.run(["zstd", "-q", "-f", "-T1", f"-{level}", f"--long={DELTA_LONG}", f"--patch-from={base_nar}",
@@ -1536,10 +1578,9 @@ def realise_bases(bases, substituters, keys):
     return {b for b in bases if have.get(b) is not None}
 
 
-def download_sizes(artifact, clo, split, upstream):
+def download_sizes(staged, split, upstream):
     """What a client downloads for each path today: the staged FileSize (Rime paths), the upstream cache's (the
     rest). The yardstick for DELTA_MAX_RATIO."""
-    _, _, staged = load_stage(artifact)
     sizes = {p: int(ni["FileSize"]) for p, (_, ni) in staged.items() if ni.get("FileSize")}
     up = sorted(set(split["upstream"]))
     if up and upstream:
@@ -1555,7 +1596,8 @@ def cmd_deltas(a):
     import threading
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "delta"))
     import rime_delta  # the pairing rules G2 measured with (delta/rime_delta.py)
-    clo, split = load_artifact(a.artifact)
+    # The stage, not this host's store, holds the release's Rime-built paths: the assemble job never builds them.
+    clo, split, staged = load_stage(a.artifact)
     if a.previous_manifest:
         prev = load_json(a.previous_manifest)
     else:
@@ -1593,8 +1635,11 @@ def cmd_deltas(a):
             pairs[p] = [c["path"] for c in found]
         else:
             result["skipped"].append({"path": p, "why": "no earlier version in the previous release"})
-    sizes = download_sizes(a.artifact, clo, split, a.upstream)
-    bases = realise_bases({b for bs in pairs.values() for b in bs}, a.substituter, a.trusted_key)
+    sizes = download_sizes(staged, split, a.upstream)
+    # The new upstream paths are realised with the bases: neither is in the assemble job's store.
+    here = realise_bases({b for bs in pairs.values() for b in bs} | {p for p in pairs if p not in staged},
+                         a.substituter, a.trusted_key)
+    bases = {b for bs in pairs.values() for b in bs if b in here}
     big = threading.Lock()  # one window over 2^29 at a time: zstd -19 with a 1 GiB base needs several GiB
 
     def one(p):
@@ -1605,7 +1650,13 @@ def cmd_deltas(a):
         tmp = tempfile.mkdtemp(dir=a.tmp or None, prefix="rime-delta-")
         try:
             new_nar = os.path.join(tmp, "new.nar")
-            dump_checked(p, new_nar, new["nar_hash"], new["nar_size"])
+            try:
+                if p in staged:
+                    nar_from_stage(a.artifact, staged[p][1], new_nar, new["nar_hash"], new["nar_size"])
+                else:
+                    dump_checked(p, new_nar, new["nar_hash"], new["nar_size"])
+            except Refused as e:
+                return None, f"no NAR of the new path: {e}"  # this path only; the others still get theirs
             best = None
             for b in pairs[p]:
                 if b not in bases:

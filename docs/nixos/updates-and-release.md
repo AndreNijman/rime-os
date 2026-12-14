@@ -607,7 +607,7 @@ NAR means no client ever sees a narinfo whose NAR is gone.
 | `base` | hosted, fork-PR guard | `GITHUB_TOKEN` read | evaluates every toplevel's derivation, asks `nix build --dry-run` what it would build, builds once what two or more variants need (`rime-nix-release shared`) and the catalogue, stages the Rime-built paths among them |
 | `variant` (matrix, one job per variant, `fail-fast: false`) | hosted, fork-PR guard | `GITHUB_TOKEN` read | builds that variant's toplevel, substituting the base job's stage (signed on the runner by a key made there, `rime-nix-release substituter`), stages only what the base did not (`stage --skip-staged`) |
 | `checks` | hosted, fork-PR guard | `GITHUB_TOKEN` read | every flake output evaluated, `release-unit`, `release-plan`, `rimed-cargo-test`; off `main` a push's dry-run proof instead |
-| `assemble` | hosted | `GITHUB_TOKEN` read | needs every leg: `merge` (refuses one path built two ways, a variant twice, a Rime path nobody staged), `check-stage` (every variant of the plan and nothing else, as `publish` checks), deltas; uploads the one artifact `publish` takes |
+| `assemble` | hosted | `GITHUB_TOKEN` read | needs every leg: `merge` (refuses one path built two ways, a variant twice, a Rime path nobody staged, one NAR name with two contents), `check-stage` (every variant of the plan and nothing else, as `publish` checks), deltas; uploads the one artifact `publish` takes |
 | `publish` | `ubuntu-24.04`, environment `nix-release`, `if: github.ref == 'refs/heads/main'` | narinfo key, `RIME_CACHE_TOKEN`; `id-token: write`, `packages: write` | §18 GitHub fill, manifest, channel document, self-checks, site dispatch |
 | `refresh` | hosted, daily schedule, environment `nix-release`, `main` only | `id-token`, `packages` | re-signs the channel document (`serial + 1`, new `expires`); fails loudly when the live document has under 7 days left (§4) |
 | `promote` | hosted, `workflow_dispatch` (channel, release, percent, halt, reason), environment `nix-release`, `main` only | `id-token`, `packages` | edits one channel entry, carries every other entry forward, refuses a release older than the one the channel offers (§4), re-signs |
@@ -639,6 +639,21 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   one narHash per path. The leg trusts the base stage only through a key it generates itself: without that key Nix
   ignores the unsigned stage and builds the path again (measured: two fresh stores, `nix build` without the key
   rebuilt both base paths, with it copied them from the stage).
+- **One NAR file, several narinfos.** A stage names its NARs by the hash of their compressed bytes
+  (`nar/<FileHash>.nar.zst`), so two paths with the same content share one file, inside one stage and across stages.
+  `merge` places each name once and accepts it again only as the same file or the same bytes, which must also be the
+  FileHash/FileSize that narinfo states; the same name with other bytes is refused, naming both stages. Dry run
+  49315656345 died on the first case (two narinfos of the base stage, one NAR: the hard link failed, and so did the
+  copy fallback, onto itself). `publish` already uploads a shared NAR once (release assets are keyed by name).
+- **Deltas come from the stage.** The assemble job never builds or substitutes the release's own paths: its store
+  holds the tool, the plan and the previous release's paths it realises as bases. So `deltas` reads each new Rime
+  path's NAR from the merged stage (decompressed, checked against closure.json's narHash and size), realises a new
+  upstream path with the bases, and skips a path whose NAR it cannot get instead of failing every delta. Before this,
+  every new path failed `nix-store --dump` on that runner, and the step's fallback would have shipped each matrix
+  release without deltas. Measured on a rig of the whole assemble path in a fresh store (base stage with two paths
+  sharing a NAR, two legs sharing a NAR name, a previous release as a signed cache): merge, `check-stage`, deltas
+  (7 of 7 paths, 691 B instead of 3.0 MB) and publish's sign-and-verify-with-contents all passed; the tool before the
+  fix died in merge with run 49315656345's error and in deltas on `nix-store --dump`.
 - **A dry run of the whole release.** `gh workflow run nix-release.yml --ref <branch> -f action=verify` runs every job
   up to and including `assemble` on any ref, with no secret: publish and payload need `main` and `action=release`.
   A push to the same branch cancels it (the per-ref group).
