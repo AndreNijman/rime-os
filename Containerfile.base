@@ -809,9 +809,14 @@ RUN set -eux; \
 COPY files/system/profile.d/fedora/ /tmp/rime-profile-d/
 RUN set -eux; \
     rm -f /etc/profile.d/console-login-helper-messages-profile.sh \
-          /usr/lib/tmpfiles.d/console-login-helper-messages-profile.conf; \
+          /usr/lib/tmpfiles.d/console-login-helper-messages-profile.conf \
+          /usr/share/console-login-helper-messages/profile.sh; \
     test ! -e /etc/profile.d/console-login-helper-messages-profile.sh; \
     test ! -L /etc/profile.d/console-login-helper-messages-profile.sh; \
+    # The link's target goes too: a machine whose /etc kept the link (an /etc
+    # the update's merge leaves alone) then has a dangling one, which the
+    # `[ -r ]` in /etc/bashrc's and /etc/zshrc's loops skip.
+    test ! -e /usr/share/console-login-helper-messages/profile.sh; \
     ! grep -r -q -s 'console-login-helper-messages-profile' /usr/lib/tmpfiles.d /etc/tmpfiles.d; \
     ( cd /etc/profile.d && sha256sum --strict -c /tmp/rime-profile-d/originals.sha256 ) \
         || { echo "FATAL: a Fedora profile.d script changed; review files/system/profile.d/fedora against it and update originals.sha256"; exit 1; }; \
