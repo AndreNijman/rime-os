@@ -3199,6 +3199,21 @@ RUN set -eux; \
     test -L /usr/lib/systemd/system/multi-user.target.wants/systemd-user-sessions.service; \
     grep -qE '^account +required +pam_nologin\.so' /usr/lib/pam.d/greetd; \
     echo "user-session barrier: no network.target, no remote-fs.target"
+# ...and its shutdown half: systemd's barrier also made every session stop
+# before the network and remote mounts did (stop order reverses start order).
+# rime-end-sessions.service is ordered after both, so it stops before them,
+# and its ExecStop ends the sessions then; nothing waits for it at boot.
+COPY --chmod=0755 files/system/libexec/rime-end-sessions /usr/libexec/rime-end-sessions
+COPY files/system/units/rime-end-sessions.service \
+     /usr/lib/systemd/system/rime-end-sessions.service
+RUN set -eux; \
+    bash -n /usr/libexec/rime-end-sessions; \
+    systemctl enable rime-end-sessions.service; \
+    test -L /etc/systemd/system/multi-user.target.wants/rime-end-sessions.service; \
+    grep -qx 'After=network.target remote-fs.target' /usr/lib/systemd/system/rime-end-sessions.service; \
+    if grep -q '^Before=' /usr/lib/systemd/system/rime-end-sessions.service; then \
+        echo "FATAL: something would wait for rime-end-sessions at boot"; exit 1; fi; \
+    test -x /usr/bin/true
 
 # ── Text consoles are kmscon on Fedora 45 ───────────────────────────────────
 # Fedora 45's preset makes kmsconvt@.service the implementation of autovt@ and

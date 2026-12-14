@@ -4957,6 +4957,7 @@ jobs:
             tests/test-rime-writeback.sh \
             tests/test-rime-greet-wait-gpu.sh files/system/libexec/rime-greet-wait-gpu \
             tests/test-rime-user-sessions-unit.sh files/scripts/rime-user-sessions-unit \
+            files/system/libexec/rime-end-sessions \
             tests/test-rime-plymouth-keyboard.sh \
             tests/test-rime-keyring-property-read.sh \
             files/system/src/gnome-keyring/build-rpms.sh \

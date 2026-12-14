@@ -11,11 +11,17 @@
 #   login     typed at once through the greeter, with all four still held: Hyprland starts as the user.
 #   late      polkit and rimed are released a moment later: polkitd registers the session's authentication agent
 #             and the user reaches rimed over D-Bus. Then NetworkManager: the user's nmcli reaches it. Then the crash
-#             summary finishes on its own.
+#             summary: `rime crash` says it is pending while the recorder is held, and not once it finished.
+#   switch    a live switch to a system whose barrier unit changed does not restart the barrier
+#             (X-RestartIfChanged=false, which nixpkgs' switch-to-configuration reads from [Service]).
+#   shutdown  a session process that takes 3 s to exit on SIGTERM has exited before NetworkManager is stopped
+#             (rime-end-sessions), read from the journal of the boot that was shut down.
 #
-# Mutants (nix build path:.#checks.x86_64-linux.fast-login.mutants.<name>; each must FAIL, at "greeter"):
-#   network       the barrier ordered after network.target and remote-fs.target again (systemd's own ordering)
-#   crash-record  rime-crash-record ordered before the barrier again
+# Mutants (nix build path:.#checks.x86_64-linux.fast-login.mutants.<name>; each must FAIL):
+#   network            the barrier ordered after network.target and remote-fs.target again (at "greeter")
+#   crash-record       rime-crash-record ordered before the barrier again (at "greeter")
+#   restart-if-changed X-RestartIfChanged=true on the barrier (at "switch")
+#   end-sessions       rime-end-sessions not ordered after the network (at "shutdown")
 { pkgs, self }:
 
 let
@@ -37,7 +43,30 @@ let
     crash-record = {
       systemd.services.rime-crash-record.before = [ "systemd-user-sessions.service" ];
     };
+    restart-if-changed = { pkgs, ... }: {
+      # A later drop-in wins in switch-to-configuration's parser, as in systemd's.
+      systemd.packages = [
+        (pkgs.writeTextDir "lib/systemd/system/systemd-user-sessions.service.d/mutant-restart.conf" ''
+          [Service]
+          X-RestartIfChanged=true
+        '')
+      ];
+    };
+    end-sessions = { lib, ... }: {
+      # The unit runs, but is not ordered after the network: its stop no longer holds NetworkManager's.
+      systemd.services.rime-end-sessions.after = lib.mkForce [ ];
+    };
   };
+
+  # A session process that logs SIGTERM and takes 3 s to exit after it, as a session with work to finish would.
+  # logind's session scopes also send SIGHUP; a shell ignores it here so the TERM handler runs.
+  slowSession = pkgs.writeShellScript "rime-test-slow-session" ''
+    log() { ${pkgs.util-linux}/bin/logger -t rime-test-session "$1"; }
+    trap "" HUP
+    trap 'log got-term; sleep 3; log exiting; exit 0' TERM
+    log started
+    while :; do sleep 0.2; done
+  '';
 
   mk = mutant: pkgs.testers.runNixOSTest {
     name = "rime-fast-login" + lib.optionalString (mutant != null) "-mutant-${mutant}";
@@ -71,6 +100,18 @@ let
         QT_QUICK_BACKEND = "software";
       };
       systemd.services.rime-flathub-setup.enable = lib.mkForce false;
+      # The shutdown subtest reads the journal of the boot it shut down.
+      services.journald.storage = "persistent";
+      # The switch subtest: the same system, with the barrier unit changed in a way switch-to-configuration acts on
+      # ([Unit] Description=/Documentation= changes it ignores; a [Service] line it does not).
+      specialisation.barrier-changed.configuration = {
+        systemd.packages = [
+          (pkgs.writeTextDir "lib/systemd/system/systemd-user-sessions.service.d/50-rime-test-changed.conf" ''
+            [Service]
+            Environment=RIME_TEST_CHANGED=1
+          '')
+        ];
+      };
       # polkitd says "Registered Authentication Agent" at info; nixpkgs runs it at notice.
       security.polkit.extraArgs = [ "--no-debug" "--log-level=info" ];
 
@@ -177,13 +218,47 @@ let
           machine.wait_until_succeeds(as_rime("nmcli -t -f RUNNING general | grep -x running"), timeout=60)
           assert active_enter("network.target") > greetd_exec
 
-      with subtest("late: the crash summary finishes on its own"):
+      with subtest("late: the crash summary finishes on its own; until then `rime crash` says it is pending"):
+          out = machine.succeed(as_rime("rime crash"))
+          print(out)
+          assert "still being summarised" in out, out
+          assert '"pending":true' in machine.succeed(as_rime("rime crash --json")).replace(" ", "")
           machine.succeed("touch /run/rime-test-release-crash")
           machine.wait_until_succeeds("test \"$(systemctl show -p Result --value rime-crash-record.service)\" = success "
                                       "&& test \"$(systemctl show -p ActiveState --value rime-crash-record.service)\" != activating", timeout=60)
           # what the greeter waited for, for the record (printed, not asserted: a VM's timings are not a laptop's)
           machine.execute("systemctl is-system-running --wait", timeout=120)  # running or degraded: either ends the boot
           print(machine.succeed("systemd-analyze critical-chain greetd.service --no-pager"))
+          out = machine.succeed(as_rime("rime crash"))
+          assert "still being summarised" not in out, out
+
+      with subtest("switch: a live switch that changes the barrier unit does not restart it"):
+          before = machine.succeed("systemctl show -p InvocationID --value systemd-user-sessions.service").strip()
+          assert before, "the barrier has no invocation"
+          print(machine.succeed("/run/current-system/specialisation/barrier-changed/bin/switch-to-configuration test 2>&1"))
+          machine.succeed("systemctl show -p Environment --value systemd-user-sessions.service | grep -q RIME_TEST_CHANGED=1")
+          after = machine.succeed("systemctl show -p InvocationID --value systemd-user-sessions.service").strip()
+          assert after == before, f"the switch restarted the barrier ({before} -> {after})"
+          machine.succeed("test \"$(systemctl show -p ActiveState --value systemd-user-sessions.service)\" = active")
+          machine.fail("test -e /run/nologin")
+
+      with subtest("shutdown: sessions end before NetworkManager stops"):
+          sig = machine.succeed("basename \"$(ls -d /run/user/1000/hypr/*/ | head -n1)\"").strip()
+          machine.succeed(as_rime(f"HYPRLAND_INSTANCE_SIGNATURE={sig} hyprctl dispatch 'hl.dsp.exec_cmd(\"${slowSession}\")'"))
+          machine.wait_until_succeeds("journalctl -b -t rime-test-session --no-pager | grep -q started", timeout=60)
+          pid = machine.succeed("pgrep -u rime -f rime-test-slow-session | head -n1").strip()
+          machine.succeed(f"grep -q 'session-.*scope' /proc/{pid}/cgroup")
+          machine.succeed("systemctl is-active rime-end-sessions.service")
+          machine.shutdown()
+          machine.start()
+          machine.wait_for_unit("sysinit.target")
+          shutdown_log = machine.succeed("journalctl -b -1 -o short-monotonic --no-pager | grep -E 'rime-test-session|Stopping Network Manager'")
+          print(shutdown_log)
+          def mono(pattern):
+              line = next(l for l in shutdown_log.splitlines() if l.endswith(pattern))
+              return float(line.split("]")[0].lstrip("[ "))
+          # "Stopping Network Manager..." is NetworkManager itself, not its dispatcher (a D-Bus helper).
+          assert mono(": got-term") < mono(": exiting") < mono("Stopping Network Manager..."), shutdown_log
     '';
   };
 in

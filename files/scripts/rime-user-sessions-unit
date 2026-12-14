@@ -15,8 +15,8 @@
 #   * users from a directory service: nss-user-lookup.target stays (sssd and nscd order themselves before it).
 #   * a network share elsewhere (a NAS under /mnt): no longer holds logins. It used to hold them until
 #     network-online.target, which away from that network is NetworkManager's wait-online timeout.
-#   * shutdown: sessions are no longer stopped before the network and remote mounts are; an ssh session can see its
-#     connection drop instead of closing.
+#   * shutdown: the barrier no longer makes sessions stop before the network and remote mounts. That half is
+#     rime-end-sessions.service now: ordered after both, so it stops first, and its stop ends the sessions.
 #
 # After= cannot be removed by a drop-in, so the unit is rewritten from the one systemd installed (bootc:
 # Containerfile.base; NixOS: nix/modules/desktop.nix). Every other line is kept as it is. If systemd's ordering line

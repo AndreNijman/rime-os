@@ -92,8 +92,43 @@ grep -qF 'files + "/scripts/rime-user-sessions-unit"' "$NIX" \
 grep -qF "sed '/^\\[Service\\]\$/a X-RestartIfChanged=false' unit" "$NIX" \
     && ok "NixOS: the replacement keeps nixpkgs' X-RestartIfChanged=false" || bad "NixOS: X-RestartIfChanged=false not added"
 
+# The shutdown half: rime-end-sessions ends the sessions before the network and remote mounts go, and only at
+# shutdown. Run against a stub systemctl that logs what it is asked.
+E=files/system/libexec/rime-end-sessions
+mkdir -p "$T/bin"
+cat > "$T/bin/systemctl" <<EOF
+#!/usr/bin/env bash
+echo "\$*" >> "$T/systemctl.log"
+[ "\$1" = is-system-running ] && { cat "$T/state"; exit 1; }
+exit 0
+EOF
+chmod +x "$T/bin/systemctl"
+for state in stopping running degraded starting; do
+    : > "$T/systemctl.log"; echo "$state" > "$T/state"
+    PATH="$T/bin:$PATH" bash "$E"; rc=$?
+    if [ "$state" = stopping ]; then
+        grep -qx "stop session-\*.scope" "$T/systemctl.log" && [ "$rc" = 0 ] \
+            && ok "at shutdown it stops every session scope (and waits: no --no-block)" || bad "stopping: rc=$rc $(tr '\n' ' ' < "$T/systemctl.log")"
+    else
+        ! grep -q '^stop' "$T/systemctl.log" && [ "$rc" = 0 ] \
+            && ok "system $state (a stop by hand or a switch): no session is ended" || bad "$state: $(tr '\n' ' ' < "$T/systemctl.log")"
+    fi
+done
+U=files/system/units/rime-end-sessions.service
+grep -qx 'After=network.target remote-fs.target' "$U" && ok "bootc unit: ordered after the network and remote mounts, so it stops first" \
+    || bad "bootc unit After="
+! grep -qE '^(Before|RequiredBy)=' "$U" && grep -qx 'WantedBy=multi-user.target' "$U" \
+    && ok "bootc unit: nothing waits for it at boot" || bad "bootc unit is waited for"
+grep -qx 'ExecStop=/usr/libexec/rime-end-sessions' "$U" && grep -qx 'RemainAfterExit=yes' "$U" \
+    && ok "bootc unit: stays active, so it has a stop to run" || bad "bootc unit ExecStop/RemainAfterExit"
+grep -qF 'COPY files/system/units/rime-end-sessions.service' "$CF" && grep -qF 'systemctl enable rime-end-sessions.service' "$CF" \
+    && ok "bootc: Containerfile.base installs and enables it" || bad "bootc: not installed"
+grep -qF 'systemd.services.rime-end-sessions = {' "$NIX" && grep -qF 'after = [ "network.target" "remote-fs.target" ];' "$NIX" \
+    && grep -qF 'libexec/rime-end-sessions";' "$NIX" && grep -qF 'restartIfChanged = false;' "$NIX" \
+    && ok "NixOS: the same unit, and a live switch does not stop it" || bad "NixOS: rime-end-sessions missing"
+
 if command -v shellcheck >/dev/null 2>&1; then
-    shellcheck -S warning "$S" "$0" >/dev/null && ok "shellcheck clean" || bad "shellcheck"
+    shellcheck -S warning "$S" "$E" "$0" >/dev/null && ok "shellcheck clean" || bad "shellcheck"
 fi
 
 echo

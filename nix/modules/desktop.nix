@@ -446,6 +446,21 @@ in
       systemd.suppressedSystemUnits = [ "systemd-user-sessions.service" ];
       systemd.packages = [ userSessionsUnit ];
       systemd.targets.multi-user.wants = [ "systemd-user-sessions.service" ];
+      # ...and its shutdown half: systemd's barrier also made sessions stop before the network and remote mounts
+      # did. This unit stops before both and ends the sessions then (files/system/units/rime-end-sessions.service).
+      systemd.services.rime-end-sessions = {
+        description = "Rime: end login sessions before the network at shutdown";
+        after = [ "network.target" "remote-fs.target" ];
+        wantedBy = [ "multi-user.target" ];
+        # A live switch must not stop it (the script does nothing outside a shutdown anyway).
+        restartIfChanged = false;
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = "${pkgs.coreutils}/bin/true";
+          ExecStop = "${pkgs.rime.rime-libexec}/libexec/rime-end-sessions";
+        };
+      };
 
       users.users.${cfg.greeterUser} = {
         isSystemUser = true;

@@ -145,6 +145,7 @@ let
     rime-devices = [ ];
     rime-display-apply = [ procps util-linux ];
     rime-disposable = [ ];
+    rime-end-sessions = [ systemd ];
     rime-env = [ jq ];
     rime-fstrim = [ util-linux ];
     rime-gpu-notice = [ libnotify ];
@@ -191,6 +192,7 @@ let
     "rime-boot-health"
     "rime-boot-windows"
     "rime-crash-record"
+    "rime-end-sessions"
     "rime-greet-publish-all"
     "rime-greet-wait-gpu"
     "rime-greet-wallpaper"
