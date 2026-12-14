@@ -929,6 +929,13 @@ jobs:
         if: ${{ !cancelled() }}
         run: ./tests/test-rime-greet-wait-gpu.sh
 
+      # The user-session barrier without network.target and remote-fs.target:
+      # the script both editions run on their systemd's unit, and that both
+      # run it. In `static` for the same reason (checks.fast-login boots it).
+      - name: The login screen does not wait for the network
+        if: ${{ !cancelled() }}
+        run: ./tests/test-rime-user-sessions-unit.sh
+
       # An NVIDIA GPU older than the shipped driver (Maxwell, Pascal, Volta)
       # gets no driver on Rime. The notice says so once per state, never at
       # every login, and never when doctor has nothing to say or failed.
@@ -4949,6 +4956,7 @@ jobs:
             tests/test-rime-fstrim.sh files/system/libexec/rime-fstrim \
             tests/test-rime-writeback.sh \
             tests/test-rime-greet-wait-gpu.sh files/system/libexec/rime-greet-wait-gpu \
+            tests/test-rime-user-sessions-unit.sh files/scripts/rime-user-sessions-unit \
             tests/test-rime-plymouth-keyboard.sh \
             tests/test-rime-keyring-property-read.sh \
             files/system/src/gnome-keyring/build-rpms.sh \
