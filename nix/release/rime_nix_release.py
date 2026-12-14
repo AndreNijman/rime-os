@@ -555,25 +555,46 @@ def s3_request(method, cache, key, body, content_type, now=None, env=None):
     return f"{e.scheme}://{e.netloc}{path}", out
 
 
-def http_get(url):
+# One HTTP request of the public checks (Pages, the NAR hosts, cache.nixos.org): how many tries in all, and the wait
+# before the next (seconds, doubled each time). Only what says nothing about the content is asked again: a connection
+# that failed or timed out, and HTTP 429 or 5xx. Any other answer is returned as it is, for the caller to judge. The
+# 2026-12-14 release on main failed on one HEAD that timed out (run 49260004368): a publish makes one per NAR.
+HTTP_TRIES = 5
+HTTP_WAIT = 5
+
+
+def http_request(req, read=True, timeout=60):
+    """(status, body or None) of one request, asked again on a transient failure; Refused once the tries run out."""
+    import http.client
     import urllib.request
     import urllib.error
-    try:
-        with urllib.request.urlopen(url, timeout=60) as r:
-            return r.read()
-    except urllib.error.HTTPError:
-        return None
+    url = req if isinstance(req, str) else req.full_url
+    for n in range(1, HTTP_TRIES + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.status, (r.read() if read else None)
+        except urllib.error.HTTPError as e:
+            if (e.code == 429 or 500 <= e.code <= 599) and n < HTTP_TRIES:
+                why = f"HTTP {e.code}"
+            else:
+                return e.code, None
+        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as e:
+            why = str(getattr(e, "reason", e)) or type(e).__name__
+            if n == HTTP_TRIES:
+                raise Refused(f"{url}: {why} (asked {HTTP_TRIES} times)")
+        log(f"http: {url}: {why}; asking again in {HTTP_WAIT * 2 ** (n - 1)} s (try {n + 1} of {HTTP_TRIES})")
+        time.sleep(HTTP_WAIT * 2 ** (n - 1))
+    raise Refused(f"{url}: no answer")
+
+
+def http_get(url):
+    code, body = http_request(url)
+    return body if code == 200 else None
 
 
 def http_status(url, method="HEAD"):
     import urllib.request
-    import urllib.error
-    req = urllib.request.Request(url, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=60) as r:
-            return r.status
-    except urllib.error.HTTPError as e:
-        return e.code
+    return http_request(urllib.request.Request(url, method=method), read=False)[0]
 
 
 # `nix store verify` of narinfo signatures (verify_signatures): how many times in all, and the wait before a retry
@@ -1318,17 +1339,10 @@ def nar_url_problem(url, origin):
 def http_reachable(url):
     """A NAR URL answers: HEAD (redirects followed), else a one-byte ranged GET (HEAD is not promised on every hop)."""
     import urllib.request
-    import urllib.error
     if http_status(url) == 200:
         return 200
-    req = urllib.request.Request(url, headers={"Range": "bytes=0-0"})
-    try:
-        with urllib.request.urlopen(req, timeout=60) as r:
-            return 200 if r.status in (200, 206) else r.status
-    except urllib.error.HTTPError as e:
-        return e.code
-    except urllib.error.URLError as e:
-        return str(e.reason)
+    code, _ = http_request(urllib.request.Request(url, headers={"Range": "bytes=0-0"}), read=False)
+    return 200 if code in (200, 206) else code
 
 
 def check_public_github(closure, split, public, keys, upstream, upstream_keys, report=None, wait=0):
@@ -1665,7 +1679,10 @@ def publish_deltas(gh, release, artifact, entries):
     for e in entries:
         url = urls[e["name"]]
         tag = url.rsplit("/", 2)[-2]
-        code = http_reachable(url)
+        try:
+            code = http_reachable(url)
+        except Refused as e:  # still unreachable after its tries: the path ships without its delta, as on a 404
+            code = str(e)
         if code != 200:
             log(f"deltas: {url} answered {code}; {e['path']} is published without its delta")
             continue
@@ -2396,10 +2413,7 @@ def cmd_publish(a):
 
     existing = reg.tag_state(tag)
     if existing:
-        log(f"{tag} exists ({existing}): this rime-os + rime-shell pair was released; nothing new is published")
-        status.update(state="exists", manifest_digest=existing)
-        write_json(os.path.join(out, "published.json"), status)
-        return 0
+        return resume_existing(a, reg, tag, status)
 
     plan = load_json(a.plan)
     refuse_unpublishable(plan, a.allow_test_variants)
@@ -2409,18 +2423,8 @@ def cmd_publish(a):
     refuse_incomplete(load_artifact(a.artifact)[0], plan)
 
     keys = a.cache_pubkey
-    # What the channels offer now: read and VERIFIED, never trusted on its face.
     signers = a.signer or [NIX_SIGNER]
-    cur_doc, offered, entry_releases = None, {}, {}
-    with tempfile.TemporaryDirectory() as w:
-        if reg.tag_state(CHANNELS_TAG):
-            _, data, _, _ = verify_object(reg, CHANNELS_TAG, MEDIA_CHANNELS, a.fulcio_root, signers, a.issuer, w)
-            cur_doc = json.loads(data)
-            for e in cur_doc.get("channels", []):
-                _, mdata, _, _ = verify_object(reg, e["digest"], MEDIA_RELEASE, a.fulcio_root, signers, a.issuer,
-                                               os.path.join(w, e["channel"]))
-                offered[e["channel"]] = json.loads(mdata)
-                entry_releases[e["digest"]] = offered[e["channel"]]["release"]
+    cur_doc, offered, entry_releases = live_channels(reg, a, signers)
     prev_manifest = offered.get(a.channel)
     # next-release-id's published-* inputs: the newer of bootc's :daily labels and the Nix edge release (§2).
     candidates = [{"id": a.bootc_release_id, "os": a.bootc_revision, "shell": a.bootc_shell}]
@@ -2483,7 +2487,28 @@ def cmd_publish(a):
     log(f"self-check: {tag} = {digest}, signed by {signer}")
     status.update(state="published", release=release, manifest_digest=digest, manifest_tag=tag,
                   deltas=len((m.get("delta") or {}).get("files", [])))
+    return offer(a, reg, signers, cur_doc, entry_releases, tag, digest, release, status)
 
+
+def live_channels(reg, a, signers):
+    """(document, {channel: manifest}, {digest: release}) of what the channels offer now: read and VERIFIED, never
+    trusted on its face. (None, {}, {}) before the first release."""
+    cur_doc, offered, entry_releases = None, {}, {}
+    with tempfile.TemporaryDirectory() as w:
+        if reg.tag_state(CHANNELS_TAG):
+            _, data, _, _ = verify_object(reg, CHANNELS_TAG, MEDIA_CHANNELS, a.fulcio_root, signers, a.issuer, w)
+            cur_doc = json.loads(data)
+            for e in cur_doc.get("channels", []):
+                _, mdata, _, _ = verify_object(reg, e["digest"], MEDIA_RELEASE, a.fulcio_root, signers, a.issuer,
+                                               os.path.join(w, e["channel"]))
+                offered[e["channel"]] = json.loads(mdata)
+                entry_releases[e["digest"]] = offered[e["channel"]]["release"]
+    return cur_doc, offered, entry_releases
+
+
+def offer(a, reg, signers, cur_doc, entry_releases, tag, digest, release, status):
+    """The last step of a publish: the channel document offers the verified manifest `digest` on a.channel."""
+    out = a.out
     doc = next_channels(cur_doc, a.repo, time.time(), set_entry={
         "channel": a.channel, "digest": digest, "release": release, "percent": a.percent, "halt": False},
         entry_releases=entry_releases)
@@ -2502,6 +2527,42 @@ def cmd_publish(a):
     write_json(os.path.join(out, "published.json"), status)
     log(f"published {release}: {tag} on {a.channel}, channel document serial {doc['serial']}")
     return 0
+
+
+def resume_existing(a, reg, tag, status):
+    """The manifest tag of this rime-os + rime-shell pair exists: a run published it (state exists), or a run stopped
+    after pushing it and before the channel document offered it. A manifest tag is never overwritten, so a re-run
+    finishes that run's work or refuses: it offers the manifest on a.channel only when it verifies (signed by the
+    release identity), names this pair, carries every variant of THIS checkout's plan, and is newer than what the
+    channel offers. One that does not verify (the run stopped between push and sign) is refused, never reported as
+    released: release again from a new commit."""
+    signers = a.signer or [NIX_SIGNER]
+    with tempfile.TemporaryDirectory() as w:
+        try:
+            digest, data, _, _ = verify_object(reg, tag, MEDIA_RELEASE, a.fulcio_root, signers, a.issuer, w)
+        except Refused as e:
+            raise Refused(f"{tag} exists but does not verify ({e}): a run stopped between pushing and signing it. "
+                          "A manifest tag is never overwritten; release from a new commit")
+    m = json.loads(data)
+    src = m.get("source") or {}
+    if src.get("rime_os") != a.rime_os or src.get("rime_shell") != a.rime_shell:
+        raise Refused(f"{tag} names {src.get('rime_os')} + {src.get('rime_shell')}, not this pair")
+    status.update(manifest_digest=digest, manifest_tag=tag, release=m["release"])
+    cur_doc, offered, entry_releases = live_channels(reg, a, signers)
+    now = offered.get(a.channel)
+    if now is not None and parse_release(now["release"]) >= parse_release(m["release"]):
+        log(f"{tag} exists ({digest}, release {m['release']}) and {a.channel} offers {now['release']}: "
+            "this rime-os + rime-shell pair was released; nothing new is published")
+        status.update(state="exists")
+        write_json(os.path.join(a.out, "published.json"), status)
+        return 0
+    plan = load_json(a.plan)
+    refuse_incomplete({"variants": {n: {"toplevel": m["paths"][v["toplevel"]]["path"]}
+                                    for n, v in m["variants"].items()}}, plan)
+    log(f"{tag} exists ({digest}, release {m['release']}) and verifies, but {a.channel} offers "
+        f"{now['release'] if now else 'nothing'}: a run stopped before the channel document; offering it now")
+    status.update(state="published", resumed=True)
+    return offer(a, reg, signers, cur_doc, entry_releases, tag, digest, m["release"], status)
 
 
 def cmd_refresh(a):

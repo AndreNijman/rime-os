@@ -631,6 +631,12 @@ NAR means no client ever sees a narinfo whose NAR is gone.
 - **A dry run of the whole release.** `gh workflow run nix-release.yml --ref <branch> -f action=verify` runs every job
   up to and including `assemble` on any ref, with no secret: publish and payload need `main` and `action=release`.
   A push to the same branch cancels it (the per-ref group).
+- **A re-run finishes or refuses.** When the manifest tag of the commit pair exists, `publish` does not report
+  "released" on its face: it verifies the manifest's signature, checks it names this pair and carries every variant
+  of the plan, and offers it on the channel if the channel offers an older release (a run that stopped after the
+  push). A tag that does not verify (a run that stopped between push and sign) is refused; a tag is never
+  overwritten. Every HTTP request of the public checks is asked again on a timeout, a refused connection, 429 or 5xx
+  (five tries, 5 s doubling), never on another answer.
 - **Fork PRs never reach a self-hosted runner.** The `build` job carries the guard today's self-hosted jobs use:
   `if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository`,
   and never `pull_request_target`.

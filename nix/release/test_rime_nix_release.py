@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import tempfile
+import time
 import unittest
 
 _path = os.environ.get("RIME_NIX_RELEASE_MODULE") or os.path.join(os.path.dirname(__file__), "rime_nix_release.py")
@@ -1404,6 +1405,175 @@ class Matrix(unittest.TestCase):
         self.assertTrue(any(str(x).endswith("/sub") for x in sign[0]), sign)
         self.assertEqual(len(verify), 1)
         self.assertIn(pub, verify[0])
+
+
+class PublishResume(unittest.TestCase):
+    """A re-run of a publish that stopped after pushing the manifest tag: it never reports a manifest that does not
+    verify as released, and offers one that does only when it carries every variant of the plan."""
+
+    TAG = f"nix-{SHA_A}-{SHA_B}"
+
+    def setUp(self):
+        import types
+        self.top_a, self.top_b = sp(1, "nixos-system-rime-plain"), sp(2, "nixos-system-rime-plain-gaming")
+        self.plan = {"variants": {"plain": {"toplevel": self.top_a, "publishable": True},
+                                  "plain-gaming": {"toplevel": self.top_b, "publishable": True}}, "catalogue": []}
+        self.objects = {}   # ref -> (digest, bytes, signed)
+        self.pushed = []
+        test = self
+
+        class Reg:
+            def __init__(self, *a, **k):
+                pass
+
+            def tag_state(self, tag):
+                return test.objects[tag][0] if tag in test.objects else None
+
+            def push(self, d, tag):
+                test.pushed.append(tag)
+                test.objects[tag] = test.packed[d] + (False,)
+
+            def sign(self, digest, test_signing=False):
+                for k, (dg, data, _) in list(test.objects.items()):
+                    if dg == digest:
+                        test.objects[k] = (dg, data, True)
+
+        def verify_object(reg, ref, media, fulcio_root, signers, issuer, work):
+            o = test.objects.get(ref) or next((v for v in test.objects.values() if v[0] == ref), None)
+            if o is None or not o[2]:
+                raise r.Refused(f"cosign: no signature for {ref}")
+            return o[0], o[1], "signer", None
+
+        self.packed = {}
+
+        def pack(payload, media, out, annotations):
+            d = "sha256:" + hashlib.sha256(payload).hexdigest()
+            self.packed[out] = (d, payload)
+            return d
+        self.saved = (r.Registry, r.verify_object, r.pack)
+        r.Registry, r.verify_object, r.pack = Reg, verify_object, pack
+        self.tmp = tempfile.TemporaryDirectory()
+        json.dump(self.plan, open(os.path.join(self.tmp.name, "plan.json"), "w"))
+        self.a = types.SimpleNamespace(
+            rime_os=SHA_A, rime_shell=SHA_B, nixpkgs=SHA_N, repo="localhost:5000/rime", plain_http=True,
+            cosign="cosign", out=os.path.join(self.tmp.name, "out"), plan=os.path.join(self.tmp.name, "plan.json"),
+            signer=None, fulcio_root=None, issuer=None, channel="edge", percent=100, test_signing=True)
+
+    def tearDown(self):
+        r.Registry, r.verify_object, r.pack = self.saved
+        self.tmp.cleanup()
+
+    def put(self, ref, obj, signed=True):
+        data = r.canonical(obj)
+        d = "sha256:" + hashlib.sha256(data).hexdigest()
+        self.objects[ref] = (d, data, signed)
+        return d
+
+    def manifest(self, release, variants):
+        tops = {"plain": self.top_a, "plain-gaming": self.top_b}
+        names = sorted(variants)
+        return {"release": release, "source": {"rime_os": SHA_A, "rime_shell": SHA_B, "nixpkgs": SHA_N},
+                "paths": [{"path": tops[n]} for n in names],
+                "variants": {n: {"toplevel": i} for i, n in enumerate(names)}}
+
+    def channels(self, release_digest, release):
+        return self.put(r.CHANNELS_TAG, r.next_channels(None, self.a.repo, time.time(), set_entry={
+            "channel": "edge", "digest": release_digest, "release": release}))
+
+    def state(self):
+        return json.load(open(os.path.join(self.a.out, "published.json")))
+
+    def test_a_manifest_pushed_but_never_signed_is_refused(self):
+        older = self.put("sha-old", self.manifest("2026.12.13", ["plain", "plain-gaming"]))
+        self.channels(older, "2026.12.13")
+        self.put(self.TAG, self.manifest("2026.12.14", ["plain", "plain-gaming"]), signed=False)
+        with self.assertRaisesRegex(r.Refused, "exists but does not verify"):
+            r.cmd_publish(self.a)
+        self.assertEqual(self.pushed, [])
+
+    def test_a_signed_manifest_the_channel_does_not_offer_yet_is_offered(self):
+        older = self.put("sha-old", self.manifest("2026.12.13", ["plain", "plain-gaming"]))
+        self.channels(older, "2026.12.13")
+        d = self.put(self.TAG, self.manifest("2026.12.14", ["plain", "plain-gaming"]))
+        self.assertEqual(r.cmd_publish(self.a), 0)
+        self.assertEqual(self.pushed, [r.CHANNELS_TAG])
+        doc = json.loads(self.objects[r.CHANNELS_TAG][1])
+        self.assertEqual([(e["channel"], e["digest"], e["release"]) for e in doc["channels"]],
+                         [("edge", d, "2026.12.14")])
+        st = self.state()
+        self.assertEqual((st["state"], st.get("resumed"), st["release"]), ("published", True, "2026.12.14"))
+        # Run again: the channel offers it now, so nothing more happens.
+        self.pushed.clear()
+        self.assertEqual(r.cmd_publish(self.a), 0)
+        self.assertEqual((self.pushed, self.state()["state"]), ([], "exists"))
+
+    def test_a_signed_manifest_without_every_variant_is_not_offered(self):
+        older = self.put("sha-old", self.manifest("2026.12.13", ["plain"]))
+        self.channels(older, "2026.12.13")
+        self.put(self.TAG, self.manifest("2026.12.14", ["plain"]))
+        with self.assertRaisesRegex(r.Refused, "holds 1 of the plan's 2 variants; missing plain-gaming"):
+            r.cmd_publish(self.a)
+        self.assertEqual(self.pushed, [])
+
+    def test_a_released_pair_is_left_alone(self):
+        d = self.put(self.TAG, self.manifest("2026.12.14", ["plain"]))
+        self.channels(d, "2026.12.14")
+        self.assertEqual(r.cmd_publish(self.a), 0)
+        self.assertEqual((self.pushed, self.state()["state"]), ([], "exists"))
+
+
+class HttpRetry(unittest.TestCase):
+    """A timed-out or refused connection, 429 and 5xx are asked again a bounded number of times; nothing else is."""
+
+    def run_with(self, answers, fn):
+        import urllib.error
+        import urllib.request
+        seen = []
+
+        class Resp:
+            def __init__(self, code):
+                self.status = code
+
+            def read(self):
+                return b"body"
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def urlopen(req, timeout=None):
+            seen.append(req)
+            a = answers.pop(0)
+            if isinstance(a, Exception):
+                raise a
+            if a >= 400:
+                raise urllib.error.HTTPError("u", a, "x", {}, None)
+            return Resp(a)
+        saved = (urllib.request.urlopen, r.time.sleep)
+        urllib.request.urlopen, r.time.sleep = urlopen, lambda s: None
+        try:
+            return fn(), len(seen)
+        finally:
+            urllib.request.urlopen, r.time.sleep = saved
+
+    def test_a_timeout_is_asked_again(self):
+        import urllib.error
+        got = self.run_with([urllib.error.URLError(TimeoutError("timed out")), 200], lambda: r.http_status("https://x/y"))
+        self.assertEqual(got, (200, 2))
+        got = self.run_with([TimeoutError("timed out"), 503, 429, 200], lambda: r.http_get("https://x/y"))
+        self.assertEqual(got, (b"body", 4))
+
+    def test_an_answer_is_not_asked_again(self):
+        self.assertEqual(self.run_with([404], lambda: r.http_status("https://x/y")), (404, 1))
+        self.assertEqual(self.run_with([403], lambda: r.http_get("https://x/y")), (None, 1))
+
+    def test_the_tries_are_bounded(self):
+        import urllib.error
+        with self.assertRaisesRegex(r.Refused, "timed out .asked 5 times."):
+            self.run_with([urllib.error.URLError("timed out")] * r.HTTP_TRIES, lambda: r.http_status("https://x/y"))
+        self.assertEqual(self.run_with([503] * r.HTTP_TRIES, lambda: r.http_status("https://x/y")), (503, 5))
 
 
 if __name__ == "__main__":

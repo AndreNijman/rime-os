@@ -159,6 +159,18 @@ open("mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))
   mutant "the leg's substituter never verified" \
     'run(NIX + ["store", "verify", "--no-contents", "--store", url, "--sigs-needed", "1",' \
     'list(NIX + ["store", "verify", "--no-contents", "--store", url, "--sigs-needed", "1",'
+  # transient HTTP failures of the public checks (one timed-out HEAD failed the 2026-12-14 release on main)
+  mutant "a timed-out request fails the release" 'HTTP_TRIES = 5' 'HTTP_TRIES = 1'
+  mutant "a 404 is asked again" 'if (e.code == 429 or 500 <= e.code <= 599) and n < HTTP_TRIES:' 'if n < HTTP_TRIES:'
+  mutant "the HTTP retries are unbounded" '            if n == HTTP_TRIES:
+                raise Refused(f"{url}: {why} (asked {HTTP_TRIES} times)")' '            if False:
+                pass'
+  # a re-run of a publish that stopped after pushing the manifest tag
+  mutant "a re-run reports a never-offered manifest as released" \
+    'if now is not None and parse_release(now["release"]) >= parse_release(m["release"]):' 'if True:'
+  mutant "a re-run offers a manifest without every variant" \
+    '    refuse_incomplete({"variants": {n: {"toplevel": m["paths"][v["toplevel"]]["path"]}' \
+    '    ({"variants": {n: {"toplevel": m["paths"][v["toplevel"]]["path"]}'
 
   echo "== the workflow's security shape"
   cp -r ${workflows} wf
