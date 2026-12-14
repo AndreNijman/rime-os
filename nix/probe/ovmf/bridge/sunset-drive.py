@@ -80,13 +80,30 @@ def bootc_records(vm, name):
                   " mount -o ro,subvolid=5 \"$(findmnt -no SOURCE /sysroot | sed 's/\\[.*//')\" /mnt;"
                   " btrfs subvolume list /mnt | head -n 30; grep -nE '^### |source' /mnt/boot/grub2/custom.cfg;"
                   " ls -la /mnt/boot/grub2/ /mnt/boot/rime 2>&1 | head -n 30; cat /mnt/boot/grub2/rime-nixos.cfg 2>&1 |"
-                  " head -n 40; umount /mnt; btrfs filesystem usage -b / | head -n 12; ls -la /var/tmp", ok=False)
+                  " head -n 40; umount /mnt; btrfs filesystem usage -b /var/home | head -n 12; ls -la /var/tmp", ok=False)
+
+
+# The lab deployment's origin is an unresolvable name (the published image plus a test layer cannot carry the
+# published signature), so the §27 trust gate holds a plain `rime update` before the move is even asked: measured on
+# the first run, and asserted once per scenario by trust_gate_holds(). Every later bootc-side update passes
+# --allow-unverified, which skips only that gate; the halt, the ramp and the move's own checks still run.
+UPDATE = "rime update --allow-unverified"
+
+
+def trust_gate_holds(vm):
+    """A plain `rime update` on an image whose signature cannot be checked stops before the move: no attempt."""
+    rc, out = record(vm, "trust-gate-holds", "rime update 2>&1 | tail -n 3; echo EXIT=${PIPESTATUS[0]};"
+                     " ls /var/lib/rime/nixos-move/attempt.json /var/lib/rime/nixos-bridge/state.json 2>&1",
+                     timeout=600, ok=False)
+    if "EXIT=1" not in out or "No such file" not in out or out.count("No such file") != 2:
+        raise Timeout("[bootc1] an unverifiable image did not stop rime update before the move")
+    say(f"[{vm.name}] the trust gate holds the update and the move is never asked")
 
 
 def run_update(vm, name, timeout=5400):
     """`rime update`, the real path, as root on the serial console."""
     t0 = time.time()
-    rc, out = record(vm, name, "rime update 2>&1 | tee /var/log/sunset-update.log; echo EXIT=${PIPESTATUS[0]}",
+    rc, out = record(vm, name, UPDATE + " 2>&1 | tee /var/log/sunset-update.log; echo EXIT=${PIPESTATUS[0]}",
                      timeout=timeout, ok=False)
     say(f"[{vm.name}] rime update took {time.time() - t0:.0f}s")
     m = re.search(r"^EXIT=(\d+)", out, re.M)
@@ -176,6 +193,7 @@ def scenario_move(a):
     record(vm, "gate", "cat /usr/share/rime-os/nixos-move.json; /usr/libexec/rime-nixos-move status; echo rc=$?;"
            " rime update --check 2>&1 | tail -n 5", timeout=300, ok=False)
     bootc_records(vm, "before")
+    trust_gate_holds(vm)
     rc, out = run_update(vm, "rime-update-moves")
     if rc != 0 or MOVED not in out:
         raise Timeout(f"[bootc1] rime update did not install the move (exit {rc})")
@@ -222,8 +240,10 @@ def scenario_refused(a):
     bootc_up(a, vm, prep=True)
     network(vm)
     # Too full for the move: the move needs its floor plus the download; leave less than that free.
-    record(vm, "fill", "avail=$(df -B1 --output=avail / | tail -1); f=$(( avail - 12000000000 ));"
-           " fallocate -l $f /var/home/alex/big.bin && chown alex: /var/home/alex/big.bin; sync; df -h /", timeout=300)
+    # / is the composefs image (33 MB, always full): measure the btrfs root the move writes to, through /var/home.
+    record(vm, "fill", "avail=$(df -B1 --output=avail /var/home | tail -1); f=$(( avail - 12000000000 ));"
+           " test $f -gt 0 && fallocate -l $f /var/home/alex/big.bin && chown alex: /var/home/alex/big.bin; sync;"
+           " df -h /var/home; test -s /var/home/alex/big.bin", timeout=300)
     rc, out = run_update(vm, "rime-update-refused", timeout=1800)
     if MOVED in out or "REFUSED [" not in out or "keeps the current system up to date" not in out:
         raise Timeout("[refused] rime update did not name a refusal and carry on")
@@ -242,7 +262,7 @@ def scenario_cut(a, early):
     bootc_up(a, vm, prep=True)
     network(vm)
     at = r"== install closure" if early else r"== fsck gate after"
-    vm.send("rime update 2>&1 | tee /var/log/sunset-update.log\n")
+    vm.send(UPDATE + " 2>&1 | tee /var/log/sunset-update.log\n")
     vm.expect(at, 5400, fail=r"REFUSED \[|did not run")
     if early:
         time.sleep(20)   # inside the closure unpack
