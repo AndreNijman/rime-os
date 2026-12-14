@@ -1786,6 +1786,27 @@ RUN set -eux; \
     command -v btrfs lsblk findmnt mount umount unshare chroot tar zstd cp systemctl ostree cryptsetup; \
     echo "rime-migrate installed"
 
+# ── the automatic move (bootc sunset): ONE gate, shipped off ─────────────────
+# /usr/share/rime-os/nixos-move.json is the only thing that turns the
+# automatic move on: `rime update` runs /usr/libexec/rime-nixos-move first,
+# which does nothing while "automatic" is false. Turning it on is a reviewed
+# edit of files/system/nixos-move/nixos-move.json ("automatic": true and the
+# payload BY DIGEST) together with the assertion below and the one in
+# tests/test-rime-nixos-move.sh; no option, environment variable or /etc file
+# can do it (docs/nixos-move.md "The automatic move").
+COPY --chmod=0755 files/system/libexec/rime-nixos-move /usr/libexec/rime-nixos-move
+COPY --chmod=0644 files/system/nixos-move/nixos-move.json /usr/share/rime-os/nixos-move.json
+RUN set -eux; \
+    test "$(head -n1 /usr/libexec/rime-nixos-move)" = '#!/usr/bin/python3 -I'; \
+    /usr/libexec/rime-nixos-move --help >/dev/null; \
+    python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d == {"automatic": False, "payload": ""}, d' \
+        /usr/share/rime-os/nixos-move.json; \
+    rc=0; /usr/libexec/rime-nixos-move status > /tmp/nixos-move-status || rc=$?; \
+    test "$rc" = 10; \
+    grep -qx 'the automatic move to Rime OS on NixOS is off in this release' /tmp/nixos-move-status; \
+    rm -f /tmp/nixos-move-status; \
+    echo "rime-nixos-move installed, automatic move OFF"
+
 # ── shared-machine recipes: guest disposability and kiosk (P2-016) ──────────
 #
 # Everything here ships INERT. No guest account is created, no kiosk config is

@@ -1,7 +1,8 @@
 # The move to Rime OS on NixOS: what this image does about it
 
 This release prepares a bootc machine for the move. It does not move anything by
-itself and it changes nothing until the owner runs `sudo rime migrate start`.
+itself: the automatic move below ships switched off, and nothing changes until
+the owner runs `sudo rime migrate start`.
 
 ## `rime migrate`
 
@@ -241,9 +242,48 @@ file's sha256 in `/var/tmp/rime-payload` before it reports on or installs
 anything (above). Podman keeps its own copy of the artifact until
 `sudo podman artifact rm ghcr.io/andrenijman/rime-os-nixos-payload:edge`.
 The payload is the release's `plain` system: a moved machine starts with no
-feature switched on. The release workflow (`payload` job in
-`.github/workflows/nix-release.yml` on the NixOS side) has not published one
-yet.
+feature switched on. The release workflow's `payload` job
+(`.github/workflows/nix-release.yml`) publishes it; the first published payload
+the bridge accepted was release 2026.12.14.5 (4.4 GB `store.tar.zst`).
+
+## The automatic move
+
+`sudo rime update` runs `/usr/libexec/rime-nixos-move run` before the bootc
+update. One file in the image decides whether it does anything,
+`/usr/share/rime-os/nixos-move.json`, and this image ships it as
+
+```
+{"automatic": false, "payload": ""}
+```
+
+`Containerfile.base` and `tests/test-rime-migrate.sh` both fail when it says
+anything else, so turning the move on is one reviewed change to that file and to
+those two assertions. No option, environment variable or file under `/etc` can
+turn it on, and a missing or malformed file reads as off.
+
+With `"automatic": true`, `"payload"` must name the payload by digest
+(`ghcr.io/andrenijman/rime-os-nixos-payload@sha256:…`), never a tag, so every
+machine installs the payload that was tested. The program then, in order:
+
+1. leaves a machine whose move has already started to the verb guard above, and
+   does not retry, on its own, a start that failed for the same payload;
+2. defers on battery power (a laptop with no charger online);
+3. runs `rime-migrate check` and stops at the first refusal, by name, before
+   anything is downloaded;
+4. counts the download on top of the space `start` needs;
+5. downloads the five payload files from the registry anonymously into a btrfs
+   subvolume of its own (`/var/tmp/rime-nixos-move`), resuming an interrupted
+   download at the next `rime update`, and checks every file against the digest
+   the manifest names and the manifest against the gate's digest;
+6. runs `rime-migrate start --payload … --yes`, which checks the signature
+   itself, and deletes the download.
+
+Only a start that completed stops the bootc update. Every other outcome (off,
+refused, deferred, failed) prints why and what to do, and the ordinary bootc
+update runs as it always did, so a machine that cannot move keeps receiving
+updates. `rime update --check` prints the program's one-line answer. No timer
+or unit runs it: the move happens inside an update the owner started, and takes
+effect at the next restart.
 ## Disk encryption docs
 
 `rime-luks-enroll --replace-recovery` is a NixOS-side change and does not ship

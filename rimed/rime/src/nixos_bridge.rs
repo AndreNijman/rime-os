@@ -220,9 +220,71 @@ pub fn migrate(args: &[String]) -> i32 {
     1
 }
 
+/// The automatic move (the bootc sunset): `/usr/libexec/rime-nixos-move`, which `rime update` runs before the
+/// bootc update. The program owns the one gate (the image's `/usr/share/rime-os/nixos-move.json`, shipped off),
+/// the download, the checks and the messages; this side only decides whether the bootc update still runs.
+pub const NIXOS_MOVE_ENGINE: &str = rime_paths::RIME_NIXOS_MOVE;
+
+/// What `rime update` does after `rime-nixos-move run`.
+#[derive(Debug, PartialEq, Eq)]
+pub enum AutoMove {
+    /// The move was installed: the start record now says done, so every bootc verb is refused from here on and
+    /// the update stops (the program said "restart").
+    Installed,
+    /// Off, refused, deferred or failed (the program said why): the bootc update goes ahead as it always did.
+    BootcUpdate,
+}
+
+/// Exit 0 is the only answer that stops the bootc update. Anything else, including a program that could not be
+/// run or was killed by a signal, keeps the machine updating on bootc: a move that did not happen must never also
+/// cost the machine its update.
+pub fn auto_move_outcome(code: Option<i32>) -> AutoMove {
+    match code {
+        Some(0) => AutoMove::Installed,
+        _ => AutoMove::BootcUpdate,
+    }
+}
+
+/// Run `rime-nixos-move run` (root; `rime update` already checked). A system without the program (an image from
+/// before it) updates as before.
+pub fn automatic_move() -> AutoMove {
+    if !Path::new(NIXOS_MOVE_ENGINE).exists() {
+        return AutoMove::BootcUpdate;
+    }
+    let code = match Command::new(NIXOS_MOVE_ENGINE).arg("run").status() {
+        Ok(s) => s.code(),
+        Err(e) => {
+            eprintln!("rime: could not run {NIXOS_MOVE_ENGINE} ({e}); updating this system as usual");
+            None
+        }
+    };
+    auto_move_outcome(code)
+}
+
+/// `rime update --check`: the program's one-line answer about the move, when the program exists.
+pub fn automatic_move_status() {
+    if Path::new(NIXOS_MOVE_ENGINE).exists() {
+        if let Ok(out) = Command::new(NIXOS_MOVE_ENGINE).arg("status").output() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let line = text.trim();
+            if !line.is_empty() {
+                println!("rime: {line}");
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_installed_move_stops_the_bootc_update() {
+        assert_eq!(auto_move_outcome(Some(0)), AutoMove::Installed);
+        for code in [Some(2), Some(3), Some(4), Some(10), Some(1), Some(-1), None] {
+            assert_eq!(auto_move_outcome(code), AutoMove::BootcUpdate, "{code:?}");
+        }
+    }
 
     fn rec() -> PathBuf {
         PathBuf::from(BRIDGE_STATE)

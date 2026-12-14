@@ -1,0 +1,453 @@
+"""Unit suite for files/system/libexec/rime-nixos-move (the automatic move `rime update` runs on bootc).
+
+Runs the shipped program as a module with its paths pointed into a temporary root, a fake bridge (a script that
+logs its argv and answers from a control file) and a fake registry (OPENER) that serves an OCI artifact the way GHCR
+does: a Bearer challenge, the manifest by digest, blobs through a redirect to a blob store that honours Range.
+Nothing here touches the network, the machine's disks or btrfs.
+"""
+import contextlib
+import hashlib
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+
+PROG = os.environ.get("RIME_NIXOS_MOVE_PROG") or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "..", "files", "system", "libexec", "rime-nixos-move")
+GATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "files", "system", "nixos-move",
+                         "nixos-move.json")
+
+
+def load():
+    loader = importlib.machinery.SourceFileLoader("rime_nixos_move", PROG)
+    spec = importlib.util.spec_from_loader("rime_nixos_move", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def jload(path):
+    with open(path) as f:
+        return json.load(f)
+
+
+def sha(b):
+    return "sha256:" + hashlib.sha256(b).hexdigest()
+
+
+FILES = {
+    "manifest.json": b'{"toplevel": "/nix/store/x"}',
+    "manifest.json.sig": b"rime-bridge-payload-1:sig",
+    "store.tar.zst": os.urandom(300_000),
+    "registration": b"reg" * 1000,
+    "preview.tar": b"p" * 5000,
+}
+
+
+def oci_manifest(files=FILES, extra=None):
+    layers = [{"mediaType": "application/vnd.oci.image.layer.v1.tar", "digest": sha(b), "size": len(b),
+               "annotations": {"org.opencontainers.image.title": t}} for t, b in files.items()]
+    if extra:
+        layers.append(extra)
+    return json.dumps({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                       "artifactType": "application/vnd.rimeos.bridge-payload.v1", "layers": layers}).encode()
+
+
+class Hdrs(dict):
+    def get(self, k, d=None):
+        for key, v in self.items():
+            if key.lower() == k.lower():
+                return v
+        return d
+
+
+class Cut(io.BytesIO):
+    """A body that fails after `n` bytes, like a connection reset."""
+
+    def __init__(self, data, n):
+        super().__init__(data)
+        self.n = n
+
+    def read(self, size=-1):
+        if self.tell() >= self.n:
+            raise OSError("connection reset by peer")
+        size = min(size if size and size > 0 else 1 << 30, self.n - self.tell())
+        return super().read(size)
+
+
+class FakeRegistry:
+    def __init__(self, manifest=None, blobs=None):
+        self.manifest = manifest if manifest is not None else oci_manifest()
+        self.digest = sha(self.manifest)
+        self.blobs = {sha(b): b for b in FILES.values()} if blobs is None else blobs
+        self.calls = []
+        self.cut = {}          # digest -> bytes served before a reset (once)
+        self.ignore_range = False
+        self.cdn_saw_auth = False
+
+    def __call__(self, url, headers):
+        self.calls.append((url, dict(headers)))
+        auth = headers.get("Authorization")
+        if url.startswith("https://reg.test/token"):
+            return 200, Hdrs(), io.BytesIO(b'{"token": "T0K"}')
+        if url.startswith("https://cdn.test/"):
+            if auth:
+                self.cdn_saw_auth = True
+            d = url.rsplit("/", 1)[1]
+            body = self.blobs[d]
+            rng = headers.get("Range")
+            start = 0
+            status, h = 200, Hdrs()
+            if rng and not self.ignore_range:
+                start = int(rng.split("=")[1].rstrip("-"))
+                status, h = 206, Hdrs({"Content-Range": f"bytes {start}-{len(body) - 1}/{len(body)}"})
+            data = body[start:]
+            if d in self.cut:
+                n = self.cut.pop(d)
+                return status, h, Cut(data, n)
+            return status, h, io.BytesIO(data)
+        if auth != "Bearer T0K":
+            return 401, Hdrs({"WWW-Authenticate": 'Bearer realm="https://reg.test/token",service="reg.test",'
+                                                  'scope="repository:rime/payload:pull"'}), io.BytesIO(b"")
+        if url == f"https://reg.test/v2/rime/payload/manifests/{self.digest}":
+            return 200, Hdrs(), io.BytesIO(self.manifest)
+        if url.startswith("https://reg.test/v2/rime/payload/blobs/"):
+            d = url.rsplit("/", 1)[1]
+            return 307, Hdrs({"Location": f"https://cdn.test/{d}"}), io.BytesIO(b"")
+        return 404, Hdrs(), io.BytesIO(b"")
+
+
+FAKE_BRIDGE = r"""#!/usr/bin/env python3
+import json, os, sys
+ctl = json.load(open(os.environ["FAKE_BRIDGE_CTL"]))
+with open(os.environ["FAKE_BRIDGE_LOG"], "a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\n")
+if sys.argv[1] == "check":
+    print(json.dumps({"refusals": ctl.get("refusals", []), "space": ctl.get("space")}))
+    sys.exit(3 if ctl.get("refusals") else 0)
+if sys.argv[1] == "start":
+    d = sys.argv[sys.argv.index("--payload") + 1]
+    with open(os.environ["FAKE_BRIDGE_LOG"] + ".files", "w") as f:
+        json.dump(sorted(os.listdir(d)), f)
+    if ctl.get("start_rc", 0) == 0:
+        os.makedirs(os.path.dirname(ctl["record"]), exist_ok=True)
+        json.dump({"done": "now", "steps": ["done"]}, open(ctl["record"], "w"))
+    sys.exit(ctl.get("start_rc", 0))
+sys.exit(2)
+"""
+
+GB = 10 ** 9
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.m = load()
+        self.t = tempfile.mkdtemp()
+        m, t = self.m, self.t
+        m.GATE = os.path.join(t, "usr/share/rime-os/nixos-move.json")
+        m.START_RECORD = os.path.join(t, "var/lib/rime/nixos-bridge/state.json")
+        m.ATTEMPT_DIR = os.path.join(t, "var/lib/rime/nixos-move")
+        m.DOWNLOAD = os.path.join(t, "var/tmp/rime-nixos-move")
+        m.POWER_SUPPLY = os.path.join(t, "sys/class/power_supply")
+        m.BRIDGE = os.path.join(t, "bridge")
+        m.TRIES = 2
+        m.time.sleep = lambda s: None
+        m.is_root = lambda: True
+        self.made = []
+
+        def make():   # btrfs subvolume create, as a directory
+            os.makedirs(m.DOWNLOAD, exist_ok=True)
+            self.made.append(m.DOWNLOAD)
+        m.make_download_dir = make
+        m.remove_download_dir = lambda: shutil.rmtree(m.DOWNLOAD, ignore_errors=True)
+        with open(m.BRIDGE, "w") as f:
+            f.write(FAKE_BRIDGE)
+        os.chmod(m.BRIDGE, 0o755)
+        self.ctl = os.path.join(t, "ctl.json")
+        self.log = os.path.join(t, "bridge.log")
+        os.environ["FAKE_BRIDGE_CTL"], os.environ["FAKE_BRIDGE_LOG"] = self.ctl, self.log
+        self.control(space={"data_avail": 100 * GB, "data_need": 20 * GB})
+        self.reg = FakeRegistry()
+        m.OPENER = self.reg
+
+    def tearDown(self):
+        shutil.rmtree(self.t)
+
+    def control(self, **kw):
+        kw.setdefault("record", self.m.START_RECORD)
+        with open(self.ctl, "w") as f:
+            json.dump(kw, f)
+
+    def gate(self, automatic=True, payload=None, raw=None):
+        os.makedirs(os.path.dirname(self.m.GATE), exist_ok=True)
+        with open(self.m.GATE, "w") as f:
+            f.write(raw if raw is not None else json.dumps(
+                {"automatic": automatic, "payload": payload if payload is not None else
+                 f"reg.test/rime/payload@{self.reg.digest}"}))
+
+    def supply(self, name, **attrs):
+        d = os.path.join(self.m.POWER_SUPPLY, name)
+        os.makedirs(d, exist_ok=True)
+        for k, v in attrs.items():
+            with open(os.path.join(d, k), "w") as f:
+                f.write(v + "\n")
+
+    def bridge_calls(self):
+        if not os.path.exists(self.log):
+            return []
+        with open(self.log) as f:
+            return [json.loads(ln) for ln in f]
+
+    def run_move(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = self.m.main(["run"])
+        self.out = out.getvalue()
+        return rc
+
+    def attempt(self):
+        return jload(os.path.join(self.m.ATTEMPT_DIR, "attempt.json"))
+
+
+class Gate(Base):
+    def test_the_shipped_gate_is_off(self):
+        with open(GATE_FILE) as f:
+            self.assertEqual(json.load(f), {"automatic": False, "payload": ""})
+        self.m.GATE = GATE_FILE
+        on, ref, why = self.m.read_gate()
+        self.assertFalse(on)
+        self.assertEqual(self.m.main(["status"]), self.m.EXIT_OFF)
+
+    def test_off_does_nothing_at_all(self):
+        self.gate(automatic=False, payload="")
+        self.assertEqual(self.run_move(), self.m.EXIT_OFF)
+        self.assertEqual(self.bridge_calls(), [])
+        self.assertEqual(self.reg.calls, [])
+        self.assertFalse(os.path.exists(self.m.ATTEMPT_DIR))
+        self.assertEqual(self.out, "")
+
+    def test_missing_or_malformed_gate_is_off(self):
+        for raw in (None, "", "{", "[]", '{"automatic": "true", "payload": "reg.test/x@sha256:' + "0" * 64 + '"}',
+                    '{"automatic": 1, "payload": ""}', '{"automatic": true, "payload": "", "force": true}'):
+            if raw is None:
+                if os.path.exists(self.m.GATE):
+                    os.unlink(self.m.GATE)
+            else:
+                self.gate(raw=raw)
+            self.assertFalse(self.m.read_gate()[0], raw)
+            self.assertEqual(self.run_move(), self.m.EXIT_OFF, raw)
+        self.assertEqual(self.bridge_calls(), [])
+
+    def test_a_tag_is_never_a_payload(self):
+        for ref in ("ghcr.io/andrenijman/rime-os-nixos-payload:edge", "ghcr.io/x/y@sha256:abc",
+                    "ghcr.io/x/y:edge@sha256:" + "0" * 64, "http://reg.test/x@sha256:" + "0" * 64, ""):
+            self.gate(payload=ref)
+            self.assertFalse(self.m.read_gate()[0], ref)
+        self.gate(payload="ghcr.io/andrenijman/rime-os-nixos-payload@sha256:" + "a" * 64)
+        self.assertTrue(self.m.read_gate()[0])
+
+    def test_no_environment_variable_turns_it_on(self):
+        self.gate(automatic=False, payload="")
+        for k in ("RIME_NIXOS_MOVE", "RIME_NIXOS_MOVE_GATE", "RIME_AUTOMATIC_MOVE"):
+            os.environ[k] = "1"
+        try:
+            self.assertFalse(self.m.read_gate()[0])
+        finally:
+            for k in ("RIME_NIXOS_MOVE", "RIME_NIXOS_MOVE_GATE", "RIME_AUTOMATIC_MOVE"):
+                del os.environ[k]
+        with open(PROG) as f:
+            self.assertNotIn("os.environ", f.read())
+
+
+class Refusals(Base):
+    def test_not_root(self):
+        self.gate()
+        self.m.is_root = lambda: False
+        self.assertEqual(self.run_move(), self.m.EXIT_USAGE)
+        self.assertEqual(self.bridge_calls(), [])
+
+    def test_on_battery_is_deferred_before_anything(self):
+        self.gate()
+        self.supply("BAT0", type="Battery", scope="System")
+        self.supply("AC", type="Mains", online="0")
+        self.assertEqual(self.run_move(), self.m.EXIT_REFUSED)
+        self.assertIn("REFUSED [on-battery]", self.out)
+        self.assertIn("plug the computer in", self.out)
+        self.assertEqual(self.bridge_calls(), [])
+        self.assertEqual(self.reg.calls, [])
+        self.assertEqual(self.attempt()["result"], "deferred")
+
+    def test_mains_online_or_no_battery_is_not_on_battery(self):
+        self.supply("BAT0", type="Battery", scope="System")
+        self.supply("ucsi-source-psy-USBC000:001", type="USB", online="1")
+        self.assertFalse(self.m.on_battery())
+        shutil.rmtree(self.m.POWER_SUPPLY)
+        self.supply("hidpp_battery_0", type="Battery", scope="Device")   # a mouse's battery
+        self.assertFalse(self.m.on_battery())
+
+    def test_a_check_refusal_downloads_nothing(self):
+        self.gate()
+        self.control(refusals=[{"name": "topology-B", "text": "topology B is not bridged"}],
+                     space={"data_avail": 100 * GB, "data_need": 20 * GB})
+        self.assertEqual(self.run_move(), self.m.EXIT_REFUSED)
+        self.assertIn("REFUSED [topology-B]", self.out)
+        self.assertIn("keeps working on this system", self.out)
+        self.assertEqual([c[0] for c in self.bridge_calls()], ["check"])
+        self.assertEqual(self.reg.calls, [])
+        self.assertEqual(self.attempt()["result"], "refused")
+
+    def test_the_download_counts_against_the_space(self):
+        self.gate()
+        total = sum(len(b) for b in FILES.values())
+        # start's own need fits, the download on top of it does not
+        self.control(space={"data_avail": 20 * GB + self.m.SPACE_MARGIN + total - 1, "data_need": 20 * GB})
+        self.assertEqual(self.run_move(), self.m.EXIT_REFUSED)
+        self.assertIn("REFUSED [download-space]", self.out)
+        self.assertFalse(os.path.exists(self.m.DOWNLOAD))
+        self.assertNotIn("start", [c[0] for c in self.bridge_calls()])
+        self.control(space={"data_avail": 20 * GB + self.m.SPACE_MARGIN + total, "data_need": 20 * GB})
+        self.assertEqual(self.run_move(), self.m.EXIT_MOVED)
+
+    def test_unmeasured_space_is_refused(self):
+        self.gate()
+        self.control(space={"unmeasured": True})
+        self.assertEqual(self.run_move(), self.m.EXIT_REFUSED)
+        self.assertIn("REFUSED [download-space]", self.out)
+
+    def test_a_started_move_is_left_to_the_guard(self):
+        self.gate()
+        os.makedirs(os.path.dirname(self.m.START_RECORD))
+        for rec in ({"done": "x", "steps": ["done"]}, {"steps": ["old side"]}):
+            with open(self.m.START_RECORD, "w") as f:
+                json.dump(rec, f)
+            self.assertEqual(self.run_move(), self.m.EXIT_OFF, rec)
+        self.assertEqual(self.bridge_calls(), [])
+
+    def test_a_rolled_back_start_may_move_again(self):
+        self.gate()
+        os.makedirs(os.path.dirname(self.m.START_RECORD))
+        with open(self.m.START_RECORD, "w") as f:
+            json.dump({"failed": "x", "steps": ["old side", "rolled back"]}, f)
+        self.assertEqual(self.run_move(), self.m.EXIT_MOVED)
+
+
+class Download(Base):
+    def test_the_whole_move(self):
+        self.gate()
+        self.assertEqual(self.run_move(), self.m.EXIT_MOVED, self.out)
+        calls = self.bridge_calls()
+        self.assertEqual(calls[0], ["check", "--json"])
+        self.assertEqual(calls[1], ["start", "--payload", self.m.DOWNLOAD, "--yes"])
+        # start saw exactly the five files under their titles, byte for byte (the bridge checks the signature)
+        self.assertEqual(jload(self.log + ".files"), sorted(FILES))
+        self.assertFalse(os.path.exists(self.m.DOWNLOAD), "the download is removed after start")
+        self.assertIn("Restart the computer", self.out)
+        self.assertFalse(self.reg.cdn_saw_auth, "the registry token went to the blob store")
+        self.assertEqual(self.attempt()["result"], "installed")
+
+    def test_files_reach_start_byte_for_byte(self):
+        self.gate()
+        seen = {}
+        real = self.m.subprocess.run
+
+        def spy(argv, *a, **kw):
+            if argv[1] == "start":
+                for t in FILES:
+                    with open(os.path.join(self.m.DOWNLOAD, t), "rb") as f:
+                        seen[t] = f.read()
+            return real(argv, *a, **kw)
+        self.m.subprocess.run = spy
+        try:
+            self.assertEqual(self.run_move(), self.m.EXIT_MOVED)
+        finally:
+            self.m.subprocess.run = real
+        self.assertEqual(seen, FILES)
+
+    def test_a_manifest_that_is_not_the_gates_is_refused(self):
+        self.gate(payload="reg.test/rime/payload@sha256:" + "1" * 64)
+        self.reg.digest = "sha256:" + "1" * 64          # the registry serves other bytes under that digest
+        self.assertEqual(self.run_move(), self.m.EXIT_REFUSED)
+        self.assertIn("REFUSED [payload-corrupt]", self.out)
+        self.assertNotIn("start", [c[0] for c in self.bridge_calls()])
+
+    def test_an_unexpected_file_in_the_payload_is_refused(self):
+        self.reg.manifest = oci_manifest(extra={"digest": sha(b"x"), "size": 1,
+                                                "annotations": {"org.opencontainers.image.title": "../etc/passwd"}})
+        self.reg.digest = sha(self.reg.manifest)
+        self.gate()
+        self.assertEqual(self.run_move(), self.m.EXIT_REFUSED)
+        self.assertIn("unexpected file", self.out)
+        self.assertFalse(os.path.exists(os.path.join(self.t, "var/tmp/etc/passwd")))
+
+    def test_an_interrupted_download_resumes_where_it_stopped(self):
+        self.gate()
+        store = FILES["store.tar.zst"]
+        self.reg.cut[sha(store)] = 100_000
+        self.m.TRIES = 1   # the reset ends this run
+        self.assertEqual(self.run_move(), self.m.EXIT_REFUSED)
+        self.assertIn("REFUSED [download-interrupted]", self.out)
+        part = os.path.join(self.m.DOWNLOAD, "store.tar.zst.part")
+        self.assertEqual(os.path.getsize(part), 100_000, "the part stays for the next update")
+        self.assertEqual(self.attempt()["result"], "deferred")
+        self.reg.calls.clear()
+        self.assertEqual(self.run_move(), self.m.EXIT_MOVED, self.out)
+        ranges = [h.get("Range") for u, h in self.reg.calls if u.endswith(sha(store))]
+        self.assertIn("bytes=100000-", ranges, "the second run asked only for the rest")
+        self.assertIn("(0.00 GB already here)", self.out)
+
+    def test_a_server_that_ignores_the_range_starts_the_file_again(self):
+        self.gate()
+        store = FILES["store.tar.zst"]
+        self.reg.cut[sha(store)] = 100_000
+        self.reg.ignore_range = True
+        self.assertEqual(self.run_move(), self.m.EXIT_MOVED, self.out)   # TRIES = 2: retried in the same run
+        self.assertEqual(jload(self.log + ".files"), sorted(FILES))
+
+    def test_a_corrupt_blob_is_removed_and_fetched_again_next_time(self):
+        self.gate()
+        store = FILES["store.tar.zst"]
+        good = self.reg.blobs[sha(store)]
+        self.reg.blobs[sha(store)] = b"X" + good[1:]
+        self.assertEqual(self.run_move(), self.m.EXIT_REFUSED)
+        self.assertIn("does not match its digest", self.out)
+        self.assertFalse(os.path.exists(os.path.join(self.m.DOWNLOAD, "store.tar.zst.part")))
+        self.assertFalse(os.path.exists(os.path.join(self.m.DOWNLOAD, "store.tar.zst")))
+        self.assertNotIn("start", [c[0] for c in self.bridge_calls()])
+        self.reg.blobs[sha(store)] = good
+        self.assertEqual(self.run_move(), self.m.EXIT_MOVED)
+
+    def test_a_failed_start_is_not_retried_on_its_own(self):
+        self.gate()
+        self.control(start_rc=10, space={"data_avail": 100 * GB, "data_need": 20 * GB})
+        self.assertEqual(self.run_move(), self.m.EXIT_FAILED)
+        self.assertIn("failed and undid itself", self.out)
+        self.assertEqual(self.attempt()["result"], "failed")
+        self.assertFalse(os.path.exists(self.m.DOWNLOAD))
+        n = len(self.bridge_calls())
+        self.assertEqual(self.run_move(), self.m.EXIT_FAILED)
+        self.assertEqual(len(self.bridge_calls()), n, "a second update ran the bridge again")
+        self.assertIn("not tried again on its own", self.out)
+        # a NEW payload (another digest in the gate) is tried
+        self.reg.manifest = oci_manifest() + b" "
+        self.reg.digest = sha(self.reg.manifest)
+        self.gate()
+        self.control(start_rc=0, space={"data_avail": 100 * GB, "data_need": 20 * GB})
+        self.assertEqual(self.run_move(), self.m.EXIT_MOVED)
+
+    def test_status_names_what_the_next_update_does(self):
+        self.gate()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(self.m.main(["status"]), self.m.EXIT_MOVED)
+        self.assertIn("moves this computer to Rime OS on NixOS", out.getvalue())
+        self.assertEqual(self.reg.calls, [])
+        self.assertEqual(self.bridge_calls(), [])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

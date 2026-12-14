@@ -1149,6 +1149,7 @@ pub fn update(opts: UpdateOptions) -> i32 {
             if let Some(t) = rename_target() {
                 println!("apex: APEX is now Rime OS: the next update moves this machine to {t}");  // rime-rename: keep
             }
+            crate::nixos_bridge::automatic_move_status();
         }
         if !opts.skip_firmware {
             match run("fwupdmgr", &["get-updates"]) {
@@ -1160,6 +1161,23 @@ pub fn update(opts: UpdateOptions) -> i32 {
             }
         }
         return worst;
+    }
+
+    // The bootc sunset: the automatic move to Rime OS on NixOS runs first, and
+    // only an installed move stops the bootc update (`nixos_bridge::AutoMove`).
+    // It is off unless the image's one gate file turns it on, and every way it
+    // does not happen (off, refused, deferred, failed) falls through to the
+    // ordinary update below, so a machine that cannot move keeps updating.
+    if !opts.firmware_only
+        && !opts.live.plan_only
+        && !opts.live.live_only
+        && crate::nixos_bridge::automatic_move() == crate::nixos_bridge::AutoMove::Installed
+    {
+        println!(
+            "rime: update finished in {:.1}s: restart the computer to start Rime OS on NixOS",
+            started.elapsed().as_secs_f64()
+        );
+        return 0;
     }
 
     // §26's rollout stop, and the reason it lives here rather than in the

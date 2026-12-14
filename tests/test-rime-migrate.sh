@@ -181,6 +181,37 @@ record() {   # record NAME -> $W/rec/NAME/var/lib/rime/nixos-bridge/state.json
 for r in moved running rolledback halfrolled rbnofail garbage absent; do record "$r"; done
 statefile() { echo "$W/rec/$1/var/lib/rime/nixos-bridge/state.json"; }
 
+# ── 1b. the automatic move, and its one gate ───────────────────────────────
+# `rime update` runs /usr/libexec/rime-nixos-move before the bootc update. It
+# ships OFF: the gate file says {"automatic": false, "payload": ""} and this
+# section fails the moment it says anything else. Turning the move on is the
+# owner's reviewed edit of the gate file AND of this assertion, on purpose.
+sec "rime-nixos-move, and the gate that keeps it off"
+MOVE="$REPO/files/system/libexec/rime-nixos-move"
+GATEF="$REPO/files/system/nixos-move/nixos-move.json"
+[[ -x "$MOVE" && "$(head -n1 "$MOVE")" == '#!/usr/bin/python3 -I' ]] && ok "rime-nixos-move shipped, #!/usr/bin/python3 -I" \
+    || bad "rime-nixos-move" "$(head -n1 "$MOVE" 2>&1)"
+if python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(d != {"automatic": False, "payload": ""})' "$GATEF"; then
+    ok "the gate ships OFF: {\"automatic\": false, \"payload\": \"\"}"
+else
+    bad "the gate is not off" "$(cat "$GATEF")"
+fi
+pipe_has -F 'files/system/nixos-move/nixos-move.json /usr/share/rime-os/nixos-move.json' "$REPO/Containerfile.base" \
+    && pipe_has -F 'assert d == {"automatic": False, "payload": ""}' "$REPO/Containerfile.base" \
+    && ok "Containerfile.base installs the gate and asserts it off in the image" || bad "Containerfile.base gate assertion"
+if PYTHONDONTWRITEBYTECODE=1 RIME_NIXOS_MOVE_PROG="$MOVE" python3 -I -W error::ResourceWarning \
+        "$REPO/tests/rime-nixos-move/test_nixos_move.py" >"$W/move.log" 2>&1; then
+    ok "rime-nixos-move unit suite: $(grep -E '^Ran [0-9]+ tests' "$W/move.log")"
+else
+    bad "rime-nixos-move unit suite" "$(tail -n 20 "$W/move.log")"
+fi
+# Nothing but `rime update` (as root) runs it: no unit, timer or path unit may.
+if grep -rlF 'rime-nixos-move' "$REPO/files/system/units" "$REPO/files/system/systemd" 2>/dev/null | pipe_has .; then
+    bad "a unit runs rime-nixos-move" "$(grep -rlF 'rime-nixos-move' "$REPO/files/system/units" "$REPO/files/system/systemd")"
+else
+    ok "no systemd unit runs the automatic move"
+fi
+
 # ── 2. the update timer ─────────────────────────────────────────────────────
 sec "rime-update-check after a start"
 cat > "$W/bootc" <<STUB
