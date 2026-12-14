@@ -348,22 +348,26 @@ let
           machine.wait_until_succeeds("test -e /run/user/$(id -u greetd)/rime-greet-drawn", timeout=120)
           time.sleep(5)
           stop.set(); th.join()
-          seq = [(t - frames[0][0], c, float(d.split()[0].split("=")[1])) for t, c, d in frames]
+          # on the guest's clock, as above; judged from the new compositor's start: before it, the old greeter is
+          # still up or the display is between owners (what shows there is not the login screen's doing)
+          t_sway2 = float(machine.succeed("awk -v t=$(getconf CLK_TCK) '{printf \"%.2f\", $22/t}' /proc/$(pgrep -n -u greetd -x sway)/stat"))
+          seq = [(t - off, c, float(d.split()[0].split("=")[1])) for t, c, d in frames]
           last = None
           for t, c, gr in seq:
               if (c, round(gr)) != last:
-                  print(f"  +{t:5.2f}  {c:8s} ground={gr:.0f}")
+                  print(f"  {t:7.2f}  {c:8s} ground={gr:.0f}")
                   last = (c, round(gr))
+          seq = [x for x in seq if x[0] >= t_sway2]
+          print(f"new compositor started {t_sway2:.2f}; {len(seq)} samples from then")
           assert len(seq) >= 20, f"only {len(seq)} samples"
           final = seq[-1][2]
           assert seq[-1][1] == "greeter" and final > 10, f"the login screen is not up at the end: {seq[-1]}"
           splash = [x for x in seq if x[1] == "splash"]
           assert not splash, f"a splash frame without a picture: {splash[:3]}"
           # once the login screen's ground is lit it is at its own brightness: a fade from black puts samples between
-          first_lit = next(i for i, x in enumerate(seq) if x[1] == "greeter")
-          ramp = [x for x in seq[first_lit:] if 0.15 * final < x[2] < 0.85 * final]
-          print(f"{len(seq)} samples; final ground {final:.0f}; {len(ramp)} part-way")
-          assert len(ramp) <= 1, "the login screen faded in: " + "; ".join(f"+{t:.2f} ground={gr:.0f}" for t, _, gr in ramp[:8])
+          ramp = [x for x in seq if 0.15 * final < x[2] < 0.85 * final]
+          print(f"final ground {final:.0f}; {len(ramp)} part-way")
+          assert len(ramp) <= 1, "the login screen faded in: " + "; ".join(f"{t:.2f} ground={gr:.0f}" for t, _, gr in ramp[:8])
     '';
   };
 
