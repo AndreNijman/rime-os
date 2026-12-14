@@ -485,6 +485,42 @@ mod tests {
         ));
     }
 
+    // `rime ui hypr-boost` also asks on Rime's app-launch event
+    // (custom>>rime-launch). A launch whose app never maps a window must
+    // still end its boost on the timer, and a stream of launches (a held key,
+    // a script) must not hold the CPU policy up: the 1.5 s ceiling and the
+    // 1 s cooldown bound it to 60 % of the time at the asker's fastest rate.
+    #[test]
+    fn a_launch_boost_ends_on_its_timer_with_no_window() {
+        let (mut e, t) = engine();
+        let Grant::Start { id, until } = e.request(t, ":1.1", 500) else {
+            panic!("the first ask starts a window");
+        };
+        assert_eq!(until, t + ms(500));
+        assert!(matches!(e.poll(id, t + ms(499)), Poll::Wait(_)));
+        assert!(matches!(e.poll(id, t + ms(500)), Poll::Expired));
+    }
+
+    #[test]
+    fn launches_that_never_stop_cannot_hold_the_boost() {
+        let (mut e, t) = engine();
+        let (mut boosted, mut run, mut longest) = (0u32, 0u32, 0u32);
+        // 60 s of asks every 100 ms: hypr-boost's own throttle, the fastest
+        // any event stream reaches rimed through it.
+        for step in 0..600u64 {
+            let g = e.request(t + ms(step * 100), ":1.1", 500);
+            if matches!(g, Grant::Cooldown) {
+                run = 0;
+            } else {
+                boosted += 1;
+                run += 1;
+                longest = longest.max(run);
+            }
+        }
+        assert!(longest <= 15, "one window lasted {longest} asks (100 ms each), past the 1.5 s ceiling");
+        assert!(boosted <= 360, "boosted for {boosted} of 600 asks, more than 60 %");
+    }
+
     #[test]
     fn the_ceiling_bounds_the_end_even_mid_window() {
         let (mut e, t) = engine();

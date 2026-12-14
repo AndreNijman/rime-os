@@ -2,10 +2,17 @@
 # Firefox is the only browser baked into the base, and the plan makes it the
 # default (Chrome is not shipped on Rime OS). Setting the handlers here means any
 # "open this URL" resolves to Firefox without a per-user round-trip.
+#
+# org.mozilla.firefox.desktop is the id Fedora's firefox package installs. These
+# lines named firefox.desktop, which nothing installs: every lookup (gio,
+# xdg-mime, xdg-settings) skipped them and fell through to Fedora's own list in
+# /usr/share/applications, and x-scheme-handler/about had no handler at all.
+# Containerfile.base now asserts that every id here is installed. (The NixOS edition sets its own list:
+# nixpkgs' Firefox is firefox.desktop.)
 [Default Applications]
-x-scheme-handler/http=firefox.desktop
-x-scheme-handler/https=firefox.desktop
-x-scheme-handler/about=firefox.desktop
-x-scheme-handler/unknown=firefox.desktop
-text/html=firefox.desktop
-application/xhtml+xml=firefox.desktop
+x-scheme-handler/http=org.mozilla.firefox.desktop
+x-scheme-handler/https=org.mozilla.firefox.desktop
+x-scheme-handler/about=org.mozilla.firefox.desktop
+x-scheme-handler/unknown=org.mozilla.firefox.desktop
+text/html=org.mozilla.firefox.desktop
+application/xhtml+xml=org.mozilla.firefox.desktop
