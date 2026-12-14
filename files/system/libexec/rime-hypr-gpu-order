@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+# rime-hypr-gpu-order: which GPU Hyprland should render on, for one session.
+#
+# Prints an AQ_DRM_DEVICES value on stdout ("/dev/dri/cardA:/dev/dri/cardB"),
+# or nothing, and one line saying why on stderr. Exit status is 0 for every
+# decision, including "change nothing"; it is non-zero only for a usage error.
+#
+# Called by rime/gpu.lua, and only when the user opted in from
+# ~/.config/hypr/rime/user-overrides.lua. Nothing calls it by default.
+#
+# ── The problem ──────────────────────────────────────────────────────────────
+# Aquamarine renders everything on ONE GPU: the one with the most connected
+# built-in panels, else the boot VGA device. On a hybrid laptop that is the
+# iGPU. When the external monitor is wired to the dGPU (the HDMI port of many
+# NVIDIA laptops), every frame for it is composited on the iGPU into a LINEAR
+# buffer and blitted to the dGPU. Measured on a hybrid Intel + RTX 3070 laptop
+# (Hyprland 0.57.2, aquamarine 0.16.0): the compositor log shows "Buffer is
+# marked as multigpu, forcing linear" and "EGL (blit)" for the HDMI output.
+#
+# Listing the dGPU first in AQ_DRM_DEVICES makes it the renderer, which removes
+# that copy for the external monitor and moves it to the internal panel instead.
+#
+# ── What it costs, which is why this is opt-in ───────────────────────────────
+# * Hyprland reads the variable once, before it opens any GPU. The choice holds
+#   until the next login: unplug the monitor or the charger mid-session and the
+#   dGPU keeps rendering the internal panel, awake, until you log out.
+# * Clients default to the compositor's GPU, so apps render on the dGPU too.
+# * The variable is inherited by every program the session starts.
+#
+# ── The rule ─────────────────────────────────────────────────────────────────
+# Print a value only when ALL of these hold, and nothing otherwise:
+#   1. two or more DRM cards, every one a PCI display controller with a device
+#      node under /dev/dri (a USB display adapter or a node with no PCI device
+#      behind it is an unusual setup this does not reason about);
+#   2. the card aquamarine would pick by itself can be named: the one card with
+#      a connected built-in panel (eDP, LVDS, DSI), else the boot VGA card;
+#   3. every connected external display hangs off ONE other card, and the
+#      default card drives no external display (with screens on both, moving the
+#      renderer only moves the copy);
+#   4. the machine is on AC (a Mains or USB-family supply reads online=1), or
+#      has no system battery. A battery that belongs to a peripheral
+#      (scope=Device: a wireless mouse) does not count.
+# The value lists EVERY card, the chosen one first: aquamarine drops any card
+# the list leaves out, and with it every screen on that card.
+#
+# Fixture roots for tests: RIME_SYSFS (default /sys) and RIME_DEVFS (default
+# /dev). The printed paths always start with /dev, because they are read by
+# aquamarine on the real machine.
+set -uo pipefail
+
+SYS="${RIME_SYSFS:-/sys}"
+DEV="${RIME_DEVFS:-/dev}"
+
+if [ "$#" -ne 0 ]; then
+    printf 'usage: %s (no arguments)\n' "${0##*/}" >&2
+    exit 2
+fi
+
+why() { printf 'rime-hypr-gpu-order: %s\n' "$*" >&2; }
+none() { why "$*; leaving the GPU choice to the compositor"; exit 0; }
+
+is_builtin() {
+    case "$1" in
+        eDP-*|LVDS-*|DSI-*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+drm="${SYS}/class/drm"
+[ -d "${drm}" ] || none "${drm} does not exist"
+
+cards=()
+for c in "${drm}"/card*; do
+    [ -e "${c}" ] || continue
+    n="${c##*/}"
+    case "${n}" in
+        card*-*) continue ;;   # a connector, not a card
+    esac
+    case "${n#card}" in
+        ''|*[!0-9]*) continue ;;
+    esac
+    cards+=("${n}")
+done
+
+[ "${#cards[@]}" -ge 2 ] || none "${#cards[@]} DRM card(s), so there is only one GPU to render on"
+
+default_card=""
+boot_card=""
+builtin_cards=0
+declare -A externals=()
+for n in "${cards[@]}"; do
+    dev="${drm}/${n}/device"
+    class="$(cat "${dev}/class" 2>/dev/null)" || class=""
+    case "${class}" in
+        0x03*) ;;
+        *) none "${n} is not a PCI display controller (class '${class}')" ;;
+    esac
+    [ -e "${DEV}/dri/${n}" ] || none "${DEV}/dri/${n} does not exist"
+    [ "$(cat "${dev}/boot_vga" 2>/dev/null)" = "1" ] && boot_card="${n}"
+
+    has_builtin=0
+    ext=0
+    for conn in "${drm}/${n}"-*; do
+        [ -e "${conn}/status" ] || continue
+        status="$(cat "${conn}/status" 2>/dev/null)" \
+            || none "cannot read ${conn}/status, so the connected displays are unknown"
+        [ "${status}" = "connected" ] || continue
+        name="${conn##*/}"
+        name="${name#"${n}"-}"
+        if is_builtin "${name}"; then
+            has_builtin=1
+        else
+            ext=$((ext + 1))
+        fi
+    done
+    externals["${n}"]="${ext}"
+    if [ "${has_builtin}" -eq 1 ]; then
+        builtin_cards=$((builtin_cards + 1))
+        default_card="${n}"
+    fi
+done
+
+if [ "${builtin_cards}" -gt 1 ]; then
+    none "built-in panels are connected on ${builtin_cards} cards, so the compositor's own choice cannot be named"
+elif [ "${builtin_cards}" -eq 0 ]; then
+    [ -n "${boot_card}" ] || none "no connected built-in panel and no boot VGA card"
+    default_card="${boot_card}"
+fi
+
+[ "${externals[${default_card}]}" -eq 0 ] \
+    || none "${default_card} already drives an external display"
+
+target=""
+for n in "${cards[@]}"; do
+    [ "${n}" = "${default_card}" ] && continue
+    [ "${externals[${n}]}" -gt 0 ] || continue
+    [ -z "${target}" ] || none "external displays are connected to more than one other card"
+    target="${n}"
+done
+[ -n "${target}" ] || none "no external display is connected to a card other than ${default_card}"
+
+on_ac=0
+battery=0
+for ps in "${SYS}"/class/power_supply/*; do
+    [ -e "${ps}/type" ] || continue
+    type="$(cat "${ps}/type" 2>/dev/null)" || type=""
+    case "${type}" in
+        # The kernel's charger types: Mains, USB, and the older USB_* spellings
+        # some drivers still report for a USB-C or Power Delivery charger
+        # (USB_C, USB_PD, USB_PD_DRP, USB_DCP, USB_CDP, USB_ACA).
+        Mains|USB|USB_*)
+            [ "$(cat "${ps}/online" 2>/dev/null)" = "1" ] && on_ac=1
+            ;;
+        Battery)
+            [ "$(cat "${ps}/scope" 2>/dev/null)" = "Device" ] || battery=1
+            ;;
+    esac
+done
+if [ "${battery}" -eq 1 ] && [ "${on_ac}" -eq 0 ]; then
+    none "on battery: rendering on ${target} would keep it awake for the whole session"
+fi
+
+value="/dev/dri/${target}"
+for n in "${cards[@]}"; do
+    [ "${n}" = "${target}" ] || value="${value}:/dev/dri/${n}"
+done
+why "every connected external display is on ${target}; rendering there instead of ${default_card}"
+printf '%s\n' "${value}"
