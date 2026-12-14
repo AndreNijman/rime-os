@@ -1,14 +1,17 @@
 # Other desktops (docs/nixos/desktops.md §8.1).
 #
-#   desktops-eval   Evaluation only (no system is built): every release variant (nix/release/variants.nix, 16 with the
-#                   three desktops) evaluates to a toplevel, with these facts read from its configuration:
+#   desktops-eval   Evaluation only (no system is built): every release variant (nix/release/variants.nix, 32 with the
+#                   three desktops: any combination of them) evaluates to a toplevel, with these facts read from its
+#                   configuration:
 #                     - no power-profiles-daemon and no system76-power: neither enabled nor in any package list
 #                       (system.path, D-Bus, systemd), so rimed is the only owner of the PowerProfiles API (D6);
-#                     - Rime's session-only environment (qt6ct, the Electron hint) is not in /etc/set-environment (D7);
-#                       a variant with no desktop has no QT_QPA_PLATFORMTHEME there at all;
+#                     - Rime's session-only environment (qt6ct, the Electron hint) is not in /etc/set-environment (D7),
+#                       and no variant has a QT_QPA_PLATFORMTHEME there at all: COSMIC's qt5ct is set by COSMIC's
+#                       session (nix/desktops), so Plasma and GNOME beside it are not themed with it;
+#                     - programs.ssh.askPassword has a value (GNOME and Plasma together both define it at mkDefault);
 #                     - each enabled desktop's sessionIds are in the display manager's session set, and Rime's
 #                       own sessions are still there;
-#                     - no variant has two desktops, and each carries exactly the desktop its name says;
+#                     - each carries exactly the desktops its name says;
 #                     - kernel, initrd and kernel parameters are plain's (a desktop never changes how the machine boots,
 #                       so installing one never needs a restart for that reason, §3.5);
 #                     - the blueman autostart override (NotShowIn GNOME/KDE/COSMIC) is in every system with
@@ -27,9 +30,12 @@ let
   appStores = [ "gnome-software" "discover" "cosmic-store" ]; # D15: Rime installs apps
   nameOf = p: p.pname or (builtins.parseDrvName (p.name or "")).name;
 
-  facts = name: v:
+  # withSystem, not system: all 32 configurations would otherwise stay in memory at once (variants.nix). deepSeq: the
+  # facts hold nothing of the configuration once forced.
+  facts = name: v: v.withSystem (s: let f = facts' name v s; in builtins.deepSeq f f);
+  facts' = name: v: s:
     let
-      c = v.system.config;
+      c = s.config;
       pkgsIn = l: lib.filter (n: lib.elem n forbidden) (map nameOf l);
       vars = c.environment.variables;
       setEnv = c.system.build.setEnvironment.text;
@@ -55,6 +61,9 @@ let
       setEnvHasQt6ct = lib.hasInfix "qt6ct" setEnv;
       setEnvHasQtTheme = lib.hasInfix "QT_QPA_PLATFORMTHEME" setEnv;
       setEnvHasElectronHint = lib.hasInfix "ELECTRON_OZONE_PLATFORM_HINT" setEnv;
+      askPassword = let r = builtins.tryEval (builtins.seq c.programs.ssh.askPassword c.programs.ssh.askPassword);
+        in if r.success then d r.value else null;
+      sessionPackages = map nameOf c.services.displayManager.sessionPackages;
       sessions = c.services.displayManager.sessionData.sessionNames;
       wantSessions = lib.concatMap (id: table.${id}.sessionIds) (lib.filter (id: c.rime.desktops.${id}.enable) ids);
       kernel = d c.system.build.kernel.drvPath;

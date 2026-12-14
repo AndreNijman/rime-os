@@ -40,7 +40,11 @@ let
   repo = "server:5000/rime/os";
   publisher = pkgs.callPackage ../release/fixture-publish.nix { inherit keys repo; };
   release = import ../release { inherit pkgs self; };
-  tops = lib.mapAttrs (_: v: v.system.config.system.build.toplevel) release.variants;
+  # The four variants without a desktop, the ones this test publishes (withSystem: one configuration in memory at a
+  # time, nix/release/variants.nix). The desktop variants are checks.desktops-install's.
+  desktopIds = lib.attrNames (import ../desktops);
+  tops = lib.mapAttrs (_: v: v.withSystem (s: s.config.system.build.toplevel))
+    (lib.filterAttrs (_: v: !lib.any (d: lib.elem d desktopIds) v.selected) release.variants);
   s3key = "rimetestkey";
   s3secret = "rimetestsecret-TEST-only";
 

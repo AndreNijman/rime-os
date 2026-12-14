@@ -2,8 +2,9 @@
 #
 #   nix/modules/desktops.nix      options rime.desktops.<id>.enable; applies `config` and the session packages
 #   nix/catalogue/catalogue.nix   one class 1 feature per entry (group "desktop") plus a toggle per id and alias
-#   nix/release/variants.nix      the release variants: every feature subset with at most one desktop (D3)
-#   nix/release/floors.nix        the disk floor of each published desktop variant (base + the measured delta, D14)
+#   nix/release/variants.nix      the release variants: every subset of the features, so any combination of desktops
+#                                 (D3, superseded 2026-12-14)
+#   nix/release/floors.nix        the disk floor of each published variant (base + the measured deltas, D14)
 #
 # Pure data at the top level (no pkgs): the catalogue imports this file and reads only title/summary/aliases.
 #
@@ -19,6 +20,25 @@
 #   config        a NixOS module taking { config, lib, pkgs }, applied only while rime.desktops.<id>.enable is true
 #
 # Adding a desktop is one entry here plus its measured delta (the Xfce example in desktops.md §2).
+let
+  # COSMIC's session file with its Exec wrapped (one word: rime-greet runs `sh -lc <Exec>`, nix/modules/desktop.nix
+  # rimeSessionWrapper), everything else in it as COSMIC ships it.
+  cosmicSession =
+    pkgs:
+    let
+      start = pkgs.writeShellScript "rime-session-cosmic" ''
+        export QT_QPA_PLATFORMTHEME=qt5ct
+        exec ${pkgs.cosmic-session}/bin/start-cosmic "$@"
+      '';
+    in
+    pkgs.runCommand "rime-cosmic-session" { passthru.providedSessions = [ "cosmic" ]; } ''
+      mkdir -p $out/share/wayland-sessions
+      sed 's|^Exec=${pkgs.cosmic-session}/bin/start-cosmic$|Exec=${start}|' \
+        ${pkgs.cosmic-session}/share/wayland-sessions/cosmic.desktop > $out/share/wayland-sessions/cosmic.desktop
+      grep -qx 'Exec=${start}' $out/share/wayland-sessions/cosmic.desktop
+      grep -qx 'DesktopNames=COSMIC' $out/share/wayland-sessions/cosmic.desktop
+    '';
+in
 {
   gnome = {
     title = "GNOME";
@@ -92,7 +112,9 @@
     title = "COSMIC";
     summary = "the COSMIC desktop from System76, at the login screen beside Rime's sessions";
     aliases = [ ];
-    sessions = pkgs: [ pkgs.cosmic-session ];
+    # COSMIC's own entry with its Exec wrapped: the wrapper exports the Qt platform theme COSMIC's module would set
+    # globally (below), so it reaches COSMIC's session and nobody else's.
+    sessions = pkgs: [ (cosmicSession pkgs) ];
     sessionIds = [ "cosmic" ];
     desktopNames = [ "COSMIC" ];
     delta = 2519964376;
@@ -125,6 +147,12 @@
         ];
         # rimed owns the CPU policy (scx, cpusets, tiers); system76-scheduler would fight it.
         services.system76-scheduler.enable = lib.mkForce false;
+        # COSMIC's module sets qt.platformTheme = "qt5ct" (mkDefault), which puts QT_QPA_PLATFORMTHEME=qt5ct into
+        # /etc/set-environment, and rime-greet starts every session with `sh -lc`: Plasma and GNOME on the same
+        # machine were themed with qt5ct (desktops.md §4, "Several desktops"). The theme goes in COSMIC's session wrapper instead
+        # (cosmicSession); its plugins stay installed.
+        qt.platformTheme = null;
+        environment.systemPackages = [ pkgs.libsForQt5.qt5ct pkgs.qt6Packages.qt6ct ];
       };
   };
 }

@@ -5,8 +5,9 @@
 #      in rime-release-plan's `catalogue[]`, with a version and a store path; an entry with no attrs must say why
 #      (`pending`); the plan names nothing the catalogue does not. The catalogue is read here from the data file
 #      itself, not from the generator that writes the plan.
-#   2. The variants: one per set of the catalogue's offered features, named as rimed's variant::name names them
-#      (base "plain", features sorted, joined with "-"), and each variant's system carries exactly its features.
+#   2. The variants: one per set of the catalogue's offered features (every set: any combination of desktops), named
+#      as rimed's variant::name names them (base "plain", features sorted, joined with "-"), and each variant's system
+#      carries exactly its features.
 #   3. The floors: every published floor in nix/release/floors.nix is the arithmetic of its parts; every variant has
 #      one; the plain system renders the same floors into /etc/rime/catalogue.json and the gate's ratio into
 #      /etc/rime/update.toml.
@@ -43,22 +44,21 @@ let
   # Every subset, written out independently of variants.nix's own fold.
   powerset = xs: if xs == [ ] then [ [ ] ] else
     let rest = powerset (lib.tail xs); in rest ++ map (s: [ (lib.head xs) ] ++ s) rest;
-  # ...keeping those with at most one feature of each catalogue `group` (desktops.md D3: one other desktop).
+  # Every one (desktops.md D3, superseded 2026-12-14: any combination of desktops). `groups` names the desktops.
   groups = lib.mapAttrs (_: f: f.group or null) catalogue.features;
-  oneEach = s: let g = lib.filter (x: x != null) (map (f: groups.${f}) s); in lib.length g == lib.length (lib.unique g);
-  expectedVariants = map (s: lib.concatStringsSep "-" ([ "plain" ] ++ lib.sort (a: b: a < b) s))
-    (lib.filter oneEach (powerset offered));
+  expectedVariants = map (s: lib.concatStringsSep "-" ([ "plain" ] ++ lib.sort (a: b: a < b) s)) (powerset offered);
   desktopIds = lib.attrNames (import ../desktops);
 
-  carried = lib.mapAttrs (_: v: {
-    gaming = v.system.config.rime.gaming.enable;
-    virtualization = v.system.config.rime.virtualization.enable;
-  } // lib.genAttrs desktopIds (d: v.system.config.rime.desktops.${d}.enable) // {
+  # withSystem: one configuration in memory at a time (variants.nix); deepSeq leaves nothing of it in the result.
+  carried = lib.mapAttrs (_: v: v.withSystem (s: let c = s.config; r = {
+    gaming = c.rime.gaming.enable;
+    virtualization = c.rime.virtualization.enable;
+  } // lib.genAttrs desktopIds (d: c.rime.desktops.${d}.enable) // {
     # A published system carries no account with a password in its configuration (rime-vm's rime/rime test
     # account is why rime-vm was never publishable).
     passwordAccounts = lib.attrNames (lib.filterAttrs (_: u: u.initialPassword != null || u.password != null
-      || u.initialHashedPassword != null || u.hashedPassword != null) v.system.config.users.users);
-  }) release.variants;
+      || u.initialHashedPassword != null || u.hashedPassword != null) c.users.users);
+  }; in builtins.deepSeq r r)) release.variants;
 
   plainEtc = release.variants.plain.system.config.environment.etc;
 

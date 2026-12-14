@@ -514,7 +514,8 @@ in
           generator = c.systemd.generators.rime-rootfs-boot or null;
         };
       good = f: !f.boot_in_fileSystems && !f.fstab_boot && f.generator != null;
-      facts = lib.mapAttrs (_: v: bootFacts v.system) variants;
+      # withSystem: one configuration in memory at a time (variants.nix).
+      facts = lib.mapAttrs (_: v: v.withSystem (s: let f = bootFacts s; in builtins.deepSeq f f)) variants;
       bad = lib.filterAttrs (_: f: !(good f)) facts;
       mutant = bootFacts (variants.plain.system.extendModules {
         modules = [ { fileSystems."/boot" = { device = "/dev/disk/by-label/RIME-ESP"; fsType = "vfat"; options = [ "umask=0077" ]; }; } ];
