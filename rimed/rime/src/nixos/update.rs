@@ -721,6 +721,9 @@ fn os_step_from(
             for s in sessions {
                 match crate::live::session_helper(s, "shell", &target) {
                     Ok(crate::live::ActResult::Done(d)) => overrides.push((Component::Shell, "active", d)),
+                    // session_helper never answers this; it is the live engine's
+                    // "files in place, nothing restarted".
+                    Ok(crate::live::ActResult::Installed(d)) => overrides.push((Component::Shell, "pending", d)),
                     Ok(crate::live::ActResult::Deferred(r)) => {
                         let s = undo(r.describe());
                         overrides.push((Component::Shell, "deferred", r.describe()));

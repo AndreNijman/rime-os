@@ -65,17 +65,20 @@
 //! predicate is the syft SPDX SBOM. It is verified the same way, over the DSSE
 //! pre-authentication encoding, and the statement's subject must be the digest.
 //!
-//! **No published Rime image has one yet.** The `cosign attest` step exists
-//! only on `roadmap/v2.2`; `origin/main`'s `build-image.yml` has no `syft` and
-//! no `attest`, and `skopeo inspect` on the booted digest's `.att` tag returns
-//! `manifest unknown`. So provenance is `Absent` on every machine today, which
-//! is why the shipped default treats it as advisory — see [`Enforcement`].
+//! Whether a digest has one depends on how it was published. `build-image.yml`
+//! generates and attests the SBOM only when the repository variable
+//! `RIME_ATTEST_SBOM` is `true` (the first attested image was 2026-09-23); a
+//! digest published with it off has no `.att`, and its provenance is `Absent`.
+//! Measured 2026-12-14: the 2026-11-26 and 2026-12-14 images both carry one
+//! (17,446,796 B for the latter), and [`verify_image`] fetches it for every
+//! digest it checks.
+//! Because a digest may still have none, the shipped default treats provenance
+//! as advisory — see [`Enforcement`].
 //!
-//! Because that also means the attestation path could not be exercised against
-//! a real artifact, an envelope this module cannot parse is reported as
+//! An envelope this module cannot parse is reported as
 //! [`Verdict::CouldNotRun`] and never as a failure. A format that turns out to
-//! differ from the one assumed here must not refuse the first genuinely signed
-//! image that carries it.
+//! differ from the one assumed here must not refuse a genuinely signed image
+//! that carries it.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -247,11 +250,11 @@ impl Default for Enforcement {
     /// always has been: refusing an unsigned one costs nothing and is the
     /// entire point of this module.
     ///
-    /// `provenance=warn` because **no published Rime image has an SBOM
-    /// attestation**. The `cosign attest` step lives on `roadmap/v2.2` and has
-    /// never run on `main`, so `.att` is `manifest unknown` for every digest in
-    /// the registry today. Shipping `enforce` would refuse every update on
-    /// every machine on the grounds that the publisher has not caught up yet,
+    /// `provenance=warn` because **not every published digest has an SBOM
+    /// attestation**. `build-image.yml` attests only while the repository
+    /// variable `RIME_ATTEST_SBOM` is `true`, so a digest published with it off
+    /// has no `.att` (`manifest unknown`). Shipping `enforce` would refuse
+    /// every such update on the grounds that the publisher did not attest it,
     /// which is an outage dressed as a security control.
     fn default() -> Self {
         Self { signature: Strictness::Enforce, provenance: Strictness::Warn, notes: Vec::new() }
@@ -1297,11 +1300,10 @@ pub fn verify_provenance(roots: &Roots, repo: &str, digest: &str) -> Verdict {
             }
         };
         // Everything about the envelope's *shape* is CouldNotRun rather than
-        // Failed. This path has never met a real attestation — the publisher
-        // has not produced one yet — so a shape this code does not know is far
-        // more likely to be this code's gap than an attack, and refusing an
-        // update on the strength of a guess is the failure mode the whole
-        // module is built to avoid.
+        // Failed. A shape this code does not know is far more likely to be
+        // this code's gap than an attack, and refusing an update on the
+        // strength of a guess is the failure mode the whole module is built to
+        // avoid.
         let envelope: Value = match serde_json::from_slice(&bytes) {
             Ok(v) => v,
             Err(e) => {
@@ -1906,12 +1908,11 @@ mod tests {
     fn the_shipped_default_enforces_the_signature_and_only_warns_on_provenance() {
         let e = Enforcement::default();
         assert_eq!(e.signature, Strictness::Enforce);
-        // No published Rime image has an SBOM attestation: the `cosign attest`
-        // step lives on roadmap/v2.2 and has never run on main, so `.att` is
-        // `manifest unknown` for every digest in the registry today. Shipping
-        // `enforce` would refuse every update on every machine because the
-        // publisher has not caught up, which is an outage dressed as a
-        // security control.
+        // Not every published digest has an SBOM attestation: build-image.yml
+        // attests only while RIME_ATTEST_SBOM is true, and a digest published
+        // with it off has no `.att`. Shipping `enforce` would refuse every
+        // such update because the publisher did not attest it, which is an
+        // outage dressed as a security control.
         assert_eq!(e.provenance, Strictness::Warn);
         assert!(e.notes.is_empty());
     }

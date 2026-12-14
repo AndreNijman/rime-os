@@ -39,8 +39,16 @@ always "wait".
    - Every file is then read back through `/usr` and compared byte for byte
      with the staged tree.
    - Activators run in order: `daemon-reload`, restarts of the restart-safe
-     units, the user managers' `daemon-reload`, the Rime Shell in each
+     system units (`rimed`), the user managers' `daemon-reload`, restarts of
+     the restart-safe user units (`rime-remoted`), the Rime Shell in each
      graphical session, then the Hyprland modules.
+   - A user unit is reached in each logged-in person's own manager
+     (`systemctl --user --machine=<user>@.host`), never through the system
+     manager, which has no such unit. The sessions are read again when the
+     user managers are reloaded and when the unit restarts, so someone who
+     logged in after the plan was made is included; every local graphical
+     session counts, gamescope included. A change to `rime-remoted`'s unit
+     file restarts a running copy as well as reloading the managers.
 7. **Verify, or undo.** Each activator checks that the new code is what runs:
    - a restarted unit must be active, and its main PID's executable must not
      be a deleted file;
@@ -49,6 +57,16 @@ always "wait".
 
    Any failure puts the previous layer back (or removes it), re-runs the same
    activators, and reports `failed-rolled-back`.
+
+   One exception: a user unit's restart never fails the activation, and never
+   fails an undo either. Only copies that are running (or still starting) are
+   restarted, with `try-restart`; a stopped copy stays stopped. When nobody is
+   logged in, no copy is running, a user manager does not answer, or a
+   restart does not take, the files stay in place and the component is
+   reported `active-at-next-use` ("installed; used from its next start"),
+   with the reason in its detail; a restart that was tried and did not take
+   is also printed as a warning. It is reported `active` only when every
+   running copy was restarted and checked.
 
 `/run` is a tmpfs, so the layer never survives a restart. After a restart the
 queued deployment carries the same files.
@@ -88,8 +106,8 @@ through is refused.
 | Hyprland configuration | `/usr/share/rime/hypr` | yes | `rime-shell-firstrun` re-renders the modules, then `hyprctl reload` | `hyprctl configerrors` empty | log out |
 | Rime tools | `/usr/bin/rime`, `/usr/libexec/rime-*` | yes, if every library it needs is unchanged or proven | next invocation | files compared through `/usr` | soft reboot |
 | rimed | `/usr/bin/rimed`, `rimed.service` | yes | `systemctl restart` | active, `/proc/PID/exe` not deleted | soft reboot |
-| Rime services | `rime-remoted` (restart-safe); `rime-agentd` | remoted yes; agentd next start | restart / next start | as rimed | — |
-| Unit files | Rime units | yes | `daemon-reload` (system and user) | — | soft reboot |
+| Rime services | `rime-remoted` (restart-safe, user unit); `rime-agentd` | remoted yes; agentd next start | remoted: `try-restart` in each logged-in user's manager where it runs; agentd: next start | as rimed, per user; a copy not restarted is `active-at-next-use` | — |
+| Unit files | Rime units | yes | `daemon-reload` (system and user); a running restart-safe unit is restarted too | — | soft reboot |
 | systemd | PID 1, `libsystemd-shared` | no | — | — | soft reboot |
 | Libraries | `libc`, `ld.so`, any `.so` | no | — | — | soft reboot |
 | Compositor | Hyprland, niri, labwc, Xwayland | no | no handover exists | — | soft reboot |
