@@ -65,6 +65,7 @@ function's output, so a WarpCursor added only to rc.xml would fail the build.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -264,6 +265,22 @@ def shell_defaults(shell_dir, shell_path=None):
             entry["command"] = cm.group(1) + shell_path + cm.group(2)
         if "key" in entry and entry["key"]:
             out[action] = entry
+
+    # An untyped action is a shell IPC toggle. Where the shell ships
+    # src/scripts/shell-ipc.sh, the bind runs that: it writes the toggle to the
+    # running shell's own IPC socket (bash, a fork and socat) instead of
+    # `rime shell <verb>`, which ran `qs ipc call`, a Qt binary that took
+    # 26 ms to start before it did anything (33-46 ms per press, measured
+    # 2026-12-14). The script finds the socket under Quickshell's key for the
+    # config, the md5 of shell.qml's absolute path, computed here once. It
+    # falls back to `qs ipc call` itself when it cannot deliver.
+    if os.path.isfile(os.path.join(shell_dir, "src/scripts/shell-ipc.sh")):
+        script = os.path.join(shell_path, "src/scripts/shell-ipc.sh")
+        path_id = hashlib.md5(
+            (shell_path.rstrip("/") + "/shell.qml").encode()).hexdigest()
+        for action, entry in out.items():
+            if not entry.get("type"):
+                entry["ipc"] = f"bash {script} {path_id} {action}"
     return out
 
 
@@ -298,6 +315,8 @@ def resolve(defaults, overrides):
 def action_for(action, entry):
     """The labwc <action> line for one binding, or None if it does not map."""
     if action in VERBS:
+        if entry.get("ipc"):
+            return f'<action name="Execute" command="{xml_attr(entry["ipc"])}"/>'
         return f'<action name="Execute" command="rime shell {VERBS[action]}"/>'
 
     kind = entry.get("type", "")

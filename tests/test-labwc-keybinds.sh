@@ -309,13 +309,46 @@ printf '%s\n' "$block" | pipe_has "command=\"bash ${INSTALLED}/src/scripts/scree
     && ok "generated paths name the installed shell, not the build tree" \
     || bad "generated paths name the installed shell, not the build tree"
 
+section "shell toggles reach the shell's socket"
+
+if [ -f "$SHELL_TREE/src/scripts/shell-ipc.sh" ]; then
+    pid="$(printf '%s' "${INSTALLED%/}/shell.qml" | md5sum | cut -d' ' -f1)"
+    for a in dashboard-launcher notification-toggle wifi-toggle PowerMenu-toggle; do
+        printf '%s\n' "$block" | pipe_has "command=\"bash ${INSTALLED}/src/scripts/shell-ipc.sh ${pid} ${a}\"" \
+            && ok "$a runs the IPC client with the installed shell's key" \
+            || bad "$a runs the IPC client with the installed shell's key"
+    done
+    printf '%s\n' "$block" | pipe_has 'command="rime shell lock"' \
+        && ok "session-lock (not a toggle) still runs rime shell lock" \
+        || bad "session-lock (not a toggle) still runs rime shell lock"
+    printf '%s\n' "$block" | grep -o 'command="rime shell [a-z ]*"' | grep -v -x 'command="rime shell lock"' | pipe_has . \
+        && bad "no toggle is left on rime shell: $(printf '%s\n' "$block" | grep -o 'command="rime shell [a-z ]*"' | sort -u | tr '\n' ' ')" \
+        || ok "no toggle is left on rime shell (qs ipc call)"
+    # A shell without the script (an image older than it): rime shell, as before.
+    old_tree="$WORK/old-shell"; mkdir -p "$old_tree"
+    cp -r "$SHELL_TREE/src" "$old_tree/"; rm -f "$old_tree/src/scripts/shell-ipc.sh"
+    oldblock="$(python3 "$GEN" print --shell-dir "$old_tree" --shell-path "$INSTALLED" 2>/dev/null)"
+    printf '%s\n' "$oldblock" | pipe_has 'command="rime shell launcher"' \
+        && ok "a shell without shell-ipc.sh keeps rime shell launcher" \
+        || bad "a shell without shell-ipc.sh keeps rime shell launcher"
+else
+    echo "  SKIP  this shell tree has no src/scripts/shell-ipc.sh: the socket path is not checked"
+fi
+
 section "user overrides"
 
 mkdir -p "$WORK/ov"
 printf '{"dashboard-launcher": {"mods": "SUPER + SHIFT", "key": "P"}}' > "$WORK/ov/keybinds.json"
 ovblock="$(g print --overrides "$WORK/ov/keybinds.json" 2>/dev/null)"
 
-printf '%s\n' "$ovblock" | grep -A1 'key="W-S-p"' | pipe_has 'rime shell launcher' \
+# What the launcher bind runs: the shell's IPC client where the shell ships it
+# (the toggle written to the shell's socket, no qs start), else `rime shell`.
+if [ -f "$SHELL_TREE/src/scripts/shell-ipc.sh" ]; then
+    LAUNCH_CMD="bash ${INSTALLED}/src/scripts/shell-ipc.sh $(printf '%s' "${INSTALLED%/}/shell.qml" | md5sum | cut -d' ' -f1) dashboard-launcher"
+else
+    LAUNCH_CMD='rime shell launcher'
+fi
+printf '%s\n' "$ovblock" | grep -A1 'key="W-S-p"' | pipe_has "$LAUNCH_CMD" \
     && ok "a rebind reaches the generated config" \
     || bad "a rebind reaches the generated config"
 
