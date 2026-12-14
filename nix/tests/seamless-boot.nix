@@ -19,6 +19,10 @@
 #                     took VT 1 over during the boot (no "fbcon: Taking over console": nothing printed on the console);
 #                   - plymouthd let go of the display from greetd's PAM session and quit keeping its last frame
 #                     (--retain-splash) after the greeter said it had drawn (rime-plymouth-handover's kernel log lines).
+#                 Then, with the splash's picture made unreadable (its links pointed at nothing, as a link left by
+#                 another generation would be), greetd is restarted: the login screen starts as it did before the
+#                 splash was carried over, black from the compositor and then the login screen at full brightness,
+#                 with no splash and no fade in between.
 # seamless-boot-luks  An encrypted volume the initrd must open. The passphrase prompt is on the screen within 3 s of
 #                 plymouthd starting (on simpledrm: no GPU driver in the initrd), and the passphrase typed at it opens
 #                 the volume. Before UseSimpledrm, plymouthd ignored simpledrm for its DeviceTimeout (8 s) and the
@@ -30,6 +34,8 @@
 #   no-retain      plymouth quits after the greeter drew, without --retain-splash         (seamless-boot)
 #   no-splash-bg   the greeter starts without the splash's frame (black, no mark)         (seamless-boot)
 #   loud           kernel messages on the console (loglevel 7 instead of `quiet`)         (seamless-boot)
+#   ungated-overlay  the login screen covers itself with black and fades in although the splash's picture did not
+#                  load                                                                   (seamless-boot)
 #   agent-outside-initrd  plymouth built against pkgs.systemd: no agent answers the prompt (seamless-boot-luks)
 { pkgs, self }:
 
@@ -64,6 +70,20 @@ let
       };
     };
     loud = { lib, ... }: { boot.consoleLogLevel = lib.mkForce 7; };
+    # the carried-over splash shown whether or not its picture loaded (as first written): black, then a fade
+    ungated-overlay = { lib, ... }: {
+      nixpkgs.overlays = lib.mkAfter [
+        (_: prev: {
+          rime = prev.rime // {
+            rime-ridge-files = prev.runCommand "rime-ridge-files-ungated" { } ''
+              cp -r ${prev.rime.rime-ridge-files} $out; chmod -R u+w $out
+              substituteInPlace $out/share/rime-greet/shell.qml \
+                --replace-fail 'visible: splashFrame.status === Image.Ready && opacity > 0' 'visible: opacity > 0'
+            '';
+          };
+        })
+      ];
+    };
     # plymouth built against pkgs.systemd again (as before the fix): its password agent unit names a binary the
     # initrd does not carry.
     agent-outside-initrd = { lib, pkgs, ... }: {
@@ -250,6 +270,7 @@ let
               assert black[-1] - black[0] < 2.0, "the compositor's black lasted 2 s or more"
           assert between[-1][1] == "splash", f"the last sample before the greeter is {between[-1][1]}, not the splash's frame"
 
+
       with subtest("VT 1 never showed text: nothing printed on it, the framebuffer console never took it over"):
           # (plymouth.debug traces onto VT 1 in this VM, whose kernel has console=tty0; a laptop's VT 1 is empty)
           vt = machine.succeed("cat /dev/vcs1 | tr -s ' '")
@@ -266,6 +287,35 @@ let
           assert "the splash let go of the display for the login screen" in hl, "plymouthd was never deactivated"
           assert "the splash ended, keeping its last frame" in hl, "plymouthd did not quit with --retain-splash"
           machine.succeed("test \"$(cat /sys/class/tty/tty0/active)\" = tty1")
+
+      with subtest("without a picture that loads, the login screen starts as before: no splash, no fade"):
+          machine.succeed("ln -sfn /nonexistent/rime-splash.png /var/lib/rime-greet/wallpapers/.splash.png")
+          machine.succeed("ln -sfn /nonexistent/rime-splash.png /var/lib/rime-greet/wallpapers/.splash-hd.png")
+          frames.clear(); keep.clear(); stop.clear()
+          shots = os.path.join(machine.out_dir, "frames-no-picture")
+          os.makedirs(shots, exist_ok=True)
+          th = threading.Thread(target=sample, daemon=True)
+          th.start()
+          machine.succeed("systemctl restart greetd.service")
+          machine.wait_until_succeeds("test -e /run/user/$(id -u greetd)/rime-greet-drawn", timeout=120)
+          time.sleep(5)
+          stop.set(); th.join()
+          seq = [(t - frames[0][0], c, float(d.split()[0].split("=")[1])) for t, c, d in frames]
+          last = None
+          for t, c, gr in seq:
+              if (c, round(gr)) != last:
+                  print(f"  +{t:5.2f}  {c:8s} ground={gr:.0f}")
+                  last = (c, round(gr))
+          assert len(seq) >= 20, f"only {len(seq)} samples"
+          final = seq[-1][2]
+          assert seq[-1][1] == "greeter" and final > 10, f"the login screen is not up at the end: {seq[-1]}"
+          splash = [x for x in seq if x[1] == "splash"]
+          assert not splash, f"a splash frame without a picture: {splash[:3]}"
+          # once the login screen's ground is lit it is at its own brightness: a fade from black puts samples between
+          first_lit = next(i for i, x in enumerate(seq) if x[1] == "greeter")
+          ramp = [x for x in seq[first_lit:] if 0.15 * final < x[2] < 0.85 * final]
+          print(f"{len(seq)} samples; final ground {final:.0f}; {len(ramp)} part-way")
+          assert len(ramp) <= 1, "the login screen faded in: " + "; ".join(f"+{t:.2f} ground={gr:.0f}" for t, _, gr in ramp[:8])
     '';
   };
 

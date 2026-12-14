@@ -108,15 +108,19 @@ ShellRoot {
             // publishes it for the theme the machine booted with) where the
             // splash drew it. It then fades, and the login screen under it
             // comes up in its place, so power-on to login is one picture
-            // changing rather than a series of screens. Without a published
-            // picture this is plain black fading out.
+            // changing rather than a series of screens. Without a picture
+            // that loads (none published, a link left by another generation,
+            // a file that cannot be read) there is no overlay at all: the
+            // login screen's first frame is the login screen, as it was
+            // before the splash was carried over.
             Rectangle {
                 id: handover
                 anchors.fill: parent
                 color: "black"
-                visible: opacity > 0
+                visible: splashFrame.status === Image.Ready && opacity > 0
 
                 Image {
+                    id: splashFrame
                     anchors.fill: parent
                     // The splash's -hd masters on a screen taller than 1500
                     // pixels; only the sharpness depends on this choice.
