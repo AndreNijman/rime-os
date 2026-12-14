@@ -698,7 +698,14 @@ in
       # nixpkgs' plymouth has the bootc image's crash on hide (files/system/src/plymouth/README.md): when the initrd
       # draws on simpledrm and the real DRM device comes up without a usable display, the script plugin (the Rime
       # theme) keeps a freed keyboard and plymouthd segfaults hiding the splash. Same patch as Containerfile.core.
-      boot.plymouth.package = pkgs.plymouth.overrideAttrs (old: {
+      # Built against the initrd's systemd, as nixpkgs' default package is: plymouth's systemd-ask-password-plymouth
+      # unit names that systemd's systemd-tty-ask-password-agent, and the initrd carries only the initrd's
+      # (boot.initrd.systemd.storePaths). Built against pkgs.systemd, the unit named a binary the initrd does not have:
+      # "Forward Password Requests to Plymouth" failed (status 203/EXEC) at the first passphrase request, while the
+      # console agent stays off whenever plymouthd runs, so nothing could answer an encrypted disk's prompt
+      # (checks.seamless-boot-luks; measured in the shipped initrd: the unit names systemd-262 avshcbcr..., the initrd
+      # carries systemd-262 6qqq5prq...).
+      boot.plymouth.package = (pkgs.plymouth.override { systemd = config.boot.initrd.systemd.package; }).overrideAttrs (old: {
         patches = (old.patches or [ ]) ++ [ (files + "/system/src/plymouth/plymouth-keyboard-removed-handler.patch") ];
       });
       # `splash` itself comes from boot.plymouth (nixpkgs' plymouth module adds it): naming it here as well put
