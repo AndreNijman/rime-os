@@ -3912,8 +3912,8 @@ jobs:
               exit 0
           fi
           [ "$rc" -eq 0 ] || exit "$rc"
-          printf '%s\n' "$out" | grep -qE '^rime-greet-edges: 9 passed, 0 failed, 0 skipped$' || {
-              echo "::error::the greeter edge suite did not run all 9 assertions (a SKIP is not a pass)"
+          printf '%s\n' "$out" | grep -qE '^rime-greet-edges: 10 passed, 0 failed, 0 skipped$' || {
+              echo "::error::the greeter edge suite did not run all 10 assertions (a SKIP is not a pass)"
               exit 1
           }
 

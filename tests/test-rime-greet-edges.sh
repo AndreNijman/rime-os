@@ -18,7 +18,9 @@
 #  with grim, and asserts that every pixel of the outermost rows and columns is
 #  the blurred wallpaper's colour, which it reads 80 px in from each corner.
 #  A flat wallpaper blurs to itself, so anything else at an edge is something
-#  showing through it.
+#  showing through it. That reference must itself be the wallpaper as the
+#  surface dims it, (0,8,38): clean edges round some other uniform fill prove
+#  nothing about the wallpaper.
 #
 #  Real: GreetSurface.qml, Qt Quick, MultiEffect, the wayland QPA, a wlroots
 #  compositor and grim. Fake: the palette and the greetd context
@@ -188,10 +190,23 @@ sleep 1  # one more frame after the wallpaper settled, then the measurement
 M="$(measure)" || { bad "grim read the frame"; finish; exit 1; }
 printf '%s\n' "$M" | sed 's/^/    /'
 # RIME_GREET_EDGES_FRAME=<path>: keep the measured frame (PPM) for a person to look at.
-[ -n "${RIME_GREET_EDGES_FRAME:-}" ] && cp "$W/frame.ppm" "$RIME_GREET_EDGES_FRAME"
+if [ -n "${RIME_GREET_EDGES_FRAME:-}" ]; then
+    cp "$W/frame.ppm" "$RIME_GREET_EDGES_FRAME" || {
+        echo "FATAL: could not save the frame to $RIME_GREET_EDGES_FRAME" >&2; exit 2; }
+fi
 
+# "size WxH green N magenta N ref (R, G, B) spread S": line() drops the leading
+# "size ", tr the punctuation, and each field lands in its own variable.
 line() { printf '%s\n' "$M" | sed -n "s/^$1 //p" | head -1; }
-read -r _ _ green _ magenta _ ref1 ref2 ref3 _ spread <<<"$(line size | tr -d '(),')"
+read -r _ l_green green l_magenta magenta l_ref ref1 ref2 ref3 l_spread spread <<<"$(line size | tr -d '(),')"
+# Every number is a number and every label the expected one, or nothing below
+# is judged: a changed summary line must fail here, not compare a label.
+if [ "$l_green $l_magenta $l_ref $l_spread" != "green magenta ref spread" ]; then
+    bad "the measurement's summary line parses" "$(line size)"; finish; exit 1
+fi
+for v in "$green" "$magenta" "$ref1" "$ref2" "$ref3" "$spread"; do
+    case "$v" in ''|*[!0-9]*) bad "the measurement's summary line parses" "$(line size)"; finish; exit 1 ;; esac
+done
 
 [ "$green" = 0 ] && ok "the surface covers the whole output (no compositor background)" \
     || bad "the surface covers the whole output" "$green compositor-green pixels"
@@ -206,10 +221,21 @@ read -r _ _ green _ magenta _ ref1 ref2 ref3 _ spread <<<"$(line size | tr -d '(
 # And it is the wallpaper's colour, not the gradient's: blue over red.
 [ "$ref3" -gt "$ref1" ] && ok "the background is the wallpaper's hue (blue $ref3 > red $ref1)" \
     || bad "the background is the wallpaper's hue" "($ref1,$ref2,$ref3)"
+# And it is THIS wallpaper as the surface dims it, not any uniform blue: (40,90,140)
+# through brightness -0.30, saturation -0.10 and the 0.35 black scrim reads
+# (0,8,38), on llvmpipe and on a GPU. A surface that painted some other flat fill
+# would have clean edges too, so the edges alone prove nothing about the wallpaper.
+near() { local d=$(( $1 - $2 )); [ "${d#-}" -le 6 ]; }
+if near "$ref1" 0 && near "$ref2" 8 && near "$ref3" 38; then
+    ok "the background is the wallpaper as the surface dims it (($ref1,$ref2,$ref3) within 6 of (0,8,38))"
+else
+    bad "the background is the wallpaper as the surface dims it" "($ref1,$ref2,$ref3), want (0,8,38) within 6"
+fi
 
 section "the outermost rows and columns are the background"
 for e in top bottom left right; do
     read -r d xy p <<<"$(line "edge $e")"
+    case "$d" in ''|*[!0-9]*) bad "the $e edge's measurement parses" "$(line "edge $e")"; continue ;; esac
     if [ "$d" -le 4 ]; then
         ok "$e edge: every pixel within 4 levels of the background (worst $d)"
     else
