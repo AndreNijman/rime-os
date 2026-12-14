@@ -34,7 +34,7 @@ let
 
   # Whether the pinned rime-shell input's Lockscreen.qml has `autoPaddingEnabled: false` (see the header). Not computed
   # from the pin on purpose: a computed switch would turn the lock half off, unseen, for a Shell that lost the fix.
-  lockFixPinned = false;
+  lockFixPinned = true;
   pinnedLockscreen = "${self.inputs.rime-shell}/src/windows/Lockscreen.qml";
 
   # 1920x1080 of one colour, (40, 90, 140).
