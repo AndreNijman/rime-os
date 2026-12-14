@@ -68,27 +68,33 @@ pub fn install(cat: &Catalogue, name: &str, feature: &str) -> Result<(), String>
     let path = Path::new(&f.switch);
     write_list(path, &edit_list(&read_list(path), &[name.to_string()], &[]), false)?;
     say(format!("{} is switched on for this machine; installing it from the release this machine runs", f.title));
-    match install_running_release(false)? {
-        SameRelease::Live => say(format!(
-            "{} is installed. Log out and choose {} at the login screen.",
-            f.title, f.title
-        )),
-        SameRelease::NextBoot => say(format!(
-            "{} is installed for the next restart. Restart, then choose {} at the login screen.",
-            f.title, f.title
-        )),
-        SameRelease::NotInRelease => say(format!(
-            "selected for this machine ({}): `sudo rime update` installs the system that carries it as soon as \
-             Rime's release offers one for this machine",
-            path.display()
-        )),
-        SameRelease::NewerStaged(r) => say(format!(
-            "release {r} is installed for the next restart; restart into it, then `sudo rime update` installs {} \
-             (it stays selected for this machine)",
-            f.title
-        )),
-    }
+    let (done, waiting) = install_running_release(false)?;
+    say(install_message(&f.title, path, &done, waiting.iter().any(|w| w == feature)));
     Ok(())
+}
+
+/// What `rime install <desktop>` says once the running release installed what it could. `left_out`: the system
+/// installed does not carry this desktop (the release builds none with it and the other switches), so whatever
+/// changed, the desktop is not installed and the user is told so.
+pub fn install_message(title: &str, switch: &Path, done: &SameRelease, left_out: bool) -> String {
+    let later = format!(
+        "selected for this machine ({}): `sudo rime update` installs the system that carries it as soon as Rime's \
+         release offers one for this machine",
+        switch.display()
+    );
+    match done {
+        SameRelease::NewerStaged(r) => format!(
+            "release {r} is installed for the next restart; restart into it, then `sudo rime update` installs {title} \
+             (it stays selected for this machine)"
+        ),
+        _ if left_out => format!("{title} is not installed: this release has no system with it and the other \
+                                  features switched on for this machine. {later}"),
+        SameRelease::Live => format!("{title} is installed. Log out and choose {title} at the login screen."),
+        SameRelease::NextBoot => {
+            format!("{title} is installed for the next restart. Restart, then choose {title} at the login screen.")
+        }
+        SameRelease::NotInRelease => later,
+    }
 }
 
 pub fn remove(cat: &Catalogue, name: &str, feature: &str) -> Result<(), String> {
@@ -107,7 +113,7 @@ pub fn remove(cat: &Catalogue, name: &str, feature: &str) -> Result<(), String> 
             s.user, f.title, f.title
         ));
     }
-    match install_running_release(open.is_some())? {
+    match install_running_release(open.is_some())?.0 {
         SameRelease::Live => say(format!("{} is removed.", f.title)),
         SameRelease::NextBoot => say(format!("{} is removed from the next restart.", f.title)),
         SameRelease::NotInRelease => say(format!("{} is switched off for this machine.", f.title)),
@@ -167,6 +173,21 @@ mod tests {
         assert_eq!(second_desktop(&c, "kde", &s(&["gaming"])), None);
         assert!(c.is_desktop("gnome") && !c.is_desktop("gaming"));
         assert_eq!(c.other_desktop_sessions(), ["gnome", "plasma"].map(String::from).into());
+    }
+
+    #[test]
+    fn install_says_when_the_desktop_was_left_out() {
+        let p = Path::new("/var/lib/rime/switch/rime-feature@kde.target.on");
+        assert_eq!(install_message("KDE Plasma", p, &SameRelease::Live, false),
+                   "KDE Plasma is installed. Log out and choose KDE Plasma at the login screen.");
+        // The release's closest system leaves KDE out: whatever went live, KDE is not called installed.
+        for done in [SameRelease::Live, SameRelease::NextBoot, SameRelease::NotInRelease] {
+            let m = install_message("KDE Plasma", p, &done, true);
+            assert!(m.starts_with("KDE Plasma is not installed: this release has no system with it"), "{m}");
+            assert!(m.contains("`sudo rime update` installs the system that carries it"), "{m}");
+        }
+        assert!(install_message("KDE Plasma", p, &SameRelease::NewerStaged("2026.12.20".into()), true)
+            .starts_with("release 2026.12.20 is installed for the next restart"));
     }
 
     #[test]
