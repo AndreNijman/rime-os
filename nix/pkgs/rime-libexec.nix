@@ -150,7 +150,7 @@ let
     rime-fstrim = [ util-linux ];
     rime-gpu-notice = [ libnotify ];
     rime-greet-publish-all = [ getent ];
-    rime-greet-session = [ dbus glib ];
+    rime-greet-session = [ dbus glib systemd ]; # systemd-cat: the greeter's output goes to the journal, not VT 1
     rime-greet-wallpaper = [ getent util-linux ];
     rime-greet-wait-gpu = [ ];
     rime-greetd = [ ];

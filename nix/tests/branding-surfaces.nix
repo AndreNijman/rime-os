@@ -321,7 +321,7 @@ in
       with subtest("the greeter shows the Origin mark in Rime Blue"):
           desktop.sleep(10)
           shot(desktop, "greeter-default")
-          # greetd's journal never carries the greeter's QML output, so a QML error shows here as missing pixels.
+          # A QML error shows here as missing pixels, and in the journal under the rime-greet tag.
           mark(desktop, "greeter-default", GREETER_LOGO, "#91C2DC")  # Rime Blue
 
       with subtest("the greeter follows the user's published accent"):
