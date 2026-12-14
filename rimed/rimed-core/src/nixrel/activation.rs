@@ -169,12 +169,24 @@ pub enum DryActivate {
 /// with that. rime-update-check.service waits in auto-restart for 5 min to 6 h after it found the release server
 /// unreachable (exit 75), and any `Restart=on-failure` service waits there between tries.
 ///
-/// `Some(units)` only when exit 4 has no other cause in `output` (a job that failed, "Failed to …"; a user
-/// activation that failed), and every unit it names was already waiting in auto-restart before the switch
-/// (`failed_before`) and is not one the switch stopped, started, restarted or reloaded, by the dry run or by the
-/// switch's own lists. `None` for anything else, which undoes the activation as before: a unit that failed during the
-/// switch cannot be told apart from one the switch caused.
-pub fn failures_not_caused_by_switch(code: i32, output: &str, dry: &DryRun, failed_before: &BTreeSet<String>) -> Option<Vec<String>> {
+/// `waiting` holds the services that waited in auto-restart after a non-zero exit just before the switch, each with
+/// its InvocationID; `now` the InvocationID of the same services after it. systemd gives a service a new InvocationID
+/// each time it starts. The switch starts every active target, and a start that reaches a service waiting in
+/// auto-restart runs it at once (measured: "Scheduled restart job immediately on client request"), so a service the
+/// switch's lists never name can still have run again under the new generation. Only one that has not is excused.
+///
+/// `Some(units)` only when exit 4 has no other cause in `output` (a job that failed, "Failed to …"; a user activation
+/// that failed), and every unit it names was waiting before the switch, has the same InvocationID after it (it did not
+/// run during the switch), and is not one the switch stopped, started, restarted or reloaded by name, by the dry run
+/// or by the switch's own lists. `None` for anything else, which undoes the activation as before: a unit that failed
+/// during the switch cannot be told apart from one the switch caused.
+pub fn failures_not_caused_by_switch(
+    code: i32,
+    output: &str,
+    dry: &DryRun,
+    waiting: &BTreeMap<String, String>,
+    now: &BTreeMap<String, String>,
+) -> Option<Vec<String>> {
     if code != 4 {
         return None;
     }
@@ -202,7 +214,8 @@ pub fn failures_not_caused_by_switch(code: i32, output: &str, dry: &DryRun, fail
             }
         }
     }
-    let ok = !failed.is_empty() && failed.iter().all(|u| failed_before.contains(u) && !acted.contains(u));
+    let did_not_run = |u: &String| matches!(waiting.get(u), Some(id) if !id.is_empty() && now.get(u) == Some(id));
+    let ok = !failed.is_empty() && failed.iter().all(|u| did_not_run(u) && !acted.contains(u));
     ok.then_some(failed)
 }
 
@@ -790,8 +803,9 @@ mod tests {
         assert!(d.unrecognised.is_empty());
     }
 
-    fn set(units: &[&str]) -> BTreeSet<String> {
-        units.iter().map(|s| s.to_string()).collect()
+    /// Unit -> InvocationID.
+    fn ids(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs.iter().map(|(u, i)| (u.to_string(), i.to_string())).collect()
     }
 
     #[test]
@@ -807,34 +821,45 @@ mod tests {
                    \x20    Loaded: loaded (/etc/systemd/system/rime-update-check.service; linked; preset: ignored)\n\
                    \x20    Active: activating (auto-restart) (Result: exit-code) since Mon 2026-12-14 16:35:46 UTC; 3s ago\n\
                    Dec 14 16:35:46 client systemd[1]: Failed to start Check whether a Rime OS update is available.\n";
-        let before = set(&["rime-update-check.service"]);
-        assert_eq!(failures_not_caused_by_switch(4, out, &dry, &before), Some(vec!["rime-update-check.service".to_string()]));
-        // Two, both already waiting.
+        let before = ids(&[("rime-update-check.service", "5bc0a61f")]);
+        // Still the same run after the switch: it did not run again, and the switch did not act on it.
+        assert_eq!(failures_not_caused_by_switch(4, out, &dry, &before, &before), Some(vec!["rime-update-check.service".to_string()]));
+        // Two, both waiting and neither run again.
         let two = out.replace("failed: rime-update-check.service", "failed: rime-update-check.service, x.service");
-        assert_eq!(failures_not_caused_by_switch(4, &two, &dry, &set(&["rime-update-check.service", "x.service"])).map(|v| v.len()), Some(2));
+        let both = ids(&[("rime-update-check.service", "5bc0a61f"), ("x.service", "a11b06b2")]);
+        assert_eq!(failures_not_caused_by_switch(4, &two, &dry, &both, &both).map(|v| v.len()), Some(2));
 
+        // It ran again during the switch (a target the switch started pulled it in, or its RestartSec ran out) and
+        // failed again: a new InvocationID. That run may have read the new generation, so it undoes the switch.
+        let ran = ids(&[("rime-update-check.service", "63da3da5")]);
+        assert_eq!(failures_not_caused_by_switch(4, out, &dry, &before, &ran), None);
+        // Its InvocationID could not be read after the switch, or was empty before it.
+        assert_eq!(failures_not_caused_by_switch(4, out, &dry, &before, &ids(&[])), None);
+        let empty = ids(&[("rime-update-check.service", "")]);
+        assert_eq!(failures_not_caused_by_switch(4, out, &dry, &empty, &empty), None);
         // Any unit that was not waiting before the switch: it may be the switch's doing (a unit pulled in by one it
         // started, sysinit-reactivation.target's), or a timer's run that failed meanwhile: it cannot be told apart.
-        assert_eq!(failures_not_caused_by_switch(4, &two, &dry, &before), None);
-        assert_eq!(failures_not_caused_by_switch(4, out, &dry, &set(&[])), None);
+        assert_eq!(failures_not_caused_by_switch(4, &two, &dry, &before, &before), None);
+        assert_eq!(failures_not_caused_by_switch(4, out, &dry, &ids(&[]), &before), None);
         // One the switch acted on, by the dry run or by its own lists, even if it was waiting before.
         let restarted = out.replace("failed: rime-update-check.service", "failed: polkit.service");
-        assert_eq!(failures_not_caused_by_switch(4, &restarted, &dry, &set(&["polkit.service"])), None);
+        let polkit = ids(&[("polkit.service", "1")]);
+        assert_eq!(failures_not_caused_by_switch(4, &restarted, &dry, &polkit, &polkit), None);
         let listed = out.replace("starting the following units: polkit.service", "starting the following units: polkit.service, rime-update-check.service");
-        assert_eq!(failures_not_caused_by_switch(4, &listed, &dry, &before), None);
+        assert_eq!(failures_not_caused_by_switch(4, &listed, &dry, &before, &before), None);
         let reloaded = parse_dry_activate("would reload the following units: rime-update-check.service\n");
-        assert_eq!(failures_not_caused_by_switch(4, out, &reloaded, &before), None);
+        assert_eq!(failures_not_caused_by_switch(4, out, &reloaded, &before, &before), None);
         // Another cause alongside: a job that failed, a user activation that failed, and the activation script,
         // whose exit 2 a later exit 4 overwrites at the pin.
         for other in ["Failed to run activate script", "Failed to restart polkit.service", "Failed to start polkit.service: Unit not found",
                       "warning: user activation for rime failed", "Unable to list users with logind: x",
                       "warning: the following user units failed: a.service"] {
             let o = format!("{other}\n{out}");
-            assert_eq!(failures_not_caused_by_switch(4, &o, &dry, &before), None, "{other}");
+            assert_eq!(failures_not_caused_by_switch(4, &o, &dry, &before, &before), None, "{other}");
         }
         // Any other exit, and an exit 4 that names no failed unit.
-        assert_eq!(failures_not_caused_by_switch(1, out, &dry, &before), None);
-        assert_eq!(failures_not_caused_by_switch(2, out, &dry, &before), None);
-        assert_eq!(failures_not_caused_by_switch(4, "stopping the following units: polkit.service\n", &dry, &before), None);
+        assert_eq!(failures_not_caused_by_switch(1, out, &dry, &before, &before), None);
+        assert_eq!(failures_not_caused_by_switch(2, out, &dry, &before, &before), None);
+        assert_eq!(failures_not_caused_by_switch(4, "stopping the following units: polkit.service\n", &dry, &before, &before), None);
     }
 }

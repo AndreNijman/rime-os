@@ -124,6 +124,18 @@ pkgs.testers.runNixOSTest {
       # retry, it runs the check again at once ("Scheduled restart job immediately on client request"), and the
       # retry subtest read SubState=start instead of auto-restart.
       systemd.timers.rime-update-check.enable = lib.mkForce false;
+      # A service a live switch never names but does start: wanted by multi-user.target, which every switch starts.
+      # It fails (exit 75, then waits to retry like the update check) only while /run/rime-test-fail exists.
+      systemd.services.rime-test-wanted = {
+        wantedBy = [ "multi-user.target" ];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = "/bin/sh -c 'if test -e /run/rime-test-fail; then exit 75; fi'";
+          RestartForceExitStatus = "75";
+          RestartSec = "1h";
+        };
+      };
       services.greetd = {
         enable = true;
         settings.default_session.command = "${config.services.greetd.package}/bin/agreety --cmd /bin/sh";
@@ -353,13 +365,33 @@ pkgs.testers.runNixOSTest {
           refused("wrong cache key", "did not match its signature")
           client.fail(f"nix-store --check-validity {D}")
 
+      def undone(what):
+          code, out = update()
+          assert code != 0 and "live activation failed" in out and "undoing it" in out, f"{what}: {out}"
+          assert "did not run during it" not in out, f"{what}: {out}"
+          assert link("/run/current-system") == C, f"{what}: the switch was kept"
+          assert link("/nix/var/nix/profiles/system") == D, f"{what}: not installed for the next restart"
+
+      with subtest("a unit that fails during the live switch undoes it, also one that was waiting and ran again"):
+          channel(release("2026.11.06", D), "2026.11.06")
+          # Not running before the switch; the switch starts multi-user.target, which starts it, and it fails.
+          client.succeed("systemctl stop rime-test-wanted.service && touch /run/rime-test-fail")
+          undone("a new failure")
+          # Waiting to retry before the switch, with a non-zero exit; the switch's start of multi-user.target runs it
+          # again at once ("immediately on client request"): a new InvocationID, and it fails under the new generation.
+          before = client.succeed("systemctl show -P InvocationID rime-test-wanted.service").strip()
+          s = client.succeed("systemctl show rime-test-wanted.service -p SubState -p ExecMainStatus")
+          assert "SubState=auto-restart" in s and "ExecMainStatus=75" in s, s
+          undone("a waiting unit that ran again")
+          assert client.succeed("systemctl show -P InvocationID rime-test-wanted.service").strip() != before
+          client.succeed("rm /run/rime-test-fail && systemctl restart rime-test-wanted.service")
+
       with subtest("release D and E install live (two more generations); a unit waiting to restart does not undo it"):
           # A unit waiting to retry after exit 75, as the update check does for 5 min to 6 h once it found the server
           # unreachable. switch-to-configuration names it as failed and exits 4; this update did not cause it.
           client.execute("systemd-run --unit=rime-test-retry -p Type=oneshot -p RestartForceExitStatus=75 -p RestartSec=1h /bin/sh -c 'exit 75'")
           s = client.succeed("systemctl show rime-test-retry.service -p SubState -p ExecMainStatus")
           assert "SubState=auto-restart" in s and "ExecMainStatus=75" in s, s
-          channel(release("2026.11.06", D), "2026.11.06")
           code, out = update()
           assert code == 0 and "is active now" in out, out
           lines = out.splitlines()
