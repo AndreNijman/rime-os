@@ -17,8 +17,12 @@
 #   oci     $BASE as an OCI layout + that layer (oci-layer.py)
 #   disk-A  mkbootc.sh A inside $BASE (no bootc install: ostree deploys the OCI layout; /sys/firmware masked),
 #           its origin an unresolvable name ($TARGET) so bootc never reports the published image as newer
-#   run SCENARIO [args]   sunset-drive.py in localhost/rime-ovmf-probe, under tests/lab/nvram-guard
-#   matrix  every step above, then every scenario in order, one guest at a time; stops at the first failure
+#   disk-L  mkbootc.sh L: the installer's LUKS layout (ESP, ext4 /boot, LUKS2 root, TEST passphrase). Needs the
+#           host's dm_crypt module loaded (`sudo modprobe dm_crypt`, not persistent); this script never loads it
+#   run SCENARIO [args]   sunset-drive.py in localhost/rime-ovmf-probe (with --tpm: localhost/rime-ovmf-tpm, the same
+#           plus swtpm), under tests/lab/nvram-guard; evidence in $ART/SCENARIO[-L][-tpm]
+#   matrix  every step above, then every scenario in order, one guest at a time; stops at the first failure:
+#           $MATRIX on disk A, $MATRIX_L on disk L with the passphrase, $MATRIX_TPM on disk L bound to a TPM
 #
 # The guest boots are wrapped in tests/lab/nvram-guard (AGENTS.md "Touching a machine's boot path" 6): read-only, it
 # fails the run if this host's boot entries moved.
@@ -31,6 +35,7 @@ ART=${ART:-$SCRATCH/evidence/vm}
 BASE=${BASE:-ghcr.io/andrenijman/rime-os@sha256:7b3826a72e38ff97d3dc0ade090b66c79440268a26d9a8db11549e4e3e05044e}
 PAYLOAD=${PAYLOAD:-ghcr.io/andrenijman/rime-os-nixos-payload@sha256:69fc8f8126ded85414b0a65f6dcc80c1095372ee1af97ac1f78d374e1a80e7f8}
 TARGET=${TARGET:-ostree-unverified-registry:rime-lab.invalid/rime-os:lab}
+UNTIL=${UNTIL:-2027-01-14}   # the gate's bootc_until in the lab layer (B4: told, never enforced)
 OVMF_WORK=${OVMF_WORK:-/var/lab/rime-nix/artifacts/ovmf/work}
 PROBE() { sudo -n podman run --rm $LIMITS --security-opt label=disable -v "$LAB:/lab" -v "$TREE:/tree:ro" --entrypoint bash \
   localhost/rime-ovmf-probe -c "$1"; }
@@ -71,7 +76,8 @@ step_image() {
   install -m644 "$TREE/files/system/units/rime-migrate-recover.service" "$l/usr/lib/systemd/system/"
   ln -sf ../rime-migrate-recover.service "$l/usr/lib/systemd/system/multi-user.target.wants/rime-migrate-recover.service"
   # THE GATE, ON, in this lab layer only.
-  printf '{\n  "automatic": true,\n  "payload": "%s"\n}\n' "$PAYLOAD" > "$l/usr/share/rime-os/nixos-move.json"
+  printf '{\n  "automatic": true,\n  "payload": "%s",\n  "bootc_until": "%s"\n}\n' "$PAYLOAD" "$UNTIL" \
+    > "$l/usr/share/rime-os/nixos-move.json"
   chmod 644 "$l/usr/share/rime-os/nixos-move.json"
   { echo "tree: $(git -C "$TREE" rev-parse HEAD)"; echo "base: $BASE"; echo "payload: $PAYLOAD"
     cat "$l/usr/share/rime-os/nixos-move.json"
@@ -106,32 +112,54 @@ wait_for_memory() {
 }
 
 step_run() {
-  local scen=$1; shift
+  local scen=$1 tag=$1 img=localhost/rime-ovmf-probe arg; shift
+  for arg in "$@"; do
+    case $arg in
+      --kind=L) tag+=-L ;;
+      --tpm) tag+=-tpm; img=localhost/rime-ovmf-tpm ;;
+    esac
+  done
   wait_for_memory
-  mkdir -p "$ART/$scen"
+  mkdir -p "$ART/$tag"
   "$TREE/tests/lab/nvram-guard" -- sudo -n podman run --rm $LIMITS --device /dev/kvm --security-opt label=disable \
-    -v "$LAB:/lab" -v "$ART/$scen:/art" -v "$OVMF_WORK:/ovmf:ro" -v "$RIG:/rig:ro" \
-    --entrypoint python3 localhost/rime-ovmf-probe -u /rig/sunset-drive.py "$scen" "$@" 2>&1 | tee "$ART/$scen/driver.log"
+    -v "$LAB:/lab" -v "$ART/$tag:/art" -v "$OVMF_WORK:/ovmf:ro" -v "$RIG:/rig:ro" \
+    --entrypoint python3 "$img" -u /rig/sunset-drive.py "$scen" "$@" 2>&1 | tee "$ART/$tag/driver.log"
   return "${PIPESTATUS[0]}"
 }
 
-MATRIX="move refused cut-early cut-mid cut-late sb-off sb-off-after"
+dm_crypt_loaded() {
+  [[ -d /sys/module/dm_crypt ]] || { echo "sunset: disk-L needs the host's dm_crypt module: sudo modprobe dm_crypt" >&2; exit 2; }
+}
+
+MATRIX="move first-boot-fails wrong-signer refused cut-early cut-mid cut-late sb-off sb-off-after"
+MATRIX_L="move refused cut-early cut-mid cut-late"
+MATRIX_TPM="move cut-mid"
 case ${1:-} in
   run) shift; step_run "$@"; exit ;;
   matrix)
     for s in keys vars image oci; do say "step $s"; "step_$s"; done
     say "step disk-A"; step_disk A
+    dm_crypt_loaded; say "step disk-L"; step_disk L
     for scen in $MATRIX; do
       say "scenario $scen"
       step_run "$scen" || { say "MATRIX: $scen FAILED (evidence: $ART/$scen)"; exit 1; }
     done
-    say "MATRIX: $MATRIX all PASS"; exit ;;
+    for scen in $MATRIX_L; do
+      say "scenario $scen on LUKS (passphrase)"
+      step_run "$scen" --kind=L || { say "MATRIX: $scen-L FAILED (evidence: $ART/$scen-L)"; exit 1; }
+    done
+    for scen in $MATRIX_TPM; do
+      say "scenario $scen on LUKS bound to a TPM"
+      step_run "$scen" --kind=L --tpm || { say "MATRIX: $scen-L-tpm FAILED (evidence: $ART/$scen-L-tpm)"; exit 1; }
+    done
+    say "MATRIX: A: $MATRIX; L: $MATRIX_L; L+TPM: $MATRIX_TPM; all PASS"; exit ;;
 esac
 for s in "$@"; do
   say "step $s"
   case $s in
     keys|vars|image|oci) "step_$s" ;;
     disk-A) step_disk A ;;
+    disk-L) dm_crypt_loaded; step_disk L ;;
     *) echo "sunset: unknown step $s" >&2; exit 2 ;;
   esac
 done

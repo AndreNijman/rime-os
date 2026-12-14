@@ -105,6 +105,9 @@ class VM:
                 "-device", "VGA", "-display", "none", "-no-reboot"]
         # No network unless the run asks for one (sunset-drive.py: the real payload download over user-mode NAT).
         cmd += ["-nic", getattr(a, "nic", "none")]
+        # Devices a driver adds for this boot (sunset-drive.py: a software TPM whose state carries over between boots).
+        if getattr(a, "vm_extra", None):
+            cmd += a.vm_extra(self)
         say(f"[{name}] qemu: {' '.join(cmd)}")
         self.p = subprocess.Popen(cmd, stdout=open(os.path.join(a.logs, f"{a.kind}-{name}.qemu.log"), "wb"),
                                   stderr=subprocess.STDOUT)
