@@ -36,6 +36,10 @@ Refuses, for every workflow given:
   - for nix-release.yml, a variant matrix that is not exactly the flake's variant set: a matrix other than
     MATRIX_FROM_FLAKE, fail-fast not false, no job evaluating VARIANT_NAMES, a variant name written in the workflow
     (outside comments), or a publish that can run without a job that merged every leg and ran `check-stage`;
+  - for nix-release.yml, release checks that can be left out (release_checks): the flake not evaluated in one matrix
+    of shards [1..N] by `eval-each.sh --shard ${{ matrix.shard }}/${{ strategy.job-total }}`, the shards not merged
+    (`eval-each.sh --merge`) by a job that needs them, release-unit, release-plan or rimed-cargo-test not built in an
+    unconditional step, or a check-stage job that does not need each of those jobs with result == 'success';
   - for nix-release.yml, a job building a release closure whose Nix does not trust Rime's cache through the cache gate
     (nix/release/cache_gate.py, §6.3 step 1): an unconditional `cache_gate.py ensure` step before the Nix install,
     extra-substituters "$RIME_CACHE_GATE" (a http://127.0.0.1:PORT URL in env:), fallback = false, >= 12 download
@@ -74,6 +78,11 @@ CONCURRENCY_RUNS = (("push", None), ("schedule", None), ("workflow_dispatch", "r
 VARIANT_NAMES = ".#legacyPackages.x86_64-linux.rime-release.names"
 MATRIX_FROM_FLAKE = "${{ fromJSON(needs.variants.outputs.matrix) }}"
 VARIANT_LITERAL_RE = re.compile(r"\bplain-[a-z]")
+# The release checks (release_checks): the flake evaluated in a matrix of shards and merged, and each check built.
+EVAL_EACH = "nix/ci/eval-each.sh"
+SHARD_ARG = "--shard ${{ matrix.shard }}/${{ strategy.job-total }}"
+MERGE_IF = "needs.changes.outputs.build == 'full'"
+RELEASE_CHECKS = ("release-unit", "release-plan", "rimed-cargo-test")
 
 
 MAIN_ONLY = "github.ref == 'refs/heads/main'"
@@ -496,6 +505,84 @@ def _needs(job):
     return [n] if isinstance(n, str) else list(n)
 
 
+def _runs_cmd(step, pattern):
+    return any(re.search(pattern, ln) for ln in _logical_lines(step.get("run", "")))
+
+
+def _shard_job(job):
+    """A job that evaluates one shard of the flake (eval-each.sh --shard): not a variant leg."""
+    return any(_runs_cmd(st, re.escape(EVAL_EACH) + r" --shard\b") for st in (job.get("steps") or []))
+
+
+def release_checks(jobs):
+    """Every flake output is evaluated and every release check is built before anything is assembled
+    (docs/nixos/updates-and-release.md §7), in jobs beside the matrix:
+      - ONE job evaluates the flake in shards: its matrix is exactly shard: [1..N], its step runs
+        `eval-each.sh --shard ${{ matrix.shard }}/${{ strategy.job-total }}` (N is the matrix's own size, so a shard
+        added or dropped cannot leave an output to nobody), unconditionally, without continue-on-error;
+      - ONE job needs it and merges the parts (`eval-each.sh --merge`, which refuses unless every output was evaluated
+        exactly once and OK), in a step with no if: other than MERGE_IF and no continue-on-error;
+      - each of RELEASE_CHECKS is built (`nix build ... .#checks.x86_64-linux.<name>`, not a dry run) in an
+        unconditional step of a job without continue-on-error;
+      - the job that merges every leg and runs check-stage needs every one of those jobs, and its if: has the exact
+        top-level term needs.<job>.result == 'success' for each (not success || skipped: a skipped check is not a
+        passed one)."""
+    bad = []
+    shard = [n for n, j in jobs.items() if _shard_job(j)]
+    if len(shard) != 1:
+        return [f"one job must evaluate the flake in shards ({EVAL_EACH} --shard), not {len(shard)}"]
+    sj = jobs[shard[0]]
+    m = (sj.get("strategy") or {}).get("matrix")
+    shards = m.get("shard") if isinstance(m, dict) and set(m) == {"shard"} else None
+    if not isinstance(shards, list) or not shards or shards != list(range(1, len(shards) + 1)):
+        bad.append(f"job {shard[0]}: its matrix must be exactly shard: [1..N], not {m!r}")
+    steps = [st for st in (sj.get("steps") or []) if _runs_cmd(st, re.escape(EVAL_EACH) + r" --shard\b")]
+    for st in steps:
+        if not any(re.search(re.escape(EVAL_EACH) + r" " + re.escape(SHARD_ARG) + r"(\s|$)", ln)
+                   for ln in _logical_lines(st.get("run", ""))):
+            bad.append(f"job {shard[0]}: run {EVAL_EACH} {SHARD_ARG} (N from the matrix, never written in)")
+        if not _unconditional(st):
+            bad.append(f"job {shard[0]}: its evaluation step is conditional or has continue-on-error")
+    if sj.get("continue-on-error"):
+        bad.append(f"job {shard[0]}: an evaluation shard may not continue on error")
+    merge = [(n, st) for n, j in jobs.items() for st in (j.get("steps") or [])
+             if _runs_cmd(st, re.escape(EVAL_EACH) + r" --merge\b")]
+    if len(merge) != 1:
+        bad.append(f"one step must merge the evaluation shards ({EVAL_EACH} --merge), not {len(merge)}")
+        merger = None
+    else:
+        merger, st = merge[0]
+        if shard[0] not in _needs(jobs[merger]):
+            bad.append(f"job {merger}: merges the shards without needing {shard[0]}")
+        if st.get("continue-on-error") or jobs[merger].get("continue-on-error") \
+                or ("if" in st and str(st["if"]).strip() != MERGE_IF):
+            bad.append(f"job {merger}: the merge step may only carry if: {MERGE_IF}, and never continue on error")
+    checkers = {}
+    for name in RELEASE_CHECKS:
+        target = f".#checks.x86_64-linux.{name}"
+        found = [n for n, j in jobs.items() if not j.get("continue-on-error")
+                 for st in (j.get("steps") or []) if _unconditional(st)
+                 and any("nix build" in ln and "--dry-run" not in ln and re.search(re.escape(target) + r"(\s|$)", ln)
+                         for ln in _logical_lines(st.get("run", "")))]
+        if not found:
+            bad.append(f"no unconditional step builds {target}")
+        checkers[name] = found
+    required = {shard[0]} | ({merger} if merger else set()) | {n for f in checkers.values() for n in f}
+    assemble = [n for n, j in jobs.items()
+                if any(_runs_cmd(st, r'rime-nix-release"? check-stage\b') for st in (j.get("steps") or []))]
+    if not assemble:
+        bad.append("no job runs check-stage, so nothing waits for the release checks")
+    for a in assemble:
+        e = _bare(jobs[a].get("if", ""))
+        terms = [_bare(t) for t in _top_level(e, "&&")] if e and _balanced(e) and len(_top_level(e, "||")) == 1 else []
+        for r in sorted(required):
+            if r not in _needs(jobs[a]):
+                bad.append(f"job {a}: must need {r} (a release check)")
+            if not any(re.fullmatch(rf"needs\.{re.escape(r)}\.result\s*==\s*'success'", t) for t in terms):
+                bad.append(f"job {a}: its if: must require needs.{r}.result == 'success'")
+    return bad
+
+
 def matrix_shape(text, jobs):
     """The release is every variant of the flake or nothing (docs/nixos/updates-and-release.md §7): one leg per name the
     flake lists, all of them run to the end, and publish only after a job that needs every leg merged them and ran
@@ -505,7 +592,7 @@ def matrix_shape(text, jobs):
     if not any(VARIANT_NAMES in ln and "nix eval" in ln and "--json" in ln
                for r in runs.values() for ln in _logical_lines(r)):
         bad.append(f"no job reads the variant set from the flake (nix eval --json {VARIANT_NAMES})")
-    legs = [n for n, j in jobs.items() if (j.get("strategy") or {}).get("matrix") is not None]
+    legs = [n for n, j in jobs.items() if (j.get("strategy") or {}).get("matrix") is not None and not _shard_job(j)]
     if not legs:
         bad.append("no job builds the variants as a matrix")
     for n in legs:
@@ -615,6 +702,7 @@ def check(path):
             bad.append("the build step must run checks.x86_64-linux.release-plan")
         bad += skip_safe(wf.get("jobs") or {})
         bad += matrix_shape(text, wf.get("jobs") or {})
+        bad += release_checks(wf.get("jobs") or {})
     for name, job in (wf.get("jobs") or {}).items():
         where = f"job {name}"
         steps = job.get("steps") or []

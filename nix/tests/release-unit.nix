@@ -474,7 +474,48 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
   wmutant "the merged stage never checked against the plan" \
     '"$t/tool/bin/rime-nix-release" check-stage --artifact "$t/artifact" --plan "$t/plan"' 'true'
   wmutant "assemble does not wait for every leg" \
-    'needs: [changes, variants, base, variant, checks]' 'needs: [changes, variants, base, checks]'
+    'needs: [changes, variants, base, variant, checks, checks-eval, checks-release, checks-rimed]' 'needs: [changes, variants, base, checks, checks-eval, checks-release, checks-rimed]'
+  # The release checks (check_workflow.release_checks): every output evaluated in shards and merged, every check built,
+  # and assemble waiting for each of those jobs to succeed.
+  wmutant "an evaluation shard dropped from the matrix" 'shard: [1, 2, 3, 4, 5, 6, 7, 8]' 'shard: [1, 2, 3, 4, 5, 6, 8]'
+  wmutant "the shard count written in" \
+    '--shard ''${{ matrix.shard }}/''${{ strategy.job-total }}' '--shard ''${{ matrix.shard }}/8'
+  wmutant "an evaluation shard allowed to fail" \
+    "    timeout-minutes: 40
+    strategy:" "    timeout-minutes: 40
+    continue-on-error: true
+    strategy:"
+  wmutant "the evaluation behind an if:" \
+    "      - name: Evaluate this shard's flake outputs, one process each
+        env:" "      - name: Evaluate this shard's flake outputs, one process each
+        if: runner.debug == '1'
+        env:"
+  wmutant "the shards never merged" \
+    'RIME_EVAL_OUT="$RUNNER_TEMP/drvs.tsv" nix/ci/eval-each.sh --merge' 'RIME_EVAL_OUT="$RUNNER_TEMP/drvs.tsv" true'
+  wmutant "the merge allowed to fail" \
+    "      - name: Every flake output evaluated exactly once, all OK (merge the shards)
+        if: needs.changes.outputs.build == 'full'" "      - name: Every flake output evaluated exactly once, all OK (merge the shards)
+        if: needs.changes.outputs.build == 'full'
+        continue-on-error: true"
+  wmutant "the merge before the shards" \
+    'needs: [changes, kernel-sign, variants, checks-eval, checks-release, checks-rimed]' \
+    'needs: [changes, kernel-sign, variants, checks-release, checks-rimed]'
+  wmutant "rimed's cargo test never run" '.#checks.x86_64-linux.rimed-cargo-test' '.#rimed'
+  wmutant "release-unit behind an if:" \
+    "      - name: release-unit and release-plan
+        env:" "      - name: release-unit and release-plan
+        if: runner.debug == '1'
+        env:"
+  wmutant "assemble does not wait for the evaluation shards" \
+    'needs: [changes, variants, base, variant, checks, checks-eval, checks-release, checks-rimed]' 'needs: [changes, variants, base, variant, checks, checks-release, checks-rimed]'
+  wmutant "assemble does not wait for rimed's cargo test" \
+    'needs: [changes, variants, base, variant, checks, checks-eval, checks-release, checks-rimed]' 'needs: [changes, variants, base, variant, checks, checks-eval, checks-release]'
+  wmutant "assemble runs after a skipped shard" \
+    "&& needs.checks-eval.result == 'success' && needs.checks-release.result == 'success'" \
+    "&& (needs.checks-eval.result == 'success' || needs.checks-eval.result == 'skipped') && needs.checks-release.result == 'success'"
+  wmutant "assemble runs after a failed release-unit" \
+    "&& needs.checks-eval.result == 'success' && needs.checks-release.result == 'success'" \
+    "&& needs.checks-eval.result == 'success' && needs.checks-release.result != 'cancelled'"
   wmutant "a self-hosted leg without the fork-PR guard" \
     "    runs-on: ubuntu-24.04
     if: >-
@@ -538,7 +579,7 @@ what = jobs["changes"]["steps"][0]["run"]
 assert "build=dry-run\n" in what and '[ "$REF" = refs/heads/main ] && build=full' in what, "build=full on main only"
 assert '[ "$action" = verify ] && build=full' in what and "refresh|promote) build=none" in what, "verify builds; refresh does not"
 # every job that builds or stages runs only when build=full (main, or a verify dispatch)
-for j in ("variants", "base", "variant", "assemble"):
+for j in ("variants", "base", "variant", "checks-eval", "checks-release", "checks-rimed", "assemble"):
     assert "needs.changes.outputs.build == 'full'" in jobs[j]["if"], f"job {j} is not build=full only"
 # publish and payload need main and action release: a verify dispatch publishes nothing
 for j in ("publish", "payload"):

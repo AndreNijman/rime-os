@@ -6,7 +6,8 @@
 #            the catalogue apps, and stages the Rime-built paths among them.
 #   variant  one hosted job per variant (the matrix): builds that variant's toplevel, substituting the base job's
 #            stage (signed on the leg by a key made there and thrown away), and stages only what the base did not.
-#   checks   beside the matrix: every flake output evaluated, release-unit, release-plan, rimed's cargo test.
+#   checks   beside the base job and the matrix, each in a job of its own: every flake output evaluated (a matrix of
+#            shards, merged by the checks job), release-unit and release-plan, rimed's cargo test.
 #   assemble merges the base and every leg into the one artifact (closure.json, split.json, the unsigned file://
 #            stage of Rime's paths) and checks it as publish will: every variant of the plan and nothing else. Then the
 #            deltas. All or nothing: it runs only when every leg succeeded, and the release has no partial form.
@@ -490,11 +491,156 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-  # Once per run, beside the matrix: every flake output evaluated, the release tool's tests, the plan check and rimed's
-  # cargo test. Off main, a push gets the dry-run proof here instead (header).
-  checks:
-    name: evaluate the flake and run the release checks
+  # Beside the base job and the matrix, in jobs of their own so that none waits for another: every flake output
+  # evaluated (checks-eval, a matrix of shards), the release tool's tests and the plan check (checks-release), and
+  # rimed's cargo test (checks-rimed). One runner ran them one after another in 66 min (run 49438613441: 27 min of
+  # evaluation, 15 min of release-unit, 21 min of rimed's cargo test), which made it the longest path of the release.
+  # checks merges the shards (eval-each.sh --merge: every output evaluated exactly once, all OK) and assemble needs
+  # every one of these jobs to have succeeded. check_workflow.py (release_checks) refuses a workflow where a shard,
+  # a check or one of those needs could be left out.
+  # Each shard evaluates its share of the flake's outputs, one evaluator per attribute (nix/ci/eval-each.sh, as nix.yml's
+  # eval shards): which share is a pure function of the outputs and N = this matrix's size, so adding or removing a
+  # shard cannot leave an output unevaluated, and the merge refuses a run where one is. Evaluation only: no free disk.
+  checks-eval:
+    name: evaluate the flake, shard ${{ matrix.shard }}
     needs: [changes, kernel-sign, variants]
+    runs-on: ubuntu-24.04
+    if: >-
+      always() && needs.changes.result == 'success' && needs.changes.outputs.build == 'full'
+      && needs.variants.result == 'success' && needs.variants.outputs.released != 'true'
+      && (needs.kernel-sign.result == 'success' || needs.kernel-sign.result == 'skipped')
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    permissions:
+      contents: read
+    timeout-minutes: 40
+    strategy:
+      # Every shard to the end, so one run names every broken output.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install Nix (pinned, hash-checked)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSLo nix.tar.xz "https://releases.nixos.org/nix/nix-$NIX_VERSION/nix-$NIX_VERSION-x86_64-linux.tar.xz"
+          echo "$NIX_TARBALL_SHA256  nix.tar.xz" | sha256sum -c -
+          tar -xf nix.tar.xz
+          ./nix-"$NIX_VERSION"-x86_64-linux/install --daemon --yes \
+            --nix-extra-conf-file <(printf 'experimental-features = nix-command flakes\n')
+          echo /nix/var/nix/profiles/default/bin >> "$GITHUB_PATH"
+      # Light outputs 4 at a time, each started only with 5 GB free; the ones in nix/ci/eval-heavy.txt alone after them
+      # (not nix flake check: 27.9 GB in one evaluator).
+      - name: Evaluate this shard's flake outputs, one process each
+        env:
+          SHELL_SHA: ${{ needs.changes.outputs.shell }}
+          RIME_EVAL_JOBS: "4"
+          RIME_EVAL_PART: ${{ runner.temp }}/eval-part
+        run: |
+          set -euo pipefail
+          o=(--override-input rime-shell "github:AndreNijman/rime-shell/$SHELL_SHA")
+          nix/ci/eval-each.sh --shard ${{ matrix.shard }}/${{ strategy.job-total }} . "${o[@]}"
+      # Only from a shard that succeeded: the merge in the checks job refuses a run with a part missing.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nix-release-eval-${{ matrix.shard }}-${{ needs.changes.outputs.os }}-${{ needs.changes.outputs.shell }}
+          path: ${{ runner.temp }}/eval-part
+          retention-days: 3
+          if-no-files-found: error
+          overwrite: true
+
+  # The release tool's unit tests, the workflow's security shape and their mutants (release-unit), and the release plan
+  # for the real variants (release-plan). Each evaluates the plan (~11 GB), so they run one after the other here.
+  checks-release:
+    name: the release tool's tests and the plan check
+    needs: [changes, kernel-sign, variants]
+    runs-on: ubuntu-24.04
+    if: >-
+      always() && needs.changes.result == 'success' && needs.changes.outputs.build == 'full'
+      && needs.variants.result == 'success' && needs.variants.outputs.released != 'true'
+      && (needs.kernel-sign.result == 'success' || needs.kernel-sign.result == 'skipped')
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    permissions:
+      contents: read
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      # Rime's cache through the gate, as the base job (see there).
+      - name: Rime's cache gate for the release checks
+        run: python3 nix/release/cache_gate.py ensure
+      - name: Install Nix (pinned, hash-checked; Rime's cache trusted)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSLo nix.tar.xz "https://releases.nixos.org/nix/nix-$NIX_VERSION/nix-$NIX_VERSION-x86_64-linux.tar.xz"
+          echo "$NIX_TARBALL_SHA256  nix.tar.xz" | sha256sum -c -
+          tar -xf nix.tar.xz
+          ./nix-"$NIX_VERSION"-x86_64-linux/install --daemon --yes \
+            --nix-extra-conf-file <(printf 'experimental-features = nix-command flakes\nmax-jobs = auto\nextra-substituters = %s\nextra-trusted-public-keys = %s\nfallback = false\ndownload-attempts = 12\n' "$RIME_CACHE_GATE" "$RIME_CACHE_PUBKEY")
+          echo /nix/var/nix/profiles/default/bin >> "$GITHUB_PATH"
+          curl -fsS --retry 5 "$CACHE_URL/nix-cache-info" >/dev/null
+      - name: release-unit and release-plan
+        env:
+          SHELL_SHA: ${{ needs.changes.outputs.shell }}
+        run: |
+          set -euo pipefail
+          o=(--override-input rime-shell "github:AndreNijman/rime-shell/$SHELL_SHA")
+          python3 nix/release/cache_gate.py retry --ensure -- nix build -L .#checks.x86_64-linux.release-unit
+          python3 nix/release/cache_gate.py retry --ensure -- nix build "${o[@]}" -L .#checks.x86_64-linux.release-plan
+
+  # rimed's cargo test. The toplevels' rimed is only compiled: its cargo test is this check (nix/pkgs/rimed.nix
+  # cargoTest), and a failing test stops the release before anything is published.
+  checks-rimed:
+    name: rimed's cargo test
+    needs: [changes, kernel-sign, variants]
+    runs-on: ubuntu-24.04
+    if: >-
+      always() && needs.changes.result == 'success' && needs.changes.outputs.build == 'full'
+      && needs.variants.result == 'success' && needs.variants.outputs.released != 'true'
+      && (needs.kernel-sign.result == 'success' || needs.kernel-sign.result == 'skipped')
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    permissions:
+      contents: read
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Allow user namespaces (rimed's cargo test)
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # Rime's cache through the gate, as the base job (see there).
+      - name: Rime's cache gate for rimed's cargo test
+        run: python3 nix/release/cache_gate.py ensure
+      - name: Install Nix (pinned, hash-checked; Rime's cache trusted)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSLo nix.tar.xz "https://releases.nixos.org/nix/nix-$NIX_VERSION/nix-$NIX_VERSION-x86_64-linux.tar.xz"
+          echo "$NIX_TARBALL_SHA256  nix.tar.xz" | sha256sum -c -
+          tar -xf nix.tar.xz
+          ./nix-"$NIX_VERSION"-x86_64-linux/install --daemon --yes \
+            --nix-extra-conf-file <(printf 'experimental-features = nix-command flakes\nmax-jobs = auto\nextra-substituters = %s\nextra-trusted-public-keys = %s\nfallback = false\ndownload-attempts = 12\n' "$RIME_CACHE_GATE" "$RIME_CACHE_PUBKEY")
+          echo /nix/var/nix/profiles/default/bin >> "$GITHUB_PATH"
+          curl -fsS --retry 5 "$CACHE_URL/nix-cache-info" >/dev/null
+      - name: rimed's cargo test
+        env:
+          SHELL_SHA: ${{ needs.changes.outputs.shell }}
+        run: |
+          set -euo pipefail
+          o=(--override-input rime-shell "github:AndreNijman/rime-shell/$SHELL_SHA")
+          python3 nix/release/cache_gate.py retry --ensure -- nix build "${o[@]}" -L .#checks.x86_64-linux.rimed-cargo-test
+          # TODO(handover): the VM tests (nix flake check) run here once the katana-nix runners have KVM to spare.
+
+  # On a full build: the shards merged (every flake output evaluated exactly once, all OK) and every check job of this
+  # run succeeded. Off main, a push gets the dry-run proof here instead (header), and the jobs above are skipped.
+  checks:
+    name: merge the evaluation shards, or off main the dry-run proof
+    needs: [changes, kernel-sign, variants, checks-eval, checks-release, checks-rimed]
     runs-on: ubuntu-24.04
     if: >-
       always() && needs.changes.result == 'success'
@@ -502,22 +648,18 @@ jobs:
       && (needs.variants.result == 'success' || needs.variants.result == 'skipped')
       && needs.variants.outputs.released != 'true'
       && (needs.kernel-sign.result == 'success' || needs.kernel-sign.result == 'skipped')
+      && (needs.checks-eval.result == 'success' || needs.checks-eval.result == 'skipped')
+      && (needs.checks-release.result == 'success' || needs.checks-release.result == 'skipped')
+      && (needs.checks-rimed.result == 'success' || needs.checks-rimed.result == 'skipped')
       && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     permissions:
       contents: read
-    timeout-minutes: 240
+    # The dry-run proof evaluates every output on this one runner (~27 min, run 49410005424); a merge takes minutes.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Free disk for the checks
-        if: needs.changes.outputs.build == 'full'
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
-            /usr/local/.ghcup /usr/share/swift /usr/local/share/boost
-          df -h / "$RUNNER_TEMP"
-      - name: Allow user namespaces (rimed's cargo test)
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       # Rime's cache through the gate, as the base job (see there).
       - name: Rime's cache gate for the checks
         run: python3 nix/release/cache_gate.py ensure
@@ -565,20 +707,33 @@ jobs:
             echo '~~~'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Evaluate every flake output and run the release checks
+      - name: Every check job of this run succeeded
+        if: needs.changes.outputs.build == 'full'
+        env:
+          EVAL_RESULT: ${{ needs.checks-eval.result }}
+          RELEASE_RESULT: ${{ needs.checks-release.result }}
+          RIMED_RESULT: ${{ needs.checks-rimed.result }}
+        run: |
+          rc=0
+          [ "$EVAL_RESULT" = success ] || { echo "::error::an evaluation shard did not succeed ($EVAL_RESULT)"; rc=1; }
+          [ "$RELEASE_RESULT" = success ] || { echo "::error::release-unit or release-plan did not succeed ($RELEASE_RESULT)"; rc=1; }
+          [ "$RIMED_RESULT" = success ] || { echo "::error::rimed's cargo test did not succeed ($RIMED_RESULT)"; rc=1; }
+          exit "$rc"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: needs.changes.outputs.build == 'full'
+        with:
+          pattern: nix-release-eval-*-${{ needs.changes.outputs.os }}-${{ needs.changes.outputs.shell }}
+          path: ${{ runner.temp }}/eval
+      # Refuses a shard that left no part, a part from another revision or other nix args, an output no shard (or two)
+      # evaluated, and an output without its drvPath and output path; never decided from a shard's exit status.
+      - name: Every flake output evaluated exactly once, all OK (merge the shards)
         if: needs.changes.outputs.build == 'full'
         env:
           SHELL_SHA: ${{ needs.changes.outputs.shell }}
         run: |
           set -euo pipefail
           o=(--override-input rime-shell "github:AndreNijman/rime-shell/$SHELL_SHA")
-          RIME_EVAL_JOBS=3 nix/ci/eval-each.sh . "${o[@]}"  # not nix flake check: 27.9 GB in one evaluator
-          python3 nix/release/cache_gate.py retry --ensure -- nix build -L .#checks.x86_64-linux.release-unit
-          python3 nix/release/cache_gate.py retry --ensure -- nix build "${o[@]}" -L .#checks.x86_64-linux.release-plan
-          # The toplevels' rimed is only compiled: its cargo test is this check (nix/pkgs/rimed.nix cargoTest), and a
-          # failing test stops the release here, before anything is published.
-          python3 nix/release/cache_gate.py retry --ensure -- nix build "${o[@]}" -L .#checks.x86_64-linux.rimed-cargo-test
-          # TODO(handover): the VM tests (nix flake check) run here once the katana-nix runners have KVM to spare.
+          RIME_EVAL_OUT="$RUNNER_TEMP/drvs.tsv" nix/ci/eval-each.sh --merge "$RUNNER_TEMP/eval" . "${o[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
 
   # Every stage into the one artifact publish takes: merge refuses a path two artifacts built differently, a variant
   # built twice and a Rime path nobody staged; check-stage is what publish checks before it uploads (every variant of
@@ -586,11 +741,13 @@ jobs:
   # deltas against the channel's previous release.
   assemble:
     name: merge every variant, check the stage as publish does, and make the deltas
-    needs: [changes, variants, base, variant, checks]
+    needs: [changes, variants, base, variant, checks, checks-eval, checks-release, checks-rimed]
     runs-on: ubuntu-24.04
     if: >-
       always() && needs.changes.result == 'success' && needs.variants.result == 'success'
       && needs.base.result == 'success' && needs.variant.result == 'success' && needs.checks.result == 'success'
+      && needs.checks-eval.result == 'success' && needs.checks-release.result == 'success'
+      && needs.checks-rimed.result == 'success'
       && needs.changes.outputs.build == 'full'
     permissions:
       contents: read
