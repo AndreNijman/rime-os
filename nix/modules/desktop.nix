@@ -34,6 +34,15 @@ let
       # A stale pid file must not name some other process.
       [ "$(cat /proc/"$pid"/comm 2>/dev/null)" = plymouthd ] || exit 0
       echo "<4>rime: plymouthd (pid $pid) did not answer $1 ($SERVICE_RESULT); stopping it so the boot goes on" > /dev/kmsg
+      # Where it is stuck, before the kill erases it: why plymouthd stops answering is still open
+      # (docs/nixos/open-items.md), it recurs about once in 370 hosted boots, and a hosted VM is gone once its job
+      # ends. Per thread: state, wait channel, the syscall it sits in, and its kernel stack. Bash builtins only.
+      for t in /proc/"$pid"/task/*; do
+        st=; while IFS= read -r l; do case $l in State:*) st=''${l#State:}; break ;; esac; done 2>/dev/null < "$t/status"
+        read -r wchan 2>/dev/null < "$t/wchan"; read -r sc 2>/dev/null < "$t/syscall"
+        echo "<4>rime: plymouthd thread ''${t##*/}: state=''${st//[[:space:]]/} wchan=''${wchan:-?} syscall=''${sc:-?}" > /dev/kmsg
+        while IFS= read -r l; do echo "<4>rime: plymouthd thread ''${t##*/} stack: $l" > /dev/kmsg; done 2>/dev/null < "$t/stack"
+      done
       kill -KILL "$pid" 2>/dev/null || true
     ''} %N";
   };
