@@ -19,7 +19,10 @@
 #                       `login` (greetd's stack) in every KDE system, and
 #                       COSMIC's system76-scheduler is off and its Initial Setup is Rime's build (it does not turn
 #                       the screen reader on, desktops.md §12.9);
-#                     - no desktop's app store (GNOME Software, Discover, COSMIC Store) is installed (D15).
+#                     - no desktop's app store (GNOME Software, Discover, COSMIC Store) is installed (D15);
+#                     - in every GNOME system, kimpanel is the build for its GNOME Shell and is enabled, and the dconf
+#                       defaults name Rime's wallpaper; in every COSMIC system, cosmic-bg's default entry names it
+#                       (desktops.md §12.12), with any other desktops on beside them.
 { pkgs, self }:
 let
   lib = pkgs.lib;
@@ -79,6 +82,12 @@ let
       greetd = c.services.greetd.enable;
       updateUnitRestartIfChanged = c.systemd.services.rime-update.restartIfChanged;
       updateUnitStopOnRemoval = c.systemd.services.rime-update.unitConfig.X-StopOnRemoval or true;
+      # GNOME's input-method panel and wallpaper, and COSMIC's wallpaper (nix/desktops; desktops.md §12.12): read
+      # here so they are known to hold with every other desktop on beside them.
+      dconfDefaults = lib.foldl' lib.recursiveUpdate { } (map (db: db.settings or { }) c.programs.dconf.profiles.user.databases);
+      kimpanels = map (p: d p.drvPath) (lib.filter (p: lib.hasPrefix "gnome-shell-extension-kimpanel" (p.name or "")) c.environment.systemPackages);
+      kimpanelForShell = d s.pkgs."gnome${lib.versions.major s.pkgs.gnome-shell.version}Extensions"."kimpanel@kde.org".drvPath;
+      cosmicBackgrounds = map (p: p.text or null) (lib.filter (p: (p.name or "") == "all") c.environment.systemPackages);
       otherDisplayManagers = lib.filter (x: x) [
         c.services.displayManager.gdm.enable
         c.services.displayManager.sddm.enable

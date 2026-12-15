@@ -17,6 +17,7 @@ def check(ok, what):
         print(f"FAIL: {what}")
 
 
+WALLPAPER = "/run/current-system/sw/share/backgrounds/rime/default.jpg"
 RIME_SESSIONS = {"hyprland", "niri", "rime-labwc", "rime-safe-graphics"}
 plain = variants["plain"]
 check(len(variants) == 4 * 2 ** len(inp["ids"]),
@@ -58,6 +59,19 @@ for name, v in sorted(variants.items()):
               f"({v['pushCondition']!r}, {v['pushDropin']!r})")
         check(v["kwalletrc"] is not None and "apiEnabled=false" in v["kwalletrc"],
               f"{name}: KWallet's Secret Service API is off ({v['kwalletrc']!r})")
+    if "gnome" in v["desktops"]:
+        check(v["kimpanels"] == [v["kimpanelForShell"]],
+              f"{name}: kimpanel is the build for this GNOME Shell, once ({v['kimpanels']})")
+        ext = v["dconfDefaults"].get("org/gnome/shell", {}).get("enabled-extensions", [])
+        check("kimpanel@kde.org" in ext, f"{name}: kimpanel is enabled ({ext})")
+        bg = v["dconfDefaults"].get("org/gnome/desktop/background", {})
+        lock = v["dconfDefaults"].get("org/gnome/desktop/screensaver", {})
+        check({bg.get("picture-uri"), bg.get("picture-uri-dark"), lock.get("picture-uri")} == {"file://" + WALLPAPER},
+              f"{name}: GNOME's desktop and lock screen default to Rime's wallpaper ({bg}, {lock})")
+    if "cosmic" in v["desktops"]:
+        texts = v["cosmicBackgrounds"]
+        check(len(texts) == 1 and f'source: Path("{WALLPAPER}")' in texts[0] and "filter_by_theme: true," in texts[0],
+              f"{name}: cosmic-bg's default entry is Rime's wallpaper, in a form cosmic-bg parses ({texts})")
     if "cosmic" in v["desktops"]:
         check(v["system76Scheduler"] is False, f"{name}: system76-scheduler is off")
         check("rime-cosmic-session" in v["sessionPackages"] and "cosmic-session" not in v["sessionPackages"],
