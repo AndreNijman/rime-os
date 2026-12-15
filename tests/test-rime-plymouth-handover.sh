@@ -14,7 +14,14 @@ daemon=""
 cleanup() { [ -n "$daemon" ] && kill "$daemon" 2>/dev/null; rm -rf "$T"; }
 trap cleanup EXIT
 
-mkdir -p "$T/bin" "$T/run/user/$(id -u)"
+mkdir -p "$T/bin" "$T/run/user/$(id -u)" "$T/sys/class/graphics/fb0" "$T/dev"
+# the kernel's console framebuffer, as fbdev describes it (bytes per row; columns,rows) and as plymouthd leaves it on a
+# boot where it drew into it: not one zero byte. fb_reset puts that frame back.
+printf '16\n' > "$T/sys/class/graphics/fb0/stride"
+printf '4,3\n' > "$T/sys/class/graphics/fb0/virtual_size"
+fb_reset() { head -c 48 /dev/zero | tr '\0' '\377' > "$T/dev/fb0"; }
+fb_zeros() { [ "$(wc -c < "$T/dev/fb0")" = 48 ] && [ "$(tr -d '\0' < "$T/dev/fb0" | wc -c)" = 0 ]; }
+fb_reset
 # the client: records its arguments; RIME_TEST_HANG makes it never answer
 cat > "$T/bin/plymouth" <<EOF
 #!/bin/sh
@@ -33,6 +40,7 @@ run() {
     : > "$T/asked"
     t0=$(date +%s%N)
     PATH="$T/bin:$PATH" RIME_PLYMOUTH_PIDFILE="$T/pid" RIME_USER_RUNTIME="$T/run/user" \
+        RIME_SYS_GRAPHICS="$T/sys/class/graphics" RIME_DEV="$T/dev" \
         sh "$S" "$@" > "$T/out" 2>&1; rc=$?
     t1=$(date +%s%N)
     echo "$rc $(( (t1 - t0) / 100000000 ))"
@@ -71,12 +79,41 @@ read -r rc el <<<"$(run quit "$me")"; wait $!
     && ok "quit waits for the greeter (${el}00 ms) and keeps the last frame (--retain-splash)" \
     || bad "quit: rc=$rc ${el}00 ms asked '$(cat "$T/asked")'"
 
+# d2. ...and then clears the kernel's console framebuffer, every byte of it and no more, so the splash's frame plymouthd
+#     may have drawn there does not come back when a compositor exits (a logout, a greeter restart).
+fb_zeros && ok "after the kept frame, the console framebuffer is cleared (48 bytes, all zero)" \
+         || bad "console framebuffer after quit: $(wc -c < "$T/dev/fb0") bytes, $(tr -d '\0' < "$T/dev/fb0" | wc -c) not zero"
+
 # e. a login screen that never draws: the splash ends without --retain-splash after the bound, and says so.
-rm -f "$marker"
+fb_reset; rm -f "$marker"
 read -r rc el <<<"$(RIME_HANDOVER_WAIT=1 run quit "$me")"
 [ "$rc" = 0 ] && [ "$(cat "$T/asked")" = "quit" ] && [ "$el" -ge 9 ] && [ "$el" -le 25 ] \
     && ok "no greeter frame within the bound: plain quit after ${el}00 ms" || bad "no greeter: rc=$rc ${el}00 ms asked '$(cat "$T/asked")'"
 grep -q 'did not draw within 1 s' "$T/out" && ok "...and says why" || bad "no reason given: $(cat "$T/out")"
+# e2. ...and leaves the console framebuffer alone: no compositor holds the display, the text console is what shows.
+[ "$(tr -d '\0' < "$T/dev/fb0" | wc -c)" = 48 ] && ok "...and the console framebuffer is left as it was" \
+                                                || bad "plain quit touched the console framebuffer"
+
+# e3. a framebuffer whose size cannot be read is left alone and the log says so; the handover still exits 0.
+printf '\n' > "$T/sys/class/graphics/fb0/stride"; fb_reset; : > "$marker"
+read -r rc el <<<"$(run quit "$me")"
+[ "$rc" = 0 ] && [ "$(tr -d '\0' < "$T/dev/fb0" | wc -c)" = 48 ] && grep -q 'fb0: no size to clear' "$T/out" \
+    && ok "a framebuffer with no size is left as it is, and logged" || bad "unsized framebuffer: rc=$rc $(cat "$T/out")"
+printf '16\n' > "$T/sys/class/graphics/fb0/stride"
+# e4. a framebuffer that cannot be written: logged, exit 0.
+fb_reset; chmod a-w "$T/dev/fb0"
+read -r rc el <<<"$(run quit "$me")"
+chmod u+w "$T/dev/fb0"
+if [ "$(id -u)" = 0 ]; then ok "(as root a read-only fixture is writable: e4 not meaningful)"
+else [ "$rc" = 0 ] && grep -q 'fb0 could not be cleared' "$T/out" && ok "a framebuffer that cannot be written is logged; exit 0" \
+                                                              || bad "unwritable framebuffer: rc=$rc $(cat "$T/out")"; fi
+# e5. a framebuffer sysfs names but /dev does not have: nothing is created in its place.
+mv "$T/dev/fb0" "$T/fb0.kept"
+read -r rc el <<<"$(run quit "$me")"
+[ "$rc" = 0 ] && [ ! -e "$T/dev/fb0" ] && grep -q 'fb0 is not there' "$T/out" \
+    && ok "a framebuffer with no device node is not created as a file" || bad "missing node: rc=$rc $(ls "$T/dev") $(cat "$T/out")"
+mv "$T/fb0.kept" "$T/dev/fb0"
+rm -f "$marker"
 
 # f. plymouthd goes away while quit waits: nothing more to do.
 ( sleep 0.4; kill "$daemon" ) &
@@ -148,6 +185,15 @@ stop_daemon
 if grep -q 'keeping its last frame\|let go of the display' "$T/out"; then bad "after a stopped plymouthd the log claims a handover: $(cat "$T/out")"
 else ok "a stopped plymouthd is logged as stopped, not as a kept frame"; fi
 grep -q 'stopping it' "$T/out" && ok "...and the log says it was stopped" || bad "no stop logged: $(cat "$T/out")"
+
+# g6. every override the helper reads is one it drops under PAM and as root: a new one added without that would let
+#     the greeter's uid steer a root-run helper (g5 shows it for RIME_PROC; this holds the list complete).
+read_vars="$(grep -o '\${RIME_[A-Z_]*:-' "$S" | tr -d '${:-' | sort -u | tr '\n' ' ')"
+dropped="$(grep -m1 '^    unset RIME_' "$S")"
+missing=""
+for v in $read_vars; do case " $dropped " in *" $v "*) ;; *) missing="$missing $v" ;; esac; done
+[ -n "$read_vars" ] && [ -z "$missing" ] && ok "every fixture override is dropped under PAM and as root ($(echo $read_vars | wc -w) names)" \
+                                         || bad "overrides read but not dropped:$missing (read: $read_vars)"
 
 # g4. forget: a "drawn" marker an earlier login screen left is removed before greetd starts the next one, so quit waits
 #     for this start's login screen instead of ending the splash on the old marker (greetd's ExecStartPre runs it).
