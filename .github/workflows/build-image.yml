@@ -529,8 +529,9 @@ jobs:
   # ── Job 1: Rust — fast gate on the rimed/rime workspace ───────────────────
   # rimed and rime are compiled INSIDE the base build, so a compile error used
   # to surface ~10 minutes into a container build with no test coverage at all
-  # (the workspace has 100+ tests and CI ran none of them). This job takes ~2
-  # min and blocks the base, so a broken CLI can never be published.
+  # (the workspace has 100+ tests and CI ran none of them). This job takes
+  # ~6 min and runs alongside the base build; the image job needs it, so a
+  # broken CLI can never be published.
   rust:
     runs-on: ubuntu-24.04
     if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.build_iso && !inputs.build_qcow2) }}
@@ -556,7 +557,8 @@ jobs:
       # so bwrap installs and then cannot create the namespace. Relaxed for the
       # ephemeral runner and PROVEN before any test runs, so a sandbox that
       # cannot start fails here, naming the reason, rather than later as five
-      # assertion failures that read like product defects.
+      # assertion failures that read like product defects. (The chain is now
+  # `image` needs `rust`; base builds regardless and is never published.)
       - name: Sandbox tooling the confinement assertions need
         run: |
           set -euo pipefail
@@ -593,10 +595,10 @@ jobs:
       # which is neither a login session nor a user service, so the daemon
       # cannot classify the connection at all and refuses before reaching the
       # behaviour under test. Six of `rime-agentd/tests/budget.rs`'s eight
-      # assertions fail that way, `cargo test` exits 101, and because `base`
-      # declares `needs: [changes, rust, core]` the failure SKIPS the whole
-      # image build — so this one missing wrapper is why no image can be built
-      # from any branch whose head is not already green here.
+      # assertions fail that way, `cargo test` exits 101, and because the
+      # image job needs `rust` the failure SKIPS publishing the image — so this
+      # one missing wrapper is why no image can be built from any branch whose
+      # head is not already green here.
       #
       # Measured rather than argued, on 2026-09-12, by reproducing the runner's
       # placement locally with a transient system-slice service running as the
@@ -1057,12 +1059,20 @@ jobs:
   # ── Job 3: base (thin) ────────────────────────────────────────────────────
   # Runs whenever core did not FAIL, so a base-only push (core skipped) still
   # builds, resolving the last-good core digest from GHCR.
+  #
+  # NOT gated on `rust`, which it used to be. The rust job (clippy + the
+  # workspace tests, 5.2-6.4 min on main 2026-12-15) ran FIRST and base waited
+  # for it, so every build spent those minutes doing nothing. Base now builds
+  # alongside it, and the gate moved to where it protects anything: the image
+  # job needs `rust` to have succeeded, and nothing a machine or another
+  # workflow resolves (`:base` included, see "Promote") moves before that job.
+  # This job writes only base-<sha>, which nothing tracks.
   base:
-    needs: [changes, rust, core]
+    needs: [changes, core]
     if: >-
       ${{
         always() && !cancelled()
-        && needs.rust.result == 'success'
+        && needs.changes.result == 'success'
         && needs.core.result != 'failure'
         && !(github.event_name == 'workflow_dispatch' && inputs.build_iso && !inputs.build_qcow2)
       }}
@@ -1480,12 +1490,13 @@ jobs:
 
           echo "base image verified"
 
-      # ── Push once, sending only what the registry lacks ─────────────────
-      # Two problems the old helper solved, both measured on run 30775672845:
-      # every image was uploaded TWICE (`podman push :x-<sha>` then `podman
-      # push :x`), so the friendly tag is an in-registry copy; and pushes fail
-      # transiently (run 30771778274 lost a green build to `502 Bad Gateway`
-      # eight minutes into the upload), so the push retries.
+      # ── Push the per-SHA tag only, sending only what the registry lacks ───
+      # base-<sha> is the one name this job writes. The friendly `:base` is
+      # moved by the image job's promotion step, after `rust` has passed and
+      # the image has been verified and signed: this job no longer waits for
+      # `rust`, so it must not move a floating name (see the job header).
+      # Pushes fail transiently (run 30771778274 lost a green build to `502 Bad
+      # Gateway` eight minutes into the upload), so the push retries.
       #
       # files/scripts/push-image compresses once into a local OCI layout with
       # this runner's podman, exactly as the direct `podman push` did, and
@@ -1534,20 +1545,6 @@ jobs:
         run: |
           cosign sign --yes "$IMAGE@${{ steps.push.outputs.digest }}"
 
-      # A build is not a release. base-<sha> above is pushed from any ref; the
-      # friendly name is what other workflows resolve, so only main moves it
-      # (see PUBLISH at the top). skopeo, not another push: same repository,
-      # so every blob is present and this is a manifest write.
-      - name: Move :base
-        if: ${{ env.PUBLISH == 'true' }}
-        run: |
-          set -euo pipefail
-          export REGISTRY_AUTH_FILE="$RUNNER_TEMP/skopeo-auth.json"
-          [ -f "$REGISTRY_AUTH_FILE" ] || echo '{}' > "$REGISTRY_AUTH_FILE"
-          skopeo copy --retry-times 3 \
-            --src-creds "$GHCR_USER:$GHCR_TOKEN" --dest-creds "$GHCR_USER:$GHCR_TOKEN" \
-            "docker://$IMAGE@${{ steps.push.outputs.digest }}" "docker://$IMAGE:$TAG_BASE"
-
   # ── Job 4: flavors ────────────────────────────────────────────────────────
   # ── Job 4: THE image ──────────────────────────────────────────────────────
   # Was a three-leg matrix (daily / gaming-mesa / gaming-nvidia). There is one
@@ -1555,10 +1552,15 @@ jobs:
   # digest as tags in the promotion step below.
   image:
     # changes: for the release ID (Containerfile.rime bakes it).
-    needs: [changes, base]
+    # rust: the workspace's clippy and tests. Base no longer waits for them, so
+    # this is the gate: nothing is published unless they passed. It must be
+    # spelled out in `if:` as well, because `always()` would otherwise run this
+    # job after a red `rust`.
+    needs: [changes, rust, base]
     if: >-
       ${{
         always() && !cancelled()
+        && needs.rust.result == 'success'
         && needs.base.result == 'success'
         && !(github.event_name == 'workflow_dispatch' && inputs.build_iso && !inputs.build_qcow2)
       }}
@@ -2392,8 +2394,14 @@ jobs:
       #       (release-shell.yml builds Containerfile.release FROM a platform tag,
       #       and its own dispatch still offers the three flavor names).
       #   daily-<sha>                    consumed by the qcow2 job.
+      #   base                           the base this image was built FROM.
+      #       Moved here rather than in the base job, which no longer waits
+      #       for `rust`: a floating name moves only once the whole build has
+      #       passed.
       - name: Promote to every published tag
         if: ${{ steps.push.outputs.digest != '' }}
+        env:
+          BASE_DIGEST: ${{ needs.base.outputs.digest }}
         run: |
           set -euo pipefail
           export REGISTRY_AUTH_FILE="$RUNNER_TEMP/skopeo-auth.json"
@@ -2415,7 +2423,7 @@ jobs:
           done
           if [ "${PUBLISH:-false}" != "true" ]; then
             echo "not publishing from ${GITHUB_REF:-unknown}: per-SHA tags written;"
-            echo "  :apex :rime :daily :gaming-mesa :gaming-nvidia :platform-* :edge NOT moved."  # rime-rename: keep
+            echo "  :apex :rime :daily :gaming-mesa :gaming-nvidia :platform-* :edge :base NOT moved."  # rime-rename: keep
             echo "  This build is complete; it is simply not a release."
             exit 0
           fi
@@ -2426,6 +2434,10 @@ jobs:
             promote "platform-$f-${{ github.sha }}"
             promote "platform-$f"
           done
+          [[ "$BASE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] \
+            || { echo "::error::no base digest from the base job ('$BASE_DIGEST'); :$TAG_BASE not moved"; exit 1; }
+          skopeo copy --retry-times 3 --src-creds "$creds" --dest-creds "$creds" \
+            "docker://$IMAGE@$BASE_DIGEST" "docker://$IMAGE:$TAG_BASE"
           # The rechunk plan first: if a flavor move then fails, the next build
           # still finds the plan of whatever :rime resolves to by its rev.
           skopeo copy --retry-times 3 --src-creds "$creds" --dest-creds "$creds" \
@@ -2453,6 +2465,8 @@ jobs:
       # proves skopeo exited zero.
       - name: Assert every published tag resolves to this digest
         if: ${{ steps.push.outputs.digest != '' }}
+        env:
+          BASE_DIGEST: ${{ needs.base.outputs.digest }}
         run: |
           set -euo pipefail
           command -v skopeo >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq skopeo; }
@@ -2481,6 +2495,16 @@ jobs:
               fail=1
             fi
           done
+          # :base names the base this image was built FROM, not the image.
+          if [ "${PUBLISH:-false}" = "true" ]; then
+            got="$(skopeo inspect --creds "$creds" --format '{{.Digest}}' "docker://$IMAGE:$TAG_BASE" 2>/dev/null || echo MISSING)"
+            if [ "$got" = "$BASE_DIGEST" ]; then
+              echo "  ok   :$TAG_BASE -> $got"
+            else
+              echo "::error::tag :$TAG_BASE resolves to '$got', expected the base this image was built from, '$BASE_DIGEST'"
+              fail=1
+            fi
+          fi
           [ "$fail" = 0 ] || exit 1
 
       # The rebrand, APEX to Rime OS (2026-09-28), the second half. Release A (rime-rename: keep)
