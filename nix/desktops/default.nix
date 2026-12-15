@@ -119,7 +119,7 @@ in
 {
   gnome = {
     title = "GNOME";
-    summary = "the GNOME 50 desktop (GNOME Shell, Files, Settings), at the login screen beside Rime's sessions";
+    summary = "The GNOME 50 desktop (GNOME Shell, Files, Settings), at the login screen beside Rime's sessions";
     aliases = [ ];
     sessions = pkgs: [ (gnomeSession pkgs) ];
     sessionIds = [ "gnome" ];
@@ -173,7 +173,7 @@ in
 
   kde = {
     title = "KDE Plasma";
-    summary = "the KDE Plasma 6 desktop, at the login screen beside Rime's sessions";
+    summary = "The KDE Plasma 6 desktop, at the login screen beside Rime's sessions";
     aliases = [ "plasma" ];
     sessions = pkgs: [ (plasmaSession pkgs) ];
     sessionIds = [ "plasma" ];
@@ -209,6 +209,22 @@ in
           overrideStrategy = "asDropin";
           unitConfig.ConditionEnvironment = "XDG_CURRENT_DESKTOP=KDE";
         };
+        # No file-content indexing until the user asks for it (desktops.md §12.14). Baloo indexed the whole home at
+        # the first Plasma login (measured on a laptop: 809,481 files, a 548 MB index after 4 minutes, its two
+        # processes at 728 and 604 MB RSS). kde-baloo.service starts only when this key is true
+        # (kde-systemd-start-condition "baloofilerc:Basic Settings:Indexing-Enabled:true"); System Settings > Search
+        # > File Search writes the user's own ~/.config/baloofilerc, which wins over this default.
+        environment.etc."xdg/baloofilerc".text = ''
+          [Basic Settings]
+          Indexing-Enabled=false
+        '';
+        # Merkuro's contact widget started Akonadi at every Plasma login. nixpkgs' plasma6 turns programs.kde-pim on
+        # (mkDefault), which installs Merkuro; its contact widget is a system tray item (X-Plasma-NotificationArea),
+        # so Plasma's tray loads it, and it starts Akonadi with its own MariaDB (measured in the VM: plasmashell had
+        # the widget and Akonadi's libraries mapped, then 17 processes, 1.3 GB RSS and most of the first minute's
+        # journal warnings). Without Merkuro nothing started Akonadi in three minutes, nor did a KRunner search.
+        # KMail, Kontact and Akonadi stay installed; opening one of them starts Akonadi.
+        programs.kde-pim.merkuro = false;
         # Folders in Dolphin, as plasma-desktop's own kde-mimeapps.list says. That list sits in the system profile's
         # share/applications, a data dir, and nixpkgs' GNOME module puts a plain mimeapps.list naming Nautilus on every
         # session's XDG_DATA_DIRS, ahead of it: with GNOME installed too, xdg-mime and GLib (which read each data dir's
@@ -223,7 +239,7 @@ in
 
   cosmic = {
     title = "COSMIC";
-    summary = "the COSMIC desktop from System76, at the login screen beside Rime's sessions";
+    summary = "The COSMIC desktop from System76, at the login screen beside Rime's sessions";
     aliases = [ ];
     # COSMIC's own entry with its Exec wrapped: the wrapper exports the Qt platform theme COSMIC's module would set
     # globally (below), so it reaches COSMIC's session and nobody else's.
