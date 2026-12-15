@@ -259,7 +259,8 @@ run_check
 grep -qx 'move_state=moves' "$W/run/state" && grep -qx 'move_until=2027-01-14' "$W/run/state" \
     && grep -qx 'state=none' "$W/run/state" && ok "a pending move is written next to the bootc answer" || bad "moves keys" "$(cat "$W/run/state")"
 run_notice
-grep -q 'The next update moves this computer to Rime OS on NixOS' "$W/notified" && grep -q '4.5 GB' "$W/notified" \
+grep -q 'The next update moves this computer to Rime OS on NixOS, if it can' "$W/notified" && grep -q '4.5 GB' "$W/notified" \
+    && grep -q 'first checks that this computer can move' "$W/notified" \
     && grep -q 'restart' "$W/notified" && ok "the notice names the move, its size and the restart before it happens" \
     || bad "moves notice" "$(cat "$W/notified" 2>/dev/null)"
 run_notice

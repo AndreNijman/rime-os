@@ -77,8 +77,8 @@ move() {
     done < "$STATE"
     case "$ms" in
         moves)
-            title="The next update moves this computer to Rime OS on NixOS"
-            body="Run: sudo rime update. It downloads about 4.5 GB, then asks for a restart. Your files, accounts, Wi-Fi and settings come with it; this system stays in the boot menu until the new one has started well." ;;
+            title="The next update moves this computer to Rime OS on NixOS, if it can"
+            body="Run: sudo rime update. It first checks that this computer can move; then it downloads about 4.5 GB and asks for a restart. Your files, accounts, Wi-Fi and settings come with it; this system stays in the boot menu until the new one has started well." ;;
         refused|failed)
             title="This computer is not moving to Rime OS on NixOS"
             body="${mt:-The move did not run}. What to do: ${mf:-run sudo rime migrate check --explain}."

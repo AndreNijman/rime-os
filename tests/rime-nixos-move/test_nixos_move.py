@@ -777,7 +777,7 @@ class Download(Base):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertEqual(self.m.main(["status"]), self.m.EXIT_MOVED)
-        self.assertIn("moves this computer to Rime OS on NixOS", out.getvalue())
+        self.assertIn("checks this computer and, if nothing stops it, moves it to Rime OS on NixOS", out.getvalue())
         self.assertEqual(self.reg.calls, [])
         self.assertEqual(self.bridge_calls(), [])
 

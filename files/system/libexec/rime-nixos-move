@@ -530,8 +530,10 @@ def move_state():
         return no("failed", "start-interrupted", "the move stopped without finishing and was rolled back")
     if att.get("payload") == ref and att.get("result") == "refused":
         return no("refused", att.get("name") or "refused", str(att.get("text") or ""))
-    return {"state": "moves", "text": "the next `sudo rime update` moves this computer to Rime OS on NixOS (a "
-            "download of about 4.5 GB, then a restart)", "until": until, "payload": ref}
+    # Not yet checked: `rime-migrate check` runs only inside `run`, so this says what the update tries, not that
+    # this computer can move.
+    return {"state": "moves", "text": "the next `sudo rime update` checks this computer and, if nothing stops it, "
+            "moves it to Rime OS on NixOS (a download of about 4.5 GB, then a restart)", "until": until, "payload": ref}
 
 
 def cmd_status_json():
@@ -572,8 +574,8 @@ def cmd_status():
               f"refused: [{att.get('name')}] {att.get('text')}. What to do: {explain_refusal(att.get('name') or '')}. "
               f"{until_line(gate_until())}")
         return EXIT_MOVED
-    print("the next `sudo rime update` moves this computer to Rime OS on NixOS (a download of about 4.5 GB, then "
-          "a restart)")
+    print("the next `sudo rime update` checks this computer and, if nothing stops it, moves it to Rime OS on NixOS "
+          "(a download of about 4.5 GB, then a restart)")
     return EXIT_MOVED
 
 

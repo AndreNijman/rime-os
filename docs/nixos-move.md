@@ -328,8 +328,11 @@ lines, and it does so even when the registry cannot be reached. The user's
 update notice then shows it once per answer:
 
 - While the move is pending, the notice says that the next
-  `sudo rime update` moves the computer to Rime OS on NixOS, downloads about
-  4.5 GB and then asks for a restart. This happens before the move runs.
+  `sudo rime update` first checks the computer, then, if it can move, moves it
+  to Rime OS on NixOS: it downloads about 4.5 GB and then asks for a restart.
+  This notice comes before the move runs. It does not promise the move: the
+  check runs only inside `rime update`. Until a machine has been refused once,
+  the notice cannot know that it will be.
 - After a refusal or a failure, it gives the reason, what to do, and the last
   day of security updates.
 
