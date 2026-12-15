@@ -1159,19 +1159,24 @@ building Akonadi into its Flatpak was read from its manifest, not run.
   installs for the next restart."). The desktop's own line comes last, because Settings → Desktops shows the line it
   recognises: "KDE Plasma is removed at the next restart; until then it stays at the login screen." The rime-shell
   page reads both the old wording and this one.
-- When the system profile, the system the next restart boots, is a newer release than the one running,
-  `rime install|remove <desktop>` changes nothing. It says that the newer release's `rime` decides, and asks for a
-  restart first (`restart_first`, desktop.rs). The `rime` that runs is the running release's, so this protects only
-  machines whose running release already has it. The refusal also says how to stay on the running release instead:
-  `sudo rime update --pin <running release>` (generations.rs `hold`) makes the newest generation of that release the
-  boot default and holds updates until `--unpin`; after that nothing newer waits and the desktop change goes ahead.
-  `sudo rime rollback` is not the way: it boots the newest generation older than the one running, so someone who
-  started an older generation from the boot menu on purpose would go one further back.
-- The same question, "what does the next restart boot?", decides whether the same-release install runs at all
-  (`install_from`, update.rs). It used to compare the running release with the newest release ever installed (the
-  high-water mark), which `rime rollback` never lowers: on a rolled-back machine `rime install gnome` installed
-  nothing, exited 0 and said "release R is installed for the next restart; restart into it", which was false. It now
-  installs the running release with GNOME.
+- On a machine running an older release than the newest it has installed (the high-water mark: a newer release
+  waits for the restart, the machine was rolled back, or an older generation was started from the boot menu),
+  `rime install|remove <desktop>` changes nothing and exits 1 (`newest_first`, desktop.rs, asked before the switch
+  file is written). It says: "this machine is running R1, older than the newest release it has installed (R2).
+  Desktops can only be added or removed on the newest installed release: restart into R2, or run `sudo rime update`
+  (and restart if it asks), then run `sudo rime install gnome` again. Nothing was changed." The reason is the
+  downgrade guard (update.rs `os_step_from`, step 6): it installs nothing older than the high-water mark, the running
+  release included, so before this refusal `rime install gnome` on such a machine switched GNOME on, installed nothing,
+  exited 0 and said "selected for this machine … `sudo rime update` installs the system that carries it", and a
+  rolled-back machine could not change desktops at all. That is still true: the refusal only says so before writing
+  anything. Lifting it needs a deliberate change to the downgrade guard (a same-release exemption), not an exception
+  here. `checks.update-e2e` runs both verbs on its rolled-back client and checks exit 1, no switch file, the same
+  profile and the same generations. The `rime` that runs is the running release's, so the refusal protects only
+  machines whose running release already has it.
+- An earlier version of this branch compared against the system profile instead (`newer_staged`), suggested
+  `sudo rime update --pin <running release>` as a way to stay on an older release, and let the same-release install
+  run on a rolled-back machine. Review found that the downgrade guard then refused it anyway, and that `--pin` added a
+  hold (no OS updates, security fixes included) without making the change possible. Both were removed.
 - Every line that ends a desktop install or removal is pinned, as printed and with its exit status, in
   `rimed/rime/tests/fixtures/desktop-outcomes.tsv` (`every_desktop_outcome_line_is_the_one_settings_parses`).
   rime-shell keeps the same file at `tests/fixtures/desktops/outcomes.tsv` and checks that Settings → Desktops shows
