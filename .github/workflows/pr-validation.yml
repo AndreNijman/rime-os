@@ -1299,6 +1299,15 @@ jobs:
     defaults:
       run:
         working-directory: rimed
+    # Measured on run 49644880196: restoring this cache (3.3 GB, all of it
+    # rimed/target) took 97 s, most of it debug info no assertion reads and
+    # incremental state a fresh checkout cannot reuse. Line tables keep every
+    # file:line a panic or a backtrace prints; incremental compilation only
+    # ever pays off on the machine that made it. Both jobs that share the
+    # cache set the same two, or neither could reuse the other's artifacts.
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -1306,8 +1315,11 @@ jobs:
         uses: ./.github/actions/apt-ubuntu-only
 
       - name: Toolchain
+        id: toolchain
         if: ${{ !cancelled() }}
-        run: rustup component add clippy
+        run: |
+          rustup component add clippy
+          echo "rustc=$(rustc -V | tr -c 'A-Za-z0-9.\n' '-')" >> "$GITHUB_OUTPUT"
 
       # bubblewrap is not on the GitHub runner, and six assertions in
       # rime/tests/mcp_sidecar_live.rs depend on it: they confine a real MCP
@@ -1343,6 +1355,11 @@ jobs:
             || { echo "FATAL: bwrap cannot create a user namespace on this runner"; exit 1; }
           echo "bwrap can create a user namespace"
 
+      # The key names the compiler as well as the lock file. It used to name
+      # only Cargo.lock, so after the runner image moved to a newer rustc every
+      # run restored an exact hit full of artifacts that rustc no longer
+      # accepts, rebuilt them all, and saved nothing (an exact hit is never
+      # saved again) until Cargo.lock happened to change.
       - name: Cache Cargo
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -1350,8 +1367,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             rimed/target
-          key: cargo-${{ runner.os }}-${{ hashFiles('rimed/Cargo.lock') }}
-          restore-keys: cargo-${{ runner.os }}-
+          key: cargo-v2-${{ runner.os }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('rimed/Cargo.lock') }}
+          restore-keys: cargo-v2-${{ runner.os }}-${{ steps.toolchain.outputs.rustc }}-
 
       - name: Clippy
         if: ${{ !cancelled() }}
@@ -1425,6 +1442,96 @@ jobs:
               echo "::error::a_non_local_caller_is_refused_a_grant_before_polkit_is_asked did not run; has it been renamed?"
               exit 1
           }
+
+  # ── Rust validation, split in two ─────────────────────────────────────────
+  #
+  # Measured on run 49644880196, `rust` was the second-longest job (9.6 min)
+  # and the pole whenever the greeter shard was not: 3.9 min of clippy, the CLI
+  # and `cargo test`, then 3.6 min of forty-odd shell suites that drive the
+  # built `rime`, one after another. The suites read nothing `cargo test`
+  # built: the only binaries they name under target/ are `rime` and
+  # `rime-aid` (grep over every tests/ script these steps run), each built by
+  # the step that runs it or by the CLI build below, and `rimed`, which the
+  # UI boost step builds itself. None runs inside the login session the Tests
+  # step makes. So they run here, beside it, on the same cache and the same
+  # build settings, after re-establishing the two things they inherited from
+  # the top of `rust`: bubblewrap with the userns knob cleared, and a `rime`
+  # built from this commit rather than whatever the restored cache holds.
+  #
+  # This job only RESTORES the cache: `rust` is the one that saves it, so the
+  # two never race to write one key with different contents.
+  rust-suites:
+    name: Rust validation — CLI suites
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: rimed
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Only Ubuntu's own apt sources (a third-party source's 403 fails apt-get update)
+        uses: ./.github/actions/apt-ubuntu-only
+
+      - name: Toolchain
+        id: toolchain
+        if: ${{ !cancelled() }}
+        run: echo "rustc=$(rustc -V | tr -c 'A-Za-z0-9.\n' '-')" >> "$GITHUB_OUTPUT"
+
+      # bubblewrap is not on the GitHub runner, and six assertions in
+      # rime/tests/mcp_sidecar_live.rs depend on it: they confine a real MCP
+      # server and then check that the confinement actually holds — no network
+      # where none was asked for, no reach into the agent's HOME, no inherited
+      # variables, the broker socket opened only on request. Without bwrap each
+      # one fails on `rime mcp run: this MCP server cannot be confined`.
+      #
+      # Installed rather than skipped, deliberately. The alternative pattern in
+      # this repository is to skip when a tool is missing, and that is right for
+      # a suite needing a compositor or a GPU — but these six are the assertions
+      # that the sandbox IS a sandbox, and a security boundary that quietly does
+      # not get checked in CI is the one you least want quiet. This file already
+      # records four occasions where something skipped and the workflow passed.
+      - name: Sandbox tooling the confinement assertions need
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap
+          command -v bwrap
+          bwrap --version
+          # Ubuntu 24.04 ships kernel.apparmor_restrict_unprivileged_userns=1,
+          # which denies an unprivileged user namespace — so bwrap installs
+          # fine and then fails with "setting up uid map: Permission denied"
+          # and "loopback: Failed RTM_NEWADDR". The runner is ephemeral and
+          # unshared, so relaxing it here affects nothing else.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # Proven, not assumed: a sandbox that cannot start must fail HERE,
+          # naming the reason, rather than three steps later as five confusing
+          # assertion failures about MCP servers.
+          bwrap --dev-bind / / --unshare-net --unshare-user true \
+            || { echo "FATAL: bwrap cannot create a user namespace on this runner"; exit 1; }
+          echo "bwrap can create a user namespace"
+
+      - name: Restore the Cargo cache `rust` saves
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rimed/target
+          key: cargo-v2-${{ runner.os }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('rimed/Cargo.lock') }}
+          restore-keys: cargo-v2-${{ runner.os }}-${{ steps.toolchain.outputs.rustc }}-
+
+      # The restored target/ holds a `rime` from whichever commit saved the
+      # cache; the suites below that run target/debug/rime without building it
+      # must find this commit's.
+      - name: Build the rime CLI the suites drive
+        if: ${{ !cancelled() }}
+        run: cargo build --locked -p rime
 
       # §10's blueprint suite drives the COMPILED binary, so it belongs here
       # rather than in the `engine` job: this is where the toolchain and the
@@ -5638,6 +5745,7 @@ jobs:
       - static-windows
       - static-chaos
       - rust
+      - rust-suites
       - installer
       - installer-ui
       - installer-a11y
