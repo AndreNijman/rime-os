@@ -160,10 +160,21 @@ pub fn restart_first(staged: Option<(String, String)>, verb: &str, name: &str) -
 }
 
 pub fn install(cat: &Catalogue, name: &str, feature: &str) -> Result<(), String> {
+    install_with(cat, name, feature, super::update::newer_staged_here)
+}
+
+/// `install`, with the question "does a newer release wait for the restart?" passed in, so a test can answer it.
+fn install_with(
+    cat: &Catalogue,
+    name: &str,
+    feature: &str,
+    staged: impl FnOnce() -> Option<(String, String)>,
+) -> Result<(), String> {
+    // First: nothing below may run under the rules of a release the machine is leaving.
+    restart_first(staged(), "install", name)?;
     if crate::ops::effective_uid() != Some(0) {
         return Err(format!("installing a desktop changes the system: `sudo rime install {name}`"));
     }
-    restart_first(super::update::newer_staged_here(), "install", name)?;
     let on = variant::switched_on(Some(cat));
     let f = check_install(cat, feature, &base(), &on, variant::fs_size("/nix/store"))?;
     let path = Path::new(&f.switch);
@@ -204,11 +215,21 @@ pub fn install_message(title: &str, switch: &Path, done: &SameRelease, left_out:
 }
 
 pub fn remove(cat: &Catalogue, name: &str, feature: &str) -> Result<(), String> {
+    remove_with(cat, name, feature, super::update::newer_staged_here)
+}
+
+/// `remove`, with the newer-release question passed in (install_with).
+fn remove_with(
+    cat: &Catalogue,
+    name: &str,
+    feature: &str,
+    staged: impl FnOnce() -> Option<(String, String)>,
+) -> Result<(), String> {
+    restart_first(staged(), "remove", name)?;
     if crate::ops::effective_uid() != Some(0) {
         return Err(format!("removing a desktop changes the system: `sudo rime remove {name}`"));
     }
     let f = cat.features.get(feature).ok_or_else(|| format!("the catalogue describes no feature '{feature}'"))?;
-    restart_first(super::update::newer_staged_here(), "remove", name)?;
     let path = Path::new(&f.switch);
     // Every name for this desktop goes: the desktop is one switch, whichever alias put it there.
     write_list(path, &[], true)?;
@@ -324,6 +345,14 @@ mod tests {
         assert!(why.contains("`sudo rime update --pin 2026.12.14.3` makes it the system the next restart boots"), "{why}");
         assert!(why.ends_with("Nothing was changed."), "{why}");
         assert!(restart_first(staged(), "remove", "plasma").unwrap_err().contains("`sudo rime remove plasma`"));
+        // The wiring: install and remove ask first, before anything else (the uid check, the catalogue, a switch).
+        let c = cat();
+        for (verb, got) in [("install", install_with(&c, "gnome", "gnome", staged)),
+                            ("remove", remove_with(&c, "gnome", "gnome", staged))] {
+            let e = got.unwrap_err();
+            assert!(e.starts_with("release 2026.12.15.10 is installed for the next restart"), "{verb}: {e}");
+            assert!(e.contains(&format!("`sudo rime {verb} gnome`")), "{verb}: {e}");
+        }
     }
 
     #[test]
