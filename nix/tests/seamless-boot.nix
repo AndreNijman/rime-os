@@ -32,10 +32,11 @@
 #                 screen is black (what the console framebuffer holds), and the login screen starts as it did before
 #                 the splash was carried over, black from the compositor and then the login screen at full
 #                 brightness, with no splash and no fade in between. One kind of sample is let through there, at most
-#                 two of them and only at an edge of the gap: one QEMU read while bochs was copying a frame into the
-#                 buffer it displays, whose every lit pixel is lit the same in the login screen on that side of the
-#                 gap. The test proves the rule on two made-up frames: half the login screen on black passes, a band
-#                 of console pixels does not.
+#                 two of them and only at an edge of the gap: one whose every lit pixel is lit the same in the login
+#                 screen on that side of the gap (a QEMU read while bochs was copying a frame into the buffer it
+#                 displays, or a first frame with only part of the login screen in it). The test proves the rule on
+#                 two made-up frames: half the settled login screen on black passes, a band of console pixels does
+#                 not.
 # seamless-boot-luks  An encrypted volume the initrd must open. The passphrase prompt is on the screen within 3 s of
 #                 plymouthd starting (on simpledrm: no GPU driver in the initrd), and the passphrase typed at it opens
 #                 the volume. Before UseSimpledrm, plymouthd ignored simpledrm for its DeviceTimeout (8 s) and the
@@ -420,6 +421,9 @@ let
           machine.wait_until_succeeds("test -e /run/user/$(id -u greetd)/rime-greet-drawn", timeout=120)
           time.sleep(5)
           stop.set(); th.join(); hold.clear()
+          # the login screen as it stays, read once it has been up for 5 s
+          machine.send_monitor_command(f"screendump {os.path.join(shots, 'settled.ppm')}")
+          settled = Image.open(os.path.join(shots, "settled.ppm")).convert("RGB")
           # on the guest's clock, as above
           t_sway2 = float(machine.succeed("awk -v t=$(getconf CLK_TCK) '{printf \"%.2f\", $22/t}' /proc/$(pgrep -n -u greetd -x sway)/stat"))
           every = [(t - off, c, float(d.split()[0].split("=")[1])) for t, c, d in frames]
@@ -440,13 +444,15 @@ let
           back = next((i for i in range(gone, len(every)) if every[i][1] == "greeter"), None)
           assert back is not None, "no login screen after the restart"
           between = every[gone:back]
-          print(f"between the login screens: {len(between)} samples, {every[gone][0]:.2f} to {every[back][0]:.2f}")
+          print(f"between the login screens: {len(between)} samples, {every[gone][0]:.2f} to {every[back][0]:.2f} "
+                f"(the first after: {frames[back][2]})")
           # One exception. bochs copies each new frame into the one buffer QEMU displays, in place, and QEMU's
           # screendump can read it halfway through the copy: part old frame, part new (seen locally: a black top over
-          # the login screen's lower part). Such a sample is let through only at the edge of the gap (the first two
-          # samples, against the old login screen; the last two, once the new compositor runs, against the new one)
-          # and only if every pixel lit in it is lit the same in that login screen; at most two of them. Text on the
-          # console, a splash, or a picture of the new login screen's own is none of that.
+          # the login screen's lower part, 148,520 pixels lit, 384 of them unlike the login screen). A sample at the
+          # edge of the gap whose every lit pixel is lit the same in the login screen on that side is let through:
+          # the first two samples, against the old login screen; the last two, once the new compositor runs, against
+          # the new one; at most two of them. That covers such a read, and equally a first frame the new login screen
+          # draws with only part of itself in it. Text on the console, a splash, or anything else drawn there is not.
           def stray(img, refs):
               mask = img.convert("L").point(lambda v: 255 if v > 40 else 0)
               n = mask.histogram()[255]
@@ -468,7 +474,7 @@ let
               if i <= gone + 1:
                   refs, side = held_before, "the old login screen"
               elif i >= back - 2 and t >= t_sway2:
-                  refs, side = held_after, "the new login screen"
+                  refs, side = held_after + [settled], "the new login screen"
               else:
                   refs, side = [], "nothing (not at an edge of the gap)"
               n, off, bbox = stray(img, refs)
@@ -480,12 +486,11 @@ let
                   lit.append(note)
           assert not lit, "between the login screens: " + "; ".join(lit[:8])
           if tolerated:
-              print(f"{len(tolerated)} sample(s) read halfway through a frame's copy, let through")
-          # and the exception holds: half the new login screen on black passes, the fixture's band on black does not.
-          # The reference is the kept image of the new login screen with the most lit, not the first: the first is
-          # itself often read mid-copy (on CI: ground=27, its lower part still black).
-          assert held_after, "no image of the new login screen kept"
-          ref = max(held_after, key=lambda im: stray(im, [im])[0])
+              print(f"{len(tolerated)} sample(s) at an edge of the gap with only the login screen's pixels lit, let through")
+          # and the exception holds: half the settled login screen on black passes, the fixture's band on black does
+          # not. (Not the first image after the gap: on CI that was a dim frame, ground=27, nothing lit in its lower
+          # part.)
+          ref = settled
           w, h = ref.size
           half = Image.new("RGB", (w, h))
           half.paste(ref.crop((0, h * 6 // 10, w, h)), (0, h * 6 // 10))
