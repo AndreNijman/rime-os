@@ -119,6 +119,8 @@ clear_console_framebuffers() {
     for d in "$SYSFB"/fb[0-9]*; do
         [ -e "$d/stride" ] || continue
         n="${d##*/}"
+        # dd would create a missing node as a plain file under /dev, the size of a screen
+        [ -e "$DEV/$n" ] || { log "/dev/$n is not there; nothing to clear"; continue; }
         stride="$(cat "$d/stride" 2>/dev/null)"
         size="$(cat "$d/virtual_size" 2>/dev/null)"
         rows="${size#*,}"

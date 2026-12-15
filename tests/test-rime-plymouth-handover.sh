@@ -107,6 +107,12 @@ chmod u+w "$T/dev/fb0"
 if [ "$(id -u)" = 0 ]; then ok "(as root a read-only fixture is writable: e4 not meaningful)"
 else [ "$rc" = 0 ] && grep -q 'fb0 could not be cleared' "$T/out" && ok "a framebuffer that cannot be written is logged; exit 0" \
                                                               || bad "unwritable framebuffer: rc=$rc $(cat "$T/out")"; fi
+# e5. a framebuffer sysfs names but /dev does not have: nothing is created in its place.
+mv "$T/dev/fb0" "$T/fb0.kept"
+read -r rc el <<<"$(run quit "$me")"
+[ "$rc" = 0 ] && [ ! -e "$T/dev/fb0" ] && grep -q 'fb0 is not there' "$T/out" \
+    && ok "a framebuffer with no device node is not created as a file" || bad "missing node: rc=$rc $(ls "$T/dev") $(cat "$T/out")"
+mv "$T/fb0.kept" "$T/dev/fb0"
 rm -f "$marker"
 
 # f. plymouthd goes away while quit waits: nothing more to do.
