@@ -84,42 +84,11 @@ let
     exit 0
   '';
 
-  # orca.service's ExecCondition (services.orca below): GNOME, or a live session that asked through Rime's switch.
-  # rime-screen-reader records the asking session's logind id in RIME_SCREEN_READER. The user manager outlives a
-  # session (another login of the user, a re-login inside logind's UserStopDelaySec), so a bare "it was asked" in
-  # its environment would start a reader at the next login of any desktop.
-  orcaCondition = pkgs.writeShellScript "rime-orca-condition" ''
-    case ":''${XDG_CURRENT_DESKTOP:-}:" in *:GNOME:*) exit 0 ;; esac
-    s=''${RIME_SCREEN_READER:-}
-    if [ -z "$s" ]; then
-      echo "not GNOME, and Rime's switch did not ask for a reader: not starting"
-      exit 1
-    fi
-    state=$(${config.systemd.package}/bin/loginctl show-session "$s" -p State --value 2>/dev/null) || state=gone
-    case "$state" in
-      active|online) exit 0 ;;
-    esac
-    echo "the session that asked for a reader ($s) is $state: not starting"
-    exit 1
-  '';
-  # Started by rime-screen-reader beside the reader it asked for: when the asking session ends, the reader stops
-  # and the asking goes, so a session that comes after it (COSMIC, Plasma, with readers of their own) starts clean.
-  screenReaderSession = pkgs.writeShellScript "rime-screen-reader-session" ''
-    set -u
-    s=''${RIME_SCREEN_READER:-}
-    [ -n "$s" ] || exit 0
-    while :; do
-      state=$(${config.systemd.package}/bin/loginctl show-session "$s" -p State --value 2>/dev/null) || state=gone
-      case "$state" in active|online) sleep 2 ;; *) break ;; esac
-    done
-    systemctl=${config.systemd.package}/bin/systemctl
-    # Only if nothing asked again since: a newer session's asking is that session's.
-    if $systemctl --user show-environment | ${pkgs.gnugrep}/bin/grep -qxF "RIME_SCREEN_READER=$s"; then
-      $systemctl --user unset-environment RIME_SCREEN_READER
-      echo "session $s ($state) asked for the reader: stopping it"
-      $systemctl --user --no-block stop orca.service
-    fi
-  '';
+  # orca.service's ExecCondition and the session watcher (services.orca below): the reader Rime's switch asks for is
+  # bound to the logind session that asked (screen-reader-session.nix).
+  screenReader = import ./screen-reader-session.nix { inherit pkgs; systemd = config.systemd.package; };
+  orcaCondition = pkgs.writeShellScript "rime-orca-condition" screenReader.condition;
+  screenReaderSession = pkgs.writeShellScript "rime-screen-reader-session" screenReader.watcher;
 
   # The NixOS PATH, written so it can replace bootc's "/usr/local/bin:/usr/bin:/usr/local/sbin".
   nixosPathFor = home: user:
