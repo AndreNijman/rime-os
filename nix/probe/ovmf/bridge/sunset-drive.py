@@ -1035,7 +1035,8 @@ def scenario_blessing_fails(a):
         raise Timeout(f"[nixos-again] the start after recover is not NixOS: {title!r}")
     if passphrase(a):
         screen_unlock(a, vm)
-    vm.expect(r"login: ", 900, fail=FAIL_BOOT)
+    # the getty's banner; vm.login() then waits for its login prompt
+    vm.expect(r"Welcome to (NixOS|Rime OS)", 900, fail=FAIL_BOOT)
     vm.login()
     nixos_root(vm)
     record(vm, "nixos-again-state", "systemctl is-active greetd; readlink /run/current-system", ok=False)
