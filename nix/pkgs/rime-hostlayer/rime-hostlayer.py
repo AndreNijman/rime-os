@@ -1092,6 +1092,10 @@ class Carry:
         # it is kept: `localectl set-locale` replaces every variable at once, so that file was written on purpose,
         # and `apply` would write the LC_* without any LANG.
         if set(loc) == {"LANG"} and loc["LANG"] in ("C", "C.UTF-8", "C.utf8", "POSIX"):
+            self.copied.add("etc/locale.conf")
+            self.report["checked"].append({"path": "/etc/locale.conf", "result": (
+                f"LANG={loc['LANG']} alone, which is the C fallback (no language was chosen): not carried; the "
+                "system's default locale (i18n.defaultLocale) is written instead")})
             del loc["LANG"]
         if loc:
             host["locale"] = loc

@@ -194,6 +194,15 @@ class CarryTest(Fixture):
         with open(f"{self.dest}/var/lib/rime/host.toml", "rb") as f:
             host = tomllib.load(f)
         self.assertNotIn("locale", host)
+        # Reported as looked at, with the reason, and not as a file left behind for some other cause.
+        rep = json.loads(self.read("var/lib/rime/carry/report.json"))
+        self.assertNotIn("/etc/locale.conf", {e["path"] for e in rep["left_behind"]})
+        checked = {c["path"]: c["result"] for c in rep["checked"]}
+        self.assertIn("C fallback", checked.get("/etc/locale.conf", ""))
+        # The first boot: `apply` writes no locale.conf from that host.toml, so the system's default seeds it (the
+        # tmpfiles rule i18n.imperativeLocale declares, which checks.hostlayer runs).
+        run("apply", "--root", self.dest, check=0)
+        self.assertFalse(os.path.lexists(f"{self.dest}/etc/locale.conf"))
         # Beside an LC_* it was set on purpose (localectl sets every variable at once), and it stays.
         write(f"{self.src}/etc/locale.conf", "LANG=C.UTF-8\nLC_TIME=en_GB.UTF-8\n")
         self.carry("--force", check=0)
