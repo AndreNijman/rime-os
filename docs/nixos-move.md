@@ -69,10 +69,14 @@ matrix does not cover: a root btrfs on LVM (`root-lvm`), md RAID
 (`root-md-raid`), bcache (`root-bcache`), a loop device (`root-loop`) or any
 chain other than a partition or LUKS2 on one (`root-layout-untested`); a root
 btrfs over several devices (`root-multi-device`); two ESPs carrying the PARTUUID
-the boot loader names (`esp-ambiguous`); another operating system's directory
-in `EFI/` on the boot loader's ESP (`esp-shared`; Windows' is refused already as
-topology B or `fallback-windows-esp`). An ESP inside an image file attached with
-`losetup` is never taken for one of the machine's own. On a laptop it waits for
+the boot loader names (`esp-ambiguous`); another operating system's boot loader
+(shim, GRUB, systemd-boot, rEFInd or Windows Boot Manager in a directory of
+`EFI/` other than Rime's) on the boot loader's ESP (`esp-shared`; Windows is
+refused already as topology B or `fallback-windows-esp`). A firmware vendor's
+directory with no boot loader in it is not refused: the move writes one file on
+the ESP (`EFI/rime/boot.env`) and the containment check compares every other.
+An ESP inside an image file attached with `losetup` is never taken for one of
+the machine's own (`check --disk` on an image file still reads that image's). On a laptop it waits for
 mains power (`on-battery`) and for 30% charge (`battery-low`).
 
 ## How much free space the move needs

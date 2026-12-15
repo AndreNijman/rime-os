@@ -766,6 +766,17 @@ class Layout(unittest.TestCase):
             f["root"]["chain"] = B.root_chain(devs, devs[0])
             self.assertIn(name, self.refused(f), (name, f["root"]["chain"]))
 
+    def test_a_disk_named_for_check_may_be_an_image_file(self):
+        devs = [blk("/dev/loop0p3", "part", "/dev/loop0", "btrfs", ROOT_UUID), blk("/dev/loop0", "loop"),
+                blk("/dev/loop0p1", "part", "/dev/loop0", "vfat", parttype=B.ESP_TYPE)]
+        f = base_facts()
+        f["root"]["chain"] = B.root_chain(devs, devs[0])
+        self.assertIn("root-loop", self.refused(f))
+        f["mode"] = "disk"
+        self.assertNotIn("root-loop", self.refused(f))
+        self.assertEqual(B.machine_esps(devs), [])
+        self.assertEqual([d["name"] for d in B.machine_esps(devs, named=True)], ["/dev/loop0p1"])
+
     def test_a_multi_device_btrfs_is_refused(self):
         devs = [blk("/dev/vda3", "part", "/dev/vda", "btrfs", ROOT_UUID),
                 blk("/dev/vdb1", "part", "/dev/vdb", "btrfs", ROOT_UUID), blk("/dev/vda", "disk")]
@@ -785,6 +796,17 @@ class Layout(unittest.TestCase):
         B.loader_partuuid = lambda: RIME_ESP
         self.assertEqual(B.loader_esp()["name"], "/dev/vda1")
 
+    def test_which_esp_directories_hold_an_os_loader(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        for rel in ("EFI/BOOT/BOOTX64.EFI", "EFI/fedora/shimx64.efi", "EFI/ubuntu/grubx64.efi",
+                    "EFI/Microsoft/Boot/bootmgfw.efi", "EFI/Dell/BiosUpdate.rcv",
+                    "EFI/HP/DEVFW/diag.efi", "EFI/systemd/systemd-bootx64.efi"):
+            os.makedirs(os.path.dirname(os.path.join(d, rel)), exist_ok=True)
+            pathlib.Path(d, rel).write_text("x")
+        f = B.esp_facts({"name": "/dev/vda1", "partuuid": RIME_ESP}, d, "/dev/vda")
+        self.assertEqual(f["os_loaders"], ["Microsoft", "fedora", "systemd", "ubuntu"])
+
     def test_two_esps_with_the_loaders_partuuid_are_ambiguous(self):
         f = base_facts()
         f["esps"].append(esp("/dev/vdb1", "/dev/vdb", RIME_ESP, ["BOOT", "fedora"], {"fedora": fedora_grub()}))
@@ -797,12 +819,17 @@ class Layout(unittest.TestCase):
         f = base_facts()
         f["loader_esp"] = {"partuuid": RIME_ESP}
         self.assertNotIn("esp-shared", self.refused(f))
-        f["esps"][0]["dirs"] = ["BOOT", "fedora", "rime", "ubuntu"]
+        f["esps"][0]["dirs"] = ["BOOT", "fedora", "rime", "ubuntu", "Dell"]
+        f["esps"][0]["os_loaders"] = ["BOOT", "fedora"]
+        self.assertNotIn("esp-shared", self.refused(f))     # a firmware vendor's directory is not an OS
+        f["esps"][0]["os_loaders"] = ["BOOT", "fedora", "ubuntu"]
         r = B.evaluate(f)[1]
         self.assertIn("esp-shared", names(r))
         self.assertIn("EFI/ubuntu", dict(r)["esp-shared"])
+        self.assertNotIn("EFI/Dell", dict(r)["esp-shared"])
         k = topo_e_katana()                     # the trial's systemd and Linux are E's, which repair-e archives
         k["loader_esp"] = {"partuuid": RIME_ESP}
+        k["esps"][0]["os_loaders"] = ["BOOT", "fedora", "systemd"]
         self.assertNotIn("esp-shared", self.refused(k))
 
     MOUNTINFO = ("22 1 0:30 /ostree/deploy/default/deploy/abc.0 / ro,relatime - overlay composefs ro\n"

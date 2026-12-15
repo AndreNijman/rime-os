@@ -145,6 +145,9 @@ BATTERY_FLOOR = 30   # percent: below it the move waits even on mains, so a char
 # The EFI directories Rime's own ESP holds (bootupd's BOOT and fedora, the move's rime); systemd and Linux are the
 # failed boot-v2 trial's (topology E), which repair-e archives. Anything else is another operating system's.
 ESP_OWN_DIRS = ("boot", "fedora", "rime")
+# An operating system's boot loader in EFI/<dir>: shim, GRUB, systemd-boot, rEFInd, Windows Boot Manager. A firmware
+# vendor's directory (BIOS update capsules, diagnostics, logs) holds none of these and is left alone.
+OS_LOADER = re.compile(r"^(shim|grub|systemd-boot|refind|bootmgfw|bootmgr)[\w.-]*\.efi$", re.I)
 VAR_REPORT_REL = "lib/rime/carry/var-report.txt"
 # The payload's manifest is signed (docs/nixos/bridge.md "The payload is signed"). This program is the only verifier
 # (the readiness release's `rime migrate`, rimed/rime/src/nixos_bridge.rs, execs it with no check of its own); the
@@ -488,6 +491,16 @@ def disk_of(devs, name):
     return d["name"] if d else None
 
 
+def efi_names(efi, n):
+    """File names in EFI/N and one level below it (Windows keeps bootmgfw.efi in EFI/Microsoft/Boot)."""
+    out, top = [], os.path.join(efi, n)
+    for x in os.listdir(top):
+        out.append(x)
+        if os.path.isdir(os.path.join(top, x)) and not os.path.islink(os.path.join(top, x)):
+            out += os.listdir(os.path.join(top, x))
+    return out
+
+
 def esp_facts(dev, path, disk):
     f = {"device": dev["name"], "disk": disk, "uuid": dev.get("uuid"), "partuuid": dev["partuuid"],
          "size": int(dev.get("size") or 0), "dirs": [], "loader_entries": [], "grub": {}, "mounted": path is not None}
@@ -496,6 +509,7 @@ def esp_facts(dev, path, disk):
     efi = find_ci(path, "EFI")
     if efi:
         f["dirs"] = sorted(n for n in os.listdir(efi) if os.path.isdir(os.path.join(efi, n)))
+        f["os_loaders"] = sorted(n for n in f["dirs"] if any(OS_LOADER.match(x) for x in efi_names(efi, n)))
         for n in f["dirs"]:
             g = find_ci(efi, f"{n}/grub.cfg")
             b = find_ci(efi, f"{n}/bootuuid.cfg")
@@ -727,7 +741,7 @@ def collect_disks(disks):
                                            rdev.get("fstype"))
             if facts["migration"]["phase"] == "confirmed" or facts["migration"]["composefs_leftover"]:
                 facts["ostree"]["composefs_native"] = facts["migration"]["phase"] == "confirmed"
-        facts["esps"] = esps(devs, mounts)
+        facts["esps"] = esps(devs, mounts, named=True)
         facts["nvram"] = {"available": False}
         return facts
     finally:
@@ -784,13 +798,16 @@ def on_loop(devs, d):
     return False
 
 
-def machine_esps(devs):
-    return [d for d in devs if d["parttype"] == ESP_TYPE and d.get("fstype") == "vfat" and not on_loop(devs, d)]
+def machine_esps(devs, named=False):
+    """The ESPs among DEVS. NAMED: the --disk mode, where the disks were named on the command line (an image file
+    attached to a loop device is the disk being checked, not a stranger's)."""
+    return [d for d in devs if d["parttype"] == ESP_TYPE and d.get("fstype") == "vfat"
+            and (named or not on_loop(devs, d))]
 
 
-def esps(devs, mounts):
+def esps(devs, mounts, named=False):
     out = []
-    for d in machine_esps(devs):
+    for d in machine_esps(devs, named):
         p = mounts.ro(d["name"], "vfat")
         out.append(esp_facts(d, p, disk_of(devs, d["name"])))
     return out
@@ -892,6 +909,8 @@ def layout_refusals(facts):
     chain = root.get("chain")
     if chain is not None:
         types = tuple(c.get("type") for c in chain)
+        if facts.get("mode") == "disk" and types and types[-1] == "loop":
+            types = types[:-1] + ("disk",)    # --disk /dev/loopN: the image file named is the disk being checked
         if types not in ROOT_CHAINS:
             shown_chain = " on ".join(f"{c['name']} ({c.get('type')})" for c in chain)
             kinds = set(types)
@@ -912,7 +931,7 @@ def layout_refusals(facts):
                         f"({le['partuuid']}): the move cannot tell which one this system started from"))
         elif len(same) == 1 and not is_windows_esp(same[0]):
             own = ESP_OWN_DIRS + (("systemd", "linux") if classify(facts)["topology"] == "E" else ())
-            other = [n for n in same[0].get("dirs", []) if n.lower() not in own]
+            other = [n for n in same[0].get("os_loaders", []) if n.lower() not in own]
             if other:
                 out.append(("esp-shared", f"the boot loader's ESP {same[0]['device']} also holds "
                             + ", ".join(f"EFI/{n}" for n in other) + " (another operating system's): the move is "

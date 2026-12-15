@@ -68,7 +68,7 @@ let
     # M8 and H4 (2026-12-16): the layouts, ESPs, filesystems and power states the matrix does not cover, refused by name.
     [ "layout-any-chain" "rime-bridge.py" ''s/        if types not in ROOT_CHAINS:/        if False:/'' "M8: an LVM, md, bcache or loop root accepted" ]
     [ "layout-multi-device-ok" "rime-bridge.py" ''s/    if int(root.get("btrfs_devices") or 1) > 1:/    if False:/'' "M8: a multi-device btrfs accepted" ]
-    [ "layout-loop-esp-candidate" "rime-bridge.py" ''s/    return \[d for d in devs if d\["parttype"\] == ESP_TYPE and d.get("fstype") == "vfat" and not on_loop(devs, d)\]/    return [d for d in devs if d["parttype"] == ESP_TYPE and d.get("fstype") == "vfat"]/'' "M8: an ESP in an attached image file taken for the machine's" ]
+    [ "layout-loop-esp-candidate" "rime-bridge.py" ''s/            and (named or not on_loop(devs, d))\]/            ]/'' "M8: an ESP in an attached image file taken for the machine's" ]
     [ "layout-esp-ambiguous-ok" "rime-bridge.py" ''s/        if len(same) > 1:/        if False:/'' "M8: two ESPs with the loader's PARTUUID accepted" ]
     [ "layout-esp-shared-ok" "rime-bridge.py" ''s/            if other:/            if False:/'' "M8: another operating system's loader on Rime's ESP accepted" ]
     [ "layout-mounts-ignored" "rime-bridge.py" ''s/    for m in facts.get("carried_mounts") or \[\]:/    for m in []:/'' "H4: a separate filesystem at /var/home accepted" ]
@@ -78,6 +78,9 @@ let
     [ "layout-battery-low-ok" "rime-bridge.py" ''s/        elif pw.get("capacity") is not None and pw\["capacity"\] < BATTERY_FLOOR:/        elif False:/'' "M8: a nearly empty battery accepted" ]
     [ "layout-on-battery-ok" "rime-bridge.py" ''s/        if not pw.get("ac"):/        if False:/'' "M8: a start on battery accepted" ]
     [ "layout-mountinfo-lenient" "rime-bridge.py" ''s/            raise Failed(f"\/proc\/self\/mountinfo: a line/            continue; Failed(f"\/proc\/self\/mountinfo: a line/'' "H4: a mountinfo line not understood read as no mount" ]
+    [ "layout-esp-any-dir-shared" "rime-bridge.py" ''s/            other = \[n for n in same\[0\].get("os_loaders", \[\]) if n.lower() not in own\]/            other = [n for n in same[0].get("dirs", []) if n.lower() not in own]/'' "M8: a firmware vendor's ESP directory read as another operating system" ]
+    [ "layout-esp-loader-one-level" "rime-bridge.py" ''s/        if os.path.isdir(os.path.join(top, x)) and not os.path.islink(os.path.join(top, x)):/        if False:/'' "M8: Windows Boot Manager one directory down not seen" ]
+    [ "layout-disk-mode-loop-refused" "rime-bridge.py" ''s/        if facts.get("mode") == "disk" and types and types\[-1\] == "loop":/        if False:/'' "M8: check --disk on an image file refused as a loop root" ]
     # bridge2 (D2 completion): the LUKS-A layout, the boot table, grub.cfg shapes, the signed payload, the preview,
     # key-export and the repair-e archive.
     [ "boot-partition-refused" "rime-bridge.py" ''s/if b.get("fstype") not in BOOT_PART_FSTYPES or not b.get("uuid"):/if True:/'' "the installer's LUKS layout refused again" ]
@@ -105,7 +108,7 @@ let
     [ "repair-e-exdev-unchecked" "rime-bridge.py" ''s/            if tree_sums(src) != tree_sums(dst):/            if False:/; s/            run(\["cp", "-a", "--reflink=auto", src, dst\])/            os.makedirs(dst)/'' "an archive copy removed the original unverified" ]
     [ "trial-top-not-pending" "rime-bridge.py" ''s/        m\["trial_top"\] = \[n for n in TRIAL_TOP if os.path.lexists(os.path.join(top, n))\]/        m["trial_top"] = []/; s/"top": list((facts.get("migration") or {}).get("trial_top", \[\]))/"top": []/'' "start runs with the trial's trees still in the top level" ]
     # verify-bridge2: the commands call their gates (not only the helpers), and the verifier compares x as well as y.
-    [ "start-unverified" "rime-bridge.py" ''s/^    man = verify_payload(a.payload)$/    man = json.load(open(os.path.join(a.payload, "manifest.json")))/'' "start installs an unsigned or tampered payload" ]
+    [ "start-unverified" "rime-bridge.py" ''s/^    man = verify_payload(pf)$/    man = json.load(open(os.path.join(a.payload, "manifest.json")))/'' "start installs an unsigned or tampered payload" ]
     [ "payload-boot-unchecked" "rime-bridge.py" ''s/^        if "\/" + "\/".join(p for p in where.split("\/") if p not in ("", ".")) == "\/boot":$/        if False:/'' "a payload whose system mounts a fresh install's /boot is started (the L16, 2026-11-11)" ]
     [ "payload-boot-literal" "rime-bridge.py" ''s/^        if "\/" + "\/".join(p for p in where.split("\/") if p not in ("", ".")) == "\/boot":$/        if where == "\/boot":/'' "a payload whose fstab spells it /boot/ is started" ]
     [ "installed-boot-unchecked" "rime-bridge.py" ''s/^        installed_boot_from_build(t, man\["toplevel"\])$/        pass/'' "start activates an installed system that mounts /boot from its build (the preview said otherwise)" ]
@@ -128,7 +131,7 @@ let
     [ "undo-reads-1mib" "rime-bridge.py" ''s/^    old = read_whole(p)$/    old = read(p)/'' "undo rewrites custom.cfg from its first MiB only" ]
     [ "undo-stray-empty-line" "rime-bridge.py" ''s/^        end += 1$/        pass/'' "undo leaves the empty line the Secure Boot writer put after the hook's block" ]
     [ "undo-label-none-kept" "rime-bridge.py" ''s/("relabelled_from" in rec$/(rec.get("relabelled_from")/'' "undo leaves rime-root on a filesystem that had no label" ]
-    [ "start-without-preview" "rime-bridge.py" ''s/^    rc, text = carry_preview(a.payload, man)$/    rc, text = carry_preview(a.payload, man) if "preview" in man else (0, "")/'' "start begins without showing the left-behind report" ]
+    [ "start-without-preview" "rime-bridge.py" ''s/^    rc, text = carry_preview(pf, man)$/    rc, text = carry_preview(pf, man) if "preview" in man else (0, "")/'' "start begins without showing the left-behind report" ]
     [ "check-carry-refusal-dropped" "rime-bridge.py" ''s/                if rc:$/                if False:/'' "check says bridgeable when the carry plan fails" ]
     [ "key-export-same-disk" "rime-bridge.py" ''s/    if b.get("disk") and b\["disk"\] == (facts.get("root") or {}).get("disk"):/    if False:/'' "key-export writes the keys onto the disk they unlock" ]
     [ "manifest-paths-unchecked" "rime-bridge.py" ''s/    if not re.fullmatch(r"\/nix\/store\/\[0-9a-z\]{32}-\[^\/\]+", man\["toplevel"\]) or not re.fullmatch(/    if False and not re.fullmatch(/'' "a signed toplevel outside /nix/store chrooted into" ]
