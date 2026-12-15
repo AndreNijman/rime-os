@@ -438,15 +438,31 @@ nothing has to be done at the machine for it to work:
   NixOS has reached `multi-user.target` and the greeter, and the next start
   then reads `blessed` and stops counting for good. NixOS gets two starts. At
   the third, GRUB makes the bootc system the default again and shows the menu
-  for 5 seconds. A start of the old system, picked from the menu, counts too.
-- At that boot `rime-migrate-recover.service` takes the move back with
-  `rime migrate undo`. If NixOS reached `multi-user.target` or anything wrote
-  its home, undo by hand refuses. The fallback goes ahead anyway: it removes the
-  boot entry and the masks but keeps `@nixos`, `@nix`, `@home` and
+  for 5 seconds.
+- GRUB counts before its menu, so it also counts a start of the old system
+  picked from the menu. `rime-migrate-recover.service` gives that start back
+  when the old system comes up: `tried1` goes back to `armed`, `tried2` to
+  `tried1`. If the power goes before that service runs, the start stays
+  counted.
+- At the fallback boot `rime-migrate-recover.service` first reads
+  `@nixos/var/lib/rime/nixos-bridge/good-boots.json`. A boot listed there
+  means NixOS reached `multi-user.target` but could not record that on the ESP
+  (`rime-boot mark-good` could not write it, or did not run). Then nothing is
+  taken back: recover sets the count to `blessed`, so the next start is NixOS
+  again.
+- Otherwise, or when the count cannot be written, recover takes the move back
+  with `rime migrate undo`. If NixOS reached `multi-user.target` or anything
+  wrote its home, undo by hand refuses. The fallback goes ahead anyway: it
+  removes the boot entry and the masks but keeps `@nixos`, `@nix`, `@home` and
   `@pre-nixos`, records them in the start record (`fallback_kept`) and says
   so. Either way the record reads rolled back, so `rime update` updates the
   bootc system again. The automatic move does not retry that payload, and it
   says why. A take-back that the power interrupts continues at the next boot.
+- A start abandoned at NixOS's LUKS passphrase prompt counts as a failed NixOS
+  start. The prompt waits for as long as it takes, so only switching the
+  machine off ends such a start, and nothing runs on it that could give the
+  start back. Two such starts in a row, before NixOS has once started well,
+  make the third start the bootc system, which takes the move back.
 
 A power cut at any point before the commit point leaves the NixOS menu file
 unwritten, and recover rolls the start back as it always did. A cut after it

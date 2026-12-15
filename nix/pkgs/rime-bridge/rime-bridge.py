@@ -2541,6 +2541,12 @@ KEEP_ON_FALLBACK = ("nixos-used", "home-changed-since-move", "home-unreadable", 
 # is a GRUB environment block, which GRUB can write on FAT (not on btrfs). The count lives beside it (rime_move):
 #   armed -> tried1 -> tried2 -> fellback   (a start of either system counts: the block runs before the menu)
 #   any of armed/tried1/tried2 with rime_boot_ok=1 -> blessed (final: the block does nothing from then on)
+# Two corrections come from this system's side, at the start that runs it (recover, REFUND and nixos_good_boots):
+#   tried1/tried2 here means the old system was chosen from the menu, so that start is given back (one step down);
+#   fellback with a good start in @nixos's good-boots.json means NixOS started but could not record it (mark-good
+#   could not write the ESP, or did not run): the count is set to blessed and nothing is taken back.
+# A start abandoned at NixOS's LUKS passphrase prompt (the power cut there) is counted like any other NixOS start:
+# nothing runs on a start that never got past the prompt, so nothing can give it back.
 # `start` arms it before its commit point and writes custom.cfg as FALLBACK_BLOCK, rime-boot's include block (inert
 # until rime-nixos.cfg exists), FALLBACK_APPLY_BLOCK: rime-boot replaces its block in place and keeps the rest byte for
 # byte, so the order holds for every later `switch-to-configuration`. A missing or unreadable boot.env, or one that
@@ -2982,6 +2988,51 @@ def fallback_state():
     return (values or {}).get(MOVE_VAR)
 
 
+def set_fallback_state(value):
+    """Set rime_move in the boot loader's ESP's boot.env (boot_env_set); raises Failed when that ESP is unknown."""
+    dev = loader_esp()
+    if dev is None:
+        raise Failed("the boot loader did not say which ESP it started from (no LoaderDevicePartUUID)")
+    boot_env_set(dev, {MOVE_VAR: value})
+
+
+# GRUB's block counts every start before its menu, whichever entry is then chosen. NixOS is the default, so this
+# system runs while the count is still going only when someone chose it from the menu: that start was counted as a
+# NixOS start that failed, and recover gives it back (one step down). A start whose count GRUB could not write is
+# given back all the same; the fallback then needs one more failed NixOS start, never one fewer.
+REFUND = {"tried1": "armed", "tried2": "tried1"}
+
+
+def refund_start(state):
+    back = REFUND[state]
+    set_fallback_state(back)
+    print(f"recover: this system was chosen from the boot menu while Rime OS on NixOS had not started well yet; GRUB "
+          f"counted the start as a NixOS start ({state}), so the count goes back to {back}", flush=True)
+    return EXIT_OK
+
+
+def nixos_good_boots():
+    """The boots NixOS recorded in @nixos's good-boots.json (rime-migrate-good-boot.service: each start that reached
+    multi-user.target), read through a read-only mount of the btrfs top level. [] when there are none or the file
+    cannot be read: only a readable record of a good start counts as one."""
+    facts = undo_facts()
+    if facts.get("mode") != "live":
+        return []
+    root = facts["root"]
+    dev = root["luks"]["mapper"] if root.get("luks") else root["device"]
+    top = os.path.join(RUN_DIR, "top")
+    os.makedirs(top, exist_ok=True)
+    mount("-o", "ro,subvolid=5", dev, top)
+    try:
+        with open(os.path.join(top, "@nixos", "var/lib/rime/nixos-bridge", "good-boots.json")) as f:
+            boots = json.load(f).get("boots")
+        return boots if isinstance(boots, list) else []
+    except (OSError, ValueError, AttributeError):
+        return []
+    finally:
+        run(["umount", top], check=False)
+
+
 def write_record(rec):
     """Write STATE/state.json atomically and durably: a power cut mid-save leaves the old record or the new one, never
     half of one (an unreadable record is refused by every verb, recover included, and strands the machine), and a
@@ -3360,12 +3411,28 @@ def cmd_recover(a):
         print("recover: the last start rolled itself back; nothing to recover")
         return EXIT_OK
     # GRUB's fallback (B1): only a start that armed it is asked, and only `fellback` (two starts of NixOS that never
-    # got to rime-boot mark-good, then GRUB put this system back) changes anything.
-    fell = rec.get("fallback") is not None and fallback_state() == "fellback"
+    # got to rime-boot mark-good, then GRUB put this system back) takes anything back.
+    fstate = fallback_state() if rec.get("fallback") is not None else None
+    fell = fstate == "fellback"
     if rec.get("done") is not None:
+        if fstate in REFUND:
+            return refund_start(fstate)
         if not fell:
             print("recover: the last start finished; nothing to recover")
             return EXIT_OK
+        boots = nixos_good_boots()
+        if boots:
+            try:
+                set_fallback_state("blessed")
+            except (Failed, OSError) as e:
+                print(f"recover: NixOS reached multi-user.target {len(boots)} time(s), but the boot loader's count could "
+                      f"not be set to blessed ({e}): taking the move back as a fallback does", flush=True)
+            else:
+                print(f"recover: Rime OS on NixOS started well {len(boots)} time(s) since the move (its good-boots.json) "
+                      "but could not record it for the boot loader, which therefore started this system again. Nothing "
+                      "is taken back: the boot loader's count now says blessed, and the next start is Rime OS on NixOS",
+                      flush=True)
+                return EXIT_OK
         print(f"recover: Rime OS on NixOS did not start well in {FALLBACK_TRIES} starts, so the boot loader started "
               "this system again; taking the move back (`rime migrate undo`)", flush=True)
         return cmd_undo(argparse.Namespace(yes=True, fallback=True))

@@ -2458,16 +2458,64 @@ class Fallback(unittest.TestCase):
         self.assertIn(["systemctl", "start", "--no-block", "rime-update-check.timer"], self.calls)
         self.assertNotIn(["systemctl", "start", "rime-update-check.timer"], self.calls)
 
+    def fake_env(self, fail=None):
+        """loader_esp and boot_env_set faked: the boot.env writes recover makes, in order."""
+        self.env_writes = []
+        B.loader_esp = lambda: {"name": "/dev/vda1"}
+
+        def env_set(dev, values):
+            if fail:
+                raise B.Failed(fail)
+            self.env_writes.append((dev["name"], dict(values)))
+            return values
+        B.boot_env_set = env_set
+
     def test_nothing_is_taken_back_until_grub_fell_back(self):
+        self.fake_env()
         for state in ("armed", "tried1", "tried2", "blessed", None):
             self.state = state
             self.calls = []
             rc, out = self.recover()
             self.assertEqual(rc, B.EXIT_OK, out)
-            self.assertIn("nothing to recover", out)
             self.assertEqual(self.deleted(), [], state)
             self.assertEqual(pathlib.Path(self.g, "custom.cfg").read_text(), self.custom)
             self.assertIsNotNone(self.record()["done"])
+            if state not in ("tried1", "tried2"):
+                self.assertIn("nothing to recover", out)
+
+    def test_a_start_of_this_system_chosen_from_the_menu_is_given_back(self):
+        # GRUB counted the start before its menu; NixOS is the default, so this system runs mid-count only when it was
+        # chosen by hand: that start is not a failed NixOS start
+        self.fake_env()
+        for state, back in (("tried1", "armed"), ("tried2", "tried1")):
+            self.state, self.env_writes = state, []
+            rc, out = self.recover()
+            self.assertEqual(rc, B.EXIT_OK, out)
+            self.assertEqual(self.env_writes, [("/dev/vda1", {B.MOVE_VAR: back})], state)
+            self.assertIn(f"count goes back to {back}", out)
+            self.assertEqual(self.deleted(), [])
+            self.assertIsNotNone(self.record()["done"])
+        for state in ("armed", "blessed", None):
+            self.state, self.env_writes = state, []
+            self.recover()
+            self.assertEqual(self.env_writes, [], state)
+
+    def test_no_count_is_given_back_to_a_record_that_never_armed_the_fallback(self):
+        self.fake_env()
+        del self.rec["fallback"]
+        self.write_record()
+        self.state = "tried2"
+        rc, out = self.recover()
+        self.assertEqual(rc, B.EXIT_OK, out)
+        self.assertEqual(self.env_writes, [])
+
+    def test_a_count_that_cannot_be_given_back_fails_the_unit(self):
+        self.fake_env(fail="the ESP is read-only")
+        self.state = "tried1"
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(B.Failed):
+            self.recover()
+        self.assertIsNotNone(self.record()["done"])
+        self.assertEqual(self.deleted(), [])
 
     def test_a_record_that_never_armed_the_fallback_is_left_alone(self):
         del self.rec["fallback"]
@@ -2477,13 +2525,47 @@ class Fallback(unittest.TestCase):
         self.assertEqual(self.deleted(), [])
         self.assertIsNotNone(self.record()["done"])
 
-    def test_a_used_nixos_is_taken_back_with_its_subvolumes_kept(self):
-        # NixOS reached multi-user.target (good-boots.json) but never rime-boot mark-good: undo would refuse, which
-        # left the old system booting with a record that refused every update. The fallback takes the move back and
-        # keeps what NixOS may have written.
+    def good_boots(self, text=None):
         nb = os.path.join(self.top, "@nixos/var/lib/rime/nixos-bridge")
         os.makedirs(nb)
-        pathlib.Path(nb, "good-boots.json").write_text(json.dumps({"boots": ["2026-12-15T01:00:00Z"]}))
+        pathlib.Path(nb, "good-boots.json").write_text(
+            text if text is not None else json.dumps({"boots": [{"boot_id": "b1", "at": "2026-12-15T01:00:00Z"}]}))
+
+    def test_a_nixos_that_started_but_could_not_record_it_is_blessed_not_taken_back(self):
+        # NixOS reached multi-user.target (its good-boots.json) but rime-boot mark-good could not write the ESP:
+        # GRUB fell back although NixOS works. Nothing is taken back; the count says blessed, so NixOS is the default
+        # again from the next start.
+        self.fake_env()
+        self.good_boots()
+        rc, out = self.recover()
+        self.assertEqual(rc, B.EXIT_OK, out)
+        self.assertEqual(self.env_writes, [("/dev/vda1", {B.MOVE_VAR: "blessed"})])
+        self.assertIn("Nothing is taken back", out)
+        self.assertEqual(self.deleted(), [])
+        rec = self.record()
+        self.assertIsNotNone(rec["done"])
+        self.assertNotIn("failed", rec)
+        self.assertEqual(pathlib.Path(self.g, "custom.cfg").read_text(), self.custom)
+        self.assertTrue(os.path.lexists(os.path.join(self.g, "rime-nixos.cfg")))
+        # read through a read-only mount of the top level, unmounted again
+        self.assertIn(("-o", "ro,subvolid=5", "/dev/nvme0n1p3", self.top), self.mounts)
+        self.assertIn(["umount", self.top], self.calls)
+
+    def test_an_unreadable_good_boots_record_is_no_good_start(self):
+        self.fake_env()
+        self.good_boots("{not json")
+        rc, out = self.recover()
+        self.assertEqual(rc, B.EXIT_OK, out)
+        self.assertNotIn(("/dev/vda1", {B.MOVE_VAR: "blessed"}), self.env_writes)
+        self.assertEqual(self.record()["fallback"], "fellback")
+        self.assertIsNone(self.record()["done"])
+
+    def test_a_used_nixos_is_taken_back_with_its_subvolumes_kept_when_the_count_cannot_be_blessed(self):
+        # NixOS reached multi-user.target (good-boots.json) and the boot loader's count cannot be written either:
+        # leaving the record moved would strand this system without updates, so the fallback takes the move back and
+        # keeps what NixOS may have written (undo by hand would refuse: nixos-used).
+        self.fake_env(fail="the ESP is read-only")
+        self.good_boots()
         pathlib.Path(self.top, "@home/alex/notes.txt").write_text("written on NixOS\n")
         rc, out = self.recover()
         self.assertEqual(rc, B.EXIT_OK, out)
@@ -2498,6 +2580,7 @@ class Fallback(unittest.TestCase):
         self.assertEqual(pathlib.Path(self.g, "custom.cfg").read_text(), self.user + "\n" + self.SB)
         self.assertFalse(os.path.lexists(os.path.join(self.g, "rime-nixos.cfg")))
         self.assertIn("keep: ", out)
+        self.assertIn("could not be set to blessed", out)
 
     def test_undo_by_hand_still_refuses_a_used_nixos(self):
         # the keep is the fallback's alone: `rime migrate undo --yes` keeps refusing
