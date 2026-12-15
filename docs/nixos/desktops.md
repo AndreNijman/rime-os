@@ -1041,6 +1041,56 @@ other) and `checks.desktops-together-login` (a login into GNOME, Plasma, COSMIC 
 three: portal backend, one notification daemon, polkit agent, one Secret Service, no other session's processes, Rime's
 environment absent, rimed's power profiles). Neither fits a hosted runner's disk (`checks-not-in-ci.txt`).
 
+### 12.14 Orca in every desktop after one GNOME login (branch `fix/screen-reader-leak`)
+
+What a laptop showed: after its first GNOME login, `~/.config/systemd/user/orca.service` and
+`graphical-session.target.wants/orca.service` were links to one Orca build in `/nix/store`, and Orca started at every
+later login in every desktop. In COSMIC it ran beside COSMIC's own Orca, and COSMIC's switch did not stop it.
+
+How, from the sources at the pin and measured in VMs:
+
+- **GNOME enables orca.service for good.** gnome-settings-daemon 50.1 answers `screen-reader-enabled` true by
+  starting orca.service and enabling it in the user's unit directory (`plugins/a11y-settings/`,
+  `gnome_settings_systemd_manage_unit`: `EnableUnitFilesWithFlags`, flags 0). The enable follows nixpkgs'
+  `[Install] WantedBy=graphical-session.target`, and its top-level link takes the place of
+  `/etc/systemd/user/orca.service` with one store path. `checks.desktops-screen-reader-gnome` prints both links.
+- **orca.service starts under every graphical session**: nothing in it names GNOME. In COSMIC, cosmic-session starts
+  its own orca as well.
+- **Who turned the key on is not known for that laptop.** No Rime code writes it. A fresh user's first login to
+  Hyprland, GNOME, Plasma and COSMIC leaves it unset, and a bus monitor records no write of it (checks below). What
+  can write it without the user asking: COSMIC Initial Setup before §12.9's patch sent `ScreenReaderEnabled` true.
+  at-spi-bus-launcher stores that value through the dconf profile it was started with. Started in COSMIC, that is
+  COSMIC's own database (`start-cosmic` sets `DCONF_PROFILE` to `user-db:cosmic` over `user-db:user`). Started in an
+  earlier Hyprland session whose user manager is still running at the COSMIC login, it is the user's own database,
+  the one GNOME reads (measured 2026-12-15: Hyprland, then COSMIC on the same user manager, then
+  `ScreenReaderEnabled` true is written to `/ca/desrt/dconf/Writer/user`).
+- **COSMIC's switch does not reach GNOME or Hyprland.** With the launcher started in COSMIC, turning the reader off
+  writes COSMIC's database only, and the user's own database still says on (`checks.desktops-screen-reader-cosmic`).
+
+Fix (`nix/modules/desktop.nix`):
+
+- A drop-in gives orca.service `ConditionEnvironment=|XDG_CURRENT_DESKTOP=GNOME` and `|RIME_SCREEN_READER=1`.
+  GNOME's enable keeps working in GNOME. In Hyprland, niri, Plasma and COSMIC the unit is skipped, so a GNOME
+  enable starts nothing there and COSMIC runs one Orca. `rime-screen-reader on` sets `RIME_SCREEN_READER=1` in the
+  user manager before it starts the unit and checks `is-active` (a skipped start exits 0). `off` unsets it.
+- `rime-screen-reader-links.service` (user, oneshot, every login) removes a symlink named `orca.service` from
+  `~/.config/systemd/user` only when its target is `/nix/store/<hash>-orca-*/{share,lib}/systemd/user/orca.service`
+  and one of these holds: it is the top-level link that takes the place of the system's unit; its target is gone;
+  or it is a `.wants` link while `screen-reader-enabled` is not true. Each removal goes to the journal with its
+  reason. Nothing else is touched.
+
+Not fixed: a home whose own database says `screen-reader-enabled` true keeps the reader in GNOME. Rime cannot tell
+that apart from a user who switched it on, so the `.wants` link stays, and GNOME would recreate it anyway. To turn
+it off, use GNOME's switch (Settings, Accessibility) or run
+`gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled false`.
+
+| Check | Proves | Mutant, which must fail it |
+|---|---|---|
+| `checks.desktops-screen-reader-gnome` | First logins to Hyprland and GNOME (fresh home, and after Hyprland): key unset, no orca, no links, no bus write turning it on. GNOME's switch: orca runs, both links appear. Next Hyprland login: no orca, unit skipped, the top link removed and logged, the `.wants` link kept. `rime-screen-reader on`/`off` in Hyprland. The laptop's links with the reader off (one dangling) are removed, and a store link that is not Orca's and a user-written `orca.service` stay. | `no-condition` (no drop-in), `no-repair` (no links unit) |
+| `checks.desktops-screen-reader-cosmic` | The laptop's state planted (key on, both links): COSMIC runs one orca, the same process 10 s later, orca.service skipped with no restarts. COSMIC's switch stops it, and the key is off in COSMIC's database and still on in the user's. | `no-condition` |
+| `checks.desktops-typing-{gnome,kde,cosmic}` | The first login has no screen reader: the key read through the session's profile, `ScreenReaderEnabled` false, no orca, no links. | (the suite's own) |
+| `checks.desktops-typing-gnome-screen-reader` | The laptop's state in GNOME: orca runs, and every printable key still reaches the app and the terminal. | none: a guard |
+
 ## 13. Settings piece: decisions taken while building
 
 Andre asked for no questions; each call below was made while building rime-shell `nix/settings-app` (ab8ca519) and
