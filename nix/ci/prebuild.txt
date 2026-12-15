@@ -36,6 +36,17 @@ NetworkManager-openconnect  checks.x86_64-linux.desktop.nodes.machine.networking
 # they change only with the nixpkgs pin or that source.
 cosmic-initial-setup        checks.x86_64-linux.desktop-lock-cosmic.nodes.machine.environment.systemPackages  cosmic-initial-setup
 cosmic-applet-rime          checks.x86_64-linux.desktop-lock-cosmic.nodes.machine.environment.systemPackages  cosmic-applet-rime
+# Stock packages Rime's overlays change, so cache.nixos.org never has them. Measured in the `metrics` artifact of Nix
+# runs 49596721725, 49599644579, 49612133749, 49621447257, 49645402409 and 49650426857 (2026-12-15), every run alike:
+# - gnome-keyring (nix/modules/gnome-keyring-client-race.nix's patch): 38-44 legs compiled it, ~50 s each, 2015-2269
+#   s a run. The same derivation in every node (desktop, shell-kept and desktop-lock-gnome evaluate to one drvPath).
+# - gnome-shell, which depends on it: 5-8 GNOME legs, 37-62 s each.
+# - terminal-look's Hyprland (programs.hyprland without Rime's desktop module: no uwsm input, so not the variant
+#   cache.nixos.org serves): 939-1508 s inside that one leg, which made it the run's second-longest.
+# All three change only with the nixpkgs pin or the patch, so a run takes them from the dev cache's fallback.
+gnome-keyring               checks.x86_64-linux.desktop.nodes.machine.environment.systemPackages  gnome-keyring
+gnome-shell                 checks.x86_64-linux.desktop-lock-gnome.nodes.machine.environment.systemPackages  gnome-shell
+hyprland-terminal-look      checks.x86_64-linux.terminal-look.nodes.machine.programs.hyprland.package
 # Rime's 3.5.1 pin (nix/modules/desktop.nix): cache.nixos.org has only nixpkgs' 3.5.0, so every leg that boots the
 # desktop fetched it from GitHub release assets, which answered the hosted runner 403 (run 44029109145, twice).
 nerd-fonts-jetbrains-mono   checks.x86_64-linux.desktop.nodes.machine.fonts.packages  nerd-fonts-jetbrains-mono
