@@ -3506,7 +3506,9 @@ def refund_start(state):
 def nixos_good_boots():
     """The boots NixOS recorded in @nixos's good-boots.json (rime-migrate-good-boot.service: each start that reached
     multi-user.target), read through a read-only mount of the btrfs top level. [] when there are none or the file
-    cannot be read: only a readable record of a good start counts as one."""
+    cannot be read: only a readable record of a good start counts as one. [] as well until a person has logged in
+    there (first-login.json, H3): a NixOS that reaches multi-user.target with a greeter nobody can get past is not a
+    good start, and blessing it here would leave the machine on it with no fallback left."""
     facts = undo_facts()
     if facts.get("mode") != "live":
         return []
@@ -3516,7 +3518,10 @@ def nixos_good_boots():
     os.makedirs(top, exist_ok=True)
     mount("-o", "ro,subvolid=5", dev, top)
     try:
-        with open(os.path.join(top, "@nixos", "var/lib/rime/nixos-bridge", "good-boots.json")) as f:
+        nb = os.path.join(top, "@nixos", "var/lib/rime/nixos-bridge")
+        if not os.path.isfile(os.path.join(nb, "first-login.json")):
+            return []
+        with open(os.path.join(nb, "good-boots.json")) as f:
             boots = json.load(f).get("boots")
         return boots if isinstance(boots, list) else []
     except (OSError, ValueError, AttributeError):

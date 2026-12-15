@@ -932,6 +932,33 @@ class Commands(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(self.d, out[0], "luks-header.img")))
 
 
+class GoodBoots(unittest.TestCase):
+    """H3 at the fallback: NixOS's good-boots.json counts only once a person logged in there (first-login.json)."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.saved = {n: getattr(B, n) for n in ("undo_facts", "mount", "run", "RUN_DIR")}
+        B.RUN_DIR = self.d
+        B.undo_facts = lambda: {"mode": "live", "root": {"device": "/dev/vda3", "luks": None}}
+        self.mounts = []
+        B.mount = lambda *a: self.mounts.append(a)
+        B.run = lambda cmd, **k: B.subprocess.CompletedProcess(cmd, 0, "", "")
+        self.nb = os.path.join(self.d, "top", "@nixos", "var/lib/rime/nixos-bridge")
+        os.makedirs(self.nb)
+        pathlib.Path(self.nb, "good-boots.json").write_text(json.dumps({"boots": ["2026-12-16T10:00:00+00:00"]}))
+
+    def tearDown(self):
+        for n, v in self.saved.items():
+            setattr(B, n, v)
+        shutil.rmtree(self.d)
+
+    def test_a_start_nobody_logged_in_to_is_not_a_good_one(self):
+        self.assertEqual(B.nixos_good_boots(), [])
+        self.assertIn("ro,subvolid=5", self.mounts[0])
+        pathlib.Path(self.nb, "first-login.json").write_text("{}")
+        self.assertEqual(B.nixos_good_boots(), ["2026-12-16T10:00:00+00:00"])
+
+
 class Inhibitor(unittest.TestCase):
     """M7: the lock against sleep and shutdown, with a stand-in systemd-inhibit on PATH (never this machine's logind).
     The stand-in records its arguments, lists the lock only when told to, and runs the holder command it is given."""
@@ -2910,11 +2937,25 @@ class Fallback(unittest.TestCase):
         self.assertEqual(self.deleted(), [])
         self.assertIsNotNone(self.record()["done"])
 
-    def good_boots(self, text=None):
+    def good_boots(self, text=None, login=True):
         nb = os.path.join(self.top, "@nixos/var/lib/rime/nixos-bridge")
         os.makedirs(nb)
         pathlib.Path(nb, "good-boots.json").write_text(
             text if text is not None else json.dumps({"boots": [{"boot_id": "b1", "at": "2026-12-15T01:00:00Z"}]}))
+        if login:   # H3: a person logged in at the greeter (rime-migrate-first-login.service)
+            pathlib.Path(nb, "first-login.json").write_text(json.dumps({"user": "alex", "uid": 1000}))
+
+    def test_a_nixos_that_reached_multi_user_but_no_login_is_taken_back(self):
+        # H3: multi-user.target with a greeter nobody got past is not a good start. Blessing it here would leave the
+        # machine on it with no fallback left; it is taken back (nobody logged in: nothing kept for a home)
+        self.fake_env()
+        self.good_boots(login=False)
+        rc, out = self.recover()
+        self.assertEqual(rc, B.EXIT_OK, out)
+        self.assertNotIn(("/dev/vda1", {B.MOVE_VAR: "blessed"}), self.env_writes)
+        rec = self.record()
+        self.assertEqual(rec["steps"][-1], "rolled back")
+        self.assertNotIn("home-changed-since-move", json.dumps(rec.get("fallback_kept")))
 
     def test_a_nixos_that_started_but_could_not_record_it_is_blessed_not_taken_back(self):
         # NixOS reached multi-user.target (its good-boots.json) but rime-boot mark-good could not write the ESP:
@@ -2960,7 +3001,7 @@ class Fallback(unittest.TestCase):
         self.assertEqual(rec["failed"], B.FELL_BACK_KEPT)
         self.assertEqual(rec["steps"][-1], "rolled back")
         self.assertIn("@home", rec["fallback_kept"]["subvolumes"])
-        self.assertEqual([n for n, _ in rec["fallback_kept"]["why"]], ["nixos-used"])
+        self.assertEqual(sorted(n for n, _ in rec["fallback_kept"]["why"]), ["home-changed-since-move", "nixos-used"])
         self.assertIsNone(B.record_refusal(B.start_record()), "rime update is still refused")
         self.assertEqual(pathlib.Path(self.g, "custom.cfg").read_text(), self.user + "\n" + self.SB)
         self.assertFalse(os.path.lexists(os.path.join(self.g, "rime-nixos.cfg")))

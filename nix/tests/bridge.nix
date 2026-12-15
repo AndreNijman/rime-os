@@ -107,6 +107,7 @@ let
     [ "inhibitor-unchecked" "rime-bridge.py" ''s/^        if r.returncode == 0 and INHIBIT_WHY in r.stdout:$/        if True:/'' "M7: a lock logind never listed counts as held" ]
     [ "inhibitor-not-released" "rime-bridge.py" ''s/^                release_inhibitor(sig.inhibitor)$/                pass/'' "M7: the lock outlives the start" ]
     [ "start-handlers-left" "rime-bridge.py" ''s/^            signal.signal(n, h)$/            pass/'' "M7: the start's signal handlers outlive it" ]
+    [ "good-boots-without-login" "rime-bridge.py" ''s/^        if not os.path.isfile(os.path.join(nb, "first-login.json")):$/        if False:/'' "H3: the fallback blesses a NixOS nobody could log in to" ]
     # bridge2 (D2 completion): the LUKS-A layout, the boot table, grub.cfg shapes, the signed payload, the preview,
     # key-export and the repair-e archive.
     [ "boot-partition-refused" "rime-bridge.py" ''s/if b.get("fstype") not in BOOT_PART_FSTYPES or not b.get("uuid"):/if True:/'' "the installer's LUKS layout refused again" ]

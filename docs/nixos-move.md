@@ -560,11 +560,13 @@ nothing has to be done at the machine for it to work:
   `fellback`; an unreadable count reads as not fallen back, so recover refuses
   it and changes nothing.
 - At the fallback boot `rime-migrate-recover.service` first reads
-  `@nixos/var/lib/rime/nixos-bridge/good-boots.json`. A boot listed there
-  means NixOS reached `multi-user.target` but could not record that on the ESP
-  (`rime-boot mark-good` could not write it, or did not run). Then nothing is
-  taken back: recover sets the count to `blessed`, so the next start is NixOS
-  again.
+  `@nixos/var/lib/rime/nixos-bridge/good-boots.json`. A boot listed there,
+  with `first-login.json` beside it, means a person logged in on NixOS but the
+  start could not be recorded on the ESP (`rime-boot mark-good` could not write
+  it, or did not run). Then nothing is taken back: recover sets the count to
+  `blessed`, so the next start is NixOS again. Without `first-login.json` the
+  boots listed there are not good ones (H3): NixOS reached `multi-user.target`
+  and nobody got past the greeter, and the move is taken back.
 - Otherwise, or when the count cannot be written, recover takes the move back
   with `rime migrate undo`. If NixOS reached `multi-user.target` or anything
   wrote its home, undo by hand refuses. The fallback goes ahead anyway: it
