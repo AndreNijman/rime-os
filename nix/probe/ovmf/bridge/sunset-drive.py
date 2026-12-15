@@ -927,12 +927,16 @@ chmod 755 /usr/local/bin/rime-recover-trace; restorecon -v /usr/local/bin/rime-r
 printf '[Service]\nExecStartPre=/usr/local/bin/rime-recover-trace\n' > /etc/systemd/system/rime-migrate-recover.service.d/trace.conf
 systemctl daemon-reload; /usr/local/bin/rime-recover-trace""", ok=True)
     if a.mutant == "no-commit":
-        # lab only: rime-migrate-recover runs a copy whose subvolume deletes are not committed before the record says
-        # rolled back (the defect the 2026-12-15 run found)
+        # lab only: rime-migrate-recover runs a copy whose subvolume deletes (and relabel) are not committed before the
+        # record says rolled back (the defect the 2026-12-15 run found)
         record(vm, "mutant-no-commit", r"""set -e; install -d /usr/local/bin
-sed 's/"--commit-after", //' /usr/libexec/rime-migrate > /usr/local/bin/rime-migrate-no-commit
+sed -e 's/"--commit-after", //' -e 's/run(\["btrfs", "filesystem", "sync", top\][^)]*)/None/' \
+  /usr/libexec/rime-migrate > /usr/local/bin/rime-migrate-no-commit
 test "$(grep -c -- '--commit-after' /usr/local/bin/rime-migrate-no-commit)" = 0
 test "$(grep -c -- '--commit-after' /usr/libexec/rime-migrate)" -ge 3
+test "$(grep -c -- '"filesystem", "sync"' /usr/local/bin/rime-migrate-no-commit)" = 0
+test "$(grep -c -- '"filesystem", "sync"' /usr/libexec/rime-migrate)" -ge 3
+python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' /usr/local/bin/rime-migrate-no-commit
 chmod 755 /usr/local/bin/rime-migrate-no-commit; restorecon -v /usr/local/bin/rime-migrate-no-commit
 install -d /etc/systemd/system/rime-migrate-recover.service.d
 printf '[Service]\nExecStart=\nExecStart=/usr/local/bin/rime-migrate-no-commit recover\n' \
