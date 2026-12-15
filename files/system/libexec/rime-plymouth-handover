@@ -83,8 +83,8 @@ proc_id() {  # $1 = pid: "<pid> <start time>" while it is a plymouthd, else noth
     printf '%s %s' "$pp" "${20}"
 }
 
-ask() {  # $@ = plymouth's arguments; bounded. Returns 1 when plymouthd did not answer.
-    id="$(splash_id)" || return 0
+ask() {  # $@ = plymouth's arguments; bounded. Returns 0 answered, 1 not answered, 2 no plymouthd to ask.
+    id="$(splash_id)" || return 2
     if timeout 5 plymouth "$@"; then
         return 0
     fi
@@ -104,9 +104,11 @@ case "${1:-}" in
     deactivate)
         greeter="${2:-}"
         splash_pid >/dev/null || exit 0
-        ask deactivate && log "the splash let go of the display for the login screen"
-        if [ -n "${PAM_USER:-}" ] && [ "$PAM_USER" != "$greeter" ]; then
-            ask quit --retain-splash && log "a session started without the login screen; the splash ended, keeping its last frame"
+        if ask deactivate; then
+            log "the splash let go of the display for the login screen"
+            if [ -n "${PAM_USER:-}" ] && [ "$PAM_USER" != "$greeter" ]; then
+                ask quit --retain-splash && log "a session started without the login screen; the splash ended, keeping its last frame"
+            fi
         fi
         ;;
     quit)

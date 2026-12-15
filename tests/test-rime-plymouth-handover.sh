@@ -140,6 +140,15 @@ for how in pam root; do
 done
 rm -rf "$T/proc"
 
+# g6. a session without the login screen whose deactivate went unanswered: plymouthd was stopped, so nothing claims
+#     the splash ended keeping its last frame.
+start_daemon
+read -r rc el <<<"$(PAM_USER=someone RIME_TEST_HANG=1 run deactivate greetd)"
+stop_daemon
+if grep -q 'keeping its last frame\|let go of the display' "$T/out"; then bad "after a stopped plymouthd the log claims a handover: $(cat "$T/out")"
+else ok "a stopped plymouthd is logged as stopped, not as a kept frame"; fi
+grep -q 'stopping it' "$T/out" && ok "...and the log says it was stopped" || bad "no stop logged: $(cat "$T/out")"
+
 # g4. forget: a "drawn" marker an earlier login screen left is removed before greetd starts the next one, so quit waits
 #     for this start's login screen instead of ending the splash on the old marker (greetd's ExecStartPre runs it).
 start_daemon
