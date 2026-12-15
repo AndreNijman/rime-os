@@ -187,6 +187,20 @@ class CarryTest(Fixture):
         self.assertEqual(rep["not_copied_private_keys"], ["/etc/pki/akmods/private/test.priv"])
         self.assertNotIn("PRIVATE", json.dumps(rep))
 
+    def test_the_c_locale_is_not_carried_as_a_choice(self):
+        # Anaconda's file without a langpack: nothing chose it, so nothing is carried and the default applies.
+        write(f"{self.src}/etc/locale.conf", 'LANG="C.UTF-8"\n')
+        self.carry(check=0)
+        with open(f"{self.dest}/var/lib/rime/host.toml", "rb") as f:
+            host = tomllib.load(f)
+        self.assertNotIn("locale", host)
+        # Beside an LC_* it was set on purpose (localectl sets every variable at once), and it stays.
+        write(f"{self.src}/etc/locale.conf", "LANG=C.UTF-8\nLC_TIME=en_GB.UTF-8\n")
+        self.carry("--force", check=0)
+        with open(f"{self.dest}/var/lib/rime/host.toml", "rb") as f:
+            host = tomllib.load(f)
+        self.assertEqual(host["locale"], {"LANG": "C.UTF-8", "LC_TIME": "en_GB.UTF-8"})
+
     def test_host_toml_holds_the_machine_facts(self):
         self.carry(check=0)
         with open(f"{self.dest}/var/lib/rime/host.toml", "rb") as f:

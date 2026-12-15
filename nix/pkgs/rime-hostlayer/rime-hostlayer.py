@@ -1084,6 +1084,15 @@ class Carry:
             k, _, v = ln.partition("=")
             if k.strip() in LOCALE_KEYS and v.strip():
                 loc[k.strip()] = v.strip().strip('"')
+        # A lone LANG=C.UTF-8 is what a machine had when nothing chose a language: systemd's fallback, and what
+        # Anaconda wrote while the image had no English langpack (installer/bib-config.toml). Carried, `apply` wrote
+        # it to /etc/locale.conf at every activation and the desktops ran in the C locale (COSMIC: "Unable to parse
+        # your locale"). Left out, the system's i18n.defaultLocale seeds the file (tmpfiles, imperativeLocale). The
+        # installers make the same rule (installer/rime-install, installer/rime-install-nixos.sh). Beside an LC_*
+        # it is kept: `localectl set-locale` replaces every variable at once, so that file was written on purpose,
+        # and `apply` would write the LC_* without any LANG.
+        if set(loc) == {"LANG"} and loc["LANG"] in ("C", "C.UTF-8", "C.utf8", "POSIX"):
+            del loc["LANG"]
         if loc:
             host["locale"] = loc
             self.copied.add("etc/locale.conf")
