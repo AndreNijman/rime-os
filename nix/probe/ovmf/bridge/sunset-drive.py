@@ -1145,12 +1145,13 @@ def scenario_machines(a):
            " cat /usr/libexec/rime-migrate", ok=True)
     forms = (("malformed", '"machines": "%s"' % own, "is not a non-empty list of machine ids"),
              ("unlisted", '"machines": ["%s"]' % other, "not on for this computer"),
-             ("listed", '"machines": ["%s", "%s"]' % (other, own), "on for this computer"))
+             ("listed", '"machines": ["%s", "%s"]' % (other, own), "the automatic move is on for this computer"))
     for tag, machines, says in forms:
         gate = '{"automatic": true, "payload": "%s", "bootc_until": "%s", %s}' % (ref, until, machines)
         record(vm, f"{tag}-gate", f"set -e; printf '%s\\n' '{gate}' > /run/gate-{tag}.json; if findmnt -rn {GATE}"
                f" >/dev/null; then umount {GATE}; fi; chcon --reference={GATE} /run/gate-{tag}.json; mount --bind"
-               f" /run/gate-{tag}.json {GATE}; cat {GATE}; /usr/libexec/rime-nixos-move status", ok=True)
+               f" /run/gate-{tag}.json {GATE}; cat {GATE}", ok=True)
+        # status exits 10 when the move is off for this computer, so it is read on its own, not under set -e
         rc, st = record(vm, f"{tag}-status", "/usr/libexec/rime-nixos-move status; /usr/libexec/rime-nixos-move status"
                         " --json", ok=False)
         if says not in st:
