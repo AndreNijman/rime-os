@@ -2,7 +2,7 @@
 # rime-plymouth-handover: the boot splash is handed to the login screen, never to the text console
 # (files/system/libexec/rime-plymouth-handover says how). Runs the shipped script against a stand-in plymouthd (a
 # process whose comm is "plymouthd", named in a fixture pid file) and a stand-in `plymouth` client on PATH that
-# records what it was asked; then checks both editions wire it in.
+# records what it was asked; then checks the NixOS edition wires it in (the bootc image has no handover).
 set -u
 cd "$(dirname "$0")/.." || exit 1
 S=files/system/libexec/rime-plymouth-handover
