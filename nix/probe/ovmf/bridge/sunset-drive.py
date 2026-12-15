@@ -58,9 +58,18 @@ _l = importlib.machinery.SourceFileLoader("drive_bridge", os.path.join(os.path.d
 _s = importlib.util.spec_from_loader("drive_bridge", _l)
 D = importlib.util.module_from_spec(_s)
 _l.exec_module(D)
-VM, Timeout, record, say, SB_STATE, grub_menu, pick_ostree = (D.VM, D.Timeout, D.record, D.say, D.SB_STATE,
-                                                               D.grub_menu, D.pick_ostree)
+VM, Timeout, say, SB_STATE, grub_menu, pick_ostree = (D.VM, D.Timeout, D.say, D.SB_STATE, D.grub_menu,
+                                                       D.pick_ostree)
 USER, PASS = D.USER, D.PASS
+
+
+def record(vm, name, cmd, timeout=300, ok=True):
+    """drive-bridge's record(), with a `set -e` step run in a subshell: the guest's root shell is the session every
+    later step runs in, and `set -e` left set in it ends that shell at the next command that fails (an `ls` of a file
+    that should not exist), which drops the driver back into the user's shell."""
+    if cmd.startswith("set -e"):
+        cmd = "(" + cmd + "\n)"
+    return D.record(vm, name, cmd, timeout, ok)
 MOVED = "restart the computer to start Rime OS on NixOS"
 STATE = "/var/lib/rime/nixos-bridge/state.json"
 ATTEMPT = "/var/lib/rime/nixos-move/attempt.json"
@@ -139,6 +148,21 @@ def tpm_bind(a, vm):
     vm = VM(a, "bootc-tpm", vm.w)
     bootc_up(a, vm)
     return vm
+
+
+def first_vm(a, w):
+    """The first start on a fresh disk. NVRAM has no entry for it, so the firmware runs shim's fallback (fbx64), which
+    writes the entry. With a TPM present, fallback resets the machine rather than starting the entry itself (so the
+    TPM measures a clean start): QEMU runs with -no-reboot, so that reset ends this VM, and the real first start is
+    the next one."""
+    vm = VM(a, "bootc1", w)
+    if not a.tpm:
+        return vm
+    vm.expect(r"Reset System", 300, fail=FAIL_BOOT)
+    vm.p.wait(120)
+    vm.s.close(); vm.q.close(); vm.log.close()
+    say("[bootc1] shim's fallback wrote the boot entry and reset the machine (a TPM is present)")
+    return VM(a, "bootc1b", w)
 
 
 def bootc_up(a, vm, prep=False):
@@ -314,7 +338,7 @@ def greeter_login(a, vm, prefilled):
 
 def scenario_move(a):
     w = fresh_work(a, a.scenario)
-    vm = VM(a, "bootc1", w)
+    vm = first_vm(a, w)
     bootc_up(a, vm, prep=True)
     if a.tpm:
         vm = tpm_bind(a, vm)
@@ -465,7 +489,7 @@ def after_move(a, w, resumed=False):
 
 def scenario_refused(a):
     w = fresh_work(a, "refused")
-    vm = VM(a, "bootc1", w)
+    vm = first_vm(a, w)
     bootc_up(a, vm, prep=True)
     if a.tpm:
         vm = tpm_bind(a, vm)
@@ -535,7 +559,7 @@ def cut_and_recover(a, vm, w, mode):
 
 def scenario_cut(a, mode):
     w = fresh_work(a, a.scenario)
-    vm = VM(a, "bootc1", w)
+    vm = first_vm(a, w)
     bootc_up(a, vm, prep=True)
     if a.tpm:
         vm = tpm_bind(a, vm)
@@ -641,7 +665,7 @@ grep -nE '^### ' $C
 
 def scenario_first_boot_fails(a):
     w = fresh_work(a, a.scenario)
-    vm = VM(a, "bootc1", w)
+    vm = first_vm(a, w)
     bootc_up(a, vm, prep=True)
     if a.tpm:
         vm = tpm_bind(a, vm)
@@ -730,7 +754,7 @@ def scenario_first_boot_fails(a):
 
 def scenario_wrong_signer(a):
     w = fresh_work(a, a.scenario)
-    vm = VM(a, "bootc1", w)
+    vm = first_vm(a, w)
     bootc_up(a, vm, prep=True)
     if a.tpm:
         vm = tpm_bind(a, vm)
