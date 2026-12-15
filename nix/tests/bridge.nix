@@ -62,6 +62,9 @@ let
     [ "payload-reg-by-path" "rime-bridge.py" ''s/        chroot(t, f"{nix}\/bin\/nix-store", "--load-db", stdin=pf.fd(man\["registration"\]\["file"\]))/        chroot(t, f"{nix}\/bin\/nix-store", "--load-db", stdin=open(os.path.join(a.payload, man["registration"]["file"])))/'' "H1: the registration re-read by path" ]
     [ "payload-follows-links" "rime-bridge.py" ''s/os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC/os.O_RDONLY | os.O_CLOEXEC/'' "H1: a payload file opened through a link" ]
     [ "payload-any-owner" "rime-bridge.py" ''s/            elif st.st_uid != PAYLOAD_OWNER or st.st_mode \& 0o022:/            elif False:/'' "H1: a payload file another user can rewrite after the hash" ]
+    [ "esp-unreadable-skipped" "rime-bridge.py" ''s/^                if not p:$/                if False:/'' "H8: an ESP the containment check cannot read compared as None on both sides" ]
+    [ "esp-not-read-where-held" "rime-bridge.py" ''s/                p = held\[0\] if held else m.ro(d\["name"\], "vfat")/                p = m.ro(d["name"], "vfat")/'' "H8: an ESP held read-write mounted again read-only (refused by the kernel)" ]
+    [ "rollback-custom-in-place" "rime-bridge.py" ''s/        with open(p + ".rime-rollback", "w") as f:/        with open(p, "w") as f:/'' "the rollback rewrites custom.cfg in place" ]
     # bridge2 (D2 completion): the LUKS-A layout, the boot table, grub.cfg shapes, the signed payload, the preview,
     # key-export and the repair-e archive.
     [ "boot-partition-refused" "rime-bridge.py" ''s/if b.get("fstype") not in BOOT_PART_FSTYPES or not b.get("uuid"):/if True:/'' "the installer's LUKS layout refused again" ]

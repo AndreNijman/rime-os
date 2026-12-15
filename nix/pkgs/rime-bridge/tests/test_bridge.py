@@ -784,6 +784,46 @@ class Containment(unittest.TestCase):
             shutil.rmtree(d)
 
 
+    def esp_snapshot(self, d, devs, ro):
+        saved = B.lsblk, B.Mounts, B.deployment_dirs
+        self.addCleanup(lambda: (setattr(B, "lsblk", saved[0]), setattr(B, "Mounts", saved[1]),
+                                 setattr(B, "deployment_dirs", saved[2])))
+
+        class M:
+            error = "mount: would change RO state"
+
+            def ro(self, dev, fstype, *opts):
+                return ro
+
+            def close(self):
+                pass
+        B.Mounts = M
+        B.lsblk = lambda: devs
+        B.deployment_dirs = lambda top: []
+        os.makedirs(os.path.join(d, "boot", "grub2"), exist_ok=True)
+        return B.containment_snapshot(d, {"boot": {"kind": "top-level-dir"}})
+
+    def test_an_esp_it_cannot_read_is_a_refusal_not_a_skip(self):
+        # LOW (2026-12-16): an ESP that could not be mounted read-only was recorded as None before and after, and
+        # None == None read as "unchanged"
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        with self.assertRaises(B.Refused) as cm:
+            self.esp_snapshot(d, [{"name": "/dev/vda2", "parttype": B.ESP_TYPE, "fstype": "vfat"}], None)
+        self.assertEqual(cm.exception.name, "esp-unreadable")
+        self.assertIn("would change RO state", str(cm.exception))
+
+    def test_an_esp_already_mounted_is_read_where_it_is(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        held = os.path.join(d, "boot-efi")
+        os.makedirs(os.path.join(held, "EFI", "fedora"))
+        pathlib.Path(held, "EFI", "fedora", "shimx64.efi").write_text("s")
+        snap = self.esp_snapshot(d, [{"name": "/dev/vda2", "parttype": B.ESP_TYPE, "fstype": "vfat",
+                                      "mountpoints": [held]}], None)
+        self.assertIn("EFI/fedora/shimx64.efi", snap["esp:/dev/vda2"])
+
+
 class LoadOption(unittest.TestCase):
     def option(self, desc, partuuid, path, attrs=1):
         hd = struct.pack("<IQQ", 1, 2048, 1048576) + uuid.UUID(partuuid).bytes_le + bytes([2, 2])
@@ -854,6 +894,37 @@ class UndoBoot(unittest.TestCase):
             B.undo_boot(b, None, had)
             self.assertEqual(sorted(os.listdir(b)), ["grub2"])
             self.assertEqual(os.listdir(os.path.join(b, "grub2")), [])
+
+    def test_custom_cfg_is_put_back_atomically_and_durably(self):
+        # LOW (2026-12-16): the rollback rewrote custom.cfg in place, unsynced: a power cut could leave half a file
+        with tempfile.TemporaryDirectory() as b:
+            os.makedirs(os.path.join(b, "grub2"))
+            had = B.boot_had(b)
+            self.hook_writes(b)
+            seen, synced = [], []
+            real_replace, real_fsync = B.os.replace, B.os.fsync
+
+            def replace(src, dst):
+                with open(src) as f:
+                    seen.append((os.path.basename(src), os.path.basename(dst), f.read(), list(synced)))
+                return real_replace(src, dst)
+
+            def fsync(fd):
+                synced.append(os.readlink(f"/proc/self/fd/{fd}"))
+                return real_fsync(fd)
+            B.os.replace, B.os.fsync = replace, fsync
+            try:
+                B.undo_boot(b, "user entry\n", had)
+            finally:
+                B.os.replace, B.os.fsync = real_replace, real_fsync
+            self.assertEqual(len(seen), 1, seen)
+            src, dst, text, before = seen[0]
+            self.assertEqual((dst, text), ("custom.cfg", "user entry\n"))
+            self.assertNotEqual(src, "custom.cfg")
+            self.assertTrue(any(p.endswith(src) for p in before), "the new file is fsynced before the rename")
+            self.assertIn(os.path.join(b, "grub2"), synced, "and the directory after it")
+            with open(os.path.join(b, "grub2/custom.cfg")) as f:
+                self.assertEqual(f.read(), "user entry\n")
 
     def test_what_was_there_stays(self):
         with tempfile.TemporaryDirectory() as b:

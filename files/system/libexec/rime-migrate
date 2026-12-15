@@ -1722,11 +1722,17 @@ def containment_snapshot(top, facts):
     try:
         for d in lsblk():
             if d["parttype"] == ESP_TYPE and d.get("fstype") == "vfat":
-                p = m.ro(d["name"], "vfat")
+                # read where it is already mounted (a second, read-only mount of an ESP held read-write is refused:
+                # "would change RO state"), else through a read-only mount of its own
+                held = [q for q in (d.get("mountpoints") or []) if q and os.path.isdir(q)]
+                p = held[0] if held else m.ro(d["name"], "vfat")
+                if not p:
+                    # an ESP that cannot be read is not an ESP unchanged: never compared as None on both sides
+                    raise Refused("esp-unreadable", f"the ESP {d['name']} cannot be read ({m.error}), so the "
+                                  "containment check cannot show the move leaves it unchanged; nothing was kept")
                 # EFI/rime/boot.env is the one file the move writes on an ESP (the fallback's count); GRUB and
                 # rime-boot write it at every start from then on
-                snap["esp:" + d["name"]] = ({k: v for k, v in tree_sums(p).items() if k.lower() != "efi/rime/boot.env"}
-                                            if p else None)
+                snap["esp:" + d["name"]] = {k: v for k, v in tree_sums(p).items() if k.lower() != "efi/rime/boot.env"}
     finally:
         m.close()
     return snap
@@ -2360,8 +2366,12 @@ def undo_boot(bdir, old_custom, had):
     start made them (they are outside every subvolume the rollback deletes)."""
     p = os.path.join(bdir, "grub2/custom.cfg")
     if old_custom is not None:
-        with open(p, "w") as f:
+        # atomic and durable: a power cut in the rollback leaves the old custom.cfg or the new one, never half of one
+        with open(p + ".rime-rollback", "w") as f:
             f.write(old_custom)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(p + ".rime-rollback", p)
     elif os.path.exists(p):
         os.unlink(p)
     menu = os.path.join(bdir, "grub2/rime-nixos.cfg")
@@ -2370,6 +2380,13 @@ def undo_boot(bdir, old_custom, had):
     kdir = os.path.join(bdir, "rime")
     if not had.get("rime") and os.path.isdir(kdir) and not os.path.islink(kdir):
         shutil.rmtree(kdir)
+    if os.path.isdir(os.path.join(bdir, "grub2")):
+        dfd = os.open(os.path.join(bdir, "grub2"), os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    os.sync()
 
 
 def start_lock():

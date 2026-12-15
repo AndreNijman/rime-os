@@ -71,6 +71,18 @@ PY
 )"
 [[ -z "$nonstd" ]] && ok "imports the standard library only" || bad "non-stdlib imports" "$nonstd"
 "$PROG" --help >/dev/null 2>&1 && ok "--help answers without root" || bad "--help failed"
+# Every program it runs (run(["NAME", ...])) is one the image asserts present: Containerfile.base's
+# `command -v` line for the bridge. openssl (the Secure Boot check of the payload kernel) was missing from it.
+missing="$(python3 -I - "$PROG" "$REPO/Containerfile.base" <<'PY'
+import re, sys
+used = set(re.findall(r'run\(\[\s*"([A-Za-z0-9_.-]+)"', open(sys.argv[1]).read()))
+line = [ln for ln in open(sys.argv[2]) if ln.strip().startswith("command -v btrfs lsblk")]
+have = set(line[0].replace(";", " ").replace("\\", " ").split()[2:]) if len(line) == 1 else set()
+print(" ".join(sorted(used - have)) if used and line else "no command -v line, or no run([...]) found")
+PY
+)"
+[[ -z "$missing" ]] && ok "every program the bridge runs is asserted present in Containerfile.base" \
+    || bad "programs the bridge runs that Containerfile.base does not assert" "$missing"
 # docs/nixos-move.md names these as `rime migrate <sub>`; check-doc-verbs.sh
 # cannot ask them of the Rust binary (it passes them through to this program),
 # so tests/doc-verbs-allow lists them and THIS is where they are proved to parse.
