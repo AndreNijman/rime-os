@@ -537,6 +537,12 @@ def scenario_move(a):
         raise Timeout("[bootc1] the start record is not done or the attempt not installed")
     if "rime-nixos-move" in rec.split("ls -la /var/tmp")[-1]:
         raise Timeout("[bootc1] the download was not removed")
+    # H2: a file the user saves after the move was installed and before the restart reaches NixOS (the resync)
+    after = f"saved after the start {time.time():.0f}"
+    record(vm, "after-start-file", f"runuser -u {USER} -- sh -c 'printf \"%s\\n\" \"{after}\" > ~/after-start.txt';"
+           f" cat /var/home/{USER}/after-start.txt", ok=True)
+    with open(os.path.join(w, "after-start.expected"), "w") as f:
+        f.write(after + "\n")
     record(vm, "guard", "rime update; echo rc=$?; rime rollback; echo rc=$?", ok=False)
     if a.scenario == "console-probe":
         console_probe(a, w, vm)
@@ -544,6 +550,9 @@ def scenario_move(a):
     lab_console(vm)
     D.poweroff(vm)
     if a.scenario == "sb-off":
+        return
+    if a.scenario == "back-nixos":
+        back_from_nixos(a, w)
         return
     after_move(a, w)
 
@@ -649,9 +658,30 @@ def after_move(a, w, resumed=False):
         raise Timeout("[nixos1] the menu has no Rime entry")
     vm.login()
     out = nixos_checks(a, vm, "nixos1-checks")
+    expected = os.path.join(w, "after-start.expected")
+    if os.path.exists(expected):
+        with open(expected) as f:
+            want = f.read().strip()
+        rc, rs = record(vm, "nixos1-resync", "cat ~/after-start.txt; sudo -n cat /var/lib/rime/nixos-bridge/resync.json;"
+                        " echo; systemctl show -p Result -p ExecMainStartTimestampMonotonic"
+                        " -p ExecMainExitTimestampMonotonic rime-migrate-resync.service; journalctl -b -o cat"
+                        " -u rime-migrate-resync.service | tail -n 5", ok=False)
+        if want not in rs or "Result=success" not in rs or '"copied"' not in rs:
+            raise Timeout("[nixos1] the file saved after the start did not reach NixOS (rime-migrate-resync)")
+        say("[nixos1] the file saved on the old system after the start is in the NixOS home (resync)")
     vm.send("exit\n")
     greeter_login(a, vm, "last-user=alex" in out)
     nixos_root(vm)
+    # H3: the login at the greeter is what blessed this start
+    rc, bl = record(vm, "nixos1-login-blessed", "cat /var/lib/rime/nixos-bridge/first-login.json; echo; for i in"
+                    " $(seq 60); do [ \"$(systemctl show -P ActiveState rime-boot-good.service)\" = activating ] ||"
+                    " break; sleep 1; done; systemctl show -p Result -p ActiveState rime-migrate-first-login.service"
+                    " rime-boot-good.service; " + ESP_ENV + f"; runuser -u {USER} -- sh -c 'echo written on NixOS >"
+                    " ~/written-on-nixos.txt'", timeout=200, ok=False)
+    env = dict(re.findall(r"^ENV (\w+)=(\S*)", bl, re.M))
+    if '"service": "greetd"' not in bl or env.get("rime_boot_ok") != "1":
+        raise Timeout(f"[nixos1] the greeter login did not bless the start: first-login {'greetd' in bl}, {env}")
+    say("[nixos1] first-login.json recorded the greeter login, and rime-boot-good blessed the start after it")
     record(vm, "nixos-rime-update-check", "rime update --check 2>&1 | tail -n 30; echo EXIT=$?", timeout=900, ok=False)
     rc, out = record(vm, "nixos-rime-update", "rime update 2>&1 | grep -v 'Downloading…' | tail -n 80;"
                      " echo EXIT=${PIPESTATUS[0]}", timeout=5400, ok=False)
@@ -682,6 +712,16 @@ def after_move(a, w, resumed=False):
             rc, out = record(vm, f"{name}-rollback", then, timeout=600, ok=False)
             if "EXIT=0" not in out:
                 raise Timeout(f"[{name}] rime rollback failed")
+        elif os.path.exists(os.path.join(w, "after-start.expected")):
+            # H2: a file the old home has and this one lacks (deleted here) stops finish from deleting the old home
+            rc, out = record(vm, f"{name}-finish-refuses", f"rm /var/home/{USER}/after-start.txt; rime migrate finish"
+                             " --dry-run 2>&1 | tail -n 30; echo EXIT=${PIPESTATUS[0]}; rime migrate finish --dry-run"
+                             " --discard-unsynced 2>&1 | grep -c old-home-not-carried", timeout=900, ok=False)
+            if "old-home-not-carried" not in out or "after-start.txt" not in out:
+                raise Timeout(f"[{name}] finish does not refuse an old home holding a file this one lacks")
+            if not re.search(r"^0\s*$", out, re.M):
+                raise Timeout(f"[{name}] --discard-unsynced did not drop the refusal")
+            say(f"[{name}] finish refuses [old-home-not-carried] naming the file; --discard-unsynced drops it")
         D.poweroff(vm)
     # the way back: the ostree entry is still in the menu and boots the old system, which refuses the bootc verbs
     vm = VM(a, "back", w)
@@ -694,6 +734,163 @@ def after_move(a, w, resumed=False):
         raise Timeout(f"[back] the fallback's count is not settled after NixOS was blessed: {env}")
     if "REFUSED [nixos-migration-started]" not in out:
         raise Timeout("[back] the old system does not refuse rime update after the move")
+    # H3: the supported way back, from the old system picked in the menu; what NixOS wrote stays in @home
+    rc, out = record(vm, "back-old", "rime migrate back; echo EXIT=$?; rime migrate back --yes 2>&1 | tail -n 20;"
+                     " echo EXIT=${PIPESTATUS[0]}", timeout=900, ok=False)
+    if "EXIT=0" not in out.split("rime migrate back --yes")[-1] or "rime migrate cleanup" not in out:
+        raise Timeout("[back] rime migrate back --yes did not take the move back")
+    taken_back(vm, "back")
+    D.poweroff(vm)
+    vm = VM(a, "back-again", w)
+    title = booting(vm, "back-again")
+    if "ostree" not in title:
+        raise Timeout(f"[back-again] after the way back the start is not the old system: {title!r}")
+    bootc_up(a, vm)
+    cleanup(vm, "back-again")
+    D.poweroff(vm)
+
+
+def taken_back(vm, name):
+    """The move taken back by `rime migrate back`: the record says so and rolled back, rime update is allowed again,
+    the NixOS menu file is gone, and the file the user wrote on NixOS is still in @home."""
+    rc, out = record(vm, f"{name}-taken-back", f"cat {STATE}; echo; ls /var/lib/rime/nixos-bridge; rime update --check"
+                     " 2>&1 | tail -n 5; mount -o ro,subvolid=5 /dev/disk/by-label/rime-root /mnt 2>/dev/null ||"
+                     " mount -o ro,subvolid=5 \"$(findmnt -no SOURCE /sysroot | sed 's/\\[.*//')\" /mnt;"
+                     f" cat /mnt/@home/{USER}/written-on-nixos.txt; G=/mnt/boot; [ -e $G/grub2/custom.cfg ] || G=/boot;"
+                     " ls $G/grub2; umount /mnt", ok=False)
+    if "rime migrate back" not in out or '"rolled back"' not in out:
+        raise Timeout(f"[{name}] the start record does not say the move was taken back by rime migrate back")
+    if "written on NixOS" not in out:
+        raise Timeout(f"[{name}] the file written on NixOS is not in @home after the way back")
+    if "nixos-migration-started" in out or "back-request.json" in out:
+        raise Timeout(f"[{name}] rime update is still refused, or the request to go back was left behind")
+    if re.search(r"^rime-nixos\.cfg$", out, re.M):
+        raise Timeout(f"[{name}] the NixOS menu file is still there")
+    say(f"[{name}] taken back: the old system updates again, and @home kept what was written on NixOS")
+
+
+def cleanup(vm, name):
+    """rime migrate cleanup: a plan first, then the kept subvolumes deleted and verified gone."""
+    rc, out = record(vm, f"{name}-cleanup", "rime migrate cleanup 2>&1 | tail -n 12; rime migrate cleanup --yes 2>&1 |"
+                     " tail -n 12; echo EXIT=${PIPESTATUS[0]}; mount -o ro,subvolid=5 /dev/disk/by-label/rime-root /mnt"
+                     " 2>/dev/null || mount -o ro,subvolid=5 \"$(findmnt -no SOURCE /sysroot | sed 's/\\[.*//')\" /mnt;"
+                     f" btrfs subvolume list /mnt; umount /mnt; cat {STATE}", timeout=900, ok=False)
+    if "EXIT=0" not in out or re.search(r"path @(nixos|nix|home|pre-nixos)$", out, re.M) or '"cleaned"' not in out:
+        raise Timeout(f"[{name}] rime migrate cleanup did not delete the kept subvolumes")
+    say(f"[{name}] rime migrate cleanup deleted the kept subvolumes")
+
+
+def back_from_nixos(a, w):
+    """H3 from NixOS: log in, write a file, `rime migrate back --yes`; the next start is the old system with no key
+    pressed, which takes the move back at boot keeping @home."""
+    vm = VM(a, "nixos1", w)
+    nixos_up(a, vm, "nixos1")
+    vm.login()
+    out = nixos_checks(a, vm, "nixos1-checks")
+    vm.send("exit\n")
+    greeter_login(a, vm, "last-user=alex" in out)
+    nixos_root(vm)
+    rc, out = record(vm, "nixos-back", f"runuser -u {USER} -- sh -c 'echo written on NixOS > ~/written-on-nixos.txt';"
+                     " rime migrate back; echo EXIT=$?; rime migrate back --yes 2>&1 | tail -n 20;"
+                     " echo EXIT=${PIPESTATUS[0]}; ls /boot/grub2", timeout=900, ok=False)
+    if not re.search(r"^rime-nixos\.cfg\.back$", out, re.M) or "EXIT=0" not in out.split("--yes")[-1]:
+        raise Timeout("[nixos1] rime migrate back --yes did not move the NixOS menu file aside")
+    D.poweroff(vm)
+    vm = VM(a, "old", w)
+    title = booting(vm, "old")
+    if "ostree" not in title:
+        raise Timeout(f"[old] after rime migrate back the start is not the old system: {title!r}")
+    bootc_up(a, vm)
+    props, out = recover_unit(vm, "recover-back")
+    if props.get("ActiveState") != "inactive" or props.get("Result") != "success":
+        raise Timeout(f"[old] rime-migrate-recover.service did not finish cleanly: {props}")
+    taken_back(vm, "old")
+    cleanup(vm, "old")
+    D.poweroff(vm)
+
+
+def scenario_no_login(a):
+    """H3: NixOS reaches multi-user.target but nobody logs in (--greeter: the greeter is up and nobody uses it; masked:
+    it never comes up). Two such starts, then the old system with no key pressed, which takes the move back. With
+    big-home, 500 000 files in the home first: the resync before the greeter and recover at the fallback are timed."""
+    w = fresh_work(a, a.scenario)
+    vm = first_vm(a, w)
+    bootc_up(a, vm, prep=True)
+    if a.tpm:
+        vm = tpm_bind(a, vm)
+    network(vm)
+    if a.scenario == "big-home":
+        record(vm, "seed-500k", f"runuser -u {USER} -- python3 -c 'import os; h = os.path.expanduser(\"~/many\");"
+               " [os.makedirs(os.path.join(h, str(d)), exist_ok=True) for d in range(500)];"
+               " [open(os.path.join(h, str(i % 500), str(i)), \"w\").close() for i in range(500000)]'; find"
+               f" /var/home/{USER}/many -type f | wc -l", timeout=1800, ok=True)
+    rc, out = run_update(vm, "rime-update-moves")
+    if rc != 0 or MOVED not in out or "fallback armed" not in out:
+        raise Timeout(f"[bootc1] rime update did not install the move with the fallback armed (exit {rc})")
+    if a.scenario == "big-home":
+        record(vm, "after-start-500k", f"runuser -u {USER} -- sh -c 'echo after > ~/many/0/after-start'", ok=True)
+    lab_console(vm, extra=["systemd.mask=greetd.service"] if a.scenario == "no-greeter" else [])
+    D.poweroff(vm)
+    for i in (1, 2):
+        name = f"nixos-nologin{i}"
+        vm = VM(a, name, w)
+        nixos_up(a, vm, name)
+        vm.login()
+        nixos_root(vm)
+        rc, out = record(vm, f"{name}-state", "for i in $(seq 90); do systemctl is-active -q greetd && break; sleep 1;"
+                         " done; echo greetd=$(systemctl is-active greetd); echo first-login=$(ls"
+                         " /var/lib/rime/nixos-bridge/first-login.json 2>&1); systemctl show -p ActiveState -p Result"
+                         " rime-migrate-first-login.service rime-boot-good.service rime-migrate-resync.service;"
+                         " systemctl show -p ExecMainStartTimestampMonotonic -p ExecMainExitTimestampMonotonic"
+                         " rime-migrate-resync.service; journalctl -b -o cat -u rime-migrate-resync.service | tail -n 4;"
+                         f" ls /var/home/{USER}/many/0/after-start 2>&1; " + ESP_ENV, timeout=300, ok=False)
+        env = dict(re.findall(r"^ENV (\w+)=(\S*)", out, re.M))
+        want_greetd = "greetd=inactive" if a.scenario == "no-greeter" else "greetd=active"
+        if want_greetd not in out or "No such file" not in out.split("first-login=")[1].split("\n")[0]:
+            raise Timeout(f"[{name}] not a NixOS start with {want_greetd} and nobody logged in")
+        if env.get("rime_boot_ok") == "1" or env.get("rime_move") != ("tried1" if i == 1 else "tried2"):
+            raise Timeout(f"[{name}] a start nobody logged in to was blessed, or the count is off: {env}")
+        t = re.findall(r"ExecMain(Start|Exit)TimestampMonotonic=(\d+)", out)
+        if len(t) == 2 and int(t[1][1]) >= int(t[0][1]) > 0:
+            say(f"[{name}] rime-migrate-resync ran {(int(t[1][1]) - int(t[0][1])) / 1e6:.1f} s before the greeter")
+        say(f"[{name}] multi-user.target with nobody logged in: not blessed ({env.get('rime_move')})")
+        D.poweroff(vm)
+    vm = VM(a, "fallback", w)
+    title = booting(vm, "fallback")
+    if "ostree" not in title:
+        raise Timeout(f"[fallback] the third start is not the old system: {title!r}")
+    bootc_up(a, vm)
+    props, out = recover_unit(vm, "recover")
+    record(vm, "recover-timing", "systemctl show -p ExecMainStartTimestampMonotonic -p ExecMainExitTimestampMonotonic"
+           " rime-migrate-recover.service", ok=False)
+    if props.get("ActiveState") != "inactive" or props.get("Result") != "success":
+        raise Timeout(f"[fallback] rime-migrate-recover.service did not finish cleanly: {props}")
+    rc2, rec = bootc_records(vm, "after-recover")
+    if '"rolled back"' not in rec or "nixos-migration-started" in out:
+        raise Timeout("[fallback] the move was not taken back after two starts nobody logged in to")
+    env = esp_env(vm, "fallback-boot-env")
+    if env.get("rime_move") != "fellback":
+        raise Timeout(f"[fallback] the count is not fellback: {env}")
+    say("[fallback] two NixOS starts nobody logged in to: the old system took the move back")
+    D.poweroff(vm)
+
+
+def scenario_separate_fs(a):
+    """H4: a filesystem of its own mounted under /var/home is refused before anything is written."""
+    w = fresh_work(a, a.scenario)
+    vm = first_vm(a, w)
+    bootc_up(a, vm, prep=True)
+    network(vm)
+    record(vm, "separate-fs", f"set -e; truncate -s 256M /var/tmp/sep.img; mkfs.ext4 -q /var/tmp/sep.img;"
+           f" mkdir -p /var/home/{USER}/data; mount -o loop /var/tmp/sep.img /var/home/{USER}/data;"
+           f" findmnt /var/home/{USER}/data", ok=True)
+    rc, out = run_update(vm, "rime-update-refused")
+    if "REFUSED [separate-filesystem]" not in out:
+        raise Timeout("[bootc1] a filesystem mounted under /var/home was not refused by name")
+    rc2, rec = bootc_records(vm, "after-refusal")
+    if "NO-RECORD" not in rec or re.search(r"path @(nixos|nix|home|pre-nixos)$", rec, re.M):
+        raise Timeout("[bootc1] the refusal left a start record or a subvolume behind")
+    say("[bootc1] refused [separate-filesystem] with nothing written")
     D.poweroff(vm)
 
 
@@ -774,7 +971,9 @@ def scenario_cut(a, mode):
     if a.tpm:
         vm = tpm_bind(a, vm)
     network(vm)
-    at = {"early": r"== install closure", "mid": r"first activation rc=\d+", "late": r"== fsck gate after"}[mode]
+    at = {"early": r"== install closure", "mid": r"first activation rc=\d+", "late": r"== fsck gate after",
+          # M2: right after everything is synced, before the commit write; and right after the commit write
+          "synced": r"synced: everything the new system needs", "committed": r"Secure Boot: the \d+ kernel"}[mode]
     vm.send(UPDATE + " 2>&1 | tee /var/log/sunset-update.log\n")
     vm.expect(at, 5400, fail=r"REFUSED \[|did not run")
     if mode == "early":
@@ -782,6 +981,12 @@ def scenario_cut(a, mode):
     say(f"[{vm.name}] {at!r} seen: cutting the power (SIGKILL qemu)")
     if mode == "early":
         vm, deleted = cut_and_recover(a, vm, w, mode)
+        D.poweroff(vm)
+        return
+    if mode == "synced":
+        vm, deleted = cut_and_recover(a, vm, w, mode)
+        if deleted != ["@home", "@nix", "@nixos", "@pre-nixos"]:
+            raise Timeout(f"[cut-synced] recover did not delete all four subvolumes the start made: {deleted}")
         D.poweroff(vm)
         return
     if mode == "mid":
@@ -827,15 +1032,20 @@ def scenario_cut(a, mode):
     vm = VM(a, "old-after-cut", w)
     pick_old(vm)
     bootc_up(a, vm)
+    # M3: past the commit point the move stands. Nobody logged in at the NixOS start after the cut, so it counted
+    # (tried1), this pick of the old system counted too (tried2) and is given back (tried1); recover completes the
+    # record (done, completed_after_cut) and removes nothing, and no unit fails at every start
+    props, out = recover_unit(vm, "recover-completes")
+    if props.get("ActiveState") != "inactive" or props.get("Result") != "success":
+        raise Timeout(f"[cut-{mode}] recover did not finish cleanly past the commit point: {props}")
     env = esp_env(vm, "old-after-cut-boot-env")
-    if env.get("rime_move") != "blessed":
-        raise Timeout(f"[cut-late] the NixOS start after the cut did not reach the greeter (not blessed): {env}")
-    props, out = recover_unit(vm, "recover-refuses")
-    if "REFUSED [committed]" not in out:
-        raise Timeout(f"[cut-late] recover did not refuse by name past the commit point: {props}")
+    if env.get("rime_move") != "tried1":
+        raise Timeout(f"[cut-{mode}] the old system picked from the menu was not given back: {env}")
     rc2, rec = bootc_records(vm, "after-cut-records")
-    if not re.search(r"path @nixos$", rec, re.M):
-        raise Timeout("[cut-late] recover removed the NixOS system past the commit point")
+    if not re.search(r"path @nixos$", rec, re.M) or '"completed_after_cut"' not in rec:
+        raise Timeout(f"[cut-{mode}] recover removed the NixOS system, or did not complete its record")
+    if "nixos-migration-started" not in out:
+        raise Timeout(f"[cut-{mode}] the old system updates on bootc over a move that stands")
     lab_console(vm)
     D.poweroff(vm)
     # then the whole NixOS half, as after a finished move
@@ -1093,9 +1303,16 @@ def scenario_blessing_fails(a):
         vm = VM(a, name, w)
         nixos_up(a, vm, name)
         vm.login()
+        if i == 1:
+            # H3: a start counts as good only once a person logged in at the greeter (first-login.json)
+            rc, lu = record(vm, f"{name}-last-user", "echo last-user=$(cat /var/lib/rime-greet/last-user 2>/dev/null)",
+                            ok=False)
+            vm.send("exit\n")
+            greeter_login(a, vm, "last-user=alex" in lu)
         nixos_root(vm)
         rc, out = record(vm, f"{name}-state", "for i in $(seq 120); do systemctl is-active -q greetd && break; sleep 1;"
-                         " done; echo greetd=$(systemctl is-active greetd); echo good=$(systemctl show -P LoadState"
+                         " done; ls /var/lib/rime/nixos-bridge/first-login.json;"
+                         " echo greetd=$(systemctl is-active greetd); echo good=$(systemctl show -P LoadState"
                          " rime-boot-good.service); for i in $(seq 60); do [ \"$(systemctl show -P ActiveState"
                          " rime-migrate-good-boot.service)\" = activating ] || break; sleep 1; done; cat"
                          " /var/lib/rime/nixos-bridge/good-boots.json; echo; " + ESP_ENV, timeout=300, ok=False)
@@ -1270,8 +1487,9 @@ def registry(a):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("scenario", choices=["move", "after-move", "refused", "cut-early", "cut-mid", "cut-late",
-                                         "sb-off", "sb-off-after", "first-boot-fails", "blessing-fails", "machines",
-                                         "wrong-signer", "console-probe"])
+                                         "cut-synced", "cut-committed", "sb-off", "sb-off-after", "first-boot-fails",
+                                         "blessing-fails", "machines", "wrong-signer", "console-probe", "back-nixos",
+                                         "no-login", "no-greeter", "big-home", "separate-fs"])
     ap.add_argument("--mutant", choices=["no-apply", "no-commit"], default=None)
     ap.add_argument("--trace-recover", action="store_true")
     ap.add_argument("--kind", choices=["A", "L"], default="A")
@@ -1284,8 +1502,10 @@ def main():
         ap.error("--tpm needs --kind=L")
     if a.scenario == "console-probe" and (a.kind != "L" or a.tpm):
         ap.error("console-probe needs --kind=L without --tpm (the passphrase disk)")
-    if a.mutant and (a.kind != "A" or a.scenario != "first-boot-fails"):
-        ap.error("--mutant is first-boot-fails on topology A")
+    if a.mutant and a.scenario != "first-boot-fails":
+        ap.error("--mutant is first-boot-fails")
+    if a.scenario == "separate-fs" and a.kind != "A":
+        ap.error("separate-fs runs on disk A (the refusal reads mounts, not the disk's layout)")
     a.suffix = ("-L" if a.kind == "L" else "") + ("-tpm" if a.tpm else "")
     # resumes a disk whose slot is bound (with Secure Boot off, a slot that no longer opens)
     a.tpm_bound = a.tpm and a.scenario == "after-move"
@@ -1307,7 +1527,10 @@ def main():
      "machines": scenario_machines, "after-move": scenario_after_move, "sb-off": scenario_move,
      "sb-off-after": scenario_after_move, "refused": scenario_refused,
      "cut-early": lambda a: scenario_cut(a, "early"), "cut-mid": lambda a: scenario_cut(a, "mid"),
-     "cut-late": lambda a: scenario_cut(a, "late"),
+     "cut-late": lambda a: scenario_cut(a, "late"), "cut-synced": lambda a: scenario_cut(a, "synced"),
+     "cut-committed": lambda a: scenario_cut(a, "committed"), "back-nixos": scenario_move,
+     "no-login": scenario_no_login, "no-greeter": scenario_no_login, "big-home": scenario_no_login,
+     "separate-fs": scenario_separate_fs,
      "first-boot-fails": scenario_first_boot_fails, "wrong-signer": scenario_wrong_signer}[a.scenario](a)
     say(f"SUNSET {a.scenario}: PASS")
 

@@ -229,9 +229,12 @@ dm_crypt_loaded() {
   [[ -d /sys/module/dm_crypt ]] || { echo "sunset: disk-L needs the host's dm_crypt module: sudo modprobe dm_crypt" >&2; exit 2; }
 }
 
-MATRIX="move first-boot-fails blessing-fails machines wrong-signer refused cut-early cut-mid cut-late sb-off sb-off-after"
-MATRIX_TPM="move first-boot-fails wrong-signer refused cut-early cut-mid cut-late sb-off sb-off-after"
-MATRIX_L="move first-boot-fails wrong-signer refused cut-early cut-mid cut-late sb-off sb-off-after"
+MATRIX="move back-nixos no-login no-greeter separate-fs first-boot-fails blessing-fails machines wrong-signer refused
+  cut-early cut-mid cut-synced cut-committed cut-late sb-off sb-off-after big-home"
+MATRIX_TPM="move back-nixos no-login first-boot-fails blessing-fails machines wrong-signer refused cut-early cut-mid
+  cut-synced cut-committed cut-late sb-off sb-off-after"
+MATRIX_L="move back-nixos no-login first-boot-fails blessing-fails machines wrong-signer refused cut-early cut-mid
+  cut-synced cut-committed cut-late sb-off sb-off-after"
 
 # A moved disk is about 17 GB: matrix removes each scenario's work directory when it is done, except sb-off's, which
 # sb-off-after resumes.
