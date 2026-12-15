@@ -393,6 +393,46 @@ EOF
         bad "and does not also exec a second reader behind systemd's back" \
             "both paths ran; two readers speak over each other"
     fi
+
+    # On NixOS orca.service starts only in GNOME or with RIME_SCREEN_READER=1
+    # in the user manager (nix/modules/desktop.nix; GNOME enables the unit
+    # for every later session otherwise). The switch has to say so before it
+    # starts the unit, and a unit whose condition fails is skipped while
+    # `start` exits 0, so it has to ask whether the unit runs.
+    first() { grep -n -m1 -F -- "$1" "$W/systemctl.calls" | cut -d: -f1; }
+    s_env=$(first "set-environment RIME_SCREEN_READER=1")
+    s_start=$(first "start orca.service")
+    if [ -n "$s_env" ] && [ -n "$s_start" ] && [ "$s_env" -lt "$s_start" ]; then
+        ok "the switch sets RIME_SCREEN_READER=1 in the user manager before it starts the unit"
+    else
+        bad "the switch sets RIME_SCREEN_READER=1 in the user manager before it starts the unit" \
+            "set-environment at line '${s_env}', start at line '${s_start}' of the calls"
+    fi
+    reader_do off
+    if grep -qF -- "unset-environment RIME_SCREEN_READER" "$W/systemctl.calls"; then
+        ok "off takes RIME_SCREEN_READER out of the user manager again"
+    else
+        bad "off takes RIME_SCREEN_READER out of the user manager again" \
+            "it stays, and a later GNOME-enabled orca.service starts in this session"
+    fi
+
+    cat >"$RB/systemctl" <<STUB
+#!/bin/sh
+printf '%s\n' "\$*" >>"$W/systemctl.calls"
+case "\$*" in
+    *'show -p LoadState'*) printf 'loaded\n'; exit 0 ;;
+    *is-active*) exit 3 ;;
+esac
+exit 0
+STUB
+    reader_do on
+    if [ -n "$(stub_pids)" ]; then
+        ok "a unit skipped by its condition (start exits 0, nothing runs): the switch starts orca itself"
+        stub_pids | xargs -r kill -TERM 2>/dev/null
+    else
+        bad "a unit skipped by its condition (start exits 0, nothing runs): the switch starts orca itself" \
+            "the switch trusted start's exit status and the user got no reader"
+    fi
 fi
 
 # ═════════════════════════════════════════════════════════════════════════════
