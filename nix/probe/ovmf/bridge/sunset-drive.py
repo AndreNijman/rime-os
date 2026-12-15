@@ -926,6 +926,14 @@ SH
 chmod 755 /usr/local/bin/rime-recover-trace; restorecon -v /usr/local/bin/rime-recover-trace
 printf '[Service]\nExecStartPre=/usr/local/bin/rime-recover-trace\n' > /etc/systemd/system/rime-migrate-recover.service.d/trace.conf
 systemctl daemon-reload; /usr/local/bin/rime-recover-trace""", ok=True)
+    if a.kind != "L":
+        # lab only: once the serial getty owns the console systemd prints no more unit status there, so recover's
+        # Finished line never reaches the serial port when the take-back ends after the login prompt (2026-12-16).
+        # This drop-in writes a line of its own the moment the unit stops, which is when the cut below comes.
+        record(vm, "recover-marker", r"""set -e; install -d /etc/systemd/system/rime-migrate-recover.service.d
+printf '[Service]\nExecStopPost=/bin/sh -c "echo RIME-RECOVER-STOPPED result=$$SERVICE_RESULT > /dev/ttyS0"\n' \
+  > /etc/systemd/system/rime-migrate-recover.service.d/lab-marker.conf
+systemctl daemon-reload; systemctl show -P ExecStopPost rime-migrate-recover.service""", ok=True)
     if a.mutant == "no-commit":
         # lab only: rime-migrate-recover runs a copy whose subvolume deletes (and relabel) are not committed before the
         # record says rolled back (the defect the 2026-12-15 run found)
@@ -996,14 +1004,15 @@ systemctl daemon-reload; systemctl show -P ExecStart rime-migrate-recover.servic
         # the login prompt), so the cut in the middle of the take-back cannot be timed here: topology A covers it
         say("[fallback] L: no cut during the take-back; recover runs to the end on this start")
     else:
-        # systemd shortens the status line to the console's width: the unit's name is what is always there, after
-        # the colour sequence systemd puts before it. The cut comes the moment the unit reports Finished: the record
-        # says rolled back by then, so whatever the take-back deleted must already be on disk (`--mutant no-commit`
-        # drops the commits and must fail below)
-        vm.expect(r"Finished (?:\x1b\[[0-9;]*m)?rime-migrate-recover", 600,
-                  fail=FAIL_BOOT + r"|Failed to start (?:\x1b\[[0-9;]*m)?rime-migrate-recover")
-        say("[fallback] rime-migrate-recover finished: cutting the power at once")
+        # The cut comes the moment the unit stops (the lab drop-in's line): the record says rolled back by then, so
+        # whatever the take-back deleted must already be on disk (`--mutant no-commit` drops the commits and must
+        # fail below)
+        m = vm.expect(r"RIME-RECOVER-STOPPED result=(\w+)", 600, fail=FAIL_BOOT)
         cut(vm)
+        result = m.group(1).decode()
+        say(f"[fallback] rime-migrate-recover stopped (result={result}): the power was cut at once")
+        if result != "success":
+            raise Timeout(f"[fallback] rime-migrate-recover did not succeed on the fallback start: {result}")
         # fourth start: still the old system; recover finishes the take-back
         vm = VM(a, "after-fallback", w)
         title = booting(vm, "after-fallback")
