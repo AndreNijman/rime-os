@@ -997,12 +997,18 @@ jobs:
       # The artifact holds every variant: 1.15 GB of base stage in dry run 2, plus about 24 MB of legs and dry run 3's
       # 52.5 MB of deltas. The tool's Nix closure and a depth-1 clone of the narinfo repo come on top, so 8 GB is
       # asked for before the download and 4 GB after it; a full disk mid-publish would leave assets without narinfos.
+      # The preinstalled toolchains are removed only when the runner has under 12 GB: in run 49596721618 the removal
+      # took 2 min 54 s of publish, on the path to the channel, and left 110 GB free of a 145 GB disk.
       - name: Disk for the release artifact
         run: |
           set -euo pipefail
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
-            /usr/local/.ghcup /usr/share/swift /usr/local/share/boost
           df -h / "$RUNNER_TEMP"
+          avail=$(df --output=avail -B1G "$RUNNER_TEMP" | tail -1 | tr -d ' ')
+          if [ "$avail" -lt 12 ]; then
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+              /usr/local/.ghcup /usr/share/swift /usr/local/share/boost
+            df -h / "$RUNNER_TEMP"
+          fi
           avail=$(df --output=avail -B1G "$RUNNER_TEMP" | tail -1 | tr -d ' ')
           if [ "$avail" -lt 8 ]; then
             echo "::error::only ${avail} GB free in $RUNNER_TEMP; publishing the release artifact needs 8 GB"

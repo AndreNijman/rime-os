@@ -1468,9 +1468,11 @@ def http_reachable(url):
 # 429 (runs 44028935235, 44046948160), so its queries use PAGES_CONNECTIONS at once, not Nix's 25, and a pass that
 # finds the deploy not served yet asks ONE missing path the next time, and the rest only once that one is served: a
 # Pages deploy that takes the whole wait costs one request per pass, not 1990. Passes wait PAGES_RETRY_FIRST seconds,
-# doubled up to PAGES_RETRY_MAX. NAR URLs are asked one at a time, as before, but once per URL, each through
-# http_request (429 and 5xx asked again after 5 to 40 s).
+# doubled up to PAGES_RETRY_MAX. NAR URLs are asked once per URL, NAR_URL_CONNECTIONS at once, each through
+# http_request (429 and 5xx asked again after 5 to 40 s). One at a time, release 2026.12.16.3's 2,395 Rime paths took
+# 10.3 minutes of the publish job (run 49596721618, 18:50:53 to 19:01:11), with no 429 in the log.
 PAGES_CONNECTIONS = 8
+NAR_URL_CONNECTIONS = 6
 PAGES_RETRY_FIRST = 20
 PAGES_RETRY_MAX = 120
 
@@ -1536,10 +1538,12 @@ def check_public_github(closure, split, public, keys, upstream, upstream_keys, r
             gone.append(f"{path}: {why}")
             continue
         urls.setdefault(url, []).append(path)  # paths with the same contents share one NAR file
-    for url, paths in urls.items():  # one at a time, as before: github.com is not asked for more at once
-        code = http_reachable(url)
-        if code != 200:
-            gone += [f"{path}: {url} answered {code}" for path in paths]
+    import concurrent.futures
+    with concurrent.futures.ThreadPoolExecutor(NAR_URL_CONNECTIONS) as pool:  # every URL is asked; none is skipped
+        codes = dict(zip(urls, pool.map(http_reachable, urls)))
+    for url, paths in urls.items():
+        if codes[url] != 200:
+            gone += [f"{path}: {url} answered {codes[url]}" for path in paths]
     if gone:
         raise Refused("public check: " + "; ".join(gone[:10]))
     sizes = {p: pub[p]["file_size"] for p in rime}

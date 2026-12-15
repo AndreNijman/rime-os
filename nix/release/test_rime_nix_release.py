@@ -2273,7 +2273,7 @@ class PublicCheckPace(unittest.TestCase):
             clock[0] += t
         saved = (r.nix_path_info, r.http_get, r.http_reachable, r.verify_served_signatures, r.time.sleep, r.time.time)
         r.nix_path_info, r.http_get = path_info, (lambda u: r.GH_CACHE_INFO.encode())
-        r.http_reachable = lambda u: heads.append(u) or 200
+        r.http_reachable = lambda u: heads.append(u) or (404 if u in getattr(self, "missing", ()) else 200)
         r.verify_served_signatures = lambda *a: None
         r.time.sleep, r.time.time = sleep, (lambda: clock[0])
         self.counts = (asked, slept)
@@ -2295,6 +2295,18 @@ class PublicCheckPace(unittest.TestCase):
         self.assertEqual(conns, {r.PAGES_CONNECTIONS})
         self.assertLessEqual(r.PAGES_CONNECTIONS, 8)
         self.assertEqual(len(heads), self.RIME // 2, "one HEAD per NAR file, not per path")
+
+    def test_every_nar_url_is_asked_and_one_that_does_not_answer_is_refused(self):
+        """The NAR URLs are asked NAR_URL_CONNECTIONS at once: every one of them still, and the LAST one missing is
+        found as surely as the first."""
+        self.missing = {f"https://github.com/o/n/releases/download/r/{self.RIME // 2 - 1:052d}.nar.zst"}
+        with self.assertRaisesRegex(r.Refused, f"{self.RIME // 2 - 1:052d}.nar.zst answered 404"):
+            self.run_check(served_at=0)
+        del self.missing
+        _, _, heads, _, _ = self.run_check(served_at=0)
+        self.assertEqual(len(heads), len(set(heads)))
+        self.assertEqual(len(heads), self.RIME // 2)
+        self.assertLessEqual(r.NAR_URL_CONNECTIONS, 8)
 
     def test_a_path_once_served_is_not_asked_again(self):
         sizes, asked, _, _, slept = self.run_check(served_at=300, partial_at=0)

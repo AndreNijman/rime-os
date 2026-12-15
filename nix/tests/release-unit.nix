@@ -260,6 +260,10 @@ open("mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))
   mutant "unchanged ignores a new variant" '    if have != want:' '    if False:'
   mutant "unchanged when the check cannot answer" \
     '        why = f"cannot call it unchanged: {type(e).__name__}: {e}"' '        unchanged = True'
+  # the NAR URLs are asked several at once, every one of them
+  mutant "a NAR URL left unasked" \
+    '        codes = dict(zip(urls, pool.map(http_reachable, urls)))' '        codes = dict(zip(urls, pool.map(http_reachable, list(urls)[:-1])))'
+  mutant "a NAR URL that does not answer accepted" '        if codes[url] != 200:' '        if False:'
   # the ordering guard: the channel document is read again just before the push (rime_nix_release.offer)
   mutant "an older run offers after a newer one moved the channel" \
     '    why = channel_moved(a.channel, cur_doc, live_doc)' '    why = None'
