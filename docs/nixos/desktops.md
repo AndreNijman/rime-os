@@ -100,11 +100,11 @@ lib.mkForce ([ rimeSessions ] ++ cfg.extraSessions)` **(checked, desktop.nix:405
 names are `hyprland niri rime-labwc rime-safe-graphics gnome` (resp. `plasma`, `cosmic`) **(checked, opts.json.txt)**.
 
 In `nix/desktops/default.nix` the three entries' `sessions` are small wrappers around the packages above, not the
-packages themselves. `gnomeSession` and `plasmaSession` add the logo the login screen draws beside the name: they copy
-GNOME's foot (Adwaita, made white) and Plasma's mark (Breeze Dark) into the wrapper and point `Icon=` at the copy, so
-a machine without the desktop carries neither. `plasmaSession` also names the entry "KDE Plasma" (Plasma ships
-"Plasma (Wayland)"), and `cosmicSession` wraps COSMIC's `Exec`. COSMIC ships no logo, so the picker shows its generic
-icon. `checks.greeter-sessions-desktops` reads every name and logo off the greeter in a VM with all three installed.
+packages themselves. Each adds the logo the login screen draws beside the name: it copies GNOME's foot (Adwaita),
+Plasma's symbolic mark (Breeze Dark) or COSMIC's start-here icon (cosmic-icons; COSMIC ships no logo), made white,
+into the wrapper and points `Icon=` at the copy, so a machine without the desktop carries none of them.
+`plasmaSession` also names the entry "KDE Plasma" (Plasma ships "Plasma (Wayland)"), and `cosmicSession` wraps
+COSMIC's `Exec`. `checks.greeter-sessions-desktops` reads every name and logo off the greeter in a VM with all three installed.
 
 **Adding a desktop is one entry plus one measured number** (its closure delta, §9; `checks.release-plan` refuses an
 offered desktop without one). Xfce, as the worked example:

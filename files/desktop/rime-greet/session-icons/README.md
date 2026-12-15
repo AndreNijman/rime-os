@@ -23,15 +23,30 @@ from a package at build time (`nix/modules/desktop.nix`, `nix/desktops/default.n
 |---|---|---|---|
 | labwc (NixOS) | `share/icons/hicolor/scalable/apps/labwc.svg`, the same file as `labwc.svg` above | labwc | CC BY-SA 4.0 (stated in the file) |
 | GNOME | `share/icons/Adwaita/symbolic/places/start-here-symbolic.svg`, its one colour made white | adwaita-icon-theme | LGPL-3.0-or-later or CC-BY-SA-3.0 |
-| KDE Plasma | `share/icons/breeze-dark/places/32/start-here-kde.svg` | breeze-icons | LGPL-3.0-or-later |
+| KDE Plasma | `share/icons/breeze-dark/places/22/start-here-kde-plasma-symbolic.svg`, its one colour made white, framed to its artwork | breeze-icons | LGPL-3.0-or-later |
+| COSMIC | `share/icons/Cosmic/scalable/places/start-here-symbolic.svg`, its one colour made white, framed to its artwork | cosmic-icons | CC BY-SA 4.0 (the repository's README: "Cosmic Icons" by System76) |
 
 GNOME's foot is a symbolic icon: one flat colour, Adwaita's dark grey
 (`#2e3436`), meant to be recoloured. On the login screen's dark background it is
 white, the colour of the foot in GNOME's logo for dark backgrounds
 (`gnome-logo-text-dark.svg` in gnome-control-center). That is the only change
-made to any logo. Plasma's comes from Breeze Dark, the Breeze variant for dark
-backgrounds, at 32 px: Breeze's artwork for small sizes, the chevron and dots in
-one light colour. The 64 px artwork's coloured dots shrink to a pixel or two at
-the picker's size. COSMIC ships no logo in
-any of its packages, so COSMIC, Rime Safe Graphics and Gaming Mode show the
-picker's generic desktop icon.
+Plasma's mark is Breeze Dark's symbolic one, the chevron and dots in the one
+text colour Breeze sets through a stylesheet (`#fcfcfc`), made white the same
+way. The 64 px artwork's coloured dots shrink to a pixel or two at the picker's
+size.
+
+COSMIC ships no logo in any of its packages, and none is in the pop-os
+repositories (searched 2026-12-16: cosmic-epoch, cosmic-session,
+cosmic-greeter, cosmic-initial-setup, cosmic-settings, cosmic-icons, the
+pop-os website). Its glyph is therefore COSMIC's own start-here icon from
+cosmic-icons, four rounded squares (the launcher's symbol), made white. It is
+the icon COSMIC uses for itself, not a COSMIC logo.
+
+Plasma's and COSMIC's icons draw their artwork inside a margin (3..19 of 22
+units, 3..13 of 16), so at the picker's size they would look smaller than the
+others. The build moves each one's `viewBox` in to 1 unit around the artwork
+(2..20, 2..14); the artwork itself is untouched. These colour and frame changes
+are the only edits made to any logo.
+
+Rime Safe Graphics and Gaming Mode show the picker's generic desktop icon, as
+does any session whose `Icon=` is missing or does not load.

@@ -161,8 +161,9 @@ The SVG is rasterised at that size in device pixels (Qt multiplies an SVG's
 `sourceSize` by the output's scale factor), with mipmaps off. The picker's box is as wide as the longest name, so the arrows stay
 put while cycling. The logo loads synchronously, so a new name never shows for
 a frame without its logo. Where each logo comes from, with its licence, is in
-`session-icons/README.md`. On NixOS, GNOME's and Plasma's logos are copied into
-their session packages, so a machine without the desktop carries neither.
+`session-icons/README.md`. On NixOS, GNOME's, Plasma's and COSMIC's logos are
+copied into their session packages, so a machine without the desktop carries
+none of them.
 
 Each time the picker settles on a session, the greeter logs it to its journal
 (`journalctl -t rime-greet`) as `rime-greet: picker session=<id>

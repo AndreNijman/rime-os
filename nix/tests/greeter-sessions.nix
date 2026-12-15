@@ -40,7 +40,7 @@ let
   desktopSessions = {
     gnome = { name = "GNOME"; logo = "/share/rime-greet/session-icons/gnome.svg"; };
     plasma = { name = "KDE Plasma"; logo = "/share/rime-greet/session-icons/plasma.svg"; };
-    cosmic = { name = "COSMIC"; logo = null; };
+    cosmic = { name = "COSMIC"; logo = "/share/rime-greet/session-icons/cosmic.svg"; };
   };
 
   # Overlays the greeter tree (pkgs.rime.rime-ridge-files, which rime-greet copies) with one substitution.
