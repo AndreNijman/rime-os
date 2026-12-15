@@ -931,13 +931,39 @@ class SecureBootKeyTest(unittest.TestCase):
         self.assertIn("the certificate is not placed, and the menu has no Secure Boot key entry (the rest of the menu "
                       "is written)", f.stderr)
         self.assertFalse(os.path.exists(self.esp_cert(esp)))
-        # bootc's block there (a moved machine, every hook run): nothing is wrong, and nothing is said; the block stays.
+        # bootc's block there and the helper's stamp naming this certificate and this block (a moved machine, every
+        # hook run): nothing would change, and nothing is said; the block stays.
+        stamp = os.path.join(f.root, "stamp")
+        f.cfg["sbStamp"] = stamp
+        with open(stamp, "w") as fh:
+            fh.write(hashlib.sha256(FAKE_DER).hexdigest() + hashlib.sha256(HOOK.SB_BLOCK.encode()).hexdigest() + "\n")
         self.custom(bootc_cfg)
         self.assertEqual(f.run("install"), 0, f.stderr)
         self.assertNotIn("secure boot key", f.stderr)
         self.assertIn("menu: ", f.stderr)  # the run logged, and wrote the menu
         self.assertFalse(os.path.exists(self.esp_cert(esp)))
         self.assertEqual(self.custom(), bootc_cfg + HOOK.INCLUDE_BLOCK)
+        # The block in the menu is not the one the stamp names (edited since): said.
+        edited = f.windows + "\n" + HOOK.SB_BLOCK.replace("press a key within 10 seconds", "press a key")
+        self.custom(edited)
+        self.assertEqual(f.run("install"), 0, f.stderr)
+        self.assertIn("the certificate is not placed (the certificate on the ESP is not known", f.stderr)
+        self.assertEqual(self.custom(), edited + HOOK.INCLUDE_BLOCK)
+        # The helper placed another certificate (a new key this run cannot put on the unmounted ESP), or recorded
+        # nothing: said, every run.
+        for recorded in (hashlib.sha256(b"\x30 an older key").hexdigest() + hashlib.sha256(HOOK.SB_BLOCK.encode()).hexdigest(),
+                         None):
+            if recorded is None:
+                os.remove(stamp)
+            else:
+                with open(stamp, "w") as fh:
+                    fh.write(recorded + "\n")
+            self.custom(bootc_cfg)
+            self.assertEqual(f.run("install"), 0, f.stderr)
+            self.assertIn("the certificate is not placed (the certificate on the ESP is not known to be this one: "
+                          "nothing recorded placing it), and the Secure Boot key entry already in the menu is kept as it "
+                          "is", f.stderr)
+            self.assertEqual(self.custom(), bootc_cfg + HOOK.INCLUDE_BLOCK)
         # A FAT filesystem mounted there that is Windows' ESP: never written.
         os.makedirs(os.path.join(esp, "EFI", "Microsoft", "Boot"))
         with open(os.path.join(esp, "EFI", "Microsoft", "Boot", "bootmgfw.efi"), "wb") as fh:

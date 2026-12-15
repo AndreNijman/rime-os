@@ -204,6 +204,9 @@ DEFAULTS = {
     "reserveMiB": 32,
     "grubPath": None,
     "mountinfo": "/proc/self/mountinfo",
+    # The bootc helper's record of what it last placed (rime-os files/system/libexec/rime-secureboot-key, stamp_value:
+    # the sha256 of the certificate, then the sha256 of the block, as hex). /var is kept when a machine moves to NixOS.
+    "sbStamp": "/var/lib/rime/secureboot-key/stamp",
     # The DER certificate the kernel is signed with (nix/modules/boot.nix, rime.boot.mokCertificate), or None: no
     # Rime-signed kernel, nothing to enrol, custom.cfg's Secure Boot block left as it is.
     "mokCert": None,
@@ -734,12 +737,26 @@ def secureboot_esp(cfg, boot, layout):
     return esp, None
 
 
-def secureboot_entry_present(grub2):
-    """custom.cfg already holds a Secure Boot key block (this hook's, or the one bootc's helper left)."""
+def secureboot_entry_state(grub2):
+    """(present, current): custom.cfg holds a Secure Boot key block (this hook's, or the one bootc's helper left), and
+    that block is exactly the one this hook writes."""
     try:
-        return SB_BEGIN in read_text(os.path.join(grub2, "custom.cfg")).splitlines()
+        text = read_text(os.path.join(grub2, "custom.cfg"))
     except (FileNotFoundError, UnicodeDecodeError):
+        return False, False
+    return SB_BEGIN in text.splitlines(), SB_BLOCK in text
+
+
+def bootc_placed_this(cfg, cert):
+    """The bootc helper recorded placing exactly this certificate and this block (its stamp, cfg["sbStamp"]): the ESP
+    this hook cannot reach already holds what it would write."""
+    try:
+        with open(cfg["sbStamp"], encoding="utf-8") as f:
+            stamp = f.read().strip()
+    except (OSError, UnicodeDecodeError):
         return False
+    want = hashlib.sha256(cert).hexdigest() + hashlib.sha256(SB_BLOCK.encode()).hexdigest()
+    return stamp == want
 
 
 def secureboot_entry_note(present):
@@ -750,12 +767,12 @@ def secureboot_entry_note(present):
     return "the menu has no Secure Boot key entry (the rest of the menu is written)"
 
 
-def place_secureboot_key(cfg, boot, layout, present=False):
+def place_secureboot_key(cfg, boot, layout, present=False, current=False):
     """Put the Rime certificate on the ESP at EFI/rime/rime-mok.der (tmp + fsync + rename, read back; nothing written
     when an identical file is there). True = the menu entry may be written; False = the Secure Boot block in
     custom.cfg is left exactly as it is, and the log says why. Never raises: a machine without the entry is what
-    every machine was before it existed, so this never fails a switch. `present`: custom.cfg already holds the block
-    (secureboot_entry_present), which only changes what the log says."""
+    every machine was before it existed, so this never fails a switch. `present`, `current`: custom.cfg already holds
+    a block, and exactly this hook's (secureboot_entry_state); they change only what the log says."""
     src = cfg.get("mokCert")
     if not src:
         log("secure boot key: the kernel is not signed with a Rime key (rime.boot.mokCertificate unset): "
@@ -773,9 +790,14 @@ def place_secureboot_key(cfg, boot, layout, present=False):
     esp, why = secureboot_esp(cfg, boot, layout)
     if esp is None:
         # A moved machine's ESP is mounted nowhere (nix/modules/rootfs.nix), and the entry bootc's helper left in
-        # custom.cfg is kept: nothing is wrong, so nothing is said. Every other reason is said, once.
-        if not (present and layout == "custom-cfg" and mounted_fstype(cfg, os.path.join(boot, "efi")) is None):
-            log(f"secure boot key: {why}; the certificate is not placed, and {secureboot_entry_note(present)}")
+        # custom.cfg is kept. Nothing is said only when nothing would change: the block is this hook's, byte for
+        # byte, and the helper recorded placing this very certificate. A certificate this run could not refresh (a
+        # new key, or no record) is said, as is every other reason.
+        moved = layout == "custom-cfg" and mounted_fstype(cfg, os.path.join(boot, "efi")) is None
+        if not (moved and present and current and bootc_placed_this(cfg, cert)):
+            stale = (" (the certificate on the ESP is not known to be this one: nothing recorded placing it)"
+                     if moved and present else "")
+            log(f"secure boot key: {why}; the certificate is not placed{stale}, and {secureboot_entry_note(present)}")
         return False
     dst = os.path.join(esp, *SB_CERT_REL)
     try:
@@ -904,7 +926,7 @@ def install(cfg, toplevel_arg):
         interim = default if default in present else present[0]
         log(f"making room: menu of generation(s) {', '.join(str(g.number) for g in present)} "
             f"(default {interim.number}) while the unlisted files are removed")
-        secureboot = place_secureboot_key(cfg, boot, layout, secureboot_entry_present(grub2))
+        secureboot = place_secureboot_key(cfg, boot, layout, *secureboot_entry_state(grub2))
         write_menus(cfg, boot, grub2, layout, present, interim, files, grub_path, host_params, vendors, secureboot)
         # Keep every file a KEPT generation names (some may be on disk for a generation not yet complete): exactly
         # the `reclaim` bytes space_plan counted go.
@@ -927,7 +949,7 @@ def install(cfg, toplevel_arg):
             + " + ".join(files[i] for i in g.initrds(vendors))
         )
     if secureboot is None:
-        secureboot = place_secureboot_key(cfg, boot, layout, secureboot_entry_present(grub2))
+        secureboot = place_secureboot_key(cfg, boot, layout, *secureboot_entry_state(grub2))
     write_menus(cfg, boot, grub2, layout, kept, default, files, grub_path, host_params, vendors, secureboot)
     # Only now remove what nothing names any more.
     collect_garbage(boot, rdir, layout, kept, {files[p] for g in kept for p in [g.kernel] + g.initrds(vendors)})
