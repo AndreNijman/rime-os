@@ -332,7 +332,7 @@ The gate can turn the move on for named machines only:
 With `"machines"` present, a machine whose id is in the list reads the gate as
 on. Every other machine reads it as off, says "not on for this computer", and
 calls neither the bridge nor the registry. A machine finds its id with
-`rime-nixos-move machine-id`, which prints
+`/usr/libexec/rime-nixos-move machine-id`, which prints
 `systemd-id128 machine-id --app-specific=18021e28aa674a6c856dd735a667274a`.
 That is a keyed hash of `/etc/machine-id`, so the gate never names the machine
 id itself. The list fails closed:

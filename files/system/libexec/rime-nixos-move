@@ -21,7 +21,7 @@ gate file that is missing or malformed reads as off, and says so.
 
 One machine first: with `"machines": ["<id>", ...]` in the gate the move is on for those machines only, and every
 other machine reads it as off. An id is `systemd-id128 machine-id --app-specific=18021e28aa674a6c856dd735a667274a` on that
-machine (what `rime-nixos-move machine-id` prints): derived from /etc/machine-id, so the gate never publishes the
+machine (what `/usr/libexec/rime-nixos-move machine-id` prints): derived from /etc/machine-id, so the gate never publishes the
 machine id itself. An empty list, an entry that is not 32 hex digits, or a machine id that cannot be read is off. The
 list is in the one reviewed gate file, so nothing on a machine can add itself to it. `bootc_until` is required only
 for the whole fleet (no "machines"): the 30 days start when every machine is switched on.
@@ -139,7 +139,7 @@ def read_gate(path=None):
         if not isinstance(listed, list) or not listed or not all(
                 isinstance(x, str) and MACHINE_RE.match(x) for x in listed):
             return False, None, (f"{path}: machines {listed!r} is not a non-empty list of machine ids (32 hex digits, "
-                                 "`rime-nixos-move machine-id`): the automatic move is off")
+                                 "`/usr/libexec/rime-nixos-move machine-id`): the automatic move is off")
         if "bootc_until" in data and valid_until(data["bootc_until"]) is None:
             return False, None, (f"{path}: bootc_until {data['bootc_until']!r} is not a date (YYYY-MM-DD): the "
                                  "automatic move is off")

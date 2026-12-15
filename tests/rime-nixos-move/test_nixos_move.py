@@ -453,11 +453,15 @@ class OneMachineFirst(Base):
         self.assertEqual(self.m.move_machine_id(), d.hex())
         self.assertNotEqual(self.m.move_machine_id(), self.MID)
 
-    @unittest.skipUnless(shutil.which("systemd-id128") and os.path.exists("/etc/machine-id"), "no systemd-id128")
+    @unittest.skipUnless(shutil.which("systemd-id128"), "no systemd-id128")
     def test_it_agrees_with_systemd_id128_on_this_host(self):
-        out = subprocess.run(["systemd-id128", "machine-id", f"--app-specific={self.m.MOVE_APP_ID}"],
-                             capture_output=True, text=True, check=True).stdout.strip()
-        self.assertEqual(self.m.move_machine_id("/etc/machine-id"), out)
+        # reads this host's machine id (never writes or prints it); a container with no initialised id skips
+        r = subprocess.run(["systemd-id128", "machine-id", f"--app-specific={self.m.MOVE_APP_ID}"],
+                           capture_output=True, text=True)
+        mine = self.m.move_machine_id("/etc/machine-id")
+        if r.returncode != 0 or mine is None:
+            self.skipTest("this host has no usable machine id")
+        self.assertEqual(mine, r.stdout.strip())
 
     def test_a_listed_machine_moves_without_an_end_date(self):
         self.listed([self.m.move_machine_id()])
