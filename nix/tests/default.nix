@@ -102,6 +102,9 @@
 // import ./gnome-unlock.nix { inherit pkgs self; }
 # desktop-lock-{gnome,kde,cosmic} (VM; docs/nixos/desktops.md §12.4, §12.5; + gnome .mutants)
 // import ./desktop-lock.nix { inherit pkgs self; }
+# desktops-typing-{gnome,gnome-gaming,kde,cosmic} (VM: every key reaches apps and the terminal, fcitx5's panel in GNOME,
+# the default wallpaper; + .mutants)
+// import ./desktops-typing.nix { inherit pkgs self; }
 # greet-lock-edges{,-gnome,-kde,-cosmic} (VM: no light frame round the greeter and the lock; + .mutants), -pin
 // import ./greet-lock-edges.nix { inherit pkgs self; }
 # avahi-resolvconf (+ .mutants: no-ready-gate, unprivileged-cleanup; nix/modules/avahi-resolvconf.nix)
