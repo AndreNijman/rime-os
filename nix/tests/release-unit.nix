@@ -253,6 +253,13 @@ open("mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))
             code = str(e)"
   mutant "the live tag moves before the signature" \
     'got = reg.push(src_dir, PENDING_PREFIX + tag)' 'got = reg.push(src_dir, tag)'
+  # nothing to release: unchanged only when every toplevel, component and catalogue entry is what edge offers
+  mutant "unchanged ignores a moved toplevel" '        if pv["toplevel"] != top:' '        if False:'
+  mutant "unchanged ignores the components" '        if comps != published:' '        if False:'
+  mutant "unchanged ignores the catalogue" '        return "the catalogue changed"' '        return None'
+  mutant "unchanged ignores a new variant" '    if have != want:' '    if False:'
+  mutant "unchanged when the check cannot answer" \
+    '        why = f"cannot call it unchanged: {type(e).__name__}: {e}"' '        unchanged = True'
   # the ordering guard: the channel document is read again just before the push (rime_nix_release.offer)
   mutant "an older run offers after a newer one moved the channel" \
     '    why = channel_moved(a.channel, cur_doc, live_doc)' '    why = None'
@@ -396,6 +403,15 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
     "      !cancelled() && needs.changes.result == 'success' && needs.variants.result == 'success'
       && needs.base.result" "      always() && needs.changes.result == 'success' && needs.variants.result == 'success'
       && needs.base.result"
+  # nothing to release (rime-nix-release unchanged): only a release's legs stop, and only on the answer true
+  wmutant "the legs built when there is nothing to release" \
+    "      && (needs.unchanged.outputs.unchanged != 'true' || needs.changes.outputs.action != 'release')
+" ""
+  wmutant "a release skipped whenever the check could not answer" \
+    "needs.unchanged.outputs.unchanged != 'true' ||" "needs.unchanged.outputs.unchanged == 'false' ||"
+  wmutant "a verify that skips the legs" \
+    "      && (needs.unchanged.outputs.unchanged != 'true' || needs.changes.outputs.action != 'release')" \
+    "      && needs.unchanged.outputs.unchanged != 'true'"
   wmutant "publish without enough disk only warns" '            echo "::error::only ''${avail} GB free in $RUNNER_TEMP; publishing the release artifact needs 8 GB"
             exit 1' '            echo "::warning::only ''${avail} GB free in $RUNNER_TEMP; publishing the release artifact needs 8 GB"'
   wmutant "the rollback override written in" '          if [ "$ROLLBACK" = true ]; then rb=(--allow-older-source); fi' '          rb=(--allow-older-source)'

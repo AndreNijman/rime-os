@@ -715,6 +715,26 @@ def matrix_shape(text, jobs):
         if any(re.search(r'rime-nix-release"? publish\b', ln) for ln in _logical_lines(r)):
             if not any(c in _needs(jobs[n]) for c in checked):
                 bad.append(f"job {n}: publishes without needing the job that merged and checked every variant")
+    # Nothing to release (rime-nix-release unchanged): the legs stop only on the answer `true` of a release run. The
+    # answer is false on any error and empty when the job did not run, so the one term allowed is `!= 'true'`: a
+    # `== 'false'` would skip the release whenever the check could not answer, and a verify must build every leg.
+    unch = [n for n, r in runs.items() if any(re.search(r'rime-nix-release"? unchanged\b', ln) for ln in _logical_lines(r))]
+    if len(unch) > 1:
+        bad.append(f"one job may run `rime-nix-release unchanged`, not {len(unch)}")
+    for u in unch[:1]:
+        term = f"(needs.{u}.outputs.unchanged != 'true' || needs.changes.outputs.action != 'release')"
+        for n in legs:
+            e = _bare(jobs[n].get("if", ""))
+            terms = [_bare(t) for t in _top_level(e, "&&")] if e and _balanced(e) and len(_top_level(e, "||")) == 1 else []
+            if u not in _needs(jobs[n]) or _bare(term) not in [re.sub(r"\s+", " ", t) for t in terms]:
+                bad.append(f"job {n}: must need {u} and carry the top-level term {term}")
+    for n, j in jobs.items():
+        cond = re.sub(r"\s+", " ", str(j.get("if", "")))
+        for u in unch:
+            uses = cond.count(f"needs.{u}.outputs.unchanged")
+            if uses and (n not in legs or uses != 1
+                         or f"(needs.{u}.outputs.unchanged != 'true' || needs.changes.outputs.action != 'release')" not in cond):
+                bad.append(f"job {n}: needs.{u}.outputs.unchanged may only stop the legs, as != 'true' on a release")
     # The schedule's early exit: only a scheduled run may stop before building, and the job that builds what the
     # variants share must wait for the answer and stop on it (otherwise the daily run builds every leg again).
     early = [(n, st) for n, j in jobs.items() for st in (j.get("steps") or [])

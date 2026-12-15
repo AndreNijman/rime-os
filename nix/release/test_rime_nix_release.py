@@ -1732,9 +1732,9 @@ class Matrix(unittest.TestCase):
         self.assertIn(pub, verify[0])
 
 
-class PublishResume(unittest.TestCase):
-    """A re-run of a publish that stopped after pushing the manifest tag: it never reports a manifest that does not
-    verify as released, and offers one that does only when it carries every variant of the plan."""
+class RegistryFake(unittest.TestCase):
+    """A registry, cosign and pack faked in memory, with a two-variant plan: the base of PublishResume and
+    NothingToRelease (no tests of its own)."""
 
     TAG = f"nix-{SHA_A}-{SHA_B}"
 
@@ -1809,6 +1809,14 @@ class PublishResume(unittest.TestCase):
 
     def state(self):
         return json.load(open(os.path.join(self.a.out, "published.json")))
+
+
+
+class PublishResume(RegistryFake):
+    """A re-run of a publish that stopped after pushing the manifest tag: it never reports a manifest that does not
+    verify as released, and offers one that does only when it carries every variant of the plan."""
+
+    TAG = f"nix-{SHA_A}-{SHA_B}"
 
     def test_a_manifest_pushed_but_never_signed_is_refused(self):
         older = self.put("sha-old", self.manifest("2026.12.13", ["plain", "plain-gaming"]))
@@ -2009,6 +2017,90 @@ class PublishResume(unittest.TestCase):
         # Not only the tool's own refusals: an unexpected document (KeyError, ValueError) builds too.
         self.assertEqual(self.released(reg_error=KeyError("release")), "released=false\n")
         self.assertEqual(self.released(reg_error=ValueError("bad json")), "released=false\n")
+
+
+class NothingToRelease(RegistryFake):
+    """`unchanged`: a merge that changes no variant's toplevel (docs, tests, a file no closure reads) publishes no
+    release. True ONLY when what edge offers, verified, has every toplevel, component and catalogue entry this plan
+    would publish; anything else, an unreadable registry included, releases."""
+
+    def setUp(self):
+        super().setUp()
+        self.app = sp(5, "rime-app-1.0")
+        self.lib = sp(6, "glibc-2.40")
+        self.plan["variants"]["plain"]["components"] = {"libraries": [self.lib], "shell": [sp(9, "not-in-closure")]}
+        self.plan["catalogue"] = [{"name": "app", "version": "1.0", "out": self.app}]
+        self.write_plan()
+
+    def write_plan(self):
+        with open(self.a.plan, "w") as f:
+            json.dump(self.plan, f)
+
+    def published(self, release="2026.12.14", top_b=None):
+        paths = sorted([self.top_a, top_b or self.top_b, self.app, self.lib])
+        ix = {p: i for i, p in enumerate(paths)}
+        m = {"release": release, "source": {"rime_os": SHA_A, "rime_shell": SHA_B, "nixpkgs": SHA_N},
+             "paths": [{"path": p, "references": [ix[self.lib]] if p == self.top_a else []} for p in paths],
+             "variants": {"plain": {"toplevel": ix[self.top_a], "components": {"libraries": [ix[self.lib]]}},
+                          "plain-gaming": {"toplevel": ix[top_b or self.top_b], "components": {}}},
+             "catalogue": [{"name": "app", "version": "1.0", "out": ix[self.app], "class": 2}]}
+        self.channels(self.put("sha-edge", m), release)
+        return m
+
+    def unchanged(self, reg_error=None):
+        out = os.path.join(self.tmp.name, "gh-output-unchanged")
+        if os.path.exists(out):
+            os.remove(out)
+        a = argparse_ns(self.a, out=out)
+        saved = r.Registry.tag_state
+        if reg_error:
+            def boom(*_):
+                raise reg_error
+            r.Registry.tag_state = boom
+        try:
+            self.assertEqual(r.cmd_unchanged(a), 0)
+        finally:
+            r.Registry.tag_state = saved
+        return open(out).read()
+
+    def test_nothing_to_release_when_every_toplevel_is_published(self):
+        self.published()
+        self.assertEqual(self.unchanged(), "unchanged=true\n")
+        self.assertEqual(self.pushed, [])
+
+    def test_a_moved_toplevel_is_a_release(self):
+        self.published(top_b=sp(7, "nixos-system-rime-plain-gaming"))
+        self.assertEqual(self.unchanged(), "unchanged=false\n")
+
+    def test_a_new_variant_is_a_release(self):
+        self.published()
+        self.plan["variants"]["plain-kde"] = {"toplevel": sp(8, "nixos-system-rime-plain-kde"), "publishable": True}
+        self.write_plan()
+        self.assertEqual(self.unchanged(), "unchanged=false\n")
+
+    def test_a_catalogue_change_is_a_release(self):
+        self.published()
+        self.plan["catalogue"][0]["version"] = "1.1"
+        self.write_plan()
+        self.assertEqual(self.unchanged(), "unchanged=false\n")
+
+    def test_a_component_change_is_a_release(self):
+        self.published()
+        self.plan["variants"]["plain"]["components"] = {"systemd": [self.lib]}
+        self.write_plan()
+        self.assertEqual(self.unchanged(), "unchanged=false\n")
+
+    def test_no_release_yet_is_a_release(self):
+        self.assertEqual(self.unchanged(), "unchanged=false\n")
+
+    def test_an_unverified_or_unreadable_channel_is_a_release(self):
+        m = self.published()
+        d = self.put("sha-unsigned", dict(m, release="2026.12.15"), signed=False)
+        self.channels(d, "2026.12.14")
+        self.assertEqual(self.unchanged(), "unchanged=false\n")
+        self.published()
+        self.assertEqual(self.unchanged(reg_error=r.Refused("cannot read")), "unchanged=false\n")
+        self.assertEqual(self.unchanged(reg_error=KeyError("channels")), "unchanged=false\n")
 
 
 def argparse_ns(base, **extra):

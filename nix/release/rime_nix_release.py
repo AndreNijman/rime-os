@@ -2968,6 +2968,66 @@ def cmd_released(a):
     return 0
 
 
+def unchanged_problem(plan, m):
+    """None when a release built from `plan` would offer machines exactly what manifest `m` (verified) offers: the
+    same variant names, each variant's toplevel the same store path, the same components listed for it, and the same
+    catalogue (name, version, output, where it is built). Else the first difference found. A docs- or tests-only
+    merge, or a change to a file no closure reads, has none: its release would differ from `m` only in the commit IDs
+    and the release ID. The comparison mirrors build_manifest, which derives those fields from the plan."""
+    paths = [e["path"] for e in m["paths"]]
+    have, want = sorted(m.get("variants") or {}), sorted(plan.get("variants") or {})
+    if not want:
+        return "the plan names no variants"
+    if have != want:
+        return f"the variant set changed ({len(have)} published, {len(want)} in the plan)"
+    refs = {e["path"]: [paths[i] for i in e["references"]] for e in m["paths"]}
+    for name in want:
+        mv, pv = m["variants"][name], plan["variants"][name]
+        top = paths[mv["toplevel"]]
+        if pv["toplevel"] != top:
+            return f"variant {name}: toplevel {pv['toplevel']}, published {top}"
+        clos = closure_of(top, refs)
+        comps = {s: sorted(p for p in ps if p in clos) for s, ps in (pv.get("components") or {}).items()}
+        comps = {s: ps for s, ps in comps.items() if ps}
+        published = {s: sorted(paths[i] for i in ix) for s, ix in (mv.get("components") or {}).items()}
+        if comps != published:
+            return f"variant {name}: its components changed"
+    cat = lambda es: sorted((e["name"], e["version"], e["out"], e.get("build", "cache")) for e in es)
+    if cat(plan.get("catalogue") or []) != cat({**e, "out": paths[e["out"]]} for e in m.get("catalogue") or []):
+        return "the catalogue changed"
+    return None
+
+
+def cmd_unchanged(a):
+    """Is there anything to release? `unchanged=true` ONLY when what a.channel offers (read and VERIFIED) is what a
+    release of this plan would offer (unchanged_problem): then a new release would ship machines nothing new, and the
+    run stops with "nothing to release". Anything else, a read error included, is `unchanged=false`: the run releases,
+    as it would have before this check existed. Writes `unchanged=true|false` to --out (GITHUB_OUTPUT)."""
+    unchanged, why = False, ""
+    try:
+        plan = load_json(a.plan)
+        reg = Registry(a.repo, tls_verify=not a.plain_http, cosign=a.cosign)
+        _, offered, _ = live_channels(reg, a, a.signer or [NIX_SIGNER])
+        m = offered.get(a.channel)
+        if m is None:
+            why = f"{a.channel} offers no release yet"
+        else:
+            problem = unchanged_problem(plan, m)
+            if problem is None:
+                unchanged, why = True, (f"{a.channel} offers release {m['release']} (rime-os "
+                                        f"{(m.get('source') or {}).get('rime_os')}), and every one of its "
+                                        f"{len(m['variants'])} variants' toplevels, their components and the "
+                                        "catalogue are what this commit builds: nothing to release")
+            else:
+                why = f"{problem} (against {a.channel}'s release {m['release']})"
+    except Exception as e:  # noqa: BLE001 - every failure to prove "unchanged" means release (fail toward releasing)
+        why = f"cannot call it unchanged: {type(e).__name__}: {e}"
+    log(("unchanged: " if unchanged else "changed: ") + why)
+    with open(a.out, "a") as f:
+        f.write(f"unchanged={'true' if unchanged else 'false'}\n")
+    return 0
+
+
 def cmd_refresh(a):
     """The daily refresh and promote: re-sign the channel document (serial + 1, new expiry)."""
     reg = Registry(a.repo, tls_verify=not a.plain_http, cosign=a.cosign)
@@ -3269,6 +3329,14 @@ def main(argv=None):
     p.add_argument("--cosign", default=os.environ.get("RIME_COSIGN", "cosign"))
     p.add_argument("--out", required=True)
     p.set_defaults(fn=cmd_released)
+
+    p = sub.add_parser("unchanged", help="is there nothing to release? (every variant's toplevel as published)")
+    registry_args(p)
+    p.add_argument("--plan", required=True)
+    p.add_argument("--channel", default="edge", choices=CHANNELS)
+    p.add_argument("--cosign", default=os.environ.get("RIME_COSIGN", "cosign"))
+    p.add_argument("--out", required=True)
+    p.set_defaults(fn=cmd_unchanged)
 
     p = sub.add_parser("refresh")
     registry_args(p)

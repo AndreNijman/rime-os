@@ -271,6 +271,70 @@ jobs:
             --fulcio-root files/system/trust/fulcio-root.pem --signer "$NIX_SIGNER" \
             --rime-os "$OS_SHA" --rime-shell "$SHELL_SHA" --names "$RUNNER_TEMP/names.json" --out "$GITHUB_OUTPUT"
 
+  # Is there anything to release? (rime-nix-release unchanged) A merge that changes no variant's toplevel, none of
+  # their components and no catalogue app (documentation, tests, a file no closure reads) would publish a release that
+  # differs from what edge offers only in its commit IDs. This job reads edge's manifest (anonymously, verified with
+  # cosign as a client verifies it) beside the plan, in parallel with the base job (it evaluates the plan, about 5
+  # minutes; the base job takes over 20), and on a release run the legs, and so assemble and publish, stop when it
+  # says `unchanged=true`. Any other answer, a read error included, is false: the run releases as before. A verify
+  # builds every leg anyway and only prints the decision.
+  unchanged:
+    name: is there anything to release?
+    needs: [changes, variants]
+    runs-on: ubuntu-24.04
+    if: >-
+      !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.build == 'full'
+      && needs.variants.result == 'success'
+      && needs.variants.outputs.released != 'true'
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    outputs:
+      unchanged: ${{ steps.unchanged.outputs.unchanged }}
+    concurrency:
+      group: ${{ format('nix-release-{0}-{1}-unchanged', inputs.action || 'release', github.ref) }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install Nix (pinned, hash-checked)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSLo nix.tar.xz "https://releases.nixos.org/nix/nix-$NIX_VERSION/nix-$NIX_VERSION-x86_64-linux.tar.xz"
+          echo "$NIX_TARBALL_SHA256  nix.tar.xz" | sha256sum -c -
+          tar -xf nix.tar.xz
+          ./nix-"$NIX_VERSION"-x86_64-linux/install --daemon --yes \
+            --nix-extra-conf-file <(printf 'experimental-features = nix-command flakes\n')
+          echo /nix/var/nix/profiles/default/bin >> "$GITHUB_PATH"
+      - name: Every variant's toplevel, against what edge offers
+        id: unchanged
+        env:
+          SHELL_SHA: ${{ needs.changes.outputs.shell }}
+          ACTION: ${{ needs.changes.outputs.action }}
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP"
+          o=(--override-input rime-shell "github:AndreNijman/rime-shell/$SHELL_SHA")
+          nix build "${o[@]}" --out-link "$t/tool" .#rime-nix-release
+          nix build "${o[@]}" --out-link "$t/plan" .#rime-release-plan
+          "$t/tool/bin/rime-nix-release" unchanged --repo "$IMAGE_REPO" \
+            --fulcio-root files/system/trust/fulcio-root.pem --signer "$NIX_SIGNER" \
+            --plan "$t/plan" --channel edge --out "$t/unchanged.txt" 2>&1 | tee "$t/unchanged.log"
+          cat "$t/unchanged.txt" >> "$GITHUB_OUTPUT"
+          if grep -qx 'unchanged=true' "$t/unchanged.txt"; then
+            if [ "$ACTION" = release ]; then
+              echo "::notice title=nothing to release::$(tail -1 "$t/unchanged.log")"
+              { echo "### Nothing to release"; echo; tail -1 "$t/unchanged.log"; echo
+                echo "The variant legs, assemble and publish are skipped; edge keeps its release."; } >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "a release would find nothing to release (a $ACTION builds every leg anyway)" | tee -a "$GITHUB_STEP_SUMMARY"
+            fi
+          else
+            { echo "Something to release:"; tail -1 "$t/unchanged.log"; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   # What two or more variants would each build, built ONCE (rime-nix-release shared): rimed, the Shell, the kernel
   # when it moved, a feature's own packages (steam-run's fhsenv rootfs, COSMIC's patched initial setup). Without this
   # each leg builds them again, and a second, non-reproducible build of one path is a second content for it, which
@@ -405,12 +469,14 @@ jobs:
   # waiting for a slot is queued, and timeout-minutes counts only the time it runs.
   variant:
     name: build ${{ matrix.variant }}
-    needs: [changes, variants, base]
+    needs: [changes, variants, base, unchanged]
     runs-on: ubuntu-24.04
     if: >-
       !cancelled() && needs.changes.result == 'success' && needs.variants.result == 'success'
       && needs.base.result == 'success' && needs.changes.outputs.build == 'full'
       && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      && needs.unchanged.result == 'success'
+      && (needs.unchanged.outputs.unchanged != 'true' || needs.changes.outputs.action != 'release')
     strategy:
       fail-fast: false
       max-parallel: 16
