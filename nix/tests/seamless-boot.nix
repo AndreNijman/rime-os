@@ -1,4 +1,5 @@
-# checks.seamless-boot and checks.seamless-boot-luks: power-on to the login screen is one picture.
+# checks.seamless-boot, checks.seamless-boot-luks and checks.seamless-boot-luks-root: power-on to the login screen is
+# one picture.
 #
 # Both boot through UEFI firmware (OVMF loads the kernel itself, so the kernel gets the firmware's framebuffer and
 # simpledrm drives it) with the GPU driver outside the initrd (bochs, the std VGA's driver, loads in the real root, as
@@ -41,6 +42,12 @@
 #                 plymouthd starting (on simpledrm: no GPU driver in the initrd), and the passphrase typed at it opens
 #                 the volume. Before UseSimpledrm, plymouthd ignored simpledrm for its DeviceTimeout (8 s) and the
 #                 prompt was not drawn until then.
+# seamless-boot-luks-root  The root itself is the encrypted volume, opened as a passphrase-only machine opens it
+#                 (rime.luks: rd.luks.uuid= on the command line, no crypttab entry) and mounted by its label, as
+#                 rime.rootfs mounts it. Plymouth asks (plymouthd answers --ping, systemd-ask-password-plymouth is active,
+#                 the console agent is not, a request is pending) and the prompt is on the splash; it is still there
+#                 110 s after power-on, past the initrd's 90 s device timeout; a wrong passphrase typed on the VM's
+#                 keyboard is refused and asked again; the right one opens the root and the login screen comes up.
 #
 # Mutants (nix build path:.#checks.x86_64-linux.seamless-boot.mutants.<name>; each must FAIL):
 #   no-simpledrm   UseSimpledrm removed: no splash in the initrd                          (seamless-boot, and -luks)
@@ -52,7 +59,9 @@
 #   ungated-overlay  the login screen covers itself with black and fades in although the splash's picture did not
 #                  load                                                                   (seamless-boot)
 #   keeps-console-frame  the handover leaves the console framebuffer as plymouthd left it (seamless-boot)
-#   agent-outside-initrd  plymouth built against pkgs.systemd: no agent answers the prompt (seamless-boot-luks)
+#   agent-outside-initrd  plymouth built against pkgs.systemd: no agent answers the prompt (seamless-boot-luks, -luks-root)
+#   root-wait-unordered  the root's device job not ordered after cryptsetup.target (nix/modules/luks.nix): the initrd
+#                  gives up on the root 90 s after it starts, with the prompt still up                (seamless-boot-luks-root)
 { pkgs, self }:
 
 let
@@ -60,6 +69,25 @@ let
 
   ovmf = "${pkgs.OVMF.fd}/FV/OVMF.fd";
   pw = "rime-lab-passphrase";
+  # The root's device unit, as the initrd names /dev/disk/by-label/rime-root (rime.rootfs's label).
+  rootDeviceUnit = "dev-disk-by\\x2dlabel-rime\\x2droot.device";
+
+  # The passphrase prompt on the splash, read from the screen (both LUKS checks).
+  promptOnScreen = ''
+    def prompt_on_screen():
+        machine.screenshot("luks-now")
+        rgb = Image.open(os.path.join(machine.out_dir, "luks-now.png")).convert("RGB")
+        w, h = rgb.size
+        # the splash's mark in Rime Blue (#91C2DC) in the lockup's box, not the firmware's logo: Rime Blue's
+        # proportions (r:g:b = 0.66:0.88:1) at any brightness, since the prompt dims the mark
+        box = rgb.crop((w // 2 - int(h * 0.22), int(h * 0.39), w // 2 + int(h * 0.22), int(h * 0.53)))
+        raw = box.tobytes()
+        blue = sum(1 for i in range(0, len(raw), 3)
+                   if raw[i + 2] > 60 and 0.55 < raw[i] / raw[i + 2] < 0.78 and 0.78 < raw[i + 1] / raw[i + 2] < 0.98)
+        # the prompt sits under the lockup (which ends at about 51 % of the height): lit pixels from 54 % to 66 %
+        band = rgb.convert("L").crop((w // 4, int(h * 0.54), 3 * w // 4, int(h * 0.66))).point(lambda v: 255 if v > 120 else 0)
+        return blue > 300 and band.histogram()[255] > 150
+  '';
 
   mutantModules = {
     no-simpledrm = { lib, ... }: { boot.plymouth.extraConfig = lib.mkForce ""; };
@@ -134,11 +162,16 @@ let
     agent-outside-initrd = { lib, pkgs, ... }: {
       boot.plymouth.package = lib.mkForce pkgs.plymouth;
     };
+    root-wait-unordered = { lib, ... }: {
+      boot.initrd.systemd.units.${rootDeviceUnit}.text = lib.mkForce "[Unit]\n";
+    };
   };
 
   common = { lib, pkgs, ... }: {
     imports = [ self.nixosModules.default ];
     rime.desktop.enable = true;
+    # As on every shipped machine (rime.rootfs turns it on): an unencrypted boot carries rime.luks's initrd units too.
+    rime.luks.enable = true;
     virtualisation = {
       memorySize = 4096;
       cores = 4;
@@ -563,19 +596,7 @@ let
       machine.shutdown()
       machine.start()
 
-      def prompt_on_screen():
-          machine.screenshot("luks-now")
-          rgb = Image.open(os.path.join(machine.out_dir, "luks-now.png")).convert("RGB")
-          w, h = rgb.size
-          # the splash's mark in Rime Blue (#91C2DC) in the lockup's box, not the firmware's logo: Rime Blue's
-          # proportions (r:g:b = 0.66:0.88:1) at any brightness, since the prompt dims the mark
-          box = rgb.crop((w // 2 - int(h * 0.22), int(h * 0.39), w // 2 + int(h * 0.22), int(h * 0.53)))
-          raw = box.tobytes()
-          blue = sum(1 for i in range(0, len(raw), 3)
-                     if raw[i + 2] > 60 and 0.55 < raw[i] / raw[i + 2] < 0.78 and 0.78 < raw[i + 1] / raw[i + 2] < 0.98)
-          # the prompt sits under the lockup (which ends at about 51 % of the height): lit pixels from 54 % to 66 %
-          band = rgb.convert("L").crop((w // 4, int(h * 0.54), 3 * w // 4, int(h * 0.66))).point(lambda v: 255 if v > 120 else 0)
-          return blue > 300 and band.histogram()[255] > 150
+      ${promptOnScreen}
 
       t_seen = None
       for _ in range(600):
@@ -605,8 +626,127 @@ let
           machine.succeed("test -b /dev/mapper/cryptdata")
     '';
   };
+
+  luksUuid = "0d0d0d0d-7b4e-4a51-8d1c-d1d1d1d1d1d1";
+  # The shipped configuration orders its root's device after cryptsetup.target as this check's machine does.
+  shippedRootWait = (self.nixosConfigurations.rime.config.boot.initrd.systemd.units.${rootDeviceUnit} or { text = ""; }).text;
+  mkLuksRoot = mutant: assert lib.hasInfix "After=cryptsetup.target" shippedRootWait; pkgs.testers.runNixOSTest {
+    name = "rime-seamless-boot-luks-root" + lib.optionalString (mutant != null) "-mutant-${mutant}";
+    node.pkgsReadOnly = false;
+    globalTimeout = 1800;
+    passthru.mutants = lib.optionalAttrs (mutant == null) {
+      agent-outside-initrd = mkLuksRoot "agent-outside-initrd";
+      root-wait-unordered = mkLuksRoot "root-wait-unordered";
+    };
+    extraPythonPackages = p: [ p.pillow ];
+
+    nodes.machine = { lib, ... }: {
+      imports = [ common ] ++ lib.optional (mutant != null) mutantModules.${mutant};
+      # The root as a passphrase-only machine has it: opened from rd.luks.uuid= alone (rime.luks; on a real machine
+      # host.toml puts it on the command line), no crypttab entry, so systemd-cryptsetup's own retry count; mounted by
+      # its filesystem label (rime.rootfs mounts /dev/disk/by-label/rime-root), whose device unit has the initrd's
+      # default timeout.
+      rime.luks = {
+        enable = true;
+        uuid = luksUuid;
+      };
+      virtualisation.qemu.drives = [{
+        name = "root";
+        file = "/tmp/rime-root.luks";
+        driveExtraOpts = { format = "raw"; };
+        deviceExtraOpts = { serial = "rimeroot"; };
+      }];
+      virtualisation.rootDevice = "/dev/disk/by-label/rime-root";
+      # The test harness gives every device 300 s; a shipped initrd sets none, so systemd's 90 s applies.
+      boot.initrd.systemd.settings.Manager.DefaultDeviceTimeoutSec = lib.mkForce 90;
+      testing.initrdBackdoor = true;
+    };
+
+    testScript = ''
+      import os, subprocess, time
+      from PIL import Image
+
+      # The volume, made on the host without privileges: an ext4 labelled rime-root, encrypted by qemu-img, the LUKS
+      # UUID set by cryptsetup (a header write). qemu-img writes LUKS1 (cryptsetup cannot convert its header to LUKS2);
+      # the initrd's path (generator, systemd-cryptsetup, the password agents) is the same for both versions.
+      def run(*argv):
+          subprocess.run(list(argv), check=True)
+      run("${pkgs.coreutils}/bin/truncate", "-s", "512M", "/tmp/rime-root.raw")
+      run("${pkgs.e2fsprogs}/bin/mkfs.ext4", "-q", "-L", "rime-root", "/tmp/rime-root.raw")
+      run("${pkgs.qemu_kvm}/bin/qemu-img", "convert", "--object", "secret,id=pw,data=${pw}", "-f", "raw", "-O", "luks",
+          "-o", "key-secret=pw,iter-time=10", "/tmp/rime-root.raw", "/tmp/rime-root.luks")
+      os.unlink("/tmp/rime-root.raw")
+      run("${pkgs.cryptsetup}/bin/cryptsetup", "--disable-locks", "-q", "luksUUID", "--uuid", "${luksUuid}", "/tmp/rime-root.luks")
+
+      machine.start()
+
+      ${promptOnScreen}
+
+      def wait_prompt(what):
+          for _ in range(600):
+              if prompt_on_screen():
+                  return
+              time.sleep(0.1)
+          machine.screenshot("luks-root-no-prompt")
+          raise AssertionError(f"{what}: the passphrase prompt is not on the splash")
+
+      def asked_by_plymouth():
+          """The pending request is plymouth's to answer: its agent runs, the console's stands down for plymouthd."""
+          machine.succeed("plymouth --ping")
+          machine.wait_until_succeeds("systemctl is-active systemd-ask-password-plymouth.service", timeout=30)
+          console = machine.execute("systemctl is-active systemd-ask-password-console.service")[1].strip()
+          assert console != "active", f"the console agent is {console}"
+          asks = machine.succeed("echo /run/systemd/ask-password/ask.*").strip()
+          assert "*" not in asks, "no pending password request"
+          return asks
+
+      def cryptsetup_log():
+          return machine.succeed("journalctl -b -o cat --no-pager SYSLOG_IDENTIFIER=systemd-cryptsetup")
+
+      wait_prompt("first boot")
+      machine.screenshot("luks-root-prompt")
+      with subtest("plymouth asks for the passphrase"):
+          print("pending:", asked_by_plymouth())
+
+      with subtest("the prompt waits for the user past the initrd's device timeout"):
+          # a device job times out 90 s after it starts running; the root's label appears only once the volume is open
+          while float(machine.succeed("cut -d' ' -f1 /proc/uptime")) < 110:
+              time.sleep(2)
+          emergency = machine.execute("systemctl is-active emergency.target")[1].strip()
+          assert emergency != "active", "the initrd gave up waiting for the root"
+          wait_prompt("after 110 s")
+          asked_by_plymouth()
+
+      with subtest("a wrong passphrase typed on the keyboard is refused and asked again"):
+          machine.send_chars("not-${pw}\n")
+          for _ in range(150):
+              if "incorrect" in cryptsetup_log().lower():
+                  break
+              time.sleep(0.2)
+          print(cryptsetup_log())
+          assert "incorrect" in cryptsetup_log().lower(), "systemd-cryptsetup did not refuse the wrong passphrase"
+          machine.fail("test -e /dev/mapper/luks-${luksUuid}")
+          wait_prompt("after a wrong passphrase")
+          asked_by_plymouth()
+          machine.screenshot("luks-root-asked-again")
+
+      with subtest("the right passphrase typed on the keyboard opens the root and the login screen comes up"):
+          machine.send_chars("${pw}\n")
+          machine.switch_root()
+          machine.wait_for_unit("greetd.service", timeout=600)
+          machine.wait_until_succeeds("test -e /run/user/$(id -u greetd)/rime-greet-drawn", timeout=300)
+          machine.screenshot("luks-root-greeter")
+          src = machine.succeed("findmnt -no SOURCE /").strip()
+          assert src == "/dev/mapper/luks-${luksUuid}", src
+          agent = machine.succeed("journalctl -b -o cat --no-pager -u systemd-ask-password-plymouth.service")
+          assert "203/EXEC" not in agent, agent
+          cycles = machine.succeed("journalctl -b -o cat --no-pager | grep -i 'ordering cycle' || true").strip()
+          assert not cycles, cycles
+    '';
+  };
 in
 {
   seamless-boot = mk null;
   seamless-boot-luks = mkLuks null;
+  seamless-boot-luks-root = mkLuksRoot null;
 }
