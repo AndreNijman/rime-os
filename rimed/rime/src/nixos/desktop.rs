@@ -142,15 +142,19 @@ fn base() -> String {
     super::Config::load().map(|c| c.variant).unwrap_or_else(|_| "plain".to_string())
 }
 
-/// The refusal when a newer release is installed for the next restart (`staged`, update::newer_staged): this `rime`
-/// is the running release's, and the restart brings the newer one's, whose rules for desktops may differ. Nothing is
-/// switched or installed.
-pub fn restart_first(staged: Option<String>, verb: &str, name: &str) -> Result<(), String> {
+/// The refusal when a newer release is installed for the next restart (`staged`: the running release and that one,
+/// update::newer_staged): this `rime` is the running release's, and the restart brings the newer one's, whose rules
+/// for desktops may differ. Nothing is switched or installed. Someone who started an older generation on purpose
+/// stays on it with `rime update --pin` (generations::hold makes it the boot default); `rime rollback` would not do
+/// it, since it picks the generation older than the one running.
+pub fn restart_first(staged: Option<(String, String)>, verb: &str, name: &str) -> Result<(), String> {
     match staged {
         None => Ok(()),
-        Some(r) => Err(format!(
-            "release {r} is installed for the next restart, and its `rime` decides this, not the one running now. \
-             Restart, then run `sudo rime {verb} {name}` again. Nothing was changed."
+        Some((running, next)) => Err(format!(
+            "release {next} is installed for the next restart, and its `rime` decides this, not the one running now \
+             ({running}). Restart, then run `sudo rime {verb} {name}` again. To stay on {running} instead, \
+             `sudo rime update --pin {running}` makes it the system the next restart boots and holds updates until \
+             `sudo rime update --unpin`. Nothing was changed."
         )),
     }
 }
@@ -311,11 +315,15 @@ mod tests {
     fn a_newer_release_waiting_for_the_restart_decides_desktops_itself() {
         // `rime update` staged the release that allows several desktops; the running rime refused `install gnome`
         // with its old rule ("COSMIC is installed; Rime adds one other desktop at a time"). Now it refuses first.
+        let staged = || Some(("2026.12.14.3".to_string(), "2026.12.15.10".to_string()));
         assert_eq!(restart_first(None, "install", "gnome"), Ok(()));
-        let why = restart_first(Some("2026.12.15.10".into()), "install", "gnome").unwrap_err();
+        let why = restart_first(staged(), "install", "gnome").unwrap_err();
         assert!(why.starts_with("release 2026.12.15.10 is installed for the next restart"), "{why}");
-        assert!(why.contains("Restart, then run `sudo rime install gnome` again. Nothing was changed."), "{why}");
-        assert!(restart_first(Some("r".into()), "remove", "plasma").unwrap_err().contains("`sudo rime remove plasma`"));
+        assert!(why.contains("Restart, then run `sudo rime install gnome` again."), "{why}");
+        // Someone who started the older generation on purpose is told how to stay on it.
+        assert!(why.contains("`sudo rime update --pin 2026.12.14.3` makes it the system the next restart boots"), "{why}");
+        assert!(why.ends_with("Nothing was changed."), "{why}");
+        assert!(restart_first(staged(), "remove", "plasma").unwrap_err().contains("`sudo rime remove plasma`"));
     }
 
     #[test]

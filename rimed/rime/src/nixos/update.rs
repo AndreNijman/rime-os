@@ -480,7 +480,7 @@ fn install_from(applied: &Applied, running: &str, profile: &str) -> Result<Insta
         return Err("this system's release is not recorded on this machine; `sudo rime update` records it".into());
     };
     Ok(match newer_staged(applied, running, profile) {
-        Some(next) => InstallFrom::NewerStaged(next),
+        Some((_, next)) => InstallFrom::NewerStaged(next),
         None => InstallFrom::Running(rec),
     })
 }
@@ -520,16 +520,16 @@ fn boot_class_line(same_release: bool, live_only: bool) -> Option<&'static str> 
 /// the next restart with its own `rime`, whose rules may differ from this one's; the running CLI must not apply its
 /// older rules to it. The profile, not the newest release ever installed: after `rime rollback` the profile names
 /// the older system again and nothing newer waits. `None`: nothing newer waits, or either system's release is not
-/// recorded (install_running_release refuses an unrecorded running system itself). install_running_release asks the
-/// same question.
-pub fn newer_staged(applied: &Applied, running: &str, profile: &str) -> Option<String> {
+/// recorded (install_running_release refuses an unrecorded running system itself). Some: (the running release, the
+/// release the next restart boots). install_running_release asks the same question.
+pub fn newer_staged(applied: &Applied, running: &str, profile: &str) -> Option<(String, String)> {
     let running = &applied.by_toplevel(running)?.release;
     let next = &applied.by_toplevel(profile)?.release;
-    (release::compare(running, next) == Some(std::cmp::Ordering::Less)).then(|| next.clone())
+    (release::compare(running, next) == Some(std::cmp::Ordering::Less)).then(|| (running.clone(), next.clone()))
 }
 
 /// [`newer_staged`] on this machine.
-pub fn newer_staged_here() -> Option<String> {
+pub fn newer_staged_here() -> Option<(String, String)> {
     let running = resolve_link("/run/current-system").unwrap_or_default();
     let profile = resolve_link(super::PROFILE).unwrap_or_default();
     newer_staged(&Applied::load(), &running, &profile)
@@ -962,7 +962,7 @@ mod tests {
         };
         let applied = Applied { releases: vec![rec("2026.12.14.3", "/old"), rec("2026.12.15.10", "/new")], high_water: None };
         // `rime update` installed 2026.12.15.10 for the next restart; the running 2026.12.14.3's rime must not decide.
-        assert_eq!(newer_staged(&applied, "/old", "/new").as_deref(), Some("2026.12.15.10"));
+        assert_eq!(newer_staged(&applied, "/old", "/new"), Some(("2026.12.14.3".into(), "2026.12.15.10".into())));
         // Restarted into it: nothing waits.
         assert_eq!(newer_staged(&applied, "/new", "/new"), None);
         // `rime rollback` put the profile back on 2026.12.14.3: the newest release ever installed does not wait for
