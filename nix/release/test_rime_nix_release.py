@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import tempfile
+import time
 import unittest
 
 _path = os.environ.get("RIME_NIX_RELEASE_MODULE") or os.path.join(os.path.dirname(__file__), "rime_nix_release.py")
@@ -1007,6 +1008,148 @@ def delta_case(d, payload=b"delta-bytes" * 3, full=100):
 
 
 class Deltas(unittest.TestCase):
+    def deltas_on_a_host_without_the_release(self, d, corrupt=False, upstream_new=False):
+        """`rime-nix-release deltas` as the assemble job runs it: the release's Rime-built paths are in the merged stage
+        and NOT in this host's store; the previous release's paths (the bases) are. Real NARs, real zstd."""
+        import types
+        clo, _, _, n = synthetic()
+        # sorts where the new one does, so the previous manifest's reference indices stay as built
+        old_shell = n["shell"].replace("-rime-shell", "")[:-1] + H[2] + "-rime-shell"
+        old = b"".join(hashlib.sha256(str(i).encode()).digest() for i in range(6000))  # 192 KB, incompressible
+        new = old[:5000] + b"three small edits" + old[5017:90000] + b"!" + old[90001:]
+        sri_of = lambda b: "sha256-" + base64.b64encode(hashlib.sha256(b).digest()).decode()
+        clo["paths"][n["shell"]].update(nar_hash=sri_of(new), nar_size=len(new))
+        art = write_artifact(d, "artifact", clo, {n["shell"]}, [n["shell"]])
+        if upstream_new:  # the new path is an upstream one: not staged, and this store cannot get it either
+            split = json.load(open(os.path.join(art, "split.json")))
+            split = {"rime": [], "upstream": sorted(split["rime"] + split["upstream"])}
+            json.dump(split, open(os.path.join(art, "split.json"), "w"))
+            for f in os.listdir(os.path.join(art, "cache")):
+                if f.endswith(".narinfo"):
+                    os.remove(os.path.join(art, "cache", f))
+        ni_file = os.path.join(art, "cache", os.path.basename(n["shell"])[:32] + ".narinfo")
+        if not upstream_new:
+            nar = os.path.join(art, "cache", r.parse_narinfo(open(ni_file).read())["URL"])
+            subprocess.run(["zstd", "-q", "-19", "-f", "-o", nar], input=new if not corrupt else new + b"x", check=True)
+            open(ni_file, "a").write(f"FileSize: {os.path.getsize(nar)}\n")
+        prev = manifest(release="2026.11.01")
+        for e in prev["paths"]:
+            if e["path"] == n["shell"]:
+                e["path"], e["nar_hash"], e["nar_size"] = old_shell, sri_of(old), len(old)
+        self.assertEqual(r.validate(prev), [])
+        json.dump(prev, open(os.path.join(d, "prev.json"), "w"))
+        dumped = []
+
+        def dump(path, dest, nar_hash, nar_size):  # this host's store: the bases only
+            dumped.append(path)
+            if path != old_shell:
+                raise r.Refused(f"nix-store --dump {path}: path is not valid")
+            open(dest, "wb").write(old)
+
+        import contextlib
+        import io
+        saved = (r.dump_checked, r.realise_bases, r.download_sizes)
+        r.dump_checked, r.realise_bases = dump, (lambda want, subs, keys: {old_shell} & set(want))
+        if upstream_new:  # its download size from the upstream cache
+            r.download_sizes = lambda staged, split, upstream: {n["shell"]: 150000}
+        stdout, err = io.StringIO(), None
+        try:
+            with contextlib.redirect_stdout(stdout):
+                r.cmd_deltas(types.SimpleNamespace(
+                    artifact=art, previous_manifest=os.path.join(d, "prev.json"), level=19,
+                    max_ratio=r.DELTA_MAX_RATIO, upstream=None, substituter=[], trusted_key=[], tmp=d, jobs=2))
+        except r.Refused as e:
+            err = e
+        finally:
+            r.dump_checked, r.realise_bases, r.download_sizes = saved
+        self.last = (stdout.getvalue(), err)
+        return json.load(open(os.path.join(art, "deltas.json"))), dumped, n, old_shell
+
+    def test_deltas_on_the_assemble_host_read_the_new_nar_from_the_stage(self):
+        with tempfile.TemporaryDirectory() as d:
+            table, dumped, n, old_shell = self.deltas_on_a_host_without_the_release(d)
+            self.assertEqual([(e["path"], e["base"]) for e in table["files"]], [(n["shell"], old_shell)])
+            self.assertLess(table["files"][0]["file_size"], 2000)
+            self.assertNotIn(n["shell"], dumped, "the new path was asked of a store that does not hold it")
+            self.assertEqual(self.last, ("", None), "a clean run warns or fails")
+
+    def test_a_staged_nar_that_does_not_check_fails_the_step(self):
+        # the merged stage is broken: publish would refuse it, so assemble stops here, with the table written
+        with tempfile.TemporaryDirectory() as d:
+            table, _, n, _ = self.deltas_on_a_host_without_the_release(d, corrupt=True)
+            out, err = self.last
+            self.assertIsInstance(err, r.StageBroken)
+            self.assertEqual(err.exit_code, 3)
+            self.assertEqual(table["files"], [])
+            self.assertEqual([(s["path"], s["reason"]) for s in table["skipped"]], [(n["shell"], "stage-nar")])
+            self.assertIn("no NAR of the new path", table["skipped"][0]["why"])
+            self.assertIn("::warning title=deltas::1 new paths have no delta because something failed: stage-nar 1",
+                          out)
+
+    def test_a_stage_nar_this_host_cannot_write_is_warned_not_fatal(self):
+        saved = r.nar_from_stage
+
+        def full(*a):
+            raise r.Refused("zstd -d: No space left on device")
+        r.nar_from_stage = full
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                table, _, n, _ = self.deltas_on_a_host_without_the_release(d)
+        finally:
+            r.nar_from_stage = saved
+        out, err = self.last
+        self.assertIsNone(err)
+        self.assertEqual([(s["path"], s["reason"]) for s in table["skipped"]], [(n["shell"], "local-nar")])
+        self.assertIn("something failed: local-nar 1", out)
+
+    def test_a_new_upstream_path_this_store_cannot_get_is_warned_not_fatal(self):
+        with tempfile.TemporaryDirectory() as d:
+            table, dumped, n, _ = self.deltas_on_a_host_without_the_release(d, upstream_new=True)
+            out, err = self.last
+            self.assertIsNone(err)
+            self.assertIn(n["shell"], dumped)
+            self.assertEqual([(s["path"], s["reason"]) for s in table["skipped"]], [(n["shell"], "store-nar")])
+            self.assertIn("::warning title=deltas::1 new paths have no delta because something failed: store-nar 1",
+                          out)
+
+    def test_main_exits_3_on_a_broken_stage_and_1_on_a_refusal(self):
+        saved = r.cmd_check_stage
+        try:
+            for exc, code in ((r.StageBroken("broken"), 3), (r.Refused("no"), 1)):
+                def boom(a, exc=exc):
+                    raise exc
+                r.cmd_check_stage = boom
+                with self.subTest(code=code):
+                    self.assertEqual(r.main(["check-stage", "--artifact", "x", "--plan", "y"]), code)
+        finally:
+            r.cmd_check_stage = saved
+
+    def test_a_delta_still_unreachable_after_its_tries_ships_without_it(self):
+        # the fallback for an asset that never answers: publish goes on to the manifest without that delta
+        class GH:
+            def put_assets(self, release, files):
+                return {n: f"https://github.test/o/n/releases/download/{release}/{n}" for n in files}, len(files)
+
+        a, b = "a" * 52 + ".delta", "b" * 52 + ".delta"
+        entries = [{"path": sp(1, "rime-shell"), "name": a}, {"path": sp(2, "rimed"), "name": b}]
+        saved = r.http_reachable
+
+        def reachable(url):
+            if url.endswith(a):
+                raise r.Refused(f"{url}: no answer after 4 tries")
+            return 200
+
+        r.http_reachable = reachable
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                os.makedirs(os.path.join(d, "deltas"))
+                for n in (a, b):
+                    open(os.path.join(d, "deltas", n), "w").write(n)
+                out = r.publish_deltas(GH(), "2026.12.15", d, entries)
+        finally:
+            r.http_reachable = saved
+        self.assertEqual([(e["path"], e["file"]) for e in out], [(sp(2, "rimed"), "2026.12.15/" + b)])
+
     def test_bound_deltas_are_listed_and_validate(self):
         with tempfile.TemporaryDirectory() as d:
             clo, plan, sizes, prev, entry, n = delta_case(d)
@@ -1025,6 +1168,21 @@ class Deltas(unittest.TestCase):
             self.assertEqual(m["delta"]["paths"], 1)
             self.assertEqual(m["delta"]["delta_size"], entry["file_size"])
             self.assertEqual(m["delta"]["file_size"], 100)
+
+    def test_a_release_that_gives_plain_no_new_path_still_publishes_its_deltas(self):
+        # Only another variant changed (a desktop's packages): plain has 0 new paths, so delta_size is 0, and the
+        # other variant's delta is still listed. The release of 2026-12-15 was refused at publish for exactly this.
+        with tempfile.TemporaryDirectory() as d:
+            clo, plan, sizes, prev, entry, n = delta_case(d)
+            kept = r.bind_deltas(d, clo, prev, sizes)
+            pub = [dict(kept[0], file="2026.11.02/" + kept[0]["name"])]
+            m = r.build_manifest(clo, plan, sizes, release="2026.11.02", previous="2026.11.01", issued=1,
+                                 source={"rime_os": SHA_A, "rime_shell": SHA_B, "nixpkgs": SHA_N},
+                                 cache_url_hint="https://cache.rimeos.com", cache_keys=[KEY],
+                                 previous_manifest=prev, deltas=pub)
+            m["delta"].update(paths=0, file_size=0, delta_size=0)
+            self.assertEqual(len(m["delta"]["files"]), 1)
+            self.assertEqual(r.validate(m), [])
 
     def test_bind_drops_what_does_not_match(self):
         cases = {
@@ -1064,6 +1222,9 @@ class Deltas(unittest.TestCase):
             "window": lambda f, dd: f.update(window_log=26),
             "duplicate": lambda f, dd: dd["files"].append(dict(f)),
             "no delta_size": lambda f, dd: dd.pop("delta_size"),
+            "negative delta_size": lambda f, dd: dd.update(delta_size=-1),
+            "delta_size is a bool": lambda f, dd: dd.update(delta_size=True),
+            "delta_size 0 with new plain paths": lambda f, dd: dd.update(delta_size=0),
         }
         for name, mut in cases.items():
             with self.subTest(name):
@@ -1183,6 +1344,931 @@ class Schema(unittest.TestCase):
         bad["paths"][0]["nar_hash"] = "md5:x"
         with self.assertRaises(jsonschema.ValidationError):
             jsonschema.validate(bad, rel)
+
+
+def write_artifact(root, name, clo, rime, staged):
+    """An artifact as `stage` writes it: closure.json, split.json (rime vs the rest) and cache/ with a narinfo and a NAR
+    file for each path in `staged`."""
+    art = os.path.join(root, name)
+    cache = os.path.join(art, "cache", "nar")
+    os.makedirs(cache)
+    json.dump(clo, open(os.path.join(art, "closure.json"), "w"))
+    json.dump({"rime": sorted(rime), "upstream": sorted(p for p in clo["paths"] if p not in rime)},
+              open(os.path.join(art, "split.json"), "w"))
+    open(os.path.join(art, "cache", "nix-cache-info"), "w").write(r.GH_CACHE_INFO)
+    for p in staged:
+        i = clo["paths"][p]
+        nar = hashlib.sha256(p.encode()).hexdigest()[:52].translate(str.maketrans("abcdef", "ghijkl")) + ".nar.zst"
+        open(os.path.join(cache, nar), "w").write("NAR of " + p)
+        open(os.path.join(art, "cache", os.path.basename(p)[:32] + ".narinfo"), "w").write(
+            f"StorePath: {p}\nURL: nar/{nar}\nCompression: zstd\nNarHash: {r.nar_hash_nix32(i['nar_hash'])}\n"
+            f"NarSize: {i['nar_size']}\nReferences: {' '.join(os.path.basename(x) for x in i['references'])}\n")
+    return art
+
+
+def matrix_case():
+    """A base stage (rimed, shared by both variants, and a build-time path) and two legs, each with its own toplevel."""
+    glibc, rimed, tool, top_a, top_b, glue_a = (sp(i, n) for i, n in enumerate(
+        ["glibc-2.42", "rimed", "cargo-vendor", "nixos-system-rime-plain", "nixos-system-rime-plain-gaming",
+         "etc-gaming"]))
+    entry = lambda p, refs: {"nar_hash": nh(p), "nar_size": 10 + len(p), "references": sorted(refs)}
+    boot = lambda top: {"kernel": glibc, "initrd": glibc, "kernel_modules": glibc, "kernel_params": []}
+    base = {"schema": 1, "variants": {}, "catalogue_outs": [], "roots": [rimed, tool],
+            "paths": {glibc: entry(glibc, []), rimed: entry(rimed, [glibc]), tool: entry(tool, [])}}
+    leg_a = {"schema": 1, "variants": {"plain": {"toplevel": top_a, "boot": boot(top_a)}}, "catalogue_outs": [],
+             "paths": {glibc: entry(glibc, []), rimed: entry(rimed, [glibc]), top_a: entry(top_a, [rimed, glibc])}}
+    leg_b = {"schema": 1, "variants": {"plain-gaming": {"toplevel": top_b, "boot": boot(top_b)}},
+             "catalogue_outs": [],
+             "paths": {glibc: entry(glibc, []), rimed: entry(rimed, [glibc]), glue_a: entry(glue_a, []),
+                       top_b: entry(top_b, [rimed, glue_a, glibc])}}
+    plan = {"variants": {"plain": {"toplevel": top_a, "publishable": True},
+                         "plain-gaming": {"toplevel": top_b, "publishable": True}}, "catalogue": []}
+    return base, leg_a, leg_b, plan, dict(glibc=glibc, rimed=rimed, tool=tool, top_a=top_a, top_b=top_b, glue=glue_a)
+
+
+class Matrix(unittest.TestCase):
+    """nix-release.yml's matrix: shared builds, legs that skip what the base staged, merge, and the variant set."""
+
+    DRY = ("these 3 derivations will be built:\n  {a}\n  {b}\n  {c}\n"
+           "these 2 paths will be fetched (1.0 MiB download, 2.0 MiB unpacked):\n  /nix/store/" + "x" * 32 + "-up\n"
+           "  /nix/store/" + "y" * 32 + "-up2\n")
+
+    def test_the_dry_run_list_is_read_and_counted(self):
+        a, b, c = (sp(i, f"d{i}.drv") for i in range(3))
+        self.assertEqual(r.will_be_built(self.DRY.format(a=a, b=b, c=c)), [a, b, c])
+        self.assertEqual(r.will_be_built("this derivation will be built:\n  " + a + "\n"), [a])
+        self.assertEqual(r.will_be_built("these 2 paths will be fetched (1 MiB):\n  /nix/store/x\n"), [])
+        with self.assertRaisesRegex(r.Refused, "names 2 derivations to build where it counted 3"):
+            r.will_be_built("these 3 derivations will be built:\n  " + a + "\n  " + b + "\n")
+
+    def test_shared_builds_are_those_two_variants_need(self):
+        rimed, glue_a, glue_b, top_a, top_b, upstream_only, src = (sp(i, n + ".drv") for i, n in enumerate(
+            ["rimed", "glue-a", "glue-b", "top-a", "top-b", "gcc", "vendor-installer"]))
+        reqs = {top_a: [top_a, rimed, glue_a, upstream_only, src], top_b: [top_b, rimed, glue_b, upstream_only, src]}
+
+        def fake(cmd, **kw):
+            if cmd[-2:] != ["--requisites", cmd[-1]] and "derivation" in cmd:
+                # a fixed-output download (`hash`) and input-addressed builds (`path`), keyed by base name
+                shown = {os.path.basename(x): {"outputs": {"out": {"hash": "abc"} if x == src else {"path": "/p"}}}
+                         for x in cmd[cmd.index("show") + 1:]}
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(shown).encode(), b"")
+            return subprocess.CompletedProcess(cmd, 0, "\n".join(reqs[cmd[-1]]).encode(), b"")
+        real = r.run
+        r.run = fake
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                json.dump({"plain": top_a, "plain-gaming": top_b}, open(os.path.join(d, "drvs.json"), "w"))
+                # upstream_only is in both but substitutable: the dry run does not list it. src is a download both
+                # need that no cache serves: the legs fetch it themselves.
+                open(os.path.join(d, "dry.txt"), "w").write(
+                    "these 6 derivations will be built:\n" + "".join(f"  {x}\n" for x in
+                                                                    (rimed, glue_a, glue_b, top_a, top_b, src)))
+                a = type("A", (), {"drvs": os.path.join(d, "drvs.json"), "dry_run": os.path.join(d, "dry.txt"),
+                                   "out": os.path.join(d, "shared.txt")})()
+                r.cmd_shared(a)
+                self.assertEqual(open(a.out).read(), rimed + "^*\n")
+                # A derivation the dry run would build that no variant needs is refused.
+                open(a.dry_run, "w").write("this derivation will be built:\n  " + sp(9, "stray.drv") + "\n")
+                with self.assertRaisesRegex(r.Refused, "no variant needs"):
+                    r.cmd_shared(a)
+        finally:
+            r.run = real
+
+    def test_the_base_closure_refuses_a_path_that_may_not_be_redistributed(self):
+        vendor, rimed = sp(1, "vendor-installer"), sp(2, "rimed")
+        info = {p: {"nar_hash": nh(p), "nar_size": 1, "references": []} for p in (vendor, rimed)}
+        saved = r.nix_path_info
+        r.nix_path_info = lambda roots, recursive=False, **kw: info
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                json.dump({"variants": {}, "catalogue": [], "non_redistributable": [vendor]},
+                          open(os.path.join(d, "plan.json"), "w"))
+                a = type("A", (), {"variant": [], "catalogue_out": [], "root": [vendor, rimed],
+                                   "plan": os.path.join(d, "plan.json"), "out": os.path.join(d, "c.json")})()
+                with self.assertRaisesRegex(r.Refused, "may not be redistributed"):
+                    r.cmd_closure(a)
+                a.root = [rimed]
+                info.pop(vendor)
+                r.cmd_closure(a)
+                self.assertEqual(sorted(json.load(open(a.out))["paths"]), [rimed])
+        finally:
+            r.nix_path_info = saved
+
+    def test_a_roots_file_line_that_is_not_a_store_path_is_refused(self):
+        # nix-release run 49304964566: the cache gate's status line on the stdout captured from `nix build
+        # --print-out-paths` reached `closure` as a root, and Nix failed on it as a relative path.
+        rimed = sp(2, "rimed")
+        info = {rimed: {"nar_hash": nh(rimed), "nar_size": 1, "references": []}}
+        saved = r.nix_path_info
+        r.nix_path_info = lambda roots, recursive=False, **kw: info
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                f = os.path.join(d, "shared-outs.txt")
+                a = type("A", (), {"variant": [], "catalogue_out": [], "root": [], "roots_file": [f], "plan": None,
+                                   "out": os.path.join(d, "c.json")})()
+                for bad in ("cache_gate: answering, 5185 narinfos indexed (bd4d15ae8b67)", "", rimed + "/bin/rimed"):
+                    open(f, "w").write(rimed + "\n" + bad + "\n")
+                    with self.assertRaisesRegex(r.Refused, "line 2 is not a store path"):
+                        r.cmd_closure(a)
+                open(f, "w").write(rimed + "\n")
+                r.cmd_closure(a)
+                self.assertEqual(json.load(open(a.out))["roots"], [rimed])
+                open(f, "w").write("")  # no shared builds: no roots, nothing refused
+                a.root = [rimed]
+                r.cmd_closure(a)
+        finally:
+            r.nix_path_info = saved
+
+    def test_a_release_without_every_variant_is_refused(self):
+        base, leg_a, leg_b, plan, n = matrix_case()
+        clo = {"variants": {**leg_a["variants"], **leg_b["variants"]}}
+        self.assertEqual(r.refuse_incomplete(clo, plan), ["plain", "plain-gaming"])
+        with self.assertRaisesRegex(r.Refused, "holds 1 of the plan's 2 variants; missing plain-gaming"):
+            r.refuse_incomplete({"variants": leg_a["variants"]}, plan)
+        with self.assertRaisesRegex(r.Refused, "not in the plan plain-kde"):
+            r.refuse_incomplete({"variants": dict(clo["variants"], **{"plain-kde": {"toplevel": n["top_a"]}})}, plan)
+        with self.assertRaisesRegex(r.Refused, "the plan names no variants"):
+            r.refuse_incomplete({"variants": {}}, {"variants": {}})
+        swapped = copy.deepcopy(plan)
+        swapped["variants"]["plain"]["toplevel"] = n["top_b"]
+        with self.assertRaisesRegex(r.Refused, "variant plain: the plan's toplevel"):
+            r.refuse_incomplete(clo, swapped)
+
+    def test_publish_refuses_a_missing_variant_before_anything_is_uploaded(self):
+        import types
+
+        class Reg:
+            def __init__(self, *a, **k):
+                pass
+
+            def tag_state(self, tag):
+                return None
+
+        _, leg_a, _, plan, _ = matrix_case()
+        uploads = []
+        saved = (r.Registry, r.fill, r.gh_fill)
+        r.Registry, r.fill, r.gh_fill = Reg, (lambda *a, **k: uploads.append(a)), (lambda *a, **k: uploads.append(a))
+        try:
+            with tempfile.TemporaryDirectory() as t:
+                art = write_artifact(t, "artifact", leg_a, set(leg_a["paths"]), [])
+                json.dump(plan, open(os.path.join(t, "plan.json"), "w"))
+                a = types.SimpleNamespace(
+                    rime_os=SHA_A, rime_shell=SHA_B, nixpkgs=SHA_N, repo="localhost:5000/rime", plain_http=True,
+                    cosign="cosign", out=os.path.join(t, "out"), plan=os.path.join(t, "plan.json"),
+                    allow_test_variants=False, artifact=art, cache_pubkey=[KEY], signer=None, fulcio_root=None,
+                    issuer=None, channel="edge", bootc_release_id=None, bootc_revision=None, bootc_shell=None,
+                    release="2026.11.01", next_release_id=None, today=None, backend="s3", cache="s3://rime-test",
+                    secret_key_file=None, upstream=None, upstream_key=[], public=None)
+                with self.assertRaisesRegex(r.Refused, "holds 1 of the plan's 2 variants; missing plain-gaming"):
+                    r.cmd_publish(a)
+        finally:
+            r.Registry, r.fill, r.gh_fill = saved
+        self.assertEqual(uploads, [], "the publish uploaded before it refused")
+
+    def stage_three(self, t, base=None, leg_a=None, leg_b=None):
+        b0, a0, g0, plan, n = matrix_case()
+        base, leg_a, leg_b = base or b0, leg_a or a0, leg_b or g0
+        rime_base = {n["rimed"], n["tool"]}
+        arts = [write_artifact(t, "base", base, rime_base, rime_base),
+                write_artifact(t, "leg-plain", leg_a, {n["rimed"], n["top_a"]}, [n["top_a"]]),
+                write_artifact(t, "leg-gaming", leg_b, {n["rimed"], n["top_b"], n["glue"]}, [n["top_b"], n["glue"]])]
+        return arts, plan, n
+
+    def merge(self, t, arts):
+        a = type("A", (), {"out": os.path.join(t, "merged"), "artifact": arts})()
+        r.cmd_merge(a)
+        return a.out
+
+    def test_merge_makes_the_one_artifact_publish_takes(self):
+        with tempfile.TemporaryDirectory() as t:
+            arts, plan, n = self.stage_three(t)
+            out = self.merge(t, arts)
+            names, clo, split, staged = r.check_stage(out, plan)
+            self.assertEqual(names, ["plain", "plain-gaming"])
+            # rimed came from the base stage once; the build-time path the base also staged is not published.
+            self.assertEqual(sorted(staged), sorted([n["rimed"], n["top_a"], n["top_b"], n["glue"]]))
+            self.assertNotIn(n["tool"], clo["paths"])
+            self.assertEqual(split["upstream"], [n["glibc"]])
+            self.assertNotIn("roots", clo)
+            nar = r.parse_narinfo(staged[n["rimed"]][0])["URL"]
+            self.assertEqual(open(os.path.join(out, "cache", nar)).read(), "NAR of " + n["rimed"])
+            # A leg alone is not a publishable stage: it names rimed and does not hold it.
+            with self.assertRaisesRegex(r.Refused, "the stage lacks 1 Rime paths"):
+                r.check_stage(arts[1], {"variants": {"plain": plan["variants"]["plain"]}, "catalogue": []})
+
+    def test_merge_refuses_two_builds_of_one_path(self):
+        b0, a0, g0, plan, n = matrix_case()
+        g0["paths"][n["rimed"]]["nar_hash"] = nh("rebuilt")
+        with tempfile.TemporaryDirectory() as t:
+            arts, _, _ = self.stage_three(t, leg_b=g0)
+            with self.assertRaisesRegex(r.Refused, "hold two different builds"):
+                self.merge(t, arts)
+
+    def point_at(self, art, path, nar, data=None):
+        """Make `path`'s narinfo in stage `art` name nar/<nar>; write `data` there unless None (leave what is there)."""
+        f = os.path.join(art, "cache", os.path.basename(path)[:32] + ".narinfo")
+        text = open(f).read()
+        old = r.parse_narinfo(text)["URL"]
+        open(f, "w").write(text.replace("URL: " + old, "URL: nar/" + nar))
+        if data is not None:
+            open(os.path.join(art, "cache", "nar", nar), "w").write(data)
+        return old
+
+    def test_merge_takes_one_nar_that_two_paths_of_one_stage_share(self):
+        # run 49315656345: two paths with the same content, so one content-addressed NAR, in the base job's stage
+        with tempfile.TemporaryDirectory() as t:
+            arts, plan, n = self.stage_three(t)
+            shared = self.point_at(arts[2], n["top_b"], "0" * 52 + ".nar.zst", "the same bytes")
+            os.remove(os.path.join(arts[2], "cache", shared))
+            self.point_at(arts[2], n["glue"], "0" * 52 + ".nar.zst")
+            out = self.merge(t, arts)
+            _, _, _, staged = r.check_stage(out, plan)
+            for p in (n["top_b"], n["glue"]):
+                self.assertEqual(r.parse_narinfo(staged[p][0])["URL"], "nar/" + "0" * 52 + ".nar.zst")
+            self.assertEqual(open(os.path.join(out, "cache", "nar", "0" * 52 + ".nar.zst")).read(), "the same bytes")
+
+    def test_merge_takes_one_nar_that_two_stages_both_hold(self):
+        with tempfile.TemporaryDirectory() as t:
+            arts, plan, n = self.stage_three(t)
+            self.point_at(arts[1], n["top_a"], "1" * 52 + ".nar.zst", "the same bytes")
+            self.point_at(arts[2], n["top_b"], "1" * 52 + ".nar.zst", "the same bytes")
+            out = self.merge(t, arts)
+            r.check_stage(out, plan)
+            self.assertEqual(open(os.path.join(out, "cache", "nar", "1" * 52 + ".nar.zst")).read(), "the same bytes")
+
+    def test_merge_refuses_one_nar_name_with_two_contents(self):
+        with tempfile.TemporaryDirectory() as t:
+            arts, _, n = self.stage_three(t)
+            self.point_at(arts[1], n["top_a"], "2" * 52 + ".nar.zst", "these bytes")
+            self.point_at(arts[2], n["top_b"], "2" * 52 + ".nar.zst", "other bytes")
+            with self.assertRaisesRegex(r.Refused, "stage different bytes under one NAR name") as e:
+                self.merge(t, arts)
+            self.assertIn("leg-plain", str(e.exception))  # both stages are named
+            self.assertIn("leg-gaming", str(e.exception))
+        with tempfile.TemporaryDirectory() as t:
+            # the same bytes, but not the ones the second narinfo's FileHash names
+            arts, _, n = self.stage_three(t)
+            self.point_at(arts[1], n["top_a"], "3" * 52 + ".nar.zst", "these bytes")
+            self.point_at(arts[2], n["top_b"], "3" * 52 + ".nar.zst", "these bytes")
+            f = os.path.join(arts[2], "cache", os.path.basename(n["top_b"])[:32] + ".narinfo")
+            open(f, "a").write("FileHash: sha256:" + "4" * 52 + "\nFileSize: 11\n")
+            with self.assertRaisesRegex(r.Refused, "stage different bytes under one NAR name"):
+                self.merge(t, arts)
+
+    def test_merge_refuses_a_narinfo_url_outside_the_stage(self):
+        with tempfile.TemporaryDirectory() as t:
+            arts, _, n = self.stage_three(t)
+            open(os.path.join(t, "escaped.txt"), "w").write("outside")
+            f = os.path.join(arts[1], "cache", os.path.basename(n["top_a"])[:32] + ".narinfo")
+            text = open(f).read()
+            open(f, "w").write(text.replace("URL: " + r.parse_narinfo(text)["URL"], "URL: ../../../escaped.txt"))
+            with self.assertRaisesRegex(r.Refused, "leg-plain stage .*URL '../../../escaped.txt' is not a staged NAR"):
+                self.merge(t, arts)
+            self.assertFalse(os.path.exists(os.path.join(t, "merged")), "merge wrote before it refused")
+
+    def test_merge_refuses_a_malformed_narinfo(self):
+        with tempfile.TemporaryDirectory() as t:
+            arts, _, n = self.stage_three(t)
+            f = os.path.join(arts[2], "cache", os.path.basename(n["glue"])[:32] + ".narinfo")
+            open(f, "a").write("no separator on this line\n")
+            with self.assertRaisesRegex(r.Refused, "leg-gaming stage .*malformed narinfo line"):
+                self.merge(t, arts)
+
+    def test_deltas_take_a_new_nar_from_the_stage(self):
+        nar = b"nix-archive-1 the new path's NAR" * 50
+        with tempfile.TemporaryDirectory() as t:
+            os.makedirs(os.path.join(t, "cache", "nar"))
+            z = os.path.join(t, "cache", "nar", "5" * 52 + ".nar.zst")
+            subprocess.run(["zstd", "-q", "-19", "-o", z], input=nar, check=True)
+            ni = {"URL": "nar/" + "5" * 52 + ".nar.zst", "Compression": "zstd"}
+            want = "sha256-" + base64.b64encode(hashlib.sha256(nar).digest()).decode()
+            dest = os.path.join(t, "new.nar")
+            r.nar_from_stage(t, ni, dest, want, len(nar))
+            self.assertEqual(open(dest, "rb").read(), nar)
+            with self.assertRaisesRegex(r.Refused, "not the NAR closure.json names"):
+                r.nar_from_stage(t, ni, dest, "sha256-" + base64.b64encode(hashlib.sha256(b"x").digest()).decode(),
+                                 len(nar))
+            with self.assertRaisesRegex(r.Refused, "not the NAR closure.json names"):
+                r.nar_from_stage(t, ni, dest, want, len(nar) + 1)
+            with self.assertRaisesRegex(r.StageNarBroken, "Compression 'xz'"):
+                r.nar_from_stage(t, dict(ni, Compression="xz"), dest, want, len(nar))
+            with self.assertRaisesRegex(r.StageNarBroken, "not in the stage"):
+                r.nar_from_stage(t, dict(ni, URL="nar/" + "6" * 52 + ".nar.zst"), dest, want, len(nar))
+
+    def test_a_stage_nar_is_broken_only_when_the_stage_is_at_fault(self):
+        nar = b"nix-archive-1 the new path's NAR" * 50
+        with tempfile.TemporaryDirectory() as t:
+            os.makedirs(os.path.join(t, "cache", "nar"))
+            z = os.path.join(t, "cache", "nar", "5" * 52 + ".nar.zst")
+            subprocess.run(["zstd", "-q", "-19", "-o", z], input=nar, check=True)
+            ni = {"URL": "nar/" + "5" * 52 + ".nar.zst", "Compression": "zstd"}
+            want = "sha256-" + base64.b64encode(hashlib.sha256(nar).digest()).decode()
+            for wrong in (lambda: r.nar_from_stage(t, ni, os.path.join(t, "a"), want, len(nar) + 1),
+                          lambda: r.nar_from_stage(t, ni, os.path.join(t, "b"), "sha256-" + "A" * 43 + "=", len(nar))):
+                self.assertRaises(r.StageNarBroken, wrong)
+            # this host cannot write the NAR (ENOSPC): zstd fails, the source is fine, the stage is not blamed
+            if os.path.exists("/dev/full"):
+                with self.assertRaises(r.Refused) as cm:
+                    r.nar_from_stage(t, ni, "/dev/full", want, len(nar))
+                self.assertNotIsInstance(cm.exception, r.StageNarBroken)
+            # a source that is not valid zstd is the stage's fault
+            open(z, "wb").write(b"not zstd at all")
+            self.assertRaises(r.StageNarBroken, lambda: r.nar_from_stage(t, ni, os.path.join(t, "c"), want, len(nar)))
+
+    def test_merge_refuses_a_variant_twice_and_a_path_nobody_staged(self):
+        with tempfile.TemporaryDirectory() as t:
+            arts, _, _ = self.stage_three(t)
+            with self.assertRaisesRegex(r.Refused, "variant plain is in two artifacts"):
+                self.merge(t, arts + [arts[1]])
+        with tempfile.TemporaryDirectory() as t:
+            arts, _, _ = self.stage_three(t)
+            # without the base stage, nothing holds rimed
+            with self.assertRaisesRegex(r.Refused, "1 Rime-built paths are staged by no artifact"):
+                self.merge(t, arts[1:])
+
+    def test_a_leg_skips_what_the_base_staged_and_only_that(self):
+        b0, a0, _, _, n = matrix_case()
+        with tempfile.TemporaryDirectory() as t:
+            base = write_artifact(t, "base", b0, {n["rimed"], n["tool"]}, [n["rimed"], n["tool"]])
+            split = {"rime": [n["rimed"], n["top_a"]], "upstream": [n["glibc"]]}
+            self.assertEqual(r.skipped_as_staged(a0, split, base), [n["rimed"]])
+            other = copy.deepcopy(a0)
+            other["paths"][n["rimed"]]["nar_hash"] = nh("rebuilt")
+            with self.assertRaisesRegex(r.Refused, "one path, two builds"):
+                r.skipped_as_staged(other, split, base)
+
+    def test_a_leg_substitutes_from_a_signed_copy_and_the_stage_is_untouched(self):
+        b0, _, _, _, n = matrix_case()
+        calls = []
+        pub = "rime-leg-1:" + base64.b64encode(b"p" * 32).decode()
+
+        def fake(cmd, **kw):
+            calls.append(cmd)
+            out = b"rime-leg-1:secret" if "generate-secret" in cmd else (pub.encode() if "convert-secret-to-public"
+                                                                          in cmd else b"")
+            return subprocess.CompletedProcess(cmd, 0, out, b"")
+        real = r.run
+        r.run = fake
+        try:
+            with tempfile.TemporaryDirectory() as t:
+                base = write_artifact(t, "base", b0, {n["rimed"], n["tool"]}, [n["rimed"], n["tool"]])
+                before = {f: open(os.path.join(base, "cache", f)).read() for f in os.listdir(os.path.join(base, "cache"))
+                          if f.endswith(".narinfo")}
+                a = type("A", (), {"artifact": base, "out": os.path.join(t, "sub"), "key_name": "rime-leg-1",
+                                   "pubkey": os.path.join(t, "pub")})()
+                r.cmd_substituter(a)
+                self.assertEqual(open(a.pubkey).read(), pub + "\n")
+                self.assertTrue(os.path.islink(os.path.join(a.out, "nar")))
+                self.assertEqual(sorted(f for f in os.listdir(a.out) if f.endswith(".narinfo")), sorted(before))
+                after = {f: open(os.path.join(base, "cache", f)).read() for f in before}
+                self.assertEqual(after, before)
+        finally:
+            r.run = real
+        sign = [c for c in calls if "sign" in c]
+        verify = [c for c in calls if "verify" in c]
+        self.assertEqual(len(sign), 1)
+        self.assertTrue(any(str(x).endswith("/sub") for x in sign[0]), sign)
+        self.assertEqual(len(verify), 1)
+        self.assertIn(pub, verify[0])
+
+
+class PublishResume(unittest.TestCase):
+    """A re-run of a publish that stopped after pushing the manifest tag: it never reports a manifest that does not
+    verify as released, and offers one that does only when it carries every variant of the plan."""
+
+    TAG = f"nix-{SHA_A}-{SHA_B}"
+
+    def setUp(self):
+        import types
+        self.top_a, self.top_b = sp(1, "nixos-system-rime-plain"), sp(2, "nixos-system-rime-plain-gaming")
+        self.plan = {"variants": {"plain": {"toplevel": self.top_a, "publishable": True},
+                                  "plain-gaming": {"toplevel": self.top_b, "publishable": True}}, "catalogue": []}
+        self.objects = {}   # ref -> (digest, bytes)
+        self.signed = set()  # digests with a signature
+        self.pushed = []
+        test = self
+
+        class Reg:
+            def __init__(self, *a, **k):
+                pass
+
+            def tag_state(self, tag):
+                return test.objects[tag][0] if tag in test.objects else None
+
+            def push(self, d, tag):
+                test.pushed.append(tag)
+                test.objects[tag] = test.packed[d]
+                return test.packed[d][0]
+
+            def sign(self, digest, test_signing=False):
+                test.signed.add(digest)
+
+        def verify_object(reg, ref, media, fulcio_root, signers, issuer, work):
+            o = test.objects.get(ref) or next((v for v in test.objects.values() if v[0] == ref), None)
+            if o is None or o[0] not in test.signed:
+                raise r.Refused(f"cosign: no signature for {ref}")
+            return o[0], o[1], "signer", None
+
+        self.packed = {}
+
+        def pack(payload, media, out, annotations):
+            d = "sha256:" + hashlib.sha256(payload).hexdigest()
+            self.packed[out] = (d, payload)
+            return d
+        self.saved = (r.Registry, r.verify_object, r.pack)
+        r.Registry, r.verify_object, r.pack = Reg, verify_object, pack
+        self.tmp = tempfile.TemporaryDirectory()
+        json.dump(self.plan, open(os.path.join(self.tmp.name, "plan.json"), "w"))
+        self.a = types.SimpleNamespace(
+            rime_os=SHA_A, rime_shell=SHA_B, nixpkgs=SHA_N, repo="localhost:5000/rime", plain_http=True,
+            cosign="cosign", out=os.path.join(self.tmp.name, "out"), plan=os.path.join(self.tmp.name, "plan.json"),
+            signer=None, fulcio_root=None, issuer=None, channel="edge", percent=100, test_signing=True)
+
+    def tearDown(self):
+        r.Registry, r.verify_object, r.pack = self.saved
+        self.tmp.cleanup()
+
+    def put(self, ref, obj, signed=True):
+        data = r.canonical(obj)
+        d = "sha256:" + hashlib.sha256(data).hexdigest()
+        self.objects[ref] = (d, data)
+        if signed:
+            self.signed.add(d)
+        return d
+
+    def manifest(self, release, variants):
+        tops = {"plain": self.top_a, "plain-gaming": self.top_b}
+        names = sorted(variants)
+        return {"release": release, "source": {"rime_os": SHA_A, "rime_shell": SHA_B, "nixpkgs": SHA_N},
+                "paths": [{"path": tops[n]} for n in names],
+                "variants": {n: {"toplevel": i} for i, n in enumerate(names)}}
+
+    def channels(self, release_digest, release):
+        return self.put(r.CHANNELS_TAG, r.next_channels(None, self.a.repo, time.time(), set_entry={
+            "channel": "edge", "digest": release_digest, "release": release}))
+
+    def state(self):
+        return json.load(open(os.path.join(self.a.out, "published.json")))
+
+    def test_a_manifest_pushed_but_never_signed_is_refused(self):
+        older = self.put("sha-old", self.manifest("2026.12.13", ["plain", "plain-gaming"]))
+        self.channels(older, "2026.12.13")
+        self.put(self.TAG, self.manifest("2026.12.14", ["plain", "plain-gaming"]), signed=False)
+        with self.assertRaisesRegex(r.Refused, "exists but does not verify"):
+            r.cmd_publish(self.a)
+        self.assertEqual(self.pushed, [])
+
+    def test_a_signed_manifest_the_channel_does_not_offer_yet_is_offered(self):
+        older = self.put("sha-old", self.manifest("2026.12.13", ["plain", "plain-gaming"]))
+        self.channels(older, "2026.12.13")
+        d = self.put(self.TAG, self.manifest("2026.12.14", ["plain", "plain-gaming"]))
+        self.assertEqual(r.cmd_publish(self.a), 0)
+        # pushed under the pending tag, signed, then the live tag moved to the signed digest
+        self.assertEqual(self.pushed, [r.PENDING_PREFIX + r.CHANNELS_TAG, r.CHANNELS_TAG])
+        self.assertIn(self.objects[r.CHANNELS_TAG][0], self.signed)
+        doc = json.loads(self.objects[r.CHANNELS_TAG][1])
+        self.assertEqual([(e["channel"], e["digest"], e["release"]) for e in doc["channels"]],
+                         [("edge", d, "2026.12.14")])
+        st = self.state()
+        self.assertEqual((st["state"], st.get("resumed"), st["release"]), ("published", True, "2026.12.14"))
+        # Run again: the channel offers it now, so nothing more happens.
+        self.pushed.clear()
+        self.assertEqual(r.cmd_publish(self.a), 0)
+        self.assertEqual((self.pushed, self.state()["state"]), ([], "exists"))
+
+    def test_a_signed_manifest_without_every_variant_is_not_offered(self):
+        older = self.put("sha-old", self.manifest("2026.12.13", ["plain"]))
+        self.channels(older, "2026.12.13")
+        self.put(self.TAG, self.manifest("2026.12.14", ["plain"]))
+        with self.assertRaisesRegex(r.Refused, "holds 1 of the plan's 2 variants; missing plain-gaming"):
+            r.cmd_publish(self.a)
+        self.assertEqual(self.pushed, [])
+
+    def test_a_signed_manifest_of_other_toplevels_is_not_offered(self):
+        older = self.put("sha-old", self.manifest("2026.12.13", ["plain", "plain-gaming"]))
+        self.channels(older, "2026.12.13")
+        m = self.manifest("2026.12.14", ["plain", "plain-gaming"])
+        m["paths"][1]["path"] = sp(3, "nixos-system-rime-plain-gaming")
+        self.put(self.TAG, m)
+        with self.assertRaisesRegex(r.Refused, "variant plain-gaming: the plan's toplevel"):
+            r.cmd_publish(self.a)
+        self.assertEqual(self.pushed, [])
+
+    def test_a_halted_channel_is_not_lifted_by_a_re_run(self):
+        older = self.put("sha-old", self.manifest("2026.12.13", ["plain", "plain-gaming"]))
+        doc = r.next_channels(None, self.a.repo, time.time(), set_entry={
+            "channel": "edge", "digest": older, "release": "2026.12.13", "halt": True, "reason": "bad"})
+        self.put(r.CHANNELS_TAG, doc)
+        self.put(self.TAG, self.manifest("2026.12.14", ["plain", "plain-gaming"]))
+        with self.assertRaisesRegex(r.Refused, "edge is halted"):
+            r.cmd_publish(self.a)
+        self.assertEqual(self.pushed, [])
+
+    def test_the_live_tag_never_names_an_unsigned_object(self):
+        """push_signed: a signing failure leaves the live tag where it was."""
+        test = self
+
+        class Fail(Exception):
+            pass
+
+        class Reg:
+            def push(self, d, tag):
+                test.pushed.append(tag)
+                return "sha256:" + "1" * 64
+
+            def sign(self, digest, test_signing=None):
+                raise Fail()
+        with self.assertRaises(Fail):
+            r.push_signed(Reg(), "dir", r.CHANNELS_TAG, "sha256:" + "1" * 64, None)
+        self.assertEqual(self.pushed, [r.PENDING_PREFIX + r.CHANNELS_TAG])
+
+    def test_a_released_pair_is_left_alone(self):
+        d = self.put(self.TAG, self.manifest("2026.12.14", ["plain", "plain-gaming"]))
+        self.channels(d, "2026.12.14")
+        self.assertEqual(r.cmd_publish(self.a), 0)
+        self.assertEqual((self.pushed, self.state()["state"]), ([], "exists"))
+
+    def test_an_offered_manifest_without_every_variant_is_not_called_released(self):
+        """It cannot be replaced (the tag is never overwritten): the run fails loudly instead of reporting `exists`."""
+        d = self.put(self.TAG, self.manifest("2026.12.14", ["plain"]))
+        self.channels(d, "2026.12.14")
+        with self.assertRaisesRegex(r.Refused, "holds 1 of the plan's 2 variants; missing plain-gaming"):
+            r.cmd_publish(self.a)
+        self.assertEqual(self.pushed, [])
+
+    # `released`: the scheduled run's early exit, before any build.
+    def released(self, reg_error=None):
+        names = os.path.join(self.tmp.name, "names.json")
+        json.dump(["plain-gaming", "plain"], open(names, "w"))
+        out = os.path.join(self.tmp.name, "gh-output")
+        if os.path.exists(out):
+            os.remove(out)
+        a = argparse_ns(self.a, names=names, out=out)
+        if reg_error:
+            saved = r.Registry.tag_state
+
+            def boom(*_):
+                raise reg_error
+            r.Registry.tag_state = boom
+            try:
+                self.assertEqual(r.cmd_released(a), 0)
+            finally:
+                r.Registry.tag_state = saved
+        else:
+            self.assertEqual(r.cmd_released(a), 0)
+        return open(out).read()
+
+    def test_released_only_for_a_verified_complete_offered_manifest(self):
+        self.assertEqual(self.released(), "released=false\n")          # no tag: a new pair
+        d = self.put(self.TAG, self.manifest("2026.12.14", ["plain", "plain-gaming"]))
+        older = self.put("sha-old", self.manifest("2026.12.13", ["plain", "plain-gaming"]))
+        self.channels(older, "2026.12.13")
+        self.assertEqual(self.released(), "released=false\n")          # not offered yet: publish offers it
+        self.channels(d, "2026.12.14")
+        self.assertEqual(self.released(), "released=true\n")
+        self.assertEqual(self.pushed, [])
+
+    def test_not_released_when_the_manifest_does_not_verify(self):
+        d = self.put(self.TAG, self.manifest("2026.12.14", ["plain", "plain-gaming"]), signed=False)
+        self.channels(d, "2026.12.14")
+        self.assertEqual(self.released(), "released=false\n")
+
+    def test_not_released_when_the_manifest_lacks_a_variant(self):
+        d = self.put(self.TAG, self.manifest("2026.12.14", ["plain"]))
+        self.channels(d, "2026.12.14")
+        self.assertEqual(self.released(), "released=false\n")
+
+    def test_not_released_when_the_registry_cannot_be_read(self):
+        self.assertEqual(self.released(reg_error=r.Refused("cannot read")), "released=false\n")
+        # Not only the tool's own refusals: an unexpected document (KeyError, ValueError) builds too.
+        self.assertEqual(self.released(reg_error=KeyError("release")), "released=false\n")
+        self.assertEqual(self.released(reg_error=ValueError("bad json")), "released=false\n")
+
+
+def argparse_ns(base, **extra):
+    import types
+    return types.SimpleNamespace(**{**vars(base), **extra})
+
+
+class HttpRetry(unittest.TestCase):
+    """A timed-out or refused connection, 429 and 5xx are asked again a bounded number of times; nothing else is."""
+
+    def run_with(self, answers, fn):
+        import urllib.error
+        import urllib.request
+        seen = []
+
+        class Resp:
+            def __init__(self, code):
+                self.status = code
+
+            def read(self):
+                return b"body"
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def urlopen(req, timeout=None):
+            seen.append(req)
+            a = answers.pop(0)
+            if isinstance(a, Exception):
+                raise a
+            if a >= 400:
+                raise urllib.error.HTTPError("u", a, "x", {}, None)
+            return Resp(a)
+        saved = (urllib.request.urlopen, r.time.sleep)
+        urllib.request.urlopen, r.time.sleep = urlopen, lambda s: None
+        try:
+            return fn(), len(seen)
+        finally:
+            urllib.request.urlopen, r.time.sleep = saved
+
+    def test_a_timeout_is_asked_again(self):
+        import urllib.error
+        got = self.run_with([urllib.error.URLError(TimeoutError("timed out")), 200], lambda: r.http_status("https://x/y"))
+        self.assertEqual(got, (200, 2))
+        got = self.run_with([TimeoutError("timed out"), 503, 429, 200], lambda: r.http_get("https://x/y"))
+        self.assertEqual(got, (b"body", 4))
+
+    def test_an_answer_is_not_asked_again(self):
+        self.assertEqual(self.run_with([404], lambda: r.http_status("https://x/y")), (404, 1))
+        self.assertEqual(self.run_with([403], lambda: r.http_get("https://x/y")), (None, 1))
+
+    def test_the_tries_are_bounded(self):
+        import urllib.error
+        with self.assertRaisesRegex(r.Refused, "timed out .asked 5 times."):
+            self.run_with([urllib.error.URLError("timed out")] * r.HTTP_TRIES, lambda: r.http_status("https://x/y"))
+        self.assertEqual(self.run_with([503] * r.HTTP_TRIES, lambda: r.http_status("https://x/y")), (503, 5))
+
+
+class GitHubRateLimit(unittest.TestCase):
+    """GitHub answers a rate limit with 403 or 429; _req waits as told and asks again, a bounded time in all. A 403
+    that names no rate limit is a real refusal and is returned at once."""
+
+    def req(self, answers, method="GET", body=None):
+        import io
+        import urllib.error
+        import urllib.request
+        seen, slept = [], []
+
+        class Resp:
+            status = 200
+
+            def read(self):
+                return b'{"ok": true}'
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def urlopen(req, timeout=None):
+            seen.append(req)
+            a = answers.pop(0)
+            if a == 200:
+                return Resp()
+            code, headers, text = a
+            raise urllib.error.HTTPError("u", code, "x", headers, io.BytesIO(text.encode()))
+        saved = (urllib.request.urlopen, r.time.sleep)
+        urllib.request.urlopen, r.time.sleep = urlopen, slept.append
+        try:
+            gh = r.GitHub("o/n", "t", api="https://api.x", uploads="https://up.x")
+            return gh._req(method, "https://api.x/repos/o/n/releases", body), len(seen), slept
+        finally:
+            urllib.request.urlopen, r.time.sleep = saved
+
+    def test_a_secondary_limit_with_retry_after_waits_that_long(self):
+        got, n, slept = self.req([(403, {"Retry-After": "7"}, '{"message": "You have exceeded a secondary rate limit"}'),
+                                  200])
+        self.assertEqual((got, n, slept), ((200, {"ok": True}), 2, [7]))
+
+    def test_a_429_upload_is_asked_again_with_its_body(self):
+        import io
+        f = io.BytesIO(b"nar bytes")
+        got, n, slept = self.req([(429, {"retry-after": "3"}, "slow down"), 200], method="POST", body=f)
+        self.assertEqual((got[0], n, slept), (200, 2, [3]))
+
+    def test_an_exhausted_primary_limit_waits_until_its_reset(self):
+        import time as t
+        reset = str(int(t.time()) + 42)
+        got, n, slept = self.req([(403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": reset},
+                                   '{"message": "API rate limit exceeded"}'), 200])
+        self.assertEqual((got[0], n), (200, 2))
+        self.assertTrue(40 <= slept[0] <= 44, slept)
+
+    def test_a_secondary_limit_without_headers_backs_off_from_a_minute(self):
+        msg = '{"message": "You have exceeded a secondary rate limit. Please wait a few minutes."}'
+        got, n, slept = self.req([(403, {}, msg), (403, {}, msg), 200])
+        self.assertEqual((got[0], n, slept), (200, 3, [60, 120]))
+
+    def test_a_permission_403_is_not_asked_again(self):
+        got, n, slept = self.req([(403, {"x-ratelimit-remaining": "4999"},
+                                   '{"message": "Resource not accessible by integration"}')])
+        self.assertEqual((got[0], n, slept), (403, 1, []))
+
+    def test_the_rate_limit_waits_are_bounded(self):
+        many = [(429, {"Retry-After": str(r.RATE_LIMIT_MAX_WAIT)}, "")] * 20
+        got, n, slept = self.req(many)
+        self.assertEqual(got[0], 429)
+        self.assertLessEqual(sum(slept), r.RATE_LIMIT_BUDGET)
+        self.assertEqual(n, r.RATE_LIMIT_BUDGET // r.RATE_LIMIT_MAX_WAIT + 1)
+
+    def test_a_wait_longer_than_the_cap_is_cut_to_it(self):
+        self.assertEqual(r.rate_limit_wait(429, {"Retry-After": "86400"}, b"", 0), r.RATE_LIMIT_MAX_WAIT)
+        self.assertIsNone(r.rate_limit_wait(404, {"Retry-After": "5"}, b"", 0))
+
+
+class PublicCheckPace(unittest.TestCase):
+    """check_public_github at the size of 16 variants: what it asks of Pages and github.com while Pages deploys."""
+
+    RIME = 1990  # Rime-built paths of dry run 3 (16 variants)
+
+    def run_check(self, served_at, partial_at=None, wait=1800):
+        paths = [f"/nix/store/{i:032x}-p{i}" for i in range(self.RIME)]
+        clo = {"paths": {p: {"nar_hash": "sha256-" + "A" * 43 + "=", "nar_size": 10, "references": []}
+                         for p in paths}}
+        # two paths per NAR file: identical contents share one name
+        url = {p: f"https://github.com/o/n/releases/download/r/{i // 2:052d}.nar.zst" for i, p in enumerate(paths)}
+        clock, asked, heads, conns, slept = [0.0], [], [], set(), []
+
+        def path_info(ps, store=None, recursive=False, connections=None):
+            asked.extend(ps)
+            conns.add(connections)
+            half = set(paths[: len(paths) // 2])
+            def served(p):
+                return clock[0] >= served_at or (partial_at is not None and clock[0] >= partial_at and p in half)
+            return {p: ({"nar_hash": clo["paths"][p]["nar_hash"], "nar_size": 10, "references": [],
+                         "file_size": 9, "url": url[p], "signatures": []} if served(p) else None) for p in ps}
+
+        def sleep(t):
+            slept.append(t)
+            clock[0] += t
+        saved = (r.nix_path_info, r.http_get, r.http_reachable, r.verify_served_signatures, r.time.sleep, r.time.time)
+        r.nix_path_info, r.http_get = path_info, (lambda u: r.GH_CACHE_INFO.encode())
+        r.http_reachable = lambda u: heads.append(u) or 200
+        r.verify_served_signatures = lambda *a: None
+        r.time.sleep, r.time.time = sleep, (lambda: clock[0])
+        self.counts = (asked, slept)
+        try:
+            sizes = r.check_public_github(clo, {"rime": paths, "upstream": []}, "https://cache.x", ["k:x"], None, None,
+                                          wait=wait)
+        finally:
+            (r.nix_path_info, r.http_get, r.http_reachable, r.verify_served_signatures, r.time.sleep,
+             r.time.time) = saved
+        return sizes, asked, heads, conns, slept
+
+    def test_a_slow_deploy_costs_one_narinfo_per_pass(self):
+        sizes, asked, heads, conns, slept = self.run_check(served_at=600)
+        self.assertEqual(len(sizes), self.RIME)
+        passes = len(slept)
+        self.assertEqual(slept[:5], [20, 40, 80, 120, 120])
+        # first pass: every path; each later pass: one path, then (once served) the rest
+        self.assertLessEqual(len(asked), 2 * self.RIME + passes, f"{len(asked)} narinfo requests in {passes} passes")
+        self.assertEqual(conns, {r.PAGES_CONNECTIONS})
+        self.assertLessEqual(r.PAGES_CONNECTIONS, 8)
+        self.assertEqual(len(heads), self.RIME // 2, "one HEAD per NAR file, not per path")
+
+    def test_a_path_once_served_is_not_asked_again(self):
+        sizes, asked, _, _, slept = self.run_check(served_at=300, partial_at=0)
+        self.assertEqual(len(sizes), self.RIME)
+        half = self.RIME // 2
+        self.assertLessEqual(len(asked), self.RIME + half + len(slept))
+
+    def test_a_deploy_never_served_ends_at_the_wait(self):
+        with self.assertRaisesRegex(r.Refused, "no narinfo at"):
+            self.run_check(served_at=10 ** 9, wait=1800)
+        asked, slept = self.counts
+        self.assertGreaterEqual(sum(slept), 1800)
+        self.assertLessEqual(sum(slept), 1800 + r.PAGES_RETRY_MAX)
+        self.assertEqual(len(asked), self.RIME + len(slept), "a pass while Pages lags asks one narinfo")
+
+
+class SourceAncestry(unittest.TestCase):
+    """publish never moves a channel to older source by accident: its rime-os and rime-shell commits must be what the
+    channel offers or descend from it, shown by a full git history; --allow-older-source is the rollback."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = os.path.join(self.tmp.name, "repo")
+        env = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null")
+        self.env = env
+
+        def git(*args, cwd=None):
+            # no background maintenance: `git commit` would otherwise detach `git maintenance run --auto`, whose
+            # orphans nobody reaps in the Nix sandbox (release-unit hit the container's 2048-pid limit with them)
+            return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+                                   "-c", "init.defaultBranch=main", "-c", "maintenance.auto=false", "-c", "gc.auto=0",
+                                   *args], cwd=cwd or self.repo, env=env, check=True,
+                                  capture_output=True).stdout.decode().strip()
+        os.makedirs(self.repo)
+        git("init", "-q")
+        commits = []
+        for i in range(3):
+            git("commit", "-q", "--allow-empty", "-m", f"c{i}")
+            commits.append(git("rev-parse", "HEAD"))
+        self.c0, self.c1, self.c2 = commits
+        git("checkout", "-q", "-b", "side", self.c0)
+        git("commit", "-q", "--allow-empty", "-m", "side")
+        self.side = git("rev-parse", "HEAD")
+        git("checkout", "-q", "main")
+        self.shallow = os.path.join(self.tmp.name, "shallow")
+        git("clone", "-q", "--depth", "1", "--branch", "main", "file://" + self.repo, self.shallow, cwd=self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_a_descendant_or_the_same_commit_passes(self):
+        self.assertIsNone(r.source_problem(self.repo, self.c0, self.c2))
+        self.assertIsNone(r.source_problem(self.repo, self.c2, self.c2))
+        self.assertIsNone(r.source_problem(None, self.c2, self.c2), "the same commit needs no history")
+
+    def test_an_older_or_unrelated_commit_is_refused(self):
+        self.assertIn("does not descend", r.source_problem(self.repo, self.c2, self.c0))
+        self.assertIn("does not descend", r.source_problem(self.repo, self.c1, self.side))
+        self.assertIn("is not in the history", r.source_problem(self.repo, "e" * 40, self.c2))
+
+    def test_what_cannot_show_ancestry_is_refused(self):
+        self.assertIn("shallow", r.source_problem(self.shallow, self.c1, self.c2))
+        self.assertIn("is not in", r.source_problem(self.repo, self.c0, "f" * 40))
+        self.assertIn("no history", r.source_problem(None, self.c0, self.c2))
+        self.assertIn("not a git repository", r.source_problem(self.tmp.name, self.c0, self.c2))
+
+    def ns(self, os_sha, shell_sha, **k):
+        import types
+        return types.SimpleNamespace(rime_os=os_sha, rime_shell=shell_sha, channel="edge", **k)
+
+    def prev(self, os_sha, shell_sha):
+        return {"release": "2026.12.15", "source": {"rime_os": os_sha, "rime_shell": shell_sha}}
+
+    def test_the_shell_is_checked_too(self):
+        # same rime-os, older rime-shell: a re-run of failed jobs keeps its old shell SHA
+        with self.assertRaisesRegex(r.Refused, "rime-shell .*does not descend.*--shell-history"):
+            r.refuse_older_source(self.ns(self.c2, self.c0, os_history=self.repo, shell_history=self.repo),
+                                  self.prev(self.c2, self.c2))
+        r.refuse_older_source(self.ns(self.c2, self.c2, os_history=None, shell_history=self.repo),
+                              self.prev(self.c2, self.c1))
+
+    def test_the_rollback_override_is_explicit(self):
+        older = self.ns(self.c0, self.c0, os_history=self.repo, shell_history=self.repo)
+        with self.assertRaisesRegex(r.Refused, "edge is left as it is.*--allow-older-source"):
+            r.refuse_older_source(older, self.prev(self.c2, self.c2))
+        older.allow_older_source = True
+        r.refuse_older_source(older, self.prev(self.c2, self.c2))
+        r.refuse_older_source(self.ns(self.c0, self.c0), None)  # nothing offered yet: nothing to compare
+
+    def test_publish_refuses_older_source_before_it_uploads_or_names_a_release(self):
+        calls = []
+        a = self.ns(self.c0, self.c0, os_history=self.repo, shell_history=self.repo, nixpkgs="0" * 40,
+                    repo="localhost:5000/rime", plain_http=True, cosign="cosign", out=os.path.join(self.tmp.name, "o"),
+                    plan=os.path.join(self.tmp.name, "plan.json"), allow_test_variants=False, artifact="art",
+                    cache_pubkey=[KEY], signer=None, release=None, backend="github")
+        json.dump({"variants": {}}, open(a.plan, "w"))
+
+        class Reg:
+            def __init__(self, *x, **k):
+                pass
+
+            def tag_state(self, tag):
+                return None
+        names = ("Registry", "load_artifact", "refuse_unpublishable", "refuse_non_redistributable",
+                 "refuse_incomplete", "live_channels", "next_release_id", "gh_fill", "fill")
+        saved = {k: getattr(r, k) for k in names}
+        r.Registry = Reg
+        r.load_artifact = lambda art: ({"paths": {}}, {})
+        r.refuse_unpublishable = r.refuse_non_redistributable = r.refuse_incomplete = lambda *x: None
+        r.live_channels = lambda reg, a, signers: (None, {"edge": self.prev(self.c2, self.c2)}, {})
+        r.next_release_id = lambda *x: calls.append("release id") or "2026.12.16"
+        r.gh_fill = r.fill = lambda *x, **k: calls.append("upload")
+        try:
+            with self.assertRaisesRegex(r.Refused, "rime-os .*does not descend"):
+                r.cmd_publish(a)
+        finally:
+            for k, v in saved.items():
+                setattr(r, k, v)
+        self.assertEqual(calls, [])
+
+    def test_a_resumed_release_of_older_source_is_not_offered(self):
+        res = PublishResume("test_a_released_pair_is_left_alone")
+        res.setUp()
+        try:
+            res.a.os_history = res.a.shell_history = self.repo
+            res.a.rime_os, res.a.rime_shell = self.c0, self.c0
+            tag = f"nix-{self.c0}-{self.c0}"
+            offered = res.manifest("2026.12.13", ["plain", "plain-gaming"])
+            offered["source"].update(rime_os=self.c2, rime_shell=self.c2)
+            res.channels(res.put("sha-new", offered), "2026.12.13")
+            mine = res.manifest("2026.12.14", ["plain", "plain-gaming"])
+            mine["source"].update(rime_os=self.c0, rime_shell=self.c0)
+            res.put(tag, mine)
+            with self.assertRaisesRegex(r.Refused, "does not descend"):
+                r.cmd_publish(res.a)
+            self.assertEqual(res.pushed, [])
+        finally:
+            res.tearDown()
 
 
 if __name__ == "__main__":

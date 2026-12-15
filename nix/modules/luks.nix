@@ -6,18 +6,24 @@
 # is named by its LUKS UUID, never by a label (two disks may carry the same label; bootc's installer labels every
 # volume RIMEROOT). The passphrase is asked by Plymouth (desktop.nix) or, without it, on the console.
 #
-# This module only makes the initrd able to do that: dm-crypt and the cipher modules, systemd-cryptsetup and its
+# This module makes the initrd able to do that: dm-crypt and the cipher modules, systemd-cryptsetup and its
 # generator, and the cryptsetup targets (nixpkgs' boot.initrd.luks.forceLuksSupportInInitrd, so nothing is written
-# into the initrd's /etc/crypttab). `uuid` exists for a machine-specific configuration (and tests); `keymap` is the
+# into the initrd's /etc/crypttab). It also has the initrd wait for the root while the volume is being opened (the
+# device-unit drop-in below). `uuid` exists for a machine-specific configuration (and tests); `keymap` is the
 # console keymap the passphrase is typed with (the tpmkeymap work builds the keymap gate on it).
 #
 # The systemd initrd is the only initrd at this nixpkgs pin (nix/probe/ovmf/system.nix), so there is nothing to assert.
-# Proven by checks.luks-boot (nix/tests/bootmatrix.nix) and, through Fedora's shim and GRUB, by the OVMF boot matrix
+# Proven by checks.luks-boot (nix/tests/bootmatrix.nix), checks.seamless-boot-luks-root (Plymouth's prompt, the wait,
+# a retry) and, through Fedora's shim and GRUB, by the OVMF boot matrix
 # (nix/probe/ovmf/boothook, docs/nixos/boot-matrix.md).
-{ config, lib, pkgs, ... }:
+{ config, lib, pkgs, utils, ... }:
 
 let
   cfg = config.rime.luks;
+
+  # The devices the initrd mounts (rime.rootfs: /dev/disk/by-label/rime-root, for / and /nix).
+  initrdDevices = lib.unique (lib.filter (d: d != null && lib.hasPrefix "/dev/" d)
+    (map (fs: fs.device) (lib.filter utils.fsNeededForBoot (lib.attrValues config.fileSystems))));
 in
 {
   options.rime.luks = {
@@ -57,6 +63,19 @@ in
       # already in nixpkgs' default initrd modules; nothing to add. cryptsetup itself for the running system
       # (luksDump, adding a key slot).
       environment.systemPackages = [ pkgs.cryptsetup ];
+
+      # The root's filesystem appears only once the volume is open, and its device job times out after systemd's
+      # 90 s: a passphrase not typed by then ended in emergency mode with the prompt still up (checks.seamless-boot-
+      # luks-root). Ordered after cryptsetup.target, the job waits while the volume is being opened and its 90 s start
+      # once systemd-cryptsetup has finished. A machine with nothing to open reaches cryptsetup.target at once, so an
+      # unencrypted root's device still times out as it did.
+      boot.initrd.systemd.units = lib.listToAttrs (map (d: lib.nameValuePair "${utils.escapeSystemdPath d}.device" {
+        overrideStrategy = "asDropin";
+        text = ''
+          [Unit]
+          After=cryptsetup.target
+        '';
+      }) initrdDevices);
     }
 
     (lib.mkIf (cfg.uuid != null) {

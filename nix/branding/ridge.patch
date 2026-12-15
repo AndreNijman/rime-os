@@ -9,7 +9,7 @@ index 467a69f..3af8636 100644
  
  // ─────────────────────────────────────────────────────────────
  // GreetSurface — the per-output visual.
-@@ -162,29 +163,73 @@ Item {
+@@ -162,29 +163,80 @@ Item {
          spacing: 14
          transform: Translate { x: root.shakeOffset }
  
@@ -64,35 +64,42 @@ index 467a69f..3af8636 100644
 +                }
 +                return d
 +            }
-+            Shape {
-+                anchors.fill: parent
-+                visible:      logo.status === Image.Ready
-+                // Not the curve renderer: it resolves even-odd wrongly where contours are tangent, as every circle
-+                // here is at the origin (a solid disc or torn shards). The geometry renderer triangulates them
-+                // correctly; the multisampled layer gives the edge its anti-aliasing. One PathSvg per body.
-+                preferredRendererType: Shape.GeometryRenderer
-+                layer.enabled: true
-+                layer.samples: 8
-+                ShapePath {
-+                    strokeWidth: -1
-+                    strokeColor: "transparent"
-+                    fillColor:   root.theme.active
-+                    fillRule:    ShapePath.OddEvenFill
-+                    PathSvg { path: logoBox.arcs(0, 1) }
-+                }
-+                ShapePath {
-+                    strokeWidth: -1
-+                    strokeColor: "transparent"
-+                    fillColor:   root.theme.active
-+                    fillRule:    ShapePath.OddEvenFill
-+                    PathSvg { path: logoBox.arcs(2, 3) }
-+                }
-+                ShapePath {
-+                    strokeWidth: -1
-+                    strokeColor: "transparent"
-+                    fillColor:   root.theme.active
-+                    fillRule:    ShapePath.OddEvenFill
-+                    PathSvg { path: logoBox.arcs(4, 4) }
++            // One Shape per colour: the edition and the accent are read after the window is up, and each new
++            // colour makes a new Shape. Recoloured in place, the layered Shape kept the fill it was first drawn
++            // with (the startup #a6d0f7 under a Rime Blue ring) in 5 of 10 starts once the login screen began
++            // under the splash's fading frame (shell.qml); 0 of 10 before that frame, 0 of 10 as it is now.
++            Repeater {
++                model: [String(root.theme.active)]
++                Shape {
++                    anchors.fill: parent
++                    visible:      logo.status === Image.Ready
++                    // Not the curve renderer: it resolves even-odd wrongly where contours are tangent, as every circle
++                    // here is at the origin (a solid disc or torn shards). The geometry renderer triangulates them
++                    // correctly; the multisampled layer gives the edge its anti-aliasing. One PathSvg per body.
++                    preferredRendererType: Shape.GeometryRenderer
++                    layer.enabled: true
++                    layer.samples: 8
++                    ShapePath {
++                        strokeWidth: -1
++                        strokeColor: "transparent"
++                        fillColor:   modelData
++                        fillRule:    ShapePath.OddEvenFill
++                        PathSvg { path: logoBox.arcs(0, 1) }
++                    }
++                    ShapePath {
++                        strokeWidth: -1
++                        strokeColor: "transparent"
++                        fillColor:   modelData
++                        fillRule:    ShapePath.OddEvenFill
++                        PathSvg { path: logoBox.arcs(2, 3) }
++                    }
++                    ShapePath {
++                        strokeWidth: -1
++                        strokeColor: "transparent"
++                        fillColor:   modelData
++                        fillRule:    ShapePath.OddEvenFill
++                        PathSvg { path: logoBox.arcs(4, 4) }
++                    }
 +                }
              }
          }
@@ -212,13 +219,13 @@ index 83330a5..39efb16 100644
  
      // ── Shared greeter state + auth backend ───────────────────────
 diff --git a/desktop/shell/rime-greeting.sh b/desktop/shell/rime-greeting.sh
-index 81076e9..ea39d51 100644
+index 84aae25..a663328 100644
 --- a/desktop/shell/rime-greeting.sh
 +++ b/desktop/shell/rime-greeting.sh
-@@ -54,17 +54,58 @@ command -v fastfetch >/dev/null 2>&1 || _rime_greet=0
- if [ "${_rime_greet}" = 1 ]; then
+@@ -238,17 +238,58 @@
      RIME_GREETED=1
      export RIME_GREETED
+     if ! _rime_greet_from_cache; then
 -    # The logo is drawn in the foreground colour, so it has to invert with the
 -    # desktop theme or it disappears against the background on a light scheme.
 -    _rime_logo_color=white
@@ -285,7 +292,7 @@ index 81076e9..ea39d51 100644
      _rime_accent_file="${XDG_CACHE_HOME:-$HOME/.cache}/rime-shell/accent-ansi"
      _rime_accent=""
      if [ -r "${_rime_accent_file}" ]; then
-@@ -77,27 +118,37 @@ if [ "${_rime_greet}" = 1 ]; then
+@@ -261,20 +302,38 @@
          ""|*[!0-9\;]*) _rime_accent="" ;;
      esac
  
@@ -295,27 +302,20 @@ index 81076e9..ea39d51 100644
 -    #
 -    # No accent yet — a first login before any wallpaper has been picked — means
 -    # no --color at all, leaving the config's own default rather than forcing
--    # some colour that may not suit the scheme. Spelled out as four branches
--    # because this file is SOURCED: building the argument list with `set --`
--    # would overwrite the calling shell's positional parameters.
--    if [ -r /etc/fastfetch/config.jsonc ] && [ -n "${_rime_accent}" ]; then
--        fastfetch --config /etc/fastfetch/config.jsonc --logo-color-1 "${_rime_logo_color}" --color "${_rime_accent}" --percent-color-green "${_rime_accent}"
--    elif [ -r /etc/fastfetch/config.jsonc ]; then
--        fastfetch --config /etc/fastfetch/config.jsonc --logo-color-1 "${_rime_logo_color}"
--    elif [ -n "${_rime_accent}" ]; then
--        # Config missing (a partial image, or a user deleted it): still greet
-+    # The arguments are built in a subshell: this file is SOURCED, and `set --`
-+    # out here would overwrite the calling shell's positional parameters.
-+    (
-+        set --
-+        # Config missing (a partial install, or a user deleted it): still greet
-         # rather than silently printing nothing at all.
--        fastfetch --logo-color-1 "${_rime_logo_color}" --color "${_rime_accent}" --percent-color-green "${_rime_accent}"
+-    # some colour that may not suit the scheme. A config that is missing (a
+-    # partial image, or a user deleted it) still greets, uncached.
+-    if [ -n "${_rime_accent}" ]; then
+-        _rime_greet_fastfetch /etc/fastfetch/config.jsonc --logo-color-1 "${_rime_logo_color}" --color "${_rime_accent}" --percent-color-green "${_rime_accent}"
 -    else
--        fastfetch --logo-color-1 "${_rime_logo_color}"
+-        _rime_greet_fastfetch /etc/fastfetch/config.jsonc --logo-color-1 "${_rime_logo_color}"
 -    fi
 -    unset _rime_logo_color _rime_accent _rime_accent_file
-+        [ -r /etc/fastfetch/config.jsonc ] && set -- --config /etc/fastfetch/config.jsonc
++    # The arguments are built in a function: this file is SOURCED, and `set --`
++    # out here would overwrite the calling shell's positional parameters. A
++    # config that is missing (a partial install, or a user deleted it) still
++    # greets, uncached (_rime_greet_fastfetch).
++    _rime_greet_args() {
++        set --
 +        # The accent also replaces the "low" colour of percentages (memory,
 +        # disk): fastfetch's own green there was the last green left. Yellow and
 +        # red stay, because those are warnings and mean something. No accent yet
@@ -337,12 +337,14 @@ index 81076e9..ea39d51 100644
 +                    --logo-color-1 "1;${_rime_accent:-38;2;145;194;220}" --logo-padding-top 1
 +                ;;
 +        esac
-+        exec fastfetch "$@"
-+    )
++        _rime_greet_fastfetch /etc/fastfetch/config.jsonc "$@"
++    }
++    _rime_greet_args
++    unset -f _rime_greet_args
 +    unset _rime_variant _rime_cache _rime_logo _rime_proto _rime_cols _rime_rows _rime_graphics _rime_accent _rime_accent_file
+     fi
  fi
  
- unset _rime_greet
 diff --git a/system/fastfetch/config.jsonc b/system/fastfetch/config.jsonc
 index 7da64c7..5c62a70 100644
 --- a/system/fastfetch/config.jsonc

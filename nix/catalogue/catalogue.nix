@@ -48,8 +48,9 @@ in
       summary = "QEMU/KVM, libvirt, OVMF, swtpm and virtiofsd for rime vm (nix/modules/virtualization.nix)";
     };
   }
-  # One feature per desktop in nix/desktops. `group`: a machine selects at most one feature of a group (D3); the
-  # release builds no variant with two (nix/release/variants.nix), and `rime install` refuses the second by name.
+  # One feature per desktop in nix/desktops. `group = "desktop"` marks them (rime's chooser lets a desktop wait first
+  # when a release cannot carry every switched-on feature); any number may be on together, and the release builds every
+  # combination (nix/release/variants.nix; docs/nixos/desktops.md D3, superseded 2026-12-14).
   // builtins.mapAttrs (id: d: {
     inherit (d) title summary;
     option = [ "rime" "desktops" id "enable" ];

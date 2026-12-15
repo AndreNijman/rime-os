@@ -72,7 +72,9 @@ pub struct Feature {
     pub summary: String,
     #[serde(default)]
     pub reason: Option<String>,
-    /// An exclusive group (`desktop`): at most one feature of a group is ever switched on.
+    /// The kind of feature. `desktop` marks the other desktops (GNOME, KDE Plasma, COSMIC): any number of them may be
+    /// switched on together (docs/nixos/desktops.md D3, superseded 2026-12-14). The field keeps its name so a
+    /// catalogue.json written by an older image still parses.
     #[serde(default)]
     pub group: Option<String>,
     /// For a desktop: the wayland-session ids (logind `Desktop`) its sessions report.
@@ -178,7 +180,7 @@ impl Catalogue {
         lower
     }
 
-    /// A feature of the exclusive `desktop` group (D3: at most one desktop besides Rime's own sessions).
+    /// A desktop besides Rime's own sessions (`group` = `desktop`).
     pub fn is_desktop(&self, feature: &str) -> bool {
         self.features.get(feature).and_then(|f| f.group.as_deref()) == Some("desktop")
     }

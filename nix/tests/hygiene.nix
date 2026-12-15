@@ -1,7 +1,7 @@
 # Small regressions from the 11-02 hygiene pass, each with its mutant (run: nix build
 # path:.#checks.x86_64-linux.<check>.mutants.<name>; every mutant must FAIL):
 #   niri-default      the niri default config the system ships (rime-shell-firstrun copies it to a machine with no
-#                     config.kdl) opens a terminal on Mod+T with xdg-terminal-exec, not alacritty, and is the only
+#                     config.kdl) opens a terminal on Mod+T with rime-open-terminal, not alacritty, and is the only
 #                     default-config.kdl in the system packages. Mutant: upstream's file (niri.doc) in its place.
 #   libexec-pycache   rime-libexec builds from a source tree that holds a files/system/libexec/__pycache__ (what
 #                     running the Python suites leaves, and what `path:.` copies although git ignores it), and its
@@ -27,9 +27,9 @@ let
   niriCheck = name: kdl: pkgs.runCommand name { } ''
     f=${kdl}
     fail() { echo "FAIL: $*" >&2; exit 1; }
-    grep -E '^\s*Mod\+T .*\{ spawn "xdg-terminal-exec"; \}' "$f" || fail "Mod+T does not spawn xdg-terminal-exec"
+    grep -E '^\s*Mod\+T .*\{ spawn "/run/current-system/sw/libexec/rime-open-terminal"; \}' "$f" || fail "Mod+T does not spawn rime-open-terminal"
     if grep -n 'spawn "alacritty"' "$f"; then fail "the default config still spawns alacritty"; fi
-    echo "niri default: Mod+T runs xdg-terminal-exec" | tee $out
+    echo "niri default: Mod+T runs rime-open-terminal" | tee $out
   '';
 
   # ---- libexec-pycache ----------------------------------------------------------------------------------------

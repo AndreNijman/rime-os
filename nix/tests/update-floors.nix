@@ -35,7 +35,7 @@ let
   floors = import ../release/floors.nix;
   # The variants floors.nix records a measurement of. The desktop variants (docs/nixos/desktops.md D14) are estimated
   # from their measured closure delta and are not installed here.
-  tops = lib.mapAttrs (_: v: v.system.config.system.build.toplevel)
+  tops = lib.mapAttrs (_: v: v.withSystem (s: s.config.system.build.toplevel))
     (lib.filterAttrs (n: _: floors.measured ? ${n}) release.variants);
 
   measure = pkgs.testers.runNixOSTest {

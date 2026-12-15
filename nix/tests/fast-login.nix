@@ -8,7 +8,12 @@
 #             network.target was never reached: the user-session barrier (nix/modules/desktop.nix,
 #             files/scripts/rime-user-sessions-unit) no longer waits for the network, and rime-crash-record no longer
 #             holds the barrier.
-#   login     typed at once through the greeter, with all four still held: Hyprland starts as the user.
+#   login     typed through the greeter as soon as it is on screen, in one burst (username, Enter, password,
+#             Enter), with all four still held: Hyprland starts as the user. "On screen" is read from the screen:
+#             sway paints its own output black (sway-greet.conf), and the greeter's surface covers it whole. The
+#             greeter subtest's pgrep is not that signal: it matches sway's `sh -c "qs -p …; swaymsg exit"` as soon
+#             as sway runs its exec line, before qs has drawn anything, and keys sent before the greeter's surface
+#             is mapped reach no client (CI: the username cut short or lost, then AUTH_ERR or no attempt at all).
 #   late      polkit and rimed are released a moment later: polkitd registers the session's authentication agent
 #             and the user reaches rimed over D-Bus. Then NetworkManager: the user's nmcli reaches it. Then the crash
 #             summary: `rime crash` says it is pending while the recorder is held, and not once it finished.
@@ -71,6 +76,8 @@ let
   mk = mutant: pkgs.testers.runNixOSTest {
     name = "rime-fast-login" + lib.optionalString (mutant != null) "-mutant-${mutant}";
     node.pkgsReadOnly = false;
+    # Reads screenshots back to see when the greeter is on screen.
+    extraPythonPackages = p: [ p.pillow ];
     # A mutant never shows the greeter: end it at the greeter's own timeout, not after an hour.
     globalTimeout = if mutant == null then 3600 else 1200;
     passthru.mutants = lib.optionalAttrs (mutant == null) (lib.mapAttrs (name: _: mk name) mutantModules);
@@ -100,6 +107,10 @@ let
         QT_QUICK_BACKEND = "software";
       };
       systemd.services.rime-flathub-setup.enable = lib.mkForce false;
+      # The update check's timer fires at a random 2-22 min after boot. Offline it exits 75 and waits to retry, and
+      # when that lands inside the switch subtest, switch-to-configuration names it as a failed unit and exits 4.
+      # The check has its own tests (update-client, update-e2e).
+      systemd.timers.rime-update-check.enable = lib.mkForce false;
       # The shutdown subtest reads the journal of the boot it shut down.
       services.journald.storage = "persistent";
       # The switch subtest: the same system, with the barrier unit changed in a way switch-to-configuration acts on
@@ -140,6 +151,7 @@ let
     };
 
     testScript = ''
+      import datetime
       import shlex
 
       def as_rime(cmd):
@@ -147,6 +159,18 @@ let
 
       def active_enter(unit):
           return int(machine.succeed(f"systemctl show -p ActiveEnterTimestampMonotonic --value {unit}").strip())
+
+      def greeter_on_screen(_last_try=False):
+          # sway's own output is solid black; the greeter's surface (wallpaper and card) covers the whole output.
+          # On screen = at least 90 % of the pixels are not near-black. Kernel text on the console before sway
+          # takes VT 1 is far below that.
+          from PIL import Image
+          import os
+          machine.screenshot("greeter-probe")
+          hist = Image.open(os.path.join(machine.out_dir, "greeter-probe.png")).convert("L").histogram()
+          lit = sum(hist[9:])
+          print(f"greeter probe: {100 * lit / sum(hist):.1f} % of the screen lit")
+          return lit * 10 >= sum(hist) * 9
 
       held = ["rime-test-hold-network", "rime-test-hold-polkit", "rime-test-hold-rimed"]
 
@@ -175,6 +199,8 @@ let
           unit = machine.succeed("systemctl cat systemd-user-sessions.service")
           assert "WantsMountsFor=/home /var/home" in unit and "X-RestartIfChanged=false" in unit, unit
           machine.succeed("systemctl show -p Wants --value multi-user.target | tr ' ' '\\n' | grep -x systemd-user-sessions.service")
+          # The greeter can take input once its surface is mapped (it holds the keyboard exclusively from then).
+          retry(greeter_on_screen, timeout=datetime.timedelta(seconds=180))
           machine.screenshot("greeter")
 
       with subtest("login: typed at once, with all four still held"):
@@ -182,9 +208,9 @@ let
           machine.succeed("cp -r /run/current-system/sw/share/rime/hypr/. /home/rime/.config/hypr/")
           machine.succeed("grep -rl '@KB_' /home/rime/.config/hypr | xargs -r sed -i -e 's|@KB_LAYOUT@|us|g' -e 's|@KB_VARIANT@||g'")
           machine.succeed("chown -R rime:users /home/rime/.config")
-          machine.send_chars("rime\n")
-          machine.sleep(2)
-          machine.send_chars("rime\n")
+          # One burst, no pause: Enter in the username field moves focus to the password field before the next
+          # key is delivered, so a fast typist's keys all land.
+          machine.send_chars("rime\nrime\n")
           machine.wait_until_succeeds("ls /run/user/1000/hypr/*/.socket.sock", timeout=180)
           machine.succeed(
               "for s in $(loginctl list-sessions --no-legend | awk '$3==\"rime\"{print $1}'); do "

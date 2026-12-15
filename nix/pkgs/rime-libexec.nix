@@ -153,7 +153,7 @@ let
     rime-fstrim = [ util-linux ];
     rime-gpu-notice = [ libnotify ];
     rime-greet-publish-all = [ getent ];
-    rime-greet-session = [ dbus glib ];
+    rime-greet-session = [ dbus glib systemd ]; # systemd-cat: the greeter's output goes to the journal, not VT 1
     rime-greet-wallpaper = [ getent util-linux ];
     rime-greet-wait-gpu = [ ];
     rime-greetd = [ ];
@@ -167,8 +167,10 @@ let
     rime-media-key = [ playerctl ];
     rime-mux = [ ];
     rime-open-browser = [ glib ];
+    rime-open-terminal = [ systemd ]; # busctl: the Ghostty instance's pid and its new-window action
     rime-plugin = [ jq nodejs-slim ];
     rime-plymouth-accent = [ util-linux bash ];
+    rime-plymouth-handover = [ ];
     rime-project-windows = [ ];
     rime-safe-graphics = [ gnutar pciutils ]; # pciutils: `collect graphics.txt lspci -k` (the audit cannot see it)
     rime-safe-graphics-terminal = [ ];
@@ -205,6 +207,7 @@ let
     "rime-keyring-login"
     "rime-luks-enroll"
     "rime-plymouth-accent"
+    "rime-plymouth-handover"
     "rime-switch-greeter"
     "rime-wifi-resume"
   ];
@@ -215,11 +218,16 @@ let
     "sudo" "su" "rime" "Hyprland" "hyprctl" "niri" "labwc" "sway" "swaymsg" "quickshell" "qs" "hypridle"
     "gamescope" "mangoapp" "steam" "equibop" "flatpak" "orca" "lswt" "zellij" "tmux" "virsh" "qemu-img" "lsusb"
     "swtpm" "swtpm_setup" "wlr-randr" "colormgr" "podman" "rpm" "gtk-launch" "firefox" "greetd" "nmtui"
+    # the boot splash client (boot.plymouth.package, on the system profile)
+    "plymouth"
     "wrangler" "terraform" "node"
     # the host layer's switch tool (nix/modules/hostlayer.nix puts it on the system profile)
     "rime-hostlayer"
     # desktop-only tools with large closures (gcr/gtk3, perl Net-DBus): the desktop module installs them
     "gnome-keyring-daemon" "xdg-mime" "xdg-settings"
+    # the user's terminal and its launcher (nix/modules/terminal.nix): rime-open-terminal asks a running one for a
+    # window and otherwise runs xdg-terminal-exec
+    "xdg-terminal-exec" "alacritty" "ghostty"
   ];
 
   # The FHS table, applied in this order to every text file in $out. Longest and most specific first.

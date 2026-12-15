@@ -16,9 +16,18 @@
 #  greeter about 6 s for an unrelated reason. With the greeter started at once
 #  (Type=simple), this wait is what keeps that order.
 #
+#  The card has to be through udev as well. The compositor asks logind for it,
+#  and logind hands out only a device udev has tagged for a seat: one that is
+#  not yet answers "No such device", the compositor exits and greetd starts the
+#  greeter again. Measured on the same laptop once the boot splash stayed up
+#  across greetd's start: in two of three boots sway asked 0.65 s after the
+#  card appeared, before udev had finished with it, and the greeter came up a
+#  second late.
+#
 #  WHAT
 #  Returns as soon as /sys/class/drm has a card whose driver is not the
-#  firmware framebuffer's. A machine whose driver is already up (in the
+#  firmware framebuffer's and which udev has tagged "seat"
+#  (/run/udev/tags/seat/c<major>:<minor>). A machine whose driver is already up (in the
 #  initramfs, or simply faster) does not wait at all. After RIME_GPU_WAIT
 #  seconds (default 5: what Type=idle used to cost) it gives up and lets the
 #  greeter start on whatever there is, so a machine with only a firmware
@@ -28,6 +37,7 @@
 # ─────────────────────────────────────────────────────────────────────────────
 set -u
 DRM="${RIME_DRM_SYSFS:-/sys/class/drm}"
+TAGS="${RIME_UDEV_TAGS:-/run/udev/tags}"
 WAIT="${RIME_GPU_WAIT:-5}"
 case "$WAIT" in ''|*[!0-9]*) WAIT=5 ;; esac
 
@@ -47,9 +57,12 @@ real_card() {
         [ -e "$c" ] || continue
         drv="$(card_driver "$c")"
         case "$drv" in
-            ''|simple-framebuffer|simpledrm|efi-framebuffer|vesa-framebuffer) ;;
-            *) printf '%s' "$drv"; return 0 ;;
+            ''|simple-framebuffer|simpledrm|efi-framebuffer|vesa-framebuffer) continue ;;
         esac
+        # what logind requires before it hands the card out
+        dev="$(cat "$c/dev" 2>/dev/null)"
+        [ -n "$dev" ] && [ -e "$TAGS/seat/c$dev" ] || continue
+        printf '%s' "$drv"; return 0
     done
     return 1
 }

@@ -195,8 +195,8 @@ let
 
   # niri's default config as the system offers it (sw/share/doc/niri/default-config.kdl, which rime-shell-firstrun
   # copies to ~/.config/niri/config.kdl on a machine that has none). Upstream's file, with ONE line changed: its
-  # Mod+T spawns alacritty, every other terminal bind Rime ships runs xdg-terminal-exec (the default terminal,
-  # Ghostty: terminal.nix), so here it does too. Decided here rather than in rime-shell-firstrun, which bootc
+  # Mod+T spawns alacritty, every other terminal bind Rime ships runs rime-open-terminal (the default terminal,
+  # Ghostty: terminal.nix; a new window in it when it already runs, else xdg-terminal-exec), so here it does too. Decided here rather than in rime-shell-firstrun, which bootc
   # shares: the file is NixOS's own build output, bootc is unchanged, and a user's existing config.kdl (a migrated
   # machine's) is theirs and is left alone (its Mod+T still works: terminal.nix installs Alacritty).
   # The build fails if upstream's line is not there exactly once, or if niri rejects the result.
@@ -208,10 +208,10 @@ let
     mkdir -p $out/share/doc/niri
     awk -v stock="$stock" '
       { line = $0; sub(/^[ \t]+/, "", line) }
-      line == stock { sub(/\{ spawn "alacritty"; \}/, "{ spawn \"xdg-terminal-exec\"; }"); sub(/: alacritty"/, "\"") }
+      line == stock { sub(/\{ spawn "alacritty"; \}/, "{ spawn \"/run/current-system/sw/libexec/rime-open-terminal\"; }"); sub(/: alacritty"/, "\"") }
       { print }
     ' "$src" > $out/share/doc/niri/default-config.kdl
-    grep -F 'Mod+T hotkey-overlay-title="Open a Terminal" { spawn "xdg-terminal-exec"; }' \
+    grep -F 'Mod+T hotkey-overlay-title="Open a Terminal" { spawn "/run/current-system/sw/libexec/rime-open-terminal"; }' \
       $out/share/doc/niri/default-config.kdl
     if grep -F 'spawn "alacritty"' $out/share/doc/niri/default-config.kdl; then exit 1; fi
     [ "$(diff "$src" $out/share/doc/niri/default-config.kdl | grep -c '^[<>]')" = 2 ]
@@ -432,9 +432,12 @@ in
         # still initialising (amdgpu is not in the initrd: on one laptop its card appeared a second after greetd's
         # job ran), on a firmware-framebuffer card the kernel is about to remove. It returns at once when a real
         # driver's card exists and gives up after 5 s.
+        # The handover's `forget` last: a login screen's "drawn" marker left from before this start is not this
+        # start's (rime-plymouth-handover, plymouth-quit below).
         ExecStartPre = [
           "-${pkgs.rime.rime-libexec}/libexec/rime-greet-wait-gpu"
           "-${pkgs.rime.rime-libexec}/libexec/rime-greetd"
+          "-${pkgs.rime.rime-libexec}/libexec/rime-plymouth-handover forget ${cfg.greeterUser}"
         ];
         ExecStart = lib.mkForce "${lib.getExe config.services.greetd.package} $RIME_GREETD_ARGS";
       };
@@ -693,12 +696,43 @@ in
       # and one that does not finish stops plymouthd (SIGKILL, by its pid file: a stopped process ignores SIGTERM), so
       # the boot and the greeter go on without a splash. checks.desktop-plymouth-stuck freezes plymouthd to prove it.
       systemd.services.plymouth-read-write.serviceConfig = plymouthBounded "15s";
-      systemd.services.plymouth-quit.serviceConfig = plymouthBounded "15s";
       systemd.services.plymouth-quit-wait.serviceConfig = plymouthBounded "60s";
+      # Draw on the firmware framebuffer from the first frame. plymouthd otherwise ignores simpledrm until its
+      # DeviceTimeout (8 s) runs out, and no GPU driver is in the initrd (checks.kernel-boot-budget), so the splash
+      # waited for the GPU driver in the real root: on a laptop with amdgpu it never drew at all (plymouth.debug,
+      # "no displays available to show splash on", then quit 5 s later), and an encrypted disk's passphrase prompt
+      # was not drawn for the first 8 s. The firmware framebuffer is the panel's native mode on a UEFI laptop; on a
+      # 640x480, 800x600 or 1024x768 one plymouth still waits for the real driver (its drm plugin's own check).
+      boot.plymouth.extraConfig = "UseSimpledrm=1";
+      # The splash stays up while greetd starts and is handed to the login screen, never to the text console
+      # (files/system/libexec/rime-plymouth-handover): greetd no longer waits for plymouth-quit-wait; greetd's PAM
+      # session stack has plymouthd drop the display (below, after greetd has switched VT 1 to text mode, which the
+      # display could not show while plymouthd held it); plymouth-quit ends the splash, keeping its last frame,
+      # once the login screen has drawn. checks.seamless-boot samples the screen through all of it.
+      services.greetd.greeterManagesPlymouth = true;
+      systemd.services.plymouth-quit = {
+        after = [ "greetd.service" ];
+        serviceConfig = plymouthBounded "30s" // {
+          ExecStart = [ "" "${pkgs.rime.rime-libexec}/libexec/rime-plymouth-handover quit ${cfg.greeterUser}" ];
+        };
+      };
+      security.pam.services.greetd.rules.session.rime-plymouth-handover = {
+        order = config.security.pam.services.greetd.rules.session.login.order + 50;
+        control = "optional";
+        modulePath = "${pkgs.pam}/lib/security/pam_exec.so";
+        args = [ "quiet" "${pkgs.rime.rime-libexec}/libexec/rime-plymouth-handover" "deactivate" cfg.greeterUser ];
+      };
       # nixpkgs' plymouth has the bootc image's crash on hide (files/system/src/plymouth/README.md): when the initrd
       # draws on simpledrm and the real DRM device comes up without a usable display, the script plugin (the Rime
       # theme) keeps a freed keyboard and plymouthd segfaults hiding the splash. Same patch as Containerfile.core.
-      boot.plymouth.package = pkgs.plymouth.overrideAttrs (old: {
+      # Built against the initrd's systemd, as nixpkgs' default package is: plymouth's systemd-ask-password-plymouth
+      # unit names that systemd's systemd-tty-ask-password-agent, and the initrd carries only the initrd's
+      # (boot.initrd.systemd.storePaths). Built against pkgs.systemd, the unit named a binary the initrd does not have:
+      # "Forward Password Requests to Plymouth" failed (status 203/EXEC) at the first passphrase request, while the
+      # console agent stays off whenever plymouthd runs, so nothing could answer an encrypted disk's prompt
+      # (checks.seamless-boot-luks; measured in the shipped initrd: the unit names systemd-262 avshcbcr..., the initrd
+      # carries systemd-262 6qqq5prq...).
+      boot.plymouth.package = (pkgs.plymouth.override { systemd = config.boot.initrd.systemd.package; }).overrideAttrs (old: {
         patches = (old.patches or [ ]) ++ [ (files + "/system/src/plymouth/plymouth-keyboard-removed-handler.patch") ];
       });
       # `splash` itself comes from boot.plymouth (nixpkgs' plymouth module adds it): naming it here as well put

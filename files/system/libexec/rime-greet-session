@@ -68,6 +68,23 @@ if [ "$#" -eq 0 ]; then
     exit 2
 fi
 
+# ── output: the journal, not VT 1 ───────────────────────────────────────────
+# greetd connects a session's stdout and stderr to its VT. Everything this
+# script, the compositor and the greeter printed (bus warnings, wlroots' EGL
+# probing, sway's config lines, quickshell's INFO lines) piled up on VT 1's text
+# console, and showed whenever VT 1 was in text mode: between greetd's start
+# and the compositor taking the screen, and between the greeter and the session
+# after a login. systemd-cat execs the same command with both streams on the
+# journal (identifier rime-greet), so the PID greetd holds is still this one
+# and, after the exec below, the compositor's. Tried first, because a greeter
+# whose output has nowhere to go must still start: when the journal does not
+# take a stream, nothing changes.
+if [ -z "${RIME_GREET_JOURNAL:-}" ] && command -v systemd-cat >/dev/null 2>&1 \
+   && systemd-cat -t rime-greet true >/dev/null 2>&1; then
+    RIME_GREET_JOURNAL=1 exec systemd-cat -t rime-greet -- "$0" "$@"
+fi
+unset RIME_GREET_JOURNAL
+
 # ── a runtime directory ─────────────────────────────────────────────────────
 # logind normally gives the greetd user one. If it did not, the bus sockets have
 # to live somewhere private rather than somewhere shared: a world-readable

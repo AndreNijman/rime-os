@@ -1,6 +1,6 @@
 # Rime OS boot splash -- the Origin mark ("Grow")
 #
-# The Origin lockup (the mark + "rime") grows out of the charcoal the way rime
+# The Origin lockup (the mark + "rime") grows out of the black the way rime
 # ice does, from its point of contact: the core first, then the ring, then the
 # coat, 350 ms apart, with the wordmark. While the machine boots a slow wave
 # runs outward through the mark (core, ring, coat), one body dimming at a time,
@@ -20,16 +20,19 @@
 # lockup-core / lockup-ring / lockup-coat / bullet images, and the neutral
 # images shared with rime-os (nix/pkgs/rime-plymouth.nix builds all 25).
 #
-# The background is one flat charcoal: equal top and bottom colours take
-# plymouth's plain fill path, not its dithered gradient.
+# The background is one flat black: equal top and bottom colours take
+# plymouth's plain fill path, not its dithered gradient. Black because every
+# screen around the splash is black: the firmware's logo ground, the GPU
+# driver's takeover, and the login screen's first frame, which is this
+# splash's last one (files/desktop/rime-greet/shell.qml) and has to match it.
 
 HI_R = 0.569; HI_G = 0.761; HI_B = 0.863;   # #91C2DC (Rime Blue, the mark)
 
 RATE = 60;
 Plymouth.SetRefreshRate(RATE);
 
-Window.SetBackgroundTopColor(0.129, 0.133, 0.141);      # #212224 charcoal
-Window.SetBackgroundBottomColor(0.129, 0.133, 0.141);
+Window.SetBackgroundTopColor(0, 0, 0);
+Window.SetBackgroundBottomColor(0, 0, 0);
 
 mode = Plymouth.GetMode();
 intro = 0;
@@ -200,7 +203,7 @@ fun advance_clock () {
   }
 }
 
-T0 = 0.12;                             # a beat of charcoal after the firmware hands over
+T0 = 0.12;                             # a beat of black after the firmware hands over
 GROW_STEP = 0.35;                      # core, ring, coat: each starts this long after the one inside it
 GROW_FADE = 0.6;                       # how long each body takes to come in
 WAVE_START = 2.0;                      # the wave begins once the mark has settled

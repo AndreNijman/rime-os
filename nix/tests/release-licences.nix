@@ -33,7 +33,7 @@ let
   walk = extra: lib.mapAttrs
     (name: v:
       builtins.unsafeDiscardStringContext
-        (v.system.extendModules { modules = [ closed ] ++ extra name; }).config.system.build.toplevel.drvPath)
+        (v.withSystem (s: (s.extendModules { modules = [ closed ] ++ extra name; }).config.system.build.toplevel.drvPath)))
     variants;
   check = extra:
     let drvs = walk extra; in
