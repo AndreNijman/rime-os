@@ -7,7 +7,6 @@ Primary on the Windows ESP, Boot0006 the trial's systemd-boot, phase=failed). Wh
 katana snapshot, its real boot-migrate state files are read at runtime too (never copied into the repo).
 """
 
-import copy
 import importlib.machinery
 import importlib.util
 import os
