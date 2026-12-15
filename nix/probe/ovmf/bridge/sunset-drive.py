@@ -126,7 +126,7 @@ def unlock(a, vm, nixos=False):
     typed on the keyboard; if the prompt was not there, the volume does not open and the start fails."""
     if a.kind != "L" or a.tpm_bound:
         return
-    if not nixos:
+    if not nixos or not a.plymouth_typing:
         vm.unlock()
         return
     time.sleep(20)
@@ -255,13 +255,21 @@ def run_update(vm, name, timeout=5400):
 
 def lab_console(vm):
     """Lab only: console=ttyS0 for the moved system (host.toml [boot] kernel_params, kept by every later generation,
-    and the menu file rime-boot already wrote), so this driver can log in on the serial port."""
+    and the menu file rime-boot already wrote), so this driver can log in on the serial port.
+
+    --kind=L with the passphrase: also plymouth.enable=0 rd.plymouth=0, which the lab's bootc disk has too (mkbootc.sh
+    L), so the initrd asks on the serial console where the driver can answer. With Plymouth on and the serial port as
+    the primary console, the moved system's start showed no prompt on the screen or the serial port within 20 s, and
+    the passphrase typed blind did not open the volume (evidence/vm-L-plymouth/): whether Plymouth's prompt works on a
+    moved LUKS machine is NOT shown by this lab."""
+    extra = " plymouth.enable=0 rd.plymouth=0" if vm.a.kind == "L" and not vm.a.tpm else ""
+    params = '"console=ttyS0,115200"' + ''.join(f', "{x}"' for x in extra.split())
     record(vm, "lab-console", r"""set -e; mount -o subvolid=5 /dev/disk/by-label/rime-root /mnt
 H=/mnt/@nixos/var/lib/rime/host.toml; cp $H /root/host.toml.before
 python3 - $H <<'PY'
 import re, sys
 p = sys.argv[1]; s = open(p).read()
-k = '"console=ttyS0,115200"'
+k = '__PARAMS__'
 m = re.search(r'^kernel_params = \[(.*)\]$', s, re.M)
 if m:
     s = s[:m.start(1)] + (m.group(1) + ', ' if m.group(1).strip() else '') + k + s[m.end(1):]
@@ -273,9 +281,9 @@ PY
 diff /root/host.toml.before $H || true
 # topology A keeps /boot in the btrfs root; the LUKS layout has it on its own ext4 partition, mounted at /boot
 M=/mnt/boot/grub2/rime-nixos.cfg; [ -e $M ] || M=/boot/grub2/rime-nixos.cfg; n=$(grep -cE '^\s*linux ' $M)
-sed -i -E 's/^(\s*linux .*)$/\1 console=tty0 console=ttyS0,115200/' $M
-test "$(grep -cE '^\s*linux .*console=ttyS0,115200' $M)" = "$n"; grep -nE '^\s*linux ' $M; sync; umount /mnt""",
-           ok=True)
+sed -i -E 's/^(\s*linux .*)$/\1 console=tty0 console=ttyS0,115200__EXTRA__/' $M
+test "$(grep -cE '^\s*linux .*console=ttyS0,115200' $M)" = "$n"; grep -nE '^\s*linux ' $M; sync; umount /mnt"""
+           .replace("__PARAMS__", params).replace("__EXTRA__", extra), ok=True)
 
 
 # The fallback's count (B1): EFI/rime/boot.env on the ESP the loader started from (LoaderDevicePartUUID), read-only.
@@ -818,7 +826,8 @@ def main():
     if a.kind == "L" and a.scenario not in ("move", "after-move", "refused", "cut-early", "cut-mid", "cut-late"):
         ap.error(f"{a.scenario} runs on topology A only")
     a.suffix = ("-L" if a.kind == "L" else "") + ("-tpm" if a.tpm else "")
-    a.tpm_bound = a.tpm and a.scenario == "after-move"   # after-move resumes a disk whose slot is already bound
+    a.tpm_bound = a.tpm and a.scenario == "after-move"
+    a.plymouth_typing = False   # lab_console turns Plymouth off for the passphrase disk (see there)   # after-move resumes a disk whose slot is already bound
     a.vm_extra = lambda vm: swtpm(a, vm)
     a.payload, a.no_backup, a.nic = None, True, "user,model=virtio-net-pci"
     a.mem = 4096   # the build host runs other VMs and builds: 4 GB and 4 vCPUs per guest, one guest at a time
