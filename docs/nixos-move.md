@@ -334,6 +334,14 @@ in order:
    the same descriptor it hashed, so a file swapped after the check changes
    nothing that is installed.
 
+The move runs only from an update a person typed. `rime update` leaves it
+out, and runs the ordinary bootc update, when it runs on an agent's privilege
+request approved with `rime request approve` (which marks the verb it runs
+with `RIME_REQUEST_ID`), or inside an agent session (`RIME_AGENT_SESSION`):
+what was approved there is "update the OS image and firmware", not a move to
+another operating system. Forging either variable can only keep the move from
+running.
+
 `rime update` runs it after the §26 stop, the §27 signature gate and the
 rollout ramp, and not while the machine is being renamed from APEX, so a
 published halt stops the move and the ramp paces it. An offline machine gets a

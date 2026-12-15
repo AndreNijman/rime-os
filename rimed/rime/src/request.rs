@@ -414,8 +414,7 @@ fn approve(id: u32, for_project: bool, no_run: bool) -> Result<i32> {
     let argv = decided.argv();
     let exe = std::env::current_exe().unwrap_or_else(|_| "rime".into());
     eprintln!("rime request: running: {} {}", exe.display(), argv.join(" "));
-    let status = std::process::Command::new(&exe)
-        .args(&argv)
+    let status = approved_command(&exe, &argv, id)
         .status()
         .with_context(|| format!("running {} {}", exe.display(), argv.join(" ")))?;
     let code = status.code().unwrap_or(-1);
@@ -433,6 +432,16 @@ fn approve(id: u32, for_project: bool, no_run: bool) -> Result<i32> {
         other => eprintln!("rime request: warning: unexpected reply: {other:?}"),
     }
     Ok(code)
+}
+
+/// The command an approved request runs: the typed verb's argv, with `RIME_REQUEST_ID` set so the verb knows it runs
+/// on an approval rather than on the user's own command line. `rime update` reads it to leave the automatic move to
+/// Rime OS on NixOS out (`nixos_bridge::move_excluded`): approving "update the OS image and firmware" is not approving
+/// a move to another operating system. Forging the variable can only keep a move from running.
+fn approved_command(exe: &std::path::Path, argv: &[String], id: u32) -> std::process::Command {
+    let mut c = std::process::Command::new(exe);
+    c.args(argv).env(crate::nixos_bridge::REQUEST_ENV, id.to_string());
+    c
 }
 
 fn confirm(req: &PrivilegeRequest) -> Result<bool> {
@@ -554,6 +563,22 @@ fn audit(lines: usize) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_approved_verb_runs_marked_as_an_approval() {
+        // `rime update` reads the mark to leave the automatic move out (nixos_bridge::move_excluded)
+        let argv = vec!["update".to_string()];
+        let c = approved_command(std::path::Path::new("/usr/bin/rime"), &argv, 7);
+        let envs: Vec<_> = c.get_envs().collect();
+        assert!(
+            envs.contains(&(
+                std::ffi::OsStr::new(crate::nixos_bridge::REQUEST_ENV),
+                Some(std::ffi::OsStr::new("7"))
+            )),
+            "{envs:?}"
+        );
+        assert_eq!(c.get_args().collect::<Vec<_>>(), vec!["update"]);
+    }
 
     #[test]
     fn every_verb_name_renders_a_help_line() {

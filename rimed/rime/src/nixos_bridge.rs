@@ -257,10 +257,39 @@ pub fn auto_move_outcome(code: Option<i32>, after: &Marker) -> AutoMove {
     }
 }
 
+/// Set by `rime request approve` on the verb it runs (`request::approved_command`).
+pub const REQUEST_ENV: &str = "RIME_REQUEST_ID";
+/// Set in every managed agent session (rime-agentd).
+pub const AGENT_ENV: &str = "RIME_AGENT_SESSION";
+
+/// Why `rime update` leaves the automatic move out of this run, or `None`. The move runs only from an update a person
+/// typed: never from an agent's privilege request approved with `rime request approve` (locally or from the phone),
+/// and never inside an agent session. What was approved there is "update the OS image and firmware", not a move to
+/// another operating system. Decided 2026-12-16 (safety review LOW). The bootc update itself still runs.
+pub fn move_excluded(request: bool, agent: bool) -> Option<&'static str> {
+    if request {
+        Some("this update runs on an approved request (`rime request approve`)")
+    } else if agent {
+        Some("this update runs inside an agent session")
+    } else {
+        None
+    }
+}
+
 /// Run `rime-nixos-move run` (root; `rime update` already checked). A system without the program (an image from
 /// before it) updates as before.
 pub fn automatic_move() -> AutoMove {
     if !Path::new(NIXOS_MOVE_ENGINE).exists() {
+        return AutoMove::BootcUpdate;
+    }
+    if let Some(why) = move_excluded(
+        std::env::var_os(REQUEST_ENV).is_some(),
+        std::env::var_os(AGENT_ENV).is_some(),
+    ) {
+        eprintln!(
+            "rime: the move to Rime OS on NixOS is not run here: {why}. Run `sudo rime update` yourself to move;\n\
+             rime: this update keeps the current system up to date."
+        );
         return AutoMove::BootcUpdate;
     }
     let code = match Command::new(NIXOS_MOVE_ENGINE).arg("run").status() {
@@ -327,6 +356,14 @@ mod tests {
                 assert_eq!(auto_move_outcome(code, m), AutoMove::Started, "{code:?} {m:?}");
             }
         }
+    }
+
+    #[test]
+    fn an_approved_request_or_an_agent_session_never_runs_the_move() {
+        assert!(move_excluded(true, false).is_some());
+        assert!(move_excluded(false, true).is_some());
+        assert!(move_excluded(true, true).is_some());
+        assert_eq!(move_excluded(false, false), None);
     }
 
     #[test]
