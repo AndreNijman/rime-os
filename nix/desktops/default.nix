@@ -19,6 +19,11 @@
 #   config        a NixOS module taking { config, lib, pkgs }, applied only while rime.desktops.<id>.enable is true
 #
 # Adding a desktop is one entry here plus its measured delta (the Xfce example in desktops.md §2).
+let
+  # Rime's wallpaper, the one Rime Shell and the greeter show (desktop.nix installs it with rime.desktop). There is one
+  # image, so a desktop's light and dark defaults both name it.
+  wallpaper = "/run/current-system/sw/share/backgrounds/rime/default.jpg";
+in
 {
   gnome = {
     title = "GNOME";
@@ -60,6 +65,14 @@
                 kimpanel.extensionUuid
                 pkgs.rime.rime-gnome-extension.passthru.uuid
               ];
+              # Rime's wallpaper on the desktop and the lock screen, where nixpkgs' GNOME module would show the NixOS
+              # artwork (its zz-nixos-defaults.gschema.override). A system dconf default, not a lock: the user's own
+              # dconf database comes first in the profile, so a wallpaper picked in Settings still wins.
+              settings."org/gnome/desktop/background" = {
+                picture-uri = "file://${wallpaper}";
+                picture-uri-dark = "file://${wallpaper}";
+              };
+              settings."org/gnome/desktop/screensaver".picture-uri = "file://${wallpaper}";
             }
           ];
         }
@@ -134,6 +147,24 @@
         ];
         # rimed owns the CPU policy (scx, cpusets, tiers); system76-scheduler would fight it.
         services.system76-scheduler.enable = lib.mkForce false;
+        # Rime's wallpaper on the desktop: cosmic-bg's system default entry (share/cosmic/
+        # com.system76.CosmicBackground/v1/all, found through XDG_DATA_DIRS), ahead of cosmic-bg's own in the system
+        # profile. Written out whole rather than edited from cosmic-bg's copy: that copy says `filter_by_theme: #true`,
+        # which cosmic-bg 1.11.0 does not parse, so it falls back to the image compiled into it (the COSMIC nebula)
+        # (measured: the same entry with `true` shows Rime's wallpaper, with `#true` the nebula). A wallpaper the user picks is written to ~/.config/cosmic and still wins.
+        environment.systemPackages = [
+          (lib.hiPrio (pkgs.writeTextDir "share/cosmic/com.system76.CosmicBackground/v1/all" ''
+            (
+                output: "all",
+                source: Path("${wallpaper}"),
+                filter_by_theme: true,
+                rotation_frequency: 3600,
+                filter_method: Lanczos,
+                scaling_mode: Zoom,
+                sampling_method: Alphanumeric,
+            )
+          ''))
+        ];
       };
   };
 }
