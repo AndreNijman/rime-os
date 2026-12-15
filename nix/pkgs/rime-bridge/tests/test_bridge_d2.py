@@ -980,6 +980,27 @@ class StartRecord(unittest.TestCase):
             self.start()
         self.assert_rolled_back([])
 
+    def test_a_rollback_after_the_relabel_commits_the_old_label_and_the_deletes(self):
+        # a power cut after the record says rolled back must not bring the subvolumes or the rime-root label back
+        self.facts["root"]["label"] = "apex-root"
+        lsblk = B.lsblk
+        self.addCleanup(setattr, B, "lsblk", lsblk)
+        B.lsblk = lambda *a, **k: []
+        self.to_the_boot_entry()
+        B.chroot = self.fails_in("switch-to-configuration")
+        with self.assertRaises(B.Failed):
+            self.start()
+        self.assert_rolled_back(["rime-update-check.timer"])
+        cmds = [c[1] for c in self.calls if c[0] == "run"]
+        top = os.path.join(B.RUN_DIR, "top")
+        self.assertIn(("btrfs", "filesystem", "label", top, "rime-root"), cmds)
+        back = cmds.index(("btrfs", "filesystem", "label", top, "apex-root"))
+        self.assertEqual(cmds[back + 1:back + 2], [("btrfs", "filesystem", "sync", top)])
+        deletes = [c for c in cmds if c[:3] == ("btrfs", "subvolume", "delete")]
+        self.assertTrue(deletes)
+        for c in deletes:
+            self.assertEqual(c[3], "--commit-after", c)
+
     def test_a_failure_while_masking_unmasks_what_was_masked(self):
         def half(state, save=lambda: None):
             self.masks(state)
@@ -2228,6 +2249,13 @@ class Recover(unittest.TestCase):
         self.assertFalse(os.path.lexists(os.path.join(self.top, "boot/rime")), "the hook's kernel stayed")
         self.assertEqual(pathlib.Path(self.top, "boot/grub2/grub.cfg").read_text(), "ostree's\n")
         self.assertIn(["btrfs", "filesystem", "label", self.top, "apex-root"], self.calls)
+        # committed before the record says rolled back: deletes with --commit-after, the label followed by a sync
+        deletes = [c for c in self.calls if c[:3] == ["btrfs", "subvolume", "delete"]]
+        self.assertEqual(len(deletes), len(self.SUBS))
+        for c in deletes:
+            self.assertEqual(c[3], "--commit-after", c)
+        lab = self.calls.index(["btrfs", "filesystem", "label", self.top, "apex-root"])
+        self.assertEqual(self.calls[lab + 1], ["btrfs", "filesystem", "sync", self.top])
         for u in self.masked:
             self.assertFalse(os.path.lexists(os.path.join(B.SYSTEMD_ETC, u)), u)
         self.assertIn(["systemctl", "start", "--no-block", "rime-update-check.timer"], self.calls)
