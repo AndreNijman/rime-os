@@ -26,11 +26,12 @@ Refuses, for every workflow given:
     or a rollback that is not refused on a re-run (github.run_attempt other than 1: a re-run keeps its inputs);
   - for nix-release.yml, a publish job with no free-disk check (df, exit 1) before its artifact download;
   - for nix-release.yml, a deltas step that does not fail the job on exit 3 (a broken merged stage);
-  - for nix-release.yml, a concurrency that, evaluated for every trigger, ref and action (concurrency_problems), does
-    not put exactly the runs that can publish or move a channel (main: push, schedule, dispatch of release, refresh or
-    promote) in group nix-release, never cancelled, and every other run (verify on any ref, anything off main) in a
-    group of its own ref outside it. GitHub keeps one PENDING run per group and replaces it with the next even when
-    cancel-in-progress is false, so a verify sharing the group could displace a queued push release;
+  - for nix-release.yml, a concurrency that, evaluated for every trigger, ref and action, serializes a whole run on
+    main or a verify (concurrency_problems: each is in a group of its own run, so a merge never waits for an older run;
+    off main a push is a dry run in a group of its ref, cancelled by the next), or that does not serialize the jobs
+    (job_concurrency_problems): every job in the nix-release environment in ONE writer group (the payload in its
+    own), never cancelled, queue: max (GitHub's default queue cancels a waiting job for the next); every build job in
+    a cancel-in-progress group of its own action, ref, job and matrix key, with !cancelled() and never always();
   - for nix-release.yml, a release that leaves the class 2 catalogue out: no `closure --catalogue-out`, no build of
     .#rime-release-catalogue, or no run of checks.release-plan;
   - for nix-release.yml, a variant matrix that is not exactly the flake's variant set: a matrix other than
@@ -69,7 +70,13 @@ FORK_GUARD = "github.event.pull_request.head.repo.full_name == github.repository
 ROLLBACK_LINE = 'if [ "$ROLLBACK" = true ]; then rb=(--allow-older-source); fi'
 # A re-run keeps the dispatch's inputs: a rollback re-run after a newer release would move edge back again.
 ROLLBACK_ONCE = 'if [ "$ROLLBACK" = true ] && [ "$RUN_ATTEMPT" != 1 ]; then '
-SERIALIZED_GROUP = "nix-release"
+# Concurrency (concurrency_problems, job_concurrency_problems). A run-level group is of its run or of its ref, and
+# never one a job is in; the jobs that write for the release share WRITER_GROUP (the payload: PAYLOAD_GROUP).
+RUN_GROUP_PREFIXES = ("nix-release-run-", "nix-release-build-")
+WRITER_GROUP = "nix-release-publish"
+PAYLOAD_GROUP = "nix-release-payload"
+INPUT_JOBS = ("changes", "variants")
+RUN_IDS = ("101", "102")
 CONCURRENCY_REFS = ("refs/heads/main", "refs/heads/feat/nixos", "refs/heads/feat/other")
 CONCURRENCY_RUNS = (("push", None), ("schedule", None), ("workflow_dispatch", "release"),
                     ("workflow_dispatch", "verify"), ("workflow_dispatch", "refresh"),
@@ -192,37 +199,124 @@ def gh_expr(text, ctx):
     return out
 
 
+def _truthy(v):
+    return v not in (None, False, 0, "", "false")
+
+
 def concurrency_problems(c):
-    """What is wrong with nix-release.yml's concurrency block `c`, evaluated for every trigger, ref and action."""
+    """What is wrong with nix-release.yml's RUN-level concurrency block `c`, evaluated for every trigger, ref and
+    action. A run on main and a verify on any ref are never serialized as a whole: each is in a group of its own run,
+    so a merge never waits for an older run (its jobs are serialized instead: job_concurrency_problems). Off main, a
+    push is a dry-run proof in a group of its ref, cancelled by the next push there."""
     bad = []
     groups = {}
     for ref in CONCURRENCY_REFS:
         for event, action in CONCURRENCY_RUNS:
-            ctx = {"github.ref": ref, "github.event_name": event, "inputs.action": action}
-            try:
-                group = gh_expr(c.get("group"), ctx)
-                cancel = gh_expr(c.get("cancel-in-progress"), ctx)
-            except ValueError as e:
-                return [f"concurrency: {e}"]
-            cancel = cancel not in (None, False, 0, "", "false")
+            vals = []
+            for run_id in RUN_IDS:
+                ctx = {"github.ref": ref, "github.event_name": event, "inputs.action": action, "github.run_id": run_id}
+                try:
+                    vals.append((gh_expr(c.get("group"), ctx), _truthy(gh_expr(c.get("cancel-in-progress"), ctx))))
+                except ValueError as e:
+                    return [f"concurrency: {e}"]
+            (group, cancel), (group2, _) = vals
             run = f"{event}{'/' + action if action else ''} on {ref}"
-            publishes = ref == "refs/heads/main" and action != "verify"
-            if publishes and (group != SERIALIZED_GROUP or cancel):
-                bad.append(f"concurrency: {run} can publish, so it must be in group {SERIALIZED_GROUP} and never "
-                           f"cancelled (group {group!r}, cancel {cancel})")
-            if not publishes and group == SERIALIZED_GROUP:
-                bad.append(f"concurrency: {run} publishes nothing, so it must not be in group {SERIALIZED_GROUP}: "
-                           "it would displace a queued release")
-            if ref == "refs/heads/main" and cancel:
-                bad.append(f"concurrency: {run} is cancelled by the next run")
-            if ref != "refs/heads/main" and not publishes and not cancel and action != "verify":
-                bad.append(f"concurrency: {run} is a superseded dry run and must cancel")
-            if not publishes:
+            if not isinstance(group, str) or not group.startswith(RUN_GROUP_PREFIXES):
+                bad.append(f"concurrency: {run} is in group {group!r}, outside {RUN_GROUP_PREFIXES}: a run-level group "
+                           "may not be a job's (publish's, payload's or a build's)")
+            if ref == "refs/heads/main" or action == "verify":
+                if group == group2:
+                    bad.append(f"concurrency: {run} is in group {group!r} for every run: a run that can publish or a "
+                               "verify is never serialized as a whole (a merge would wait for the older run)")
+                if cancel:
+                    bad.append(f"concurrency: {run} is cancelled as a whole; only its build jobs may be")
+            else:
+                if group != group2:
+                    bad.append(f"concurrency: {run}: a dry run's group must be its ref's, not its run's")
+                if not cancel:
+                    bad.append(f"concurrency: {run} is a superseded dry run and must cancel")
                 groups.setdefault(group, set()).add(ref)
     for g, refs in groups.items():
         if len(refs) > 1:
-            bad.append(f"concurrency: group {g!r} is shared by {sorted(refs)}; a run that publishes nothing gets a "
-                       "group of its own ref")
+            bad.append(f"concurrency: group {g!r} is shared by {sorted(refs)}; a dry run gets a group of its own ref")
+    return bad
+
+
+def _job_group(job, ctx):
+    c = job.get("concurrency")
+    if c is None:
+        return None, None, None
+    if isinstance(c, str):
+        return gh_expr(c, ctx), False, None
+    return gh_expr(c.get("group"), ctx), _truthy(gh_expr(c.get("cancel-in-progress"), ctx)), c.get("queue")
+
+
+def _matrix_keys(job):
+    """The matrix contexts a job's concurrency group may name, each with two values to tell instances apart."""
+    m = (job.get("strategy") or {}).get("matrix")
+    if m is None:
+        return [{}]
+    if isinstance(m, dict) and set(m) == {"shard"}:
+        return [{"matrix.shard": 1}, {"matrix.shard": 2}]
+    return [{"matrix.variant": "plain"}, {"matrix.variant": "plain-gaming"}]
+
+
+def job_concurrency_problems(jobs):
+    """The JOB-level layer of nix-release.yml's concurrency (the run-level one is concurrency_problems):
+      - every job in the nix-release environment (it writes the cache, the channel document, a channel or the bridge
+        payload) is in WRITER_GROUP, or PAYLOAD_GROUP for the job that pushes the payload, with cancel-in-progress
+        false and queue: max. Never cancelled mid-write, and a waiting writer is never replaced by the next (GitHub's
+        default queue keeps one pending job per group and cancels it);
+      - every other job except the two that only resolve inputs (changes, variants) is a build: its group is
+        cancel-in-progress, of its own action (a verify never cancels a release's job), ref, job and matrix key, and
+        never a writer's. Its if: uses !cancelled(), never always(): a job whose if: is always() keeps running when
+        it is cancelled."""
+    bad = []
+    seen = {}
+    for name, job in jobs.items():
+        env = job.get("environment")
+        env = env.get("name") if isinstance(env, dict) else env
+        payload = any(PAYLOAD_RELEASE in str(st.get("run", "")) for st in (job.get("steps") or []))
+        found = []
+        for ref in CONCURRENCY_REFS:
+            for event, action in CONCURRENCY_RUNS:
+                for mk in _matrix_keys(job):
+                    ctx = {"github.ref": ref, "github.event_name": event, "inputs.action": action, **mk}
+                    try:
+                        group, cancel, queue = _job_group(job, ctx)
+                    except ValueError as e:
+                        return [f"job {name}: concurrency: {e}"]
+                    if env == "nix-release":
+                        want = PAYLOAD_GROUP if payload else WRITER_GROUP
+                        if group != want or cancel or queue != "max":
+                            found.append(f"job {name}: writes for the release, so its concurrency must be group "
+                                         f"{want}, cancel-in-progress false, queue: max (group {group!r}, cancel "
+                                         f"{cancel}, queue {queue!r})")
+                    elif name not in INPUT_JOBS:
+                        if group is None or not cancel:
+                            found.append(f"job {name}: a build job must be in a cancel-in-progress group of its own "
+                                         "action, ref, job and matrix key")
+                        elif group in (WRITER_GROUP, PAYLOAD_GROUP) or group.startswith(RUN_GROUP_PREFIXES):
+                            found.append(f"job {name}: a build job may not be in a writer's or a run's group "
+                                         f"({group})")
+                        else:
+                            kind = "verify" if action == "verify" else "release"
+                            seen.setdefault(group, set()).add((name, tuple(sorted(mk.items())), ref, kind))
+        bad += list(dict.fromkeys(found))
+        if env != "nix-release" and name not in INPUT_JOBS:
+            terms = [_bare(t) for t in _top_level(_bare(str(job.get("if", ""))), "&&")]
+            if "always()" in terms:
+                bad.append(f"job {name}: a cancellable build job's if: must use !cancelled(), not always() (a job whose "
+                           "if: is always() is not cancelled)")
+    for g, who in seen.items():
+        if len({(n, mk) for n, mk, _, _ in who}) > 1:
+            bad.append(f"job concurrency group {g!r} is shared by {sorted({n for n, _, _, _ in who})}: a build job's "
+                       "group is of its own job and matrix key")
+        if len({ref for _, _, ref, _ in who}) > 1:
+            bad.append(f"job concurrency group {g!r} spans refs {sorted({r for _, _, r, _ in who})}")
+        if len({kind for _, _, _, kind in who}) > 1:
+            bad.append(f"job concurrency group {g!r} is shared by a verify and a release: a verify would cancel a "
+                       "release's build")
     return bad
 
 
@@ -652,6 +746,7 @@ def check(path):
             bad.append(f"{t} is for tests only; it never appears in a workflow")
     if path.endswith("nix-release.yml"):
         bad += concurrency_problems(wf.get("concurrency") or {})
+        bad += job_concurrency_problems(wf.get("jobs") or {})
         # The class 2 catalogue ships with the release (§3.1): the closure step names every app build, and the
         # build step runs checks.release-plan, which fails when a buildable catalogue app has no build.
         runs = [str(st.get("run", "")) for job in (wf.get("jobs") or {}).values() for st in (job.get("steps") or [])]

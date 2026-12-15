@@ -356,18 +356,39 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
   waccept "main with the operands swapped" "if: github.ref == 'refs/heads/main' &&" "if: github.event_name != 'pull_request' && 'refs/heads/main' == github.ref &&"
   wmutant "an input expanded into a script" '          case "$CHANNEL" in' '          echo "''${{ inputs.reason }}"
           case "$CHANNEL" in'
-  # The concurrency expressions hold single quotes and GitHub expressions, so they are built in single quotes.
-  cancel='cancel-in-progress: ''${{ github.ref != '"'"'refs/heads/main'"'"' }}'
-  wmutant "a run cancelled by the next" "$cancel" "cancel-in-progress: true"
-  wmutant "a release on main cancelled by the next push" "$cancel" \
-    'cancel-in-progress: ''${{ github.ref != '"'"'refs/heads/feat/nixos'"'"' }}'
-  wmutant "main in a group of its own per ref" "    && 'nix-release'
-" "    && format('nix-release-{0}', github.ref)
+  # Concurrency (check_workflow.concurrency_problems, job_concurrency_problems). The expressions hold single quotes
+  # and GitHub expressions, so they are built in single quotes.
+  wmutant "a run on main serialized as a whole (a merge waits for the older run)" \
+    "&& format('nix-release-run-{0}', github.run_id)" "&& 'nix-release-run-main'"
+  wmutant "a run on main cancelled as a whole (its publish with it)" \
+    'github.ref != '"'"'refs/heads/main'"'"' && !(' 'true || !('
+  wmutant "a superseded dry run not cancelled" \
+    'github.ref != '"'"'refs/heads/main'"'"' && !(' 'false && !('
+  wmutant "one dry-run group for every ref" "|| format('nix-release-build-{0}', github.ref)" "|| 'nix-release-build-x'"
+  wmutant "a waiting publish replaced by the next" "      group: nix-release-publish
+      cancel-in-progress: false
+      queue: max" "      group: nix-release-publish
+      cancel-in-progress: false"
+  wmutant "publish cancelled by the next" "      group: nix-release-publish
+      cancel-in-progress: false" "      group: nix-release-publish
+      cancel-in-progress: true"
+  wmutant "publish in a group other than the writers'" "      group: nix-release-publish
+" "      group: nix-release-publish-of-this-run
 "
-  wmutant "a verify on main in the release group" \
-    "github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.action == 'verify')" \
-    "github.ref == 'refs/heads/main'"
-  wmutant "one verify group for every ref" "format('nix-release-{0}-{1}'," "format('nix-release-{0}',"
+  wmutant "the payload in no group" "      group: nix-release-payload
+      cancel-in-progress: false
+      queue: max
+" ""
+  wmutant "a leg's group without its variant (the legs cancel each other)" \
+    "-variant-{2}', inputs.action || 'release', github.ref, matrix.variant)" "-variant', inputs.action || 'release', github.ref)"
+  wmutant "a verify cancels a release's build" "-base', inputs.action || 'release', github.ref)" "-base', 'release', github.ref)"
+  wmutant "an older run's assemble left running" "-assemble', inputs.action || 'release', github.ref) }}
+      cancel-in-progress: true" "-assemble', inputs.action || 'release', github.ref) }}
+      cancel-in-progress: false"
+  wmutant "a build job that ignores its cancellation (always())" \
+    "      !cancelled() && needs.changes.result == 'success' && needs.variants.result == 'success'
+      && needs.base.result" "      always() && needs.changes.result == 'success' && needs.variants.result == 'success'
+      && needs.base.result"
   wmutant "publish without enough disk only warns" '            echo "::error::only ''${avail} GB free in $RUNNER_TEMP; publishing the release artifact needs 8 GB"
             exit 1' '            echo "::warning::only ''${avail} GB free in $RUNNER_TEMP; publishing the release artifact needs 8 GB"'
   wmutant "the rollback override written in" '          if [ "$ROLLBACK" = true ]; then rb=(--allow-older-source); fi' '          rb=(--allow-older-source)'
@@ -390,11 +411,11 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
   # the base job keeps its fork-PR guard here, so only the token can trip the check
   wmutant "the cache token on a self-hosted base job" '    runs-on: ubuntu-24.04
     if: >-
-      always() && needs.changes.result' '    runs-on: [self-hosted, katana]
+      !cancelled() && needs.changes.result' '    runs-on: [self-hosted, katana]
     env:
       LEAK: ''${{ secrets.RIME_CACHE_TOKEN }}
     if: >-
-      always() && needs.changes.result'
+      !cancelled() && needs.changes.result'
 
   # the bridge payload job (RIME_BRIDGE_PAYLOAD_KEY): main only, in the environment, signed before the push against the
   # trusted key line, and the pulled-back copy checked
@@ -523,12 +544,12 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
   wmutant "a self-hosted leg without the fork-PR guard" \
     "    runs-on: ubuntu-24.04
     if: >-
-      always() && needs.changes.result == 'success' && needs.variants.result == 'success'
+      !cancelled() && needs.changes.result == 'success' && needs.variants.result == 'success'
       && needs.base.result == 'success' && needs.changes.outputs.build == 'full'
       && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)" \
     "    runs-on: [self-hosted, katana]
     if: >-
-      always() && needs.changes.result == 'success' && needs.variants.result == 'success'
+      !cancelled() && needs.changes.result == 'success' && needs.variants.result == 'success'
       && needs.base.result == 'success' && needs.changes.outputs.build == 'full'"
   wmutant "a leg builds rimed under the user-namespace restriction" \
     "      - name: Allow user namespaces (rimed's tests, when a leg builds it)
@@ -670,15 +691,19 @@ PY
   echo "== actionlint"
   mkdir -p repo/.github/workflows
   cp wf/*.yml repo/.github/workflows/
+  # actionlint 1.7.12 (this nixpkgs) predates the concurrency key `queue` (GitHub: single or max), which the writer
+  # jobs use so a waiting publish, refresh or promote is never replaced by the next. That one finding is ignored by
+  # its exact text; check_workflow.py (job_concurrency_problems) is what holds queue: max on exactly those jobs.
+  queue='unexpected key "queue" for "concurrency" section'
   if [ -e repo/.github/workflows/nix-kernel-sign.yml ]; then
-    (cd repo && actionlint -shellcheck= .github/workflows/nix-release.yml)
+    (cd repo && actionlint -shellcheck= -ignore "$queue" .github/workflows/nix-release.yml)
   else
     # nix-kernel-sign.yml is written by the kernel-signing worker (another branch). Until both are merged, the one
     # finding allowed is that its file is absent; anything else fails.
     echo "nix-kernel-sign.yml is not in this tree: ignoring only 'could not read reusable workflow file'"
-    (cd repo && actionlint -shellcheck= -ignore 'could not read reusable workflow file' .github/workflows/nix-release.yml)
+    (cd repo && actionlint -shellcheck= -ignore "$queue" -ignore 'could not read reusable workflow file' .github/workflows/nix-release.yml)
   fi
-  (cd repo && actionlint .github/workflows/nix-release.yml 2>&1 | grep -E 'shellcheck' || true)
+  (cd repo && actionlint -ignore "$queue" .github/workflows/nix-release.yml 2>&1 | grep -E 'shellcheck' || true)
 
   echo "== shellcheck"
   shellcheck -s bash rel/standin.sh rel/crosscheck-rime-trust.sh rel/mint-test-signing.sh rel/free-disk.sh \
