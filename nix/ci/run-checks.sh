@@ -55,6 +55,8 @@ SYSTEM=${SYSTEM:-x86_64-linux}
 SKIP_FILE=${RIME_CI_SKIP_FILE:-nix/ci/checks-not-in-ci.txt}
 CI_DIR=${RIME_CI_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}
 PREBUILD_FILE=${RIME_PREBUILD_FILE:-$CI_DIR/prebuild.txt}
+CHECK_COST=${RIME_CHECK_COST:-$CI_DIR/check-cost.tsv}
+CHECK_DEFAULT_SECONDS=${RIME_CHECK_DEFAULT_SECONDS:-600}
 
 die() { echo "run-checks: $*" >&2; exit 2; }
 
@@ -93,6 +95,18 @@ json_array() { # stdin: one string per line -> a compact JSON array
         printf '"%s"' "$(printf '%s' "$x" | sed 's/\\/\\\\/g; s/"/\\"/g')"
     done
     printf ']\n'
+}
+
+# stdin: check names -> the same names, the longest measured (CHECK_COST) first, ties by name. Only the ORDER of
+# the matrix changes: GitHub starts a matrix's jobs in the order they are listed, and with ~80 legs on a 20-job
+# account the long legs started late (terminal-look and update-e2e waited 12-17 min for a runner, then ran ~20).
+# A check the table does not name gets CHECK_DEFAULT_SECONDS, so a new one starts early rather than last.
+order_by_cost() {
+    [ -f "$CHECK_COST" ] || die "no check cost table at $CHECK_COST"
+    awk -F'\t' -v def="$CHECK_DEFAULT_SECONDS" '
+        FILENAME == ARGV[1] { if ($0 !~ /^[[:space:]]*(#|$)/) cost[$1] = $2 + 0; next }
+        $0 != "" { printf "%d\t%s\n", (($1 in cost) ? cost[$1] : def), $1 }
+    ' "$CHECK_COST" - | sort -t "$(printf '\t')" -k1,1nr -k2,2 | cut -f2
 }
 
 plan() {
@@ -137,6 +151,10 @@ plan() {
         fi
         echo "$c" >> "$out/run.txt"
     done < "$out/checks.txt"
+    order_by_cost < "$out/run.txt" > "$out/run.ordered"
+    # The same set, reordered: never a check lost or added by the ordering.
+    [ "$(sort "$out/run.txt")" = "$(sort "$out/run.ordered")" ] || die "ordering the matrix changed which checks run"
+    mv "$out/run.ordered" "$out/run.txt"
     json_array < "$out/run.txt" > "$out/run.json"
     json_array < "$out/checks.txt" > "$out/checks.json"
     printf 'plan: %s checks, %s run by CI, %s reused (passed earlier, same inputs), %s skipped%s\n' \
