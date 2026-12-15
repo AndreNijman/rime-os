@@ -197,18 +197,26 @@ pub fn remove(cat: &Catalogue, name: &str, feature: &str) -> Result<(), String> 
     if let Some(why) = &wait {
         say(format!("{why}, so {} is removed at the next restart (the session keeps the system it runs on)", f.title));
     }
-    match install_running_release(wait.is_some())?.0 {
-        SameRelease::Live => say(format!("{} is removed.", f.title)),
-        SameRelease::NextBoot => say(format!("{} is removed from the next restart.", f.title)),
-        SameRelease::NotInRelease => say(format!("{} is switched off for this machine.", f.title)),
-        SameRelease::NewerStaged(r) => say(format!(
-            "{} is switched off; release {r}, installed for the next restart, is installed without it by the next \
-             `sudo rime update` after that restart",
-            f.title
-        )),
-    }
+    let done = install_running_release(wait.is_some())?.0;
     say("your files, and the settings this desktop kept in your home folder, are kept");
+    // Last, so it is the line a caller showing one line (Settings → Desktops) shows.
+    say(remove_message(&f.title, &done));
     Ok(())
+}
+
+/// What `rime remove <desktop>` says once the running release installed the system without it.
+pub fn remove_message(title: &str, done: &SameRelease) -> String {
+    match done {
+        SameRelease::Live => format!("{title} is removed."),
+        SameRelease::NextBoot => {
+            format!("{title} is removed at the next restart; until then it stays at the login screen.")
+        }
+        SameRelease::NotInRelease => format!("{title} is switched off for this machine."),
+        SameRelease::NewerStaged(r) => format!(
+            "{title} is switched off; release {r}, installed for the next restart, is installed without it by the next \
+             `sudo rime update` after that restart"
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -272,6 +280,16 @@ mod tests {
         }
         assert!(install_message("KDE Plasma", p, &SameRelease::NewerStaged("2026.12.20".into()), true)
             .starts_with("release 2026.12.20 is installed for the next restart"));
+    }
+
+    #[test]
+    fn remove_says_what_happened_to_the_desktop() {
+        // It said "this update installs for the next restart" and "2026.12.15.10 → 2026.12.15.10" (update.rs) and
+        // "KDE Plasma is removed from the next restart".
+        assert_eq!(remove_message("KDE Plasma", &SameRelease::NextBoot),
+                   "KDE Plasma is removed at the next restart; until then it stays at the login screen.");
+        assert_eq!(remove_message("KDE Plasma", &SameRelease::Live), "KDE Plasma is removed.");
+        assert_eq!(remove_message("KDE Plasma", &SameRelease::NotInRelease), "KDE Plasma is switched off for this machine.");
     }
 
     #[test]

@@ -479,6 +479,24 @@ fn same_release_outcome(chosen: Option<&str>, current: &str, profile: &str) -> S
     }
 }
 
+/// The "from → to" line of an update. `None` for a same-release install (`rime install|remove <desktop>`): it moves
+/// nowhere ("2026.12.15.10 → 2026.12.15.10"), and the desktop's own line says what changed.
+fn release_line(from: &str, to: &str, same_release: bool) -> Option<String> {
+    (!same_release).then(|| format!("rime: {from} → {to}"))
+}
+
+/// The line an update that waits for the restart ends with. `None` for a same-release install: desktop.rs ends with
+/// the desktop's own line ("KDE Plasma is removed at the next restart"), and "this update" is no update there.
+fn boot_class_line(same_release: bool, live_only: bool) -> Option<&'static str> {
+    if live_only {
+        Some("rime: --live-only: nothing was installed; this update needs a restart")
+    } else if same_release {
+        None
+    } else {
+        Some("rime: this update installs for the next restart.")
+    }
+}
+
 /// The OS step. `same`: install from this (digest, release) instead of the channel's (a same-release install).
 /// `chosen`: set to the toplevel of the system the release offers this machine and the switched-on features it
 /// leaves out, once known.
@@ -492,6 +510,8 @@ fn os_step_from(
     if roots.fixture.is_some() && !opts.live.plan_only {
         return Err(stop("rime: RIME_TRUST_ROOT is set: this program will not deploy on fixture facts"));
     }
+    // A same-release install (`rime install|remove <desktop>`): desktop.rs says what happened, in the desktop's terms.
+    let same_release = same.is_some();
     // 3. channel document; a same-release install never reads it (and a hold does not apply: nothing is updated).
     let (digest, rel_id) = match same {
         Some(p) => p,
@@ -572,7 +592,9 @@ fn os_step_from(
     let missing: BTreeSet<String> = store::invalid(cfg, &closure).map_err(|e| stop(format!("rime: {e}")))?;
     let dl: u64 = m.paths.iter().filter(|p| missing.contains(&p.path)).map(|p| p.file_size).sum();
     let unpacked: u64 = m.paths.iter().filter(|p| missing.contains(&p.path)).map(|p| p.nar_size).sum();
-    println!("rime: {from_release} → {}", m.release);
+    if let Some(line) = release_line(&from_release, &m.release, same_release) {
+        println!("{line}");
+    }
     if rel.variant.chosen != cfg.variant {
         println!("rime: installing the {} system (switched on for this machine: {})", rel.variant.chosen,
                  rel.variant.chosen.strip_prefix(&format!("{}-", cfg.variant)).unwrap_or(&rel.variant.chosen).replace('-', ", "));
@@ -724,15 +746,16 @@ fn os_step_from(
     }
     if opts.live.no_live {
         status("active", true, components_json(&plan, false, &[]), "reboot", "restart when convenient", format!("{} applies at the next restart.", m.release));
-        println!("rime: {} installs at the next restart (--no-live)", m.release);
+        // A same-release install passes no_live when a desktop session holds it, and has said so already.
+        if !same_release {
+            println!("rime: {} installs at the next restart (--no-live)", m.release);
+        }
         return Ok(0);
     }
     if let Some(why) = desktops_hold_back(&target) {
         println!("rime: {why}, so it is not switched to now (the session keeps the system it runs on)");
-        if opts.live.live_only {
-            println!("rime: --live-only: nothing was installed; this update needs a restart");
-        } else {
-            println!("rime: this update installs for the next restart.");
+        if let Some(line) = boot_class_line(same_release, opts.live.live_only) {
+            println!("{line}");
         }
         status("active", !opts.live.live_only, components_json(&plan, false, &[]), "reboot", "restart when convenient",
                format!("{} applies at the next restart.", m.release));
@@ -756,8 +779,8 @@ fn os_step_from(
         }
         if opts.live.live_only {
             println!("rime: --live-only: nothing was installed; this release needs a restart");
-        } else {
-            println!("rime: this update installs for the next restart.");
+        } else if let Some(line) = boot_class_line(same_release, false) {
+            println!("{line}");
         }
         if locked_or_busy {
             println!("rime: run `sudo rime update` again once that is over to activate it without a restart");
@@ -877,6 +900,20 @@ pub fn catalogue_outs(m: &Manifest) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_desktop_install_prints_no_update_lines() {
+        // `rime remove kde` printed "rime: 2026.12.15.10 → 2026.12.15.10" and "this update installs for the next
+        // restart": a same-release install says what happened in desktop.rs's words instead.
+        assert_eq!(release_line("2026.12.15.10", "2026.12.15.10", true), None);
+        // `rime update` after a feature was switched on installs the same release's other system: it keeps the line.
+        assert_eq!(release_line("2026.12.15.10", "2026.12.15.10", false).as_deref(),
+                   Some("rime: 2026.12.15.10 → 2026.12.15.10"));
+        assert_eq!(release_line("2026.12.14", "2026.12.15", false).as_deref(), Some("rime: 2026.12.14 → 2026.12.15"));
+        assert_eq!(boot_class_line(true, false), None);
+        assert_eq!(boot_class_line(false, false), Some("rime: this update installs for the next restart."));
+        assert_eq!(boot_class_line(false, true), Some("rime: --live-only: nothing was installed; this update needs a restart"));
+    }
 
     #[test]
     fn a_feature_the_release_lacks_is_named_with_the_reason() {

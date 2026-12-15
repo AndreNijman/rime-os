@@ -294,7 +294,7 @@ let
               code, out = run("rime remove gnome")
               assert code == 0, out
               assert "installing the plain-kde system" in out, out
-              live_or_restarted(BK, "GNOME is removed.", "GNOME is removed from the next restart.", out)
+              live_or_restarted(BK, "GNOME is removed.", "GNOME is removed at the next restart; until then it stays at the login screen.", out)
               have = sessions()
               assert "plasma.desktop" in have and "gnome.desktop" not in have, have
               client.succeed("test -e /var/lib/rime/switch/rime-feature@kde.target.on")  # KDE stays selected
@@ -355,7 +355,7 @@ let
               code, out = run("rime remove gnome")
               assert code == 0, out
               assert "KDE Plasma session is open, so GNOME is removed at the next restart" in out, out
-              assert "GNOME is removed from the next restart." in out, out
+              assert "GNOME is removed at the next restart; until then it stays at the login screen." in out, out
               assert link("/nix/var/nix/profiles/system") == BK, link("/nix/var/nix/profiles/system")
               client.fail(f"grep -qx gnome {SWITCH}")
               plasma_unchanged(before, session)
@@ -377,7 +377,7 @@ let
 
           with subtest("logged in to KDE Plasma, rime remove gnome then rime update: the update waits for the restart too"):
               code, out = run("rime remove gnome")
-              assert code == 0 and "GNOME is removed from the next restart." in out, out
+              assert code == 0 and "GNOME is removed at the next restart; until then it stays at the login screen." in out, out
               assert link("/nix/var/nix/profiles/system") == BK, link("/nix/var/nix/profiles/system")
               # A plain update (the Update button runs the same) finds plain-kde installed and not running. Nothing in
               # the update path held it back for the session. In this VM the classifier refuses the switch on its own
