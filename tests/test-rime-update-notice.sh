@@ -282,6 +282,14 @@ RIME_TODAY=2027-01-16 run_notice
 printf '{"state": "failed", "name": "nixos-did-not-start", "until": "2027-01-14", "payload": "%s", "text": "Rime OS on NixOS did not start", "fix": "x"}' "$P" > "$W/move.json"
 run_check; run_notice
 [[ "$(count)" -eq 4 ]] && grep -q 'did not start' "$W/notified" && ok "a new answer is a new notice" || bad "failed notice"
+printf '{"state": "started", "text": "this computer'"'"'s move to Rime OS on NixOS has already started"}' > "$W/move.json"
+run_check; run_notice
+[[ "$(count)" -eq 5 ]] && grep -q 'Restart now to finish the move to Rime OS on NixOS' "$W/notified" \
+    && grep -q 'Until you restart, this system gets no updates' "$W/notified" \
+    && grep -q 'copied over when the new system first starts' "$W/notified" \
+    && ok "an installed move says restart now, and why (H2)" || bad "started notice" "$(tail -n1 "$W/notified")"
+run_notice
+[[ "$(count)" -eq 5 ]] && ok "the restart notice is announced once" || bad "started repeat" "$(count)"
 rm -f "$W/move.json"; run_check
 ! grep -q '^move_' "$W/run/state" && ok "no answer: no move keys (the move program missing or failing)" || bad "no answer"
 printf '{"state": "moves", "until": "2027-01-14", "payload": "%s", "text": "x"}' "$P" > "$W/move.json"

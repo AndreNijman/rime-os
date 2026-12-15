@@ -19,7 +19,7 @@
 #  (rime-nixos-move status --json), what the next `sudo rime update` does about
 #  it, for the notice to say BEFORE it happens:
 #
-#      move_state=moves|refused|failed
+#      move_state=moves|refused|failed|started (started: installed, restart now)
 #      move_name=free-space     (the refusal or failure, by name)
 #      move_until=2027-01-14    (the last day of bootc security releases)
 #      move_payload=…@sha256:…  move_text=…  move_fix=…   (one line each)
@@ -133,8 +133,7 @@ available_release() {
             --config "docker://$repo@$digest" 2>/dev/null | label_from_config)"
 }
 
-# The move's answer as move_* lines, or nothing (off, already started, or no
-# answer). Read-only: `status --json` writes nothing.
+# The move's answer as move_* lines, or nothing (off, or no answer). Read-only: `status --json` writes nothing.
 move_keys() {
     [[ -x "$MOVE" ]] || return 0
     "$MOVE" status --json 2>/dev/null | python3 -I -c 'import json, sys
@@ -142,7 +141,7 @@ try:
     d = json.load(sys.stdin)
 except Exception:
     sys.exit(0)
-if not isinstance(d, dict) or d.get("state") not in ("moves", "refused", "failed"):
+if not isinstance(d, dict) or d.get("state") not in ("moves", "refused", "failed", "started"):
     sys.exit(0)
 for k in ("state", "name", "until", "payload", "text", "fix"):
     v = " ".join(str(d.get(k) or "").split())

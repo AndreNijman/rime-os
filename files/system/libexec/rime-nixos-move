@@ -940,7 +940,9 @@ def cmd_run():
         if r.returncode == 0:
             write_attempt(ref, "installed", "", "")
             say("")
-            say("Rime OS on NixOS is installed. Restart the computer to finish the move.")
+            say("Rime OS on NixOS is installed. Restart the computer now to finish the move.")
+            say("  Until you restart, this system gets no updates. Files you save before restarting are copied over")
+            say("  when the new system first starts; once you have logged in there, nothing more is copied from here.")
             say("  The first start takes a little longer than usual. Log in with your usual password.")
             say("  If the new system does not start, choose the first entry in the boot menu to get this one back.")
             return EXIT_MOVED
