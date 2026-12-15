@@ -1201,6 +1201,14 @@ jobs:
         if: ${{ !cancelled() }}
         run: ./tests/check-core-rebuild-selector.sh
 
+      # build-image.yml refuses to sign or promote when a layer whose content
+      # is already published carries a new compressed blob (a download for
+      # every machine that buys nothing), and when base does not carry every
+      # core layer unchanged. This proves that gate goes red for both.
+      - name: Published content keeps its published blobs (the gate's own test)
+        if: ${{ !cancelled() }}
+        run: ./tests/test-check-layer-reuse.sh
+
       # docs/update-cost.md quotes what tools/update-cost-backtest.py prints
       # from the ledger committed in docs/update-cost/. This re-runs the report
       # offline and fails if a quoted figure moved, plus the script's fixture.

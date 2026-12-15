@@ -157,9 +157,12 @@ env:
   #
   # Nothing is ever reused, because compressing out of containers-storage only
   # yields the blob digest AFTER compression — there is no digest to check the
-  # registry for beforehand. Only a registry-to-registry copy knows its digests
-  # up front and can skip, which is exactly why the tag step below is fast and
-  # the main push is not.
+  # registry for beforehand. Only a copy whose source already holds compressed
+  # blobs knows its digests up front and can skip, which is exactly why the
+  # tag step below is fast. The base and image pushes now use that: podman
+  # compresses into a local OCI layout and skopeo uploads only the blobs the
+  # repository lacks (files/scripts/push-image). The core push does not; a
+  # core rebuild's layers are new anyway.
   #
   # The consolidation is kept anyway: it costs nothing, keeps every tier's tags
   # in one place, and the user-facing tags (:daily, :gaming-mesa, :gaming-nvidia)
@@ -1477,74 +1480,73 @@ jobs:
 
           echo "base image verified"
 
-      # ── Push once, then tag in-registry ──────────────────────────────────
-      # Two problems this solves, both measured on run 30775672845.
+      # ── Push once, sending only what the registry lacks ─────────────────
+      # Two problems the old helper solved, both measured on run 30775672845:
+      # every image was uploaded TWICE (`podman push :x-<sha>` then `podman
+      # push :x`), so the friendly tag is an in-registry copy; and pushes fail
+      # transiently (run 30771778274 lost a green build to `502 Bad Gateway`
+      # eight minutes into the upload), so the push retries.
       #
-      # 1. Every image was uploaded TWICE. `podman push :x-<sha>` followed by
-      #    `podman push :x` re-sent the whole thing: 166 blobs, then 166 more,
-      #    with ZERO reported as already present. ~7 minutes per image thrown
-      #    away. So the friendly tag is now made with an in-registry copy, which
-      #    finds every blob already there and writes only a manifest.
-      # 2. Pushes fail transiently. Run 30771778274 lost a green 50-minute
-      #    gaming-nvidia build to `502 Bad Gateway` eight minutes into the
-      #    upload, with nothing retrying.
-      - name: Push helper
-        run: |
-          command -v skopeo >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq skopeo; }
-          cat > /tmp/push-retry.sh <<'SH'
-          #!/usr/bin/env bash
-          # push-and-tag <repo> <sha-tag> <friendly-tag> <digestfile>
-          set -uo pipefail
-          repo="$1"; sha_tag="$2"; friendly="$3"; digestfile="$4"
-          for attempt in 1 2 3; do
-            sudo podman push --compression-format zstd:chunked \
-              "$repo:$sha_tag" --digestfile="$digestfile" && break
-            echo "::warning::push of $repo:$sha_tag failed (attempt $attempt/3)"
-            [ "$attempt" = 3 ] && { echo "::error::push failed after 3 attempts"; exit 1; }
-            sleep $(( attempt * 30 ))
-          done
-          digest="$(cat "$digestfile")"
-          # A build is not a release. The per-SHA tag above is pushed from any
-          # ref; the friendly name below is what installed machines and other
-          # workflows resolve, so only main may move it. See PUBLISH at the top.
-          if [ "${PUBLISH:-false}" != "true" ]; then
-            echo "not publishing from ${GITHUB_REF:-unknown}: pushed $repo:$sha_tag, left :$friendly where it was"
-            exit 0
-          fi
-          # skopeo, not `podman push` again: same repository, so every blob is
-          # already present and this is a manifest write. `podman push` does not
-          # take that shortcut — it re-uploads.
-          #
-          # --creds explicitly, and REGISTRY_AUTH_FILE pointed somewhere we own:
-          # `sudo podman login` leaves a root-owned auth.json in this user's
-          # runtime dir, and skopeo reads it before honouring anything else.
-          export REGISTRY_AUTH_FILE="${RUNNER_TEMP}/skopeo-auth.json"
-          [ -f "$REGISTRY_AUTH_FILE" ] || echo '{}' > "$REGISTRY_AUTH_FILE"
-          for attempt in 1 2 3; do
-            skopeo copy --retry-times 3 \
-              --src-creds "$GHCR_USER:$GHCR_TOKEN" \
-              --dest-creds "$GHCR_USER:$GHCR_TOKEN" \
-              "docker://$repo@$digest" "docker://$repo:$friendly" && exit 0
-            echo "::warning::tagging $repo:$friendly failed (attempt $attempt/3)"
-            [ "$attempt" = 3 ] && break
-            sleep $(( attempt * 15 ))
-          done
-          echo "::error::could not tag $repo:$friendly"
-          exit 1
-          SH
-          chmod +x /tmp/push-retry.sh
-
+      # files/scripts/push-image compresses once into a local OCI layout with
+      # this runner's podman, exactly as the direct `podman push` did, and
+      # uploads it with skopeo, which skips every blob the repository already
+      # holds. Base is core's 125 layers plus one of its own, and core's are
+      # always already there: the direct push re-sent all ~5 GB of them on
+      # every run (5.0-21.0 min on main, 2026-12-14..15). Retries live in the
+      # script, and repeat only the upload.
       - name: Push base + capture digest
         id: push
         run: |
-          /tmp/push-retry.sh "$IMAGE" "$TAG_BASE-${{ github.sha }}" "$TAG_BASE" /tmp/base.digest
+          set -euo pipefail
+          command -v skopeo >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq skopeo; }
+          sudo files/scripts/push-image "$IMAGE:$TAG_BASE-${{ github.sha }}" \
+            "$IMAGE:$TAG_BASE-${{ github.sha }}" /tmp/base.digest
           DIGEST="$(cat /tmp/base.digest)"
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
           echo "Base digest: $DIGEST"
 
+      # The tier contract, read out of the registry rather than assumed: the
+      # base that was pushed carries EVERY layer of the core it was built
+      # FROM, each under core's own compressed digest. A recompressed core
+      # layer would be a multi-gigabyte download for every machine; a missing
+      # one, a base that is not built on the core it names.
+      - name: Base inherits every core blob unchanged
+        run: |
+          set -euo pipefail
+          # Same trap as the push helpers: point skopeo at an auth file we own.
+          export REGISTRY_AUTH_FILE="$RUNNER_TEMP/skopeo-auth.json"
+          [ -f "$REGISTRY_AUTH_FILE" ] || echo '{}' > "$REGISTRY_AUTH_FILE"
+          creds="$GHCR_USER:$GHCR_TOKEN"
+          d="$RUNNER_TEMP/reuse"; mkdir -p "$d"
+          skopeo inspect --retry-times 3 --creds "$creds" --raw \
+            "docker://$IMAGE@${{ steps.push.outputs.digest }}" > "$d/base.m"
+          skopeo inspect --retry-times 3 --creds "$creds" --config --raw \
+            "docker://$IMAGE@${{ steps.push.outputs.digest }}" > "$d/base.c"
+          skopeo inspect --retry-times 3 --creds "$creds" --raw \
+            "docker://$IMAGE@${{ steps.core.outputs.digest }}" > "$d/core.m"
+          skopeo inspect --retry-times 3 --creds "$creds" --config --raw \
+            "docker://$IMAGE@${{ steps.core.outputs.digest }}" > "$d/core.c"
+          echo "### base over core" >> "$GITHUB_STEP_SUMMARY"
+          python3 files/scripts/check-layer-reuse --require-all --summary "$GITHUB_STEP_SUMMARY" \
+            "$d/base.m" "$d/base.c" "$d/core.m" "$d/core.c"
+
       - name: Sign base (cosign keyless)
         run: |
           cosign sign --yes "$IMAGE@${{ steps.push.outputs.digest }}"
+
+      # A build is not a release. base-<sha> above is pushed from any ref; the
+      # friendly name is what other workflows resolve, so only main moves it
+      # (see PUBLISH at the top). skopeo, not another push: same repository,
+      # so every blob is present and this is a manifest write.
+      - name: Move :base
+        if: ${{ env.PUBLISH == 'true' }}
+        run: |
+          set -euo pipefail
+          export REGISTRY_AUTH_FILE="$RUNNER_TEMP/skopeo-auth.json"
+          [ -f "$REGISTRY_AUTH_FILE" ] || echo '{}' > "$REGISTRY_AUTH_FILE"
+          skopeo copy --retry-times 3 \
+            --src-creds "$GHCR_USER:$GHCR_TOKEN" --dest-creds "$GHCR_USER:$GHCR_TOKEN" \
+            "docker://$IMAGE@${{ steps.push.outputs.digest }}" "docker://$IMAGE:$TAG_BASE"
 
   # ── Job 4: flavors ────────────────────────────────────────────────────────
   # ── Job 4: THE image ──────────────────────────────────────────────────────
@@ -1735,45 +1737,68 @@ jobs:
           df -h / | tail -1
 
       # ── Push once, then tag in-registry ──────────────────────────────────
-      # Two problems this solves, both measured on run 30775672845.
+      # Two problems this solved, both measured on run 30775672845: every
+      # image was uploaded TWICE (`podman push :x-<sha>` then `podman push :x`,
+      # 166 blobs each, ZERO reused), so the friendly tags are in-registry
+      # copies below; and pushes fail transiently (run 30771778274 lost a green
+      # build to `502 Bad Gateway` eight minutes into the upload), so the push
+      # retries.
       #
-      # 1. Every image was uploaded TWICE. `podman push :x-<sha>` followed by
-      #    `podman push :x` re-sent the whole thing: 166 blobs, then 166 more,
-      #    with ZERO reported as already present. ~7 minutes per image thrown
-      #    away. So the friendly tag is now made with an in-registry copy, which
-      #    finds every blob already there and writes only a manifest.
-      # 2. Pushes fail transiently. Run 30771778274 lost a green 50-minute
-      #    gaming-nvidia build to `502 Bad Gateway` eight minutes into the
-      #    upload, with nothing retrying.
-      - name: Push helper
-        run: |
-          command -v skopeo >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq skopeo; }
-          cat > /tmp/push-retry.sh <<'SH'
-          #!/usr/bin/env bash
-          # push-image <repo> <sha-tag> <digestfile>
-          set -euo pipefail
-          repo="$1"; sha_tag="$2"; digestfile="$3"
-          rm -f "$digestfile"
-          for attempt in 1 2 3; do
-            sudo podman push --compression-format zstd:chunked \
-              "$repo:$sha_tag" --digestfile="$digestfile" && break
-            echo "::warning::push of $repo:$sha_tag failed (attempt $attempt/3)"
-            [ "$attempt" = 3 ] && { echo "::error::push failed after 3 attempts"; exit 1; }
-            sleep $(( attempt * 30 ))
-          done
-          test -s "$digestfile"
-          SH
-          chmod +x /tmp/push-retry.sh
-
+      # A third, measured on main 2026-12-14..15: even the single push re-sent
+      # every layer. The rechunked image shares ~120 of its 129 layers with the
+      # release already published, and hosted podman 4.9 cannot skip a
+      # zstd:chunked blob it has not compressed yet, so it uploaded all ~4 GB:
+      # 4.1-17.1 min, the 17.1 a GHCR 400 eleven minutes in whose retry began
+      # the whole upload again. files/scripts/push-image compresses once with
+      # the same podman and the same zstd:chunked, then uploads with skopeo,
+      # which knows every digest up front and sends only the missing blobs. A
+      # retry repeats the upload only.
       - name: Push the image + capture digest
         id: push
         run: |
-          # zstd:chunked — see the note on the core push. This is the one users
-          # actually pull, so it is where the download saving lands.
-          /tmp/push-retry.sh "$IMAGE" "rime-${{ github.sha }}" /tmp/image.digest
+          set -euo pipefail
+          command -v skopeo >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq skopeo; }
+          # zstd:chunked (inside push-image) — see the note on the core push.
+          # This is the one users actually pull, so it is where the download
+          # saving lands.
+          sudo files/scripts/push-image "$IMAGE:rime-${{ github.sha }}" \
+            "$IMAGE:rime-${{ github.sha }}" /tmp/image.digest
           DIGEST="$(cat /tmp/image.digest)"
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
           echo "image digest: $DIGEST"
+
+      # What every machine downloads is decided by compressed blob digests, and
+      # nothing used to check them: identical content keeps its digest only
+      # because the same podman recompresses it to the same bytes. This reads
+      # the pushed image and the release machines run now (`:rime`, the image
+      # the rechunk above kept its layout stable against) out of the registry
+      # and REFUSES to sign or promote if any layer with already-published
+      # content (same diff_id) carries a different blob. Consecutive releases
+      # on main shared 120 of 129 layers (2026-12-15); a toolchain or push
+      # change that recompressed them would have shipped ~3.6 GB to every
+      # machine with every check above still green.
+      - name: Published content keeps its published blobs
+        if: ${{ steps.push.outputs.digest != '' }}
+        run: |
+          set -euo pipefail
+          # Same trap as the push helpers: point skopeo at an auth file we own.
+          export REGISTRY_AUTH_FILE="$RUNNER_TEMP/skopeo-auth.json"
+          [ -f "$REGISTRY_AUTH_FILE" ] || echo '{}' > "$REGISTRY_AUTH_FILE"
+          creds="$GHCR_USER:$GHCR_TOKEN"
+          d="$RUNNER_TEMP/reuse"; mkdir -p "$d"
+          new="$IMAGE@${{ steps.push.outputs.digest }}"
+          prev_digest="$(skopeo inspect --retry-times 3 --creds "$creds" --format '{{.Digest}}' "docker://$IMAGE:rime")"
+          [[ "$prev_digest" =~ ^sha256:[0-9a-f]{64}$ ]] \
+            || { echo "::error::cannot resolve the published :rime ('$prev_digest'); refusing to publish unchecked"; exit 1; }
+          prev="$IMAGE@$prev_digest"
+          echo "comparing $new against the published $prev (:rime)"
+          skopeo inspect --retry-times 3 --creds "$creds" --raw "docker://$new" > "$d/new.m"
+          skopeo inspect --retry-times 3 --creds "$creds" --config --raw "docker://$new" > "$d/new.c"
+          skopeo inspect --retry-times 3 --creds "$creds" --raw "docker://$prev" > "$d/prev.m"
+          skopeo inspect --retry-times 3 --creds "$creds" --config --raw "docker://$prev" > "$d/prev.c"
+          echo "### \`rime\` against the published \`:rime\` (\`${prev#*@}\`)" >> "$GITHUB_STEP_SUMMARY"
+          python3 files/scripts/check-layer-reuse --summary "$GITHUB_STEP_SUMMARY" \
+            "$d/new.m" "$d/new.c" "$d/prev.m" "$d/prev.c"
 
       - name: Sign the image (cosign keyless)
         if: ${{ steps.push.outputs.digest != '' }}
