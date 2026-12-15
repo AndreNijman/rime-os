@@ -477,15 +477,15 @@ virtualization's is (`withVirtualization`). The script reproduces the published 
 (16/18/17/19 disk, 14/16/14/16 partition) before adding anything **(checked, measure-sizes.txt)**. Since then wave 4
 ("updates2", in this branch's base) MEASURED the two virtualization bases instead of estimating them (smaller on disk:
 plain-virtualization 5,564,084,224 B against the 5,800,374,254 B estimate), so their published figures are now 16/18
-disk, 14/16 partition, and the virtualization rows below are the as-built `floors.nix` figures, which
-`checks.release-plan` recomputes:
+disk, 14/16 partition. The table is what `floors.nix` publishes now (`published` / `publishedPartition`, which
+`checks.release-plan` recomputes; read 2026-12-15, after later measurements raised several rows):
 
 | Base | none | + GNOME | + KDE Plasma | + COSMIC |
 |---|---|---|---|---|
-| plain | 16 / 14 | **17 / 15** | **18 / 16** | **19 / 16** |
-| plain-gaming | 18 / 16 | **19 / 17** | **21 / 18** | **21 / 19** |
-| plain-virtualization | 16 / 14 | **18 / 15** | **19 / 17** | **19 / 17** |
-| plain-gaming-virtualization | 18 / 16 | **20 / 17** | **21 / 19** | **21 / 19** |
+| plain | 16 / 14 | **18 / 15** | **19 / 17** | **19 / 17** |
+| plain-gaming | 19 / 16 | **20 / 18** | **21 / 19** | **21 / 19** |
+| plain-virtualization | 17 / 15 | **18 / 16** | **20 / 17** | **20 / 18** |
+| plain-gaming-virtualization | 19 / 17 | **20 / 18** | **22 / 20** | **22 / 20** |
 
 (disk GB / partition GB). The deltas are `gnomeDelta = 1110685288`, `kdeDelta = 2424402376`, `cosmicDelta =
 2519964376` bytes (NAR, measured 2026-11-03). They are estimates on disk (marked `estimated = true`, like
@@ -546,7 +546,7 @@ this section says otherwise. Evidence (logs, screenshots) is in `/var/lab/rime-n
 | Area | Where | Notes |
 |---|---|---|
 | Desktop table, module | `nix/desktops/default.nix`, `nix/modules/desktops.nix` | `rime.desktops.<id>.enable`; one table drives the catalogue, variants, the greeter's session list and the eval check. |
-| Variants and floors | `nix/release/variants.nix`, `nix/release/floors.nix` | 32 published variants since 2026-12-14 (16 before, at most one desktop each, §12.12); names list their features sorted (`plain-gaming-gnome`, `plain-cosmic-gaming`). Floors = measured base + measured NAR delta x 0.55, marked `estimated`. Published: plain 16, plain-gnome 17, plain-kde 18, plain-cosmic 19, plain-gaming 18, plain-gaming-gnome 19, plain-gaming-kde 21, plain-cosmic-gaming 21 (disk GB); the virtualization rows are §9's table (plain-gnome-virtualization 18/15, plain-gaming-gnome-virtualization 20/17): computed on the wave-4 MEASURED virtualization bases, which are smaller than the estimates the first draft of §9 used. |
+| Variants and floors | `nix/release/variants.nix`, `nix/release/floors.nix` | 32 published variants since 2026-12-14 (16 before, at most one desktop each, §12.12); names list their features sorted (`plain-gaming-gnome`, `plain-cosmic-gaming`). Floors = measured base + measured NAR delta x 0.55, marked `estimated`. Published (`floors.nix` `published` / `publishedPartition`, which checks.release-plan recomputes): plain 16, plain-gnome 18, plain-kde 19, plain-cosmic 19, plain-gaming 19, plain-gaming-gnome 20, plain-gaming-kde 21, plain-cosmic-gaming 21 (disk GB); plain-gnome-virtualization 18/16, plain-gaming-gnome-virtualization 20/18 (disk/partition GB); two and three desktops 20-26. The virtualization rows are computed on the wave-4 MEASURED virtualization bases, which are smaller than the estimates the first draft of §9 used. |
 | Catalogue | `nix/catalogue/catalogue.nix`, `rime/src/nixos/pkg.rs` | features carry `group = "desktop"` and `session_ids`; `variant::choose` prefers, among the largest variants a release builds, one that keeps every non-desktop feature. |
 | CI | `.github/workflows/nix-release.yml` | Every variant is a matrix leg on a hosted runner (the matrix is read from the flake, `legacyPackages.x86_64-linux.rime-release.names`); the base job builds once what two or more variants share; the assemble job merges the legs and refuses a stage without every variant of the plan (updates-and-release.md §7). `update-floors` installs only the variants `floors.nix` records as measured. |
 | PPD off | `nix/modules/desktop.nix`, `nix/modules/desktops.nix` | `services.power-profiles-daemon.enable = mkForce false`, `hardware.system76.power-daemon.enable = mkForce false`, an assertion refusing either (and, until 2026-12-14, a second desktop: §12.12). |
