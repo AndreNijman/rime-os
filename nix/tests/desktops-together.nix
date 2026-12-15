@@ -379,8 +379,11 @@ let
               code, out = run("rime remove gnome")
               assert code == 0 and "GNOME is removed from the next restart." in out, out
               assert link("/nix/var/nix/profiles/system") == BK, link("/nix/var/nix/profiles/system")
-              # A plain update (the Update button runs the same) finds plain-kde installed and not running. It used to
-              # switch to it here, under the Plasma session.
+              # A plain update (the Update button runs the same) finds plain-kde installed and not running. Nothing in
+              # the update path held it back for the session. In this VM the classifier refuses the switch on its own
+              # as well (rule 3: GNOME's removal would restart accounts-daemon; measured with the mutant
+              # update-ignores-session, which fails here only at the message), so the message is what proves the rule;
+              # desktop.rs's unit test proves the decision, and the facts below that nothing moved.
               code, out = run("rime update --skip-firmware")
               assert code == 0, out
               assert "KDE Plasma session is open and this update removes GNOME, so it is not switched to now" in out, out
