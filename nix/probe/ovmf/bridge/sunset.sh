@@ -23,7 +23,9 @@
 #   run SCENARIO [args]   sunset-drive.py in localhost/rime-ovmf-probe (with --tpm: localhost/rime-ovmf-tpm, the same
 #           plus swtpm), under tests/lab/nvram-guard; evidence in $ART/SCENARIO[-L][-tpm]
 #   matrix  every step above, then every scenario in order, one guest at a time; stops at the first failure:
-#           $MATRIX on disk A, $MATRIX_L on disk L with the passphrase, $MATRIX_TPM on disk L bound to a TPM
+#           $MATRIX on disk A, $MATRIX_TPM on disk L bound to a TPM, then $MATRIX_L on disk L with the passphrase.
+#           L's cut-late is last because it fails on payload 2026.12.14.5: the start after the cut is the moved
+#           system as it is, whose initrd cannot ask for the passphrase under Plymouth (evidence/vm-L-plymouth/)
 #
 # The guest boots are wrapped in tests/lab/nvram-guard (AGENTS.md "Touching a machine's boot path" 6): read-only, it
 # fails the run if this host's boot entries moved.
@@ -136,7 +138,7 @@ dm_crypt_loaded() {
 }
 
 MATRIX="move first-boot-fails wrong-signer refused cut-early cut-mid cut-late sb-off sb-off-after"
-MATRIX_L="move refused cut-early cut-mid cut-late"
+MATRIX_L="move first-boot-fails refused cut-early cut-mid cut-late"
 MATRIX_TPM="move refused cut-early cut-mid cut-late"
 
 # A moved disk is about 17 GB: matrix removes each scenario's work directory when it is done, except sb-off's, which
@@ -158,17 +160,17 @@ case ${1:-} in
       step_run "$scen" || { say "MATRIX: $scen FAILED (evidence: $ART/$scen)"; exit 1; }
       drop_work "$scen" ""
     done
-    for scen in $MATRIX_L; do
-      say "scenario $scen on LUKS (passphrase)"
-      step_run "$scen" --kind=L || { say "MATRIX: $scen-L FAILED (evidence: $ART/$scen-L)"; exit 1; }
-      drop_work "$scen" -L
-    done
     for scen in $MATRIX_TPM; do
       say "scenario $scen on LUKS bound to a TPM"
       step_run "$scen" --kind=L --tpm || { say "MATRIX: $scen-L-tpm FAILED (evidence: $ART/$scen-L-tpm)"; exit 1; }
       drop_work "$scen" -L-tpm
     done
-    say "MATRIX: A: $MATRIX; L: $MATRIX_L; L+TPM: $MATRIX_TPM; all PASS"; exit ;;
+    for scen in $MATRIX_L; do
+      say "scenario $scen on LUKS (passphrase)"
+      step_run "$scen" --kind=L || { say "MATRIX: $scen-L FAILED (evidence: $ART/$scen-L)"; exit 1; }
+      drop_work "$scen" -L
+    done
+    say "MATRIX: A: $MATRIX; L+TPM: $MATRIX_TPM; L: $MATRIX_L; all PASS"; exit ;;
 esac
 for s in "$@"; do
   say "step $s"

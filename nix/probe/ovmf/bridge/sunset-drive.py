@@ -26,18 +26,26 @@ sunset.sh made (today's published bootc image + this tree's layer with the autom
             reads rolled back with `fallback: fellback`, the NixOS entry and subvolumes are gone, the automatic move
             does not retry and says why, and the boot after that is bootc again. `--mutant no-apply` removes the
             fallback's apply block after the sabotage: the scenario must then FAIL at the third start.
+            With --kind=L (the passphrase) there is no sabotage: the moved system's own initrd cannot ask for the
+            passphrase under Plymouth, so its two starts end in emergency mode by themselves; the third start is the
+            old system, which takes the move back on that start (its serial port shows no status line to cut at).
   wrong-signer  B5: the published payload, but (lab only, a bind mount for this boot) the bridge's Rime MOK certificate
             is another key's, so the payload kernel is not signed by "the" MOK: `rime update` downloads, start refuses
             `payload-kernel-signature` after the closure, before /boot is written, rolls back, the update goes on to
             bootc, and the next boot is bootc with nothing of the start left.
   --kind=L  the scenario on the installer's LUKS layout (mkbootc.sh L: ESP, ext4 /boot, LUKS2 root): the TEST passphrase
-            is typed at every start, the bootc initrd's and NixOS's, through the keyboard.
+            is typed at every bootc start on the keyboard and sent at every NixOS start on the serial console (both
+            with Plymouth off in the lab). cut-late's first start after the cut is the moved system exactly as the
+            move left it, and fails there (see plymouth-probe).
   --tpm     (with --kind=L) a software TPM (swtpm, its state kept for the whole scenario): on the first bootc boot
             rime-luks-enroll adds the recovery key and a TPM2 slot bound to PCR 7, /etc/crypttab and the kernel
             arguments get tpm2-device=auto as the installer writes them, and from the next start on NO start may ask
             for the passphrase: not bootc's, not NixOS's after the move, not the old system's from the menu.
   sb-off    `move`'s first half with Secure Boot off (the move only; payload downloaded again).
   sb-off-after  `after-move` on the disk the last `sb-off` left, Secure Boot still off.
+  plymouth-probe  (--kind=L, a probe that asserts nothing after GRUB) `move`'s bootc half, then the moved system's
+            first start exactly as the move left it: screen frames with no key, after Esc and after the passphrase.
+            --probe-serial adds systemd's log on the serial port (Plymouth still on) to see why it fails.
 
 Runs inside localhost/rime-ovmf-probe (qemu, OVMF; with --tpm localhost/rime-ovmf-tpm, the same plus swtpm), driven by drive-bridge.py's VM class. Every record is a file
 under /art (sunset.sh: evidence/vm/SCENARIO). The guest's console is the serial port: the published NixOS system does
@@ -45,6 +53,7 @@ not put a console there, so after the move (and only in this lab) console=ttyS0 
 host.toml [boot] kernel_params and to the menu file rime-boot already wrote; nothing else of the moved system changes.
 """
 import argparse
+import hashlib
 import importlib.machinery
 import importlib.util
 import os
@@ -120,20 +129,55 @@ def unlock(a, vm, nixos=False):
     """--kind=L: the passphrase at this start's LUKS prompt. Once the TPM slot is bound (--tpm) nothing is typed: a
     start that reaches a shell then opened the volume with the TPM, as nobody gave the passphrase.
 
-    bootc: the lab disk's kernel arguments turn Plymouth off (mkbootc.sh L), so the prompt is on the serial console.
-    NixOS: the moved system is left as it is, with Plymouth (`splash`) asking on the screen, which the serial console
-    does not show. So, 20 s after GRUB hands over, the screen is saved (the prompt, as evidence) and the passphrase is
-    typed on the keyboard; if the prompt was not there, the volume does not open and the start fails."""
+    bootc: the lab disk's kernel arguments turn Plymouth off (mkbootc.sh L), so the prompt is on the serial console,
+    and the passphrase is typed on the keyboard 3 s after it (vm.unlock).
+    NixOS: lab_console turned Plymouth off too, so the prompt is on the serial console, and the passphrase is sent on
+    the serial console, as nix/tests/bootmatrix.nix does. On the keyboard it was taken on the first NixOS start but not
+    on the second (the menu hidden after the blessing): there the screen still showed the firmware's logo, Linux had
+    drawn no console on it, and two tries 10 s and 70 s after the prompt both went unanswered
+    (evidence/vm-L-plymouth/nixos2-keyboard/). (The start right after a late cut has no lab_console: screen_unlock.)"""
     if a.kind != "L" or a.tpm_bound:
         return
-    if not nixos or not a.plymouth_typing:
+    if not nixos:
         vm.unlock()
         return
-    time.sleep(20)
+    vm.expect(r"Please enter passphrase", 900, fail=FAIL_BOOT)
+    time.sleep(3)
+    vm.send(D.LUKS_PASS + "\n")
+    say(f"[{vm.name}] LUKS passphrase sent on the serial console")
+
+
+def screen_unlock(a, vm):
+    """--kind=L with the passphrase, the start right after a late cut: the NixOS entry boots exactly as the move left
+    it (lab_console has not run), so nothing reaches the serial port and Plymouth (`splash`) asks on the screen. That
+    is the moved machine's own configuration. Wait until the screen changes from GRUB's 'Booting' line, save it, give
+    Plymouth 10 s more to ask, save the screen, type the passphrase and save the screen again. Whether the volume
+    opened is shown afterwards: only a start that reaches the greeter is blessed (old-after-cut checks it)."""
+    if a.kind != "L" or a.tpm_bound:
+        return
+    ppm = os.path.join(vm.w, "shot.ppm")
+
+    def frame():
+        r = vm.qmp("screendump", filename=ppm)
+        if "error" in r:
+            raise Timeout(f"[{vm.name}] screendump: {r}")
+        with open(ppm, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    time.sleep(2)
+    first, waited = frame(), 2
+    while waited < 120 and frame() == first:
+        time.sleep(2)
+        waited += 2
+    say(f"[{vm.name}] the screen changed {waited}s after GRUB handed over" if waited < 120 else
+        f"[{vm.name}] the screen did not change in {waited}s")
+    vm.screendump(os.path.join(a.logs, f"{a.kind}-{vm.name}-screen-drawn.png"))
+    time.sleep(10)
     vm.screendump(os.path.join(a.logs, f"{a.kind}-{vm.name}-passphrase.png"))
     vm.type_keys(D.LUKS_PASS)
     vm.key("ret")
-    say(f"[{vm.name}] LUKS passphrase typed on the keyboard at Plymouth's prompt (screen saved)")
+    say(f"[{vm.name}] LUKS passphrase typed on the keyboard at Plymouth (no serial console on this start)")
+    time.sleep(30)
+    vm.screendump(os.path.join(a.logs, f"{a.kind}-{vm.name}-typed.png"))
 
 
 def unlocked(a, vm):
@@ -253,17 +297,25 @@ def run_update(vm, name, timeout=5400):
     return (int(m.group(1)) if m else -1), out
 
 
-def lab_console(vm):
+def lab_console(vm, probe=False):
     """Lab only: console=ttyS0 for the moved system (host.toml [boot] kernel_params, kept by every later generation,
     and the menu file rime-boot already wrote), so this driver can log in on the serial port.
 
     --kind=L with the passphrase: also plymouth.enable=0 rd.plymouth=0, which the lab's bootc disk has too (mkbootc.sh
-    L), so the initrd asks on the serial console where the driver can answer. With Plymouth on and the serial port as
-    the primary console, the moved system's start showed no prompt on the screen or the serial port within 20 s, and
-    the passphrase typed blind did not open the volume (evidence/vm-L-plymouth/): whether Plymouth's prompt works on a
-    moved LUKS machine is NOT shown by this lab."""
-    extra = " plymouth.enable=0 rd.plymouth=0" if vm.a.kind == "L" and not vm.a.tpm else ""
-    params = '"console=ttyS0,115200"' + ''.join(f', "{x}"' for x in extra.split())
+    L), so the initrd asks on the serial console where the driver can answer. With Plymouth on, the moved system's
+    initrd asks nobody: systemd-ask-password-plymouth.service cannot run (203/EXEC, systemd-tty-ask-password-agent is
+    not in the initrd) and the console agent stands down while Plymouth runs (plymouth-probe --probe-serial,
+    evidence/vm-L-plymouth/). Turning Plymouth off here is what lets the rest of the move be tested on LUKS."""
+    words = ["console=ttyS0,115200"] + (["plymouth.enable=0", "rd.plymouth=0"] if vm.a.kind == "L" and not vm.a.tpm
+                                         else [])
+    suffix = " console=tty0 " + " ".join(words)
+    if probe:
+        # plymouth-probe --probe-serial: Plymouth stays on and tty0 stays /dev/console (last), as on the machine;
+        # systemd logs into kmsg at info and the kernel prints that on the serial port too, despite `quiet`
+        words = ["console=ttyS0,115200", "console=tty0", "loglevel=7", "printk.devkmsg=on",
+                 "systemd.log_target=kmsg", "systemd.log_level=info"]
+        suffix = " " + " ".join(words)
+    params = ", ".join(f'"{x}"' for x in words)
     record(vm, "lab-console", r"""set -e; mount -o subvolid=5 /dev/disk/by-label/rime-root /mnt
 H=/mnt/@nixos/var/lib/rime/host.toml; cp $H /root/host.toml.before
 python3 - $H <<'PY'
@@ -281,9 +333,9 @@ PY
 diff /root/host.toml.before $H || true
 # topology A keeps /boot in the btrfs root; the LUKS layout has it on its own ext4 partition, mounted at /boot
 M=/mnt/boot/grub2/rime-nixos.cfg; [ -e $M ] || M=/boot/grub2/rime-nixos.cfg; n=$(grep -cE '^\s*linux ' $M)
-sed -i -E 's/^(\s*linux .*)$/\1 console=tty0 console=ttyS0,115200__EXTRA__/' $M
+sed -i -E 's/^(\s*linux .*)$/\1__SUFFIX__/' $M
 test "$(grep -cE '^\s*linux .*console=ttyS0,115200' $M)" = "$n"; grep -nE '^\s*linux ' $M; sync; umount /mnt"""
-           .replace("__PARAMS__", params).replace("__EXTRA__", extra), ok=True)
+           .replace("__PARAMS__", params).replace("__SUFFIX__", suffix), ok=True)
 
 
 # The fallback's count (B1): EFI/rime/boot.env on the ESP the loader started from (LoaderDevicePartUUID), read-only.
@@ -303,7 +355,10 @@ def esp_env(vm, name):
 def nixos_up(a, vm, name, hidden_ok=False):
     """Up to the serial login. The first NixOS boot draws GRUB's menu; once rime-boot-good has blessed a boot the
     menu is hidden and GRUB boots the default without drawing it (hidden_ok: an empty menu is then the answer)."""
-    vm.expect(r"Booting `" + (r"|Reached target" if hidden_ok else ""), 600, fail=FAIL_BOOT)
+    # hidden: with the passphrase disk the first serial output is the initrd's prompt, which unlock() then answers
+    # (a lookahead, so the prompt is still ahead of the cursor)
+    vm.expect(r"Booting `" + (r"|Reached target|(?=Please enter passphrase)" if hidden_ok else ""), 600,
+              fail=FAIL_BOOT)
     menu = grub_menu(vm, name)
     if hidden_ok and not menu:
         say(f"[{name}] GRUB drew no menu (hidden after a blessed boot)")
@@ -397,11 +452,45 @@ def scenario_move(a):
     if "rime-nixos-move" in rec.split("ls -la /var/tmp")[-1]:
         raise Timeout("[bootc1] the download was not removed")
     record(vm, "guard", "rime update; echo rc=$?; rime rollback; echo rc=$?", ok=False)
+    if a.scenario == "plymouth-probe":
+        if a.probe_serial:
+            lab_console(vm, probe=True)
+        D.poweroff(vm)
+        plymouth_probe(a, w)
+        return
     lab_console(vm)
     D.poweroff(vm)
     if a.scenario == "sb-off":
         return
     after_move(a, w)
+
+
+def plymouth_probe(a, w):
+    """A probe, not a test: it asserts nothing after GRUB and always ends with the frames it saved. The moved LUKS
+    system's first start exactly as the move left it (no lab_console: Plymouth on, no serial console). Frames every
+    5 s for 45 s with no key pressed (does Plymouth's theme ever draw a passphrase field?), then Esc (Plymouth's text
+    view, where the prompt is printed) and a frame, then the passphrase and frames up to 3 min (greeter or emergency).
+    Read the frames: evidence/vm/plymouth-probe-L/."""
+    vm = VM(a, "nixos-plymouth", w)
+    vm.expect(r"Booting `", 600, fail=FAIL_BOOT)
+    grub_menu(vm, "nixos-plymouth")
+    shot = lambda tag: vm.screendump(os.path.join(a.logs, f"{a.kind}-plymouth-{tag}.png"))
+    for t in range(5, 50, 5):
+        time.sleep(5)
+        shot(f"t{t:03d}-nokey")
+    vm.key("esc")
+    time.sleep(3)
+    shot("t048-esc")
+    vm.type_keys(D.LUKS_PASS)
+    vm.key("ret")
+    say(f"[{vm.name}] Esc at 45 s, the passphrase typed at 48 s")
+    prev = 48
+    for t in (60, 90, 120, 180):
+        time.sleep(t - prev)
+        prev = t
+        shot(f"t{t:03d}-typed")
+    say(f"[{vm.name}] probe frames saved; the outcome is read from them, not asserted")
+    cut(vm)
 
 
 def scenario_after_move(a):
@@ -626,19 +715,27 @@ def scenario_cut(a, mode):
     vm = VM(a, "after-cut", w)
     vm.expect(r"Booting `", 600, fail=FAIL_BOOT)
     grub_menu(vm, "after-cut")
-    unlock(a, vm, nixos=True)
+    screen_unlock(a, vm)
     booting = re.search(r"Booting `([^']*)'", vm.buf.decode("utf-8", "replace"))
     say(f"[after-cut] GRUB boots {booting.group(1) if booting else '?'}")
     if not booting or "Rime" not in booting.group(1) or "ostree" in booting.group(1):
         raise Timeout("[cut-late] past the commit point GRUB does not boot the NixOS entry")
     time.sleep(150)
     vm.screendump(os.path.join(a.logs, "cut-late-nixos.png"))
-    vm.qmp("system_powerdown")
-    vm.wait_off(300)
+    if a.kind == "L" and not a.tpm_bound:
+        # a start that stopped at the LUKS prompt or in emergency mode does not answer ACPI: cut it, and let the
+        # blessed check below say whether it had reached the greeter
+        cut(vm)
+    else:
+        vm.qmp("system_powerdown")
+        vm.wait_off(300)
     # the old system, from the menu: recover refuses by name and removes nothing; the bootc verbs stay refused
     vm = VM(a, "old-after-cut", w)
     pick_old(vm)
     bootc_up(a, vm)
+    env = esp_env(vm, "old-after-cut-boot-env")
+    if env.get("rime_move") != "blessed":
+        raise Timeout(f"[cut-late] the NixOS start after the cut did not reach the greeter (not blessed): {env}")
     props, out = recover_unit(vm, "recover-refuses")
     if "REFUSED [committed]" not in out:
         raise Timeout(f"[cut-late] recover did not refuse by name past the commit point: {props}")
@@ -687,6 +784,15 @@ grep -nE '^### ' $C
 """ if strip_apply else "") + "sync; umount /mnt", ok=True)
 
 
+def unanswered(a, vm):
+    """first-boot-fails --kind=L: the moved system's start with no serial console. Nobody can type a passphrase that
+    nothing asks for: wait past the initrd's 90 s device timeout, save the screen (emergency mode expected) and let the
+    caller cut the power, as an owner holding the power button would."""
+    time.sleep(150)
+    vm.screendump(os.path.join(a.logs, f"{a.kind}-{vm.name}-screen.png"))
+    say(f"[{vm.name}] 150 s into a start that never asked for the passphrase (screen saved): cutting the power")
+
+
 def scenario_first_boot_fails(a):
     w = fresh_work(a, a.scenario)
     vm = first_vm(a, w)
@@ -703,17 +809,25 @@ def scenario_first_boot_fails(a):
     env = esp_env(vm, "armed-boot-env")
     if env.get("rime_move") != "armed" or env.get("rime_boot_ok") != "0":
         raise Timeout(f"[bootc1] boot.env is not armed: {env}")
-    lab_console(vm)
-    sabotage(vm, a.mutant == "no-apply")
+    # --kind=L with the passphrase: no sabotage. The moved system is left exactly as the move made it, and its own
+    # start fails: its initrd's Plymouth password agent cannot run (systemd-ask-password-plymouth.service, 203/EXEC,
+    # evidence/vm-L-plymouth/), so nothing asks for the passphrase and the root device times out into emergency mode.
+    real = a.kind == "L" and not a.tpm
+    if not real:
+        lab_console(vm)
+        sabotage(vm, a.mutant == "no-apply")
     D.poweroff(vm)
     # NixOS, first start: it hangs in emergency mode; the owner holds the power button
     vm = VM(a, "nixos-try1", w)
     title = booting(vm, "nixos-try1")
     if "Rime" not in title or "ostree" in title:
         raise Timeout(f"[nixos-try1] the first start after the move is not NixOS: {title!r}")
-    vm.expect(r"emergency mode|Emergency Mode|emergency\.target|Cannot open access to console", 900,
-              fail=r"login: |Reached target.*Multi-User")
-    say("[nixos-try1] NixOS stopped in emergency mode: cutting the power")
+    if real:
+        unanswered(a, vm)
+    else:
+        vm.expect(r"emergency mode|Emergency Mode|emergency\.target|Cannot open access to console", 900,
+                  fail=r"login: |Reached target.*Multi-User")
+        say("[nixos-try1] NixOS stopped in emergency mode: cutting the power")
     cut(vm)
     # second start: the power goes in the initrd (the kernel is quiet on the serial port: systemd's first status line
     # in the initrd is the first sign that NixOS started)
@@ -721,25 +835,33 @@ def scenario_first_boot_fails(a):
     title = booting(vm, "nixos-try2")
     if "Rime" not in title or "ostree" in title:
         raise Timeout(f"[nixos-try2] the second start is not NixOS: {title!r}")
-    vm.expect(r"OK  \] (Started|Reached|Finished|Listening)", 300)
-    time.sleep(1)
-    say("[nixos-try2] the power is cut while NixOS starts (in its initrd)")
+    if real:
+        unanswered(a, vm)
+    else:
+        vm.expect(r"OK  \] (Started|Reached|Finished|Listening)", 300)
+        time.sleep(1)
+        say("[nixos-try2] the power is cut while NixOS starts (in its initrd)")
     cut(vm)
     # third start: GRUB puts the old system back by itself; the power is cut again while recover takes the move back
     vm = VM(a, "fallback", w)
     title = booting(vm, "fallback")
     if "ostree" not in title:
         raise Timeout(f"[fallback] the third start is not the old system: {title!r}")
-    # systemd shortens the status line to the console's width: the unit's name is what is always there
-    vm.expect(r"Starting rime-migrate-recover", 600, fail=FAIL_BOOT)
-    time.sleep(1)
-    say("[fallback] rime-migrate-recover started: cutting the power")
-    cut(vm)
-    # fourth start: still the old system; recover finishes the take-back
-    vm = VM(a, "after-fallback", w)
-    title = booting(vm, "after-fallback")
-    if "ostree" not in title:
-        raise Timeout(f"[after-fallback] the old system did not stay the default: {title!r}")
+    if a.kind == "L":
+        # the L bootc disk prints no systemd status lines on the serial port (it goes from the passphrase prompt to
+        # the login prompt), so the cut in the middle of the take-back cannot be timed here: topology A covers it
+        say("[fallback] L: no cut during the take-back; recover runs to the end on this start")
+    else:
+        # systemd shortens the status line to the console's width: the unit's name is what is always there
+        vm.expect(r"Starting rime-migrate-recover", 600, fail=FAIL_BOOT)
+        time.sleep(1)
+        say("[fallback] rime-migrate-recover started: cutting the power")
+        cut(vm)
+        # fourth start: still the old system; recover finishes the take-back
+        vm = VM(a, "after-fallback", w)
+        title = booting(vm, "after-fallback")
+        if "ostree" not in title:
+            raise Timeout(f"[after-fallback] the old system did not stay the default: {title!r}")
     bootc_up(a, vm)
     props, out = recover_unit(vm, "recover")
     if props.get("ActiveState") != "inactive" or props.get("Result") != "success":
@@ -813,21 +935,27 @@ def scenario_wrong_signer(a):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("scenario", choices=["move", "after-move", "refused", "cut-early", "cut-mid", "cut-late",
-                                         "sb-off", "sb-off-after", "first-boot-fails", "wrong-signer"])
+                                         "sb-off", "sb-off-after", "first-boot-fails", "wrong-signer",
+                                         "plymouth-probe"])
     ap.add_argument("--mutant", choices=["no-apply"], default=None)
     ap.add_argument("--kind", choices=["A", "L"], default="A")
     ap.add_argument("--tpm", action="store_true")
+    ap.add_argument("--probe-serial", action="store_true", help="plymouth-probe: systemd's log on the serial port")
     ap.add_argument("--lab", default="/lab")
     ap.add_argument("--logs", default="/art")
     ap.add_argument("--code", default="/ovmf/code-secboot.raw")
     a = ap.parse_args()
     if a.tpm and a.kind != "L":
         ap.error("--tpm needs --kind=L")
-    if a.kind == "L" and a.scenario not in ("move", "after-move", "refused", "cut-early", "cut-mid", "cut-late"):
+    if a.scenario == "plymouth-probe" and (a.kind != "L" or a.tpm):
+        ap.error("plymouth-probe needs --kind=L without --tpm (the passphrase disk)")
+    if a.kind == "L" and a.scenario == "first-boot-fails" and (a.tpm or a.mutant):
+        ap.error("first-boot-fails on L runs with the passphrase and no mutant (the failure is the real one)")
+    if a.kind == "L" and a.scenario not in ("move", "after-move", "refused", "cut-early", "cut-mid", "cut-late",
+                                            "plymouth-probe", "first-boot-fails"):
         ap.error(f"{a.scenario} runs on topology A only")
     a.suffix = ("-L" if a.kind == "L" else "") + ("-tpm" if a.tpm else "")
-    a.tpm_bound = a.tpm and a.scenario == "after-move"
-    a.plymouth_typing = False   # lab_console turns Plymouth off for the passphrase disk (see there)   # after-move resumes a disk whose slot is already bound
+    a.tpm_bound = a.tpm and a.scenario == "after-move"   # after-move resumes a disk whose slot is already bound
     a.vm_extra = lambda vm: swtpm(a, vm)
     a.payload, a.no_backup, a.nic = None, True, "user,model=virtio-net-pci"
     a.mem = 4096   # the build host runs other VMs and builds: 4 GB and 4 vCPUs per guest, one guest at a time
@@ -837,7 +965,7 @@ def main():
     os.makedirs(a.logs, exist_ok=True)
     say(f"sunset {a.scenario}: Secure Boot {'ON (Rime MOK only)' if a.sb else 'OFF'}, network on, disk {a.kind}"
         + (" (LUKS2" + (", TPM2-bound)" if a.tpm else ", passphrase)") if a.kind == "L" else ""))
-    {"move": scenario_move, "after-move": scenario_after_move, "sb-off": scenario_move,
+    {"move": scenario_move, "plymouth-probe": scenario_move, "after-move": scenario_after_move, "sb-off": scenario_move,
      "sb-off-after": scenario_after_move, "refused": scenario_refused,
      "cut-early": lambda a: scenario_cut(a, "early"), "cut-mid": lambda a: scenario_cut(a, "mid"),
      "cut-late": lambda a: scenario_cut(a, "late"),
