@@ -223,6 +223,10 @@ open("mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))
   mutant "rime-shell never checked" '    for key, flag in (("rime_os", "--os-history"), ("rime_shell", "--shell-history")):' \
     '    for key, flag in (("rime_os", "--os-history"),):'
   mutant "no history taken as proof" '        return "no history was given to show that"' '        return None'
+  mutant "a manifest without its source reaches git" \
+    '        old = offered_source(prev, key, f"what {a.channel} offers")' '        old = src.get(key)'
+  mutant "a rollback over an edge without its source is a traceback" \
+    '"os": offered_source(edge, "rime_os", "what edge offers"),' '"os": edge["source"]["rime_os"],'
   mutant "a promisor clone fetches the commit it is asked about" 'env = dict(os.environ, GIT_NO_LAZY_FETCH="1")' 'env = dict(os.environ)'
   mutant "a broken stage only warns" '    if failed.get("stage-nar"):' '    if False:'
   mutant "a failed delta without its warning" '    if failed:

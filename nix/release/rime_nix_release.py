@@ -1990,7 +1990,7 @@ def build_manifest(clo, plan, sizes, *, release, previous, issued, source, cache
     nixpkgs_moved = False
     if previous_manifest:
         prev_paths = {e["path"] for e in previous_manifest["paths"]}
-        nixpkgs_moved = previous_manifest["source"]["nixpkgs"] != source["nixpkgs"]
+        nixpkgs_moved = offered_source(previous_manifest, "nixpkgs", "the previous release") != source["nixpkgs"]
         if "plain" in clo["variants"]:
             new = [p for p in closure_of(clo["variants"]["plain"]["toplevel"], refs) if p not in prev_paths]
             delta = {"from": previous_manifest["release"], "variant": "plain", "paths": len(new),
@@ -2651,6 +2651,20 @@ def source_problem(repo, old, new):
     return f"{old} is not in the history of {new}"
 
 
+def offered_source(m, key, what):
+    """The 40-hex commit `key` (rime_os, rime_shell or nixpkgs) of manifest `m` (`what`: "what edge offers", "the
+    previous release"). A signature proves who wrote a manifest, not that it carries every field: one without the
+    commit is refused here, by name, before a None reaches git or a comparison as a commit."""
+    src = m.get("source")
+    v = src.get(key) if isinstance(src, dict) else None
+    if not isinstance(v, str) or not SHA40_RE.match(v):
+        raise Refused(f"{what} is release {m.get('release', '?')}, whose manifest names no {key.replace('_', '-')} "
+                      f"commit (source.{key} is {v!r}): this release cannot be compared with it, so nothing is "
+                      "published. Point the channel at a release whose manifest carries its source, then release "
+                      "again")
+    return v
+
+
 def refuse_older_source(a, prev):
     """A channel never moves to older source by accident. Re-running an OLD failed run after a newer release gets a
     new, date-based release ID and would offer the older commits; so the rime-os and rime-shell commits of this
@@ -2658,16 +2672,17 @@ def refuse_older_source(a, prev):
     --allow-older-source is the deliberate rollback (the workflow's rollback input)."""
     if not prev:
         return
-    src = prev.get("source") or {}
+    src = prev.get("source") if isinstance(prev.get("source"), dict) else {}
     if getattr(a, "allow_older_source", False):
         log(f"source: --allow-older-source: {a.channel} offers {prev['release']} (rime-os {src.get('rime_os')}, "
             f"rime-shell {src.get('rime_shell')}); not checking that this release descends from it (a rollback)")
         return
     for key, flag in (("rime_os", "--os-history"), ("rime_shell", "--shell-history")):
-        why = source_problem(getattr(a, key.replace("rime_", "") + "_history", None), src.get(key), getattr(a, key))
+        old = offered_source(prev, key, f"what {a.channel} offers")
+        why = source_problem(getattr(a, key.replace("rime_", "") + "_history", None), old, getattr(a, key))
         if why:
             name = key.replace("_", "-")
-            raise Refused(f"{a.channel} offers release {prev['release']} from {name} {src.get(key)}, and this run is "
+            raise Refused(f"{a.channel} offers release {prev['release']} from {name} {old}, and this run is "
                           f"{name} {getattr(a, key)}: {why} ({flag}). A re-run of an older run would move "
                           f"{a.channel} back to older source, so {a.channel} is left as it is. A deliberate rollback "
                           "is released with --allow-older-source (the workflow's rollback input).")
@@ -2702,8 +2717,9 @@ def cmd_publish(a):
     # next-release-id's published-* inputs: the newer of bootc's :daily labels and the Nix edge release (§2).
     candidates = [{"id": a.bootc_release_id, "os": a.bootc_revision, "shell": a.bootc_shell}]
     if "edge" in offered:
-        candidates.append({"id": offered["edge"]["release"], "os": offered["edge"]["source"]["rime_os"],
-                           "shell": offered["edge"]["source"]["rime_shell"]})
+        edge = offered["edge"]
+        candidates.append({"id": edge["release"], "os": offered_source(edge, "rime_os", "what edge offers"),
+                           "shell": offered_source(edge, "rime_shell", "what edge offers")})
     release = a.release or next_release_id(a.next_release_id, a.today, a.rime_os, a.rime_shell, candidates)
     # The release ID is known BEFORE the fill: the GitHub backend names the NAR release after it. A run that stops
     # after uploading gets the same ID next time (same day, same edge), so its assets are found, not sent again.
