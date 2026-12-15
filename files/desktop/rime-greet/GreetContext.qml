@@ -382,7 +382,10 @@ Item {
     // logind acts on the power key itself (HandlePowerKey=, systemd's default
     // `poweroff`), and nothing at the login screen held it back: a short press
     // powered the machine off on the spot, with no question asked and nothing
-    // to cancel. Inside a session that is still logind's call and stays so.
+    // to cancel. Inside a session the greeter is gone and its lock with it, so
+    // the key does whatever it did there before: in Rime's own sessions
+    // (Hyprland, niri, labwc with Rime Shell) nothing holds it and logind
+    // powers off; a desktop such as Plasma keeps its own handling.
     //
     // At this screen the greeter takes the key over: it holds a logind
     // `handle-power-key` inhibitor in BLOCK mode for as long as it runs, so
@@ -435,6 +438,9 @@ Item {
     // The three things the menu can do, by name; anything else does nothing.
     readonly property var powerVerbs: ({ "suspend": "suspend", "reboot": "reboot", "poweroff": "poweroff" })
     function powerAction(verb) {
+        // Only from the open menu. Qt keeps the closed menu's buttons on the
+        // accessibility bus, where their press action can still be invoked.
+        if (!ctx.powerMenuOpen) return
         var v = ctx.powerVerbs[verb]
         // Closed first: the menu must not be the first thing on screen after a
         // resume, and a refused action must leave the login screen usable.

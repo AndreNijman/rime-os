@@ -13,7 +13,11 @@
 #                      4. pressed again, Up to Shut Down and Enter: the machine powers off;
 #                      5. next boot, logged in to Rime Floating (labwc; the VM has no GPU for Hyprland): the greeter's
 #                         lock went with the greeter, nothing in the session holds the key, and the same press powers
-#                         the machine off, which is what it did in a session before this change.
+#                         the machine off, which is what it did in a session before this change;
+#                      6. next boot, the greeter killed with SIGKILL: the lock's holder goes with it (the pipe it reads
+#                         is closed by the kernel), so a crashed greeter cannot leave a dead power key;
+#                      7. next boot, the greeter's VT switched away (chvt 2), as a fast user switch leaves the switch
+#                         greeter: its session is inactive, logind ignores its lock, and the press powers off.
 #
 # Mutants (passthru.mutants; each must FAIL):
 #   no-inhibitor   the greeter takes an `idle` lock instead of handle-power-key: logind powers off at step 1
@@ -139,7 +143,16 @@ let
           machine.wait_until_succeeds("pgrep -u greetd -f 'qs -p .*/rime-greet/shell.qml'", timeout=120)
           # The lock is granted (the holder prints after systemd-inhibit has it) before any press counts.
           machine.wait_until_succeeds("journalctl -b -t rime-greet -o cat | grep -q 'rime-greet: power key held'", timeout=60)
-          machine.sleep(5)
+          # ...and its window is on screen (the greeter's own first-frame marker), so the key has somewhere to go.
+          machine.wait_until_succeeds("test -e /run/user/$(id -u greetd)/rime-greet-drawn", timeout=60)
+          machine.sleep(2)
+
+      def greeter_session():
+          """The greeter's logind session id."""
+          for sid in machine.succeed("loginctl list-sessions --no-legend | cut -d' ' -f1-3").split():
+              if sid.isdigit() and machine.succeed(f"loginctl show-session {sid} -p Class --value").strip() == "greeter":
+                  return sid
+          raise AssertionError("no greeter session")
 
       machine.start()
       machine.wait_for_unit("multi-user.target")
@@ -212,6 +225,40 @@ let
           print(inh)
           assert "handle-power-key" not in inh, "something in the session holds the power key"
           assert "Rime login screen" not in inh, "the greeter's lock outlived the greeter"
+          power_key()
+          machine.wait_for_shutdown()
+
+      machine.start()
+      wait_greeter()
+
+      with subtest("the greeter killed: its lock goes with it"):
+          inh = machine.succeed("systemd-inhibit --list --no-pager --no-legend")
+          print(inh)
+          holder = [l for l in inh.splitlines() if "handle-power-key" in l][0].split()
+          # WHO is "Rime login screen" (three words): UID USER PID follow it.
+          pid = holder[holder.index("greetd") + 1]
+          assert machine.succeed(f"ps -o comm= -p {pid}").strip() == "systemd-inhibit", pid
+          # The greeter is the holder's parent (quickshell's Process starts systemd-inhibit itself).
+          qs = machine.succeed(f"ps -o ppid= -p {pid}").strip()
+          print(machine.succeed(f"ps -o pid=,comm=,args= -p {qs}"))
+          assert "rime-greet/shell.qml" in machine.succeed(f"tr '\\0' ' ' < /proc/{qs}/cmdline"), qs
+          machine.succeed(f"kill -9 {qs}")
+          # Gone, or a zombie waiting for whoever inherited it: either way it has exited and closed logind's fd.
+          machine.wait_until_succeeds(f"test ! -e /proc/{pid} || grep -q '^State:.*Z' /proc/{pid}/status", timeout=30)
+          machine.wait_until_succeeds(
+              f"! systemd-inhibit --list --no-pager --no-legend | grep -E ' greetd +{pid} '", timeout=30)
+          print(machine.succeed("systemd-inhibit --list --no-pager; journalctl -b -t rime-greet -o cat | tail -5"))
+          machine.shutdown()
+
+      machine.start()
+      wait_greeter()
+
+      with subtest("the greeter's VT switched away: its lock no longer holds the key, and the press powers off"):
+          sid = greeter_session()
+          machine.succeed("chvt 2")
+          machine.wait_until_succeeds(f"test \"$(loginctl show-session {sid} -p Active --value)\" = no", timeout=30)
+          # The lock is still held; logind ignores it because its session is not the active one.
+          assert "Rime login screen" in machine.succeed("systemd-inhibit --list --no-pager")
           power_key()
           machine.wait_for_shutdown()
     '';

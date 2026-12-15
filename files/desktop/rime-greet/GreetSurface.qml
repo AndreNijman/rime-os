@@ -947,7 +947,10 @@ Item {
         Accessible.role: Accessible.Button
         Accessible.name: choice.label
         Accessible.description: choice.hint
-        Accessible.onPressAction: choice.chosen()
+        // Qt keeps a hidden item's node on the accessibility bus (measured in
+        // checks.greet-power-key), and its press action can still be called
+        // there: a closed menu's button must do nothing.
+        Accessible.onPressAction: if (choice.visible) choice.chosen()
 
         Keys.onPressed: function(event) {
             if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {

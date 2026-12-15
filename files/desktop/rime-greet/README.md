@@ -215,10 +215,14 @@ as they do everywhere else. The menu opens only after logind has granted the
 lock; a refused lock leaves the key as it was.
 
 Only the power key is inhibited: the lid switch and the suspend key stay
-logind's, and a long press is the firmware's. Inside a session nothing holds
-the key and logind powers off as before. logind ignores a key inhibitor held
-from an inactive session, so a greeter left on another VT by a user switch does
-not take the key from the session in front of the user.
+logind's, and a long press is the firmware's. The lock goes with the greeter,
+so inside a session the key does what it did before: in Rime's own sessions
+(Hyprland, niri, labwc with Rime Shell) nothing holds it and logind powers off;
+a desktop such as Plasma keeps its own handling. logind ignores a key inhibitor
+held from an inactive session (systemd's `logind-action.c`,
+`MANAGER_IS_INHIBITED_IGNORE_INACTIVE`), so the fast-user-switch greeter, which
+runs the same greetd command on another VT, does not take the key from the
+session in front of the user.
 
 The NixOS greetd command sets `RIME_GREET_POWER_KEY=1`. The bootc image does
 not: its greeter runs as `xdm_t`, and that domain taking the inhibitor has not

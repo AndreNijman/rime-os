@@ -624,5 +624,22 @@ Item {
                 compare(chain[i], want[i], "menu tab stop " + i)
             keyClick(Qt.Key_Escape)
         }
+
+        // A screen reader presses a button through its accessible press action,
+        // and Qt keeps the closed menu's buttons on the bus. Pressed while the
+        // menu is closed, Shut Down must do nothing; pressed while it is open,
+        // Suspend does what it says.
+        function test_056_press_action_only_while_open() {
+            stubCtx.powerMenuOpen = false
+            stubCtx.powerActions  = []
+            var sd = fixture.named("greetPowerShutdown")
+            verify(sd !== null, "no item named greetPowerShutdown")
+            sd.Accessible.pressAction()
+            compare(stubCtx.powerActions.length, 0, "a closed menu's Shut Down acted on a press action")
+
+            tc.openFromPassword()
+            fixture.named("greetPowerSuspend").Accessible.pressAction()
+            compare(stubCtx.powerActions.join(","), "suspend", "the open menu's Suspend did not act")
+        }
     }
 }
