@@ -30,6 +30,15 @@
     delta = 1110685288;
     config =
       { pkgs, lib, ... }@args:
+      let
+        # kimpanel as extensions.gnome.org built it for THIS GNOME Shell. pkgs.gnomeExtensions is the newest build of
+        # each extension across the last three GNOME releases: kimpanel 94 names shell-version 51 only, so GNOME 50
+        # refused it (gnome-extensions info: OUT OF DATE), nothing owned org.kde.impanel, and fcitx5's candidate and
+        # mode windows were never drawn: with Pinyin on, the letters went into a composition whose candidates nobody
+        # could see. The per-version sets are keyed by UUID; evaluation fails when nixpkgs has none for the shell's
+        # major version.
+        kimpanel = pkgs."gnome${lib.versions.major pkgs.gnome-shell.version}Extensions"."kimpanel@kde.org";
+      in
       lib.mkMerge [
         # The screen lock under rime-greet (desktops.md §12.4).
         (import ./gnome-lock.nix args)
@@ -43,12 +52,12 @@
           services.gnome.gnome-user-share.enable = false;
           environment.gnome.excludePackages = with pkgs; [ gnome-tour epiphany gnome-software ];
           # fcitx5 is Rime's one input method (i18n.inputMethod); GNOME shows its candidates through kimpanel.
-          environment.systemPackages = [ pkgs.gnomeExtensions.kimpanel ];
+          environment.systemPackages = [ kimpanel ];
           programs.dconf.profiles.user.databases = [
             {
               # rime@rimeos.org: Gaming and Update in Quick Settings (nix/integrations/gnome, nix/modules/integrations.nix).
               settings."org/gnome/shell".enabled-extensions = [
-                pkgs.gnomeExtensions.kimpanel.extensionUuid
+                kimpanel.extensionUuid
                 pkgs.rime.rime-gnome-extension.passthru.uuid
               ];
             }
