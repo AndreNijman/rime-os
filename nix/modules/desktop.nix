@@ -141,6 +141,34 @@ let
       if grep -iE '^Name=.*(hyprland|labwc|niri|sway)' $d/*.desktop; then exit 1; fi
     '';
 
+  # ── Default applications in Rime's own sessions ─────────────────────────────────────────────────
+  # Nothing declared these, so the first mimeinfo.cache on XDG_DATA_DIRS decided, and the Flatpak export dirs come
+  # before the system profile there (nixpkgs' flatpak module adds them to environment.profiles at normal priority, the
+  # system profile is mkAfter): a Flatpak disk-usage tool (Filelight) claiming inode/directory opened every folder.
+  # One file per lowercased DesktopNames value of Rime's sessions (Hyprland; niri; labwc, which Safe Graphics is too),
+  # in /etc/xdg: the MIME-apps spec reads $XDG_CONFIG_DIRS/<desktop>-mimeapps.list for each XDG_CURRENT_DESKTOP entry
+  # before mimeapps.list, and both before any mimeinfo.cache. GLib (gio, GTK, the portal's OpenURI) and xdg-utils
+  # 1.2.1 (xdg-open, which Rime Shell calls) both do. NOT /etc/xdg/mimeapps.list: that applies in every session and
+  # outranks GNOME's own gnome-mimeapps.list (in the system profile's share/applications, a data dir), so folders in
+  # GNOME would open in Thunar (checks.desktops-together-login, mutant global-defaults). Plasma and COSMIC keep theirs
+  # only because nix/desktops repeats them in /etc/xdg, where a desktop's own file comes before mimeapps.list. The
+  # user's ~/.config/mimeapps.list still comes first. Only types with an obvious handler this module installs, written
+  # as shared-mime-info's canonical names (xdg-mime compares the string; checks.desktop asserts both).
+  rimeSessionDefaults = {
+    "inode/directory" = "thunar.desktop";
+    "application/pdf" = "org.gnome.Evince.desktop";
+    "image/png" = "qimgv.desktop";
+    "image/jpeg" = "qimgv.desktop";
+    "image/gif" = "qimgv.desktop";
+    "image/webp" = "qimgv.desktop";
+    "audio/mpeg" = "mpv.desktop";
+    "audio/flac" = "mpv.desktop";
+    "video/mp4" = "mpv.desktop";
+    "video/webm" = "mpv.desktop";
+    "video/matroska" = "mpv.desktop";
+  };
+  rimeSessionMimeapps = lib.generators.toINI { } { "Default Applications" = rimeSessionDefaults; };
+
   # ── rime-greet: Rime's Quickshell greeter (files/desktop/rime-greet) ────────────────────────────
   # Read in place by the greeter, so its own files are store paths; helpers it calls use the stable
   # profile like everything else. The tree is rime-ridge-files' copy: files/desktop/rime-greet with the
@@ -799,6 +827,10 @@ in
         "xdg/gtk-4.0/settings.ini".source = files + "/system/gtk/gtk-4.0-settings.ini";
         "xdg/qt6ct/qt6ct.conf".source = files + "/system/qt6ct/qt6ct.conf";
         "mpv/mpv.conf".source = files + "/desktop/mpv/mpv.conf";
+        # Default applications in Rime's own sessions (rimeSessionMimeapps above).
+        "xdg/hyprland-mimeapps.list".text = rimeSessionMimeapps;
+        "xdg/niri-mimeapps.list".text = rimeSessionMimeapps;
+        "xdg/labwc-mimeapps.list".text = rimeSessionMimeapps;
       };
       programs.dconf.profiles.user.databases = [
         { settings."org/gnome/desktop/interface" = { color-scheme = "prefer-dark"; gtk-theme = "Adwaita"; }; }
