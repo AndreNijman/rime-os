@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Wayland
+import Quickshell.Io
 
 // ─────────────────────────────────────────────────────────────
 // rime-greet — standalone greetd greeter for Rime OS.
@@ -100,6 +101,72 @@ ShellRoot {
                 theme: greetTheme
                 ctx:   greetCtx
             }
+
+            // ── The boot splash, carried over ─────────────────────────
+            // The first frame is the boot splash's last one: black, with
+            // the splash's own picture of the lockup (rime-plymouth-accent
+            // publishes it for the theme the machine booted with) where the
+            // splash drew it. It then fades, and the login screen under it
+            // comes up in its place, so power-on to login is one picture
+            // changing rather than a series of screens. Without a picture
+            // that loads (none published, a link left by another generation,
+            // a file that cannot be read) there is no overlay at all: the
+            // login screen's first frame is the login screen, as it was
+            // before the splash was carried over.
+            Rectangle {
+                id: handover
+                anchors.fill: parent
+                color: "black"
+                visible: splashFrame.status === Image.Ready && opacity > 0
+
+                Image {
+                    id: splashFrame
+                    anchors.fill: parent
+                    // The splash's -hd masters on a screen taller than 1500
+                    // pixels; only the sharpness depends on this choice.
+                    source: (handover.height * (win.modelData.devicePixelRatio || 1) > 1500)
+                        ? "file:///var/lib/rime-greet/wallpapers/.splash-hd.png"
+                        : "file:///var/lib/rime-greet/wallpapers/.splash.png"
+                    // Scaled by height and centred, as the splash lays it out.
+                    fillMode: Image.PreserveAspectFit
+                    // In the first frame, or not at all.
+                    asynchronous: false
+                    cache: false
+                    smooth: true
+                }
+
+                SequentialAnimation on opacity {
+                    running: true
+                    PauseAnimation { duration: 300 }
+                    NumberAnimation {
+                        from: 1; to: 0; duration: 600
+                        easing.type: Easing.InOutCubic
+                    }
+                }
+            }
+
+            // The login screen has drawn once this window's first frame has
+            // been handed to the compositor (frameSwapped, after the frame was
+            // rendered and committed), not when this client merely started.
+            // rime-plymouth-handover waits for the file to end the splash
+            // keeping its last frame; a login screen that never gets a frame
+            // out never writes it, and the splash then ends plainly after
+            // 20 s, leaving what went wrong on the text console.
+            Connections {
+                target: handover.Window.window
+                enabled: !shell.drawn
+                function onFrameSwapped() {
+                    if (shell.drawn) return
+                    shell.drawn = true
+                    drawnProc.running = true
+                }
+            }
         }
+    }
+
+    property bool drawn: false
+    Process {
+        id: drawnProc
+        command: ["sh", "-c", 'd="${XDG_RUNTIME_DIR:-}"; [ -n "$d" ] && : > "$d/rime-greet-drawn"']
     }
 }

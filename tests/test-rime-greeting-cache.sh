@@ -82,7 +82,7 @@ while True:
     buf += d
 os.waitpid(pid, 0)
 open(out, "wb").write(buf.replace(b"\r\n", b"\n"))
-' "${SHELLX:-bash}" "$W/greeting.sh" "$W/$name.out"
+' "${SHELLX:-bash}" "${GSCRIPT:-$W/greeting.sh}" "$W/$name.out"
 }
 ran() { grep -c -x "$1" "$W/stub.log" | tr -d ' '; }
 
@@ -130,6 +130,27 @@ SHELLX=zsh greet zsh2
 [ "$(ran fastfetch)" = 0 ] && [ "$(strip "$W/zsh.out")" = "$(strip "$W/zsh2.out")" ] \
     && ok "  and prints it the second time, the same lines" \
     || bad "  and prints it the second time, the same lines (ran $(ran fastfetch))"
+
+# ── the shell's own aliases ─────────────────────────────────────────────────
+# The greeting is sourced after the shell's aliases are defined, and the shipped
+# zshrc aliases grep to rg and cat to bat. An alias on any tool the greeting
+# calls must not be what runs: the first greeting still keeps its copy, the
+# second still starts no fastfetch, and nothing an alias prints reaches the
+# terminal.
+{ for t in grep sed rm mv mkdir cat; do
+      printf "alias %s='echo ALIASED-%s; false'\n" "$t" "$t"
+  done
+  printf '. %s\n' "$W/greeting.sh"; } > "$W/aliased.sh"
+for sh in bash zsh; do
+    rm -f "$cache"*
+    SHELLX=$sh GSCRIPT="$W/aliased.sh" greet "alias-$sh"
+    SHELLX=$sh GSCRIPT="$W/aliased.sh" greet "alias-$sh-2"
+    [ "$(ran fastfetch)" = 0 ] && ! grep -q ALIASED "$W/alias-$sh.out" "$W/alias-$sh-2.out" \
+        && grep -q '^uptime=' "$W/alias-$sh-2.out" \
+        && ok "$sh: aliases on grep, sed, rm, mv, mkdir and cat do not reach the greeting" \
+        || bad "$sh: an alias ran inside the greeting ($(grep -h -o 'ALIASED-[a-z]*' "$W/alias-$sh.out" "$W/alias-$sh-2.out" | sort -u | tr '\n' ' '), second run fastfetch $(ran fastfetch))"
+done
+rm -f "$cache"*
 
 # ── what makes it run fastfetch again ────────────────────────────────────────
 greet before-accent

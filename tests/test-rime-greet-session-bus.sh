@@ -325,6 +325,17 @@ sed -n 's/^[[:space:]]*exec\(_always\)\?[[:space:]]\{1,\}"\(.*\)"[[:space:]]*$/\
     | while IFS= read -r line; do sh -c "$line"; done
 EOF
 
+cat >"$STUB/systemd-cat" <<'EOF'
+#!/bin/sh
+# stub systemd-cat: what the real one does with a command (exec it, stdout and stderr on the journal), with a file
+# for the journal. Each run is recorded in the chain's log, so a test can see the output went through it.
+tag=
+[ "$1" = -t ] && { tag="$2"; shift 2; }
+[ "$1" = -- ] && shift
+printf 'systemd-cat -t %s %s\n' "$tag" "$*" >>"${CHAIN_LOG:-/dev/null}"
+exec "$@" >>"${CHAIN_LOG:-/dev/null}.journal" 2>&1
+EOF
+
 cat >"$STUB/labwc" <<'EOF'
 #!/bin/sh
 # stub labwc: `labwc -e` (exit the running instance) must SUCCEED so the
@@ -455,6 +466,11 @@ grep -q '^sway-stub-ran$' "$W/bare.log" \
     && ok "greetd's command starts the compositor host, and the host starts the client" \
     || bad "greetd's command starts the compositor host, and the host starts the client" \
            "$(tr '\n' ' ' <"$W/bare.log" | tail -c 200)"
+# Nothing the greeter prints lands on VT 1: greetd connects the session's stdout and stderr to the VT, so the
+# wrapper re-execs itself under systemd-cat and the wrapper, the compositor and the greeter write to the journal.
+grep -q "^systemd-cat -t rime-greet .*rime-greet-session" "$W/bare.log" \
+    && ok "the greeter's output goes to the journal (re-exec under systemd-cat -t rime-greet)" \
+    || bad "the greeter's output goes to the journal" "$(grep systemd-cat "$W/bare.log" | head -3 | tr '\n' ' ')"
 
 # ── the assertion that is really about not breaking the login ───────────────
 # greetd terminates the greeter by signalling the pid it started. If the wrapper
