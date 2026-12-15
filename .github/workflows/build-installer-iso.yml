@@ -73,6 +73,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Only Ubuntu's own apt sources (a third-party source's 403 fails apt-get update)
+        uses: ./.github/actions/apt-ubuntu-only
 
       - name: Free disk space
         uses: ./.github/actions/free-disk-space

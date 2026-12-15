@@ -332,6 +332,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Only Ubuntu's own apt sources (a third-party source's 403 fails apt-get update)
+        uses: ./.github/actions/apt-ubuntu-only
 
       # These checks are cheap enough to run over the complete tree. That avoids
       # path-filter blind spots when an included or copied file changes.
@@ -1300,6 +1302,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Only Ubuntu's own apt sources (a third-party source's 403 fails apt-get update)
+        uses: ./.github/actions/apt-ubuntu-only
 
       - name: Toolchain
         if: ${{ !cancelled() }}
@@ -2335,6 +2339,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Only Ubuntu's own apt sources (a third-party source's 403 fails apt-get update)
+        uses: ./.github/actions/apt-ubuntu-only
 
       # Every unencrypted whole-disk install partitions and formats the target
       # itself now (installer/rime-install: install_plain_disk), and the engine
@@ -2367,6 +2373,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Only Ubuntu's own apt sources (a third-party source's 403 fails apt-get update)
+        uses: ./.github/actions/apt-ubuntu-only
 
       # The keyboard/locale/timezone half. Kept as its own step so a failure
       # names which half broke rather than being buried in the big suite.
@@ -2473,6 +2481,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Only Ubuntu's own apt sources (a third-party source's 403 fails apt-get update)
+        uses: ./.github/actions/apt-ubuntu-only
 
       # The keyboard/locale/timezone half. Kept as its own step so a failure
       # names which half broke rather than being buried in the big suite.
@@ -2531,6 +2541,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Only Ubuntu's own apt sources (a third-party source's 403 fails apt-get update)
+        uses: ./.github/actions/apt-ubuntu-only
 
       # Runs the shipped /usr/libexec/rime-pkg itself: argument classification,
       # the local-.rpm validation refusals, the package-name guard that keeps an
@@ -3341,6 +3353,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Only Ubuntu's own apt sources (a third-party source's 403 fails apt-get update)
+        uses: ./.github/actions/apt-ubuntu-only
 
       # ── the knob the monolithic job used to clear once, for everything ────
       #
@@ -4022,6 +4036,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Only Ubuntu's own apt sources (a third-party source's 403 fails apt-get update)
+        uses: ./.github/actions/apt-ubuntu-only
 
       # ── the knob the monolithic job used to clear once, for everything ────
       #
@@ -4504,6 +4520,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Only Ubuntu's own apt sources (a third-party source's 403 fails apt-get update)
+        uses: ./.github/actions/apt-ubuntu-only
 
       # End-to-end, against a real daemon on an isolated socket: that the
       # daemon resolves the asking session from the connection's PEER
@@ -4662,6 +4680,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Only Ubuntu's own apt sources (a third-party source's 403 fails apt-get update)
+        uses: ./.github/actions/apt-ubuntu-only
 
       # ── the knob the monolithic job used to clear once, for everything ────
       #
@@ -4758,6 +4778,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Only Ubuntu's own apt sources (a third-party source's 403 fails apt-get update)
+        uses: ./.github/actions/apt-ubuntu-only
 
       # ── the knob the monolithic job used to clear once, for everything ────
       #
@@ -5043,6 +5065,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Only Ubuntu's own apt sources (a third-party source's 403 fails apt-get update)
+        uses: ./.github/actions/apt-ubuntu-only
 
       # ── the knob the monolithic job used to clear once, for everything ────
       #
@@ -5314,6 +5338,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Only Ubuntu's own apt sources (a third-party source's 403 fails apt-get update)
+        uses: ./.github/actions/apt-ubuntu-only
+
       - name: Free disk space
         uses: ./.github/actions/free-disk-space
         with:
