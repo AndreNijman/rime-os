@@ -287,6 +287,16 @@ Changes (desktops piece):
 - **Units present in only one of the two systems** may start (install) or stop (remove) without forcing Boot.
   `update.rs` lists `etc/systemd/{system,user}` of both toplevels and passes the symmetric difference to `Inputs`;
   rule 3 ignores stops of those. Without it, `rime remove gnome` stops accounts-daemon and is Boot-class.
+- **Why only the first desktop added, or the last removed, goes live** (what Settings → Desktops tells the user).
+  Every desktop enables accounts-daemon, and nixpkgs sets its unit's `XDG_DATA_DIRS` to
+  `${config.system.path}/share` (`nixos/modules/services/desktops/accountsservice.nix`, line 50 at the pinned
+  rev). `system.path` holds every installed package, so between two systems that both have a desktop the unit's
+  content differs, `switch-to-configuration` restarts accounts-daemon, and rule 3 makes the change Boot-class. Only
+  when one side has no desktop is accounts-daemon a one-sided unit (above), and only then can the change go live.
+  This is read from the module and the classifier, not measured on a machine with two desktops: the VM test that
+  adds a second desktop, `desktops-together`, is not in CI (§12.15). Separately, `rime install|remove` of a desktop
+  never switches the running system while a GNOME, KDE Plasma or COSMIC session is open (`waits_for_restart`,
+  desktop.rs).
 - The KDE user unit `nixos-activation.service` change: measured by the VM test; if dry-activate restarts it, it joins
   the user-unit allowlist with its own test.
 - **Rule 6 and non-Rime sessions.** Rule 6 defers when a session is locked or its lock state is unknown and the switch
@@ -1066,6 +1076,115 @@ other) and `checks.desktops-together-login` (a login into GNOME, Plasma, COSMIC 
 three: portal backend, one notification daemon, polkit agent, one Secret Service, no other session's processes, Rime's
 environment absent, rimed's power profiles, folders in the session's own file manager with a Flatpak app claiming them).
 Neither fits a hosted runner's disk (`checks-not-in-ci.txt`).
+
+### 12.14 What a first login starts in the background (2026-12-16, branch `fix/plasma-background-services`)
+
+Why: on a laptop with GNOME, KDE Plasma and COSMIC installed, the first Plasma login started Baloo and Akonadi.
+Baloo indexed 809,481 files into a 548 MB index in four minutes, its two processes at 728 and 604 MB RSS. Akonadi
+ran 17 processes at 1.36 GB RSS with MariaDB and produced most of the first minute's 641 journal warnings. The
+product puts battery and no surprise background work first.
+
+**How it was measured.** `checks.desktops-background-{gnome,kde,cosmic}` log in through rime-greet on the release's
+plain-`<desktop>` system: 4 GB, 4 vCPUs, software rendering (pixman, llvmpipe), so CPU figures are inflated and
+only comparable with each other. At 60 s and at 180 s after the login the check prints:
+- the user's processes (`ps -u rime`) with RSS and CPU time;
+- the user slice's `cpu.stat` usage and `memory.current`;
+- the journal lines of uid 1000 at warning or worse in the first minute.
+
+The VM's home folder is empty, so Baloo's work there is tiny: the laptop's figures above are the cost. The "before"
+row is nixpkgs' defaults (Merkuro installed, no baloofilerc); the CPU-seconds move by a few seconds between runs of
+the same system under software rendering.
+
+| Desktop, at 180 s | Processes | Summed RSS | User slice CPU-s / memory | Journal warnings, first minute |
+|---|---|---|---|---|
+| KDE Plasma before | 65 | 2,956 MiB | 18.2 s / 1,277 MiB | 567 |
+| KDE Plasma, Merkuro back (mutant) | 63 | 2,894 MiB | 20.1 s / 1,259 MiB | 551 |
+| KDE Plasma after | 46 | 1,557 MiB | 16.4 s / 869 MiB | 309 |
+| GNOME (unchanged) | 67 | 1,498 MiB | 8.6 s / 803 MiB | 184 |
+| COSMIC (unchanged) | 64 | 2,089 MiB | 8.9 s / 1,445 MiB | 214 |
+
+**KDE Plasma, what started and what was done.**
+- **Baloo** (1 process, 32 MiB in the VM). `kde-baloo.service` starts only when
+  `baloofilerc:Basic Settings:Indexing-Enabled` is true (`kde-systemd-start-condition`), and it is true when the key
+  is missing. KDE's entry now ships `/etc/xdg/baloofilerc` with `Indexing-Enabled=false`. System Settings → Search
+  → File Search writes the user's own `~/.config/baloofilerc`, which wins: the check writes `true` there and the
+  indexer runs at the next login.
+- **Akonadi** (17 processes, 1,304 MiB: akonadi_control, akonadiserver, MariaDB, 14 agents and resources). nixpkgs'
+  `plasma6` sets `programs.kde-pim.enable = mkDefault true`, which installs Akonadi, KMail, Kontact and Merkuro. A
+  `busctl --user monitor` in the VM showed plasmashell asking for `org.freedesktop.Akonadi.Control` just before
+  systemd started `akonadi_control.service`. plasmashell had Merkuro's contact widget (`org.kde.merkuro.contact.applet`) and Akonadi's libraries
+  mapped. The widget is a system tray item (`X-Plasma-NotificationArea`), so Plasma's tray loads it at every
+  login, and it starts Akonadi. With `programs.kde-pim.merkuro = false` nothing started Akonadi in three minutes,
+  and neither did a KRunner search. KMail, Kontact and Akonadi stay installed: the check runs `akonadictl start` and
+  sees akonadiserver come up, so a PIM app still has it. This is narrower than turning `programs.kde-pim` off, which
+  would also remove KMail and Kontact from machines that have them. Closure: two paths fewer (merkuro 13.2 MB,
+  mimetreeparser 2.4 MB NAR), 15.6 MB; removing all of `programs.kde-pim` would have been about 0.60 GB. The KDE
+  delta in this file (2.424 GB, 2026-11-03) stays: plain-kde over plain measures 2.398 GB at this branch
+  (13,471,509,592 against 11,073,101,960 bytes), and the floors add it as an upper bound.
+- **Absent, measured**: KDE Connect, Discover and its PackageKit notifier (Discover is excluded, D15),
+  plasma-browser-integration's host, plasma-welcome and kalendarac ran in neither census.
+- **Kept**: xembedsniproxy (29 MiB) draws the tray icons of X11 apps under XWayland, such as Steam's.
+  DrKonqi's `drkonqi-coredump-processor --pickup` (17-19 MiB) is KDE's crash handler; its Sentry upload runs only
+  when a report is waiting. Neither used measurable CPU.
+
+**GNOME, nothing changed.**
+- Evolution Data Server: 6 processes, 271 MiB, 0 s CPU. GNOME Shell's calendar reads it (nixpkgs' `gnome.nix` sets
+  `services.gnome.evolution-data-server.enable = true`, not as a default). evolution-alarm-notify (83 MiB) is its
+  reminder service.
+- LocalSearch did not run: `localsearch-3.service` was skipped at the login on its own condition,
+  `ConditionEnvironment=XDG_SESSION_CLASS=user`, which the user manager's environment did not yet carry. Whether
+  a search in Files starts it later is not measured.
+- GNOME Software is excluded (D15), and nixpkgs leaves PackageKit off.
+
+**COSMIC, nothing changed.** No indexer, no address-book or calendar service, and no store or PackageKit ran. The
+largest processes are the compositor, cosmic-initial-setup on a first login, the app library, the portal, the
+launcher and the panel.
+
+**Tests.** `checks.desktops-background-kde` asserts:
+- no `baloo_file` and nothing of Akonadi at 60 s and at 180 s;
+- the indexing default reads `false`;
+- Akonadi starts on `akonadictl start`;
+- a user's own `true` starts the indexer at the next login.
+
+Its mutants `merkuro` (Merkuro back) and `baloo-on` (the file removed) each fail. `checks.desktops-eval` checks every
+variant: the file and its value in KDE variants, its absence elsewhere, and Merkuro installed nowhere. The GNOME and
+COSMIC checks print their census and assert only the login, like shell-kept's pacing table.
+
+**Not verified here.** The laptop's own numbers after the change (the VM's home is empty). Kontact from Flathub
+building Akonadi into its Flatpak was read from its manifest, not run.
+
+### 12.15 What `rime install` and `rime remove` say (2026-12-16, same branch)
+
+- A same-release install no longer prints the update's lines ("2026.12.15.10 → 2026.12.15.10", "this update
+  installs for the next restart."). The desktop's own line comes last, because Settings → Desktops shows the line it
+  recognises: "KDE Plasma is removed at the next restart; until then it stays at the login screen." The rime-shell
+  page reads both the old wording and this one.
+- On a machine running an older release than the newest it has installed (the high-water mark: a newer release
+  waits for the restart, the machine was rolled back, or an older generation was started from the boot menu),
+  `rime install|remove <desktop>` changes nothing and exits 1 (`newest_first`, desktop.rs, asked before the switch
+  file is written). It says: "this machine is running R1, older than the newest release it has installed (R2).
+  Desktops can only be added or removed on the newest installed release: restart into R2, or run `sudo rime update`
+  (and restart if it asks), then run `sudo rime install gnome` again. Nothing was changed." The reason is the
+  downgrade guard (update.rs `os_step_from`, step 6): it installs nothing older than the high-water mark, the running
+  release included, so before this refusal `rime install gnome` on such a machine switched GNOME on, installed nothing,
+  exited 0 and said "selected for this machine … `sudo rime update` installs the system that carries it", and a
+  rolled-back machine could not change desktops at all. That is still true: the refusal only says so before writing
+  anything. Lifting it needs a deliberate change to the downgrade guard (a same-release exemption), not an exception
+  here. `checks.update-e2e` runs both verbs on its rolled-back client and checks exit 1, no switch file, the same
+  profile and the same generations. The `rime` that runs is the running release's, so the refusal protects only
+  machines whose running release already has it.
+- An earlier version of this branch compared against the system profile instead (`newer_staged`), suggested
+  `sudo rime update --pin <running release>` as a way to stay on an older release, and let the same-release install
+  run on a rolled-back machine. Review found that the downgrade guard then refused it anyway, and that `--pin` added a
+  hold (no OS updates, security fixes included) without making the change possible. Both were removed.
+- Every line that ends a desktop install or removal is pinned, as printed and with its exit status, in
+  `rimed/rime/tests/fixtures/desktop-outcomes.tsv` (`every_desktop_outcome_line_is_the_one_settings_parses`).
+  rime-shell keeps the same file at `tests/fixtures/desktops/outcomes.tsv` and checks that Settings → Desktops shows
+  the status in its first column for each line. A line the page does not recognise shows "Restart to finish" on the
+  row, never "Installed".
+- A root-only verb run without sudo on NixOS names what it changes there, not bootc's /ostree and /boot.
+  `rime update --check` needs no root on NixOS (§8.3 of updates-and-release.md), and the CLI's root gate now lets it
+  through; `checks.update-client` runs it as `nobody`.
 
 ## 13. Settings piece: decisions taken while building
 

@@ -449,10 +449,11 @@ pub fn install_running_release(no_live: bool) -> Result<(SameRelease, Vec<String
     let Some(rec) = applied.by_toplevel(&running).cloned() else {
         return Err("this system's release is not recorded on this machine; `sudo rime update` records it".into());
     };
-    if let Some(hw) = applied.high_water() {
-        if release::compare(&rec.release, &hw) == Some(std::cmp::Ordering::Less) {
-            return Ok((SameRelease::NewerStaged(hw), vec![]));
-        }
+    // The downgrade guard (os_step_from, step 6) would refuse the running release here. `rime install|remove
+    // <desktop>` refuses this case before changing anything (desktop.rs newest_first); this is reached only when a
+    // newer release was installed in between.
+    if let Some((_, newest)) = behind_newest(&applied, &running) {
+        return Ok((SameRelease::NewerStaged(newest), vec![]));
     }
     let digest = std::fs::read_to_string(state("releases").join(&rec.release).join("digest"))
         .map(|d| d.trim().to_string())
@@ -479,6 +480,40 @@ fn same_release_outcome(chosen: Option<&str>, current: &str, profile: &str) -> S
     }
 }
 
+/// The "from → to" line of an update. `None` for a same-release install (`rime install|remove <desktop>`): it moves
+/// nowhere ("2026.12.15.10 → 2026.12.15.10"), and the desktop's own line says what changed.
+fn release_line(from: &str, to: &str, same_release: bool) -> Option<String> {
+    (!same_release).then(|| format!("rime: {from} → {to}"))
+}
+
+/// The line an update that waits for the restart ends with. `None` for a same-release install: desktop.rs ends with
+/// the desktop's own line ("KDE Plasma is removed at the next restart"), and "this update" is no update there.
+fn boot_class_line(same_release: bool, live_only: bool) -> Option<&'static str> {
+    if live_only {
+        Some("rime: --live-only: nothing was installed; this update needs a restart")
+    } else if same_release {
+        None
+    } else {
+        Some("rime: this update installs for the next restart.")
+    }
+}
+
+/// The running release and the newest release this machine has installed (the high-water mark), when the running
+/// one (`running`, its toplevel) is older: a newer release waits for the restart, the machine was rolled back, or an
+/// older generation was started from the boot menu. The downgrade guard (os_step_from, step 6) installs nothing older
+/// than the newest installed release, the running one included, so a desktop cannot be added or removed on such a
+/// machine. `None`: the running release is the newest, or it is not recorded (install_running_release refuses that).
+pub fn behind_newest(applied: &Applied, running: &str) -> Option<(String, String)> {
+    let running = &applied.by_toplevel(running)?.release;
+    let newest = applied.high_water()?;
+    (release::compare(running, &newest) == Some(std::cmp::Ordering::Less)).then(|| (running.clone(), newest))
+}
+
+/// [`behind_newest`] on this machine.
+pub fn behind_newest_here() -> Option<(String, String)> {
+    behind_newest(&Applied::load(), &resolve_link("/run/current-system").unwrap_or_default())
+}
+
 /// The OS step. `same`: install from this (digest, release) instead of the channel's (a same-release install).
 /// `chosen`: set to the toplevel of the system the release offers this machine and the switched-on features it
 /// leaves out, once known.
@@ -492,6 +527,8 @@ fn os_step_from(
     if roots.fixture.is_some() && !opts.live.plan_only {
         return Err(stop("rime: RIME_TRUST_ROOT is set: this program will not deploy on fixture facts"));
     }
+    // A same-release install (`rime install|remove <desktop>`): desktop.rs says what happened, in the desktop's terms.
+    let same_release = same.is_some();
     // 3. channel document; a same-release install never reads it (and a hold does not apply: nothing is updated).
     let (digest, rel_id) = match same {
         Some(p) => p,
@@ -572,7 +609,9 @@ fn os_step_from(
     let missing: BTreeSet<String> = store::invalid(cfg, &closure).map_err(|e| stop(format!("rime: {e}")))?;
     let dl: u64 = m.paths.iter().filter(|p| missing.contains(&p.path)).map(|p| p.file_size).sum();
     let unpacked: u64 = m.paths.iter().filter(|p| missing.contains(&p.path)).map(|p| p.nar_size).sum();
-    println!("rime: {from_release} → {}", m.release);
+    if let Some(line) = release_line(&from_release, &m.release, same_release) {
+        println!("{line}");
+    }
     if rel.variant.chosen != cfg.variant {
         println!("rime: installing the {} system (switched on for this machine: {})", rel.variant.chosen,
                  rel.variant.chosen.strip_prefix(&format!("{}-", cfg.variant)).unwrap_or(&rel.variant.chosen).replace('-', ", "));
@@ -724,15 +763,16 @@ fn os_step_from(
     }
     if opts.live.no_live {
         status("active", true, components_json(&plan, false, &[]), "reboot", "restart when convenient", format!("{} applies at the next restart.", m.release));
-        println!("rime: {} installs at the next restart (--no-live)", m.release);
+        // A same-release install passes no_live when a desktop session holds it, and has said so already.
+        if !same_release {
+            println!("rime: {} installs at the next restart (--no-live)", m.release);
+        }
         return Ok(0);
     }
     if let Some(why) = desktops_hold_back(&target) {
         println!("rime: {why}, so it is not switched to now (the session keeps the system it runs on)");
-        if opts.live.live_only {
-            println!("rime: --live-only: nothing was installed; this update needs a restart");
-        } else {
-            println!("rime: this update installs for the next restart.");
+        if let Some(line) = boot_class_line(same_release, opts.live.live_only) {
+            println!("{line}");
         }
         status("active", !opts.live.live_only, components_json(&plan, false, &[]), "reboot", "restart when convenient",
                format!("{} applies at the next restart.", m.release));
@@ -756,8 +796,8 @@ fn os_step_from(
         }
         if opts.live.live_only {
             println!("rime: --live-only: nothing was installed; this release needs a restart");
-        } else {
-            println!("rime: this update installs for the next restart.");
+        } else if let Some(line) = boot_class_line(same_release, false) {
+            println!("{line}");
         }
         if locked_or_busy {
             println!("rime: run `sudo rime update` again once that is over to activate it without a restart");
@@ -877,6 +917,41 @@ pub fn catalogue_outs(m: &Manifest) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_desktop_install_prints_no_update_lines() {
+        // `rime remove kde` printed "rime: 2026.12.15.10 → 2026.12.15.10" and "this update installs for the next
+        // restart": a same-release install says what happened in desktop.rs's words instead.
+        assert_eq!(release_line("2026.12.15.10", "2026.12.15.10", true), None);
+        // `rime update` after a feature was switched on installs the same release's other system: it keeps the line.
+        assert_eq!(release_line("2026.12.15.10", "2026.12.15.10", false).as_deref(),
+                   Some("rime: 2026.12.15.10 → 2026.12.15.10"));
+        assert_eq!(release_line("2026.12.14", "2026.12.15", false).as_deref(), Some("rime: 2026.12.14 → 2026.12.15"));
+        assert_eq!(boot_class_line(true, false), None);
+        assert_eq!(boot_class_line(false, false), Some("rime: this update installs for the next restart."));
+        assert_eq!(boot_class_line(false, true), Some("rime: --live-only: nothing was installed; this update needs a restart"));
+    }
+
+    #[test]
+    fn a_machine_behind_its_newest_release_is_found() {
+        let rec = |release: &str, toplevel: &str| AppliedRelease {
+            release: release.into(),
+            toplevel: toplevel.into(),
+            ..Default::default()
+        };
+        let applied = Applied { releases: vec![rec("2026.12.14.3", "/old"), rec("2026.12.15.10", "/new")], high_water: None };
+        // Running 2026.12.14.3 while 2026.12.15.10 is installed: whether it waits for the restart, or `rime rollback`
+        // put the profile back, or the older generation was started by hand, the downgrade guard refuses the running
+        // release, so a desktop install would install nothing.
+        assert_eq!(behind_newest(&applied, "/old"), Some(("2026.12.14.3".into(), "2026.12.15.10".into())));
+        // Running the newest: nothing is behind.
+        assert_eq!(behind_newest(&applied, "/new"), None);
+        // The high-water mark counts even when no record of that release is left (rime gc).
+        let gone = Applied { releases: vec![rec("2026.12.14.3", "/old")], high_water: Some("2026.12.15.10".into()) };
+        assert_eq!(behind_newest(&gone, "/old"), Some(("2026.12.14.3".into(), "2026.12.15.10".into())));
+        // A system this machine has no record of: not decided here.
+        assert_eq!(behind_newest(&applied, "/unknown"), None);
+    }
 
     #[test]
     fn a_feature_the_release_lacks_is_named_with_the_reason() {

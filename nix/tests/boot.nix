@@ -97,7 +97,7 @@ in
             machine.fail("test -e /boot/EFI/rime")
             machine.fail("grep -F -- '--id rime-enrol-key' /boot/grub2/custom.cfg")
             out = machine.succeed("${gen1}/bin/switch-to-configuration boot 2>&1")
-            assert "has no EFI/fedora/mmx64.efi" in out and "boot menu entry not written" in out, out
+            assert "has no EFI/fedora/mmx64.efi" in out and "the menu has no Secure Boot key entry" in out, out
 
         with subtest("Secure Boot key: with MokManager on the ESP, the DER certificate and exactly one entry"):
             machine.succeed("mkdir -p /boot/EFI/fedora && printf 'MZ stub' > /boot/EFI/fedora/mmx64.efi")

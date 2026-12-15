@@ -271,6 +271,12 @@ pkgs.testers.runNixOSTest {
           channel(b, "2026.11.02")
           st = checker()
           assert "state=available" in st and f"digest={b}" in st, st
+          # `rime update --check` needs no root on NixOS (updates-and-release.md §8.3): as a user it reports the same
+          # release, and the checker's state stays the root checker's.
+          out = client.succeed("runuser -u nobody -- rime update --check 2>&1")
+          print(out)
+          assert "release 2026.11.02 is available" in out, out
+          assert client.succeed("cat /run/rime-update/state") == st
           code, out = update("--plan")
           assert code == 0 and "applies at the next restart" in out, out
           assert profile() == before
