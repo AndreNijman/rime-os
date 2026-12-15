@@ -43,6 +43,9 @@ LAB=${LAB:-$SCRATCH/lab}
 ART=${ART:-$SCRATCH/evidence/vm}
 BASE=${BASE:-ghcr.io/andrenijman/rime-os@sha256:7b3826a72e38ff97d3dc0ade090b66c79440268a26d9a8db11549e4e3e05044e}
 PAYLOAD=${PAYLOAD:-}   # empty: the one step payload made ($LAB/registry/ref)
+# A GHCR payload by digest: step image makes the gate-only layer over BASE (an image CI built from this branch) for
+# the real trust path. Use a LAB of its own, so the driver finds no lab registry layout and starts none.
+TRUST_PAYLOAD=${TRUST_PAYLOAD:-}
 NIXLAB=${NIXLAB:-/var/lab/rime-nix}   # the lab's Nix store (never garbage-collected here) and the copy of HEAD it builds
 # The lab disks' origin: the lab registry (sunset-drive.py serves $LAB/oci there as rime-os:lab), so `bootc upgrade
 # --check` answers "nothing newer" as on a machine that is up to date. An origin that cannot answer defers the move
@@ -148,6 +151,18 @@ step_vars() {
 step_image() {
   local c=$LAB/ctx l=$LAB/layer
   sudo -n rm -rf "$c" "$l"
+  if [[ -n $TRUST_PAYLOAD ]]; then
+    # The real trust path: BASE is an image CI built from this branch, and the layer holds the gate and nothing else.
+    # The product payload key, the image's CA store and GHCR are the image's own; no lab key, CA or registry.
+    [[ $TRUST_PAYLOAD == ghcr.io/*@sha256:* ]] || { echo "sunset: TRUST_PAYLOAD must be a GHCR ref by digest" >&2; exit 1; }
+    mkdir -p "$l/usr/share/rime-os"
+    printf '{\n  "automatic": true,\n  "payload": "%s",\n  "bootc_until": "%s",\n  "serial": 1\n}\n' "$TRUST_PAYLOAD" \
+      "$UNTIL" > "$l/usr/share/rime-os/nixos-move.json"
+    chmod 644 "$l/usr/share/rime-os/nixos-move.json"
+    { echo "tree: $(git -C "$TREE" rev-parse HEAD)"; echo "base: $BASE"; echo "payload: $TRUST_PAYLOAD (published)"
+      cat "$l/usr/share/rime-os/nixos-move.json"; } | tee "$ART/layer.txt"
+    return
+  fi
   [[ -n $PAYLOAD ]] || PAYLOAD=$(cat "$LAB/registry/ref")
   mkdir -p "$c" "$l/usr/bin" "$l/usr/libexec" "$l/usr/share/rime-os/trust" "$l/usr/lib/systemd/system/multi-user.target.wants"
   git -C "$TREE" archive HEAD rimed config | tar -C "$c" -xf -
