@@ -561,6 +561,7 @@ let
 
         # A Flatpak app claiming folders (Filelight did, on a laptop), in front of every desktop's file manager.
         mime_plant(machine, ["inode/directory"])
+        folder_misses = []  # asserted after every session has been measured
 
         for id in ["gnome", "kde", "cosmic", "hyprland"]:
             d = S[id]
@@ -655,12 +656,17 @@ let
                 # No resolution baseline here (checks.desktop has one): with GNOME installed, nixpkgs' GNOME module puts
                 # a mimeapps.list naming Nautilus on every session's XDG_DATA_DIRS, so nothing reaches the competitor.
                 mime_exports_first(menv)
-                mime_expect(machine, menv, "inode/directory", d["files"])
+                miss = mime_check(machine, menv, "inode/directory", d["files"])
                 mime_user_choice(machine, menv, "inode/directory")
-                mime_open_folder(machine, menv, f"/home/rime/Folder from {id}", d["filesProc"])
-                machine.screenshot(f"together-{id}-folder")
+                if miss is None:
+                    mime_open_folder(machine, menv, f"/home/rime/Folder from {id}", d["filesProc"])
+                    machine.screenshot(f"together-{id}-folder")
+                else:
+                    folder_misses.append(miss)  # opening would start another file manager: no launch to wait for
 
                 logout()
+
+        assert not folder_misses, "folders resolve to another desktop's file manager:\n" + "\n".join(folder_misses)
       '';
     };
 in

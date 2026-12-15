@@ -58,11 +58,19 @@ def mime_default(vm, env, mimetype, desktop=None):
     return xm, (m.group(1) if m else first)
 
 
-def mime_expect(vm, env, mimetype, want, desktop=None, why=""):
+def mime_check(vm, env, mimetype, want, desktop=None, why=""):
+    """None when both tools answer `want`, else what they answered: a caller collecting every miss before failing."""
     got = mime_default(vm, env, mimetype, desktop)
     where = desktop if desktop is not None else env.get("XDG_CURRENT_DESKTOP")
     print(f"default for {mimetype} (XDG_CURRENT_DESKTOP={where}): xdg-mime {got[0]}, gio {got[1]}")
-    assert got == (want, want), f"{mimetype} under XDG_CURRENT_DESKTOP={where}: (xdg-mime, gio) = {got}, expected {want} {why}"
+    if got == (want, want):
+        return None
+    return f"{mimetype} under XDG_CURRENT_DESKTOP={where}: (xdg-mime, gio) = {got}, expected {want} {why}"
+
+
+def mime_expect(vm, env, mimetype, want, desktop=None, why=""):
+    miss = mime_check(vm, env, mimetype, want, desktop, why)
+    assert miss is None, miss
 
 
 def mime_user_choice(vm, env, mimetype, desktop=None):

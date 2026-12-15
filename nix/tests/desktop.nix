@@ -69,7 +69,9 @@ let
       systemd.services.rime-flathub-setup.enable = lib.mkForce false;
     };
 
-    testScript = ''
+    testScript =
+      { nodes, ... }:
+      ''
       import re
       import shlex
       ${builtins.readFile ./lib/mime-defaults.py}
@@ -199,14 +201,15 @@ let
           names = machine.succeed("sed -n 's/^DesktopNames=//p' /etc/rime/wayland-sessions/*.desktop").split()
           desktops = sorted({n.strip(";").replace(";", ":") for n in names} | {"labwc:wlroots"})
           assert desktops == ["Hyprland", "labwc", "labwc:wlroots", "niri"], desktops
-          # The list a session reads (nix/modules/desktop.nix rimeSessionMimeapps), by its first desktop name.
-          lists = {}
+          # What each session must resolve: the module's list (nix/modules/desktop.nix rimeSessionMimeapps), taken from
+          # the configuration, so a machine missing the file still has every entry checked against it.
+          listed = """${nodes.machine.environment.etc."xdg/hyprland-mimeapps.list".text}"""
+          want = {k: v for k, v in (l.split("=", 1) for l in listed.splitlines() if "=" in l)}
+          assert want.get("inode/directory") == "thunar.desktop", want
           for d in desktops:
               f = f"/etc/xdg/{d.split(':')[0].lower()}-mimeapps.list"
-              text = machine.succeed(f"cat {f} 2>/dev/null || true")
-              print(f, text)
-              lists[d] = dict(l.split("=", 1) for l in text.splitlines() if "=" in l and not l.startswith("#"))
-          types = sorted({"inode/directory"} | {t for l in lists.values() for t in l})
+              print(f, machine.succeed(f"cat {f} 2>/dev/null || true"))
+          types = sorted(want)
           for t in types:  # shared-mime-info's canonical name: xdg-mime compares the string a file's type query returns
               machine.succeed(f"grep -qx {shlex.quote(t)} /run/current-system/sw/share/mime/types")
           mime_plant(machine, types)
@@ -216,10 +219,9 @@ let
           env = mime_session_env(machine, machine.succeed(shell + " | head -n1").strip())
           assert env.get("XDG_CURRENT_DESKTOP") == "Hyprland", env.get("XDG_CURRENT_DESKTOP")
           mime_baseline(machine, env, "inode/directory")
+          misses = [m for d in desktops for t in types if (m := mime_check(machine, env, t, want[t], d))]
+          assert not misses, f"{len(misses)} of {len(desktops) * len(types)} defaults wrong:\n" + "\n".join(misses)
           for d in desktops:
-              mime_expect(machine, env, "inode/directory", "thunar.desktop", d)
-              for t, app in sorted(lists[d].items()):
-                  mime_expect(machine, env, t, app, d)
               mime_user_choice(machine, env, "inode/directory", d)
           # And the real thing: the open Rime Shell runs for a folder starts Thunar.
           mime_open_folder(machine, env, "/home/rime/Rime test folder", "thunar")

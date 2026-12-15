@@ -1044,8 +1044,9 @@ measurement. KDE's and COSMIC's entries (`nix/desktops`) now repeat their folder
 `/etc/xdg/kde-mimeapps.list` and `/etc/xdg/cosmic-mimeapps.list`; a config dir outranks every data dir. Rime's own sessions had no list at all, so the first
 `mimeinfo.cache` on `XDG_DATA_DIRS` decided, and the Flatpak export dirs precede the system profile there (nixpkgs'
 flatpak module adds them to `environment.profiles` at normal priority; the system profile is `mkAfter`): a Flatpak
-Filelight opened every folder on a laptop, and with the three desktops installed COSMIC Files is first in the system's
-own cache. `nix/modules/desktop.nix` now writes `/etc/xdg/{hyprland,niri,labwc}-mimeapps.list` (folders in Thunar, PDF
+Filelight opened every folder on a laptop. Without a Flatpak the session still did not choose: with GNOME installed,
+GNOME's list above named Nautilus in Rime's sessions too, and COSMIC Files sorts ahead of Thunar in the system's own
+cache. `nix/modules/desktop.nix` now writes `/etc/xdg/{hyprland,niri,labwc}-mimeapps.list` (folders in Thunar, PDF
 in Evince, the common image types in qimgv, audio and video in mpv), read only in those sessions. Not
 `/etc/xdg/mimeapps.list`: a config dir outranks a data dir, so a global entry would open folders in Thunar under GNOME,
 Plasma and COSMIC too (`checks.desktops-together-login`'s mutant `global-defaults`). The user's
