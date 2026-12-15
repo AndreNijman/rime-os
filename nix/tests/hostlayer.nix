@@ -123,6 +123,10 @@ pkgs.testers.runNixOSTest {
         assert machine.succeed("date +%Z").strip() == "AWST"
         machine.succeed("grep -x 'LC_TIME=C.UTF-8' /etc/locale.conf")
         machine.succeed("grep -x 'KEYMAP=uk' /etc/vconsole.conf")
+        kb = machine.succeed("cat /etc/X11/xorg.conf.d/00-keyboard.conf")
+        assert '"XkbLayout" "gb"' in kb and '"XkbOptions" "caps:escape"' in kb, kb
+        luks = json.loads(machine.succeed(f"{HL} host get luks"))
+        assert luks[0]["name"] == "luks-fixture" and luks[0]["tpm2"] is True, luks
 
     with subtest("a machine whose carry wrote no locale gets the system's default at its first boot"):
         # A lone LANG=C.UTF-8 is not carried (test_hostlayer.py, test_the_c_locale_is_not_carried_as_a_choice), so
@@ -137,10 +141,6 @@ pkgs.testers.runNixOSTest {
         machine.succeed("umount /tmp/fresh/nix/store")
         print(seeded)
         assert "LANG=en_US.UTF-8" in seeded.splitlines(), seeded
-        kb = machine.succeed("cat /etc/X11/xorg.conf.d/00-keyboard.conf")
-        assert '"XkbLayout" "gb"' in kb and '"XkbOptions" "caps:escape"' in kb, kb
-        luks = json.loads(machine.succeed(f"{HL} host get luks"))
-        assert luks[0]["name"] == "luks-fixture" and luks[0]["tpm2"] is True, luks
 
     with subtest("the old disks: generated nofail mounts, and the boot went on without them"):
         check_mounts(machine)
