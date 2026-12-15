@@ -93,13 +93,14 @@ else ok "an unanswering plymouthd is stopped after ${el}00 ms, exit $rc"; wait "
 
 # g2. the plymouthd that was asked exits while the client waits, and its pid names another process by the time the
 #     5 s are up: that process is not killed. /proc is a fixture here (RIME_PROC), so the "same pid, other process"
-#     case is real rather than left to a pid wrapping around: its comm and start time are rewritten mid-wait.
+#     case is real rather than left to a pid wrapping around. Only the start time is rewritten mid-wait: the new
+#     process is also called plymouthd, so a check of pid and name alone would kill it.
 sleep 300 & victim=$!
 P="$T/proc/$victim"; mkdir -p "$P"; echo "$victim" > "$T/pid"
 printf 'plymouthd\n' > "$P/comm"
 stat_line() { echo "$victim (plymouthd) S 1 $victim $victim 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 $1 0 0"; }
 stat_line 4242 > "$P/stat"
-( sleep 1; printf 'sleep\n' > "$P/comm"; stat_line 9999 > "$P/stat" ) &
+( sleep 1; stat_line 9999 > "$P/stat" ) &
 read -r rc el <<<"$(RIME_TEST_HANG=1 RIME_PROC="$T/proc" run deactivate)"; wait $!
 [ "$rc" = 0 ] || bad "deactivate with an unanswering plymouthd exited $rc"
 kill -0 "$victim" 2>/dev/null && ok "a process that took the unanswering plymouthd's pid is left running" \
