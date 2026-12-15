@@ -929,6 +929,12 @@ jobs:
         if: ${{ !cancelled() }}
         run: ./tests/test-rime-greet-wait-gpu.sh
 
+      # The boot splash handed to the login screen (NixOS today; the script is
+      # shared). In `static` for the same reason (checks.seamless-boot boots it).
+      - name: Boot splash handed to the login screen, never to the text console
+        if: ${{ !cancelled() }}
+        run: ./tests/test-rime-plymouth-handover.sh
+
       # The user-session barrier without network.target and remote-fs.target:
       # the script both editions run on their systemd's unit, and that both
       # run it. In `static` for the same reason (checks.fast-login boots it).
@@ -5089,6 +5095,7 @@ jobs:
             tests/test-rime-fstrim.sh files/system/libexec/rime-fstrim \
             tests/test-rime-writeback.sh \
             tests/test-rime-greet-wait-gpu.sh files/system/libexec/rime-greet-wait-gpu \
+            tests/test-rime-plymouth-handover.sh files/system/libexec/rime-plymouth-handover \
             tests/test-rime-user-sessions-unit.sh files/scripts/rime-user-sessions-unit \
             files/system/libexec/rime-end-sessions \
             tests/test-rime-plymouth-keyboard.sh \

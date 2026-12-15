@@ -2,6 +2,7 @@
 """Build the Origin boot splash themes from the adaptive brand templates (files/branding/ridge).
 
     make-ridge-themes.py <templates dir> <accents.json> <rime-os.script> <font file> <out dir> [image dir prefix]
+                         [frames dir]
 
 Writes <out dir>/rime-os (the default, the mark in Rime Blue) and <out dir>/rime-os-accent-00 .. -23 (the mark in the
 24 hue slots of accents.json: slot n = hue n*15 deg at Rime Blue's lightness and saturation, the buckets
@@ -13,8 +14,15 @@ script can grow the mark outward from its origin and run a wave through it. An a
 the accent (the three body images, bullet, its script's HI_ line and its .plymouth); every neutral image is a
 relative symlink into rime-os, so 24 accents cost the initrd a few KB each.
 
+With a frames dir, also writes <frames dir>/<theme>.png and <theme>-hd.png: the splash's settled frame (every body at
+full colour, the wordmark, on black) on a 4:3 canvas of 1200 and 2400 lines, laid out exactly as rime-os.script lays
+the lockup out on a screen of that height (centred, its middle at 46 % of the height) from the same images. Scaled
+to a screen's height and centred, which is what the login screen does with it (files/desktop/rime-greet/shell.qml,
+sway-greet.conf), it is that screen's splash on any screen at least as wide as 4:3.
+
 Needs resvg on PATH and the Python standard library. Used by nix/pkgs/rime-plymouth.nix (pinned resvg).
 """
+import base64
 import json
 import os
 import re
@@ -24,6 +32,7 @@ import tempfile
 
 TEMPLATES, ACCENTS, SCRIPT, FONT, OUT = (os.path.abspath(a) for a in sys.argv[1:6])
 PREFIX = sys.argv[6] if len(sys.argv) > 6 else "/etc/plymouth/themes"
+FRAMES = os.path.abspath(sys.argv[7]) if len(sys.argv) > 7 else None
 
 FG = "#FAFAFA"               # off-white: the wordmark on charcoal (palette.json off_white)
 # Sizes at the 1200-line reference screen; -hd is drawn for a 2400-line screen (the script scales once).
@@ -90,6 +99,29 @@ def coloured(d, accent):
         resvg(dot(accent, BULLET * k), os.path.join(d, f"bullet{suffix}.png"))
 
 
+def png_size(path):
+    with open(path, "rb") as f:
+        head = f.read(24)
+    assert head[:8] == b"\x89PNG\r\n\x1a\n" and head[12:16] == b"IHDR", path
+    return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
+
+
+def frame(theme_dir, name):
+    """The settled splash as rime-os.script draws it: lx = cx - int(LW/2), ly = int(h*0.46) - int(LH/2)."""
+    for suffix, h in (("", 1200), ("-hd", 2400)):
+        w = h * 4 // 3
+        layers = []
+        for img in ["lockup-base"] + [f"lockup-{b}" for b in BODIES]:
+            p = os.path.realpath(os.path.join(theme_dir, f"{img}{suffix}.png"))
+            lw, lh = png_size(p)
+            x, y = w // 2 - lw // 2, int(h * 0.46) - lh // 2
+            data = base64.b64encode(open(p, "rb").read()).decode()
+            layers.append(f'<image x="{x}" y="{y}" width="{lw}" height="{lh}" href="data:image/png;base64,{data}"/>')
+        svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">'
+               f'<rect width="{w}" height="{h}" fill="#000000"/>' + "".join(layers) + "</svg>")
+        resvg(svg, os.path.join(FRAMES, f"{name}{suffix}.png"))
+
+
 def script_for(hexc, label):
     text = open(SCRIPT).read()
     new, n = re.subn(r"^HI_R = .*$", hi_line(hexc, label), text, count=1, flags=re.M)
@@ -111,6 +143,9 @@ def main():
     open(os.path.join(d, "rime-os.script"), "w").write(script_for(base, "Rime Blue"))
     open(os.path.join(d, "rime-os.plymouth"), "w").write(
         theme_file("rime-os", "Rime OS", "Rime OS boot splash: the Origin mark in Rime Blue"))
+    if FRAMES:
+        os.makedirs(FRAMES, exist_ok=True)
+        frame(d, "rime-os")
 
     for nn, hexc in sorted(acc["slots"].items()):
         name = f"rime-os-accent-{nn}"
@@ -124,6 +159,8 @@ def main():
         open(os.path.join(d, f"{name}.plymouth"), "w").write(theme_file(
             name, f"Rime OS accent {nn}",
             f"Rime OS boot splash, the mark at hue {int(nn) * 15} deg (follows the owner's matugen accent)"))
+        if FRAMES:
+            frame(d, name)
 
 
 if __name__ == "__main__":
