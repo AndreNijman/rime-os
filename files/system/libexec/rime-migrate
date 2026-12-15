@@ -2505,9 +2505,10 @@ def cmd_start(a):
         run(["umount", "-R", os.path.join(RUN_DIR, "target")], check=False)
         undo_boot(bdir, old_custom, had)
         for s in reversed(made):
-            run(["btrfs", "subvolume", "delete", os.path.join(top, s)], check=False)
+            run(["btrfs", "subvolume", "delete", "--commit-after", os.path.join(top, s)], check=False)
         if "relabelled_from" in state:  # None: the filesystem had no label, and gets none back
             run(["btrfs", "filesystem", "label", top, state["relabelled_from"] or ""], check=False)
+            run(["btrfs", "filesystem", "sync", top], check=False)
         unmask_old_side(state)
         state["failed"] = str(e) or type(e).__name__   # a Ctrl-C's text is "": the record names it
         step("rolled back")
@@ -3352,11 +3353,14 @@ def cmd_undo(a):
             rec["undo_boot"] = undo_boot_hook(bdir)
             save()
             for p in targets:
-                run(["btrfs", "subvolume", "delete", os.path.join(top, p)])
+                # committed before the record says so: a delete still in btrfs's open transaction is lost to a
+                # power cut while the fsynced record survives it (measured in a KVM guest, 2026-12-15)
+                run(["btrfs", "subvolume", "delete", "--commit-after", os.path.join(top, p)])
             rec["undo_deleted"] = targets
             save()
             if label_back is not None:
                 run(["btrfs", "filesystem", "label", top, label_back])
+                run(["btrfs", "filesystem", "sync", top])
             left = len(rec.get("old_side_left", []))
             unmask_old_side(rec, start_timers=False)
             if len(rec["old_side_left"]) > left:
@@ -3497,11 +3501,12 @@ def recover_unfinished(rec, steps, fell=False):
         rec["recover_boot"] = undo_boot_hook(bdir)
         save()
         for p in targets:
-            run(["btrfs", "subvolume", "delete", os.path.join(top, p)])
+            run(["btrfs", "subvolume", "delete", "--commit-after", os.path.join(top, p)])   # as in cmd_undo
         rec["recover_deleted"] = targets
         save()
         if label_back is not None:
             run(["btrfs", "filesystem", "label", top, label_back])
+            run(["btrfs", "filesystem", "sync", top])
         left = len(rec.get("old_side_left", []))
         unmask_old_side(rec, start_timers=False)
         if len(rec["old_side_left"]) > left:

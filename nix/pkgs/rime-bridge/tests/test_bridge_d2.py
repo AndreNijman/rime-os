@@ -1185,7 +1185,7 @@ class StartRecord(unittest.TestCase):
         cmds = [c[1] for c in self.calls if c[0] == "run"]
         snap = ("btrfs", "subvolume", "snapshot", "-r", top, os.path.join(top, "@pre-nixos"))
         self.assertIn(snap, cmds)
-        self.assertIn(("btrfs", "subvolume", "delete", os.path.join(top, "@pre-nixos")), cmds)
+        self.assertIn(("btrfs", "subvolume", "delete", "--commit-after", os.path.join(top, "@pre-nixos")), cmds)
         self.assertLess(cmds.index(snap), len(cmds) - 1)
 
     def test_start_carries_the_flatpak_apps_in_the_carry_step(self):
@@ -1845,7 +1845,7 @@ class Undo(unittest.TestCase):
             have = [s for s in self.SUBS if os.path.isdir(os.path.join(self.top, s))]
             out = "".join(f"ID {256 + i} gen 9 top level 5 path {s}\n" for i, s in enumerate(have))
         elif cmd[:3] == ["btrfs", "subvolume", "delete"]:
-            rel = os.path.relpath(cmd[3], self.top)
+            rel = os.path.relpath(cmd[-1], self.top)
             if rel == self.fail_delete:
                 rc = 1
             else:
@@ -1853,7 +1853,7 @@ class Undo(unittest.TestCase):
                 if kids:
                     rc = 1  # btrfs refuses a subvolume that still holds one
                 else:
-                    shutil.rmtree(cmd[3])
+                    shutil.rmtree(cmd[-1])
         elif cmd == self.fail_cmd:
             rc = 1
         elif cmd[:2] == ["systemctl", "start"]:
@@ -1883,7 +1883,7 @@ class Undo(unittest.TestCase):
         return rc, out.getvalue()
 
     def deleted(self):
-        return [os.path.relpath(c[3], self.top) for c in self.calls if c[:3] == ["btrfs", "subvolume", "delete"]]
+        return [os.path.relpath(c[-1], self.top) for c in self.calls if c[:3] == ["btrfs", "subvolume", "delete"]]
 
     def assert_untouched(self):
         self.assertEqual(self.record(), self.rec)
@@ -1926,8 +1926,10 @@ class Undo(unittest.TestCase):
         self.assertFalse(os.path.lexists(os.path.join(self.top, "boot/rime")))
         self.assertTrue(os.path.isdir(os.path.join(self.top, "boot/loader")))
         self.assertEqual(pathlib.Path(self.top, "boot/grub2/grub.cfg").read_text(), "ostree's\n")
-        # label, masks, timers
+        # label (committed before the record says rolled back), masks, timers
         self.assertIn(["btrfs", "filesystem", "label", self.top, "apex-root"], self.calls)
+        lab = self.calls.index(["btrfs", "filesystem", "label", self.top, "apex-root"])
+        self.assertEqual(self.calls[lab + 1], ["btrfs", "filesystem", "sync", self.top])
         for u in self.masked:
             self.assertFalse(os.path.lexists(os.path.join(B.SYSTEMD_ETC, u)), u)
         for u in B.OLD_SIDE_TIMERS:
@@ -2454,6 +2456,12 @@ class Fallback(unittest.TestCase):
         self.assertFalse(os.path.lexists(os.path.join(self.g, "rime-nixos.cfg")))
         for sub in ("@nixos", "@nix", "@home", "@pre-nixos"):
             self.assertFalse(os.path.exists(os.path.join(self.top, sub)), sub)
+        # every delete is committed before the record says so: a power cut after the fsynced record must not bring
+        # a subvolume back (a KVM guest did, 2026-12-15)
+        deletes = [c for c in self.calls if c[:3] == ["btrfs", "subvolume", "delete"]]
+        self.assertGreaterEqual(len(deletes), 4)
+        for c in deletes:
+            self.assertEqual(c[3], "--commit-after", c)
         # from the recover unit the timers are queued, never waited for (it is ordered before them)
         self.assertIn(["systemctl", "start", "--no-block", "rime-update-check.timer"], self.calls)
         self.assertNotIn(["systemctl", "start", "rime-update-check.timer"], self.calls)
