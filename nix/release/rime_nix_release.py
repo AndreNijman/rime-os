@@ -2820,12 +2820,39 @@ def live_channels(reg, a, signers):
     return cur_doc, offered, entry_releases
 
 
+def channel_moved(channel, then, now):
+    """None when `channel` offers the same entry in `now` (the live channel document, re-read and verified) as in
+    `then` (the one this publish read when it started, which its older-source guard, release ID, `previous` and deltas
+    were all decided against), and `now` is not an older document; else why not."""
+    entry = lambda d: next((e for e in (d or {}).get("channels", []) if e["channel"] == channel), None)
+    if then is not None and (now is None or int(now["serial"]) < int(then["serial"])):
+        return (f"the live channel document is serial {now['serial'] if now else 'none'}, older than serial "
+                f"{then['serial']} this run read when it started")
+    a, b = entry(then), entry(now)
+    if (a or {}).get("digest") != (b or {}).get("digest"):
+        was = f"{a['release']} ({a['digest']})" if a else "nothing"
+        is_ = f"{b.get('release')} ({b['digest']})" if b else "nothing"
+        return f"{channel} offered {was} when this run started and offers {is_} now"
+    return None
+
+
 def offer(a, reg, signers, cur_doc, entry_releases, tag, digest, release, status):
-    """The last step of a publish: the channel document offers the verified manifest `digest` on a.channel."""
+    """The last step of a publish: the channel document offers the verified manifest `digest` on a.channel.
+    The ordering guard: the live document is read and verified again here, just before the push, and the channel
+    must still offer what it offered when this run started. Another writer may have moved it since (a newer run's
+    publish, a promote): then this run's release, decided against the old entry, is not offered, and nothing is
+    overwritten. A change to another channel, or a refresh, is carried forward from the live document: the new
+    document is the live one's serial + 1, never an older document's."""
     out = a.out
-    doc = next_channels(cur_doc, a.repo, time.time(), set_entry={
+    live_doc, _, live_releases = live_channels(reg, a, signers)
+    why = channel_moved(a.channel, cur_doc, live_doc)
+    if why:
+        raise Refused(f"{why}: another writer moved it while this run was publishing, so {release} ({tag}) is not "
+                      f"offered and the channel document is left as it is. The manifest stays published; a newer "
+                      f"commit is released by its own run")
+    doc = next_channels(live_doc, a.repo, time.time(), set_entry={
         "channel": a.channel, "digest": digest, "release": release, "percent": a.percent, "halt": False},
-        entry_releases=entry_releases)
+        entry_releases={**entry_releases, **live_releases})
     dpay = canonical(doc)
     ddir = os.path.join(out, "channels-oci")
     ddigest = pack(dpay, MEDIA_CHANNELS, ddir, {"org.rimeos.product": "nixos",

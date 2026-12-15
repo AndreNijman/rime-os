@@ -253,6 +253,13 @@ open("mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))
             code = str(e)"
   mutant "the live tag moves before the signature" \
     'got = reg.push(src_dir, PENDING_PREFIX + tag)' 'got = reg.push(src_dir, tag)'
+  # the ordering guard: the channel document is read again just before the push (rime_nix_release.offer)
+  mutant "an older run offers after a newer one moved the channel" \
+    '    why = channel_moved(a.channel, cur_doc, live_doc)' '    why = None'
+  mutant "the channel document written from the one read at the start" \
+    '    doc = next_channels(live_doc, a.repo' '    doc = next_channels(cur_doc, a.repo'
+  mutant "an offer over an older live document" \
+    '    if then is not None and (now is None or int(now["serial"]) < int(then["serial"])):' '    if False:'
   mutant "a re-run offers a manifest without every variant" \
     '    refuse_incomplete({"variants": {n: {"toplevel": m["paths"][v["toplevel"]]["path"]}' \
     '    ({"variants": {n: {"toplevel": m["paths"][v["toplevel"]]["path"]}'

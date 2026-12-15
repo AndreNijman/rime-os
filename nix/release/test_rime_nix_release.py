@@ -1854,6 +1854,72 @@ class PublishResume(unittest.TestCase):
             r.cmd_publish(self.a)
         self.assertEqual(self.pushed, [])
 
+    def moved_mid_publish(self, move):
+        """cmd_publish with `move` run right after publish's first read of the channel document: another writer
+        (a newer run's publish, a promote, a refresh) changes it while this run fills the cache."""
+        orig, calls = r.live_channels, []
+
+        def live(reg, a, signers):
+            got = orig(reg, a, signers)
+            if not calls:
+                calls.append(1)
+                move()
+            return got
+        r.live_channels = live
+        try:
+            return r.cmd_publish(self.a)
+        finally:
+            r.live_channels = orig
+
+    def test_an_older_run_never_offers_after_a_newer_one_moved_the_channel(self):
+        """The ordering guard: this run read edge = 2026.12.13 when it started; a newer run published 2026.12.15 on
+        edge meanwhile. Offering this run's 2026.12.14 now would move edge back: refused, nothing pushed."""
+        older = self.put("sha-old", self.manifest("2026.12.13", ["plain", "plain-gaming"]))
+        self.channels(older, "2026.12.13")
+        self.put(self.TAG, self.manifest("2026.12.14", ["plain", "plain-gaming"]))
+        newer = {}
+
+        def newer_run_publishes():
+            newer["digest"] = self.put("sha-newer", self.manifest("2026.12.15", ["plain", "plain-gaming"]))
+            newer["doc"] = self.channels(newer["digest"], "2026.12.15")
+        with self.assertRaisesRegex(r.Refused, r"edge offered 2026\.12\.13 .* and offers 2026\.12\.15 .* now"):
+            self.moved_mid_publish(newer_run_publishes)
+        self.assertEqual(self.pushed, [])
+        self.assertEqual(self.objects[r.CHANNELS_TAG][0], newer["doc"])
+
+    def test_an_offer_is_refused_over_an_older_live_document(self):
+        """The live document went BACK to an older serial (an old signed document pushed again) with edge unchanged:
+        writing serial + 1 of it would reuse a serial clients already saw. Refused, nothing pushed."""
+        older = self.put("sha-old", self.manifest("2026.12.13", ["plain", "plain-gaming"]))
+        self.channels(older, "2026.12.13")
+        self.put(self.TAG, self.manifest("2026.12.14", ["plain", "plain-gaming"]))
+        start = json.loads(self.objects[r.CHANNELS_TAG][1])
+
+        def replay():
+            self.put(r.CHANNELS_TAG, dict(start, serial=start["serial"] - 1))
+        with self.assertRaisesRegex(r.Refused, "older than serial"):
+            self.moved_mid_publish(replay)
+        self.assertEqual(self.pushed, [])
+
+    def test_an_offer_carries_forward_what_another_writer_changed_on_another_channel(self):
+        """A promote of beta while this run published: the new document is the LIVE one's serial + 1 and keeps
+        beta; edge, which nobody moved, gets this release."""
+        older = self.put("sha-old", self.manifest("2026.12.13", ["plain", "plain-gaming"]))
+        self.channels(older, "2026.12.13")
+        d = self.put(self.TAG, self.manifest("2026.12.14", ["plain", "plain-gaming"]))
+        live = {}
+
+        def promote_beta():
+            cur = json.loads(self.objects[r.CHANNELS_TAG][1])
+            doc = r.next_channels(cur, self.a.repo, time.time(), set_entry={
+                "channel": "beta", "digest": older, "release": "2026.12.13"})
+            live["serial"] = doc["serial"]
+            self.put(r.CHANNELS_TAG, doc)
+        self.assertEqual(self.moved_mid_publish(promote_beta), 0)
+        doc = json.loads(self.objects[r.CHANNELS_TAG][1])
+        self.assertEqual(doc["serial"], live["serial"] + 1)
+        self.assertEqual(sorted((e["channel"], e["digest"]) for e in doc["channels"]), [("beta", older), ("edge", d)])
+
     def test_a_halted_channel_is_not_lifted_by_a_re_run(self):
         older = self.put("sha-old", self.manifest("2026.12.13", ["plain", "plain-gaming"]))
         doc = r.next_channels(None, self.a.repo, time.time(), set_entry={
