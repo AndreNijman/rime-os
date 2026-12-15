@@ -54,6 +54,8 @@ sunset.sh made (today's published bootc image + this tree's layer with the autom
             rime-luks-enroll adds the recovery key and a TPM2 slot bound to PCR 7, /etc/crypttab and the kernel
             arguments get tpm2-device=auto as the installer writes them, and from the next start on NO start may ask
             for the passphrase: not bootc's, not NixOS's after the move, not the old system's from the menu.
+            With sb-off the slot is bound under Secure Boot (rime-luks-enroll binds none with it off), then Secure
+            Boot is turned off in the firmware with its keys kept: PCR 7 changes, and every later start asks.
   sb-off    `move`'s first half with Secure Boot off (the move only; payload downloaded again).
   sb-off-after  `after-move` on the disk the last `sb-off` left, Secure Boot still off.
   console-probe  (--kind=L) `move`'s bootc half, then two NixOS starts that differ only in the order of console=:
@@ -240,6 +242,25 @@ def tpm_bind(a, vm):
     a.tpm_bound = True
     vm = VM(a, "bootc-tpm", vm.w)
     bootc_up(a, vm)
+    if not a.sb:
+        # the owner turns Secure Boot off in the firmware (keys kept): the slot stays, PCR 7 changes, and every start
+        # from here on asks for the passphrase
+        record(vm, "sb-state-bound", SB_STATE + "; mokutil --sb-state", ok=False)
+        D.poweroff(vm)
+        r = subprocess.run(["virt-fw-vars", "--input", os.path.join(vm.w, "vars.fd"), "--output",
+                            os.path.join(vm.w, "vars.fd"), "--set-false", "SecureBootEnable"],
+                           capture_output=True, text=True)
+        say(f"[sb-off] SecureBootEnable off in the firmware (virt-fw-vars exit {r.returncode})")
+        if r.returncode != 0:
+            raise Timeout(f"[sb-off] virt-fw-vars failed: {r.stderr[-400:]}")
+        a.tpm_bound = False
+        vm = VM(a, "bootc-sb-off", vm.w)
+        out = bootc_up(a, vm)
+        if "SecureBoot efivar=1" in out:
+            raise Timeout("[sb-off] Secure Boot is still on")
+        rc, dump = record(vm, "tpm-slot-kept", f"cryptsetup luksDump /dev/disk/by-uuid/{LUKS_UUID} | grep -cE"
+                          " 'systemd-tpm2'", ok=False)
+        say("[sb-off] Secure Boot off after the binding: the passphrase was asked, and the TPM slot is still there")
     return vm
 
 
@@ -1262,12 +1283,17 @@ def main():
     if a.mutant and (a.kind != "A" or a.scenario != "first-boot-fails"):
         ap.error("--mutant is first-boot-fails on topology A")
     a.suffix = ("-L" if a.kind == "L" else "") + ("-tpm" if a.tpm else "")
-    a.tpm_bound = a.tpm and a.scenario in ("after-move", "sb-off-after")   # resumes a disk whose slot is bound
+    # resumes a disk whose slot is bound (with Secure Boot off, a slot that no longer opens)
+    a.tpm_bound = a.tpm and a.scenario == "after-move"
     a.vm_extra = lambda vm: swtpm(a, vm)
     a.payload, a.no_backup, a.nic = None, True, "user,model=virtio-net-pci"
     a.mem = 4096   # the build host runs other VMs and builds: 4 GB and 4 vCPUs per guest, one guest at a time
     a.sb = a.scenario not in ("sb-off", "sb-off-after")
-    a.vars = os.path.join(a.lab, "fw", "vars-sb-sunset.fd") if a.sb else "/ovmf/vars-sb-off.fd"
+    # Secure Boot off: no keys at all (setup mode). With --tpm, rime-luks-enroll binds no slot while Secure Boot is
+    # off or in setup mode (declined reason=secure-boot-off; measured 2026-12-16), so a TPM-bound machine with Secure
+    # Boot off is one whose owner turned it off after the binding: the slot is bound under Secure Boot, then the
+    # firmware's SecureBootEnable goes off with the keys kept (tpm_bind), and PCR 7 no longer matches the slot
+    a.vars = (os.path.join(a.lab, "fw", "vars-sb-sunset.fd") if a.sb or a.tpm else "/ovmf/vars-sb-off.fd")
     a.work = None
     os.makedirs(a.logs, exist_ok=True)
     say(f"sunset {a.scenario}: Secure Boot {'ON (Rime MOK only)' if a.sb else 'OFF'}, network on, disk {a.kind}"
