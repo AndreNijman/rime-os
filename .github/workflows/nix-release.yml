@@ -298,13 +298,11 @@ jobs:
             exit 1
           fi
 
-      # Hosted ubuntu-24.04 had 114 GB free after this step (run 49252810996, 2026-12-14); the free space is printed so
-      # a full disk is told apart from a failure.
-      - name: Free disk for the closure
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
-            /usr/local/.ghcup /usr/share/swift /usr/local/share/boost
-          df -h / "$RUNNER_TEMP" | tee -a "$GITHUB_STEP_SUMMARY"
+      # Hosted ubuntu-24.04 had 114 GB free after the removal (run 49252810996, 2026-12-14). It runs in the background
+      # (nix/release/free-disk.sh) and the build step waits for it before its first big build; the free space is
+      # printed then, so a full disk is told apart from a failure.
+      - name: Free disk for the closure (in the background, waited for before the shared builds)
+        run: nix/release/free-disk.sh start
 
       # Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor; rimed's checkPhase runs its tests under
       # bubblewrap inside the Nix build sandbox (nix.yml has the same step). A throwaway hosted VM.
@@ -352,6 +350,7 @@ jobs:
           mapfile -t tops < <(python3 -c 'import json,sys; [print(d + "^*") for d in json.load(open(sys.argv[1])).values()]' "$t/drvs.json")
           python3 nix/release/cache_gate.py retry --ensure -- nix build --dry-run "${tops[@]}" 2> "$t/dry-run.txt"
           "$t/tool/bin/rime-nix-release" shared --drvs "$t/drvs.json" --dry-run "$t/dry-run.txt" --out "$t/rime-release-shared.txt"
+          nix/release/free-disk.sh wait | tee -a "$GITHUB_STEP_SUMMARY"
           mapfile -t rime_release_shared < "$t/rime-release-shared.txt"
           : > "$t/shared-outs.txt"
           if [ "${#rime_release_shared[@]}" -gt 0 ]; then
@@ -407,11 +406,10 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Free disk for the closure
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
-            /usr/local/.ghcup /usr/share/swift /usr/local/share/boost
-          df -h / "$RUNNER_TEMP"
+      # In the background (nix/release/free-disk.sh): the Nix install, the base stage's download and its signing run
+      # meanwhile, and the build waits for it.
+      - name: Free disk for the closure (in the background, waited for before the build)
+        run: nix/release/free-disk.sh start
       - name: Allow user namespaces (rimed's tests, when a leg builds it)
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       # Rime's cache through the gate, as the base job (see there).
@@ -452,6 +450,9 @@ jobs:
             | sudo tee -a /etc/nix/nix.conf
           sudo systemctl restart nix-daemon.service
           nix config show substituters
+
+      - name: Wait for the free disk
+        run: nix/release/free-disk.sh wait
 
       - name: Build this variant's toplevel
         env:
@@ -756,11 +757,10 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Free disk for the stage and the delta bases
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
-            /usr/local/.ghcup /usr/share/swift /usr/local/share/boost
-          df -h / "$RUNNER_TEMP"
+      # In the background (nix/release/free-disk.sh): the downloads and the merge run meanwhile; the deltas, which need
+      # ~25 GB for the delta bases, wait for it.
+      - name: Free disk for the delta bases (in the background, waited for before the deltas)
+        run: nix/release/free-disk.sh start
       # Rime's cache through the gate, as the base job (see there): the delta bases are the previous release's paths.
       - name: Rime's cache gate for the delta bases
         run: python3 nix/release/cache_gate.py ensure
@@ -802,6 +802,9 @@ jobs:
           "$t/tool/bin/rime-nix-release" check-stage --artifact "$t/artifact" --plan "$t/plan"
           rm -rf "$t/parts"
           du -sh "$t/artifact" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Wait for the free disk
+        run: nix/release/free-disk.sh wait
 
       - uses: sigstore/cosign-installer@d58896d6a1865668819e1d91763c7751a165e159 # v3.9.2
         with:

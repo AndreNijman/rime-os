@@ -11,7 +11,8 @@ in
 pkgs.runCommand "rime-release-unit"
 {
   # git: SourceAncestry builds real histories (publish's older-source guard)
-  nativeBuildInputs = [ py pkgs.openssl pkgs.actionlint pkgs.shellcheck pkgs.gnugrep pkgs.zstd pkgs.git ];
+  # util-linux: setsid, for free-disk.sh
+  nativeBuildInputs = [ py pkgs.openssl pkgs.actionlint pkgs.shellcheck pkgs.gnugrep pkgs.zstd pkgs.git pkgs.util-linux ];
   plan = release.rime-release-plan;
   nextReleaseId = "${release.rime-nix-release}/libexec/rime-nix-release/next-release-id";
 } ''
@@ -677,7 +678,29 @@ PY
   (cd repo && actionlint .github/workflows/nix-release.yml 2>&1 | grep -E 'shellcheck' || true)
 
   echo "== shellcheck"
-  shellcheck -s bash rel/standin.sh rel/crosscheck-rime-trust.sh rel/mint-test-signing.sh
+  shellcheck -s bash rel/standin.sh rel/crosscheck-rime-trust.sh rel/mint-test-signing.sh rel/free-disk.sh \
+    rel/test-free-disk.sh
+
+  echo "== free-disk.sh (stub sudo and rm on PATH: nothing is removed), and mutants the test must kill"
+  bash rel/test-free-disk.sh rel/free-disk.sh
+  fmutant() {
+    local name="$1" old="$2" new="$3"
+    OLD="$old" NEW="$new" python3 -c '
+import os, sys
+s = open("rel/free-disk.sh").read()
+if os.environ["OLD"] not in s:
+    sys.exit("pattern not found")
+open("fd-mutant.sh", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))' \
+      || { echo "FAIL: free-disk mutant $name: pattern not found"; exit 1; }
+    if bash rel/test-free-disk.sh fd-mutant.sh >/dev/null 2>&1; then
+      echo "FAIL: free-disk mutant '$name' survived"; exit 1
+    fi
+    echo "killed: $name"
+  }
+  fmutant "a failed removal passes" 'if [ "$rc" != 0 ]; then' 'if false; then'
+  fmutant "start waits for the removal" '< /dev/null > "$state/log" 2>&1 &' '< /dev/null > "$state/log" 2>&1'
+  fmutant "wait without a time limit" '[ $((SECONDS - t0)) -lt "$limit" ] ||' 'true ||'
+  fmutant "a sudo that cannot run leaves no status" '|| rc=$?;' '|| exit;'
 
   echo "== the release plan for the real variants"
   python3 - "$plan" <<'PY'
