@@ -130,7 +130,7 @@ clear_console_framebuffers() {
             log "/dev/$n: no size to clear (stride '$stride', virtual size '$size'); left as it is"
             continue
         fi
-        dd if=/dev/zero of="$DEV/$n" bs="$stride" count="$rows" conv=notrunc status=none 2>/dev/null \
+        dd if=/dev/zero of="$DEV/$n" bs="$stride" count="$rows" conv=notrunc,nocreat status=none 2>/dev/null \
             || log "/dev/$n could not be cleared; the splash's frame may show when a compositor exits"
     done
 }

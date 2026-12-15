@@ -186,6 +186,15 @@ if grep -q 'keeping its last frame\|let go of the display' "$T/out"; then bad "a
 else ok "a stopped plymouthd is logged as stopped, not as a kept frame"; fi
 grep -q 'stopping it' "$T/out" && ok "...and the log says it was stopped" || bad "no stop logged: $(cat "$T/out")"
 
+# g6. every override the helper reads is one it drops under PAM and as root: a new one added without that would let
+#     the greeter's uid steer a root-run helper (g5 shows it for RIME_PROC; this holds the list complete).
+read_vars="$(grep -o '\${RIME_[A-Z_]*:-' "$S" | tr -d '${:-' | sort -u | tr '\n' ' ')"
+dropped="$(grep -m1 '^    unset RIME_' "$S")"
+missing=""
+for v in $read_vars; do case " $dropped " in *" $v "*) ;; *) missing="$missing $v" ;; esac; done
+[ -n "$read_vars" ] && [ -z "$missing" ] && ok "every fixture override is dropped under PAM and as root ($(echo $read_vars | wc -w) names)" \
+                                         || bad "overrides read but not dropped:$missing (read: $read_vars)"
+
 # g4. forget: a "drawn" marker an earlier login screen left is removed before greetd starts the next one, so quit waits
 #     for this start's login screen instead of ending the splash on the old marker (greetd's ExecStartPre runs it).
 start_daemon
