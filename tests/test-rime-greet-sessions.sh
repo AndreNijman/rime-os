@@ -244,6 +244,39 @@ else
         "$(printf '%s' "$offenders" | tr '\n' ' ')"
 fi
 
+# The logo beside each name: the entry's Icon=, the fifth field the enumeration
+# prints, an absolute path the greeter loads as it is.
+icon_of() { printf '%s\n' "$out" | awk -F'\t' -v id="$1" '$1 == id { print $5 }'; }
+is "niri's logo reaches the picker" "/usr/share/rime-greet/session-icons/niri.svg" "$(icon_of niri)"
+is "labwc's logo reaches the picker" "/usr/share/rime-greet/session-icons/labwc.svg" "$(icon_of rime-labwc)"
+for f in niri hyprland labwc; do
+    if [ -s "$ROOT/files/desktop/rime-greet/session-icons/$f.svg" ] \
+       && head -c 4096 "$ROOT/files/desktop/rime-greet/session-icons/$f.svg" | pipe_has '<svg'; then
+        ok "the vendored $f logo is an SVG in the greeter's tree"
+    else
+        bad "the vendored $f logo is an SVG in the greeter's tree" "files/desktop/rime-greet/session-icons/$f.svg"
+    fi
+done
+# Containerfile.base gives the upstream hyprland entry its logo: the rule is
+# lifted out and run on the staged entry, like the Name= pin in §2.
+ICONRULE="$(grep -oE "printf 'Icon=/usr/share/rime-greet/session-icons/hyprland\.svg\\\\n' >> /usr/share/wayland-sessions/hyprland\.desktop" "$CF_BASE" | head -n1)"
+if [ -n "$ICONRULE" ]; then
+    sh -c "${ICONRULE//\/usr\/share\/wayland-sessions/$STAGE}"
+    is "Containerfile.base's Icon= rule gives the hyprland entry Hyprland's logo" \
+       "/usr/share/rime-greet/session-icons/hyprland.svg" "$(sed -n 's/^Icon=//p' "$STAGE/hyprland.desktop" | head -n1)"
+    out="$(run_enum "")"
+else
+    bad "Containerfile.base's Icon= rule gives the hyprland entry Hyprland's logo" "no rule found"
+fi
+is "…and the enumeration hands it to the picker" "/usr/share/rime-greet/session-icons/hyprland.svg" "$(icon_of hyprland)"
+# The greeter keeps the path only when it is absolute: a theme icon name would
+# need a lookup it does not do, and gets the generic icon instead.
+if grep -F 'if (icon.charAt(0) !== "/") icon = ""' "$GREETER" >/dev/null; then
+    ok "the greeter takes Icon= only as an absolute path"
+else
+    bad "the greeter takes Icon= only as an absolute path" "the guard in _addSession is gone"
+fi
+
 # ids are the load-bearing half and must NOT have moved with the wording.
 ids="$(printf '%s\n' "$out" | awk -F'\t' '{ print $1 }' | sort | tr '\n' ' ')"
 # (Sorted: since the rename rime-labwc sorts after the others.)

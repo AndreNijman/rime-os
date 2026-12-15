@@ -121,6 +121,7 @@ let
       Name=Hyprland
       Comment=Windows tile themselves and reflow as you open and close them
       Exec=${hyprlandSession}
+      Icon=${rimeGreet}/share/rime-greet/session-icons/hyprland.svg
       Type=Application
       DesktopNames=Hyprland
       Keywords=tiling;wayland;compositor;
@@ -136,6 +137,20 @@ let
       grep -qx 'Exec=${niriSession}' $d/niri.desktop
       grep -qx 'Exec=${labwcSession}' $d/rime-labwc.desktop
       grep -qx 'Exec=${safeGraphicsSession}' $d/rime-safe-graphics.desktop
+      # The logos the login screen draws beside the names (files/desktop/rime-greet/session-icons/README.md): the
+      # vendored ones from the greeter's own tree, labwc's from the labwc package (Fedora's ships none, so the bootc
+      # image uses the greeter tree's copy). Store paths, so the file the greeter loads is the one this build
+      # checked. Safe Graphics has none (the picker's generic icon).
+      sed -i 's|^Icon=/usr/share/rime-greet/|Icon=${rimeGreet}/share/rime-greet/|' $d/niri.desktop
+      sed -i 's|^Icon=/usr/share/rime-greet/session-icons/labwc.svg$|Icon=${pkgs.labwc}/share/icons/hicolor/scalable/apps/labwc.svg|' \
+        $d/rime-labwc.desktop
+      for f in hyprland niri rime-labwc; do
+        icon=$(sed -n 's/^Icon=//p' $d/$f.desktop)
+        case "$icon" in /nix/store/*.svg) ;; *) echo "$f.desktop: Icon=$icon is not a store path" >&2; exit 1 ;; esac
+        [ -s "$icon" ] || { echo "$f.desktop: $icon is missing or empty" >&2; exit 1; }
+        grep -q '<svg' "$icon"
+      done
+      if grep -q '^Icon=' $d/rime-safe-graphics.desktop; then exit 1; fi
       # One word per Exec (see rimeSessionWrapper).
       if grep -E '^Exec=.*[[:space:]]' $d/*.desktop; then exit 1; fi
       # Each session under its project's name (tests/test-rime-greet-sessions.sh), never a retired style name.

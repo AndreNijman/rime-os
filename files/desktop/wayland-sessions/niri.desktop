@@ -6,6 +6,10 @@ Comment=Windows sit side by side in one endless strip you scroll
 # only the wording changed. The file name
 # (the session id a machine's last-session remembers) and `DesktopNames=niri`
 # (an id niri-portals.conf keys off, asserted by CI) did not.
+# `Icon=` is niri's logo, drawn to the left of the name. An absolute path: the
+# greeter loads the file as it is, it does not look names up in a theme.
+# session-icons/README.md says where the file comes from and under what terms.
+Icon=/usr/share/rime-greet/session-icons/niri.svg
 # `niri --session` also imports the environment into the systemd user manager
 # and D-Bus (the supported way to start a niri session), matching how the
 # greeter execs it: rime-greet runs the Exec line via `sh -lc "<Exec>"`.

@@ -6,6 +6,11 @@ Comment=Traditional overlapping windows you drag, resize and stack
 # wording changed. The file name and `DesktopNames=` are ids and are load-bearing:
 # last-session remembers the file name, and tests/test-rime-greet-sessions.sh
 # fails if either moves.
+# `Icon=` is labwc's own logo, drawn to the left of the name. Fedora's labwc
+# package ships no logo, so the greeter's tree carries labwc's file
+# (files/desktop/rime-greet/session-icons/README.md). On NixOS the labwc
+# package does ship it, and nix/modules/desktop.nix points `Icon=` there.
+Icon=/usr/share/rime-greet/session-icons/labwc.svg
 # Deliberately NOT `labwc -C /usr/share/rime/labwc`: the config is seeded into
 # ~/.config/labwc by rime-shell-firstrun so it is the user's own file and stays
 # editable, exactly as the Hyprland and niri sessions work. Bare `labwc` reads

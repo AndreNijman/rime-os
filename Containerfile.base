@@ -3616,7 +3616,16 @@ RUN set -eux; \
     # The directory-wide sweep for the retired wording lives in
     # Containerfile.rime, at the one point in the build where every session
     # entry is present (rime-labwc lands below, rime-gaming a tier up).
-    grep -q '^Name=Hyprland$' /usr/share/wayland-sessions/hyprland.desktop
+    grep -q '^Name=Hyprland$' /usr/share/wayland-sessions/hyprland.desktop; \
+    # The logo the picker draws beside the name: Hyprland's, vendored in the
+    # greeter's tree (files/desktop/rime-greet/session-icons, COPY below), as an
+    # absolute path because the greeter does no icon-theme lookup.
+    if grep -q '^Icon=' /usr/share/wayland-sessions/hyprland.desktop; then \
+        sed -i 's|^Icon=.*|Icon=/usr/share/rime-greet/session-icons/hyprland.svg|' /usr/share/wayland-sessions/hyprland.desktop; \
+    else \
+        printf 'Icon=/usr/share/rime-greet/session-icons/hyprland.svg\n' >> /usr/share/wayland-sessions/hyprland.desktop; \
+    fi; \
+    grep -qx 'Icon=/usr/share/rime-greet/session-icons/hyprland.svg' /usr/share/wayland-sessions/hyprland.desktop
 
 # labwc as a THIRD user session, offered alongside Hyprland and niri.
 #
@@ -4177,7 +4186,23 @@ RUN set -eux; \
     if cmp -s /etc/greetd/config.toml \
              /usr/share/rime/shared-machine/greetd-kiosk.toml \
         ; then echo "FATAL: the shipped greetd config IS the shared-machine kiosk recipe"; exit 1; fi; \
-    echo "login config: no auto-login, and not the kiosk recipe"
+    echo "login config: no auto-login, and not the kiosk recipe"; \
+    : 'Every logo a session entry names is here, now that the greeter tree'; \
+    : 'is: a missing one would quietly become the generic icon at login.'; \
+    : 'The greeter takes Icon= only as an absolute path, so a theme name is'; \
+    : 'refused too. Rime Safe Graphics has no Icon= on purpose.'; \
+    n=0; \
+    for f in /usr/share/wayland-sessions/hyprland.desktop \
+             /usr/share/wayland-sessions/niri.desktop \
+             /usr/share/wayland-sessions/rime-labwc.desktop; do \
+        icon="$(sed -n 's/^Icon=//p' "$f" | head -n1)"; \
+        case "$icon" in /*.svg) ;; *) echo "FATAL: $f names no logo file (Icon=$icon)"; exit 1 ;; esac; \
+        if ! { test -s "$icon" && head -c 4096 "$icon" | grep -q '<svg'; }; then \
+            echo "FATAL: $f names $icon, which is not an SVG in the image"; exit 1; fi; \
+        n=$((n + 1)); \
+    done; \
+    [ "$n" -eq 3 ]; \
+    echo "session logos: $n entries name an SVG that is in the image"
 
 # ── The login unlocks the keyring ──────────────────────────────────────────
 # Fedora's greetd PAM file already asks for pam_gnome_keyring.so in its auth

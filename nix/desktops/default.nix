@@ -39,11 +39,49 @@ let
       grep -qx 'DesktopNames=COSMIC' $out/share/wayland-sessions/cosmic.desktop
     '';
 
+  # A desktop's session file gets the logo the login screen draws beside its name: the file is copied into the session
+  # package and named by Icon= (an absolute path; the greeter does no icon-theme lookup). Only the logo is copied,
+  # never a reference to the package it came from, so a machine without the desktop carries neither. The entry must
+  # have one group, so the appended Icon= lands in [Desktop Entry]. files/desktop/rime-greet/session-icons/README.md
+  # lists the sources and licences. `logo` is a shell command printing the SVG.
+  withSessionIcon = id: logo: ''
+    f=$out/share/wayland-sessions/${id}.desktop
+    [ "$(grep -c '^\[' $f)" = 1 ]
+    grep -qx '\[Desktop Entry\]' $f
+    if grep -q '^Icon=' $f; then echo "${id}.desktop already has an Icon=" >&2; exit 1; fi
+    mkdir -p $out/share/rime-greet/session-icons
+    ${logo} > $out/share/rime-greet/session-icons/${id}.svg
+    grep -q '<svg' $out/share/rime-greet/session-icons/${id}.svg
+    if grep -q /nix/store $out/share/rime-greet/session-icons/${id}.svg; then exit 1; fi
+    sed -i "\$a Icon=$out/share/rime-greet/session-icons/${id}.svg" $f
+    grep -qx "Icon=$out/share/rime-greet/session-icons/${id}.svg" $f
+  '';
+
+  # GNOME's entry as GNOME ships it, with GNOME's foot beside it: Adwaita's symbolic start-here icon, a single-colour
+  # glyph drawn in Adwaita's dark grey for light backgrounds, filled white instead (the foot's colour in GNOME's logo
+  # for dark backgrounds, gnome-control-center's gnome-logo-text-dark.svg). The build fails if the icon ever uses any
+  # other colour, or a class or style a theme would colour, so the swap cannot leave part of it dark.
+  gnomeSession =
+    pkgs:
+    let
+      foot = "${pkgs.adwaita-icon-theme}/share/icons/Adwaita/symbolic/places/start-here-symbolic.svg";
+    in
+    pkgs.runCommand "rime-gnome-session" { passthru.providedSessions = [ "gnome" ]; } (''
+      mkdir -p $out/share/wayland-sessions
+      cp ${pkgs.gnome-session.sessions}/share/wayland-sessions/gnome.desktop $out/share/wayland-sessions/gnome.desktop
+      chmod u+w $out/share/wayland-sessions/gnome.desktop
+      grep -qx 'Name=GNOME' $out/share/wayland-sessions/gnome.desktop
+      [ "$(grep -o 'fill="[^"]*"' ${foot} | sort -u)" = 'fill="#2e3436"' ]
+      if grep -qE 'fill:|class=|style=|stroke' ${foot}; then echo "${foot} is no longer one flat colour" >&2; exit 1; fi
+    '' + withSessionIcon "gnome" "sed 's|fill=\"#2e3436\"|fill=\"#ffffff\"|g' ${foot}");
+
   # Plasma's session file under the name the login screen shows, "KDE Plasma" (Plasma ships "Plasma (Wayland)"), and
-  # without the translations of that wording (Name[xx]=); everything else in it as Plasma ships it.
+  # without the translations of that wording (Name[xx]=); everything else in it as Plasma ships it. Its logo is
+  # Breeze Dark's Plasma mark at 32 px, the size Breeze draws for small icons: the chevron and dots in one light
+  # colour, heavier than the 64 px artwork, whose coloured dots shrink to a pixel or two at the picker's size.
   plasmaSession =
     pkgs:
-    pkgs.runCommand "rime-plasma-session" { passthru.providedSessions = [ "plasma" ]; } ''
+    pkgs.runCommand "rime-plasma-session" { passthru.providedSessions = [ "plasma" ]; } (''
       src=${pkgs.kdePackages.plasma-workspace.sessions}/share/wayland-sessions/plasma.desktop
       [ "$(grep -c '^Name=' $src)" = 1 ]
       mkdir -p $out/share/wayland-sessions
@@ -51,7 +89,8 @@ let
       grep -qx 'Name=KDE Plasma' $out/share/wayland-sessions/plasma.desktop
       grep -qx 'DesktopNames=KDE' $out/share/wayland-sessions/plasma.desktop
       grep -q '^Exec=.*/bin/startplasma-wayland$' $out/share/wayland-sessions/plasma.desktop
-    '';
+    '' + withSessionIcon "plasma"
+      "cat ${pkgs.kdePackages.breeze-icons}/share/icons/breeze-dark/places/32/start-here-kde.svg");
 
   # Rime's wallpaper, the one Rime Shell and the greeter show (desktop.nix installs it with rime.desktop). There is one
   # image, so a desktop's light and dark defaults both name it.
@@ -62,7 +101,7 @@ in
     title = "GNOME";
     summary = "the GNOME 50 desktop (GNOME Shell, Files, Settings), at the login screen beside Rime's sessions";
     aliases = [ ];
-    sessions = pkgs: [ pkgs.gnome-session.sessions ];
+    sessions = pkgs: [ (gnomeSession pkgs) ];
     sessionIds = [ "gnome" ];
     desktopNames = [ "GNOME" ];
     delta = 1110685288;

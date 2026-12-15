@@ -152,6 +152,24 @@ remembered a session before the rename still gets it; the portals config keys
 off `DesktopNames`. `tests/test-rime-greet-sessions.sh` runs this enumeration
 and fails if a retired style name reaches the picker.
 
+Each name has its desktop's logo to its left. The logo is the entry's `Icon=`,
+which must be an absolute path to an image: the greeter does no icon-theme
+lookup, and a theme name or a missing file gets the picker's generic desktop
+icon, never a gap. The logo is drawn 1.3 times the height of the name's
+capitals and centred on them, and the logo and name are centred together as
+one unit. The picker's box is as wide as the longest name, so the arrows stay
+put while cycling. The logo loads synchronously, so a new name never shows for
+a frame without its logo. Where each logo comes from, with its licence, is in
+`session-icons/README.md`. On NixOS, GNOME's and Plasma's logos are copied into
+their session packages, so a machine without the desktop carries neither.
+
+Each time the picker settles on a session, the greeter logs it to its journal
+(`journalctl -t rime-greet`) as `rime-greet: picker session=<id>
+name=<name> logo=<path or -> state=<ready|generic|error>`, after logging the
+list it found as `rime-greet: sessions <ids>`. `checks.greeter-sessions`
+reads those lines in a VM. `tests/test-rime-greet-picker.sh` checks the layout
+offscreen.
+
 ### Recovery preselection
 
 If a desktop dies right after login, greetd brings the login screen back and
