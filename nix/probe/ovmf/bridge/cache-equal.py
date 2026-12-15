@@ -10,14 +10,16 @@ reproducible (measured: X11-fonts). This lists those paths, so the lab can re-su
   cache-equal.py PATH_INFO_JSON CACHE_URL OUT
 
 PATH_INFO_JSON is `nix path-info --json --json-format 1 -r TOPLEVEL`. OUT gets one store path per line: the paths the
-cache holds with a different narHash. Paths the cache does not hold (this tree's own) are not listed. Prints counts.
+cache holds with a different narHash. Only paths with no signature are asked about (the lab built or imported them):
+a path the lab substituted carries its cache's signature and is that cache's copy, and asking the cache about all
+~2000 paths gets 429 from it. Paths the cache does not hold (this tree's own) are not listed. Prints counts.
 """
 import base64
 import json
 import sys
+import time
 import urllib.error
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
 
 NIX32 = "0123456789abcdfghijklmnpqrsvwxyz"
 
@@ -44,13 +46,19 @@ def sri(nar_hash):
 
 def cache_hash(url, path):
     name = path.removeprefix("/nix/store/")[:32]
-    try:
-        with urllib.request.urlopen(f"{url}/{name}.narinfo", timeout=60) as r:
-            text = r.read().decode()
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
-            return None
-        raise
+    time.sleep(0.25)   # one request at a time, spaced: the cache answers a burst with 429 for about a minute
+    for wait in (10, 20, 40, 60, 60, 120, 120, None):
+        try:
+            with urllib.request.urlopen(f"{url}/{name}.narinfo", timeout=60) as r:
+                text = r.read().decode()
+            break
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            # 503 or 429 (rate limited): wait and ask again, a bounded number of times
+            if e.code not in (429, 503) or wait is None:
+                raise
+            time.sleep(wait)
     fields = dict(line.split(": ", 1) for line in text.splitlines() if ": " in line)
     if fields.get("StorePath") != path:
         raise ValueError(f"{url} answered {fields.get('StorePath')!r} for {path}")
@@ -64,13 +72,14 @@ def main():
     local = {p: v["narHash"] for p, v in info.items()}
     if not local or not all(h.startswith("sha256-") for h in local.values()):
         raise SystemExit("cache-equal: no paths, or a narHash that is not sha256 SRI")
-    with ThreadPoolExecutor(16) as ex:
-        remote = dict(zip(local, ex.map(lambda p: cache_hash(url, p), local)))
-    held = [p for p in local if remote[p] is not None]
+    unsigned = [p for p, v in info.items() if not v.get("signatures")]
+    remote = {p: cache_hash(url, p) for p in unsigned}
+    held = [p for p in unsigned if remote[p] is not None]
     differ = sorted(p for p in held if remote[p] != local[p])
     with open(out, "w") as f:
         f.writelines(p + "\n" for p in differ)
-    print(f"cache-equal: {len(local)} paths, {len(held)} held by the cache, {len(differ)} differ from it")
+    print(f"cache-equal: {len(local)} paths, {len(unsigned)} unsigned, {len(held)} of those held by the cache, "
+          f"{len(differ)} differ from it")
 
 
 if __name__ == "__main__":
