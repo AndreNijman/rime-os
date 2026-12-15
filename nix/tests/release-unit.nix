@@ -11,7 +11,8 @@ in
 pkgs.runCommand "rime-release-unit"
 {
   # git: SourceAncestry builds real histories (publish's older-source guard)
-  nativeBuildInputs = [ py pkgs.openssl pkgs.actionlint pkgs.shellcheck pkgs.gnugrep pkgs.zstd pkgs.git ];
+  # util-linux: setsid, for free-disk.sh
+  nativeBuildInputs = [ py pkgs.openssl pkgs.actionlint pkgs.shellcheck pkgs.gnugrep pkgs.zstd pkgs.git pkgs.util-linux ];
   plan = release.rime-release-plan;
   nextReleaseId = "${release.rime-nix-release}/libexec/rime-nix-release/next-release-id";
 } ''
@@ -205,6 +206,8 @@ open("mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))
     return max(1, min(RATE_LIMIT_MAX_WAIT, wait))' '    else:
         wait = 60
     return max(1, min(RATE_LIMIT_MAX_WAIT, wait))'
+  mutant "a 429 whose body names no rate limit fails at once" \
+    'elif "secondary rate limit" in text or code == 429:' 'elif "secondary rate limit" in text or (code == 429 and "rate limit" in text):'
   mutant "rate-limit waits without a budget" '                if wait is not None and waited + wait <= RATE_LIMIT_BUDGET:' '                if wait is not None:'
   mutant "Retry-After ignored" '    if retry_after is not None and retry_after.strip().isdigit():' '    if False:'
   mutant "a lagging Pages deploy asked for every narinfo each pass" '            if passes and len(todo) > 1:' '            if False:'
@@ -223,6 +226,11 @@ open("mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))
   mutant "rime-shell never checked" '    for key, flag in (("rime_os", "--os-history"), ("rime_shell", "--shell-history")):' \
     '    for key, flag in (("rime_os", "--os-history"),):'
   mutant "no history taken as proof" '        return "no history was given to show that"' '        return None'
+  mutant "a manifest without its source reaches git" \
+    '        old = offered_source(prev, key, f"what {a.channel} offers")' '        old = src.get(key)'
+  mutant "a rollback over an edge without its source is a traceback" \
+    '"os": offered_source(edge, "rime_os", "what edge offers"),' '"os": edge["source"]["rime_os"],'
+  mutant "a promisor clone fetches the commit it is asked about" 'env = dict(os.environ, GIT_NO_LAZY_FETCH="1")' 'env = dict(os.environ)'
   mutant "a broken stage only warns" '    if failed.get("stage-nar"):' '    if False:'
   mutant "a failed delta without its warning" '    if failed:
         # stdout' '    if False:
@@ -367,6 +375,12 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
   wmutant "publish's checkout shallow" '          fetch-depth: 0
           filter: blob:none' '          filter: blob:none'
   wmutant "the rollback not from its input" '          ROLLBACK: ''${{ inputs.rollback }}' '          ROLLBACK: true'
+  wmutant "a re-run repeats a rollback" \
+    '          if [ "$ROLLBACK" = true ] && [ "$RUN_ATTEMPT" != 1 ]; then echo' '          if false; then echo'
+  wmutant "the re-run refusal only in a comment" \
+    '          if [ "$ROLLBACK" = true ] && [ "$RUN_ATTEMPT" != 1 ]; then echo' '          # if [ "$ROLLBACK" = true ] && [ "$RUN_ATTEMPT" != 1 ]; then echo'
+  wmutant "the re-run refusal only warns" 'dispatch the rollback again"; exit 1; fi' 'dispatch the rollback again"; fi'
+  wmutant "the run attempt not from GitHub" '          RUN_ATTEMPT: ''${{ github.run_attempt }}' '          RUN_ATTEMPT: 1'
   wmutant "a broken merged stage shipped without deltas" '              exit 1
             elif [ "$rc" -ne 0 ]; then' '            elif [ "$rc" -ne 0 ]; then'
   wmutant "a test variant published" '            --out "$t/out"' '            --allow-test-variants --out "$t/out"'
@@ -464,7 +478,48 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
   wmutant "the merged stage never checked against the plan" \
     '"$t/tool/bin/rime-nix-release" check-stage --artifact "$t/artifact" --plan "$t/plan"' 'true'
   wmutant "assemble does not wait for every leg" \
-    'needs: [changes, variants, base, variant, checks]' 'needs: [changes, variants, base, checks]'
+    'needs: [changes, variants, base, variant, checks, checks-eval, checks-release, checks-rimed]' 'needs: [changes, variants, base, checks, checks-eval, checks-release, checks-rimed]'
+  # The release checks (check_workflow.release_checks): every output evaluated in shards and merged, every check built,
+  # and assemble waiting for each of those jobs to succeed.
+  wmutant "an evaluation shard dropped from the matrix" 'shard: [1, 2, 3, 4, 5, 6, 7, 8]' 'shard: [1, 2, 3, 4, 5, 6, 8]'
+  wmutant "the shard count written in" \
+    '--shard ''${{ matrix.shard }}/''${{ strategy.job-total }}' '--shard ''${{ matrix.shard }}/8'
+  wmutant "an evaluation shard allowed to fail" \
+    "    timeout-minutes: 40
+    strategy:" "    timeout-minutes: 40
+    continue-on-error: true
+    strategy:"
+  wmutant "the evaluation behind an if:" \
+    "      - name: Evaluate this shard's flake outputs, one process each
+        env:" "      - name: Evaluate this shard's flake outputs, one process each
+        if: runner.debug == '1'
+        env:"
+  wmutant "the shards never merged" \
+    'RIME_EVAL_OUT="$RUNNER_TEMP/drvs.tsv" nix/ci/eval-each.sh --merge' 'RIME_EVAL_OUT="$RUNNER_TEMP/drvs.tsv" true'
+  wmutant "the merge allowed to fail" \
+    "      - name: Every flake output evaluated exactly once, all OK (merge the shards)
+        if: needs.changes.outputs.build == 'full'" "      - name: Every flake output evaluated exactly once, all OK (merge the shards)
+        if: needs.changes.outputs.build == 'full'
+        continue-on-error: true"
+  wmutant "the merge before the shards" \
+    'needs: [changes, kernel-sign, variants, checks-eval, checks-release, checks-rimed]' \
+    'needs: [changes, kernel-sign, variants, checks-release, checks-rimed]'
+  wmutant "rimed's cargo test never run" '.#checks.x86_64-linux.rimed-cargo-test' '.#rimed'
+  wmutant "release-unit behind an if:" \
+    "      - name: release-unit and release-plan
+        env:" "      - name: release-unit and release-plan
+        if: runner.debug == '1'
+        env:"
+  wmutant "assemble does not wait for the evaluation shards" \
+    'needs: [changes, variants, base, variant, checks, checks-eval, checks-release, checks-rimed]' 'needs: [changes, variants, base, variant, checks, checks-release, checks-rimed]'
+  wmutant "assemble does not wait for rimed's cargo test" \
+    'needs: [changes, variants, base, variant, checks, checks-eval, checks-release, checks-rimed]' 'needs: [changes, variants, base, variant, checks, checks-eval, checks-release]'
+  wmutant "assemble runs after a skipped shard" \
+    "&& needs.checks-eval.result == 'success' && needs.checks-release.result == 'success'" \
+    "&& (needs.checks-eval.result == 'success' || needs.checks-eval.result == 'skipped') && needs.checks-release.result == 'success'"
+  wmutant "assemble runs after a failed release-unit" \
+    "&& needs.checks-eval.result == 'success' && needs.checks-release.result == 'success'" \
+    "&& needs.checks-eval.result == 'success' && needs.checks-release.result != 'cancelled'"
   wmutant "a self-hosted leg without the fork-PR guard" \
     "    runs-on: ubuntu-24.04
     if: >-
@@ -528,7 +583,7 @@ what = jobs["changes"]["steps"][0]["run"]
 assert "build=dry-run\n" in what and '[ "$REF" = refs/heads/main ] && build=full' in what, "build=full on main only"
 assert '[ "$action" = verify ] && build=full' in what and "refresh|promote) build=none" in what, "verify builds; refresh does not"
 # every job that builds or stages runs only when build=full (main, or a verify dispatch)
-for j in ("variants", "base", "variant", "assemble"):
+for j in ("variants", "base", "variant", "checks-eval", "checks-release", "checks-rimed", "assemble"):
     assert "needs.changes.outputs.build == 'full'" in jobs[j]["if"], f"job {j} is not build=full only"
 # publish and payload need main and action release: a verify dispatch publishes nothing
 for j in ("publish", "payload"):
@@ -596,6 +651,22 @@ open("dry.sh", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))'
   grep -F -- "nix build --dry-run" dry-mut-same.log >/dev/null
   echo "killed: a dry run although the toplevels did not move"
 
+  echo "== a rollback holds on a run's first attempt only (publish's own script, up to its secrets check)"
+  python3 - wf/nix-release.yml > publish.sh <<'PY'
+import sys, yaml
+steps = yaml.safe_load(open(sys.argv[1]))["jobs"]["publish"]["steps"]
+print(next(s for s in steps if s.get("id") == "publish")["run"])
+PY
+  attempt() { # $1 = ROLLBACK, $2 = RUN_ATTEMPT; CACHE_KEY empty, so a run past the guard stops at the secrets check
+    env CACHE_KEY= RIME_CACHE_TOKEN= RUNNER_TEMP="$PWD/rt" ROLLBACK="$1" RUN_ATTEMPT="$2" bash publish.sh 2>&1 || true
+  }
+  attempt true 2 | grep -F "holds on a run's first attempt only (this is attempt 2)" >/dev/null
+  if attempt true 2 | grep -F "is not set in the nix-release environment"; then echo "FAIL: a re-run went past the guard"; exit 1; fi
+  attempt true 1 | grep -F "CACHE_KEY is not set in the nix-release environment" >/dev/null
+  attempt false 3 | grep -F "CACHE_KEY is not set in the nix-release environment" >/dev/null
+  attempt "" 2 | grep -F "CACHE_KEY is not set in the nix-release environment" >/dev/null
+  echo "ok: rollback=true on attempt 2 is refused; attempt 1, or no rollback on any attempt, goes on"
+
   echo "== actionlint"
   mkdir -p repo/.github/workflows
   cp wf/*.yml repo/.github/workflows/
@@ -610,7 +681,29 @@ open("dry.sh", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))'
   (cd repo && actionlint .github/workflows/nix-release.yml 2>&1 | grep -E 'shellcheck' || true)
 
   echo "== shellcheck"
-  shellcheck -s bash rel/standin.sh rel/crosscheck-rime-trust.sh rel/mint-test-signing.sh
+  shellcheck -s bash rel/standin.sh rel/crosscheck-rime-trust.sh rel/mint-test-signing.sh rel/free-disk.sh \
+    rel/test-free-disk.sh
+
+  echo "== free-disk.sh (stub sudo and rm on PATH: nothing is removed), and mutants the test must kill"
+  bash rel/test-free-disk.sh rel/free-disk.sh
+  fmutant() {
+    local name="$1" old="$2" new="$3"
+    OLD="$old" NEW="$new" python3 -c '
+import os, sys
+s = open("rel/free-disk.sh").read()
+if os.environ["OLD"] not in s:
+    sys.exit("pattern not found")
+open("fd-mutant.sh", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))' \
+      || { echo "FAIL: free-disk mutant $name: pattern not found"; exit 1; }
+    if bash rel/test-free-disk.sh fd-mutant.sh >/dev/null 2>&1; then
+      echo "FAIL: free-disk mutant '$name' survived"; exit 1
+    fi
+    echo "killed: $name"
+  }
+  fmutant "a failed removal passes" 'if [ "$rc" != 0 ]; then' 'if false; then'
+  fmutant "start waits for the removal" '< /dev/null > "$state/log" 2>&1 &' '< /dev/null > "$state/log" 2>&1'
+  fmutant "wait without a time limit" '[ $((SECONDS - t0)) -lt "$limit" ] ||' 'true ||'
+  fmutant "a sudo that cannot run leaves no status" '|| rc=$?;' '|| exit;'
 
   echo "== the release plan for the real variants"
   python3 - "$plan" <<'PY'

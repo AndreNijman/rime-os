@@ -6,7 +6,7 @@
 # and the Hyprland borders all move together.
 #
 # This file exists so that a FRESH boot already looks right. Without it labwc
-# falls back to its built-in theme, and the first impression of Rime Floating
+# falls back to its built-in theme, and the first impression of the labwc session
 # would be the grey Openbox-descended chrome that the whole Floating-mode pass
 # exists to get rid of — before the user has changed any wallpaper.
 #

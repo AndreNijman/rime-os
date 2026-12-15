@@ -69,18 +69,22 @@ fn sudo_reinvocation(argv: &[String]) -> String {
 ///
 /// The parenthetical is verb-specific because the generic one used to explain
 /// package installs in terms of bootc writing to /ostree and /boot, which is
-/// simply not what happens — `rime install` never touches either.
-fn root_required_message(verb: &str, argv: &[String]) -> String {
+/// simply not what happens — `rime install` never touches either. `nixos`:
+/// the NixOS edition, which has no bootc, no /ostree and no deployments in
+/// /boot (a parameter so the tests reach both branches on any machine).
+fn root_required_message(verb: &str, argv: &[String], nixos: bool) -> String {
     let why = if verb.starts_with("install")
         || verb.starts_with("remove")
         || verb.starts_with("pkg")
     {
-        if crate::nixos::is_nixos() {
+        if nixos {
             crate::nixos::pkg::ROOT_WHY
         } else {
             "it writes the system extension under /var/lib and asks systemd to \
              re-merge /usr"
         }
+    } else if nixos {
+        nixos_root_why(verb)
     } else {
         "bootc writes to /ostree and /boot"
     };
@@ -93,6 +97,19 @@ fn root_required_message(verb: &str, argv: &[String]) -> String {
     )
 }
 
+/// Why a root-only verb other than the package verbs needs root on NixOS: what it writes there. The generations
+/// reason is only for the verbs that change the system profile; any other verb gets a reason that names no path.
+fn nixos_root_why(verb: &str) -> &'static str {
+    match verb {
+        "update" | "rollback" | "pin" | "gc" | "live apply" | "live rollback" | "live soft-reboot" => {
+            "it changes the system generations in /nix/var/nix/profiles and the boot menu"
+        }
+        "channel set" => "it writes this machine's update channel in /var/lib/rime/nix",
+        "fan restore --local" => "it writes the fan controls under /sys itself",
+        _ => "it changes state that belongs to the whole machine",
+    }
+}
+
 /// Refuse a root-only verb when we are not root.
 ///
 /// Returns `Err(exit_code)` after printing the refusal, so callers can bail
@@ -102,7 +119,7 @@ pub fn require_root(verb: &str) -> Result<(), i32> {
         return Ok(());
     }
     let argv: Vec<String> = std::env::args().collect();
-    eprintln!("{}", root_required_message(verb, &argv));
+    eprintln!("{}", root_required_message(verb, &argv, crate::nixos::is_nixos()));
     Err(1)
 }
 
@@ -1710,9 +1727,31 @@ mod tests {
     #[test]
     fn the_refusal_names_the_verb_and_the_fix() {
         let argv: Vec<String> = ["rime", "update"].iter().map(|s| s.to_string()).collect();
-        let msg = root_required_message("update", &argv);
+        let msg = root_required_message("update", &argv, false);
         assert!(msg.contains("'update'"));
         assert!(msg.contains("sudo rime update"));
+    }
+
+    #[test]
+    fn the_nixos_refusal_names_what_nixos_writes_not_bootc() {
+        // `rime update` without sudo on the NixOS edition said "bootc writes to /ostree and /boot".
+        let argv: Vec<String> = ["rime", "update"].iter().map(|s| s.to_string()).collect();
+        for verb in ["update", "rollback", "pin", "gc", "live apply", "channel set", "fan restore --local", "ai pull",
+                     "request approve"] {
+            let msg = root_required_message(verb, &argv, true);
+            for wrong in ["bootc", "ostree", "/boot"] {
+                assert!(!msg.contains(wrong), "{verb}: {msg}");
+            }
+            assert!(msg.contains("sudo rime update"), "{msg}");
+        }
+        let generations = "it changes the system generations in /nix/var/nix/profiles and the boot menu";
+        assert!(root_required_message("update", &argv, true).contains(generations));
+        // A verb that changes no generation is not told it does.
+        assert!(!root_required_message("ai pull", &argv, true).contains(generations));
+        assert!(!root_required_message("request approve", &argv, true).contains(generations));
+        assert!(root_required_message("install", &argv, true).contains(crate::nixos::pkg::ROOT_WHY));
+        // bootc keeps its own reason.
+        assert!(root_required_message("update", &argv, false).contains("bootc writes to /ostree and /boot"));
     }
 
     #[test]

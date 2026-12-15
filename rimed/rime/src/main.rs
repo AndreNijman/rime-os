@@ -1649,6 +1649,14 @@ fn privileged_verb(cmd: &Cmd) -> Option<&'static str> {
     }
 }
 
+/// `rime update --check` on NixOS: it reads the channel document and the release manifest, writes the checker's state
+/// only when run as root (the update-notice timer), and installs nothing (nixos::update::check; updates-and-release.md
+/// §8.3 "no root needed"). The root gate stays for bootc, where it is `bootc upgrade --check`, and for every other
+/// combination (`--firmware-only` runs the firmware pass, `--pin`/`--unpin` write the hold).
+fn nixos_check_needs_no_root(cmd: &Cmd) -> bool {
+    matches!(cmd, Cmd::Update(a) if a.check && !a.firmware_only && a.pin.is_none() && !a.unpin)
+}
+
 /// Which verbs the NixOS move holds still once `rime migrate start` has run.
 ///
 /// Every verb here drives bootc or ostree on the old side. A function, like
@@ -1691,7 +1699,9 @@ async fn main() {
     // Root-only verbs bail HERE — before any sysfs probe, D-Bus connect or
     // subprocess — so an unprivileged `rime update` costs nothing and answers
     // instantly with the command to run instead.
-    if let Some(verb) = privileged_verb(&cli.command) {
+    if let Some(verb) = privileged_verb(&cli.command)
+        .filter(|_| !(nixos::is_nixos() && nixos_check_needs_no_root(&cli.command)))
+    {
         if let Err(code) = ops::require_root(verb) {
             std::process::exit(code);
         }
@@ -3999,6 +4009,21 @@ mod tests {
 
     fn privilege(argv: &[&str]) -> Option<&'static str> {
         privileged_verb(&Cli::try_parse_from(argv).expect("parses").command)
+    }
+
+    #[test]
+    fn a_nixos_update_check_needs_no_root() {
+        // `rime update --check` without sudo on the NixOS edition was refused with "bootc writes to /ostree and /boot";
+        // the check reads two documents and writes nothing as a user.
+        let only = |argv: &[&str]| nixos_check_needs_no_root(&Cli::try_parse_from(argv).expect("parses").command);
+        assert!(only(&["rime", "update", "--check"]));
+        assert!(only(&["rime", "update", "--check", "--skip-firmware"]));
+        // Everything else keeps the gate: an update, the firmware pass, the hold.
+        assert!(!only(&["rime", "update"]));
+        assert!(!only(&["rime", "update", "--check", "--firmware-only"]));
+        assert!(!only(&["rime", "update", "--pin", "2026.12.15.10"]));
+        // The verb itself is still root-only; bootc's `--check` is `bootc upgrade --check`.
+        assert_eq!(privilege(&["rime", "update", "--check"]), Some("update"));
     }
 
     #[test]

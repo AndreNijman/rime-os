@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Rime OS — labwc (Rime Floating) session capability matrix.
+# Rime OS — labwc session capability matrix.
 #
 # The roadmap's labwc test matrix, for the part of it a machine can answer.
 # Everything here runs a REAL client against a REAL nested labwc using the

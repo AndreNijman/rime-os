@@ -105,8 +105,14 @@
 # desktops-typing-{gnome,gnome-gaming,kde,cosmic} (VM: every key reaches apps and the terminal, fcitx5's panel in GNOME,
 # the default wallpaper; + .mutants)
 // import ./desktops-typing.nix { inherit pkgs self; }
+# desktops-background-{gnome,kde,cosmic} (VM: what a first login starts in the background, measured; + kde .mutants)
+// import ./desktops-background.nix { inherit pkgs self; }
+# greeter-sessions, greeter-sessions-desktops (VM: the session picker's list, names and logos; + .mutants)
+// import ./greeter-sessions.nix { inherit pkgs self; }
 # greet-lock-edges{,-gnome,-kde,-cosmic} (VM: no light frame round the greeter and the lock; + .mutants), -pin
 // import ./greet-lock-edges.nix { inherit pkgs self; }
+# greet-retry (VM: the session picked at rime-greet survives a refused password; + .mutants)
+// import ./greet-retry.nix { inherit pkgs self; }
 # avahi-resolvconf (+ .mutants: no-ready-gate, unprivileged-cleanup; nix/modules/avahi-resolvconf.nix)
 // { avahi-resolvconf = import ./avahi-resolvconf.nix { inherit pkgs self; }; }
 # gnome-keyring-client-race (+ .mutants.unpatched; nix/modules/gnome-keyring-client-race.nix)

@@ -252,7 +252,7 @@ The run that passed is `/var/lab/rime-nix/integrate/vmboot.log`.
 | Every area is on and owns its files. | `uname -r` = `7.2.9-cachyos1-rime1`. `/sys/kernel/sched_ext` is present. On the profile, `rime-session-select` comes from `rime-gaming-switch`, `rime-firewall` from `rime-firewall-0-unstable` (security), and `session.lua` from `rime-desktop-data`. `rime-shell-autostart` and `rime-greetd` come from `rime-libexec`. The Gaming session is offered. |
 | greetd one-shot session switch | The greetd unit has `EnvironmentFile=-/run/rime-greet/greetd.env`, `ExecStartPre=-…/libexec/rime-greetd` and `ExecStart=… $RIME_GREETD_ARGS`, and `/etc/greetd/config.toml` exists. |
 | Boots to rime-greet on tty1 | sway and `qs -p …/rime-greet/shell.qml` run as user greetd. tty1 is active, and the greeter's logind session is VTNr=1, Class=greeter. Screenshot: greeter. |
-| Test user logs in through greetd into Rime Tiling | The password is typed at the greeter (the account's real password). The Hyprland IPC socket appears. The `rime` session is VTNr=1, Class=user, Service=greetd. `hyprctl version` answers. |
+| Test user logs in through greetd into Hyprland | The password is typed at the greeter (the account's real password). The Hyprland IPC socket appears. The `rime` session is VTNr=1, Class=user, Service=greetd. `hyprctl version` answers. |
 | rime-shell-firstrun seeded the user's config | The unit finished with Result=success. `~/.config/hypr/hyprland.lua` exists, and grep finds no unrendered `@KB_` placeholders in `~/.config/hypr` ("none"). |
 | Rime Shell runs the shipped config | `quickshell -c /run/current-system/sw/share/rime-shell` is running. Its environment has `RIME_SHELL_DIR` at the contract path and `QML_IMPORT_PATH=/run/current-system/sw/lib/qt-6/qml`. `libqwebp.so` (qtimageformats) is reachable through its `QT_PLUGIN_PATH`. hypridle runs `-c ~/.config/hypr/hypridle.conf`, whose `lock_cmd` calls this shell's lockscreen IPC. `qs ipc show` lists lockscreen. `hyprctl layers` shows the bar. Screenshot: desktop. |
 | rimed on D-Bus | As the user, `busctl --system introspect org.rimeos.Rimed1 /org/rimeos/Rimed1` lists the interface. `rimed.service` is active. `command -v rime` gives `/run/current-system/sw/bin/rime`. |
@@ -316,7 +316,7 @@ The screenshots are in `/var/lab/rime-nix/artifacts/`:
 | Hardware-only items | kernel / gaming | msi-ec shift mode, Cooler Boost, charge window, real NVIDIA rendering, gamescope on hardware. All need katana-class hardware, and no VM can prove them. |
 | CI builders | rimed | rimed's checkPhase needs user namespaces (bwrap tests) on the builder. |
 | Flaky test skips | rimed | `a_stale_socket_from_a_dead_daemon_is_replaced` and one remoted record test are `--skip`ped in the Nix build. |
-| Hyprland and UWSM | desktop | `programs.hyprland.withUWSM = true` keeps Hyprland a binary-cache hit. Rime Tiling execs start-hyprland directly. CI cost if the cache misses: a full Hyprland build. |
+| Hyprland and UWSM | desktop | `programs.hyprland.withUWSM = true` keeps Hyprland a binary-cache hit. The Hyprland session execs start-hyprland directly. CI cost if the cache misses: a full Hyprland build. |
 | flake.lock | flake | **Done in wave 2**: locked to GitHub rime-shell `feat/nixos` 97a42d92; no `--override-input`. |
 | rime-shell | rime-shell feat/nixos | The PR needs a `## Release note`. a88d0340 must also be cherry-picked to main. |
 | Wallpaper first paint | desktop | **Done in wave 1** (polish: "the first login paints the wallpaper"). |

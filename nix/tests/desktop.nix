@@ -2,9 +2,13 @@
 # keyboard, and Hyprland starts as the user with Rime's own Lua config. Also checks the keyring PAM
 # wiring, the session list and the portal/audio services the sessions rely on, and that a user whose
 # Hyprland last ran an older version (a machine moved from bootc, or any Hyprland bump) gets no
-# "updated to 0.57.0" window: appearance.lua's ecosystem.no_update_news (docs/nixos/bridge.md).
-# Mutant: checks.x86_64-linux.desktop.mutants.update-news (the shipped appearance.lua without the knob)
-# must FAIL.
+# "updated to 0.57.0" window: appearance.lua's ecosystem.no_update_news (docs/nixos/bridge.md). And default
+# applications in every Rime session (Hyprland, niri, labwc): with an app in the system Flatpak export dir claiming
+# the types, folders still open in Thunar and each listed type in its listed app, by xdg-mime and gio alike, and a
+# user's ~/.config/mimeapps.list choice still wins.
+# Mutants (checks.x86_64-linux.desktop.mutants.<name>; each must FAIL):
+#   update-news       the shipped appearance.lua without the knob
+#   session-defaults  no /etc/xdg/<desktop>-mimeapps.list for Rime's sessions (folders open in the Flatpak app)
 { pkgs, self }:
 
 let
@@ -65,9 +69,13 @@ let
       systemd.services.rime-flathub-setup.enable = lib.mkForce false;
     };
 
-    testScript = ''
+    testScript =
+      { nodes, ... }:
+      ''
       import re
       import shlex
+      ${builtins.readFile ./lib/mime-defaults.py}
+      MIME_GIO = "${pkgs.glib.bin}/bin/gio"
 
       def as_rime(cmd):
           return "su - rime -c " + shlex.quote("export XDG_RUNTIME_DIR=/run/user/1000; " + cmd)
@@ -86,11 +94,11 @@ let
           machine.succeed("test \"$(readlink /usr/bin/flatpak)\" = /run/current-system/sw/bin/flatpak")
           machine.succeed("/usr/bin/flatpak --version | grep -E '^Flatpak [0-9]'")
 
-      with subtest("sessions: only Rime's, under their product names"):
+      with subtest("sessions: only Rime's, under their projects' names"):
           out = machine.succeed("grep -h '^Name=' /etc/rime/wayland-sessions/*.desktop | sort")
           print(out)
           names = sorted(l.strip() for l in out.strip().splitlines())
-          assert names == ["Name=Rime Floating", "Name=Rime Safe Graphics", "Name=Rime Scrolling", "Name=Rime Tiling"], names
+          assert names == ["Name=Hyprland", "Name=Rime Safe Graphics", "Name=labwc", "Name=niri"], names
           # One word per Exec: greetd joins rime-greet's `sh -lc <Exec>` with spaces, so `sh -lc` would run only the
           # first word of a longer one. Rime's environment comes from the session's wrapper.
           machine.fail("grep -E '^Exec=.*[[:space:]]' /etc/rime/wayland-sessions/*.desktop")
@@ -187,6 +195,38 @@ let
           machine.sleep(3)
           machine.screenshot("hyprland")
 
+      with subtest("default applications in Rime's sessions: an app claiming a type in a Flatpak export dir does not take it"):
+          # Each session's XDG_CURRENT_DESKTOP is its file's DesktopNames (rime-greet passes it, GreetContext.qml);
+          # labwc sets labwc:wlroots itself when started without one.
+          names = machine.succeed("sed -n 's/^DesktopNames=//p' /etc/rime/wayland-sessions/*.desktop").split()
+          desktops = sorted({n.strip(";").replace(";", ":") for n in names} | {"labwc:wlroots"})
+          assert desktops == ["Hyprland", "labwc", "labwc:wlroots", "niri"], desktops
+          # What each session must resolve: the module's list (nix/modules/desktop.nix rimeSessionMimeapps), taken from
+          # the configuration, so a machine missing the file still has every entry checked against it.
+          listed = """${nodes.machine.environment.etc."xdg/hyprland-mimeapps.list".text}"""
+          want = {k: v for k, v in (l.split("=", 1) for l in listed.splitlines() if "=" in l)}
+          assert want.get("inode/directory") == "thunar.desktop", want
+          for d in desktops:
+              f = f"/etc/xdg/{d.split(':')[0].lower()}-mimeapps.list"
+              print(f, machine.succeed(f"cat {f} 2>/dev/null || true"))
+          types = sorted(want)
+          for t in types:  # shared-mime-info's canonical name: xdg-mime compares the string a file's type query returns
+              machine.succeed(f"grep -qx {shlex.quote(t)} /run/current-system/sw/share/mime/types")
+          mime_plant(machine, types)
+          # The session's environment: Rime Shell's (Hyprland exports XDG_CURRENT_DESKTOP to what it starts).
+          shell = "pgrep -u rime -f -- '^([^ ]*/)?\\.?quickshell(-wrapped)?( |$)'"
+          machine.wait_until_succeeds(shell, timeout=120)
+          env = mime_session_env(machine, machine.succeed(shell + " | head -n1").strip())
+          assert env.get("XDG_CURRENT_DESKTOP") == "Hyprland", env.get("XDG_CURRENT_DESKTOP")
+          mime_baseline(machine, env, "inode/directory")
+          misses = [m for d in desktops for t in types if (m := mime_check(machine, env, t, want[t], d))]
+          assert not misses, f"{len(misses)} of {len(desktops) * len(types)} defaults wrong:\n" + "\n".join(misses)
+          for d in desktops:
+              mime_user_choice(machine, env, "inode/directory", d)
+          # And the real thing: the open Rime Shell runs for a folder starts Thunar.
+          mime_open_folder(machine, env, "/home/rime/Rime test folder", "thunar")
+          mime_unplant(machine)
+
       with subtest("no Hyprland 'updated' window after a version change (ecosystem.no_update_news)"):
           # VersionKeeper ran (it wrote the running version over the seeded 0.56.2) ...
           machine.wait_until_succeeds("grep -x '0.57.*' /home/rime/.local/share/hyprland/lastVersion", timeout=30)
@@ -269,6 +309,20 @@ let
       if grep no_update_news "$f"; then echo "mutant: knob still there" >&2; exit 1; fi
     '';
   };
+
+  sessionDefaultsDropped =
+    { lib, ... }:
+    {
+      environment.etc = lib.genAttrs (map (d: "xdg/${d}-mimeapps.list") [ "hyprland" "niri" "labwc" ]) (
+        _: { enable = lib.mkForce false; }
+      );
+    };
 in
-# The mutant is an attribute of the check (checks.x86_64-linux.desktop.mutants.update-news), not a check itself.
-test // { mutants.update-news = test.extendNixOS { module = noUpdateNewsDropped; }; }
+# The mutants are attributes of the check (checks.x86_64-linux.desktop.mutants.<name>), not checks themselves.
+test
+// {
+  mutants = {
+    update-news = test.extendNixOS { module = noUpdateNewsDropped; };
+    session-defaults = test.extendNixOS { module = sessionDefaultsDropped; };
+  };
+}

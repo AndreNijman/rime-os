@@ -1,0 +1,11 @@
+Installed	0	rime: KDE Plasma is installed. Log out and choose KDE Plasma at the login screen.
+Installs at the next restart	0	rime: KDE Plasma is installed for the next restart. Restart, then choose KDE Plasma at the login screen.
+Selected	0	rime: selected for this machine (/var/lib/rime/switch/rime-feature@kde.target.on): `sudo rime update` installs the system that carries it as soon as Rime's release offers one for this machine
+Not installed	0	rime: KDE Plasma is not installed: this release has no system with it and the other features switched on for this machine. selected for this machine (/var/lib/rime/switch/rime-feature@kde.target.on): `sudo rime update` installs the system that carries it as soon as Rime's release offers one for this machine
+Not installed	0	rime: KDE Plasma is not installed: this machine runs an older release than 2026.12.15.10, the newest it has installed. It stays selected for this machine, and once this machine runs 2026.12.15.10, `sudo rime update` installs it.
+Removed	0	rime: KDE Plasma is removed.
+Removes at the next restart	0	rime: KDE Plasma is removed at the next restart; until then it stays at the login screen.
+Switched off	0	rime: KDE Plasma is switched off for this machine.
+Switched off	0	rime: KDE Plasma is switched off; this machine runs an older release than 2026.12.15.10, the newest it has installed, and once it runs 2026.12.15.10, `sudo rime update` installs it without KDE Plasma.
+Needs the newest release	1	rime: error: kde: this machine is running 2026.12.14.3, older than the newest release it has installed (2026.12.15.10). Desktops can only be added or removed on the newest installed release: restart into 2026.12.15.10, or run `sudo rime update` (and restart if it asks), then run `sudo rime install kde` again. Nothing was changed.
+Needs the newest release	1	rime: error: kde: this machine is running 2026.12.14.3, older than the newest release it has installed (2026.12.15.10). Desktops can only be added or removed on the newest installed release: restart into 2026.12.15.10, or run `sudo rime update` (and restart if it asks), then run `sudo rime remove kde` again. Nothing was changed.

@@ -141,15 +141,36 @@ session to `last-session` (see **Recovery preselection**). The greeter
 tolerates an unwritable state dir without a message.
 
 The greeter prints `Name` verbatim, so the entries set the wording, not this
-file. The image ships five: **Rime Tiling** (Hyprland), **Rime Floating**
-(labwc), **Rime Scrolling** (niri), **Rime Safe Graphics** and **Rime Gaming
-Mode**. Gaming Mode's `TryExec` is gamescope, so the picker offers it only on a
-machine where gamescope is installed. Each entry keeps the compositor's own
-name in `DesktopNames` (and, for the three desktops, in `Comment`), and its
-file name is the id that
-`rime-session-select` and `last-session` store; the portals config keys off
-`DesktopNames`. `tests/test-rime-greet-sessions.sh` runs this enumeration and
-fails if a compositor's name reaches the picker.
+file. The image ships five: **Hyprland**, **niri**, **labwc**, **Rime Safe
+Graphics** and **Rime Gaming Mode**. The three desktops carry their projects'
+own names, spelled as each project spells them; until 2026-12 they were "Rime
+Tiling", "Rime Scrolling" and "Rime Floating". Gaming Mode's `TryExec` is
+gamescope, so the picker offers it only on a machine where gamescope is
+installed. Each entry's file name is the id that `rime-session-select` and
+`last-session` store, and it did not change with the wording, so a machine that
+remembered a session before the rename still gets it; the portals config keys
+off `DesktopNames`. `tests/test-rime-greet-sessions.sh` runs this enumeration
+and fails if a retired style name reaches the picker.
+
+Each name has its desktop's logo to its left. The logo is the entry's `Icon=`,
+which must be an absolute path to an image: the greeter does no icon-theme
+lookup, and a theme name or a missing file gets the picker's generic desktop
+icon, never a gap. The logo is as tall as the name's text line, centred on
+the name's capitals, and the logo and name are centred together as one unit.
+The SVG is rasterised at that size in device pixels (Qt multiplies an SVG's
+`sourceSize` by the output's scale factor), with mipmaps off. The picker's box is as wide as the longest name, so the arrows stay
+put while cycling. The logo loads synchronously, so a new name never shows for
+a frame without its logo. Where each logo comes from, with its licence, is in
+`session-icons/README.md`. On NixOS, GNOME's, Plasma's and COSMIC's logos are
+copied into their session packages, so a machine without the desktop carries
+none of them.
+
+Each time the picker settles on a session, the greeter logs it to its journal
+(`journalctl -t rime-greet`) as `rime-greet: picker session=<id>
+name=<name> logo=<path or -> state=<ready|generic|error>`, after logging the
+list it found as `rime-greet: sessions <ids>`. `checks.greeter-sessions`
+reads those lines in a VM. `tests/test-rime-greet-picker.sh` checks the layout
+offscreen.
 
 ### Recovery preselection
 

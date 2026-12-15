@@ -483,7 +483,7 @@ let
             return machine.succeed("systemctl show rime-update.service -p InvocationID -p ActiveState -p ExecMainStartTimestampMonotonic")
 
         with subtest("logs in to Plasma through rime-greet"):
-            machine.succeed("grep -l '^Name=Plasma' /etc/rime/wayland-sessions/*.desktop")
+            machine.succeed("grep -l '^Name=KDE Plasma$' /etc/rime/wayland-sessions/*.desktop")
             login()
             machine.wait_until_succeeds("ls /run/user/1000/wayland-? >/dev/null", timeout=120)
             print(machine.succeed("ls -la /run/user/1000"))

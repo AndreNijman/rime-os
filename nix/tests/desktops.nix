@@ -20,6 +20,9 @@
 #                       COSMIC's system76-scheduler is off and its Initial Setup is Rime's build (it does not turn
 #                       the screen reader on, desktops.md §12.9);
 #                     - no desktop's app store (GNOME Software, Discover, COSMIC Store) is installed (D15);
+#                     - in every KDE system Baloo's indexing default is off (/etc/xdg/baloofilerc); no system
+#                       installs Merkuro (its tray widget started Akonadi at login), and no other system carries
+#                       the file (desktops.md §12.14);
 #                     - in every GNOME system, kimpanel is the build for its GNOME Shell and is enabled, and the dconf
 #                       defaults name Rime's wallpaper; in every COSMIC system, cosmic-bg's default entry names it
 #                       (desktops.md §12.12), with any other desktops on beside them.
@@ -76,6 +79,9 @@ let
       bluemanOverride = c.environment.etc ? "xdg/autostart/blueman.desktop";
       kwalletOverride = c.environment.etc ? "xdg/autostart/pam_kwallet_init.desktop";
       kwalletrc = c.environment.etc."xdg/kwalletrc".text or null;
+      baloofilerc = c.environment.etc."xdg/baloofilerc".text or null;
+      merkuro = c.programs.kde-pim.merkuro;
+      merkuroPackages = lib.filter (n: n == "merkuro") (map nameOf c.environment.systemPackages);
       pushCondition = c.systemd.user.services.kunifiedpush-distributor.unitConfig.ConditionEnvironment or null;
       pushDropin = c.systemd.user.services.kunifiedpush-distributor.overrideStrategy or null;
       loginKwallet = c.security.pam.services.login.kwallet.enable;
