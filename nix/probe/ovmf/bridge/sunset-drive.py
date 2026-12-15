@@ -996,10 +996,12 @@ systemctl daemon-reload; systemctl show -P ExecStart rime-migrate-recover.servic
         # the login prompt), so the cut in the middle of the take-back cannot be timed here: topology A covers it
         say("[fallback] L: no cut during the take-back; recover runs to the end on this start")
     else:
-        # systemd shortens the status line to the console's width: the unit's name is what is always there. The cut
-        # comes the moment the unit reports Finished: the record says rolled back by then, so whatever the take-back
-        # deleted must already be on disk (`--mutant no-commit` drops the commits and must fail below)
-        vm.expect(r"Finished rime-migrate-recover", 600, fail=FAIL_BOOT)
+        # systemd shortens the status line to the console's width: the unit's name is what is always there, after
+        # the colour sequence systemd puts before it. The cut comes the moment the unit reports Finished: the record
+        # says rolled back by then, so whatever the take-back deleted must already be on disk (`--mutant no-commit`
+        # drops the commits and must fail below)
+        vm.expect(r"Finished (?:\x1b\[[0-9;]*m)?rime-migrate-recover", 600,
+                  fail=FAIL_BOOT + r"|Failed to start (?:\x1b\[[0-9;]*m)?rime-migrate-recover")
         say("[fallback] rime-migrate-recover finished: cutting the power at once")
         cut(vm)
         # fourth start: still the old system; recover finishes the take-back
