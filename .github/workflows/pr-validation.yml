@@ -314,6 +314,14 @@ jobs:
           # (several minutes); only a change to the rechunker selects it. The
           # rules file and its unit suite ride the engine selector above.
           grep -Eq '^(rechunk/|tests/test-rechunk-e2e\.sh)' <<<"$files" && rechunk=true
+          # This file and the composite actions its jobs use can change what
+          # ANY job runs: a step moved between shards, a cache key, an install.
+          # The `.github/workflows/` rule above selects only `engine`, so a
+          # change to a job's own definition skipped that job and passed on a
+          # result nobody had produced. Either selects every job.
+          if grep -Eq '^(\.github/workflows/pr-validation\.yml|\.github/actions/)' <<<"$files"; then
+            rust=true; installer=true; engine=true; android=true; rechunk=true
+          fi
 
           # The fail-towards-running rule, applied.
           if [ -z "${base:-}" ] || [ -z "${head:-}" ]; then
