@@ -63,6 +63,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import stat
 import struct
 import subprocess
@@ -184,6 +185,103 @@ class Failed(Exception):
 
 def log(msg):
     print(f"{PROG}: {msg}", file=sys.stderr, flush=True)
+
+
+# M7 (2026-12-16): a start runs as its own system unit (rime-nixos-move starts it with systemd-run, KillMode=mixed, so
+# only this process gets the stop signal) and holds a logind block inhibitor for as long as this process lives. A stop
+# signal before the commit point rolls the start back like any failure; from the commit point on it is noted and the
+# start finishes (the move then stands, as after a power cut there). A terminal that goes away mid-start costs the
+# output, never the start: every write to a stream that can no longer take it is dropped.
+INHIBIT_WHAT = "sleep:shutdown:idle:handle-lid-switch:handle-suspend-key:handle-hibernate-key:handle-power-key"
+INHIBIT_WHY = "Moving this computer to Rime OS on NixOS"
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+
+
+class Interrupted(BaseException):
+    """A stop signal before the commit point: a BaseException, so nothing between it and the rollback catches it."""
+
+
+class Unbreakable:
+    """A text stream whose writes never raise: a start's output is a courtesy, the start itself is not."""
+
+    def __init__(self, inner):
+        self.inner, self.broken = inner, False
+
+    def write(self, text):
+        if not self.broken:
+            try:
+                self.inner.write(text)
+            except (OSError, ValueError):
+                self.broken = True
+        return len(text)
+
+    def flush(self):
+        if not self.broken:
+            try:
+                self.inner.flush()
+            except (OSError, ValueError):
+                self.broken = True
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+
+class StopSignals:
+    """Installed for a start: `phase` is "running" (a signal rolls back), "committing" or "rolling back" (noted)."""
+
+    def __init__(self):
+        self.phase, self.deferred, self.saved, self.inhibitor = "running", [], {}, None
+
+    def handle(self, n, _frame):
+        name = signal.Signals(n).name
+        if self.phase == "running":
+            self.phase = "rolling back"
+            raise Interrupted(f"stopped by {name} before the commit point")
+        self.deferred.append(name)
+        log(f"{name} while {self.phase}: finishing that first")
+
+    def __enter__(self):
+        for n in STOP_SIGNALS:
+            self.saved[n] = signal.signal(n, self.handle)
+        return self
+
+    def __exit__(self, *exc):
+        for n, h in self.saved.items():
+            signal.signal(n, h)
+        return False
+
+
+def take_inhibitor():
+    """A logind block inhibitor for sleep, shutdown, idle and the lid and power keys, held by a child that lives exactly
+    as long as this process: `systemd-inhibit ... cat` reading a pipe only this process holds, so it ends (and logind
+    drops the lock) when this process ends, however it ends. Refused, before anything is written, when the lock is
+    not listed within 5 seconds."""
+    holder = subprocess.Popen(["systemd-inhibit", f"--what={INHIBIT_WHAT}", "--mode=block", "--who=Rime OS",
+                               f"--why={INHIBIT_WHY}", "cat"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL)
+    for _ in range(50):
+        if holder.poll() is not None:
+            break
+        r = subprocess.run(["systemd-inhibit", "--list", "--no-pager", "--no-legend"], stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, text=True)
+        if r.returncode == 0 and INHIBIT_WHY in r.stdout:
+            return holder
+        time.sleep(0.1)
+    release_inhibitor(holder)
+    raise Refused("no-inhibitor", "logind did not take a lock against sleep and shutdown for the start "
+                  "(systemd-inhibit); nothing was written")
+
+
+def release_inhibitor(holder):
+    if holder is None:
+        return
+    with contextlib.suppress(OSError, ValueError):
+        holder.stdin.close()
+    try:
+        holder.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        holder.kill()
+        holder.wait()
 
 
 def run(cmd, check=True, capture=True, **kw):
@@ -2622,6 +2720,19 @@ def start_lock():
 
 
 def cmd_start(a):
+    out, err = sys.stdout, sys.stderr
+    sys.stdout, sys.stderr = Unbreakable(out), Unbreakable(err)
+    try:
+        with StopSignals() as sig:
+            try:
+                return start(a, sig)
+            finally:
+                release_inhibitor(sig.inhibitor)
+    finally:
+        sys.stdout, sys.stderr = out, err
+
+
+def start(a, sig):
     if not a.yes:
         raise Refused("not-confirmed", "start needs --yes (read `rime migrate check --explain` first)")
     _lock = start_lock()  # held (open) until cmd_start returns
@@ -2650,6 +2761,8 @@ def cmd_start(a):
         raise Refused("carry-refused", f"rime-hostlayer carry --plan exited {rc}; nothing was written")
     root = facts["root"]
     dev = root["luks"]["mapper"] if root.get("luks") else root["device"]
+    # M7: held until this process ends; a machine that will not take it is refused before anything is written
+    sig.inhibitor = take_inhibitor()
     state = {"started": datetime.datetime.now(datetime.timezone.utc).isoformat(), "topology": c, "steps": []}
     os.makedirs(STATE, mode=0o700, exist_ok=True)
 
@@ -2815,6 +2928,8 @@ def cmd_start(a):
         os.sync()
         run(["btrfs", "filesystem", "sync", top])
         print("synced: everything the new system needs is on disk before its boot entry", flush=True)
+        # M7: from here a stop signal is noted and the start finishes (a failure below still rolls back, as before)
+        sig.phase = "committing"
         chroot(t, "/nix/var/nix/profiles/system/bin/switch-to-configuration", "boot",
                env={"NIXOS_INSTALL_BOOTLOADER": "1"})
         # B5, again on what GRUB will load: every kernel the menu file names (a failure rolls the entry back)
@@ -2835,6 +2950,7 @@ def cmd_start(a):
         print("containment: ostree /boot, custom.cfg outside the Rime block, deployments and every ESP unchanged",
               flush=True)
     except BaseException as e:
+        sig.phase = "rolling back"   # M7: a second signal must not stop the rollback halfway
         log(f"failed: {e}; removing what the bridge made")
         run(["umount", "-R", os.path.join(RUN_DIR, "target")], check=False)
         undo_boot(bdir, old_custom, had)
@@ -2857,6 +2973,8 @@ def cmd_start(a):
         step("rolled back")
         raise
     state["done"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    if sig.deferred:
+        state["signals_after_commit"] = sig.deferred
     step("done")
     report_path = os.path.join(RUN_DIR, "target", "var/lib/rime/carry/report.txt")
     print(f"done: NixOS {man['toplevel']} is in the GRUB menu; the ostree entries stay. Left-behind report: "

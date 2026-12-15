@@ -163,6 +163,8 @@ class Base(unittest.TestCase):
         m.POWER_SUPPLY = os.path.join(t, "sys/class/power_supply")
         m.MACHINE_ID = os.path.join(t, "etc/machine-id")   # absent unless a test writes it: never this host's
         m.BRIDGE = os.path.join(t, "bridge")
+        self.real_start_unit = list(m.START_UNIT)
+        m.START_UNIT = []   # the start runs directly here; Download.test_start_runs_as_its_own_unit checks the unit
         m.TRIES = 2
         m.time.sleep = lambda s: None
         m.is_root = lambda: True
@@ -830,6 +832,33 @@ class Download(Base):
         self.assertIn("Restart the computer", self.out)
         self.assertFalse(self.reg.cdn_saw_auth, "the registry token went to the blob store")
         self.assertEqual(self.attempt()["result"], "installed")
+
+    def test_start_runs_as_its_own_unit(self):
+        # M7: systemd-run with --wait (its exit status is the start's), --pipe, KillMode=mixed and a stop timeout; a
+        # stand-in systemd-run records its arguments and runs what follows "--"
+        self.assertEqual(self.real_start_unit[0], "systemd-run")
+        for opt in ("--wait", "--pipe", "--collect", "KillMode=mixed", "TimeoutStopSec=15min"):
+            self.assertIn(opt, self.real_start_unit)
+        self.assertEqual(self.real_start_unit[-1], "--")
+        stub = os.path.join(self.t, "systemd-run")
+        seen = os.path.join(self.t, "systemd-run.args")
+        with open(stub, "w") as f:
+            f.write(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > {seen}\n"
+                    "while [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n")
+        os.chmod(stub, 0o755)
+        for rc, want in ((0, self.m.EXIT_MOVED), (3, self.m.EXIT_FAILED)):
+            self.control(space={"data_avail": 100 * GB, "data_need": 20 * GB}, start_rc=rc)
+            self.m.START_UNIT = [stub, *self.real_start_unit[1:]]
+            shutil.rmtree(self.m.ATTEMPT_DIR, ignore_errors=True)
+            if os.path.exists(self.m.START_RECORD):
+                os.unlink(self.m.START_RECORD)
+            self.gate()
+            self.assertEqual(self.run_move(), want, self.out)
+            with open(seen) as f:
+                args = f.read().splitlines()
+            self.assertEqual(args[:len(self.real_start_unit) - 1], self.real_start_unit[1:])
+            self.assertEqual(args[len(self.real_start_unit) - 1:], [self.m.BRIDGE, "start", "--payload",
+                                                                     self.m.DOWNLOAD, "--yes"])
 
     def test_files_reach_start_byte_for_byte(self):
         self.gate()

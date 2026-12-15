@@ -13,6 +13,13 @@ PROG = os.path.join(HERE, "..", "..", "files", "system", "libexec", "rime-nixos-
 SUITE = os.path.join(HERE, "test_nixos_move.py")
 
 MUTANTS = [
+    # M7 (2026-12-16): the start runs as its own unit, so a closed terminal does not take it down
+    ("the start runs in the caller's session",
+     "        r = subprocess.run([*START_UNIT, BRIDGE,",
+     "        r = subprocess.run([BRIDGE,"),
+    ("the stop signal reaches the command the start is running",
+     '"-p", "KillMode=mixed", ',
+     ""),
     # M6 (2026-12-16): bootc that cannot answer must defer the move, never read as "nothing newer"
     ("an unparseable bootc status lets the move run",
      '        return Stop("bootc-unanswered", f"`bootc status --json` did not describe this system (exit {r.returncode})")',

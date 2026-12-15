@@ -98,6 +98,15 @@ let
     [ "cleanup-live-move" "rime-bridge.py" ''s/^        if why is not None:$/        if False:/'' "M4: cleanup deletes the subvolumes of a move that stands" ]
     [ "cleanup-unverified" "rime-bridge.py" ''s/^        left = \[t for t in targets if os.path.lexists(os.path.join(top, t))\]$/        left = []/'' "M4: cleanup records cleaned over a delete that did not take" ]
     [ "cleanup-no-plan" "rime-bridge.py" ''/run again with --yes to delete them/{n;s/return EXIT_OK/pass/}'' "M4: cleanup without --yes deletes" ]
+    # M7 (2026-12-16): a start that a stop signal, a closed terminal or a suspend must not leave half done.
+    [ "start-signal-ignored" "rime-bridge.py" ''s/^            raise Interrupted(f"stopped by {name} before the commit point")$/            return/'' "M7: a stop signal before the commit point is ignored" ]
+    [ "start-signal-after-commit-rolls-back" "rime-bridge.py" ''s/^        sig.phase = "committing"$/        pass/'' "M7: a stop signal after the commit point rolls the start back" ]
+    [ "start-rollback-interruptible" "rime-bridge.py" ''s/^        sig.phase = "rolling back"   # M7.*$/        pass/'' "M7: a signal during a rollback stops it halfway" ]
+    [ "start-no-inhibitor" "rime-bridge.py" ''s/^    sig.inhibitor = take_inhibitor()$/    sig.inhibitor = None/'' "M7: a start with no lock against sleep and shutdown" ]
+    [ "start-output-breaks" "rime-bridge.py" ''s/^    sys.stdout, sys.stderr = Unbreakable(out), Unbreakable(err)$/    pass/'' "M7: a closed terminal stops the start" ]
+    [ "inhibitor-unchecked" "rime-bridge.py" ''s/^        if r.returncode == 0 and INHIBIT_WHY in r.stdout:$/        if True:/'' "M7: a lock logind never listed counts as held" ]
+    [ "inhibitor-not-released" "rime-bridge.py" ''s/^                release_inhibitor(sig.inhibitor)$/                pass/'' "M7: the lock outlives the start" ]
+    [ "start-handlers-left" "rime-bridge.py" ''s/^            signal.signal(n, h)$/            pass/'' "M7: the start's signal handlers outlive it" ]
     # bridge2 (D2 completion): the LUKS-A layout, the boot table, grub.cfg shapes, the signed payload, the preview,
     # key-export and the repair-e archive.
     [ "boot-partition-refused" "rime-bridge.py" ''s/if b.get("fstype") not in BOOT_PART_FSTYPES or not b.get("uuid"):/if True:/'' "the installer's LUKS layout refused again" ]
@@ -134,7 +143,7 @@ let
     [ "undo-shallow-first" "rime-bridge.py" ''s/key=lambda p: (-p.count("\/"), p)/key=lambda p: (p.count("\/"), p)/'' "undo deletes @nixos before the subvolumes a NixOS boot nested in it (btrfs refuses)" ]
     [ "undo-plan-writes" "rime-bridge.py" ''s/"subvolid=5" if a.yes else "ro,subvolid=5"/"subvolid=5"/'' "undo without --yes mounts the top level read-write" ]
     [ "undo-ignores-good-boots" "rime-bridge.py" ''s/^        if boots:$/        if False:/'' "undo deletes a NixOS that has been used" ]
-    [ "undo-ignores-home-changes" "rime-bridge.py" ''s/^            if changed:$/            if False:/'' "undo deletes a NixOS home written after the move" ]
+    [ "undo-ignores-home-changes" "rime-bridge.py" ''s/^                if changed:$/                if False:/'' "undo deletes a NixOS home written after the move" ]
     [ "undo-flips-early" "rime-bridge.py" ''s/^        step("undo")$/        rec["done"] = None\n        step("undo")/'' "an undo stopped half way reads as not moved (the bootc verbs run over a half-deleted move)" ]
     [ "undo-strips-secureboot" "rime-bridge.py" ''s/^    b, e = begins\[0\], ends\[0\]$/    b, e = begins[0], len(lines) - 1/'' "undo removes custom.cfg's Secure Boot key entry with the hook's block" ]
     [ "undo-no-unmask" "rime-bridge.py" ''s/^            unmask_old_side(rec, start_timers=False)$/            rec.setdefault("old_side_left", [])/'' "undo leaves the old side's updates masked" ]

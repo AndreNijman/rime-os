@@ -212,6 +212,21 @@ until `sudo rime migrate cleanup` deletes them: without `--yes` it lists them
 and says whether anyone logged in on NixOS; it refuses while a move is done or
 under way, and records `cleaned` only when every delete took.
 
+`start` holds a logind block inhibitor against sleep, shutdown, idle and the
+lid and power keys for as long as it runs (a `systemd-inhibit ... cat` child
+reading a pipe only `start` holds, so the lock goes when `start` goes, however
+it goes), and refuses (`no-inhibitor`) before writing anything when logind does
+not list the lock. A stop signal (SIGTERM, SIGHUP, SIGINT) before the commit
+point rolls the start back like any failure; from `switch-to-configuration` on
+it is noted in the record (`signals_after_commit`) and the start finishes; a
+second signal during a rollback does not stop it. A terminal that goes away
+costs the output, not the start. The automatic move runs `start` as its own
+system unit (`systemd-run --unit=rime-nixos-move-start --wait --pipe`,
+`KillMode=mixed` so only `start` gets the stop signal, `TimeoutStopSec=15min`),
+so closing the terminal or logging out does not stop it. Not covered: a root
+`systemctl poweroff --check-inhibitors=no`, or the 15 minutes running out, ends
+it like a power cut (and recover handles it as one).
+
 The automatic move records its attempt as `starting` before it runs `start`.
 A start the power took is therefore counted: the next `sudo rime update`
 tries it once more (the download survives the cut and resumes), and when the

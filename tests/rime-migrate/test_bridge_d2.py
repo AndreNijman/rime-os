@@ -17,11 +17,13 @@ import json
 import pathlib
 import os
 import shutil
+import signal
 import stat
 import struct
 import subprocess
 import tarfile
 import tempfile
+import time
 import tomllib
 import unittest
 
@@ -805,7 +807,8 @@ class Commands(unittest.TestCase):
         pathlib.Path(self.keyfile).write_text(TEST_KEY + "\n")
         self.saved = {n: getattr(B, n) for n in ("gather", "collect_live", "backup_facts", "PAYLOAD_KEY_FILE",
                                                   "mount", "run", "STATE", "BACKUP_KEYS_ROOT", "wait_units",
-                                                  "RUN_DIR")}
+                                                  "RUN_DIR", "take_inhibitor")}
+        B.take_inhibitor = lambda: self.fail("start took the inhibitor before the payload was verified")
         B.PAYLOAD_KEY_FILE = self.keyfile
         B.STATE = os.path.join(self.d, "state")
         B.RUN_DIR = os.path.join(self.d, "run")
@@ -929,6 +932,59 @@ class Commands(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(self.d, out[0], "luks-header.img")))
 
 
+class Inhibitor(unittest.TestCase):
+    """M7: the lock against sleep and shutdown, with a stand-in systemd-inhibit on PATH (never this machine's logind).
+    The stand-in records its arguments, lists the lock only when told to, and runs the holder command it is given."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.path = os.environ["PATH"]
+        self.log = os.path.join(self.d, "calls")
+        self.listed = os.path.join(self.d, "listed")
+        stub = os.path.join(self.d, "systemd-inhibit")
+        pathlib.Path(stub).write_text(f"""#!/bin/sh
+printf '%s\\n' "$*" >> {self.log}
+if [ "$1" = --list ]; then
+    [ -f {self.listed} ] && echo "Rime OS 0 root 1 rime-migrate sleep:shutdown {B.INHIBIT_WHY} block"
+    exit 0
+fi
+while [ "$#" -gt 1 ]; do shift; done
+exec "$1"
+""")
+        os.chmod(stub, 0o755)
+        os.environ["PATH"] = f"{self.d}:{self.path}"
+        self.sleep = B.time.sleep
+
+    def tearDown(self):
+        os.environ["PATH"] = self.path
+        B.time.sleep = self.sleep
+        shutil.rmtree(self.d)
+
+    def test_the_lock_is_held_while_this_process_holds_it_and_named(self):
+        pathlib.Path(self.listed).write_text("")
+        holder = B.take_inhibitor()
+        try:
+            self.assertIsNone(holder.poll(), "the holder ended while the start still needs the lock")
+            # the holder and the --list run side by side: either can log first
+            calls = pathlib.Path(self.log).read_text().splitlines()
+            lists = [c for c in calls if c.startswith("--list")]
+            takes = [c for c in calls if not c.startswith("--list")]
+            self.assertEqual(lists, ["--list --no-pager --no-legend"])
+            self.assertEqual(len(takes), 1, calls)
+            first = takes[0]
+            for part in ("--what=sleep:shutdown:idle:handle-lid-switch", "--mode=block", B.INHIBIT_WHY):
+                self.assertIn(part, first)
+        finally:
+            B.release_inhibitor(holder)
+        self.assertIsNotNone(holder.poll(), "the holder outlived its release")
+
+    def test_no_lock_listed_is_a_refusal(self):
+        B.time.sleep = lambda s: None
+        with self.assertRaises(B.Refused) as e:
+            B.take_inhibitor()
+        self.assertEqual(e.exception.name, "no-inhibitor")
+
+
 class StartRecord(unittest.TestCase):
     """The start record (STATE/state.json): every step after it exists is inside the rollback, so a start that fails in
     the backup, while masking the old side or at the first fsck gate unmasks what it masked and records `rolled back`;
@@ -938,11 +994,24 @@ class StartRecord(unittest.TestCase):
     NAMES = ("gather", "PAYLOAD_KEY_FILE", "mount", "run", "STATE", "RUN_DIR", "wait_units", "do_backup",
              "mask_old_side", "unmask_old_side", "fsck_gate", "containment_snapshot", "carry_preview", "boot_had",
              "undo_boot", "test_restore_point", "chroot", "first_activation", "loader_esp", "boot_env_set",
-             "verify_secureboot", "menu_kernels")
+             "verify_secureboot", "menu_kernels", "take_inhibitor")
 
     def setUp(self):
         self.d = tempfile.mkdtemp()
         self.saved = {n: getattr(B, n) for n in self.NAMES}
+        self.inhibitors = []
+        test = self
+
+        class Holder:   # what release_inhibitor ends: the pipe the holder reads, then the holder
+            class stdin:
+                @staticmethod
+                def close():
+                    test.inhibitors.append("released")
+
+            @staticmethod
+            def wait(timeout=None):
+                return 0
+        B.take_inhibitor = lambda: self.inhibitors.append("taken") or Holder
         self.verified = []
         B.verify_secureboot = lambda p, cert=None: self.verified.append(p) or {"path": p, "sha256": "0" * 64,
                                                                                  "signature": 0}
@@ -1255,6 +1324,86 @@ class StartRecord(unittest.TestCase):
         self.assertEqual(rec["rollback_left"], ["@nix"])
         self.assertEqual(B.record_refusal(rec)[0], "start-unfinished")
         os.rmdir(os.path.join(top, "@nix"))
+
+    def test_a_stop_signal_before_the_commit_point_rolls_back(self):
+        # M7: the unit is stopped (SIGTERM) while the closure installs: the start rolls back like any failure, and a
+        # second signal during the rollback does not stop it halfway
+        B.mask_old_side = self.masks
+
+        def stopped(*a, **k):
+            os.kill(os.getpid(), signal.SIGTERM)
+            time.sleep(0.5)   # the handler runs here, on the next bytecode
+            self.fail("SIGTERM did not stop the start")
+        B.fsck_gate = stopped
+        undo = B.undo_boot
+
+        def undo_again(*a):
+            os.kill(os.getpid(), signal.SIGHUP)   # during the rollback: noted, not obeyed
+            return undo(*a)
+        B.undo_boot = undo_again
+        before = signal.getsignal(signal.SIGTERM)
+        with self.assertRaises(B.Interrupted):
+            self.start()
+        rec = self.record()
+        self.assertEqual(rec["steps"][-1], "rolled back", rec["steps"])
+        self.assertIn("SIGTERM", rec["failed"])
+        self.assertEqual(self.unmasked, [["rime-update-check.timer"]])
+        self.assertEqual(self.inhibitors, ["taken", "released"])
+        self.assertIs(signal.getsignal(signal.SIGTERM), before, "the handler outlived the start")
+
+    def test_a_stop_signal_during_the_rollback_of_a_failure_is_noted_not_obeyed(self):
+        B.mask_old_side = self.masks
+        B.fsck_gate = self.fails_in("fsck gate before")
+        undo = B.undo_boot
+
+        def undo_signalled(*a):
+            os.kill(os.getpid(), signal.SIGTERM)
+            return undo(*a)
+        B.undo_boot = undo_signalled
+        with self.assertRaises(B.Failed):
+            self.start()
+        self.assertEqual(self.record()["steps"][-1], "rolled back")
+        self.assertEqual(self.unmasked, [["rime-update-check.timer"]])
+
+    def test_a_stop_signal_after_the_commit_point_lets_the_start_finish(self):
+        # M7: from switch-to-configuration on, a signal is noted and the start completes; the move stands
+        self.to_the_boot_entry()
+
+        def chroot(t, *cmd, **kw):
+            if cmd and cmd[0].endswith("/bin/switch-to-configuration"):
+                os.kill(os.getpid(), signal.SIGTERM)
+            return B.subprocess.CompletedProcess(cmd, 0, "", "")
+        B.chroot = chroot
+        rc = self.start()
+        self.assertEqual(rc, B.EXIT_OK)
+        rec = self.record()
+        self.assertEqual(rec["steps"][-1], "done", rec["steps"])
+        self.assertEqual(rec["signals_after_commit"], ["SIGTERM"])
+        self.assertEqual(self.inhibitors, ["taken", "released"], "the lock outlived the start")
+
+    def test_a_terminal_that_goes_away_costs_the_output_not_the_start(self):
+        # M7: systemd-run --pipe hands the unit the terminal; closed mid-start, every write fails. The start goes on.
+        self.to_the_boot_entry()
+        B.chroot = lambda t, *cmd, **kw: B.subprocess.CompletedProcess(cmd, 0, "", "")
+
+        class Gone(io.StringIO):
+            def write(self, text):
+                raise OSError(errno.EIO, "terminal gone")
+        a = B.argparse.Namespace(cmd="start", yes=True, backup=None, payload=self.payload, disk=[])
+        with contextlib.redirect_stdout(Gone()), contextlib.redirect_stderr(Gone()):
+            rc = B.cmd_start(a)
+        self.assertEqual(rc, B.EXIT_OK)
+        self.assertEqual(self.record()["steps"][-1], "done")
+
+    def test_the_inhibitor_is_taken_before_anything_is_written(self):
+        def refused():
+            self.assertFalse(os.path.exists(B.STATE), "the record was written before the inhibitor was held")
+            raise B.Refused("no-inhibitor", "TEST")
+        B.take_inhibitor = refused
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(B.Refused) as e:
+            B.cmd_start(B.argparse.Namespace(cmd="start", yes=True, backup=None, payload=self.payload, disk=[]))
+        self.assertEqual(e.exception.name, "no-inhibitor")
+        self.assertEqual(self.calls, [])
 
     def test_everything_is_on_disk_before_the_commit_point(self):
         # M2: a cut right after the menu file must find the first activation's writes, host.toml and the rest durable

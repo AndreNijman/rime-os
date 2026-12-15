@@ -85,6 +85,13 @@ MACHINE_ID = "/etc/machine-id"
 MOVE_APP_ID = "18021e28aa674a6c856dd735a667274a"
 MACHINE_RE = re.compile(r"^[0-9a-f]{32}$")
 BRIDGE = "/usr/libexec/rime-migrate"
+# M7 (2026-12-16): the start runs as its own system unit, so a terminal that closes or a session that ends does not
+# take it down. --pipe hands it this terminal for its output; --wait returns its exit status. KillMode=mixed sends a
+# stop signal to the start alone (it rolls back before its commit point and finishes after it), not to the command it
+# is running at that moment; TimeoutStopSec bounds that. The start itself holds the inhibitor against sleep and
+# shutdown for as long as it runs (rime-migrate, take_inhibitor).
+START_UNIT = ["systemd-run", "--unit=rime-nixos-move-start", "--wait", "--pipe", "--collect", "--quiet",
+              "--service-type=exec", "-p", "KillMode=mixed", "-p", "TimeoutStopSec=15min", "--"]
 START_RECORD = "/var/lib/rime/nixos-bridge/state.json"
 ATTEMPT_DIR = "/var/lib/rime/nixos-move"
 DOWNLOAD = "/var/lib/rime/nixos-move/download"
@@ -935,7 +942,7 @@ def cmd_run():
         say("installing Rime OS on NixOS beside this system")
         # Recorded before start runs: a start the power takes leaves this behind, and the next update counts it.
         write_attempt(ref, "starting", "", "", tries=interrupted + 1)
-        r = subprocess.run([BRIDGE, "start", "--payload", DOWNLOAD, "--yes"])
+        r = subprocess.run([*START_UNIT, BRIDGE, "start", "--payload", DOWNLOAD, "--yes"])
         remove_download_dir()
         if r.returncode == 0:
             write_attempt(ref, "installed", "", "")

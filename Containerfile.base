@@ -1836,7 +1836,7 @@ RUN set -eux; \
     python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' /usr/libexec/rime-migrate; \
     /usr/libexec/rime-migrate --help >/dev/null; \
     : '── what the bridge runs on the old side ──'; \
-    command -v btrfs lsblk findmnt mount umount unshare chroot tar zstd cp systemctl ostree cryptsetup openssl; \
+    command -v btrfs lsblk findmnt mount umount unshare chroot tar zstd cp systemctl ostree cryptsetup openssl systemd-inhibit systemd-run; \
     systemctl enable rime-migrate-recover.service; \
     test -L /etc/systemd/system/multi-user.target.wants/rime-migrate-recover.service; \
     echo "rime-migrate installed, rime-migrate-recover enabled"
