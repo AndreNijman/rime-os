@@ -765,7 +765,10 @@ in
         description = "Stop the screen reader Rime's switch started when the session that asked for it ends";
         partOf = [ "orca.service" ];
         after = [ "orca.service" ];
-        serviceConfig.ExecStart = screenReaderSession;
+        serviceConfig = {
+          ExecStart = screenReaderSession;
+          SyslogIdentifier = "rime-screen-reader-session";
+        };
       };
       # The links that enable leaves behind, removed when the user manager starts: the one that replaces the
       # system's orca.service with one build of it (a garbage collection breaks it), a wants link to another Orca
@@ -778,6 +781,9 @@ in
         serviceConfig = {
           Type = "oneshot";
           ExecStart = screenReaderLinks;
+          # `journalctl --user -t rime-screen-reader-links`. A oneshot this short often exits before the journal
+          # attributes its lines to the unit, so a query by unit misses some of them.
+          SyslogIdentifier = "rime-screen-reader-links";
         };
       };
       services.speechd.enable = true;
