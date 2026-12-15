@@ -125,13 +125,14 @@ fn check(cfg: &Config, roots: &Roots, opts: &UpdateOptions) -> i32 {
             let m = &rel.manifest;
             let v = m.variant(&rel.variant.chosen).expect("chosen by fetch::manifest");
             let target = m.path(v.toplevel);
-            if let Some(line) = waiting_notice(&rel.variant.waiting, &m.release, &rel.variant.wanted) {
-                println!("{line}");
-            }
             let current = generations::list().ok().and_then(|g| g.all.get(&g.current).cloned());
             let newer = Applied::load().high_water().map_or(true, |hw| release::compare(&m.release, &hw) != Some(std::cmp::Ordering::Less));
-            if current.as_deref() == Some(target) || !newer {
-                println!("rime: the OS is up to date ({})", Applied::load().high_water().unwrap_or(m.release.clone()));
+            let up_to_date = (current.as_deref() == Some(target) || !newer)
+                .then(|| Applied::load().high_water().unwrap_or(m.release.clone()));
+            for line in check_says(&rel.variant.waiting, &m.release, &rel.variant.wanted, up_to_date.as_deref()) {
+                println!("{line}");
+            }
+            if up_to_date.is_some() {
                 ("none", digest, String::new())
             } else {
                 let closure: Vec<&str> = m.variant_closure(v).keys().copied().collect();
@@ -392,6 +393,16 @@ pub fn waiting_notice(waiting: &[String], release: &str, wanted: &str) -> Option
             if waiting.len() == 1 { "stays" } else { "stay" },
         )
     })
+}
+
+/// What `--check` says about the release on offer before it measures a download: first the switched-on features the
+/// offered system leaves out (so a machine whose release lacks a desktop it selected is never told only that it is up
+/// to date), then, when `up_to_date` names the release this machine has, that it is up to date.
+fn check_says(waiting: &[String], release: &str, wanted: &str, up_to_date: Option<&str>) -> Vec<String> {
+    waiting_notice(waiting, release, wanted)
+        .into_iter()
+        .chain(up_to_date.map(|r| format!("rime: the OS is up to date ({r})")))
+        .collect()
 }
 
 /// What a same-release install did (docs/nixos/desktops.md §5: `rime install <desktop>` / `rime remove <desktop>`).
@@ -832,6 +843,20 @@ mod tests {
                        yet; it is not installed and stays selected for a later release");
         assert!(waiting_notice(&["gnome".into(), "kde".into()], "r", "plain-gnome-kde").unwrap()
             .starts_with("rime: gnome and kde are switched on for this machine, and release r builds no plain-gnome-kde"));
+    }
+
+    #[test]
+    fn check_names_a_waiting_desktop_before_saying_up_to_date() {
+        let says = check_says(&["gnome".into()], "2026.11.10", "plain-gnome", Some("2026.11.10"));
+        assert_eq!(says, [
+            "rime: gnome is switched on for this machine, and release 2026.11.10 builds no plain-gnome system yet; it is \
+             not installed and stays selected for a later release",
+            "rime: the OS is up to date (2026.11.10)",
+        ]);
+        assert_eq!(check_says(&[], "2026.11.10", "plain", Some("2026.11.10")), ["rime: the OS is up to date (2026.11.10)"]);
+        // A release on offer (not up to date): the waiting line still comes, the size follows it in check().
+        assert_eq!(check_says(&["kde".into()], "r", "plain-kde", None).len(), 1);
+        assert!(check_says(&[], "r", "plain", None).is_empty());
     }
 
     #[test]

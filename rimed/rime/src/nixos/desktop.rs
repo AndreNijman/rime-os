@@ -40,6 +40,29 @@ pub fn open_session<'a>(f: &Feature, sessions: &'a [SessionState]) -> Option<&'a
     sessions.iter().find(|s| f.session_ids.iter().any(|id| id.eq_ignore_ascii_case(&s.desktop)))
 }
 
+/// Whether the system the release chose leaves this desktop out (`waiting`: the switched-on features it lacks).
+pub fn left_out(waiting: &[String], feature: &str) -> bool {
+    waiting.iter().any(|w| w == feature)
+}
+
+/// Everything `rime install <desktop>` decides before it writes the switch: the feature, and the disk floor of exactly
+/// the system it then selects with the switches already `on`. Any number of desktops may be on together.
+pub fn check_install<'a>(
+    cat: &'a Catalogue,
+    feature: &str,
+    base: &str,
+    on: &[String],
+    fs_bytes: Option<u64>,
+) -> Result<&'a Feature, String> {
+    let f = cat.features.get(feature).ok_or_else(|| format!("the catalogue describes no feature '{feature}'"))?;
+    if let Some(size) = fs_bytes {
+        if let Some(why) = floor_refusal(cat, base, on, feature, size) {
+            return Err(why);
+        }
+    }
+    Ok(f)
+}
+
 fn base() -> String {
     super::Config::load().map(|c| c.variant).unwrap_or_else(|_| "plain".to_string())
 }
@@ -48,18 +71,13 @@ pub fn install(cat: &Catalogue, name: &str, feature: &str) -> Result<(), String>
     if crate::ops::effective_uid() != Some(0) {
         return Err(format!("installing a desktop changes the system: `sudo rime install {name}`"));
     }
-    let f = cat.features.get(feature).ok_or_else(|| format!("the catalogue describes no feature '{feature}'"))?;
     let on = variant::switched_on(Some(cat));
-    if let Some(size) = variant::fs_size("/nix/store") {
-        if let Some(why) = floor_refusal(cat, &base(), &on, feature, size) {
-            return Err(why);
-        }
-    }
+    let f = check_install(cat, feature, &base(), &on, variant::fs_size("/nix/store"))?;
     let path = Path::new(&f.switch);
     write_list(path, &edit_list(&read_list(path), &[name.to_string()], &[]), false)?;
     say(format!("{} is switched on for this machine; installing it from the release this machine runs", f.title));
     let (done, waiting) = install_running_release(false)?;
-    say(install_message(&f.title, path, &done, waiting.iter().any(|w| w == feature)));
+    say(install_message(&f.title, path, &done, left_out(&waiting, feature)));
     Ok(())
 }
 
@@ -191,6 +209,28 @@ mod tests {
         assert!(floor_refusal(&c, "plain", &[], "gnome", 14_399_999_999).is_some());
         // No floor recorded for that system (the release builds none): nothing to refuse here.
         assert_eq!(floor_refusal(&c, "plain", &[], "kde", 1), None);
+    }
+
+    #[test]
+    fn a_second_desktop_installs_beside_a_switched_on_one() {
+        let mut c = cat();
+        c.floors.insert("plain-gnome-kde".into(), variant::Floor { disk_gb: 21, store_bytes: 18_000_000_000 });
+        // GNOME (and gaming) switched on, KDE asked for: nothing refuses it for being a second desktop.
+        assert_eq!(check_install(&c, "kde", "plain", &s(&["gnome"]), Some(18_000_000_000)).map(|f| f.title.as_str()),
+                   Ok("KDE Plasma"));
+        assert_eq!(check_install(&c, "kde", "plain", &s(&["gaming", "gnome"]), None).map(|f| f.title.as_str()),
+                   Ok("KDE Plasma"));
+        // The floor of the system both select still refuses a disk too small for it; an unknown feature is named.
+        assert!(check_install(&c, "kde", "plain", &s(&["gnome"]), Some(17_999_999_999)).unwrap_err()
+            .starts_with("Rime's KDE Plasma system needs a disk of at least 21 GB"));
+        assert_eq!(check_install(&c, "xfce", "plain", &[], None).unwrap_err(), "the catalogue describes no feature 'xfce'");
+    }
+
+    #[test]
+    fn a_desktop_is_left_out_only_when_the_chosen_system_lacks_it() {
+        assert!(left_out(&s(&["gnome", "kde"]), "kde"));
+        assert!(!left_out(&s(&["gnome"]), "kde"));
+        assert!(!left_out(&[], "kde"));
     }
 
     #[test]

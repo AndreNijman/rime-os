@@ -210,7 +210,8 @@ variants out.
 `rime install gnome` (root; refuses without, like `rime update`):
 
 1. Catalogue lookup: `gnome` (or alias) → feature `gnome`, group `desktop`.
-2. Another desktop switched on → refuse by name (§3.2). Nothing written.
+2. ~~Another desktop switched on → refuse by name (§3.2).~~ Superseded 2026-12-14 (D3): any number of desktops may
+   be on, and nothing refuses a second one (`check_install`, desktop.rs).
 3. Floor: the exact floor of the variant it would select (§9), against the filesystem holding `/nix`; refuse below it.
 4. Write `rime-feature@gnome.target.on` (`gnome` on one line, as the existing toggles do).
 5. **Same-release install.** Read the running release from `/var/lib/rime/releases/<id>/` (`save_release` writes
