@@ -452,6 +452,24 @@ A power cut at any point before the commit point leaves the NixOS menu file
 unwritten, and recover rolls the start back as it always did. A cut after it
 is a start like any other, and it counts.
 
+### An encrypted machine that has only a passphrase
+
+These results come from the VM lab (2026-12-15), not from hardware. With payload
+2026.12.14.5, a machine whose LUKS root is unlocked by a passphrase alone (no
+TPM slot) cannot start Rime OS on NixOS after the move:
+- Its initrd shows the Plymouth splash, but `systemd-ask-password-plymouth.service`
+  cannot run, because `systemd-tty-ask-password-agent` is not in the initrd.
+- The console agent stands down while Plymouth runs.
+- So nothing asks for the passphrase, the root device times out after 90 s, and
+  the start ends in emergency mode.
+
+The fallback above is what brings such a machine back. Two such starts, then the
+third start is the bootc system, which takes the move back. That run is the
+`first-boot-fails --kind=L` scenario in `nix/probe/ovmf/bridge/sunset.sh`.
+
+A machine whose LUKS slot is bound to the TPM (`rime-luks-enroll`) is not asked
+for anything and starts normally.
+
 ## Disk encryption docs
 
 `rime-luks-enroll --replace-recovery` is a NixOS-side change and does not ship
