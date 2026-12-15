@@ -936,8 +936,9 @@ systemctl daemon-reload; systemctl show -P ExecStart rime-migrate-recover.servic
         raise Timeout(f"[nixos-try2] the second start is not NixOS: {title!r}")
     if passphrase(a):
         screen_unlock(a, vm)
-        vm.expect(r"OK  \] (Started|Reached|Finished|Listening)", 300)
-        say("[nixos-try2] the power is cut after the passphrase, while NixOS starts")
+        # NixOS prints no status lines on the serial port with ttyS0 last either (only the emergency shell's text)
+        time.sleep(5)
+        say("[nixos-try2] the power is cut 5 s after the passphrase, while NixOS starts")
     else:
         vm.expect(r"OK  \] (Started|Reached|Finished|Listening)", 300)
         time.sleep(1)
