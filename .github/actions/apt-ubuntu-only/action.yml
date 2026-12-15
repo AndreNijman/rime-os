@@ -31,10 +31,23 @@ runs:
         shopt -s nullglob
         ubuntu='^https?://([a-z0-9-]+\.)*(archive|security|ports)\.ubuntu\.com/'
         uris_of() { # every repository URI a one-line (.list) or deb822 (.sources) file enables
+            local u
             sed -nE \
                 -e 's/^[[:space:]]*URIs:[[:space:]]*//p' \
                 -e 's/^[[:space:]]*deb(-src)?[[:space:]]+(\[[^]]*\][[:space:]]+)?([^[:space:]]+).*/\3/p' \
-                "$1" | tr ' \t' '\n\n' | sed '/^$/d'
+                "$1" | tr ' \t' '\n\n' | sed '/^$/d' | while IFS= read -r u; do
+                # apt's mirror method: the URI names a file listing the mirrors it
+                # fetches from (the hosted image's own Ubuntu source is one), so
+                # those mirrors are what the source enables. A list that is
+                # missing or empty leaves the mirror+file URI itself, which is
+                # not Ubuntu's and so fails closed below.
+                if [[ $u == mirror+file:* && -s ${u#mirror+file:} ]] \
+                    && sed -E 's/#.*//; s/^[[:space:]]+//' "${u#mirror+file:}" | grep -q .; then
+                    sed -E 's/#.*//; s/^[[:space:]]+//' "${u#mirror+file:}" | awk 'NF { print $1 }'
+                else
+                    printf '%s\n' "$u"
+                fi
+            done
         }
         # stdin: URIs -> the ones that are not Ubuntu's archive. grep's 1 is "none", its 2 is an error.
         not_ubuntu() { grep -Ev "$ubuntu" || [ $? = 1 ]; }
