@@ -765,6 +765,7 @@ in
         description = "Stop the screen reader Rime's switch started when the session that asked for it ends";
         partOf = [ "orca.service" ];
         after = [ "orca.service" ];
+        unitConfig.ConditionUser = "!@system";
         serviceConfig = {
           ExecStart = screenReaderSession;
           SyslogIdentifier = "rime-screen-reader-session";
