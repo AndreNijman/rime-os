@@ -1032,14 +1032,25 @@ GNOME, COSMIC and Rime's Hyprland (`checks.desktops-together-login`, first run).
 `ConditionEnvironment=XDG_CURRENT_DESKTOP=KDE`; the test asserts it runs in Plasma and nowhere else, and
 `desktops-eval` checks the condition on every KDE variant. No GNOME process (gnome-shell, gsd-*, evolution's
 services) and no COSMIC process ran in another desktop's session (the process list of each login). GNOME's `gnome-mimeapps.list` is read only under
-`XDG_CURRENT_DESKTOP=GNOME` (the desktop-specific list), so it does not change another desktop's defaults. The greeter
+`XDG_CURRENT_DESKTOP=GNOME` (the desktop-specific list), so it does not change another desktop's defaults. Plasma
+(`kde-mimeapps.list`, from plasma-desktop) and COSMIC (`cosmic-mimeapps.list`, from cosmic-session) ship theirs the same
+way, and each names its own file manager for `inode/directory`. Rime's own sessions had no list at all, so the first
+`mimeinfo.cache` on `XDG_DATA_DIRS` decided, and the Flatpak export dirs precede the system profile there (nixpkgs'
+flatpak module adds them to `environment.profiles` at normal priority; the system profile is `mkAfter`): a Flatpak
+Filelight opened every folder on a laptop, and with the three desktops installed COSMIC Files is first in the system's
+own cache. `nix/modules/desktop.nix` now writes `/etc/xdg/{hyprland,niri,labwc}-mimeapps.list` (folders in Thunar, PDF
+in Evince, the common image types in qimgv, audio and video in mpv), read only in those sessions. Not
+`/etc/xdg/mimeapps.list`: a config dir outranks a data dir, so a global entry would open folders in Thunar under GNOME,
+Plasma and COSMIC too (`checks.desktops-together-login`'s mutant `global-defaults`). The user's
+`~/.config/mimeapps.list` still comes first everywhere. The greeter
 is not themed by any of this: `rime-greet-session` is `#!/bin/sh` run by greetd and sources no profile, so nothing in
 `/etc/set-environment` reaches it; no global theme setting is the cause of a greeter or lock-screen border.
 
 **Tests.** `checks.desktops-together-install` (the half-state, the waiting line, KDE beside GNOME, remove one keeps the
 other) and `checks.desktops-together-login` (a login into GNOME, Plasma, COSMIC and Hyprland on one system with all
 three: portal backend, one notification daemon, polkit agent, one Secret Service, no other session's processes, Rime's
-environment absent, rimed's power profiles). Neither fits a hosted runner's disk (`checks-not-in-ci.txt`).
+environment absent, rimed's power profiles, folders in the session's own file manager with a Flatpak app claiming them).
+Neither fits a hosted runner's disk (`checks-not-in-ci.txt`).
 
 ## 13. Settings piece: decisions taken while building
 
