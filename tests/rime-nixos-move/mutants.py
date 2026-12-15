@@ -1,0 +1,67 @@
+"""Mutation check for rime-nixos-move: each mutant breaks one promise the unit suite holds, and the suite must notice.
+
+Run: python3 -I tests/rime-nixos-move/mutants.py   (exit 1 when a mutant survives or no longer applies)
+tests/test-rime-migrate.sh runs it after the suite itself is green.
+"""
+import os
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PROG = os.path.join(HERE, "..", "..", "files", "system", "libexec", "rime-nixos-move")
+SUITE = os.path.join(HERE, "test_nixos_move.py")
+
+MUTANTS = [
+    # M6 (2026-12-16): bootc that cannot answer must defer the move, never read as "nothing newer"
+    ("an unparseable bootc status lets the move run",
+     '        return Stop("bootc-unanswered", f"`bootc status --json` did not describe this system (exit {r.returncode})")',
+     "        return None"),
+    ("a failed `bootc upgrade --check` lets the move run",
+     "    if chk.returncode != 0:\n",
+     "    if False:\n"),
+    ("a local image origin moves",
+     '    if transport != "registry":\n        return f',
+     "    if False:\n        return f"),
+    ("a digest-pinned origin moves",
+     '    if "@" in image:',
+     "    if False:"),
+    ("an older gate turns the move back on",
+     "    if serial < floor:",
+     "    if False:"),
+    ("the highest serial read is never recorded",
+     "    record_serial()\n    on, ref, why",
+     "    on, ref, why"),
+    ("an on gate needs no serial",
+     '    serial = data.get("serial", 0 if on is not True else None)',
+     '    serial = data.get("serial", 0)'),
+]
+
+
+def main():
+    with open(PROG, encoding="utf-8") as f:
+        original = f.read()
+    survived = 0
+    for name, old, new in MUTANTS:
+        if original.count(old) != 1:
+            print(f"STALE    {name}: the text to mutate is not in the program exactly once")
+            survived += 1
+            continue
+        with tempfile.NamedTemporaryFile("w", suffix="-rime-nixos-move", delete=False) as m:
+            m.write(original.replace(old, new))
+        try:
+            env = dict(os.environ, RIME_NIXOS_MOVE_PROG=m.name, PYTHONDONTWRITEBYTECODE="1")
+            r = subprocess.run([sys.executable, "-I", SUITE], env=env, capture_output=True, text=True, check=False)
+        finally:
+            os.unlink(m.name)
+        if r.returncode == 0:
+            print(f"SURVIVED {name}")
+            survived += 1
+        else:
+            print(f"killed   {name}")
+    print(f"{len(MUTANTS) - survived}/{len(MUTANTS)} mutants killed")
+    return 1 if survived else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

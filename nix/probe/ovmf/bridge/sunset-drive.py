@@ -1169,7 +1169,7 @@ def scenario_machines(a):
               'not on for this computer'),
              ("listed", '"machines": ["%s", "%s"]' % (other, own), '"state": "moves"'))
     for tag, machines, says in forms:
-        gate = '{"automatic": true, "payload": "%s", "bootc_until": "%s", %s}' % (ref, until, machines)
+        gate = '{"automatic": true, "payload": "%s", "bootc_until": "%s", "serial": 1, %s}' % (ref, until, machines)
         record(vm, f"{tag}-gate", f"set -e; printf '%s\\n' '{gate}' > /run/gate-{tag}.json; if findmnt -rn {GATE}"
                f" >/dev/null; then umount {GATE}; fi; chcon --reference={GATE} /run/gate-{tag}.json; mount --bind"
                f" /run/gate-{tag}.json {GATE}; cat {GATE}", ok=True)

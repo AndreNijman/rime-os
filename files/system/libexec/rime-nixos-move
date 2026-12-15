@@ -19,6 +19,13 @@ notice why, what to do, and that day; nothing here stops it updating, and the en
 act on the release side. Nothing else turns the move on: no option, no environment variable, no file under /etc. A
 gate file that is missing or malformed reads as off, and says so.
 
+Every gate that turns the move on also carries `"serial": N` (a positive integer, raised by one at every gate the
+owner publishes): `run` keeps the highest serial this computer has read in /var/lib/rime/nixos-move/gate-serial.json,
+and a gate whose serial is lower than that is off. An older image that comes back (a rollback, an old deployment
+picked in the boot menu) therefore cannot turn on a move that a newer gate turned off: publish the off gate as
+`{"automatic": false, "payload": "", "serial": N+1}`. An on gate without a serial, or a record of serials that
+cannot be read, is off.
+
 One machine first: with `"machines": ["<id>", ...]` in the gate the move is on for those machines only, and every
 other machine reads it as off. An id is `systemd-id128 machine-id --app-specific=18021e28aa674a6c856dd735a667274a` on that
 machine (what `/usr/libexec/rime-nixos-move machine-id` prints): derived from /etc/machine-id, so the gate never publishes the
@@ -90,7 +97,7 @@ TRIES = 4
 # rime-migrate-recover.service. It is tried once more on its own; a second one that stops without finishing is left to
 # a person, so a start that crashes the machine every time cannot do so at every update.
 START_TRIES = 2
-DEFERRALS = ("on-battery", "download-interrupted", "payload-unreachable", "bootc-first")
+DEFERRALS = ("on-battery", "download-interrupted", "payload-unreachable", "bootc-first", "bootc-unanswered")
 # Set by tests to a function that answers instead of the network; None in the product.
 OPENER = None
 
@@ -123,10 +130,21 @@ def read_gate(path=None):
         return False, None, f"{path} is missing: the automatic move is off"
     except (OSError, ValueError) as e:
         return False, None, f"{path} is unreadable ({e}): the automatic move is off"
-    if not isinstance(data, dict) or set(data) - {"automatic", "payload", "bootc_until", "machines"}:
+    if not isinstance(data, dict) or set(data) - {"automatic", "payload", "bootc_until", "machines", "serial"}:
         return False, None, (f"{path} is not {{\"automatic\": BOOL, \"payload\": REF, \"bootc_until\": DATE, "
-                             "\"machines\": [ID]}}: the automatic move is off")
+                             "\"machines\": [ID], \"serial\": N}}: the automatic move is off")
     on, ref = data.get("automatic"), data.get("payload")
+    serial = data.get("serial", 0 if on is not True else None)
+    if not valid_serial(serial):
+        return False, None, (f"{path}: serial {data.get('serial')!r} is not a positive integer (every gate that turns "
+                             "the move on carries one): the automatic move is off")
+    try:
+        floor = serial_floor()
+    except Stop as e:
+        return False, None, f"{e}: the automatic move is off"
+    if serial < floor:
+        return False, None, (f"{path} is gate serial {serial}, older than serial {floor} that this computer already "
+                             "read: the automatic move is off")
     if on is not True:
         if on is not False:
             return False, None, f"{path}: automatic is {on!r}, not true or false: the automatic move is off"
@@ -154,6 +172,53 @@ def read_gate(path=None):
         return False, None, (f"{path}: automatic is true but bootc_until {data.get('bootc_until')!r} is not the last "
                              "day of bootc security releases (YYYY-MM-DD): the automatic move is off")
     return True, ref, f"the automatic move is on, payload {ref}"
+
+
+def valid_serial(v):
+    return isinstance(v, int) and not isinstance(v, bool) and 0 <= v < 1 << 53
+
+
+def serial_path():
+    return os.path.join(ATTEMPT_DIR, "gate-serial.json")
+
+
+def serial_floor():
+    """The highest gate serial this computer has read (0 when none was recorded). Unreadable raises Stop: a floor that
+    cannot be read is never read as 0, or an old gate could come back on."""
+    try:
+        with open(serial_path(), "rb") as f:
+            v = json.loads(f.read(4096)).get("serial")
+    except FileNotFoundError:
+        return 0
+    except (OSError, ValueError, AttributeError) as e:
+        raise Stop("gate-serial-unreadable", f"{serial_path()} cannot be read ({e})")
+    if not valid_serial(v):
+        raise Stop("gate-serial-unreadable", f"{serial_path()} does not hold a serial")
+    return v
+
+
+def gate_serial(path=None):
+    """The serial of the gate file, or None when it has none that is valid."""
+    try:
+        with open(path or GATE, "rb") as f:
+            v = json.loads(f.read(1 << 16)).get("serial")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return v if valid_serial(v) else None
+
+
+def record_serial():
+    """Raise the recorded floor to the gate's serial (never lower it). Atomic and durable, like the attempt record."""
+    serial = gate_serial()
+    if serial is None:
+        return
+    try:
+        if serial <= serial_floor():
+            return
+    except Stop:
+        return   # an unreadable floor stays as it is: every gate reads off until a person looks at it
+    os.makedirs(ATTEMPT_DIR, mode=0o700, exist_ok=True)
+    write_durably(serial_path(), {"serial": serial, "time": now()})
 
 
 def move_machine_id(path=None):
@@ -247,22 +312,26 @@ def interrupted_starts(att, ref):
     return att.get("tries", 1) if att.get("result") == "starting" else att.get("interrupted", 0)
 
 
-def write_attempt(ref, result, name, text, **extra):
-    os.makedirs(ATTEMPT_DIR, mode=0o700, exist_ok=True)
-    rec = {"payload": ref, "result": result, "name": name, "text": text, "time": now(), **extra}
-    tmp = attempt_path() + ".tmp"
+def write_durably(path, rec):
+    tmp = path + ".tmp"
     with open(tmp, "w") as f:
         json.dump(rec, f, indent=1, sort_keys=True)
         f.flush()
         os.fsync(f.fileno())
-    os.rename(tmp, attempt_path())
-    # the rename must reach the disk before `start` runs: a `starting` attempt the power took counts the interrupted
-    # starts, and a lost one would let a start that crashes the machine run at every update
-    dfd = os.open(ATTEMPT_DIR, os.O_RDONLY | os.O_DIRECTORY)
+    os.rename(tmp, path)
+    dfd = os.open(os.path.dirname(path), os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(dfd)
     finally:
         os.close(dfd)
+
+
+def write_attempt(ref, result, name, text, **extra):
+    os.makedirs(ATTEMPT_DIR, mode=0o700, exist_ok=True)
+    rec = {"payload": ref, "result": result, "name": name, "text": text, "time": now(), **extra}
+    # the rename must reach the disk before `start` runs: a `starting` attempt the power took counts the interrupted
+    # starts, and a lost one would let a start that crashes the machine run at every update
+    write_durably(attempt_path(), rec)
     return rec
 
 
@@ -324,24 +393,56 @@ def space_after_download(space, download_bytes):
 
 # ── bootc ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
+def origin_refusal(ref):
+    """Why the image this computer follows (bootc status: status.booted.image.image, {"image", "transport"}) is not
+    one the automatic move may move from, or None. Only a published channel: a registry image by tag. A local image
+    (containers-storage, an oci directory, a localhost registry) or one pinned by digest never sees the gate switched
+    off again, and is the developer's or the owner's own machine, never the fleet's."""
+    if not isinstance(ref, dict) or not isinstance(ref.get("image"), str) or not ref.get("image"):
+        return "bootc does not say which image this computer follows"
+    image, transport = ref["image"], ref.get("transport")
+    if transport != "registry":
+        return f"this computer follows {image!r} through {transport!r}, a local image, not a published channel"
+    if "@" in image:
+        return f"this computer follows {image!r}, pinned by digest, not a published channel"
+    host = image.split("/", 1)[0]
+    if "/" not in image or host == "localhost" or host.startswith(("localhost:", "127.", "[::1]")):
+        return f"this computer follows {image!r}, a local registry, not a published channel"
+    return None
+
+
 def bootc_newer():
-    """Why the bootc update must come first, or None. An update already staged (it would finalize on top of the move
-    at the next shutdown), or a newer image in the registry: that image may carry a newer bridge, a newer gate or the
-    gate switched off again, so a machine always takes it before it moves (shipping a gate-off image is how the move
-    is stopped). When bootc cannot answer (offline, an origin it cannot reach) nothing is known to be newer."""
-    subprocess.run(["bootc", "upgrade", "--check"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    """Why the move does not run on this bootc system now, as a Stop, or None. A deployment already staged (it would
+    finalize on top of the move at the next shutdown), or a newer image in the registry: that image may carry a newer
+    bridge, a newer gate or the gate switched off again, so a machine always takes it before it moves (shipping a
+    gate-off image is how the move is stopped). When bootc cannot answer (offline, an origin it cannot reach, output
+    it does not recognise) the move waits: nothing being known to be newer is not knowing that nothing is. An
+    origin that is not a published channel (origin_refusal) is refused."""
+    chk = subprocess.run(["bootc", "upgrade", "--check"], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     r = subprocess.run(["bootc", "status", "--json"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     try:
-        st = (json.loads(r.stdout) or {}).get("status") or {}
-    except ValueError:
-        return None
+        st = (json.loads(r.stdout) or {}).get("status")
+    except (ValueError, AttributeError):
+        st = None
+    if r.returncode != 0 or not isinstance(st, dict) or not isinstance(st.get("booted"), dict):
+        return Stop("bootc-unanswered", f"`bootc status --json` did not describe this system (exit {r.returncode})")
+    booted = st["booted"]
+    why = origin_refusal((booted.get("image") or {}).get("image"))
+    if why:
+        return Stop("origin-not-published", why)
     if st.get("staged"):
-        return "an update is already staged: restart into it, then run the update again"
-    booted = st.get("booted") or {}
+        return Stop("bootc-first", "an update is already staged: restart into it, then run the update again")
+    if chk.returncode != 0:
+        tail = (chk.stderr or "").strip().splitlines()[-1:] or [""]
+        return Stop("bootc-unanswered", f"bootc could not check for a newer image (exit {chk.returncode}"
+                    + (f": {tail[0][:200]}" if tail[0] else "") + "); the move waits until it can")
     cached = (booted.get("cachedUpdate") or {}).get("imageDigest")
     current = (booted.get("image") or {}).get("imageDigest")
-    if cached and current and cached != current:
-        return "a newer Rime OS image is available: this update installs it, and the move follows after a restart"
+    if not current:
+        return Stop("bootc-unanswered", "bootc does not say which image digest this computer runs")
+    if cached and cached != current:
+        return Stop("bootc-first", "a newer Rime OS image is available: this update installs it, and the move "
+                    "follows after a restart")
     return None
 
 
@@ -542,6 +643,11 @@ def explain_refusal(name):
         return "free some disk space (Downloads, Trash, old Flatpaks, Steam games) and run the update again"
     if name == "on-battery":
         return "plug the computer in and run the update again"
+    if name == "origin-not-published":
+        return ("this computer follows a local or digest-pinned image, so the automatic move leaves it alone; move it "
+                "by hand when you are ready (`sudo rime migrate check --explain`)")
+    if name == "bootc-unanswered":
+        return "run the update again when the computer is online; bootc has to answer before the move runs"
     if name == "download-interrupted":
         return "run the update again on a working connection; the download carries on where it stopped"
     if name.startswith("topology-") or name in ("boot-chain-unverified", "luks-keymap", "boot-unknown",
@@ -647,6 +753,9 @@ def cmd_run():
     if not is_root():
         say("the move to Rime OS on NixOS needs root: sudo rime update")
         return EXIT_USAGE
+    # Before anything else, whatever the gate says: a gate that turns the move off with a higher serial must keep
+    # every older gate off from now on (an older image coming back after a rollback).
+    record_serial()
     on, ref, why = read_gate()
     if not on:
         if "off in this release" not in why:
@@ -695,9 +804,9 @@ def cmd_run():
             say("it is not tried again on its own; this update keeps the current system up to date.")
             say(f"  {until_line(until)}.")
             return EXIT_FAILED
-        newer = bootc_newer()
-        if newer:
-            raise Stop("bootc-first", newer)
+        stop = bootc_newer()
+        if stop:
+            raise stop
         say("this update moves the computer to Rime OS on NixOS.")
         say("  Your files, accounts, Wi-Fi and settings come with it. The current system stays in the boot menu")
         say("  until the new one has started well; nothing is deleted.")

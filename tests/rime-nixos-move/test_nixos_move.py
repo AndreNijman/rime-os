@@ -165,6 +165,7 @@ class Base(unittest.TestCase):
         m.TRIES = 2
         m.time.sleep = lambda s: None
         m.is_root = lambda: True
+        self.real_bootc_newer = m.bootc_newer
         m.bootc_newer = lambda: None
         self.made = []
 
@@ -191,12 +192,16 @@ class Base(unittest.TestCase):
         with open(self.ctl, "w") as f:
             json.dump(kw, f)
 
-    def gate(self, automatic=True, payload=None, raw=None):
+    def gate(self, automatic=True, payload=None, raw=None, serial="default"):
         os.makedirs(os.path.dirname(self.m.GATE), exist_ok=True)
+        g = {"automatic": automatic, "payload": payload if payload is not None else
+             f"reg.test/rime/payload@{self.reg.digest}", "bootc_until": UNTIL}
+        if serial == "default":
+            serial = 1 if automatic is True else None   # the shipped off gate has none
+        if serial is not None:
+            g["serial"] = serial
         with open(self.m.GATE, "w") as f:
-            f.write(raw if raw is not None else json.dumps(
-                {"automatic": automatic, "payload": payload if payload is not None else
-                 f"reg.test/rime/payload@{self.reg.digest}", "bootc_until": UNTIL}))
+            f.write(raw if raw is not None else json.dumps(g))
 
     def supply(self, name, **attrs):
         d = os.path.join(self.m.POWER_SUPPLY, name)
@@ -353,7 +358,7 @@ class RefusedPolicy(Base):
     def test_an_on_gate_without_its_end_date_is_off(self):
         ref = f"reg.test/rime/payload@{self.reg.digest}"
         for until in (None, "", "2027-02-30", "2027-1-14", "14/01/2027", 20270114):
-            raw = {"automatic": True, "payload": ref}
+            raw = {"automatic": True, "payload": ref, "serial": 1}
             if until is not None:
                 raw["bootc_until"] = until
             self.gate(raw=json.dumps(raw))
@@ -438,7 +443,8 @@ class OneMachineFirst(Base):
             f.write(self.MID + "\n")
 
     def listed(self, machines, until=None):
-        raw = {"automatic": True, "payload": f"reg.test/rime/payload@{self.reg.digest}", "machines": machines}
+        raw = {"automatic": True, "payload": f"reg.test/rime/payload@{self.reg.digest}", "machines": machines,
+               "serial": 1}
         if until is not None:
             raw["bootc_until"] = until
         self.gate(raw=json.dumps(raw))
@@ -538,15 +544,18 @@ class Bootc(Base):
         os.chmod(os.path.join(d, "bootc"), 0o755)
         self.path = os.environ["PATH"]
         os.environ["PATH"] = d + ":" + self.path
-        self.m.bootc_newer = load().bootc_newer
+        self.m.bootc_newer = self.real_bootc_newer
 
     def tearDown(self):
         if hasattr(self, "path"):
             os.environ["PATH"] = self.path
         super().tearDown()
 
-    def booted(self, current, cached=None, staged=None):
-        b = {"image": {"imageDigest": current}}
+    PUBLISHED = {"image": "ghcr.io/andrenijman/rime-os:rime", "transport": "registry"}
+
+    def booted(self, current, cached=None, staged=None, origin=PUBLISHED):
+        # bootc status --json as bootc writes it: status.booted.image = {image: {image, transport}, imageDigest}
+        b = {"image": {"image": origin, "imageDigest": current}}
         if cached:
             b["cachedUpdate"] = {"imageDigest": cached}
         return {"status": {"booted": b, "staged": staged}}
@@ -569,15 +578,109 @@ class Bootc(Base):
         with open(os.path.join(self.t, "bootc.calls")) as f:
             self.assertIn("upgrade --check", f.read())
 
-    def test_current_or_unanswerable_bootc_lets_the_move_run(self):
+    def test_a_current_image_lets_the_move_run(self):
         self.gate()
         self.fake_bootc(self.booted("sha256:a", cached="sha256:a"))
         self.assertEqual(self.run_move(), self.m.EXIT_MOVED, self.out)
-        os.environ["PATH"] = self.path
-        shutil.rmtree(self.m.START_RECORD.rsplit("/", 1)[0])
-        os.unlink(os.path.join(self.m.ATTEMPT_DIR, "attempt.json"))
-        self.fake_bootc({"not": "bootc"}, check_rc=1)
+
+    def test_bootc_that_cannot_answer_defers_the_move(self):
+        # M6 (2026-12-16): "nothing is known to be newer" used to read as "nothing is newer", so a machine whose bootc
+        # could not reach its registry moved even when the published image had switched the gate off.
+        cases = [({"not": "bootc"}, 0), (self.booted("sha256:a"), 1), ({"status": {"booted": None}}, 0),
+                 ({"status": {"booted": {"image": {"image": self.PUBLISHED}}}}, 0)]
+        for status, rc in cases:
+            self.gate()
+            self.fake_bootc(status, check_rc=rc)
+            self.assertEqual(self.run_move(), self.m.EXIT_REFUSED, (status, rc))
+            self.assertIn("REFUSED [bootc-unanswered]", self.out)
+            self.assertEqual(self.bridge_calls(), [])
+            self.assertEqual(self.reg.calls, [])
+            self.assertEqual(self.attempt()["result"], "deferred")
+            os.environ["PATH"] = self.path
+
+    def test_a_local_or_pinned_origin_is_refused(self):
+        for origin in ({"image": "localhost/rime:dev", "transport": "containers-storage"},
+                       {"image": "/var/lib/images/rime", "transport": "oci"},
+                       {"image": "localhost:5000/rime-os:rime", "transport": "registry"},
+                       {"image": "127.0.0.1:5000/rime-os:rime", "transport": "registry"},
+                       {"image": "ghcr.io/andrenijman/rime-os@sha256:" + "a" * 64, "transport": "registry"},
+                       {"image": "ghcr.io/andrenijman/rime-os:rime@sha256:" + "a" * 64, "transport": "registry"},
+                       None, {}):
+            self.gate()
+            self.fake_bootc(self.booted("sha256:a", origin=origin))
+            self.assertEqual(self.run_move(), self.m.EXIT_REFUSED, origin)
+            self.assertIn("REFUSED [origin-not-published]", self.out)
+            self.assertIn("leaves it alone", self.out)
+            self.assertEqual(self.bridge_calls(), [])
+            self.assertEqual(self.reg.calls, [])
+            self.assertEqual(self.attempt()["result"], "refused")
+            os.environ["PATH"] = self.path
+        self.assertIsNone(self.m.origin_refusal(self.PUBLISHED))
+        self.assertIsNone(self.m.origin_refusal({"image": "10.0.2.2:5000/rime-os:lab", "transport": "registry"}))
+
+
+class GateSerial(Base):
+    """M6: an older gate never turns the move back on after a newer one (higher serial) turned it off."""
+
+    def floor(self):
+        return jload(os.path.join(self.m.ATTEMPT_DIR, "gate-serial.json"))["serial"]
+
+    def test_an_on_gate_needs_a_serial(self):
+        for serial in (None, "1", -1, 1.5, True, [1]):
+            self.gate(serial=serial)
+            on, _, why = self.m.read_gate()
+            self.assertFalse(on, serial)
+            self.assertIn("serial", why)
+            self.assertEqual(self.run_move(), self.m.EXIT_OFF)
+        self.assertEqual(self.bridge_calls(), [])
+
+    def test_an_older_gate_after_a_newer_off_gate_is_off(self):
+        self.gate(automatic=False, payload="", serial=5)
+        self.assertEqual(self.run_move(), self.m.EXIT_OFF)
+        self.assertEqual(self.floor(), 5)
+        self.gate(serial=4)     # an older image came back, its gate on
+        on, _, why = self.m.read_gate()
+        self.assertFalse(on)
+        self.assertIn("older than serial 5", why)
+        self.assertEqual(self.run_move(), self.m.EXIT_OFF)
+        self.assertEqual(self.bridge_calls(), [])
+        self.assertEqual(self.reg.calls, [])
+        self.assertEqual(self.floor(), 5, "an older gate never lowers the floor")
+        self.gate(serial=5)
+        self.assertTrue(self.m.read_gate()[0])
+        self.gate(serial=6)
         self.assertEqual(self.run_move(), self.m.EXIT_MOVED, self.out)
+        self.assertEqual(self.floor(), 6)
+
+    def test_status_reads_the_floor_and_writes_nothing(self):
+        self.gate(automatic=False, payload="", serial=3)
+        self.run_move()
+        self.gate(serial=2)
+        before = sorted(os.listdir(self.m.ATTEMPT_DIR))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.m.main(["status"]), self.m.EXIT_OFF)
+        self.assertIn("older than serial 3", out.getvalue())
+        self.assertEqual(json.loads(self._status_json())["state"], "off")
+        self.assertEqual(sorted(os.listdir(self.m.ATTEMPT_DIR)), before)
+        self.assertEqual(self.floor(), 3)
+
+    def _status_json(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.m.main(["status", "--json"])
+        return out.getvalue()
+
+    def test_an_unreadable_floor_is_off_and_left_alone(self):
+        os.makedirs(self.m.ATTEMPT_DIR)
+        with open(os.path.join(self.m.ATTEMPT_DIR, "gate-serial.json"), "w") as f:
+            f.write("{")
+        self.gate(serial=9)
+        on, _, why = self.m.read_gate()
+        self.assertFalse(on)
+        self.assertIn("gate-serial.json", why)
+        self.assertEqual(self.run_move(), self.m.EXIT_OFF)
+        with open(os.path.join(self.m.ATTEMPT_DIR, "gate-serial.json")) as f:
+            self.assertEqual(f.read(), "{")
 
 
 class Download(Base):

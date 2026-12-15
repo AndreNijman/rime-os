@@ -227,6 +227,12 @@ if PYTHONDONTWRITEBYTECODE=1 RIME_NIXOS_MOVE_PROG="$MOVE" python3 -I -W error::R
 else
     bad "rime-nixos-move unit suite" "$(tail -n 20 "$W/move.log")"
 fi
+# Its saved mutants: each breaks one promise the suite holds (exit 1 when one survives or no longer applies).
+if PYTHONDONTWRITEBYTECODE=1 python3 -I "$REPO/tests/rime-nixos-move/mutants.py" >"$W/move-mutants.log" 2>&1; then
+    ok "rime-nixos-move mutants: $(tail -n 1 "$W/move-mutants.log")"
+else
+    bad "rime-nixos-move mutants" "$(grep -vE '^killed' "$W/move-mutants.log" | tail -n 20)"
+fi
 # Where `rime update` runs it: after the halt (§26 stop), the signature gate
 # (§27) and the rollout ramp, never during the APEX rename. Read from the
 # source because each of those reads the machine: a halt published to stop a

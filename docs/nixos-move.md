@@ -290,14 +290,29 @@ With `"automatic": true`, `"payload"` must name the payload by digest
 machine installs the payload that was tested. `"bootc_until"` must name the
 last day bootc security releases are published (`YYYY-MM-DD`). Without either
 one the gate reads as off; the exception is a gate that names its machines
-(below), which needs no end date. The program then, in order:
+(below), which needs no end date. An on gate also carries `"serial": N`, a
+positive integer the owner raises at every gate published. The program keeps
+the highest serial the machine has read in
+`/var/lib/rime/nixos-move/gate-serial.json` (written by `run`, whatever the
+gate says), and a gate with a lower serial reads as off. That is what stops an
+older image (a rollback, an old deployment picked in the boot menu) from turning
+on again a move a newer gate turned off: publish the off gate as
+`{"automatic": false, "payload": "", "serial": N+1}`. An on gate without a
+serial, and a serial record that cannot be read, read as off. The program then,
+in order:
 
 1. leaves a machine whose move has already started to the verb guard above, and
    does not retry, on its own, a start that failed or a move that was undone for
    the same payload;
-2. defers while bootc has an update staged or a newer image published (the
-   machine takes that image first, so a release with the gate off again stops
-   the move), and on battery power (a laptop with no charger online);
+2. refuses a machine whose bootc origin is not a published channel
+   (`origin-not-published`: a local image, a `localhost` registry, or an image
+   pinned by digest, none of which ever sees a newer gate); defers while bootc
+   has an update staged or a newer image published (the machine takes that
+   image first, so a release with the gate off again stops the move), while
+   bootc cannot answer (`bootc-unanswered`: `bootc upgrade --check` failed or
+   `bootc status --json` does not describe the booted image; not knowing of a
+   newer image is not knowing there is none), and on battery power (a laptop
+   with no charger online);
 3. runs `rime-migrate check` and stops at the first refusal, by name, before
    anything is downloaded;
 4. counts the download on top of the space `start` needs;
@@ -331,7 +346,7 @@ effect at the next restart.
 The gate can turn the move on for named machines only:
 
 ```
-{"automatic": true, "payload": "…@sha256:…", "machines": ["<id>"]}
+{"automatic": true, "payload": "…@sha256:…", "machines": ["<id>"], "serial": 1}
 ```
 
 With `"machines"` present, a machine whose id is in the list reads the gate as

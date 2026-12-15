@@ -171,7 +171,7 @@ step_image() {
   install -m644 "$LAB/keys/payload-test.pub" "$l/usr/share/rime-os/trust/nixos-bridge-payload.pub"
   install -Dm644 "$LAB/keys/lab-ca.pem" "$l/usr/share/pki/ca-trust-source/anchors/rime-sunset-lab.pem"
   # THE GATE, ON, in this lab layer only.
-  printf '{\n  "automatic": true,\n  "payload": "%s",\n  "bootc_until": "%s"\n}\n' "$PAYLOAD" "$UNTIL" \
+  printf '{\n  "automatic": true,\n  "payload": "%s",\n  "bootc_until": "%s",\n  "serial": 1\n}\n' "$PAYLOAD" "$UNTIL" \
     > "$l/usr/share/rime-os/nixos-move.json"
   chmod 644 "$l/usr/share/rime-os/nixos-move.json"
   { echo "tree: $(git -C "$TREE" rev-parse HEAD)"; echo "base: $BASE"; echo "payload: $PAYLOAD"
