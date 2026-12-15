@@ -2065,6 +2065,12 @@ class GitHubRateLimit(unittest.TestCase):
         got, n, slept = self.req([(403, {}, msg), (403, {}, msg), 200])
         self.assertEqual((got[0], n, slept), (200, 3, [60, 120]))
 
+    def test_every_429_is_a_rate_limit(self):
+        # no retry-after, no x-ratelimit headers and a body that names no rate limit: still Too Many Requests
+        for body in ("", '{"message": "Too Many Requests"}', "<html>busy</html>"):
+            got, n, slept = self.req([(429, {}, body), (429, {"x-ratelimit-remaining": "4999"}, body), 200])
+            self.assertEqual((got[0], n, slept), (200, 3, [60, 120]), body)
+
     def test_a_permission_403_is_not_asked_again(self):
         got, n, slept = self.req([(403, {"x-ratelimit-remaining": "4999"},
                                    '{"message": "Resource not accessible by integration"}')])
@@ -2197,6 +2203,35 @@ class SourceAncestry(unittest.TestCase):
         self.assertIn("no history", r.source_problem(None, self.c0, self.c2))
         self.assertIn("not a git repository", r.source_problem(self.tmp.name, self.c0, self.c2))
 
+    def test_a_promisor_clone_never_fetches_a_missing_commit(self):
+        # The publish job's checkout is blobless: a promisor clone, whose git fetches a missing object from the remote
+        # on demand. A commit made after the clone must read as missing, not be fetched and then pass as a descendant.
+        def git(*args, cwd):
+            return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+                                   "-c", "maintenance.auto=false", "-c", "gc.auto=0", *args], cwd=cwd, env=self.env,
+                                  check=True, capture_output=True).stdout.decode().strip()
+        git("config", "uploadpack.allowFilter", "true", cwd=self.repo)
+        git("config", "uploadpack.allowAnySHA1InWant", "true", cwd=self.repo)
+        partial = os.path.join(self.tmp.name, "partial")
+        git("clone", "-q", "--filter=blob:none", "--no-checkout", "--branch", "main", "file://" + self.repo, partial,
+            cwd=self.tmp.name)
+        self.assertEqual(git("config", "--get", "remote.origin.promisor", cwd=partial), "true")
+        git("commit", "-q", "--allow-empty", "-m", "c3", cwd=self.repo)
+        c3 = git("rev-parse", "HEAD", cwd=self.repo)
+        saved = os.environ.copy()
+        os.environ.update(self.env)
+        try:
+            why = r.source_problem(partial, self.c2, c3)
+            self.assertIsNotNone(why, "a commit the clone does not hold passed as a descendant")
+            self.assertIn("is not in", why)
+            have = subprocess.run(["git", "-C", partial, "cat-file", "-e", c3 + "^{commit}"], capture_output=True,
+                                  env=dict(self.env, GIT_NO_LAZY_FETCH="1")).returncode
+            self.assertNotEqual(have, 0, "source_problem fetched the missing commit into the clone")
+            self.assertIsNone(r.source_problem(partial, self.c0, self.c2), "what the clone holds still counts")
+        finally:
+            os.environ.clear()
+            os.environ.update(saved)
+
     def ns(self, os_sha, shell_sha, **k):
         import types
         return types.SimpleNamespace(rime_os=os_sha, rime_shell=shell_sha, channel="edge", **k)
@@ -2220,12 +2255,39 @@ class SourceAncestry(unittest.TestCase):
         r.refuse_older_source(older, self.prev(self.c2, self.c2))
         r.refuse_older_source(self.ns(self.c0, self.c0), None)  # nothing offered yet: nothing to compare
 
+    def test_an_offered_manifest_without_its_source_is_refused_by_name(self):
+        a = self.ns(self.c2, self.c2, os_history=self.repo, shell_history=self.repo)
+        for src in (None, {}, {"rime_os": self.c2}, {"rime_os": self.c2, "rime_shell": None},
+                    {"rime_os": "main", "rime_shell": self.c2}, "x"):
+            prev = {"release": "2026.12.15"}
+            if src is not None:
+                prev["source"] = src
+            with self.assertRaisesRegex(r.Refused, r"what edge offers is release 2026\.12\.15, whose manifest names "
+                                                   r"no rime-(os|shell) commit"):
+                r.refuse_older_source(a, prev)
+        # the rollback compares nothing, so it needs no source
+        a.allow_older_source = True
+        r.refuse_older_source(a, {"release": "2026.12.15"})
+        with self.assertRaisesRegex(r.Refused, "the previous release is release 2026.12.15, whose manifest names no "
+                                               "nixpkgs commit"):
+            r.offered_source({"release": "2026.12.15", "source": {}}, "nixpkgs", "the previous release")
+        self.assertEqual(r.offered_source({"source": {"nixpkgs": self.c0}}, "nixpkgs", "x"), self.c0)
+
     def test_publish_refuses_older_source_before_it_uploads_or_names_a_release(self):
+        self.publish_refuses(self.prev(self.c2, self.c2), "rime-os .*does not descend")
+
+    def test_a_rollback_over_an_edge_without_its_source_is_refused_not_a_traceback(self):
+        # the rollback skips the ancestry check; the release ID's inputs still read edge's commits
+        self.publish_refuses({"release": "2026.12.15"}, "what edge offers is release 2026.12.15, whose manifest "
+                                                         "names no rime-os commit", allow_older_source=True)
+
+    def publish_refuses(self, edge, pattern, **extra):
         calls = []
-        a = self.ns(self.c0, self.c0, os_history=self.repo, shell_history=self.repo, nixpkgs="0" * 40,
+        a = self.ns(self.c0, self.c0, os_history=self.repo, shell_history=self.repo, nixpkgs="0" * 40, **extra,
                     repo="localhost:5000/rime", plain_http=True, cosign="cosign", out=os.path.join(self.tmp.name, "o"),
                     plan=os.path.join(self.tmp.name, "plan.json"), allow_test_variants=False, artifact="art",
-                    cache_pubkey=[KEY], signer=None, release=None, backend="github")
+                    cache_pubkey=[KEY], signer=None, release=None, backend="github", bootc_release_id="",
+                    bootc_revision="", bootc_shell="")
         json.dump({"variants": {}}, open(a.plan, "w"))
 
         class Reg:
@@ -2240,11 +2302,11 @@ class SourceAncestry(unittest.TestCase):
         r.Registry = Reg
         r.load_artifact = lambda art: ({"paths": {}}, {})
         r.refuse_unpublishable = r.refuse_non_redistributable = r.refuse_incomplete = lambda *x: None
-        r.live_channels = lambda reg, a, signers: (None, {"edge": self.prev(self.c2, self.c2)}, {})
+        r.live_channels = lambda reg, a, signers: (None, {"edge": edge}, {})
         r.next_release_id = lambda *x: calls.append("release id") or "2026.12.16"
         r.gh_fill = r.fill = lambda *x, **k: calls.append("upload")
         try:
-            with self.assertRaisesRegex(r.Refused, "rime-os .*does not descend"):
+            with self.assertRaisesRegex(r.Refused, pattern):
                 r.cmd_publish(a)
         finally:
             for k, v in saved.items():
