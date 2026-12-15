@@ -142,10 +142,24 @@ fn base() -> String {
     super::Config::load().map(|c| c.variant).unwrap_or_else(|_| "plain".to_string())
 }
 
+/// The refusal when a newer release is installed for the next restart (`staged`, update::newer_staged): this `rime`
+/// is the running release's, and the restart brings the newer one's, whose rules for desktops may differ. Nothing is
+/// switched or installed.
+pub fn restart_first(staged: Option<String>, verb: &str, name: &str) -> Result<(), String> {
+    match staged {
+        None => Ok(()),
+        Some(r) => Err(format!(
+            "release {r} is installed for the next restart, and its `rime` decides this, not the one running now. \
+             Restart, then run `sudo rime {verb} {name}` again. Nothing was changed."
+        )),
+    }
+}
+
 pub fn install(cat: &Catalogue, name: &str, feature: &str) -> Result<(), String> {
     if crate::ops::effective_uid() != Some(0) {
         return Err(format!("installing a desktop changes the system: `sudo rime install {name}`"));
     }
+    restart_first(super::update::newer_staged_here(), "install", name)?;
     let on = variant::switched_on(Some(cat));
     let f = check_install(cat, feature, &base(), &on, variant::fs_size("/nix/store"))?;
     let path = Path::new(&f.switch);
@@ -190,6 +204,7 @@ pub fn remove(cat: &Catalogue, name: &str, feature: &str) -> Result<(), String> 
         return Err(format!("removing a desktop changes the system: `sudo rime remove {name}`"));
     }
     let f = cat.features.get(feature).ok_or_else(|| format!("the catalogue describes no feature '{feature}'"))?;
+    restart_first(super::update::newer_staged_here(), "remove", name)?;
     let path = Path::new(&f.switch);
     // Every name for this desktop goes: the desktop is one switch, whichever alias put it there.
     write_list(path, &[], true)?;
@@ -290,6 +305,17 @@ mod tests {
                    "KDE Plasma is removed at the next restart; until then it stays at the login screen.");
         assert_eq!(remove_message("KDE Plasma", &SameRelease::Live), "KDE Plasma is removed.");
         assert_eq!(remove_message("KDE Plasma", &SameRelease::NotInRelease), "KDE Plasma is switched off for this machine.");
+    }
+
+    #[test]
+    fn a_newer_release_waiting_for_the_restart_decides_desktops_itself() {
+        // `rime update` staged the release that allows several desktops; the running rime refused `install gnome`
+        // with its old rule ("COSMIC is installed; Rime adds one other desktop at a time"). Now it refuses first.
+        assert_eq!(restart_first(None, "install", "gnome"), Ok(()));
+        let why = restart_first(Some("2026.12.15.10".into()), "install", "gnome").unwrap_err();
+        assert!(why.starts_with("release 2026.12.15.10 is installed for the next restart"), "{why}");
+        assert!(why.contains("Restart, then run `sudo rime install gnome` again. Nothing was changed."), "{why}");
+        assert!(restart_first(Some("r".into()), "remove", "plasma").unwrap_err().contains("`sudo rime remove plasma`"));
     }
 
     #[test]
