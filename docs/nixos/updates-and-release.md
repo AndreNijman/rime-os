@@ -695,8 +695,11 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   `GIT_NO_LAZY_FETCH=1`: only what the clone already holds counts. A shallow clone, a commit not in the
   clone, or any git answer other than "is an ancestor" is a refusal: the run exits non-zero, nothing is uploaded and
   the channel is left as it is. A deliberate rollback is a dispatch with `action=release` and `rollback=true`, which
-  passes `--allow-older-source`; a push or the schedule never can. `check_workflow.py` requires the histories, the
-  full checkout, and the override only from that input. The test harnesses with made-up commit SHAs (the stand-ins,
+  passes `--allow-older-source`; a push or the schedule never can. It holds on the run's first attempt only: a
+  re-run keeps the dispatch's inputs, so re-running a rollback after a newer release would move edge back again.
+  The publish job refuses `rollback=true` when `github.run_attempt` is not 1, and a rollback that failed is
+  dispatched again. `check_workflow.py` requires the histories, the full checkout, the override only from that
+  input, and the first-attempt refusal before it. The test harnesses with made-up commit SHAs (the stand-ins,
   update-e2e, update-delta) pass the override; release-github uses real commits and checks the refusal.
 - **GitHub's rate limits at 16 variants.** The GitHub API and asset-upload calls also wait out a rate limit: a 403 or
   429 with `retry-after` (waited as given), with `x-ratelimit-remaining: 0` (waited until `x-ratelimit-reset`), or

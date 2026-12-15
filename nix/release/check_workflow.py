@@ -22,7 +22,8 @@ Refuses, for every workflow given:
     --allow-test-variants, RIME_TEST_BEFORE_PUSH) and the VM tests' fast stage (--test-stage-level: a release stages
     at zstd level 19, delta.md §8);
   - for nix-release.yml, a publish without its older-source guard: no --os-history "$GITHUB_WORKSPACE" or
-    --shell-history, a checkout that is not full history, or --allow-older-source other than from the rollback input;
+    --shell-history, a checkout that is not full history, --allow-older-source other than from the rollback input,
+    or a rollback that is not refused on a re-run (github.run_attempt other than 1: a re-run keeps its inputs);
   - for nix-release.yml, a publish job with no free-disk check (df, exit 1) before its artifact download;
   - for nix-release.yml, a deltas step that does not fail the job on exit 3 (a broken merged stage);
   - for nix-release.yml, a concurrency that, evaluated for every trigger, ref and action (concurrency_problems), does
@@ -62,6 +63,8 @@ PUSH_RE = re.compile(r"oras\"?\s+push\b")
 TEST_ONLY = ("--test-signing", "--allow-test-variants", "RIME_TEST_BEFORE_PUSH", "--test-stage-level")
 FORK_GUARD = "github.event.pull_request.head.repo.full_name == github.repository"
 ROLLBACK_LINE = 'if [ "$ROLLBACK" = true ]; then rb=(--allow-older-source); fi'
+# A re-run keeps the dispatch's inputs: a rollback re-run after a newer release would move edge back again.
+ROLLBACK_ONCE = 'if [ "$ROLLBACK" = true ] && [ "$RUN_ATTEMPT" != 1 ]; then '
 SERIALIZED_GROUP = "nix-release"
 CONCURRENCY_REFS = ("refs/heads/main", "refs/heads/feat/nixos", "refs/heads/feat/other")
 CONCURRENCY_RUNS = (("push", None), ("schedule", None), ("workflow_dispatch", "release"),
@@ -589,6 +592,15 @@ def check(path):
             if override != [ROLLBACK_LINE] or (pub.get("env") or {}).get("ROLLBACK") != "${{ inputs.rollback }}":
                 bad.append(f"job {jname}: --allow-older-source only as `{ROLLBACK_LINE}`, with ROLLBACK from "
                            "inputs.rollback")
+            # The first-attempt refusal: a command line of its own (not a comment), ending in exit 1, before the
+            # override, with RUN_ATTEMPT from github.run_attempt.
+            cmds = _logical_lines(run_text)
+            once = [i for i, ln in enumerate(cmds) if ln.startswith(ROLLBACK_ONCE) and ln.endswith("; exit 1; fi")]
+            at = [i for i, ln in enumerate(cmds) if ln == ROLLBACK_LINE]
+            if not once or not at or once[0] > at[0] \
+                    or (pub.get("env") or {}).get("RUN_ATTEMPT") != "${{ github.run_attempt }}":
+                bad.append(f"job {jname}: a rollback must be refused on a re-run: `{ROLLBACK_ONCE}... exit 1; fi` "
+                           f"before `{ROLLBACK_LINE}`, with RUN_ATTEMPT from github.run_attempt")
         # deltas exits 3 when a staged NAR does not read back as closure.json says: the merged stage is broken and
         # the job must fail there, not ship it "without deltas" (rime_nix_release.STAGE_BROKEN_EXIT).
         deltas = [r for r in runs if "rime-nix-release\" deltas" in r or "rime-nix-release deltas" in r]

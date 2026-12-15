@@ -100,7 +100,7 @@ on:
         type: string
         default: ""
       rollback:
-        description: "release: a deliberate rollback, offered even though its rime-os or rime-shell commit does not descend from what edge offers"
+        description: "release: a deliberate rollback, offered even though its rime-os or rime-shell commit does not descend from what edge offers; first attempt only (a re-run is refused: dispatch again)"
         type: boolean
         default: false
 
@@ -808,12 +808,16 @@ jobs:
           CACHE_KEY: ${{ secrets.RIME_NIX_CACHE_KEY }}
           RIME_CACHE_TOKEN: ${{ secrets.RIME_CACHE_TOKEN }}
           ROLLBACK: ${{ inputs.rollback }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
           t="$RUNNER_TEMP"
           # A release whose rime-os or rime-shell commit does not descend from what edge offers is refused (a re-run
           # of an older run) unless the dispatch asked for a rollback. A push or the schedule has no inputs: never.
+          # A re-run keeps its inputs, so a rollback re-run after a newer release would move edge back again: the
+          # override holds on the first attempt only, and a rollback that failed is dispatched again.
           rb=()
+          if [ "$ROLLBACK" = true ] && [ "$RUN_ATTEMPT" != 1 ]; then echo "::error::rollback=true holds on a run's first attempt only (this is attempt $RUN_ATTEMPT): dispatch the rollback again"; exit 1; fi
           if [ "$ROLLBACK" = true ]; then rb=(--allow-older-source); fi
           for v in CACHE_KEY RIME_CACHE_TOKEN; do
             [ -n "${!v}" ] || { echo "::error::$v is not set in the nix-release environment"; exit 1; }

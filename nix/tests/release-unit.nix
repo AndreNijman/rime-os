@@ -374,6 +374,12 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
   wmutant "publish's checkout shallow" '          fetch-depth: 0
           filter: blob:none' '          filter: blob:none'
   wmutant "the rollback not from its input" '          ROLLBACK: ''${{ inputs.rollback }}' '          ROLLBACK: true'
+  wmutant "a re-run repeats a rollback" \
+    '          if [ "$ROLLBACK" = true ] && [ "$RUN_ATTEMPT" != 1 ]; then echo' '          if false; then echo'
+  wmutant "the re-run refusal only in a comment" \
+    '          if [ "$ROLLBACK" = true ] && [ "$RUN_ATTEMPT" != 1 ]; then echo' '          # if [ "$ROLLBACK" = true ] && [ "$RUN_ATTEMPT" != 1 ]; then echo'
+  wmutant "the re-run refusal only warns" 'dispatch the rollback again"; exit 1; fi' 'dispatch the rollback again"; fi'
+  wmutant "the run attempt not from GitHub" '          RUN_ATTEMPT: ''${{ github.run_attempt }}' '          RUN_ATTEMPT: 1'
   wmutant "a broken merged stage shipped without deltas" '              exit 1
             elif [ "$rc" -ne 0 ]; then' '            elif [ "$rc" -ne 0 ]; then'
   wmutant "a test variant published" '            --out "$t/out"' '            --allow-test-variants --out "$t/out"'
@@ -599,6 +605,22 @@ open("dry.sh", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))'
   if grep -F "did not move" out-mut-same.txt >/dev/null; then echo "FAIL: the mutant did not change the outcome"; exit 1; fi
   grep -F -- "nix build --dry-run" dry-mut-same.log >/dev/null
   echo "killed: a dry run although the toplevels did not move"
+
+  echo "== a rollback holds on a run's first attempt only (publish's own script, up to its secrets check)"
+  python3 - wf/nix-release.yml > publish.sh <<'PY'
+import sys, yaml
+steps = yaml.safe_load(open(sys.argv[1]))["jobs"]["publish"]["steps"]
+print(next(s for s in steps if s.get("id") == "publish")["run"])
+PY
+  attempt() { # $1 = ROLLBACK, $2 = RUN_ATTEMPT; CACHE_KEY empty, so a run past the guard stops at the secrets check
+    env CACHE_KEY= RIME_CACHE_TOKEN= RUNNER_TEMP="$PWD/rt" ROLLBACK="$1" RUN_ATTEMPT="$2" bash publish.sh 2>&1 || true
+  }
+  attempt true 2 | grep -F "holds on a run's first attempt only (this is attempt 2)" >/dev/null
+  if attempt true 2 | grep -F "is not set in the nix-release environment"; then echo "FAIL: a re-run went past the guard"; exit 1; fi
+  attempt true 1 | grep -F "CACHE_KEY is not set in the nix-release environment" >/dev/null
+  attempt false 3 | grep -F "CACHE_KEY is not set in the nix-release environment" >/dev/null
+  attempt "" 2 | grep -F "CACHE_KEY is not set in the nix-release environment" >/dev/null
+  echo "ok: rollback=true on attempt 2 is refused; attempt 1, or no rollback on any attempt, goes on"
 
   echo "== actionlint"
   mkdir -p repo/.github/workflows
