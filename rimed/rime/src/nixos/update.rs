@@ -445,15 +445,11 @@ pub fn install_running_release(no_live: bool) -> Result<(SameRelease, Vec<String
     let roots = Roots::from_env();
     let _lock = lock("the update")?;
     let running = resolve_link("/run/current-system").unwrap_or_default();
-    let applied = Applied::load();
-    let Some(rec) = applied.by_toplevel(&running).cloned() else {
-        return Err("this system's release is not recorded on this machine; `sudo rime update` records it".into());
+    let profile = resolve_link(super::PROFILE).unwrap_or_default();
+    let rec = match install_from(&Applied::load(), &running, &profile)? {
+        InstallFrom::Running(rec) => rec,
+        InstallFrom::NewerStaged(next) => return Ok((SameRelease::NewerStaged(next), vec![])),
     };
-    if let Some(hw) = applied.high_water() {
-        if release::compare(&rec.release, &hw) == Some(std::cmp::Ordering::Less) {
-            return Ok((SameRelease::NewerStaged(hw), vec![]));
-        }
-    }
     let digest = std::fs::read_to_string(state("releases").join(&rec.release).join("digest"))
         .map(|d| d.trim().to_string())
         .map_err(|e| format!("the record of release {} on this machine has no digest ({e}); `sudo rime update` keeps it", rec.release))?;
@@ -465,6 +461,28 @@ pub fn install_running_release(no_live: bool) -> Result<(SameRelease, Vec<String
     let profile = resolve_link(super::PROFILE).unwrap_or_default();
     let waiting = chosen.as_ref().map(|(_, w)| w.clone()).unwrap_or_default();
     Ok((same_release_outcome(chosen.as_ref().map(|(t, _)| t.as_str()), &current, &profile), waiting))
+}
+
+/// What install_running_release installs from.
+#[derive(Debug)]
+enum InstallFrom {
+    /// The running release's record: install it again, with this machine's features.
+    Running(AppliedRelease),
+    /// This release waits for the next restart, and its own `rime` installs the features (nothing is installed).
+    NewerStaged(String),
+}
+
+/// install_running_release's first step: the running system's record, unless the next restart boots a newer release
+/// (`profile`). What the next restart boots, not the newest release ever installed: `rime rollback` never lowers the
+/// high-water mark, and a rolled-back machine boots its running release again, so this install is the one that counts.
+fn install_from(applied: &Applied, running: &str, profile: &str) -> Result<InstallFrom, String> {
+    let Some(rec) = applied.by_toplevel(running).cloned() else {
+        return Err("this system's release is not recorded on this machine; `sudo rime update` records it".into());
+    };
+    Ok(match newer_staged(applied, running, profile) {
+        Some(next) => InstallFrom::NewerStaged(next),
+        None => InstallFrom::Running(rec),
+    })
 }
 
 /// Where the system a same-release install chose (`chosen`, its toplevel) ended up: running now (`current`), or only
@@ -502,7 +520,8 @@ fn boot_class_line(same_release: bool, live_only: bool) -> Option<&'static str> 
 /// the next restart with its own `rime`, whose rules may differ from this one's; the running CLI must not apply its
 /// older rules to it. The profile, not the newest release ever installed: after `rime rollback` the profile names
 /// the older system again and nothing newer waits. `None`: nothing newer waits, or either system's release is not
-/// recorded (install_running_release refuses an unrecorded running system itself).
+/// recorded (install_running_release refuses an unrecorded running system itself). install_running_release asks the
+/// same question.
 pub fn newer_staged(applied: &Applied, running: &str, profile: &str) -> Option<String> {
     let running = &applied.by_toplevel(running)?.release;
     let next = &applied.by_toplevel(profile)?.release;
@@ -947,9 +966,14 @@ mod tests {
         // Restarted into it: nothing waits.
         assert_eq!(newer_staged(&applied, "/new", "/new"), None);
         // `rime rollback` put the profile back on 2026.12.14.3: the newest release ever installed does not wait for
-        // the restart, so nothing is refused.
+        // the restart, so nothing is refused, and a desktop install installs the running release again. It asked the
+        // high-water mark, so `rime install gnome` here installed nothing and said "release 2026.12.15.10 is installed
+        // for the next restart; restart into it", which was false.
         assert_eq!(applied.high_water().as_deref(), Some("2026.12.15.10"));
         assert_eq!(newer_staged(&applied, "/old", "/old"), None);
+        assert!(matches!(install_from(&applied, "/old", "/old"), Ok(InstallFrom::Running(r)) if r.release == "2026.12.14.3"));
+        assert!(matches!(install_from(&applied, "/old", "/new"), Ok(InstallFrom::NewerStaged(r)) if r == "2026.12.15.10"));
+        assert!(install_from(&applied, "/unknown", "/old").unwrap_err().starts_with("this system's release is not recorded"));
         // Running the newer one with the profile on the older (rolled back, not restarted): nothing newer waits.
         assert_eq!(newer_staged(&applied, "/new", "/old"), None);
         // A system this machine has no record of: not decided here.
