@@ -1057,7 +1057,8 @@ def scenario_machines(a):
     rc, out = record(vm, "machine-id", "/usr/libexec/rime-nixos-move machine-id; systemd-id128 machine-id"
                      " --app-specific=18021e28aa674a6c856dd735a667274a; python3 -c 'import json; g = json.load(open("
                      f"\"{GATE}\")); print(\"REF\", g[\"payload\"]); print(\"UNTIL\", g[\"bootc_until\"])'", ok=True)
-    ids = re.findall(r"^([0-9a-f]{32})\s*$", out, re.M)
+    # not anchored at the start: the shell's OSC 3008 prompt sequence sits in front of the first line
+    ids = re.findall(r"([0-9a-f]{32})\s*$", out, re.M)
     if len(ids) != 2 or ids[0] != ids[1]:
         raise Timeout(f"[machines] rime-nixos-move machine-id is not systemd-id128's app-specific id: {ids}")
     own = ids[0]
