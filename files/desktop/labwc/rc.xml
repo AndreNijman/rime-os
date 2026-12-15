@@ -83,7 +83,7 @@
       <layout>icon:iconify,max,close</layout>
       <showTitle>yes</showTitle>
     </titlebar>
-    <!-- Rounded corners. Rime Floating is presented as the traditional
+    <!-- Rounded corners. The labwc session is presented as the traditional
          overlapping-window mode, not a fallback, and square corners under a
          rounded shell were the single clearest tell that it was one. -->
     <cornerRadius>10</cornerRadius>
@@ -210,7 +210,7 @@
          no Tab in between fires it. It is documented behaviour, not a bug, and
          it makes a shell-drawn hold-and-release switcher impossible here.
 
-         So the Floating session keeps the switcher labwc already has, which
+         So the labwc session keeps the switcher labwc already has, which
          does the same job properly, and Rime's own is bound on the session
          that can support it. docs/window-switcher.md says which is which
          rather than implying the three sessions match. -->
@@ -496,7 +496,7 @@
   <mouse>
     <!-- Desktop right-click opens the Rime QML context menu instead of the
          Openbox-derived root menu. That menu is the single loudest "this is a
-         fallback" signal left in the Floating session, and the same QML surface
+         fallback" signal left in the labwc session, and the same QML surface
          serves the Hyprland and niri sessions, so the menu is one object rather
          than three that drift.
 

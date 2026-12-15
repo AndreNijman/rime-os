@@ -1,5 +1,5 @@
 # The full system test: the rime-vm host (every Rime area on) plus Rime's own kernel, met the way a user meets it.
-# Boot -> rime-greet on tty1 -> a keyboard login through greetd -> the Rime Tiling (Hyprland) session ->
+# Boot -> rime-greet on tty1 -> a keyboard login through greetd -> the Hyprland session ->
 # Rime Shell (quickshell) running the shipped config, with rimed on the system bus, NetworkManager up, sshd
 # refusing passwords and rime-firewall's table loaded. Screenshots: greeter.png, desktop.png in $out.
 #
@@ -117,7 +117,7 @@ pkgs.testers.runNixOSTest {
         machine.screenshot("greeter")
 
     try:
-        with subtest("the test user logs in through greetd into Rime Tiling (Hyprland)"):
+        with subtest("the test user logs in through greetd into Hyprland"):
             machine.send_chars("rime\n")   # no last user yet: focus starts on the username field
             machine.sleep(2)
             machine.send_chars("rime\n")   # password field (the account's real password)

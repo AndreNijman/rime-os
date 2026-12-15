@@ -3871,6 +3871,28 @@ jobs:
               fi
           fi
 
+      # The session picker: a logo left of each session's name, the name and
+      # the logo centred as one unit, the logo the size of the capitals, the
+      # generic icon where a session has no logo, the name and the logo
+      # swapped in the same frame, and the arrows still while cycling. Same
+      # build as the step above (the shipped GreetSurface.qml under
+      # qmltestrunner, offscreen), plus qt6-qtsvg: the logos are SVGs, and
+      # without Qt's SVG image plugin every one of them would fail to load.
+      #
+      # Unlike the step above this one fails closed. The suite proves its
+      # assertions can fail (four mutants of the surface, each required to fail
+      # the fixture), so a run that did not happen is not a pass: the grep
+      # requires the summary line with nothing failed and nothing skipped.
+      - name: Run greeter session picker assertions
+        if: ${{ !cancelled() }}
+        run: |
+          docker run --rm -v "$PWD":/w -w /w fedora:45 bash -c '
+              dnf -y install --setopt=install_weak_deps=False \
+                  qt6-qtdeclarative-devel qt6-qtsvg python3 >/dev/null 2>&1 \
+                  || { echo "could not install Qt in the container"; exit 1; }
+              ./tests/test-rime-greet-picker.sh' | tee picker.log
+          grep -qx 'rime-greet-picker: [1-9][0-9]* passed, 0 failed, 0 skipped' picker.log
+
       # The AT-SPI walk: the greeter in a real window on a private wlroots
       # compositor, read back over D-Bus exactly as Orca reads it. This was the
       # last accessibility suite in this unit verified on ONE laptop, and the
@@ -5114,6 +5136,7 @@ jobs:
             tests/test-rime-session-watchdog.sh \
             files/system/libexec/rime-session-watchdog \
             tests/test-rime-greet-a11y.sh tests/test-rime-greet-layout.sh \
+            tests/test-rime-greet-picker.sh \
             tests/test-rime-greet-session-bus.sh tests/test-rime-a11y-stack.sh \
             tests/test-labwc-keybind-reload.sh \
             tests/test-rime-safe-graphics.sh \

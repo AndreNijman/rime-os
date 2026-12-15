@@ -1,16 +1,16 @@
 [Desktop Entry]
-Name=Rime Floating
-Comment=Traditional overlapping windows you drag, resize and stack (labwc)
-# NAME IS A PRODUCT NAME, NOT THE COMPOSITOR'S. The greeter renders `Name=`
-# verbatim to every user at every login, so this line is the one place the
-# session picker's wording is decided. ROADMAP.md:1031 — "Treat labwc as
-# user-facing `Floating` mode, not a fallback compositor" — and rc.xml:86-88
-# say the same thing about the window decorations. The implementation stays in
-# `Comment=`, where a user who wants to know can find it and a tooltip-showing
-# picker will show it, and in the file name and `DesktopNames=`, which are ids
-# and are load-bearing. Do not put `labwc` back in `Name=`:
-# tests/test-rime-greet-sessions.sh fails if any shipped session name carries
-# an implementation token.
+Name=labwc
+Comment=Traditional overlapping windows you drag, resize and stack
+# `Name=` is the project's own name, as labwc spells it. The greeter renders it
+# verbatim at every login. Until 2026-12 this read "Rime Floating"; only the
+# wording changed. The file name and `DesktopNames=` are ids and are load-bearing:
+# last-session remembers the file name, and tests/test-rime-greet-sessions.sh
+# fails if either moves.
+# `Icon=` is labwc's own logo, drawn to the left of the name. Fedora's labwc
+# package ships no logo, so the greeter's tree carries labwc's file
+# (files/desktop/rime-greet/session-icons/README.md). On NixOS the labwc
+# package does ship it, and nix/modules/desktop.nix points `Icon=` there.
+Icon=/usr/share/rime-greet/session-icons/labwc.svg
 # Deliberately NOT `labwc -C /usr/share/rime/labwc`: the config is seeded into
 # ~/.config/labwc by rime-shell-firstrun so it is the user's own file and stays
 # editable, exactly as the Hyprland and niri sessions work. Bare `labwc` reads

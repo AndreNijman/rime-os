@@ -107,6 +107,8 @@
 // import ./desktops-typing.nix { inherit pkgs self; }
 # desktops-background-{gnome,kde,cosmic} (VM: what a first login starts in the background, measured; + kde .mutants)
 // import ./desktops-background.nix { inherit pkgs self; }
+# greeter-sessions, greeter-sessions-desktops (VM: the session picker's list, names and logos; + .mutants)
+// import ./greeter-sessions.nix { inherit pkgs self; }
 # greet-lock-edges{,-gnome,-kde,-cosmic} (VM: no light frame round the greeter and the lock; + .mutants), -pin
 // import ./greet-lock-edges.nix { inherit pkgs self; }
 # greet-retry (VM: the session picked at rime-greet survives a refused password; + .mutants)

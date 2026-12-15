@@ -32,7 +32,11 @@
 #         - no other desktop's autostart: none of another session's processes run;
 #         - Rime unstyled: no qt6ct or Rime's Electron hint in the session's environment, and none of Rime's session
 #           programs in another desktop; COSMIC's qt5ct is in COSMIC's session only;
-#         - org.freedesktop.UPower.PowerProfiles is rimed's (D6).
+#         - org.freedesktop.UPower.PowerProfiles is rimed's (D6);
+#         - with an app in the system Flatpak export dir claiming inode/directory, the session's own file manager is
+#           the default (xdg-mime and gio), opening a folder with xdg-open starts it, and a user's
+#           ~/.config/mimeapps.list choice still wins: each desktop's own <desktop>-mimeapps.list (GNOME's, Plasma's,
+#           COSMIC's, in the system profile) and Rime's in /etc/xdg are read only in their own session.
 #
 # Mutants (passthru.mutants.<name>; each must FAIL):
 #   install  no-waiting-line      rime update's OS step prints no waiting line (the up-to-date return comes first)
@@ -41,6 +45,9 @@
 #            update-ignores-session  rime update switches to a system without GNOME under the Plasma session
 #   login    cosmic-theme-global  COSMIC's qt5ct back in /etc/set-environment (its module's default restored)
 #            push-everywhere      KUnifiedPush's distributor starts in every graphical session again
+#            global-defaults      Rime's folder default in /etc/xdg/mimeapps.list, read in every session, in place of
+#                                 its per-session lists (folders open in Thunar under GNOME)
+#            desktop-lists        no /etc/xdg/{kde,cosmic}-mimeapps.list (GNOME's list on XDG_DATA_DIRS wins in Plasma)
 { pkgs, self }:
 
 let
@@ -427,24 +434,26 @@ let
   sessionsUnderTest = {
     gnome = {
       session = "gnome"; process = "gnome-shell"; env = "gnome-shell"; xdg = "GNOME"; portal = "xdg-desktop-portal-gnome";
-      notifier = "gnome-shell"; agent = null;
+      notifier = "gnome-shell"; agent = null; files = "org.gnome.Nautilus.desktop"; filesProc = "nautilus";
       own = [ "gnome-shell" "gsd-power" "gsd-media-keys" "gsd-color" "evolution-alarm-notify" ];
     };
     kde = {
       session = "plasma"; process = "plasmashell"; env = "plasmashell"; xdg = "KDE"; portal = "xdg-desktop-portal-kde";
-      notifier = "plasmashell"; agent = "polkit-kde-authentication-agent-1";
+      notifier = "plasmashell"; agent = "polkit-kde-authentication-agent-1"; files = "org.kde.dolphin.desktop";
+      filesProc = "dolphin";
       own = [ "plasmashell" "kded6" "ksmserver" "kwin_wayland" "xdg-desktop-portal-kde" "polkit-kde-authentication-agent-1"
               "kunifiedpush-distributor" "baloo_file" ];
     };
     cosmic = {
       session = "cosmic"; process = "cosmic-comp"; env = "cosmic-comp"; xdg = "COSMIC"; portal = "xdg-desktop-portal-cosmic";
-      notifier = "cosmic-notifications"; agent = "cosmic-osd";
+      notifier = "cosmic-notifications"; agent = "cosmic-osd"; files = "com.system76.CosmicFiles.desktop";
+      filesProc = "cosmic-files";
       own = [ "cosmic-comp" "cosmic-panel" "cosmic-osd" "cosmic-notifications" "cosmic-settings-daemon" "xdg-desktop-portal-cosmic" ];
     };
     hyprland = {
       # Hyprland sets XDG_CURRENT_DESKTOP for what it starts, not in its own environment: read the Shell's.
       session = "hyprland"; process = "Hyprland"; env = "quickshell"; xdg = "Hyprland"; portal = "xdg-desktop-portal-hyprland";
-      notifier = null; agent = "polkit-mate-authentication-agent-1";
+      notifier = null; agent = "polkit-mate-authentication-agent-1"; files = "thunar.desktop"; filesProc = "thunar";
       own = [ "Hyprland" "quickshell" "hypridle" "polkit-mate-authentication-agent-1" "xdg-desktop-portal-hyprland" ];
     };
   };
@@ -458,7 +467,12 @@ let
       nodes.machine =
         { lib, ... }:
         {
-          imports = [ clientBase ];
+          imports = [ clientBase ]
+            # The mutant: Plasma and COSMIC left with only their packages' lists, in a data dir.
+            ++ lib.optional (mutant == "desktop-lists") {
+              environment.etc."xdg/kde-mimeapps.list".enable = lib.mkForce false;
+              environment.etc."xdg/cosmic-mimeapps.list".enable = lib.mkForce false;
+            };
           rime.desktops = {
             gnome.enable = true;
             kde.enable = true;
@@ -470,10 +484,17 @@ let
           # The mutant: a condition every session meets (the variable exists in every user manager).
           systemd.user.services.kunifiedpush-distributor.unitConfig.ConditionEnvironment =
             lib.mkIf (mutant == "push-everywhere") (lib.mkForce "XDG_RUNTIME_DIR");
+          # The mutant: the folder default every session reads, the obvious fix that breaks the other desktops.
+          environment.etc = lib.mkIf (mutant == "global-defaults") (
+            lib.genAttrs (map (d: "xdg/${d}-mimeapps.list") [ "hyprland" "niri" "labwc" ]) (_: { enable = lib.mkForce false; })
+          );
+          xdg.mime.defaultApplications = lib.mkIf (mutant == "global-defaults") { "inode/directory" = "thunar.desktop"; };
         };
 
       testScript = ''
         import json, shlex
+        ${builtins.readFile ./lib/mime-defaults.py}
+        MIME_GIO = "${pkgs.glib.bin}/bin/gio"
 
         S = json.loads('${builtins.toJSON sessionsUnderTest}')
         PPD = "org.freedesktop.UPower.PowerProfiles"
@@ -537,6 +558,10 @@ let
         machine.succeed("cp -r /run/current-system/sw/share/rime/hypr/. /home/rime/.config/hypr/")
         machine.succeed("grep -rl '@KB_' /home/rime/.config/hypr | xargs -r sed -i -e 's|@KB_LAYOUT@|us|g' -e 's|@KB_VARIANT@||g'")
         machine.succeed("chown -R rime:users /home/rime/.config/hypr")
+
+        # A Flatpak app claiming folders (Filelight did, on a laptop), in front of every desktop's file manager.
+        mime_plant(machine, ["inode/directory"])
+        folder_misses = []  # asserted after every session has been measured
 
         for id in ["gnome", "kde", "cosmic", "hyprland"]:
             d = S[id]
@@ -626,7 +651,22 @@ let
                 for bad in ("power-profiles-", "system76-power"):
                     assert bad not in allp, f"{bad} runs"
 
+                # Folders open in the session's own file manager, whatever else claims them; the user's choice wins.
+                menv = mime_session_env(machine, machine.succeed(running(d["env"]) + " | head -n1").strip())
+                # No resolution baseline here (checks.desktop has one): with GNOME installed, nixpkgs' GNOME module puts
+                # a mimeapps.list naming Nautilus on every session's XDG_DATA_DIRS, so nothing reaches the competitor.
+                mime_exports_first(menv)
+                miss = mime_check(machine, menv, "inode/directory", d["files"])
+                mime_user_choice(machine, menv, "inode/directory")
+                if miss is None:
+                    mime_open_folder(machine, menv, f"/home/rime/Folder from {id}", d["filesProc"])
+                    machine.screenshot(f"together-{id}-folder")
+                else:
+                    folder_misses.append(miss)  # opening would start another file manager: no launch to wait for
+
                 logout()
+
+        assert not folder_misses, "folders resolve to another desktop's file manager:\n" + "\n".join(folder_misses)
       '';
     };
 in
@@ -635,6 +675,6 @@ in
     mutants = lib.genAttrs [ "no-waiting-line" "second-desktop" "session-ignored" "update-ignores-session" ] mkInstall;
   };
   desktops-together-login = mkLogin "" // {
-    mutants = lib.genAttrs [ "cosmic-theme-global" "push-everywhere" ] mkLogin;
+    mutants = lib.genAttrs [ "cosmic-theme-global" "push-everywhere" "global-defaults" "desktop-lists" ] mkLogin;
   };
 }

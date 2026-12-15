@@ -199,13 +199,15 @@ RUN set -eux; \
     # ── The picker's WORDING, swept over the complete set ──────────────────
     # Every session entry exists by now: niri and hyprland from Containerfile
     # .base, rime-labwc from the labwc stage, rime-gaming from the COPY above.
-    # BASE-013's third criterion is that compositor names stay implementation
-    # details for normal users, and `Name=` is the only line of these files a
-    # user ever reads — the greeter renders it verbatim at every login. A
-    # regression here is silent: the session still works, it just tells every
-    # user which compositor project Rime vendored. The sweep is over the whole
-    # directory rather than the files this repo owns, so the next package that
-    # drops a session entry in is caught by the build instead of by a user.
+    # `Name=` is the only line of these files a user ever reads: the greeter
+    # renders it verbatim at every login. Since 2026-12 the picker names each
+    # desktop after its project (Hyprland, niri, labwc), replacing the style
+    # names "Rime Tiling", "Rime Scrolling" and "Rime Floating" (BASE-013's
+    # third criterion, reversed by the owner). A regression here is silent: the
+    # session still works under a name that no longer matches the rest of the
+    # system. The sweep is over the whole directory rather than the files this
+    # repo owns, so the next package that drops a session entry in is caught by
+    # the build instead of by a user.
     # `swept` is not decoration. A sweep over a directory that turned out to be
     # empty — a moved path, a COPY that landed a tier later — would print
     # nothing and exit 0, and this gate would be a build step that cannot fail.
@@ -216,14 +218,14 @@ RUN set -eux; \
         n="$(sed -n 's/^Name=//p' "$f" | head -n1 | tr 'A-Z' 'a-z')"; \
         [ -n "$n" ] || { echo "FATAL: $f has no Name="; exit 1; }; \
         case "$n" in \
-            *labwc*|*hyprland*|*niri*|*sway*|*wlroots*|*openbox*|*gamescope*|*wayfire*|*river*) \
-                echo "FATAL: $f shows users the compositor's name: ${n}"; exit 1 ;; \
+            *"rime tiling"*|*"rime scrolling"*|*"rime floating"*) \
+                echo "FATAL: $f shows users a retired style name: ${n}"; exit 1 ;; \
         esac; \
         echo "session wording: $(basename "$f" .desktop) -> $(sed -n 's/^Name=//p' "$f" | head -n1)"; \
         swept=$((swept + 1)); \
     done; \
     [ "$swept" -ge 4 ] || { echo "FATAL: the wording sweep saw $swept session entries; it expected at least 4 (niri, hyprland, rime-labwc, rime-gaming)"; exit 1; }; \
-    echo "session picker: $swept entries checked, none names a compositor"; \
+    echo "session picker: $swept entries checked, none carries a retired style name"; \
     echo "gaming session: shipped, TryExec-gated, hidden until its packages are installed"
 
 # ── The image carries its GPU drivers; assert it, here, at the end ─────────

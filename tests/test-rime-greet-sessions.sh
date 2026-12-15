@@ -4,19 +4,21 @@
 #  desktops, proved by running the greeter's own enumeration.
 #
 #  ── Why this file exists ────────────────────────────────────────────────────
-#  BASE-013's third acceptance criterion is "compositor names remain
-#  implementation details for normal users". It was recorded as FAILING, and
-#  not for want of a test: the greeter read `Name=` out of each
-#  /usr/share/wayland-sessions entry and rendered it verbatim, so the carousel
-#  every user cycles through at every login read
+#  The greeter reads `Name=` out of each /usr/share/wayland-sessions entry and
+#  renders it verbatim, so the entries decide what the carousel every user
+#  cycles through at every login says. Since 2026-12 it says each desktop's
+#  project name, spelled the project's way:
 #
-#      labwc (Rime)   ·   niri   ·   Hyprland
+#      Hyprland   ·   niri   ·   labwc
 #
-#  — three vendored project names, one of them the default session. The fix is
-#  data, not code: the entries this repo owns carry product names, and the one
-#  entry it does not own (hyprland.desktop belongs to the Hyprland package) is
-#  renamed by Containerfile.base. The greeter stays a faithful desktop-entry
-#  consumer, which is the behaviour the spec asks of it.
+#  Before that it said "Rime Tiling", "Rime Scrolling" and "Rime Floating"
+#  (BASE-013's third criterion, "compositor names remain implementation
+#  details", which the owner reversed). The wording is data, not code: the
+#  entries this repo owns carry the names, and the one entry it does not own
+#  (hyprland.desktop belongs to the Hyprland package) is pinned by
+#  Containerfile.base. The greeter stays a faithful desktop-entry consumer,
+#  which is the behaviour the spec asks of it. The ids did not move, so a
+#  machine's remembered last-session still names a session that exists.
 #
 #  ── Why it extracts rather than restates ────────────────────────────────────
 #  A test that re-implements the enumeration proves only that the test author
@@ -28,8 +30,8 @@
 #    * lifts the `sh -c` script out of the shipped GreetContext.qml and RUNS
 #      it, with only the sessions directory repointed at a staging tree;
 #    * lifts the `Name=` rewrite out of Containerfile.base and APPLIES it to an
-#      upstream-shaped hyprland.desktop, so the one rename this repo performs
-#      at build time is exercised here rather than only in an image build;
+#      upstream-shaped hyprland.desktop, so the one name this repo pins at
+#      build time is exercised here rather than only in an image build;
 #    * lifts the directory-wide wording gate out of Containerfile.rime and RUNS
 #      it, then mutates a staged entry and requires it to FAIL.
 #
@@ -81,20 +83,19 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/rime-greet-sessions.XXXXXX")" || exit 2
 cleanup() { rm -rf "$WORK"; }
 trap cleanup EXIT INT TERM
 
-# The tokens a normal user must never be shown by the session picker. This list
-# is the suite's own; the build gate carries its own copy, and §5 proves the two
-# agree by running the build gate rather than by comparing the lists.
-IMPL_TOKENS='labwc hyprland niri sway wlroots openbox gamescope wayfire river'
+# The style names the picker used before 2026-12. None may come back: the rest
+# of the system (Rime Shell's Settings, the docs) now says Hyprland, niri and
+# labwc. This list is the suite's own; the build gate carries its own copy, and
+# §5 proves the two agree by running the build gate rather than by comparing
+# the lists.
+RETIRED_NAMES='rime tiling|rime scrolling|rime floating'
 
-names_look_like_implementations() {
+names_carry_retired_style() {
     # Reads names on stdin, prints the offending ones.
-    local n
+    local n low
     while IFS= read -r n; do
-        local low t
         low="$(printf '%s' "$n" | tr 'A-Z' 'a-z')"
-        for t in $IMPL_TOKENS; do
-            case "$low" in *"$t"*) printf '%s\n' "$n" ;; esac
-        done
+        case "$low" in *"rime tiling"*|*"rime scrolling"*|*"rime floating"*) printf '%s\n' "$n" ;; esac
     done
 }
 
@@ -181,17 +182,18 @@ done
 is "the four session entries this repo owns are stageable" "4" "$copied"
 
 # hyprland.desktop is NOT in this repo — it comes from the Hyprland package. The
-# upstream shape is reproduced here so the rename below has something real to
-# act on, and it is deliberately the name upstream ships.
+# upstream shape is reproduced here so the pin below has something real to act
+# on, with a name other than the one the picker must show: the pin exists so a
+# package that changed its entry's wording could not change the picker's.
 cat > "$STAGE/hyprland.desktop" <<'EOF'
 [Desktop Entry]
-Name=Hyprland
+Name=Hyprland (upstream wording)
 Comment=An intelligent dynamic tiling Wayland compositor
 Exec=Hyprland
 Type=Application
 DesktopNames=Hyprland
 EOF
-is "the upstream hyprland entry starts out naming its compositor" "Hyprland" \
+is "the staged upstream hyprland entry starts out with other wording" "Hyprland (upstream wording)" \
    "$(sed -n 's/^Name=//p' "$STAGE/hyprland.desktop" | head -n1)"
 
 # The rename rule, lifted out of Containerfile.base and run here. Extracting it
@@ -200,12 +202,12 @@ RENAME="$(grep -oE "sed -i 's/\^Name=\.\*/Name=[^/]*/' /usr/share/wayland-sessio
 if [ -n "$RENAME" ]; then
     ok "Containerfile.base carries a Name= rewrite for the upstream entry"
     sh -c "${RENAME//\/usr\/share\/wayland-sessions/$STAGE}"
-    is "…and running it renames the entry away from the compositor's name" \
-       "Rime Tiling" "$(sed -n 's/^Name=//p' "$STAGE/hyprland.desktop" | head -n1)"
+    is "…and running it names the entry Hyprland, as the project spells it" \
+       "Hyprland" "$(sed -n 's/^Name=//p' "$STAGE/hyprland.desktop" | head -n1)"
 else
     bad "Containerfile.base carries a Name= rewrite for the upstream entry" \
-        "no sed rule found; the image would show users 'Hyprland'"
-    skp "…and running it renames the entry away from the compositor's name" \
+        "no sed rule found; the image would show users whatever the package says"
+    skp "…and running it names the entry Hyprland, as the project spells it" \
         "nothing to run"
 fi
 
@@ -227,19 +229,52 @@ is "the greeter enumerates every session whose binary is present" "3" \
    "$(printf '%s\n' "$out" | grep -c .)"
 
 name_of() { printf '%s\n' "$out" | awk -F'\t' -v id="$1" '$1 == id { print $2 }'; }
-is "labwc is offered as a product name"   "Rime Floating"    "$(name_of rime-labwc)"
-is "niri is offered as a product name"    "Rime Scrolling"   "$(name_of niri)"
-is "Hyprland is offered as a product name" "Rime Tiling"     "$(name_of hyprland)"
+is "labwc is offered under its project name"    "labwc"    "$(name_of rime-labwc)"
+is "niri is offered under its project name"     "niri"     "$(name_of niri)"
+is "Hyprland is offered under its project name" "Hyprland" "$(name_of hyprland)"
 
-# The criterion itself, asserted over what the greeter PRINTS rather than over
-# the files — a name could be reintroduced by a future fallback in the QML
-# without any file changing.
-offenders="$(printf '%s\n' "$out" | awk -F'\t' '{ print $2 }' | names_look_like_implementations)"
+# Asserted over what the greeter PRINTS rather than over the files — a name
+# could be reintroduced by a future fallback in the QML without any file
+# changing.
+offenders="$(printf '%s\n' "$out" | awk -F'\t' '{ print $2 }' | names_carry_retired_style)"
 if [ -z "$offenders" ]; then
-    ok "nothing the session picker shows names a compositor project"
+    ok "nothing the session picker shows is a retired style name ($RETIRED_NAMES)"
 else
-    bad "nothing the session picker shows names a compositor project" \
+    bad "nothing the session picker shows is a retired style name ($RETIRED_NAMES)" \
         "$(printf '%s' "$offenders" | tr '\n' ' ')"
+fi
+
+# The logo beside each name: the entry's Icon=, the fifth field the enumeration
+# prints, an absolute path the greeter loads as it is.
+icon_of() { printf '%s\n' "$out" | awk -F'\t' -v id="$1" '$1 == id { print $5 }'; }
+is "niri's logo reaches the picker" "/usr/share/rime-greet/session-icons/niri.svg" "$(icon_of niri)"
+is "labwc's logo reaches the picker" "/usr/share/rime-greet/session-icons/labwc.svg" "$(icon_of rime-labwc)"
+for f in niri hyprland labwc; do
+    if [ -s "$ROOT/files/desktop/rime-greet/session-icons/$f.svg" ] \
+       && head -c 4096 "$ROOT/files/desktop/rime-greet/session-icons/$f.svg" | pipe_has '<svg'; then
+        ok "the vendored $f logo is an SVG in the greeter's tree"
+    else
+        bad "the vendored $f logo is an SVG in the greeter's tree" "files/desktop/rime-greet/session-icons/$f.svg"
+    fi
+done
+# Containerfile.base gives the upstream hyprland entry its logo: the rule is
+# lifted out and run on the staged entry, like the Name= pin in §2.
+ICONRULE="$(grep -oE "printf 'Icon=/usr/share/rime-greet/session-icons/hyprland\.svg\\\\n' >> /usr/share/wayland-sessions/hyprland\.desktop" "$CF_BASE" | head -n1)"
+if [ -n "$ICONRULE" ]; then
+    sh -c "${ICONRULE//\/usr\/share\/wayland-sessions/$STAGE}"
+    is "Containerfile.base's Icon= rule gives the hyprland entry Hyprland's logo" \
+       "/usr/share/rime-greet/session-icons/hyprland.svg" "$(sed -n 's/^Icon=//p' "$STAGE/hyprland.desktop" | head -n1)"
+    out="$(run_enum "")"
+else
+    bad "Containerfile.base's Icon= rule gives the hyprland entry Hyprland's logo" "no rule found"
+fi
+is "…and the enumeration hands it to the picker" "/usr/share/rime-greet/session-icons/hyprland.svg" "$(icon_of hyprland)"
+# The greeter keeps the path only when it is absolute: a theme icon name would
+# need a lookup it does not do, and gets the generic icon instead.
+if grep -F 'if (icon.charAt(0) !== "/") icon = ""' "$GREETER" >/dev/null; then
+    ok "the greeter takes Icon= only as an absolute path"
+else
+    bad "the greeter takes Icon= only as an absolute path" "the guard in _addSession is gone"
 fi
 
 # ids are the load-bearing half and must NOT have moved with the wording.
@@ -271,7 +306,7 @@ tryexec="$(sed -n 's/^TryExec=//p' "$STAGE/rime-gaming.desktop" | head -n1)"
 is "the gaming entry gates on an absolute binary path" "/usr/bin/gamescope" "$tryexec"
 if [ -x "$tryexec" ]; then
     # A machine that really has gamescope (katana does) proves the other half
-    # for free, and honestly: the entry must appear, under its product name.
+    # for free, and honestly: the entry must appear, under its own name.
     out_with="$(run_enum "")"
     is "…and where gamescope IS installed the session appears" "Rime Gaming Mode" \
        "$(printf '%s\n' "$out_with" | awk -F'\t' '$1 == "rime-gaming" { print $2 }')"
@@ -282,7 +317,7 @@ else
     printf '#!/bin/sh\nexit 0\n' > "$STUBS/gamescope-probe"; chmod +x "$STUBS/gamescope-probe"
     sed -i 's|^TryExec=.*|TryExec=gamescope-probe|' "$STAGE/rime-gaming.desktop"
     out_with="$(run_enum "$STUBS")"
-    is "…and once its binary exists the session appears, under its product name" \
+    is "…and once its binary exists the session appears, under its own name" \
        "Rime Gaming Mode" \
        "$(printf '%s\n' "$out_with" | awk -F'\t' '$1 == "rime-gaming" { print $2 }')"
     sed -i "s|^TryExec=.*|TryExec=$tryexec|" "$STAGE/rime-gaming.desktop"
@@ -292,7 +327,7 @@ fi
 section "§5 the build gate, run here and then proved able to fail"
 # ─────────────────────────────────────────────────────────────────────────────
 # Containerfile.rime sweeps the finished sessions directory and refuses a build
-# whose picker names a compositor. That gate only ever runs inside an image
+# whose picker shows a retired style name. That gate only ever runs inside an image
 # build, which on this program happens on katana and not on every commit — so
 # it is lifted out and run against the staged tree, where it is cheap.
 GATE="$WORK/wording-gate.sh"
@@ -340,20 +375,20 @@ if [ "$gate_rc" -eq 0 ]; then
     is "…and the staged sessions directory passes it" "0" "$gate_status"
     # A gate that prints one line per session is a gate that looked at them all.
     # Five: the four this repo owns plus the upstream hyprland.desktop staged
-    # above, which is the entry the rename acts on.
+    # above, which is the entry the Name= pin acts on.
     is "…having looked at every entry" "5" \
        "$(printf '%s\n' "$gate_out" | grep -c 'session wording:')"
 
-    # MUTATION. Put the upstream name back on one entry and require a refusal —
-    # otherwise this whole section is a gate that cannot fail.
+    # MUTATION. Put the retired style name back on one entry and require a
+    # refusal — otherwise this whole section is a gate that cannot fail.
     cp "$STAGE/hyprland.desktop" "$WORK/hyprland.desktop.orig"
-    sed -i 's/^Name=.*/Name=Hyprland/' "$STAGE/hyprland.desktop"
+    sed -i 's/^Name=.*/Name=Rime Tiling/' "$STAGE/hyprland.desktop"
     mut_out="$(sh "$GATE" 2>&1)"; mut_status=$?
     if [ "$mut_status" -ne 0 ]; then
-        ok "…and refuses the moment one entry names its compositor again"
+        ok "…and refuses the moment one entry carries a retired style name again"
     else
-        bad "…and refuses the moment one entry names its compositor again" \
-            "the gate passed with Name=Hyprland present"
+        bad "…and refuses the moment one entry carries a retired style name again" \
+            "the gate passed with Name=Rime Tiling present"
     fi
     case "$mut_out" in
         *hyprland.desktop*) ok "…naming the file it refused" ;;
@@ -375,7 +410,7 @@ if [ "$gate_rc" -eq 0 ]; then
 else
     for m in "…and the staged sessions directory passes it" \
              "…having looked at every entry" \
-             "…and refuses the moment one entry names its compositor again" \
+             "…and refuses the moment one entry carries a retired style name again" \
              "…naming the file it refused" \
              "…and refuses an entry with no Name= at all" \
              "…and is green again once both mutations are reverted"; do
@@ -388,7 +423,8 @@ section "§6 the fields the rename must not have moved"
 # ─────────────────────────────────────────────────────────────────────────────
 # Each of these is something in the tree that keys off a session entry. They are
 # ids and desktop names, never the label, and that is the property that makes
-# the rename safe.
+# the rename safe: /var/lib/rime-greet/last-session, written by the greeter
+# before the rename, names a file stem, and the stems are these.
 is "niri still announces DesktopNames=niri (niri-portals.conf keys off it)" "niri" \
    "$(sed -n 's/^DesktopNames=//p' "$STAGE/niri.desktop" | head -n1)"
 is "labwc still announces DesktopNames=labwc (the shell's only detection signal)" "labwc" \
