@@ -514,7 +514,10 @@ in
           # puts the keymap) to the greeter, measured in checks.desktop: show-environment had the keymap,
           # the greeter's sway did not. On NixOS the keymap is configuration (services.xserver.xkb), so
           # it is handed to the greeter host directly.
-          command = "${greeterXkbEnv}${greeterKeymap} ${sw}/libexec/rime-greet-session ${lib.getExe pkgs.sway} --unsupported-gpu"
+          # RIME_GREET_POWER_KEY=1: the greeter holds logind's handle-power-key lock and a short press of the power
+          # key opens its power menu instead of powering off (GreetContext.qml "The power key at the login screen";
+          # checks.greet-power-key). NixOS only: bootc's greeter (xdm_t) is not measured, so it does not set it.
+          command = "${pkgs.coreutils}/bin/env RIME_GREET_POWER_KEY=1 ${greeterXkbEnv}${greeterKeymap} ${sw}/libexec/rime-greet-session ${lib.getExe pkgs.sway} --unsupported-gpu"
             + " -c ${rimeGreet}/share/rime-greet/sway-greet.conf";
         };
       };

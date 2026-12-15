@@ -39,6 +39,18 @@ Item {
     focus: true
     // Any stray keystroke lands in the password field.
     Keys.forwardTo: [passwordInput]
+    // The power key reaches this window only while the greeter holds logind's
+    // handle-power-key lock (GreetContext "The power key at the login screen");
+    // no field here takes it, so it arrives here from whichever has focus.
+    // While the menu is open the menu takes every key itself (powerMenu below),
+    // so a second press can never activate the button that has focus.
+    Keys.onPressed: function(event) {
+        if (event.key === Qt.Key_PowerOff) {
+            console.info("rime-greet: power key pressed")
+            if (root.ctx.openPowerMenu) root.ctx.openPowerMenu()
+            event.accepted = true
+        }
+    }
 
     // Re-shake + clear the field whenever an attempt fails.
     Connections {
@@ -900,6 +912,218 @@ Item {
                 hoverEnabled: true
                 cursorShape:  Qt.PointingHandCursor
                 onClicked:    root.ctx.cycleSession(1)
+            }
+        }
+    }
+
+    // ── Power menu (the power key at the login screen) ────────────
+    // Opened by the power key (Keys.onPressed above) once the greeter holds
+    // logind's lock, on every output at once (the state is the context's).
+    // Nothing happens to the machine until a choice is made: Suspend, Restart,
+    // Shut Down, or Cancel. Focus starts on Cancel, so a stray Enter after an
+    // accidental press does nothing; Escape, Cancel and a click outside the
+    // card close it and hand focus back to the login fields. Up/Down and
+    // Tab/Shift+Tab move, Enter or Space picks.
+    component PowerChoice: Rectangle {
+        id: choice
+        required property string label
+        required property string glyph
+        required property string hint
+        required property var theme
+        property bool danger: false
+        signal chosen()
+
+        width:  280
+        height: 44
+        radius: height / 2
+        color:  Qt.rgba(choice.theme.background.r, choice.theme.background.g, choice.theme.background.b,
+                        choice.activeFocus || choiceMouse.containsMouse ? 0.85 : 0.45)
+        border.width: choice.activeFocus ? 2 : 1
+        border.color: choice.activeFocus ? (choice.danger ? choice.theme.errorColor : choice.theme.active)
+                                         : Qt.rgba(choice.theme.border.r, choice.theme.border.g, choice.theme.border.b, 0.35)
+        Behavior on border.color { ColorAnimation { duration: 140 } }
+
+        activeFocusOnTab: true
+        Accessible.role: Accessible.Button
+        Accessible.name: choice.label
+        Accessible.description: choice.hint
+        Accessible.onPressAction: choice.chosen()
+
+        Keys.onPressed: function(event) {
+            if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                choice.chosen()
+                event.accepted = true
+            }
+        }
+
+        Row {
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.left:           parent.left
+            anchors.leftMargin:     22
+            spacing: 14
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                width: 20
+                horizontalAlignment: Text.AlignHCenter
+                text:  choice.glyph
+                color: choice.activeFocus ? (choice.danger ? choice.theme.errorColor : choice.theme.active)
+                                          : choice.theme.subtext
+                font.family:    choice.theme.fontFamily
+                font.pixelSize: 17
+                // Decoration: the label beside it is the button's name.
+                Accessible.ignored: true
+            }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text:  choice.label
+                color: choice.theme.text
+                font.family:    choice.theme.fontFamily
+                font.pixelSize: 16
+                Accessible.ignored: true
+            }
+        }
+
+        MouseArea {
+            id: choiceMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape:  Qt.PointingHandCursor
+            onClicked:    choice.chosen()
+        }
+    }
+
+    Item {
+        id: powerMenu
+        objectName: "greetPowerMenu"
+        anchors.fill: parent
+        z: 100
+        visible: root.ctx.powerMenuOpen === true
+
+        // Focus goes back to the login fields only after the menu was actually
+        // shown: the first evaluation of `visible` at startup is not a close.
+        property bool shown: false
+        onVisibleChanged: {
+            if (visible) {
+                powerMenu.shown = true
+                powerCancel.forceActiveFocus()
+            } else if (powerMenu.shown) {
+                powerMenu.shown = false
+                root.focusInitial()
+            }
+        }
+
+        // Every key ends here while the menu is open: the buttons take Enter,
+        // Space and the arrows, this takes Escape, and nothing else falls
+        // through to the root's forwarding into the password field. The power
+        // key itself is swallowed, never passed on to the button with focus.
+        Keys.onPressed: function(event) {
+            if (event.key === Qt.Key_Escape) root.ctx.closePowerMenu()
+            event.accepted = true
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            color: Qt.rgba(0, 0, 0, 0.65)
+        }
+        // A click outside the card is a Cancel; one on it goes to its buttons.
+        MouseArea {
+            anchors.fill: parent
+            onClicked: root.ctx.closePowerMenu()
+        }
+
+        Rectangle {
+            id: powerCard
+            objectName: "greetPowerCard"
+            anchors.centerIn: parent
+            width:  powerColumn.width + 48
+            height: powerColumn.height + 48
+            radius: 28
+            // Opaque: the clock and the login card sit right behind it.
+            color:  root.theme.background
+            border.width: 1
+            border.color: Qt.rgba(root.theme.border.r, root.theme.border.g, root.theme.border.b, 0.25)
+
+            Accessible.role: Accessible.Dialog
+            Accessible.name: "Power options"
+            Accessible.description: "Choose what this computer does. Escape cancels."
+
+            MouseArea { anchors.fill: parent }   // a click on the card's padding is not a Cancel
+
+            Column {
+                id: powerColumn
+                anchors.centerIn: parent
+                spacing: 10
+
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    bottomPadding: 6
+                    text:  "Power"
+                    color: root.theme.text
+                    font.family:    root.theme.fontFamily
+                    font.pixelSize: 20
+                    font.bold:      true
+                    Accessible.ignored: true
+                }
+
+                PowerChoice {
+                    id: powerSuspend
+                    objectName: "greetPowerSuspend"
+                    theme: root.theme
+                    label: "Suspend"; glyph: "󰤄"
+                    hint:  "Puts the computer to sleep"
+                    KeyNavigation.up:      powerCancel
+                    KeyNavigation.down:    powerRestart
+                    KeyNavigation.tab:     powerRestart
+                    KeyNavigation.backtab: powerCancel
+                    onChosen: root.ctx.powerAction("suspend")
+                }
+                PowerChoice {
+                    id: powerRestart
+                    objectName: "greetPowerRestart"
+                    theme: root.theme
+                    label: "Restart"; glyph: "󰜉"
+                    hint:  "Restarts the computer"
+                    KeyNavigation.up:      powerSuspend
+                    KeyNavigation.down:    powerShutdown
+                    KeyNavigation.tab:     powerShutdown
+                    KeyNavigation.backtab: powerSuspend
+                    onChosen: root.ctx.powerAction("reboot")
+                }
+                PowerChoice {
+                    id: powerShutdown
+                    objectName: "greetPowerShutdown"
+                    theme: root.theme
+                    label: "Shut Down"; glyph: "󰐥"
+                    hint:  "Turns the computer off"
+                    danger: true
+                    KeyNavigation.up:      powerRestart
+                    KeyNavigation.down:    powerCancel
+                    KeyNavigation.tab:     powerCancel
+                    KeyNavigation.backtab: powerRestart
+                    onChosen: root.ctx.powerAction("poweroff")
+                }
+                PowerChoice {
+                    id: powerCancel
+                    objectName: "greetPowerCancel"
+                    theme: root.theme
+                    label: "Cancel"; glyph: "󰜺"
+                    hint:  "Back to the login screen"
+                    KeyNavigation.up:      powerShutdown
+                    KeyNavigation.down:    powerSuspend
+                    KeyNavigation.tab:     powerSuspend
+                    KeyNavigation.backtab: powerShutdown
+                    onChosen: root.ctx.closePowerMenu()
+                }
+
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    topPadding: 4
+                    text:  "Esc to cancel"
+                    color: root.theme.subtext
+                    font.family:    root.theme.fontFamily
+                    font.pixelSize: 13
+                    Accessible.ignored: true
+                }
             }
         }
     }

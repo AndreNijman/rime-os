@@ -199,6 +199,32 @@ offers no switch.
 
 The Tab ring runs username → keyboard layout → password → session picker.
 
+### Power key
+
+logind handles the power key (`HandlePowerKey=`, systemd's default
+`poweroff`), so a short press at the login screen used to power the machine off
+at once. When `RIME_GREET_POWER_KEY=1` is in its environment, the greeter holds
+a logind `handle-power-key` inhibitor in block mode for as long as it runs
+(`systemd-inhibit` running `cat` on a pipe only the greeter writes to, so the
+lock ends with the greeter however it ends). logind then leaves the key alone,
+the key reaches the greeter as `Qt.Key_PowerOff`, and it opens a power menu:
+Suspend, Restart, Shut Down, Cancel. Focus starts on Cancel; Up/Down and
+Tab/Shift+Tab move, Enter or Space picks, Escape or a click outside closes it.
+The actions run `systemctl suspend|reboot|poweroff`, so logind and polkit decide
+as they do everywhere else. The menu opens only after logind has granted the
+lock; a refused lock leaves the key as it was.
+
+Only the power key is inhibited: the lid switch and the suspend key stay
+logind's, and a long press is the firmware's. Inside a session nothing holds
+the key and logind powers off as before. logind ignores a key inhibitor held
+from an inactive session, so a greeter left on another VT by a user switch does
+not take the key from the session in front of the user.
+
+The NixOS greetd command sets `RIME_GREET_POWER_KEY=1`. The bootc image does
+not: its greeter runs as `xdm_t`, and that domain taking the inhibitor has not
+been measured, so there the key powers off as before.
+`nix/tests/greet-power-key.nix` checks it in a VM.
+
 ### Wallpaper, accent and motion
 
 The greeter runs as the `greetd` user and cannot read home directories, so Rime

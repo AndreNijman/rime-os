@@ -377,6 +377,113 @@ Item {
         }
     }
 
+    // ── The power key at the login screen ─────────────────────────
+    //
+    // logind acts on the power key itself (HandlePowerKey=, systemd's default
+    // `poweroff`), and nothing at the login screen held it back: a short press
+    // powered the machine off on the spot, with no question asked and nothing
+    // to cancel. Inside a session that is still logind's call and stays so.
+    //
+    // At this screen the greeter takes the key over: it holds a logind
+    // `handle-power-key` inhibitor in BLOCK mode for as long as it runs, so
+    // logind leaves the key alone and it reaches the greeter's window as
+    // Qt.Key_PowerOff, where GreetSurface opens the power menu. Nothing happens
+    // to the machine until a choice is made in that menu, and the choice goes
+    // through logind like any other (systemctl). Only that one key: the lid
+    // switch and the suspend key are not inhibited, and a long press is the
+    // firmware's and never reaches software.
+    //
+    // The lock must never outlive the greeter, or a machine is left with a
+    // power key that does nothing. So the holder is `systemd-inhibit` running
+    // `cat` on a pipe that only this process writes to (stdinEnabled): when the
+    // greeter goes away by any route (a login, which ends sway and with it this
+    // client, a crash, a SIGKILL) the kernel closes the pipe, cat sees EOF and
+    // exits, systemd-inhibit exits with it, and logind drops the lock. logind
+    // also ignores a key inhibitor held from an inactive session, so a greeter
+    // on another VT (a fast user switch, rime-switch-greeter@) never takes the
+    // key from the session in front of the user.
+    //
+    // The menu opens only once logind has granted the lock (the holder prints
+    // `held` after systemd-inhibit has it). A refused lock leaves the key
+    // exactly as it was before: logind powers off, and no menu pretends
+    // otherwise.
+    //
+    // NixOS only, for now: the NixOS greetd command sets
+    // RIME_GREET_POWER_KEY=1 (nix/modules/desktop.nix). On the bootc image the
+    // greeter runs as xdm_t, and whether that domain may take a key inhibitor
+    // through systemd-inhibit has not been measured; without the variable the
+    // greeter takes no lock and the key does what it did before.
+    readonly property bool powerKeyMenu: Quickshell.env("RIME_GREET_POWER_KEY") === "1"
+    property bool powerKeyHeld:  false   // logind granted the handle-power-key lock
+    property bool powerMenuOpen: false
+
+    function openPowerMenu() {
+        if (!ctx.powerKeyHeld) {
+            console.info("rime-greet: power key pressed, no lock held: logind handles it")
+            return
+        }
+        if (ctx.powerMenuOpen) return
+        console.info("rime-greet: power menu opened")
+        ctx.powerMenuOpen = true
+    }
+    function closePowerMenu() {
+        if (!ctx.powerMenuOpen) return
+        console.info("rime-greet: power menu closed")
+        ctx.powerMenuOpen = false
+    }
+
+    // The three things the menu can do, by name; anything else does nothing.
+    readonly property var powerVerbs: ({ "suspend": "suspend", "reboot": "reboot", "poweroff": "poweroff" })
+    function powerAction(verb) {
+        var v = ctx.powerVerbs[verb]
+        // Closed first: the menu must not be the first thing on screen after a
+        // resume, and a refused action must leave the login screen usable.
+        ctx.closePowerMenu()
+        if (!v || powerActionProc.running) return
+        console.info("rime-greet: power action " + v)
+        powerActionProc.command = ["/usr/bin/systemctl", v]
+        powerActionProc.running = true
+    }
+
+    Process {
+        id: powerActionProc
+        stderr: SplitParser {
+            onRead: function(line) { console.warn("rime-greet: systemctl: " + line) }
+        }
+        onExited: function(exitCode, exitStatus) {
+            if (exitCode === 0) return
+            console.warn("rime-greet: power action refused, exit " + exitCode)
+            ctx.hasError  = true
+            ctx.errorText = "The system refused that power action"
+        }
+    }
+
+    Process {
+        id: powerKeyLock
+        running: ctx.powerKeyMenu
+        stdinEnabled: true
+        command: ["/usr/bin/systemd-inhibit", "--what=handle-power-key", "--mode=block",
+                  "--who=Rime login screen",
+                  "--why=The power key opens the login screen's power menu",
+                  "sh", "-c", "echo held; exec cat >/dev/null"]
+        stdout: SplitParser {
+            onRead: function(line) {
+                if (line.trim() !== "held") return
+                ctx.powerKeyHeld = true
+                console.info("rime-greet: power key held: logind handle-power-key inhibitor taken")
+            }
+        }
+        stderr: SplitParser {
+            onRead: function(line) { console.warn("rime-greet: systemd-inhibit: " + line) }
+        }
+        onExited: function(exitCode, exitStatus) {
+            ctx.powerKeyHeld = false
+            ctx.closePowerMenu()
+            console.warn("rime-greet: power key lock ended (exit " + exitCode
+                         + "): logind handles the power key again")
+        }
+    }
+
     // ── Edition detection ─────────────────────────────────────────
     // Precedence: /etc/rime-greet/edition override → /etc/os-release
     // VARIANT_ID → "mono" fallback (dev box / unset). Non-fatal.

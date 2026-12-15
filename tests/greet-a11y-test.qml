@@ -100,6 +100,16 @@ Item {
         function cycleSession(dir) { cycleCount++ }
         function tryAuth()         { authCount++ }
         function cycleLayout(dir)  { layoutCycles++ }
+
+        // The power menu (GreetContext "The power key at the login screen").
+        // powerKeyHeld stands for logind having granted the greeter its
+        // handle-power-key lock; the real context opens the menu only then.
+        property bool   powerKeyHeld:  true
+        property bool   powerMenuOpen: false
+        property var    powerActions:  []
+        function openPowerMenu()  { if (powerKeyHeld) powerMenuOpen = true }
+        function closePowerMenu() { powerMenuOpen = false }
+        function powerAction(v)   { powerMenuOpen = false; powerActions = powerActions.concat([v]) }
     }
 
     // ── Premise probes ───────────────────────────────────────────────────────
@@ -503,6 +513,116 @@ Item {
             stubCtx.hasError       = false
             stubCtx.errorText      = ""
             stubCtx.recoveryNotice = ""
+        }
+
+        // ── The power key: a menu, never an action ───────────────────────────
+        // The key is PRESSED (Qt.Key_PowerOff, what XF86PowerOff maps to) from
+        // the field that has focus, so these go through the surface's own key
+        // handling and not through a call into the context.
+        function openFromPassword() {
+            stubCtx.powerKeyHeld  = true
+            stubCtx.powerMenuOpen = false
+            stubCtx.powerActions  = []
+            var pw = fixture.named("greetPasswordField")
+            verify(pw !== null, "no item named greetPasswordField")
+            pw.forceActiveFocus()
+            keyClick(Qt.Key_PowerOff)
+        }
+
+        function test_050_power_key_opens_the_menu_on_cancel() {
+            tc.openFromPassword()
+            verify(stubCtx.powerMenuOpen, "the power key did not open the power menu")
+            var menu = fixture.named("greetPowerMenu")
+            verify(menu !== null && menu.visible, "the power menu is not on screen")
+            compare(fixture.focusedName(), "greetPowerCancel",
+                    "the menu must open with Cancel focused, never Shut Down")
+            compare(stubCtx.powerActions.length, 0, "opening the menu did something to the machine")
+            keyClick(Qt.Key_Escape)
+        }
+
+        function test_051_menu_is_announced() {
+            tc.openFromPassword()
+            var card = fixture.named("greetPowerCard")
+            verify(card !== null, "no item named greetPowerCard")
+            compare(card.Accessible.role, Accessible.Dialog, "the power menu must be a dialog to a reader")
+            compare(card.Accessible.name, "Power options")
+            var want = [["greetPowerSuspend", "Suspend"], ["greetPowerRestart", "Restart"],
+                        ["greetPowerShutdown", "Shut Down"], ["greetPowerCancel", "Cancel"]]
+            for (var i = 0; i < want.length; i++) {
+                var it = fixture.named(want[i][0])
+                verify(it !== null, "no item named " + want[i][0])
+                compare(it.Accessible.role, Accessible.Button, want[i][0] + " role")
+                compare(it.Accessible.name, want[i][1], want[i][0] + " name")
+                verify(it.activeFocusOnTab, want[i][0] + " is not a tab stop")
+            }
+            keyClick(Qt.Key_Escape)
+        }
+
+        // Focus goes back where the surface puts it on arrival: the password
+        // field for a known user, the username field when there is none.
+        function test_052_escape_closes_and_gives_focus_back() {
+            stubCtx.username = "rime"
+            tc.openFromPassword()
+            keyClick(Qt.Key_Escape)
+            verify(!stubCtx.powerMenuOpen, "Escape did not close the power menu")
+            verify(!fixture.named("greetPowerMenu").visible, "the menu is still on screen")
+            compare(fixture.focusedName(), "greetPasswordField",
+                    "focus did not come back to the password field")
+            compare(stubCtx.powerActions.length, 0, "Escape did something to the machine")
+
+            stubCtx.username = ""
+            tc.openFromPassword()
+            keyClick(Qt.Key_Escape)
+            compare(fixture.focusedName(), "greetUsernameField",
+                    "with no username, focus did not come back to the username field")
+        }
+
+        // While the menu is open it takes every key: a letter must not reach the
+        // password field behind it, and a second press of the power key must not
+        // activate the button that has focus.
+        function test_053_menu_swallows_keys() {
+            tc.openFromPassword()
+            var pw = fixture.named("greetPasswordField")
+            var before = pw.text
+            keyClick("x")
+            compare(pw.text, before, "a key typed into the open menu reached the password field")
+            fixture.named("greetPowerShutdown").forceActiveFocus()
+            keyClick(Qt.Key_PowerOff)
+            compare(stubCtx.powerActions.length, 0,
+                    "a second power key press activated the focused button")
+            verify(stubCtx.powerMenuOpen, "a second power key press closed the menu")
+            keyClick(Qt.Key_Escape)
+        }
+
+        function test_054_arrows_and_enter_choose() {
+            tc.openFromPassword()
+            keyClick(Qt.Key_Up)
+            compare(fixture.focusedName(), "greetPowerShutdown", "Up from Cancel")
+            keyClick(Qt.Key_Return)
+            compare(stubCtx.powerActions.join(","), "poweroff", "Enter on Shut Down")
+            verify(!stubCtx.powerMenuOpen, "the menu stayed open after a choice")
+
+            tc.openFromPassword()
+            keyClick(Qt.Key_Down)
+            compare(fixture.focusedName(), "greetPowerSuspend", "Down from Cancel wraps to Suspend")
+            keyClick(Qt.Key_Space)
+            compare(stubCtx.powerActions.join(","), "suspend", "Space on Suspend")
+
+            tc.openFromPassword()
+            keyClick(Qt.Key_Return)
+            compare(stubCtx.powerActions.length, 0, "Enter on the default (Cancel) did something")
+            verify(!stubCtx.powerMenuOpen, "Enter on Cancel did not close the menu")
+        }
+
+        function test_055_tab_ring_inside_the_menu() {
+            tc.openFromPassword()
+            var chain = tc.tabChain(5)
+            var want = ["greetPowerCancel", "greetPowerSuspend", "greetPowerRestart",
+                        "greetPowerShutdown", "greetPowerCancel"]
+            compare(chain.length, want.length, "tab chain length")
+            for (var i = 0; i < want.length; i++)
+                compare(chain[i], want[i], "menu tab stop " + i)
+            keyClick(Qt.Key_Escape)
         }
     }
 }
