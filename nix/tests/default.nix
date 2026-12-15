@@ -102,8 +102,8 @@
 // import ./gnome-unlock.nix { inherit pkgs self; }
 # desktop-lock-{gnome,kde,cosmic} (VM; docs/nixos/desktops.md §12.4, §12.5; + gnome .mutants)
 // import ./desktop-lock.nix { inherit pkgs self; }
-# desktops-typing-{gnome,gnome-gaming,kde,cosmic} (VM: every key reaches apps and the terminal, fcitx5's panel in GNOME,
-# the default wallpaper; + .mutants)
+# desktops-typing-{gnome,gnome-gaming,gnome-screen-reader,kde,cosmic} (VM: every key reaches apps and the terminal,
+# fcitx5's panel in GNOME, the default wallpaper, no screen reader at the first login; + .mutants)
 // import ./desktops-typing.nix { inherit pkgs self; }
 # desktops-screen-reader-{gnome,cosmic} (VM: no screen reader unless asked; GNOME's orca.service enable stays in
 # GNOME; the leaked links are repaired; + .mutants)
