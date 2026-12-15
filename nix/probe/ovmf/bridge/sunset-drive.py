@@ -338,11 +338,15 @@ def bootc_records(vm, name):
 UPDATE = "rime update --allow-unverified"
 
 
-def trust_gate_holds(vm):
-    """A plain `rime update` on an image whose signature cannot be checked stops before the move: no attempt."""
+def trust_gate_holds(vm, strict=True):
+    """A plain `rime update` on an image whose signature cannot be checked stops before the move: no attempt. Not
+    strict (--trust): the image is one CI built and signed from a branch, and what the gate says is only recorded."""
     rc, out = record(vm, "trust-gate-holds", "rime update 2>&1 | tail -n 3; echo EXIT=${PIPESTATUS[0]};"
                      " ls /var/lib/rime/nixos-move/attempt.json /var/lib/rime/nixos-bridge/state.json 2>&1",
                      timeout=600, ok=False)
+    if not strict:
+        say(f"[{vm.name}] the trust gate on a branch image: recorded, not asserted (--trust)")
+        return
     if "EXIT=1" not in out or "No such file" not in out or out.count("No such file") != 2:
         raise Timeout("[bootc1] an unverifiable image did not stop rime update before the move")
     say(f"[{vm.name}] the trust gate holds the update and the move is never asked")
@@ -517,7 +521,7 @@ def scenario_move(a):
            " head -c 3000000 /dev/urandom > /var/lib/libvirt/images/lab.qcow2;"
            " echo kept > /var/lib/sunset-lab-service/state; cd / && sha256sum var/lib/libvirt/images/lab.qcow2 >"
            " /root/lab-var.sums; cat /root/lab-var.sums", ok=True)
-    trust_gate_holds(vm)
+    trust_gate_holds(vm, strict=not a.trust)
     ns = notice_state(vm, "notice-before")
     if ns.get("move_state") != "moves" or ns.get("move_until") != UNTIL:
         raise Timeout(f"[bootc1] the update notice's state does not announce the move before it happens: {ns}")
@@ -544,8 +548,9 @@ def scenario_move(a):
     after = f"saved after the start {time.time():.0f}"
     record(vm, "after-start-file", f"runuser -u {USER} -- sh -c 'printf \"%s\\n\" \"{after}\" > ~/after-start.txt';"
            f" cat /var/home/{USER}/after-start.txt", ok=True)
-    with open(os.path.join(w, "after-start.expected"), "w") as f:
-        f.write(after + "\n")
+    if not a.trust:   # a published payload built before the resync has none (sunset.sh TRUST_PAYLOAD)
+        with open(os.path.join(w, "after-start.expected"), "w") as f:
+            f.write(after + "\n")
     record(vm, "guard", "rime update; echo rc=$?; rime rollback; echo rc=$?", ok=False)
     if a.scenario == "console-probe":
         console_probe(a, w, vm)
@@ -684,7 +689,8 @@ def after_move(a, w, resumed=False):
                     " rime-boot-good.service; " + ESP_ENV + f"; runuser -u {USER} -- sh -c 'echo written on NixOS >"
                     " ~/written-on-nixos.txt'", timeout=200, ok=False)
     env = dict(re.findall(r"^ENV (\w+)=(\S*)", bl, re.M))
-    if '"service": "greetd"' not in bl or env.get("rime_boot_ok") != "1":
+    # --trust: a published payload built before first-login blesses at multi-user.target, as before H3
+    if ('"service": "greetd"' not in bl and not a.trust) or env.get("rime_boot_ok") != "1":
         raise Timeout(f"[nixos1] the greeter login did not bless the start: first-login {'greetd' in bl}, {env}")
     say("[nixos1] first-login.json recorded the greeter login, and rime-boot-good blessed the start after it")
     record(vm, "nixos-rime-update-check", "rime update --check 2>&1 | tail -n 30; echo EXIT=$?", timeout=900, ok=False)
@@ -1510,6 +1516,9 @@ def main():
                                          "blessing-fails", "machines", "wrong-signer", "console-probe", "back-nixos",
                                          "no-login", "no-greeter", "big-home", "separate-fs"])
     ap.add_argument("--mutant", choices=["no-apply", "no-commit"], default=None)
+    ap.add_argument("--trust", action="store_true",
+                    help="the disk is an image CI built from this branch, with a gate-only layer naming a published "
+                         "payload (sunset.sh TRUST_PAYLOAD): the new system's H2/H3 units are not asserted")
     ap.add_argument("--trace-recover", action="store_true")
     ap.add_argument("--kind", choices=["A", "L"], default="A")
     ap.add_argument("--tpm", action="store_true")
