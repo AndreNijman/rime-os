@@ -445,11 +445,16 @@ pub fn install_running_release(no_live: bool) -> Result<(SameRelease, Vec<String
     let roots = Roots::from_env();
     let _lock = lock("the update")?;
     let running = resolve_link("/run/current-system").unwrap_or_default();
-    let profile = resolve_link(super::PROFILE).unwrap_or_default();
-    let rec = match install_from(&Applied::load(), &running, &profile)? {
-        InstallFrom::Running(rec) => rec,
-        InstallFrom::NewerStaged(next) => return Ok((SameRelease::NewerStaged(next), vec![])),
+    let applied = Applied::load();
+    let Some(rec) = applied.by_toplevel(&running).cloned() else {
+        return Err("this system's release is not recorded on this machine; `sudo rime update` records it".into());
     };
+    // The downgrade guard (os_step_from, step 6) would refuse the running release here. `rime install|remove
+    // <desktop>` refuses this case before changing anything (desktop.rs newest_first); this is reached only when a
+    // newer release was installed in between.
+    if let Some((_, newest)) = behind_newest(&applied, &running) {
+        return Ok((SameRelease::NewerStaged(newest), vec![]));
+    }
     let digest = std::fs::read_to_string(state("releases").join(&rec.release).join("digest"))
         .map(|d| d.trim().to_string())
         .map_err(|e| format!("the record of release {} on this machine has no digest ({e}); `sudo rime update` keeps it", rec.release))?;
@@ -461,28 +466,6 @@ pub fn install_running_release(no_live: bool) -> Result<(SameRelease, Vec<String
     let profile = resolve_link(super::PROFILE).unwrap_or_default();
     let waiting = chosen.as_ref().map(|(_, w)| w.clone()).unwrap_or_default();
     Ok((same_release_outcome(chosen.as_ref().map(|(t, _)| t.as_str()), &current, &profile), waiting))
-}
-
-/// What install_running_release installs from.
-#[derive(Debug)]
-enum InstallFrom {
-    /// The running release's record: install it again, with this machine's features.
-    Running(AppliedRelease),
-    /// This release waits for the next restart, and its own `rime` installs the features (nothing is installed).
-    NewerStaged(String),
-}
-
-/// install_running_release's first step: the running system's record, unless the next restart boots a newer release
-/// (`profile`). What the next restart boots, not the newest release ever installed: `rime rollback` never lowers the
-/// high-water mark, and a rolled-back machine boots its running release again, so this install is the one that counts.
-fn install_from(applied: &Applied, running: &str, profile: &str) -> Result<InstallFrom, String> {
-    let Some(rec) = applied.by_toplevel(running).cloned() else {
-        return Err("this system's release is not recorded on this machine; `sudo rime update` records it".into());
-    };
-    Ok(match newer_staged(applied, running, profile) {
-        Some((_, next)) => InstallFrom::NewerStaged(next),
-        None => InstallFrom::Running(rec),
-    })
 }
 
 /// Where the system a same-release install chose (`chosen`, its toplevel) ended up: running now (`current`), or only
@@ -515,24 +498,20 @@ fn boot_class_line(same_release: bool, live_only: bool) -> Option<&'static str> 
     }
 }
 
-/// The release `rime install|remove` must not decide for: the release of the system the next restart boots (the
-/// system profile, `profile`) when it is newer than the one running (`running`, both toplevels). It was installed for
-/// the next restart with its own `rime`, whose rules may differ from this one's; the running CLI must not apply its
-/// older rules to it. The profile, not the newest release ever installed: after `rime rollback` the profile names
-/// the older system again and nothing newer waits. `None`: nothing newer waits, or either system's release is not
-/// recorded (install_running_release refuses an unrecorded running system itself). Some: (the running release, the
-/// release the next restart boots). install_running_release asks the same question.
-pub fn newer_staged(applied: &Applied, running: &str, profile: &str) -> Option<(String, String)> {
+/// The running release and the newest release this machine has installed (the high-water mark), when the running
+/// one (`running`, its toplevel) is older: a newer release waits for the restart, the machine was rolled back, or an
+/// older generation was started from the boot menu. The downgrade guard (os_step_from, step 6) installs nothing older
+/// than the newest installed release, the running one included, so a desktop cannot be added or removed on such a
+/// machine. `None`: the running release is the newest, or it is not recorded (install_running_release refuses that).
+pub fn behind_newest(applied: &Applied, running: &str) -> Option<(String, String)> {
     let running = &applied.by_toplevel(running)?.release;
-    let next = &applied.by_toplevel(profile)?.release;
-    (release::compare(running, next) == Some(std::cmp::Ordering::Less)).then(|| (running.clone(), next.clone()))
+    let newest = applied.high_water()?;
+    (release::compare(running, &newest) == Some(std::cmp::Ordering::Less)).then(|| (running.clone(), newest))
 }
 
-/// [`newer_staged`] on this machine.
-pub fn newer_staged_here() -> Option<(String, String)> {
-    let running = resolve_link("/run/current-system").unwrap_or_default();
-    let profile = resolve_link(super::PROFILE).unwrap_or_default();
-    newer_staged(&Applied::load(), &running, &profile)
+/// [`behind_newest`] on this machine.
+pub fn behind_newest_here() -> Option<(String, String)> {
+    behind_newest(&Applied::load(), &resolve_link("/run/current-system").unwrap_or_default())
 }
 
 /// The OS step. `same`: install from this (digest, release) instead of the channel's (a same-release install).
@@ -954,31 +933,24 @@ mod tests {
     }
 
     #[test]
-    fn a_newer_release_installed_for_the_restart_is_found() {
+    fn a_machine_behind_its_newest_release_is_found() {
         let rec = |release: &str, toplevel: &str| AppliedRelease {
             release: release.into(),
             toplevel: toplevel.into(),
             ..Default::default()
         };
         let applied = Applied { releases: vec![rec("2026.12.14.3", "/old"), rec("2026.12.15.10", "/new")], high_water: None };
-        // `rime update` installed 2026.12.15.10 for the next restart; the running 2026.12.14.3's rime must not decide.
-        assert_eq!(newer_staged(&applied, "/old", "/new"), Some(("2026.12.14.3".into(), "2026.12.15.10".into())));
-        // Restarted into it: nothing waits.
-        assert_eq!(newer_staged(&applied, "/new", "/new"), None);
-        // `rime rollback` put the profile back on 2026.12.14.3: the newest release ever installed does not wait for
-        // the restart, so nothing is refused, and a desktop install installs the running release again. It asked the
-        // high-water mark, so `rime install gnome` here installed nothing and said "release 2026.12.15.10 is installed
-        // for the next restart; restart into it", which was false.
-        assert_eq!(applied.high_water().as_deref(), Some("2026.12.15.10"));
-        assert_eq!(newer_staged(&applied, "/old", "/old"), None);
-        assert!(matches!(install_from(&applied, "/old", "/old"), Ok(InstallFrom::Running(r)) if r.release == "2026.12.14.3"));
-        assert!(matches!(install_from(&applied, "/old", "/new"), Ok(InstallFrom::NewerStaged(r)) if r == "2026.12.15.10"));
-        assert!(install_from(&applied, "/unknown", "/old").unwrap_err().starts_with("this system's release is not recorded"));
-        // Running the newer one with the profile on the older (rolled back, not restarted): nothing newer waits.
-        assert_eq!(newer_staged(&applied, "/new", "/old"), None);
+        // Running 2026.12.14.3 while 2026.12.15.10 is installed: whether it waits for the restart, or `rime rollback`
+        // put the profile back, or the older generation was started by hand, the downgrade guard refuses the running
+        // release, so a desktop install would install nothing.
+        assert_eq!(behind_newest(&applied, "/old"), Some(("2026.12.14.3".into(), "2026.12.15.10".into())));
+        // Running the newest: nothing is behind.
+        assert_eq!(behind_newest(&applied, "/new"), None);
+        // The high-water mark counts even when no record of that release is left (rime gc).
+        let gone = Applied { releases: vec![rec("2026.12.14.3", "/old")], high_water: Some("2026.12.15.10".into()) };
+        assert_eq!(behind_newest(&gone, "/old"), Some(("2026.12.14.3".into(), "2026.12.15.10".into())));
         // A system this machine has no record of: not decided here.
-        assert_eq!(newer_staged(&applied, "/unknown", "/new"), None);
-        assert_eq!(newer_staged(&applied, "/old", "/unknown"), None);
+        assert_eq!(behind_newest(&applied, "/unknown"), None);
     }
 
     #[test]

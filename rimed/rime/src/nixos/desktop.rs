@@ -142,36 +142,36 @@ fn base() -> String {
     super::Config::load().map(|c| c.variant).unwrap_or_else(|_| "plain".to_string())
 }
 
-/// The refusal when a newer release is installed for the next restart (`staged`: the running release and that one,
-/// update::newer_staged): this `rime` is the running release's, and the restart brings the newer one's, whose rules
-/// for desktops may differ. Nothing is switched or installed. Someone who started an older generation on purpose
-/// stays on it with `rime update --pin` (generations::hold makes it the boot default); `rime rollback` would not do
-/// it, since it picks the generation older than the one running.
-pub fn restart_first(staged: Option<(String, String)>, verb: &str, name: &str) -> Result<(), String> {
-    match staged {
+/// The refusal on a machine running an older release than the newest it has installed (`behind`: the running
+/// release and that one, update::behind_newest): a newer release waiting for the restart, a machine rolled back, or
+/// an older generation started from the boot menu. The downgrade guard installs nothing older than the newest
+/// installed release, so a desktop could not be added or removed there: nothing is switched or installed, and the
+/// way forward is said. Lifting this needs a deliberate change to the downgrade guard, not an exception here.
+pub fn newest_first(behind: Option<(String, String)>, verb: &str, name: &str) -> Result<(), String> {
+    match behind {
         None => Ok(()),
-        Some((running, next)) => Err(format!(
-            "release {next} is installed for the next restart, and its `rime` decides this, not the one running now \
-             ({running}). Restart, then run `sudo rime {verb} {name}` again. To stay on {running} instead, \
-             `sudo rime update --pin {running}` makes it the system the next restart boots and holds updates until \
-             `sudo rime update --unpin`. Nothing was changed."
+        Some((running, newest)) => Err(format!(
+            "this machine is running {running}, older than the newest release it has installed ({newest}). Desktops \
+             can only be added or removed on the newest installed release: restart into {newest}, or run \
+             `sudo rime update` (and restart if it asks), then run `sudo rime {verb} {name}` again. Nothing was changed."
         )),
     }
 }
 
 pub fn install(cat: &Catalogue, name: &str, feature: &str) -> Result<(), String> {
-    install_with(cat, name, feature, super::update::newer_staged_here)
+    install_with(cat, name, feature, super::update::behind_newest_here)
 }
 
-/// `install`, with the question "does a newer release wait for the restart?" passed in, so a test can answer it.
+/// `install`, with the question "is this machine behind its newest installed release?" passed in, so a test can
+/// answer it.
 fn install_with(
     cat: &Catalogue,
     name: &str,
     feature: &str,
-    staged: impl FnOnce() -> Option<(String, String)>,
+    behind: impl FnOnce() -> Option<(String, String)>,
 ) -> Result<(), String> {
-    // First: nothing below may run under the rules of a release the machine is leaving.
-    restart_first(staged(), "install", name)?;
+    // First, before the switch file: on a machine behind its newest release nothing below could install anything.
+    newest_first(behind(), "install", name)?;
     if crate::ops::effective_uid() != Some(0) {
         return Err(format!("installing a desktop changes the system: `sudo rime install {name}`"));
     }
@@ -200,9 +200,10 @@ pub fn install_message(title: &str, switch: &Path, done: &SameRelease, left_out:
         switch.display()
     );
     match done {
+        // newest_first refused this before anything changed; this is a newer release installed in between.
         SameRelease::NewerStaged(r) => format!(
-            "release {r} is installed for the next restart; restart into it, then `sudo rime update` installs {title} \
-             (it stays selected for this machine)"
+            "{title} is not installed: this machine runs an older release than {r}, the newest it has installed. It \
+             stays selected for this machine, and once this machine runs {r}, `sudo rime update` installs it."
         ),
         _ if left_out => format!("{title} is not installed: this release has no system with it and the other \
                                   features switched on for this machine. {later}"),
@@ -215,17 +216,17 @@ pub fn install_message(title: &str, switch: &Path, done: &SameRelease, left_out:
 }
 
 pub fn remove(cat: &Catalogue, name: &str, feature: &str) -> Result<(), String> {
-    remove_with(cat, name, feature, super::update::newer_staged_here)
+    remove_with(cat, name, feature, super::update::behind_newest_here)
 }
 
-/// `remove`, with the newer-release question passed in (install_with).
+/// `remove`, with the behind-the-newest question passed in (install_with).
 fn remove_with(
     cat: &Catalogue,
     name: &str,
     feature: &str,
-    staged: impl FnOnce() -> Option<(String, String)>,
+    behind: impl FnOnce() -> Option<(String, String)>,
 ) -> Result<(), String> {
-    restart_first(staged(), "remove", name)?;
+    newest_first(behind(), "remove", name)?;
     if crate::ops::effective_uid() != Some(0) {
         return Err(format!("removing a desktop changes the system: `sudo rime remove {name}`"));
     }
@@ -252,9 +253,10 @@ pub fn remove_message(title: &str, done: &SameRelease) -> String {
             format!("{title} is removed at the next restart; until then it stays at the login screen.")
         }
         SameRelease::NotInRelease => format!("{title} is switched off for this machine."),
+        // As in install_message: a newer release installed after newest_first let this through.
         SameRelease::NewerStaged(r) => format!(
-            "{title} is switched off; release {r}, installed for the next restart, is installed without it by the next \
-             `sudo rime update` after that restart"
+            "{title} is switched off; this machine runs an older release than {r}, the newest it has installed, and \
+             once it runs {r}, `sudo rime update` installs it without {title}."
         ),
     }
 }
@@ -319,7 +321,7 @@ mod tests {
             assert!(m.contains("`sudo rime update` installs the system that carries it"), "{m}");
         }
         assert!(install_message("KDE Plasma", p, &SameRelease::NewerStaged("2026.12.20".into()), true)
-            .starts_with("release 2026.12.20 is installed for the next restart"));
+            .starts_with("KDE Plasma is not installed: this machine runs an older release than 2026.12.20"));
     }
 
     /// Every line that ends a desktop install or removal, as `rime` prints it, with the exit status. Settings →
@@ -335,20 +337,20 @@ mod tests {
         let title = "KDE Plasma";
         let said = |m: String| format!("rime: {m}");
         let refused = |e: String| format!("rime: error: kde: {e}");
-        let staged = Some(("2026.12.14.3".to_string(), "2026.12.15.10".to_string()));
+        let behind = Some(("2026.12.14.3".to_string(), "2026.12.15.10".to_string()));
         let newer = SameRelease::NewerStaged("2026.12.15.10".into());
         let got = [
             ("Installed", 0, said(install_message(title, switch, &SameRelease::Live, false))),
             ("Installs at the next restart", 0, said(install_message(title, switch, &SameRelease::NextBoot, false))),
             ("Selected", 0, said(install_message(title, switch, &SameRelease::NotInRelease, false))),
             ("Not installed", 0, said(install_message(title, switch, &SameRelease::Live, true))),
-            ("Restart first", 0, said(install_message(title, switch, &newer, false))),
+            ("Not installed", 0, said(install_message(title, switch, &newer, false))),
             ("Removed", 0, said(remove_message(title, &SameRelease::Live))),
             ("Removes at the next restart", 0, said(remove_message(title, &SameRelease::NextBoot))),
             ("Switched off", 0, said(remove_message(title, &SameRelease::NotInRelease))),
             ("Switched off", 0, said(remove_message(title, &newer))),
-            ("Restart first", 1, refused(restart_first(staged.clone(), "install", "kde").unwrap_err())),
-            ("Restart first", 1, refused(restart_first(staged, "remove", "kde").unwrap_err())),
+            ("Needs the newest release", 1, refused(newest_first(behind.clone(), "install", "kde").unwrap_err())),
+            ("Needs the newest release", 1, refused(newest_first(behind, "remove", "kde").unwrap_err())),
         ]
         .iter()
         .map(|(status, code, line)| {
@@ -370,26 +372,39 @@ mod tests {
     }
 
     #[test]
-    fn a_newer_release_waiting_for_the_restart_decides_desktops_itself() {
-        // `rime update` staged the release that allows several desktops; the running rime refused `install gnome`
-        // with its old rule ("COSMIC is installed; Rime adds one other desktop at a time"). Now it refuses first.
-        let staged = || Some(("2026.12.14.3".to_string(), "2026.12.15.10".to_string()));
-        assert_eq!(restart_first(None, "install", "gnome"), Ok(()));
-        let why = restart_first(staged(), "install", "gnome").unwrap_err();
-        assert!(why.starts_with("release 2026.12.15.10 is installed for the next restart"), "{why}");
-        assert!(why.contains("Restart, then run `sudo rime install gnome` again."), "{why}");
-        // Someone who started the older generation on purpose is told how to stay on it.
-        assert!(why.contains("`sudo rime update --pin 2026.12.14.3` makes it the system the next restart boots"), "{why}");
-        assert!(why.ends_with("Nothing was changed."), "{why}");
-        assert!(restart_first(staged(), "remove", "plasma").unwrap_err().contains("`sudo rime remove plasma`"));
-        // The wiring: install and remove ask first, before anything else (the uid check, the catalogue, a switch).
-        let c = cat();
-        for (verb, got) in [("install", install_with(&c, "gnome", "gnome", staged)),
-                            ("remove", remove_with(&c, "gnome", "gnome", staged))] {
-            let e = got.unwrap_err();
-            assert!(e.starts_with("release 2026.12.15.10 is installed for the next restart"), "{verb}: {e}");
-            assert!(e.contains(&format!("`sudo rime {verb} gnome`")), "{verb}: {e}");
+    fn a_machine_behind_its_newest_release_changes_no_desktop() {
+        // Running 2026.12.14.3 with 2026.12.15.10 installed (waiting for the restart, rolled back, or an older
+        // generation started by hand): the downgrade guard would refuse the running release, so `rime install gnome`
+        // installed nothing, exited 0 and said "selected for this machine". It now refuses before changing anything.
+        let behind = || Some(("2026.12.14.3".to_string(), "2026.12.15.10".to_string()));
+        assert_eq!(newest_first(None, "install", "gnome"), Ok(()));
+        let why = newest_first(behind(), "install", "gnome").unwrap_err();
+        assert_eq!(why, "this machine is running 2026.12.14.3, older than the newest release it has installed \
+                         (2026.12.15.10). Desktops can only be added or removed on the newest installed release: \
+                         restart into 2026.12.15.10, or run `sudo rime update` (and restart if it asks), then run \
+                         `sudo rime install gnome` again. Nothing was changed.");
+        assert!(!why.contains("--pin") && !why.contains("selected for this machine"), "{why}");
+        assert!(newest_first(behind(), "remove", "plasma").unwrap_err().contains("`sudo rime remove plasma`"));
+        // The command path: install and remove ask first, before the root check, the catalogue and the switch file,
+        // and return the refusal (the CLI exits 1 with it). The switch file is not written.
+        let dir = std::env::temp_dir().join(format!("rime-desktop-behind-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut c = cat();
+        for f in c.features.values_mut() {
+            f.switch = f.switch.replacen("/x", &dir.display().to_string(), 1);
         }
+        let on = dir.join("rime-feature@kde.target.on");
+        std::fs::write(&on, "kde\n").unwrap();
+        for (verb, feature, got) in [("install", "gnome", install_with(&c, "gnome", "gnome", behind)),
+                                     ("remove", "kde", remove_with(&c, "kde", "kde", behind))] {
+            let e = got.unwrap_err();
+            assert!(e.starts_with("this machine is running 2026.12.14.3, older than"), "{verb}: {e}");
+            assert!(e.contains(&format!("`sudo rime {verb} {feature}`")), "{verb}: {e}");
+        }
+        assert!(!dir.join("rime-feature@gnome.target.on").exists(), "install wrote GNOME's switch file");
+        assert_eq!(std::fs::read_to_string(&on).unwrap(), "kde\n", "remove changed KDE's switch file");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
