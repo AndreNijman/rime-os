@@ -3,6 +3,7 @@
 
     rime-nixos-move status        one line: what the next `rime update` does about the move (writes nothing)
     rime-nixos-move status --json the same as one JSON object, for rime-update-check (the update notice)
+    rime-nixos-move machine-id    this machine's id for the gate's "machines" list (prints, writes nothing)
     rime-nixos-move run           what `rime update` runs before the bootc update (root)
 
 The gate is ONE file in the image, /usr/share/rime-os/nixos-move.json:
@@ -17,6 +18,13 @@ policy). The date is told, never enforced: a machine that cannot move is told at
 notice why, what to do, and that day; nothing here stops it updating, and the end of bootc releases is the owner's
 act on the release side. Nothing else turns the move on: no option, no environment variable, no file under /etc. A
 gate file that is missing or malformed reads as off, and says so.
+
+One machine first: with `"machines": ["<id>", ...]` in the gate the move is on for those machines only, and every
+other machine reads it as off. An id is `systemd-id128 machine-id --app-specific=18021e28aa674a6c856dd735a667274a` on that
+machine (what `rime-nixos-move machine-id` prints): derived from /etc/machine-id, so the gate never publishes the
+machine id itself. An empty list, an entry that is not 32 hex digits, or a machine id that cannot be read is off. The
+list is in the one reviewed gate file, so nothing on a machine can add itself to it. `bootc_until` is required only
+for the whole fleet (no "machines"): the 30 days start when every machine is switched on.
 
 What `run` does when the gate is on, in this order, and why it stops where it stops:
 
@@ -42,6 +50,7 @@ or deferred (the bootc update goes ahead), 4 failed (the bootc update goes ahead
 """
 import datetime
 import hashlib
+import hmac
 from http.client import HTTPException
 import json
 import os
@@ -55,6 +64,11 @@ import urllib.parse
 import urllib.request
 
 GATE = "/usr/share/rime-os/nixos-move.json"
+MACHINE_ID = "/etc/machine-id"
+# The application id the gate's "machines" entries are derived with (sd_id128_get_machine_app_specific): a fixed
+# random value, so the id means nothing outside this gate and the machine id itself is never published.
+MOVE_APP_ID = "18021e28aa674a6c856dd735a667274a"
+MACHINE_RE = re.compile(r"^[0-9a-f]{32}$")
 BRIDGE = "/usr/libexec/rime-migrate"
 START_RECORD = "/var/lib/rime/nixos-bridge/state.json"
 ATTEMPT_DIR = "/var/lib/rime/nixos-move"
@@ -109,9 +123,9 @@ def read_gate(path=None):
         return False, None, f"{path} is missing: the automatic move is off"
     except (OSError, ValueError) as e:
         return False, None, f"{path} is unreadable ({e}): the automatic move is off"
-    if not isinstance(data, dict) or set(data) - {"automatic", "payload", "bootc_until"}:
-        return False, None, (f"{path} is not {{\"automatic\": BOOL, \"payload\": REF, \"bootc_until\": DATE}}: the "
-                             "automatic move is off")
+    if not isinstance(data, dict) or set(data) - {"automatic", "payload", "bootc_until", "machines"}:
+        return False, None, (f"{path} is not {{\"automatic\": BOOL, \"payload\": REF, \"bootc_until\": DATE, "
+                             "\"machines\": [ID]}}: the automatic move is off")
     on, ref = data.get("automatic"), data.get("payload")
     if on is not True:
         if on is not False:
@@ -120,10 +134,43 @@ def read_gate(path=None):
     if not isinstance(ref, str) or not REF_RE.match(ref):
         return False, None, (f"{path}: automatic is true but payload {ref!r} is not a digest reference "
                              "(registry/repository@sha256:...): the automatic move is off")
+    if "machines" in data:
+        listed = data["machines"]
+        if not isinstance(listed, list) or not listed or not all(
+                isinstance(x, str) and MACHINE_RE.match(x) for x in listed):
+            return False, None, (f"{path}: machines {listed!r} is not a non-empty list of machine ids (32 hex digits, "
+                                 "`rime-nixos-move machine-id`): the automatic move is off")
+        if "bootc_until" in data and valid_until(data["bootc_until"]) is None:
+            return False, None, (f"{path}: bootc_until {data['bootc_until']!r} is not a date (YYYY-MM-DD): the "
+                                 "automatic move is off")
+        mine = move_machine_id()
+        if mine is None:
+            return False, None, (f"{MACHINE_ID} cannot be read, so this machine cannot be matched against the gate's "
+                                 "machines: the automatic move is off")
+        if mine not in listed:
+            return False, None, "the automatic move to Rime OS on NixOS is not on for this computer in this release"
+        return True, ref, f"the automatic move is on for this computer (one of {len(listed)} listed), payload {ref}"
     if valid_until(data.get("bootc_until")) is None:
         return False, None, (f"{path}: automatic is true but bootc_until {data.get('bootc_until')!r} is not the last "
                              "day of bootc security releases (YYYY-MM-DD): the automatic move is off")
     return True, ref, f"the automatic move is on, payload {ref}"
+
+
+def move_machine_id(path=None):
+    """This machine's id for the gate's "machines": `systemd-id128 machine-id --app-specific=MOVE_APP_ID`, that is
+    HMAC-SHA256 keyed by the machine id over the application id, cut to 128 bits and marked as a v4 UUID. None when
+    /etc/machine-id is missing or not 32 hex digits (an uninitialized machine id is not a machine)."""
+    try:
+        with open(path or MACHINE_ID) as f:
+            raw = f.read(64).strip()
+    except OSError:
+        return None
+    if not MACHINE_RE.match(raw) or raw == "0" * 32:
+        return None
+    d = bytearray(hmac.new(bytes.fromhex(raw), bytes.fromhex(MOVE_APP_ID), hashlib.sha256).digest()[:16])
+    d[6] = (d[6] & 0x0F) | 0x40
+    d[8] = (d[8] & 0x3F) | 0x80
+    return d.hex()
 
 
 def valid_until(v):
@@ -148,7 +195,10 @@ def gate_until(path=None):
 
 def until_line(until, today=None):
     """B4, the owner's policy, in the words a refused machine is given. Past the date it says the updates have
-    ended: the machine is told, it is never what stops them (that is the release side's act)."""
+    ended: the machine is told, it is never what stops them (that is the release side's act). No date (a gate that
+    lists machines, before the whole fleet is switched on): bootc releases go on, and that is what it says."""
+    if until is None:
+        return "this system keeps getting security updates; no last day for them has been set"
     if (today or datetime.date.today()).isoformat() > until:
         return (f"this system's security updates ended on {until}: Rime OS is now released for NixOS only, and this "
                 "computer gets no more updates until it moves or Rime OS is installed again")
@@ -727,10 +777,17 @@ def main(argv=None):
         return cmd_status_json()
     if argv == ["run"]:
         return cmd_run()
+    if argv == ["machine-id"]:
+        mid = move_machine_id()
+        if mid is None:
+            print(f"rime-nixos-move: {MACHINE_ID} cannot be read", file=sys.stderr)
+            return EXIT_FAILED
+        print(mid)
+        return 0
     if argv in (["--help"], ["-h"]):
         print(__doc__)
         return 0
-    print("usage: rime-nixos-move status [--json]|run", file=sys.stderr)
+    print("usage: rime-nixos-move status [--json]|run|machine-id", file=sys.stderr)
     return EXIT_USAGE
 
 

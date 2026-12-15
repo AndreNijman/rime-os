@@ -289,7 +289,8 @@ With `"automatic": true`, `"payload"` must name the payload by digest
 (`ghcr.io/andrenijman/rime-os-nixos-payload@sha256:…`), never a tag, so every
 machine installs the payload that was tested. `"bootc_until"` must name the
 last day bootc security releases are published (`YYYY-MM-DD`). Without either
-one the gate reads as off. The program then, in order:
+one the gate reads as off; the exception is a gate that names its machines
+(below), which needs no end date. The program then, in order:
 
 1. leaves a machine whose move has already started to the verb guard above, and
    does not retry, on its own, a start that failed or a move that was undone for
@@ -319,6 +320,32 @@ update runs as it always did, so a machine that cannot move keeps receiving
 updates. `rime update --check` prints the program's one-line answer. No timer
 or unit runs it: the move happens inside an update the owner started, and takes
 effect at the next restart.
+
+### One machine before the fleet
+
+The gate can turn the move on for named machines only:
+
+```
+{"automatic": true, "payload": "…@sha256:…", "machines": ["<id>"]}
+```
+
+With `"machines"` present, a machine whose id is in the list reads the gate as
+on. Every other machine reads it as off, says "not on for this computer", and
+calls neither the bridge nor the registry. A machine finds its id with
+`rime-nixos-move machine-id`, which prints
+`systemd-id128 machine-id --app-specific=18021e28aa674a6c856dd735a667274a`.
+That is a keyed hash of `/etc/machine-id`, so the gate never names the machine
+id itself. The list fails closed:
+
+- an empty list, or an entry that is not 32 lowercase hex digits, reads as off,
+  and the reason names the list;
+- a machine id that is missing, malformed or all zeros reads as off.
+
+The list is in the one reviewed gate file, so a machine cannot add itself. In
+this form `bootc_until` is optional: no date has been set while the fleet has
+not been switched on, so a refused machine listed here is told that bootc
+security updates go on. A date that is present must still be valid. Turning on
+the fleet means dropping `"machines"` and adding `bootc_until`.
 
 ### Before the move: the update notice
 

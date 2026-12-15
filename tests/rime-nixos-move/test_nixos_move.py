@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -159,6 +160,7 @@ class Base(unittest.TestCase):
         m.ATTEMPT_DIR = os.path.join(t, "var/lib/rime/nixos-move")
         m.DOWNLOAD = os.path.join(t, "var/tmp/rime-nixos-move")
         m.POWER_SUPPLY = os.path.join(t, "sys/class/power_supply")
+        m.MACHINE_ID = os.path.join(t, "etc/machine-id")   # absent unless a test writes it: never this host's
         m.BRIDGE = os.path.join(t, "bridge")
         m.TRIES = 2
         m.time.sleep = lambda s: None
@@ -420,6 +422,105 @@ class RefusedPolicy(Base):
         self.status_json()
         after = sorted(os.listdir(self.m.ATTEMPT_DIR)) if os.path.isdir(self.m.ATTEMPT_DIR) else None
         self.assertEqual(before, after)
+
+
+
+class OneMachineFirst(Base):
+    """The owner's first real machine before the fleet: the gate's "machines" list. Only a listed machine reads the
+    gate as on; anything malformed, empty or unmatchable is off; the list lives only in the gate file."""
+
+    MID = "0123456789abcdef0123456789abcdef"
+
+    def setUp(self):
+        super().setUp()
+        self.m.MACHINE_ID = os.path.join(self.t, "machine-id")
+        with open(self.m.MACHINE_ID, "w") as f:
+            f.write(self.MID + "\n")
+
+    def listed(self, machines, until=None):
+        raw = {"automatic": True, "payload": f"reg.test/rime/payload@{self.reg.digest}", "machines": machines}
+        if until is not None:
+            raw["bootc_until"] = until
+        self.gate(raw=json.dumps(raw))
+
+    def test_the_id_is_systemds_app_specific_id(self):
+        # the same value `systemd-id128 machine-id --app-specific=MOVE_APP_ID` prints, computed independently here
+        import hashlib
+        import hmac
+        d = bytearray(hmac.new(bytes.fromhex(self.MID), bytes.fromhex(self.m.MOVE_APP_ID), hashlib.sha256).digest()[:16])
+        d[6] = (d[6] & 0x0F) | 0x40
+        d[8] = (d[8] & 0x3F) | 0x80
+        self.assertEqual(self.m.move_machine_id(), d.hex())
+        self.assertNotEqual(self.m.move_machine_id(), self.MID)
+
+    @unittest.skipUnless(shutil.which("systemd-id128") and os.path.exists("/etc/machine-id"), "no systemd-id128")
+    def test_it_agrees_with_systemd_id128_on_this_host(self):
+        out = subprocess.run(["systemd-id128", "machine-id", f"--app-specific={self.m.MOVE_APP_ID}"],
+                             capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(self.m.move_machine_id("/etc/machine-id"), out)
+
+    def test_a_listed_machine_moves_without_an_end_date(self):
+        self.listed([self.m.move_machine_id()])
+        on, ref, why = self.m.read_gate()
+        self.assertTrue(on, why)
+        self.assertIn("for this computer", why)
+        st = self.m.move_state()
+        self.assertEqual((st["state"], st["until"]), ("moves", None))
+
+    def test_every_other_machine_reads_it_as_off(self):
+        self.listed(["f" * 32])
+        on, _, why = self.m.read_gate()
+        self.assertFalse(on)
+        self.assertIn("not on for this computer", why)
+        self.assertEqual(self.m.move_state()["state"], "off")   # so its update notice says nothing about a move
+        self.assertEqual(self.run_move(), self.m.EXIT_OFF)
+        self.assertEqual(self.bridge_calls(), [])
+        self.assertEqual(self.reg.calls, [])
+
+    def test_malformed_lists_are_off(self):
+        mine = self.m.move_machine_id()
+        for machines in ([], "", mine, [mine.upper()], [mine, 1], [mine + "0"], [None], {"a": mine}):
+            self.listed(machines)
+            on, _, why = self.m.read_gate()
+            self.assertFalse(on, machines)
+            # the owner is told the list is wrong, not that this computer is simply not on it
+            self.assertIn("is not a non-empty list of machine ids", why, machines)
+            self.assertEqual(self.run_move(), self.m.EXIT_OFF, machines)
+        self.listed([mine], until="2027-02-30")
+        self.assertFalse(self.m.read_gate()[0])
+        self.assertEqual(self.bridge_calls(), [])
+
+    def test_no_machine_id_is_off(self):
+        self.listed([self.m.move_machine_id()])
+        for content in (None, "", "0" * 32, "not-an-id"):
+            if content is None:
+                os.unlink(self.m.MACHINE_ID)
+            else:
+                with open(self.m.MACHINE_ID, "w") as f:
+                    f.write(content)
+            on, _, why = self.m.read_gate()
+            self.assertFalse(on, content)
+            self.assertIn("cannot be read", why, content)
+            self.assertIsNone(self.m.move_machine_id(), content)
+        self.assertEqual(self.run_move(), self.m.EXIT_OFF)
+
+    def test_off_still_wins(self):
+        raw = {"automatic": False, "payload": "", "machines": [self.m.move_machine_id()]}
+        self.gate(raw=json.dumps(raw))
+        self.assertFalse(self.m.read_gate()[0])
+
+    def test_a_listed_machine_runs_the_move_and_a_refusal_names_no_date(self):
+        self.listed([self.m.move_machine_id()])
+        self.control(refusals=[{"name": "topology-B", "text": "topology B is not bridged"}])
+        self.assertEqual(self.run_move(), self.m.EXIT_REFUSED)
+        self.assertIn("REFUSED [topology-B]", self.out)
+        self.assertIn("no last day for them has been set", self.out)
+
+    def test_the_machine_id_verb_prints_the_id(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(self.m.main(["machine-id"]), 0)
+        self.assertEqual(out.getvalue().strip(), self.m.move_machine_id())
 
 
 class Bootc(Base):
