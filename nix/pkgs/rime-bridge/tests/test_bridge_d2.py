@@ -520,6 +520,10 @@ class Preview(unittest.TestCase):
         tree = os.path.join(self.d, "tree")
         os.makedirs(os.path.join(tree, "system/sw/bin"))
         os.makedirs(os.path.join(tree, "system/etc/rime/hostlayer"))
+        os.makedirs(os.path.join(tree, "system/etc/systemd/system"))
+        for u in ("rime-migrate-good-boot.service", "rime-migrate-resync.service", "rime-migrate-first-login.service"):
+            with open(os.path.join(tree, "system/etc/systemd/system", u), "w") as f:
+                f.write("[Service]\n")
         with open(os.path.join(tree, "greetd-config.toml"), "w") as f:
             f.write("[terminal]\nvt = 1\n")
         # A stand-in rime-hostlayer that reports how it was run.
@@ -635,6 +639,24 @@ class Preview(unittest.TestCase):
         rc, text = B.carry_preview(self.payload, man, src="/nonexistent-src", cmdline="/nonexistent-cmdline")
         self.assertEqual(rc, 0, text)
         self.assertIn("LEFT BEHIND", text)
+
+    def test_a_payload_built_before_the_move_units_is_refused(self):
+        """H2/H3 live in the new system: a payload without the resync, the first-login wait or the good-boot count
+        is refused by name, each missing unit named, before anything is written."""
+        for gone in ("rime-migrate-resync.service", "rime-migrate-first-login.service",
+                     "rime-migrate-good-boot.service"):
+            with self.subTest(gone=gone):
+                tar = os.path.join(self.d, "old-preview.tar")
+                with tarfile.open(self.tar) as src, tarfile.open(tar, "w") as dst:
+                    for m in src.getmembers():
+                        if not m.name.endswith("/" + gone):
+                            dst.addfile(m, src.extractfile(m) if m.isfile() else None)
+                shutil.rmtree(self.payload, ignore_errors=True)
+                man = make_payload(self.payload, preview=tar)
+                with self.assertRaises(B.Refused) as cm:
+                    B.carry_preview(self.payload, man, src="/nonexistent-src", cmdline="/nonexistent-cmdline")
+                self.assertEqual(cm.exception.name, "payload-without-move-units")
+                self.assertIn(gone, str(cm.exception))
 
     def test_no_preview_refused_by_name(self):
         man = make_payload(self.payload)
@@ -868,7 +890,9 @@ class Commands(unittest.TestCase):
 
     def preview(self, rc):
         tree = os.path.join(self.d, f"tree{rc}")
-        os.makedirs(os.path.join(tree, "system/etc"))
+        os.makedirs(os.path.join(tree, "system/etc/systemd/system"))
+        for u in B.MOVE_UNITS:
+            pathlib.Path(tree, "system/etc/systemd/system", u).write_text("[Service]\n")
         pathlib.Path(tree, "greetd-config.toml").write_text("[terminal]\nvt = 1\n")
         pathlib.Path(tree, "rime-hostlayer").write_text(
             f"import sys\nprint('LEFT BEHIND (1; every entry is in report.json)')\nsys.exit({rc})\n")

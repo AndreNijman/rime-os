@@ -2456,6 +2456,21 @@ def boot_from_build(system):
         raise boot_refused(src)
 
 
+# H2/H3 run on the new system: a payload built before them moves a machine with no resync before the first login, a
+# blessing at multi-user.target instead of at a login, and no `rime migrate back`. Its preview's etc/ must have them.
+MOVE_UNITS = ("rime-migrate-good-boot.service", "rime-migrate-resync.service", "rime-migrate-first-login.service")
+
+
+def move_units_present(system):
+    """Refuse a payload whose system (SYSTEM: the preview's copy of the new system's /etc parent) lacks a unit the move
+    depends on after the restart (MOVE_UNITS), naming each: payload-without-move-units."""
+    missing = [u for u in MOVE_UNITS if not os.path.isfile(os.path.join(system, "etc/systemd/system", u))]
+    if missing:
+        raise Refused("payload-without-move-units", "the payload's NixOS system has no " + ", ".join(missing)
+                      + ": it was built before the move could carry late changes, wait for a login and go back; "
+                      "name a payload built since")
+
+
 def installed_boot_from_build(t, toplevel):
     """boot_from_build on what start installed into the target T (inside the rollback): the toplevel's etc/fstab read
     through the target's own cat, since its etc is a link into T's /nix/store. A toplevel with no fstab mounts nothing."""
@@ -2480,6 +2495,7 @@ def carry_preview(payload, man, src="/", cmdline="/proc/cmdline"):
         else:
             masks, skipped = preview_extract(os.path.join(payload, man["preview"]["file"]), tmp)
         boot_from_build(os.path.join(tmp, "system"))
+        move_units_present(os.path.join(tmp, "system"))
         note = (f"preview: {len(masks)} unit mask(s) kept as links to /dev/null"
                 + (f", {len(skipped)} special file(s) left out: {', '.join(skipped[:5])}" if skipped else "") + "\n")
         root = os.path.join(tmp, "root")

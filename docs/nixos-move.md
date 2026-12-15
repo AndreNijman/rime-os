@@ -64,6 +64,14 @@ written. It is not carried: nothing in the matrix tests a carried mount (for
 one thing, an SELinux `context=` option in its fstab line means nothing on
 NixOS).
 
+The resync before the first login, the blessing at a login and `rime migrate
+back` on NixOS are units of the NEW system (`rime-migrate-resync`,
+`rime-migrate-first-login`, `rime-migrate-good-boot`). A payload whose NixOS
+system was built without them would move a machine without any of the three,
+so `check --payload` and `start` refuse it as `payload-without-move-units`,
+naming each unit missing from the payload's `preview.tar`, before anything is
+written.
+
 `check` also refuses, by name and before any write, every disk layout the
 matrix does not cover: a root btrfs on LVM (`root-lvm`), md RAID
 (`root-md-raid`), bcache (`root-bcache`), a loop device (`root-loop`) or any

@@ -14,6 +14,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PROG = os.path.join(HERE, "..", "..", "files", "system", "libexec", "rime-migrate")
 
 MUTANTS = [
+    ("payload without the move's NixOS units accepted",
+     "        move_units_present(os.path.join(tmp, \"system\"))\n",
+     ""),
+    ("one move unit not required",
+     "MOVE_UNITS = (\"rime-migrate-good-boot.service\", \"rime-migrate-resync.service\", \"rime-migrate-first-login.service\")",
+     "MOVE_UNITS = (\"rime-migrate-good-boot.service\", \"rime-migrate-resync.service\")"),
     ("B1 M1 start does not arm boot.env",
      "        boot_env_set(esp, {MOVE_VAR: \"armed\", \"rime_boot_ok\": \"0\"})\n",
      ""),
