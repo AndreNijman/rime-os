@@ -3,7 +3,8 @@
 # 2026-11-04 (hosted nix-release run 41687259044 and the rime-nix container at feat/nixos 06e715def).
 # Three at once (7.1 + 5.2 + ~3 GB) got the hosted runner's step killed (exit 143) on that run.
 checks.x86_64-linux.desktops-eval            # 8.95 GB at 32 variants, one system at a time (rime-nix container, 2026-12-14); 11.1 GB at 16 retained
-checks.x86_64-linux.settings-integrations-eval  # 7.1 GB
+checks.x86_64-linux.settings-integrations-eval  # 7.2 GB at 32 variants, one system at a time (rime-nix container, 2026-12-15);
+                                             # 13.6 GB read through `system` (hosted runner, 2026-12-15)
 checks.x86_64-linux.release-licences         # 5.2 GB
 checks.x86_64-linux.update-variants          # 12.1 GB (rime-nix container, 2026-11-04): Nix run 41692268474's
                                              # runner shut down while it ran beside two others

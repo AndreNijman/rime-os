@@ -924,12 +924,14 @@ sum, an upper bound (`floors.nix`, every combination published, largest plain-co
 | `checks.desktops-eval` (32 variants, build included) | not run (would hold 32 systems) | 130.9 s, 8.95 GB |
 | `checks.release-plan` (32 variants, build included) | not run | 135.0 s, 6.49 GB |
 
-At 16 variants the retaining readers already peaked at 11-12.5 GB (`nix/ci/eval-heavy.txt`); at 32 every one of them
-exceeded a hosted runner's 16 GB. `withSystem f` (variants.nix) evaluates a variant's system inside a function call and
-keeps only what `f` returns, so the evaluator frees each configuration once its result is forced; every reader of all
-variants uses it (the plan, the matrix's `toplevel`/`drvPaths`, `rime-release-toplevels`, desktops-eval, release-plan,
-release-licences, bridge-published-boot, update-floors, update-variants). Code that reads one or two variants keeps
-`system`.
+At 16 variants the retaining readers already peaked at 11-12.5 GB (`nix/ci/eval-heavy.txt`); at 32 the two measured
+above peaked at 20.8 and 21.1 GB, beyond a hosted runner's 16 GB. `withSystem f` (variants.nix) evaluates a variant's
+system inside a function call and keeps only what `f` returns, so the evaluator frees each configuration once its result
+is forced. The readers of all variants use it: the plan, the matrix's `toplevel`/`drvPaths`, `rime-release-toplevels`,
+desktops-eval, release-plan, release-licences, bridge-published-boot, update-floors, update-variants, and
+settings-integrations-eval. That last one was missed at first and still read `system`: it peaked at 13,591 MiB on a
+15,983 MiB hosted runner (the PR's review); with `withSystem` its evaluation peaks at 7.2 GB (rime-nix container,
+2026-12-15). Code that reads one or two variants keeps `system`.
 
 **Coexistence found by evaluating plain-cosmic-gnome-kde** (§4, "Several desktops"): COSMIC's global qt5ct (moved into
 COSMIC's session), `programs.ssh.askPassword` defined twice at mkDefault by GNOME and Plasma (GNOME's wins), and the
