@@ -46,7 +46,8 @@ sunset.sh made (today's published bootc image + this tree's layer with the autom
             is typed on the keyboard at every start. bootc: the lab disk's kernel arguments turn Plymouth off
             (mkbootc.sh), so its prompt is on the serial console. NixOS: Plymouth stays on, as the move left it, and
             the passphrase is typed once its prompt is on the screen (prompt_on_screen, as nix/tests/seamless-boot.nix
-            reads it); lab_console makes tty0 the last console= (the kernel's /dev/console) for that.
+            reads it); lab_console makes tty0 the last console= (the kernel's /dev/console) and adds
+            plymouth.ignore-serial-consoles, so Plymouth draws its splash as on a machine with no serial port.
   --tpm     (with --kind=L) a software TPM (swtpm, its state kept for the whole scenario): on the first bootc boot
             rime-luks-enroll adds the recovery key and a TPM2 slot bound to PCR 7, /etc/crypttab and the kernel
             arguments get tpm2-device=auto as the installer writes them, and from the next start on NO start may ask
@@ -54,8 +55,9 @@ sunset.sh made (today's published bootc image + this tree's layer with the autom
   sb-off    `move`'s first half with Secure Boot off (the move only; payload downloaded again).
   sb-off-after  `after-move` on the disk the last `sb-off` left, Secure Boot still off.
   console-probe  (--kind=L) `move`'s bootc half, then two NixOS starts that differ only in the order of console=:
-            ttyS0 last (the order the lab used before), then tty0 last. Each saves the screen, waits for the prompt
-            on it, types the passphrase and records whether the serial login came up.
+            ttyS0 last (the order the lab used before), then tty0 last, both without plymouth.ignore-serial-consoles.
+            Each saves the screen, looks for Plymouth's prompt on it, types the passphrase and records whether the
+            serial login came up.
 
 Runs inside localhost/rime-ovmf-probe (qemu, OVMF; with --tpm localhost/rime-ovmf-tpm, the same plus swtpm), driven by drive-bridge.py's VM class. Every record is a file
 under /art (sunset.sh: evidence/vm/SCENARIO). The guest's console is the serial port: the NixOS system does not put a
@@ -342,17 +344,24 @@ def run_update(vm, name, timeout=5400):
     return (int(m.group(1)) if m else -1), out
 
 
-def lab_console(vm, tty0_last=None, extra=()):
+def lab_console(vm, tty0_last=None, extra=(), ignore_serial=None):
     """Lab only: console=ttyS0 for the moved system (host.toml [boot] kernel_params, kept by every later generation,
     and the menu file rime-boot already wrote), so this driver can log in on the serial port.
 
     The last console= is the kernel's /dev/console, where systemd writes its status and Plymouth looks for its
     display. A and the TPM disk: ttyS0 last, so the status lines this driver times its cuts by are on the serial port.
     The passphrase disk: tty0 last, as on a laptop with no serial port, so Plymouth asks on the screen and the
-    keyboard answers it (console-probe measured the other order). EXTRA: more words for the menu file only."""
+    keyboard answers it (console-probe measured the other order). With any console=ttyS0 Plymouth shows its text
+    view, not the splash (console-probe: the prompt was a line of text in both orders), so the passphrase disk also
+    gets plymouth.ignore-serial-consoles, as nix/tests/seamless-boot.nix does: Plymouth then draws its splash and
+    asks there, as on a laptop. EXTRA: more words for the menu file only."""
     if tty0_last is None:
         tty0_last = passphrase(vm.a)
+    if ignore_serial is None:
+        ignore_serial = passphrase(vm.a)
     words = ["console=ttyS0,115200", "console=tty0"] if tty0_last else ["console=tty0", "console=ttyS0,115200"]
+    if ignore_serial:
+        words.append("plymouth.ignore-serial-consoles")
     params = ", ".join(f'"{x}"' for x in words)
     suffix = " " + " ".join(words + list(extra))
     record(vm, "lab-console", r"""set -e; mount -o subvolid=5 /dev/disk/by-label/rime-root /mnt
@@ -360,8 +369,8 @@ H=/mnt/@nixos/var/lib/rime/host.toml; [ -e /root/host.toml.before ] || cp $H /ro
 python3 - $H <<'PY'
 import re, sys
 p = sys.argv[1]; s = open(p).read()
-s = re.sub(r'"console=[^"]*", ?', '', s)
-s = re.sub(r', ?"console=[^"]*"', '', s)
+s = re.sub(r'"(console=[^"]*|plymouth.ignore-serial-consoles)", ?', '', s)
+s = re.sub(r', ?"(console=[^"]*|plymouth.ignore-serial-consoles)"', '', s)
 k = '__PARAMS__'
 m = re.search(r'^kernel_params = \[(.*)\]$', s, re.M)
 if m:
@@ -374,7 +383,7 @@ PY
 diff /root/host.toml.before $H || true
 # topology A keeps /boot in the btrfs root; the LUKS layout has it on its own ext4 partition, mounted at /boot
 M=/mnt/boot/grub2/rime-nixos.cfg; [ -e $M ] || M=/boot/grub2/rime-nixos.cfg; n=$(grep -cE '^\s*linux ' $M)
-sed -i -E -e 's/ console=(tty0|ttyS0,115200)//g' -e 's/^(\s*linux .*)$/\1__SUFFIX__/' $M
+sed -i -E -e 's/ (console=(tty0|ttyS0,115200)|plymouth.ignore-serial-consoles)//g' -e 's/^(\s*linux .*)$/\1__SUFFIX__/' $M
 test "$(grep -cE '^\s*linux .*__LAST__$' $M)" = "$n"; grep -nE '^\s*linux ' $M; sync; umount /mnt"""
            .replace("__PARAMS__", params).replace("__SUFFIX__", suffix)
            .replace("__LAST__", re.escape(suffix.split()[-1])), ok=True)
@@ -523,7 +532,7 @@ def console_probe(a, w, vm):
     the first start used is set back between them (lab only), so both are NixOS's first start."""
     results = []
     for tag, last in (("ttyS0-last", False), ("tty0-last", True)):
-        lab_console(vm, tty0_last=last)
+        lab_console(vm, tty0_last=last, ignore_serial=False)
         record(vm, f"{tag}-env", RESET_ENV, ok=True)
         D.poweroff(vm)
         vm = VM(a, f"nixos-{tag}", w)
