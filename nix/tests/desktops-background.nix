@@ -9,25 +9,34 @@
 #       Kontact and starts when asked (`akonadictl start`); Baloo's indexing default reads off
 #       (/etc/xdg/baloofilerc). Then a user who turns indexing on in their own baloofilerc gets the indexer at the
 #       next login.
-#     - GNOME and COSMIC: the census only (nothing is turned off there; desktops.md §12.14 says why).
+#     - GNOME and COSMIC: no software store (gnome-software, cosmic-store; Rime leaves both out, Flathub and
+#       `rime install` are the stores) runs 60 s after the login or at three minutes, and no packagekitd runs at
+#       three minutes. Nothing else is turned off there; desktops.md §12.14 says why.
 #
 # Mutants (passthru.mutants; each must FAIL):
-#   kde  merkuro    nixpkgs' default back: Merkuro installed with Plasma (its tray widget starts Akonadi)
-#        baloo-on   Rime's /etc/xdg/baloofilerc gone (Baloo's own default: index the whole home)
+#   kde    merkuro    nixpkgs' default back: Merkuro installed with Plasma (its tray widget starts Akonadi)
+#          baloo-on   Rime's /etc/xdg/baloofilerc gone (Baloo's own default: index the whole home)
+#   gnome  software   GNOME Software installed and PackageKit on, as GNOME ships elsewhere
+# COSMIC has no mutant: cosmic-store ships no autostart entry, user unit or D-Bus service (measured in the pinned
+# package), so putting it back starts nothing. The COSMIC assertion guards against a later default doing so.
 { pkgs, self }:
 
 let
   inherit (pkgs) lib;
 
   desktops = {
-    gnome = { session = "gnome"; process = "gnome-shell"; };
-    kde = { session = "plasma"; process = "plasmashell"; };
-    cosmic = { session = "cosmic"; process = "cosmic-comp"; };
+    gnome = { session = "gnome"; process = "gnome-shell"; store = "gnome-software"; };
+    kde = { session = "plasma"; process = "plasmashell"; store = null; };
+    cosmic = { session = "cosmic"; process = "cosmic-comp"; store = "cosmic-store"; };
   };
 
   mutantModules = {
     merkuro = { lib, ... }: { programs.kde-pim.merkuro = lib.mkForce true; };
     baloo-on = { lib, ... }: { environment.etc."xdg/baloofilerc".enable = lib.mkForce false; };
+    software = { lib, pkgs, ... }: {
+      environment.gnome.excludePackages = lib.mkForce [ pkgs.gnome-tour pkgs.epiphany ];
+      services.packagekit.enable = true;
+    };
   };
 
   backgroundTest = { id, mutant ? null }:
@@ -166,6 +175,15 @@ let
             print(machine.succeed(
                 f"journalctl -q _UID=1000 --since @{t_login} -o short-monotonic | grep -iE 'akonadi|kalendarac|baloo' | head -n 30 || true"))
       ''
+      + lib.optionalString (d.store != null) ''
+
+        with subtest("no software store and no PackageKit at login"):
+            for tag, procs in (("60 s", at60), ("180 s", at180)):
+                bad = [p[3][:120] for p in procs if re.search(r"${d.store}", p[3])]
+                assert not bad, f"${d.store} runs {tag} after the login: {bad}"
+            pk = machine.execute("pgrep -x packagekitd")[1].strip()
+            assert not pk, f"packagekitd runs three minutes after the login (pid {pk})"
+      ''
       + lib.optionalString (id == "kde") ''
 
         AKONADI = r"akonadi|mariadbd|mysqld|kalendarac"
@@ -212,7 +230,7 @@ let
   mk = id: muts: backgroundTest { inherit id; } // { mutants = lib.genAttrs muts (m: backgroundTest { inherit id; mutant = m; }); };
 in
 {
-  desktops-background-gnome = mk "gnome" [ ];
+  desktops-background-gnome = mk "gnome" [ "software" ];
   desktops-background-kde = mk "kde" [ "merkuro" "baloo-on" ];
   desktops-background-cosmic = mk "cosmic" [ ];
 }
