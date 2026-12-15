@@ -1239,17 +1239,26 @@ pub fn update(opts: UpdateOptions) -> i32 {
     // Only an installed move stops the bootc update. Every way it does not
     // happen (off, refused, deferred, failed) falls through to the ordinary
     // update below, so a machine that cannot move keeps updating.
-    if !opts.firmware_only
-        && !opts.live.plan_only
-        && !opts.live.live_only
-        && target.is_none()
-        && crate::nixos_bridge::automatic_move() == crate::nixos_bridge::AutoMove::Installed
-    {
-        println!(
-            "rime: update finished in {:.1}s: restart the computer to start Rime OS on NixOS",
-            started.elapsed().as_secs_f64()
-        );
-        return 0;
+    // A run that failed AFTER its start wrote a record (exit non-zero, record done or unfinished) also stops here:
+    // the record decides, not the exit code (`auto_move_outcome`), as the verb guard would for the next update.
+    if !opts.firmware_only && !opts.live.plan_only && !opts.live.live_only && target.is_none() {
+        match crate::nixos_bridge::automatic_move() {
+            crate::nixos_bridge::AutoMove::Installed => {
+                println!(
+                    "rime: update finished in {:.1}s: restart the computer to start Rime OS on NixOS",
+                    started.elapsed().as_secs_f64()
+                );
+                return 0;
+            }
+            crate::nixos_bridge::AutoMove::Started => {
+                eprintln!(
+                    "rime: the move to Rime OS on NixOS did not report success, but its start record says it began; \
+                     the bootc update does not run on top of it"
+                );
+                return 1;
+            }
+            crate::nixos_bridge::AutoMove::BootcUpdate => {}
+        }
     }
 
     if !opts.firmware_only {

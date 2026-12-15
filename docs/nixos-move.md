@@ -314,10 +314,15 @@ rollout ramp, and not while the machine is being renamed from APEX, so a
 published halt stops the move and the ramp paces it. An offline machine gets a
 named deferral (`payload-unreachable`), not an error.
 
-Only a start that completed stops the bootc update. Every other outcome (off,
-refused, deferred, failed) prints why and what to do, and the ordinary bootc
-update runs as it always did, so a machine that cannot move keeps receiving
-updates. `rime update --check` prints the program's one-line answer. No timer
+A start that completed stops the bootc update, and so does a start record the
+program leaves behind whatever its exit code says (done, unfinished or
+unreadable: a run that failed after `start` succeeded must not be followed by
+`bootc upgrade`). Every other outcome (off, refused, deferred, failed and
+rolled back) prints why and what to do, and the ordinary bootc update runs as
+it always did, so a machine that cannot move keeps receiving updates.
+`rime update --check` prints the program's one-line answer, except while the
+move is off for this machine (the program's exit 10): then it prints nothing
+about the move. No timer
 or unit runs it: the move happens inside an update the owner started, and takes
 effect at the next restart.
 

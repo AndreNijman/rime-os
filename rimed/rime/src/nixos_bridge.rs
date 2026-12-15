@@ -231,17 +231,29 @@ pub enum AutoMove {
     /// The move was installed: the start record now says done, so every bootc verb is refused from here on and
     /// the update stops (the program said "restart").
     Installed,
+    /// The program did not exit 0, but the start record it leaves says a move began and was not rolled back (an
+    /// exception after `start` succeeded, a kill mid-start): the bootc update must not run on top of it, as the
+    /// verb guard refuses it for the same record.
+    Started,
     /// Off, refused, deferred or failed (the program said why): the bootc update goes ahead as it always did.
     BootcUpdate,
 }
 
-/// Exit 0 is the only answer that stops the bootc update. Anything else, including a program that could not be
-/// run or was killed by a signal, keeps the machine updating on bootc: a move that did not happen must never also
-/// cost the machine its update.
-pub fn auto_move_outcome(code: Option<i32>) -> AutoMove {
-    match code {
-        Some(0) => AutoMove::Installed,
-        _ => AutoMove::BootcUpdate,
+/// Exit 0 stops the bootc update. Any other exit, including a program that could not be run or was killed by a
+/// signal, is read together with the start record AFTER the program returned: a record the verb guard would refuse
+/// `update` on (done, unfinished, unreadable) stops the bootc update too, because the exit code of a program that
+/// failed after `start` succeeded says nothing about what is on the disk. Only a record that is absent or rolled
+/// back lets the machine update on bootc: a move that did not happen must never also cost it its update.
+pub fn auto_move_outcome(code: Option<i32>, after: &Marker) -> AutoMove {
+    if code == Some(0) {
+        return AutoMove::Installed;
+    }
+    match after {
+        Marker::Absent | Marker::RolledBack { .. } => AutoMove::BootcUpdate,
+        // `rime update` runs as root; NotRoot cannot happen there, and an answer nobody could read is not "absent".
+        Marker::NotRoot | Marker::Done { .. } | Marker::Unfinished { .. } | Marker::Unreadable { .. } => {
+            AutoMove::Started
+        }
     }
 }
 
@@ -258,17 +270,32 @@ pub fn automatic_move() -> AutoMove {
             None
         }
     };
-    auto_move_outcome(code)
+    let record = relocated(BRIDGE_STATE);
+    let outcome = auto_move_outcome(code, &read_marker(&record, true));
+    if outcome == AutoMove::Started {
+        if let Some(text) = refusal("update", &read_marker(&record, true), &record) {
+            eprintln!("{text}");
+        }
+    }
+    outcome
+}
+
+/// The line `rime update --check` prints about the move: the program's `status` line, except when it says the move
+/// is off (EXIT_OFF, 10): while the gate is off a bootc machine is told nothing about a move that is not happening.
+pub fn status_line(code: Option<i32>, stdout: &str) -> Option<String> {
+    let line = stdout.trim();
+    if code == Some(10) || code.is_none() || line.is_empty() {
+        return None;
+    }
+    Some(format!("rime: {line}"))
 }
 
 /// `rime update --check`: the program's one-line answer about the move, when the program exists.
 pub fn automatic_move_status() {
     if Path::new(NIXOS_MOVE_ENGINE).exists() {
         if let Ok(out) = Command::new(NIXOS_MOVE_ENGINE).arg("status").output() {
-            let text = String::from_utf8_lossy(&out.stdout);
-            let line = text.trim();
-            if !line.is_empty() {
-                println!("rime: {line}");
+            if let Some(line) = status_line(out.status.code(), &String::from_utf8_lossy(&out.stdout)) {
+                println!("{line}");
             }
         }
     }
@@ -280,10 +307,39 @@ mod tests {
 
     #[test]
     fn only_an_installed_move_stops_the_bootc_update() {
-        assert_eq!(auto_move_outcome(Some(0)), AutoMove::Installed);
+        assert_eq!(auto_move_outcome(Some(0), &Marker::Absent), AutoMove::Installed);
+        let rb = Marker::RolledBack { started: "S".into() };
         for code in [Some(2), Some(3), Some(4), Some(10), Some(1), Some(-1), None] {
-            assert_eq!(auto_move_outcome(code), AutoMove::BootcUpdate, "{code:?}");
+            assert_eq!(auto_move_outcome(code, &Marker::Absent), AutoMove::BootcUpdate, "{code:?}");
+            assert_eq!(auto_move_outcome(code, &rb), AutoMove::BootcUpdate, "{code:?}");
         }
+    }
+
+    #[test]
+    fn a_record_left_by_a_failed_run_stops_the_bootc_update_whatever_the_exit_code() {
+        // rime-nixos-move raised after `start` succeeded (exit 1), or was killed mid-start (no code): the record
+        // decides, not the exit code (M1, 2026-12-16).
+        let done = classify(r#"{"started":"S","done":"D","steps":["done"]}"#);
+        let half = classify(r#"{"started":"S","steps":["install closure"]}"#);
+        let bad = Marker::Unreadable { why: "x".into() };
+        for code in [Some(1), Some(3), Some(4), Some(10), None] {
+            for m in [&done, &half, &bad] {
+                assert_eq!(auto_move_outcome(code, m), AutoMove::Started, "{code:?} {m:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn update_check_is_silent_while_the_move_is_off() {
+        let off = "/usr/share/rime-os/nixos-move.json: the automatic move is off in this release\n";
+        assert_eq!(status_line(Some(10), off), None);
+        assert_eq!(status_line(None, "anything"), None);
+        assert_eq!(status_line(Some(0), "  \n"), None);
+        assert_eq!(
+            status_line(Some(0), "the next `sudo rime update` checks this computer\n").as_deref(),
+            Some("rime: the next `sudo rime update` checks this computer")
+        );
+        assert!(status_line(Some(3), "the move cannot run: x").is_some());
     }
 
     fn rec() -> PathBuf {
