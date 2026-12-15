@@ -621,7 +621,8 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   the release-ID pattern and naming a manifest that exists and verifies, percent an integer 0-100, halt a boolean) and
   reach shell steps only through `env:`, never as `${{ inputs.* }}` inside a `run:` script, so the free-text `reason`
   cannot become a command.
-- **Concurrency.** One group, `nix-release`, `cancel-in-progress: false`. It never shares `build-image.yml`'s group.
+- **Concurrency.** Two layers, never shared with `build-image.yml`: the run, which on main and for a verify is in a
+  group of its own run ID, and the jobs ("Who waits for whom" below).
 - **Legs at once.** The `variant` matrix runs at most 16 legs at once (`max-parallel: 16`; `check_workflow.py` refuses
   none, or one at or above the account's 20 hosted jobs). The 32 variants (desktops.md D3) build in two waves of 16,
   the same two waves 20 would take, and 4 hosted slots stay free for PR validation while they run. A release's wall
@@ -670,17 +671,35 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   2026.12.15, 52.5 MB instead of 156 MB; 899 without", with no split by reason.
 - **A dry run of the whole release.** `gh workflow run nix-release.yml --ref <branch> -f action=verify` runs every job
   up to and including `assemble` on any ref, with no secret: publish and payload need `main` and `action=release`.
-  It runs in a group of its own, `nix-release-verify-<ref>`, on main too.
-- **Who waits for whom.** On main, the runs that can publish or move a channel share the group `nix-release` and are
-  never cancelled: a push, the daily schedule, and a dispatch of `release`, `refresh` or `promote`. GitHub keeps ONE
-  pending run per group: when a third run is queued behind a running one, it replaces the run already pending, which
-  is cancelled before it starts, even with `cancel-in-progress: false`. A verify therefore has its own group (it would
-  otherwise replace a queued push release and publish nothing). A push release that another queued run of the group
-  replaces is not lost work: the replacing push, or the next push or daily schedule, builds HEAD, which contains the
-  displaced commit (the schedule's early exit builds whenever HEAD's pair is not on `edge`). A `refresh` or `promote`
-  that replaces a queued push release delays it to the next push or schedule. Off main, every ref has its own groups
-  and the next run there cancels the dry run still running. `check_workflow.py` evaluates the concurrency block for
-  every trigger, ref and action and refuses any other arrangement.
+  Its jobs are in groups of action `verify`, never a release's, on main too.
+- **Who waits for whom.** A run on main, or a verify, is not serialized: its run-level group is its own run ID, so a
+  merge never waits for an older run to finish. The jobs are. Every job that builds or checks (base, the legs, the
+  checks, `unchanged`, `assemble`, kernel-sign) is in a group of its action, ref, job and matrix key with
+  `cancel-in-progress: true`: the newest commit's job cancels an older run's same job, so the newest commit wins, and
+  an older run cancelled before `assemble` never reaches publish. Those jobs use `!cancelled()`, not `always()`, in
+  their if: GitHub does not cancel a running job whose if: is `always()`. The jobs that write (publish, refresh,
+  promote) share ONE group, `nix-release-publish`, never cancelled, with `queue: max`: they run one at a time in the
+  order they started waiting, and none replaces another while it waits (GitHub's default keeps one pending job per
+  group and cancels it for the next; under the old single run-level group this cancelled run 49656577082, a
+  schedule, while it waited behind a push). The bridge payload has a group of its own the same way, so the next
+  release's publish does not wait for an older payload. Off main, a push is a dry-run proof in a group of its ref, and
+  the next push there cancels it. `check_workflow.py` evaluates both layers for every trigger, ref, action and matrix
+  key and refuses any other arrangement.
+- **An older run never offers after a newer one.** The writer group runs publishes one at a time, but an older run
+  can still reach publish after a newer one (its legs finished first). publish decides the release ID, `previous`
+  and the deltas against the channel document it reads when it starts; `offer` reads and verifies the live document
+  again just before the push and refuses when the channel no longer offers what it offered then (another writer
+  moved it) or when the live document is an older serial. A change to another channel (a promote) is carried
+  forward: the new document is the live one's serial + 1. The older-source guard (`refuse_older_source`) still
+  refuses a commit that does not descend from what the channel offers.
+- **Nothing to release.** `rime-nix-release unchanged` compares the plan with the manifest edge offers (read and
+  verified with cosign): the same variant set, each variant's toplevel, the components in its closure, and the
+  catalogue. When every one matches, the release would differ from edge's only in its commit IDs (release
+  2026.12.16.4 carried 0 new paths), so on a release run the legs stop and assemble, publish and the payload are
+  skipped, with a "Nothing to release" summary. Any difference, and any error, is `unchanged=false`: the run
+  releases. The job runs beside the base job, so it adds nothing to a real release's time; a verify builds every leg
+  and prints the decision. A change only the manifest's format would show (a new field of the tool) is released with
+  the next change to a variant.
 - **A re-run finishes or refuses.** When the manifest tag of the commit pair exists, `publish` does not report
   "released" on its face: it verifies the manifest's signature, checks it names this pair and carries every variant
   of the plan, and offers it on the channel if the channel offers an older release and is not halted (a run that
