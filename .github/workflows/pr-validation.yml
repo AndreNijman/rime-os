@@ -26,6 +26,19 @@ env:
 permissions:
   contents: read
 
+# A push to a pull request makes the run for its previous head worthless: the
+# required status is read for the new head only. On 2026-12-15 a PR was pushed
+# again while its previous run was still going (runs 49661506986 and
+# 49663419623), and both held hosted runners, which the Nix workflow's ~90 jobs
+# already queue for (jobs here waited up to 5.7 min for one). So a newer push
+# cancels the older run of
+# the SAME pull request, and nothing else: a push to the integration branch or
+# a dispatch gets a group of its own run, so every landing there is still
+# checked by a run that finishes.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('pr-validation-pr-{0}', github.event.pull_request.number) || format('pr-validation-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # ── why there are eighteen jobs and not six ──────────────────────────────
   #
