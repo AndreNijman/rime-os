@@ -111,9 +111,16 @@ step_payload() {
     python3 "$RIG/cache-equal.py" "$LAB/path-info.json" https://cache.rimeos.com "$LAB/cache-differs" | tee -a "$ART/payload-build.log"
     [[ ! -s $LAB/cache-differs ]] || { echo "sunset: closure paths still differ from the cache" >&2; exit 1; }
   fi
+  # A closureInfo built before a repair (this run's or an earlier one's: the path stays valid) keeps the old narHash in
+  # its registration, and the bridge's `nix-store --verify --check-contents` refuses it ("was modified!", measured).
+  # So the payload's registration always comes from the store's database, which a repair updates.
   sudo -n podman run --rm $LIMITS --privileged --network=host --security-opt label=disable -v "$NIXLAB:/work" \
     -v "$NIXLAB/nix:/nix" -v "$LAB:/lab" -w "/work/$copy" docker.io/nixos/nix:2.35.4 bash -c "set -euo pipefail
-      pay-tools/bin/rime-bridge-payload-build \$(cat /lab/toplevel) \$(readlink -f pay-closure) /lab/payload
+      rm -rf /lab/closure-info; mkdir /lab/closure-info
+      cp pay-closure/store-paths /lab/closure-info/store-paths
+      nix-store --dump-db \$(cat pay-closure/store-paths) > /lab/closure-info/registration
+      test -s /lab/closure-info/registration
+      pay-tools/bin/rime-bridge-payload-build \$(cat /lab/toplevel) /lab/closure-info /lab/payload
       RIME_BRIDGE_PAYLOAD_KEY=\$(cat /lab/keys/payload-test.sec) pay-tools/bin/rime-bridge-payload-release /lab/keys/payload-test.pub /lab/payload
       ls -l /lab/payload" 2>&1 | tee -a "$ART/payload-build.log"
   [[ ${PIPESTATUS[0]} -eq 0 ]] || { echo "sunset: the payload build failed" >&2; exit 1; }
