@@ -1144,8 +1144,9 @@ def scenario_machines(a):
            " /run/rime-migrate.real; : > /run/bridge-calls; mount --bind /run/rime-migrate.shim /usr/libexec/rime-migrate;"
            " cat /usr/libexec/rime-migrate", ok=True)
     forms = (("malformed", '"machines": "%s"' % own, "is not a non-empty list of machine ids"),
-             ("unlisted", '"machines": ["%s"]' % other, "not on for this computer"),
-             ("listed", '"machines": ["%s", "%s"]' % (other, own), "the automatic move is on for this computer"))
+             ("unlisted", '"machines": ["%s"]' % other, '"state": "off", "text": "the automatic move to Rime OS on NixOS is '
+              'not on for this computer'),
+             ("listed", '"machines": ["%s", "%s"]' % (other, own), '"state": "moves"'))
     for tag, machines, says in forms:
         gate = '{"automatic": true, "payload": "%s", "bootc_until": "%s", %s}' % (ref, until, machines)
         record(vm, f"{tag}-gate", f"set -e; printf '%s\\n' '{gate}' > /run/gate-{tag}.json; if findmnt -rn {GATE}"
