@@ -47,6 +47,7 @@
 #            push-everywhere      KUnifiedPush's distributor starts in every graphical session again
 #            global-defaults      Rime's folder default in /etc/xdg/mimeapps.list, read in every session, in place of
 #                                 its per-session lists (folders open in Thunar under GNOME)
+#            desktop-lists        no /etc/xdg/{kde,cosmic}-mimeapps.list (GNOME's list on XDG_DATA_DIRS wins in Plasma)
 { pkgs, self }:
 
 let
@@ -466,7 +467,12 @@ let
       nodes.machine =
         { lib, ... }:
         {
-          imports = [ clientBase ];
+          imports = [ clientBase ]
+            # The mutant: Plasma and COSMIC left with only their packages' lists, in a data dir.
+            ++ lib.optional (mutant == "desktop-lists") {
+              environment.etc."xdg/kde-mimeapps.list".enable = lib.mkForce false;
+              environment.etc."xdg/cosmic-mimeapps.list".enable = lib.mkForce false;
+            };
           rime.desktops = {
             gnome.enable = true;
             kde.enable = true;
@@ -646,8 +652,10 @@ let
 
                 # Folders open in the session's own file manager, whatever else claims them; the user's choice wins.
                 menv = mime_session_env(machine, machine.succeed(running(d["env"]) + " | head -n1").strip())
+                # No resolution baseline here (checks.desktop has one): with GNOME installed, nixpkgs' GNOME module puts
+                # a mimeapps.list naming Nautilus on every session's XDG_DATA_DIRS, so nothing reaches the competitor.
+                mime_exports_first(menv)
                 mime_expect(machine, menv, "inode/directory", d["files"])
-                mime_baseline(machine, menv, "inode/directory")
                 mime_user_choice(machine, menv, "inode/directory")
                 mime_open_folder(machine, menv, f"/home/rime/Folder from {id}", d["filesProc"])
                 machine.screenshot(f"together-{id}-folder")
@@ -661,6 +669,6 @@ in
     mutants = lib.genAttrs [ "no-waiting-line" "second-desktop" "session-ignored" "update-ignores-session" ] mkInstall;
   };
   desktops-together-login = mkLogin "" // {
-    mutants = lib.genAttrs [ "cosmic-theme-global" "push-everywhere" "global-defaults" ] mkLogin;
+    mutants = lib.genAttrs [ "cosmic-theme-global" "push-everywhere" "global-defaults" "desktop-lists" ] mkLogin;
   };
 }

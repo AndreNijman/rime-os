@@ -136,6 +136,15 @@ in
           overrideStrategy = "asDropin";
           unitConfig.ConditionEnvironment = "XDG_CURRENT_DESKTOP=KDE";
         };
+        # Folders in Dolphin, as plasma-desktop's own kde-mimeapps.list says. That list sits in the system profile's
+        # share/applications, a data dir, and nixpkgs' GNOME module puts a plain mimeapps.list naming Nautilus on every
+        # session's XDG_DATA_DIRS, ahead of it: with GNOME installed too, xdg-mime and GLib (which read each data dir's
+        # lists in turn) answered Nautilus inside Plasma. A config dir outranks every data dir
+        # (checks.desktops-together-login).
+        environment.etc."xdg/kde-mimeapps.list".text = ''
+          [Default Applications]
+          inode/directory=org.kde.dolphin.desktop
+        '';
       };
   };
 
@@ -153,6 +162,12 @@ in
       { lib, pkgs, ... }:
       {
         services.desktopManager.cosmic.enable = true;
+        # Folders in COSMIC Files, as cosmic-session's own cosmic-mimeapps.list says, from a config dir: the same
+        # reason as KDE's kde-mimeapps.list above (GNOME's Nautilus list precedes it on XDG_DATA_DIRS).
+        environment.etc."xdg/cosmic-mimeapps.list".text = ''
+          [Default Applications]
+          inode/directory=com.system76.CosmicFiles.desktop
+        '';
         # D15: Rime installs apps; the COSMIC module adds its store only because Flatpak is on (not a core package).
         environment.cosmic.excludePackages = [ pkgs.cosmic-store ];
         # COSMIC Initial Setup (one of the module's core packages: kept, desktops.md §12.4) turned the screen reader

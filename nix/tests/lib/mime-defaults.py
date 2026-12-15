@@ -78,11 +78,19 @@ def mime_user_choice(vm, env, mimetype, desktop=None):
         vm.succeed(f"rm -f {f}")
 
 
+def mime_exports_first(env):
+    """The system Flatpak export dir precedes the system profile on the session's XDG_DATA_DIRS (nixpkgs' flatpak
+    module), so the competitor stands where a real Flatpak app would."""
+    xdd = env.get("XDG_DATA_DIRS", "").split(":")
+    print("XDG_DATA_DIRS:", xdd)
+    exports, system = "/var/lib/flatpak/exports/share", "/run/current-system/sw/share"
+    assert exports in xdd and system in xdd and xdd.index(exports) < xdd.index(system), xdd
+
+
 def mime_baseline(vm, env, mimetype):
     """Under a desktop with no list of its own the competitor wins: proof it is in front of the system's handlers, so
     an assertion that it does not win measures the session's list and nothing else."""
-    xdd = env.get("XDG_DATA_DIRS", "").split(":")
-    print("XDG_DATA_DIRS:", xdd)
+    mime_exports_first(env)
     mime_expect(vm, env, mimetype, MIME_COMPETITOR, "X-Rime-Test", "(the competitor is first on XDG_DATA_DIRS)")
 
 
@@ -93,6 +101,12 @@ def mime_open_folder(vm, env, folder, proc):
     running = f"pgrep -u rime -f -- '^([^ ]*/)?\\.?{proc}(-wrapped)?( |$)'"
     vm.fail(running)  # not already running: what starts below was started by the open
     vm.succeed(f"install -d -o rime -g users {_md_shlex.quote(folder)}")
+    if "WAYLAND_DISPLAY" not in env:
+        # A compositor's own environment (cosmic-comp's) has no WAYLAND_DISPLAY; what it starts does, and xdg-open's
+        # generic path refuses to open anything without a display.
+        sock = vm.succeed("ls /run/user/1000 | grep -E '^wayland-[0-9]+$' | head -n1").strip()
+        assert sock, "no Wayland socket under /run/user/1000"
+        env = dict(env, WAYLAND_DISPLAY=sock)
     log = "/tmp/rime-test-xdg-open.log"
     opener = f"XDG_UTILS_DEBUG_LEVEL=2 xdg-open \"$1\" > {log} 2>&1 < /dev/null"
     # Nothing of the driver's stdout may stay open in what keeps running (Thunar, in the foreground of xdg-open).

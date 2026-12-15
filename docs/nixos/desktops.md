@@ -1034,7 +1034,12 @@ GNOME, COSMIC and Rime's Hyprland (`checks.desktops-together-login`, first run).
 services) and no COSMIC process ran in another desktop's session (the process list of each login). GNOME's `gnome-mimeapps.list` is read only under
 `XDG_CURRENT_DESKTOP=GNOME` (the desktop-specific list), so it does not change another desktop's defaults. Plasma
 (`kde-mimeapps.list`, from plasma-desktop) and COSMIC (`cosmic-mimeapps.list`, from cosmic-session) ship theirs the same
-way, and each names its own file manager for `inode/directory`. Rime's own sessions had no list at all, so the first
+way, and each names its own file manager for `inode/directory`. nixpkgs' GNOME module, though, also puts a plain
+`mimeapps.list` naming Nautilus for `inode/directory` on every session's `XDG_DATA_DIRS` (`environment.sessionVariables`),
+ahead of the system profile where the other two lists sit, and xdg-mime and GLib read each data dir's lists in turn: with
+GNOME installed, folders in Plasma and COSMIC resolved to Nautilus. KDE's and COSMIC's entries (`nix/desktops`) now
+repeat their folder default in `/etc/xdg/kde-mimeapps.list` and `/etc/xdg/cosmic-mimeapps.list`; a config dir outranks
+every data dir (mutant `desktop-lists`). Rime's own sessions had no list at all, so the first
 `mimeinfo.cache` on `XDG_DATA_DIRS` decided, and the Flatpak export dirs precede the system profile there (nixpkgs'
 flatpak module adds them to `environment.profiles` at normal priority; the system profile is `mkAfter`): a Flatpak
 Filelight opened every folder on a laptop, and with the three desktops installed COSMIC Files is first in the system's
