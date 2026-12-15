@@ -452,7 +452,10 @@ nothing has to be done at the machine for it to work:
   recover now runs after `bootloader-update.service` and
   `rime-secureboot-key.service`, and tries for 10 seconds. When the fallback is
   armed and the count still cannot be read, recover changes nothing and fails,
-  and the unit runs again at the next start. A start the power cut after it
+  and the unit runs again at the next start. A count that is missing fails it
+  the same way: nothing removes `EFI/rime/boot.env`, but `rime-boot mark-good`
+  replaces a damaged block whole, without `rime_move`, and then recover fails at
+  every start of the old system (and GRUB cannot count either). A start the power cut after it
   wrote the NixOS boot entry is rolled back only on a count that says
   `fellback`; an unreadable count reads as not fallen back, so recover refuses
   it and changes nothing.
