@@ -170,6 +170,8 @@ let
   common = { lib, pkgs, ... }: {
     imports = [ self.nixosModules.default ];
     rime.desktop.enable = true;
+    # As on every shipped machine (rime.rootfs turns it on): an unencrypted boot carries rime.luks's initrd units too.
+    rime.luks.enable = true;
     virtualisation = {
       memorySize = 4096;
       cores = 4;

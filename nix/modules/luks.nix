@@ -6,13 +6,15 @@
 # is named by its LUKS UUID, never by a label (two disks may carry the same label; bootc's installer labels every
 # volume RIMEROOT). The passphrase is asked by Plymouth (desktop.nix) or, without it, on the console.
 #
-# This module only makes the initrd able to do that: dm-crypt and the cipher modules, systemd-cryptsetup and its
+# This module makes the initrd able to do that: dm-crypt and the cipher modules, systemd-cryptsetup and its
 # generator, and the cryptsetup targets (nixpkgs' boot.initrd.luks.forceLuksSupportInInitrd, so nothing is written
-# into the initrd's /etc/crypttab). `uuid` exists for a machine-specific configuration (and tests); `keymap` is the
+# into the initrd's /etc/crypttab). It also has the initrd wait for the root while the volume is being opened (the
+# device-unit drop-in below). `uuid` exists for a machine-specific configuration (and tests); `keymap` is the
 # console keymap the passphrase is typed with (the tpmkeymap work builds the keymap gate on it).
 #
 # The systemd initrd is the only initrd at this nixpkgs pin (nix/probe/ovmf/system.nix), so there is nothing to assert.
-# Proven by checks.luks-boot (nix/tests/bootmatrix.nix) and, through Fedora's shim and GRUB, by the OVMF boot matrix
+# Proven by checks.luks-boot (nix/tests/bootmatrix.nix), checks.seamless-boot-luks-root (Plymouth's prompt, the wait,
+# a retry) and, through Fedora's shim and GRUB, by the OVMF boot matrix
 # (nix/probe/ovmf/boothook, docs/nixos/boot-matrix.md).
 { config, lib, pkgs, utils, ... }:
 
