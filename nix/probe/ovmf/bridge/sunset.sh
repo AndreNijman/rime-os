@@ -138,8 +138,12 @@ step_image() {
   install -m644 "$LAB/keys/payload-test.pub" "$l/usr/share/rime-os/trust/nixos-bridge-payload.pub"
   sudo -n podman run --rm $LIMITS --security-opt label=disable -v "$LAB/keys:/keys:ro" -v "$l:/layer" --entrypoint bash \
     "$BASE" -c 'set -euo pipefail; cp /keys/lab-ca.pem /etc/pki/ca-trust/source/anchors/rime-sunset-lab.pem
-      update-ca-trust extract; mkdir -p /layer/etc/pki/ca-trust; cp -a /etc/pki/ca-trust/extracted /layer/etc/pki/ca-trust/
-      grep -c "BEGIN CERTIFICATE" /layer/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem'
+      update-ca-trust extract; mkdir -p /layer/etc/pki/ca-trust /layer/etc/pki/tls
+      cp -a /etc/pki/ca-trust/extracted /layer/etc/pki/ca-trust/
+      # OpenSSL (Python, curl) reads the hashed directory: this image has no /etc/pki/tls/cert.pem
+      cp -a /etc/pki/tls/certs /layer/etc/pki/tls/
+      h=$(openssl x509 -hash -noout -in /keys/lab-ca.pem); ls -l "/layer/etc/pki/tls/certs/$h.0"
+      openssl verify -CApath /etc/pki/tls/certs /keys/registry.pem'
   sudo -n chown -R "$(id -u):$(id -g)" "$l/etc"
   # THE GATE, ON, in this lab layer only.
   printf '{\n  "automatic": true,\n  "payload": "%s",\n  "bootc_until": "%s"\n}\n' "$PAYLOAD" "$UNTIL" \
