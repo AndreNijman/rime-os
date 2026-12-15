@@ -6,7 +6,8 @@
 #                                        typed password, then types where a person types:
 #     - a GTK 4 text field on Wayland and the same field through Xwayland: "abc", Left, Left, Backspace, Right, "X",
 #       End, then every printable ASCII character and Enter. The field must hold exactly "bXc" + the characters, and
-#       Enter must activate it. The log names every character that did not arrive and every key press the window saw;
+#       Enter must activate it. Each key is sent once the window has seen the previous ones released (send_in_step).
+#       The log names every character that did not arrive and every key press the window saw;
 #     - the desktop's own terminal (GNOME Console, Konsole, COSMIC Terminal): a command that writes a file.
 #     The login proves only that the greeter gets keys: under GNOME every key then goes through fcitx5 (GNOME Shell
 #     talks to it as IBus), and an application can get none.
@@ -32,8 +33,8 @@ let
 
   # A GTK 4 window with one text field, the field focused. It records:
   #   argv[1]        the field's text, rewritten on every change (what the person sees in the field);
-  #   argv[1].keys   one line per key press the window received, in the capture phase (before the field or an input
-  #                  method sees it): "keyval-name hardware-keycode";
+  #   argv[1].keys   one line per key press and per key release the window received, in the capture phase (before the
+  #                  field or an input method sees it): "press|release keyval-name hardware-keycode";
   #   argv[1].enter  created when Enter activates the field;
   #   argv[1].ready  created once the window is shown with the field focused.
   probe =
@@ -67,10 +68,14 @@ let
             ctl = Gtk.EventControllerKey()
             ctl.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
             def pressed(_c, kv, code, _state):
-                keys.write(f"{Gdk.keyval_name(kv)} {code}\n")
+                keys.write(f"press {Gdk.keyval_name(kv)} {code}\n")
                 return False
 
+            def released(_c, kv, code, _state):
+                keys.write(f"release {Gdk.keyval_name(kv)} {code}\n")
+
             ctl.connect("key-pressed", pressed)
+            ctl.connect("key-released", released)
             win.add_controller(ctl)
 
             entry.connect("changed", lambda e: write(out, e.get_text()))
@@ -266,22 +271,42 @@ let
             machine.sleep(5)
             return unit
 
+        from test_driver.machine import CHAR_TO_KEY
+
+        def send_in_step(path, keys):
+            """Send each key (the driver's names: "a", "shift-a", "left") only once the window has seen every key
+            sent before it released. The driver's sendkey presses a key's modifiers and the key, holds them 100 ms and
+            releases them, 10 ms before the next; on a loaded runner the compositor then got them in bursts and applied
+            a modifier to the wrong key (COSMIC: Shift from "X" on the Right before it, so "b" was selected and
+            replaced: "Xc" for "bXc"). Waiting for the releases makes each key reach the field on its own, as a
+            person's do; what is asserted about the field is unchanged. A key the window never sees (the slow-keys
+            mutants) stops the waiting after 10 s, and the rest is sent as before, so a dropped key still fails."""
+            sent = 0
+            waiting = True
+            for k in keys:
+                machine.send_key(k, log=False)
+                sent += len(k.split("-"))  # "shift-a": Shift and A, each pressed and released
+                if not waiting:
+                    continue
+                rc, _ = machine.execute(f"timeout 10 sh -c 'until [ \"$(grep -c ^release {path}.keys)\" -ge {sent} ]; do sleep 0.02; done'")
+                if rc != 0:
+                    waiting = False
+                    print(f"{path}: the window did not see {k!r} released within 10 s; the rest is sent without waiting")
+
         def type_round(path, env=SESSION):
             """Open the probe, type, and return (field text, text at Enter or None, keys the window saw)."""
             unit = open_probe(path, env)
-            machine.send_chars("abc")
-            for k in ("left", "left", "backspace", "right"):
-                machine.send_key(k)
-            machine.send_chars("X")
-            machine.send_key("end")
-            machine.send_chars(PRINTABLE)
+            keys = ([CHAR_TO_KEY.get(c, c) for c in "abc"] + ["left", "left", "backspace", "right", CHAR_TO_KEY["X"], "end"]
+                    + [CHAR_TO_KEY.get(c, c) for c in PRINTABLE])
+            with machine.nested(f"typing {len(keys)} keys, each once the window has seen the one before released"):
+                send_in_step(path, keys)
             machine.sleep(2)
             machine.send_key("ret")
             machine.sleep(5)
             machine.screenshot(f"{ID}-{unit}")
             text = machine.execute(f"cat {path}")[1]
             rc, at_enter = machine.execute(f"cat {path}.enter")
-            keys = machine.execute(f"cat {path}.keys")[1].split()[::2]
+            keys = [l.split()[1] for l in machine.execute(f"cat {path}.keys")[1].splitlines() if l.startswith("press ")]
             machine.succeed(user(f"systemctl --user stop {unit}.scope"))
             missing = "".join(c for c in EXPECTED if c not in text)
             print(f"{path}: the field has {text!r}")
