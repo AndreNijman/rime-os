@@ -136,6 +136,15 @@ in
           overrideStrategy = "asDropin";
           unitConfig.ConditionEnvironment = "XDG_CURRENT_DESKTOP=KDE";
         };
+        # No file-content indexing until the user asks for it (desktops.md §12.14). Baloo indexed the whole home at
+        # the first Plasma login (measured on a laptop: 809,481 files, a 548 MB index after 4 minutes, its two
+        # processes at 728 and 604 MB RSS). kde-baloo.service starts only when this key is true
+        # (kde-systemd-start-condition "baloofilerc:Basic Settings:Indexing-Enabled:true"); System Settings > Search
+        # > File Search writes the user's own ~/.config/baloofilerc, which wins over this default.
+        environment.etc."xdg/baloofilerc".text = ''
+          [Basic Settings]
+          Indexing-Enabled=false
+        '';
       };
   };
 

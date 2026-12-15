@@ -59,6 +59,10 @@ for name, v in sorted(variants.items()):
               f"({v['pushCondition']!r}, {v['pushDropin']!r})")
         check(v["kwalletrc"] is not None and "apiEnabled=false" in v["kwalletrc"],
               f"{name}: KWallet's Secret Service API is off ({v['kwalletrc']!r})")
+        check(v["baloofilerc"] == "[Basic Settings]\nIndexing-Enabled=false\n",
+              f"{name}: Baloo's indexing default is off ({v['baloofilerc']!r})")
+    else:
+        check(v["baloofilerc"] is None, f"{name}: no Baloo default without Plasma ({v['baloofilerc']!r})")
     if "gnome" in v["desktops"]:
         check(v["kimpanels"] == [v["kimpanelForShell"]],
               f"{name}: kimpanel is the build for this GNOME Shell, once ({v['kimpanels']})")
