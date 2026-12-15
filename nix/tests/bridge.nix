@@ -81,6 +81,10 @@ let
     [ "layout-esp-any-dir-shared" "rime-bridge.py" ''s/            other = \[n for n in same\[0\].get("os_loaders", \[\]) if n.lower() not in own\]/            other = [n for n in same[0].get("dirs", []) if n.lower() not in own]/'' "M8: a firmware vendor's ESP directory read as another operating system" ]
     [ "layout-esp-loader-one-level" "rime-bridge.py" ''s/        if os.path.isdir(os.path.join(top, x)) and not os.path.islink(os.path.join(top, x)):/        if False:/'' "M8: Windows Boot Manager one directory down not seen" ]
     [ "layout-disk-mode-loop-refused" "rime-bridge.py" ''s/        if facts.get("mode") == "disk" and types and types\[-1\] == "loop":/        if False:/'' "M8: check --disk on an image file refused as a loop root" ]
+    [ "layout-self-bind-any-path" "rime-bridge.py" ''s/                and fsroot.rstrip("\/") == var_fsroot.rstrip("\/") + where\[len("\/var"):\].rstrip("\/")):/                ):/'' "H4: a bind of the root btrfs from elsewhere taken for its own /var" ]
+    [ "layout-no-data-fs-refused" "rime-bridge.py" ''s/^        if fstype in NO_DATA_FS:$/        if False:/'' "H4: a running container's overlay refused as a separate filesystem" ]
+    # M2 (2026-12-16): everything the new system needs is on disk before the menu file that commits the move.
+    [ "commit-not-synced" "rime-bridge.py" ''s/^        run(\["btrfs", "filesystem", "sync", top\])$/        pass/'' "M2: the boot entry written before the new system is on disk" ]
     # bridge2 (D2 completion): the LUKS-A layout, the boot table, grub.cfg shapes, the signed payload, the preview,
     # key-export and the repair-e archive.
     [ "boot-partition-refused" "rime-bridge.py" ''s/if b.get("fstype") not in BOOT_PART_FSTYPES or not b.get("uuid"):/if True:/'' "the installer's LUKS layout refused again" ]

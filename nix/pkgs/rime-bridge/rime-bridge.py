@@ -841,9 +841,18 @@ def mount_unescape(s):
     return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), s)
 
 
+# Filesystems that hold no data of their own on any disk: a mount of one under a carried path hides nothing the copy
+# would miss. overlay is a running container's root (/var/lib/containers/storage/overlay/<id>/merged), a view of
+# layers that are on the root btrfs themselves; tmpfs and the kernel's own are gone at every restart anyway.
+NO_DATA_FS = ("tmpfs", "ramfs", "proc", "sysfs", "devtmpfs", "devpts", "mqueue", "rpc_pipefs", "nsfs", "cgroup",
+              "cgroup2", "binfmt_misc", "securityfs", "debugfs", "tracefs", "configfs", "fusectl", "efivarfs", "pstore",
+              "bpf", "hugetlbfs", "overlay", "fuse.fuse-overlayfs")
+
+
 def carried_mounts(mountinfo, fstab, units, root_devs, var_fsroot):
-    """Every mount, fstab line and mount unit at, inside or over a CARRIED_PATH, except ostree's own /var (the root
-    btrfs at VAR_FSROOT): [{"where", "source", "fstype", "how"}]. Such a filesystem is not on the root btrfs, so the
+    """Every mount, fstab line and mount unit at, inside or over a CARRIED_PATH, except ostree's own /var and any
+    other bind of the root btrfs at its own place under it (VAR_FSROOT + the same path), and filesystems that hold no
+    data (NO_DATA_FS): [{"where", "source", "fstype", "how"}]. Such a filesystem is not on the root btrfs, so the
     move's copy never reads it and NixOS would not mount it (H4)."""
     out = []
     for ln in mountinfo.splitlines():
@@ -858,14 +867,19 @@ def carried_mounts(mountinfo, fstab, units, root_devs, var_fsroot):
         fstype, source = f[sep + 1], f[sep + 2]
         if not under_carried(where):
             continue
-        if where == "/var" and fstype == "btrfs" and source in root_devs and fsroot.rstrip("/") == var_fsroot.rstrip("/"):
+        if fstype in NO_DATA_FS:
             continue
+        if (fstype == "btrfs" and source in root_devs and (where == "/var" or where.startswith("/var/"))
+                and fsroot.rstrip("/") == var_fsroot.rstrip("/") + where[len("/var"):].rstrip("/")):
+            continue    # the root btrfs's own /var tree where it belongs (ostree's /var, podman's self-bind)
         out.append({"where": where, "source": source, "fstype": fstype, "how": "mounted"})
     for ln in fstab.splitlines():
         f = ln.split()
         if len(f) < 3 or f[0].startswith("#"):
             continue
         where = mount_unescape(f[1])
+        if f[2] in NO_DATA_FS:
+            continue
         if under_carried(where):
             out.append({"where": where, "source": f[0], "fstype": f[2], "how": "/etc/fstab"})
     for path, text in sorted(units.items()):
@@ -2793,6 +2807,13 @@ def cmd_start(a):
         r = first_activation(t, man["toplevel"])
         state["activate_rc"] = r.returncode
         print(f"first activation rc={r.returncode}", flush=True)
+        # M2: the commit point is the menu file switch-to-configuration writes. Everything the new system needs (the
+        # closure, host.toml, /etc and the carried /var, home, the first activation's writes) is on disk before it,
+        # on every filesystem (layout L: ext4 /boot beside the btrfs root), so a power cut right after the commit
+        # boots a NixOS whose files are all there. rime-boot then fsyncs the kernels before it renames the menu file.
+        os.sync()
+        run(["btrfs", "filesystem", "sync", top])
+        print("synced: everything the new system needs is on disk before its boot entry", flush=True)
         chroot(t, "/nix/var/nix/profiles/system/bin/switch-to-configuration", "boot",
                env={"NIXOS_INSTALL_BOOTLOADER": "1"})
         # B5, again on what GRUB will load: every kernel the menu file names (a failure rolls the entry back)

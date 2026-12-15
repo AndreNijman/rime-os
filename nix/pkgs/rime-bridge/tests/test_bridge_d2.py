@@ -1240,6 +1240,26 @@ class StartRecord(unittest.TestCase):
         self.assertEqual(self.record()["steps"][-2:], ["first activation and boot entry", "rolled back"])
         self.assertEqual(pathlib.Path(g, "custom.cfg").read_text(), self.old_custom)
 
+    def test_everything_is_on_disk_before_the_commit_point(self):
+        # M2: a cut right after the menu file must find the first activation's writes, host.toml and the rest durable
+        g = self.to_the_boot_entry()
+        top = os.path.join(B.RUN_DIR, "top")
+        mark = {}
+        B.first_activation = lambda *a, **k: mark.setdefault("at", len(self.calls)) and None or \
+            B.subprocess.CompletedProcess(a, 0, "", "")
+        seen = {}
+
+        def chroot(t, *cmd, **kw):
+            if cmd and cmd[0].endswith("/bin/switch-to-configuration"):
+                seen["after_activation"] = self.calls[mark["at"]:]
+                raise B.Failed("TEST stop at switch-to-configuration")
+            return B.subprocess.CompletedProcess(cmd, 0, "", "")
+        B.chroot = chroot
+        with self.assertRaises(B.Failed):
+            self.start()
+        self.assertIn(("run", ("btrfs", "filesystem", "sync", top)), seen["after_activation"])
+        self.assertTrue(os.path.isdir(g))
+
     def test_a_loader_that_names_no_esp_rolls_back_before_the_commit_point(self):
         g = self.to_the_boot_entry()
         B.loader_esp = lambda: None

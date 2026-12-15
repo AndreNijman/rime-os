@@ -4,9 +4,13 @@
   pack PAYLOAD_DIR LAYOUT_DIR   the payload's five files as an OCI artifact, laid out as the release pushes it
                                 (nix-release.yml, job payload: one layer per file, titled by its name, artifact type
                                 application/vnd.rimeos.bridge-payload.v1); prints the manifest's digest
-  serve LAYOUT_DIR --cert C --key K [--port P] [--log FILE]
+  serve LAYOUT_DIR --cert C --key K [--port P] [--log FILE] [--image REPO:TAG=OCI_LAYOUT]
                                 the OCI distribution API's two reads (manifests/<digest>, blobs/<digest>, with
-                                Range) over TLS on 127.0.0.1, anonymous, every request logged one line each
+                                Range) over TLS on 127.0.0.1, anonymous, every request logged one line each.
+                                --image also serves an OCI image layout as REPO, its one manifest by TAG and by
+                                digest: the bootc image the lab disks were deployed from, so the guest's
+                                `bootc upgrade --check` against its origin (10.0.2.2:PORT/REPO:TAG) has an answer:
+                                the image it runs, nothing newer
 
 The guest reaches it as 10.0.2.2:PORT (QEMU's user-mode network: the address of the host's loopback, here the lab
 container's), so the gate names the payload as 10.0.2.2:PORT/rime-os-nixos-payload@sha256:<digest> and the move's own
@@ -72,11 +76,13 @@ def pack(a):
 
 
 ROUTE = re.compile(r"^/v2/(?P<repo>[a-z0-9]+(?:[._/-][a-z0-9]+)*)/(?P<kind>manifests|blobs)/(?P<d>sha256:[0-9a-f]{64})$")
+TAG_ROUTE = re.compile(r"^/v2/(?P<repo>[a-z0-9]+(?:[._/-][a-z0-9]+)*)/manifests/(?P<tag>[A-Za-z0-9_][A-Za-z0-9._-]{0,127})$")
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     layout = None
+    image = None     # (repo, tag, layout dir, manifest digest, manifest media type)
     logf = None
     lock = threading.Lock()
 
@@ -111,9 +117,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.wfile.write(b"{}")
             return
         m = ROUTE.match(self.path)
-        if not m:
+        t = TAG_ROUTE.match(self.path) if not m else None
+        im = self.image
+        if t and im and (t.group("repo"), t.group("tag")) == (im[0], im[1]):
+            digest, kind, layout, mtype = im[3], "manifests", im[2], im[4]
+        elif m and im and m.group("repo") == im[0]:
+            digest, kind, layout = m.group("d"), m.group("kind"), im[2]
+            mtype = im[4] if digest == im[3] else MANIFEST
+        elif m:
+            digest, kind, layout, mtype = m.group("d"), m.group("kind"), self.layout, MANIFEST
+        else:
             return self.fail(404)
-        path = os.path.join(self.layout, "blobs", "sha256", m.group("d").split(":", 1)[1])
+        path = os.path.join(layout, "blobs", "sha256", digest.split(":", 1)[1])
         if not os.path.isfile(path):
             return self.fail(404)
         size = os.path.getsize(path)
@@ -133,8 +148,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             status = 206
         self.note(status, f" bytes={start}-{end}/{size}")
         self.send_response(status)
-        self.send_header("Content-Type", MANIFEST if m.group("kind") == "manifests" else "application/octet-stream")
-        self.send_header("Docker-Content-Digest", m.group("d"))
+        self.send_header("Content-Type", mtype if kind == "manifests" else "application/octet-stream")
+        self.send_header("Docker-Content-Digest", digest)
         self.send_header("Content-Length", str(end - start + 1))
         if status == 206:
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
@@ -155,8 +170,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
             pass   # the guest's power was cut mid-download (the cut scenarios): it resumes with a Range next time
 
 
+def image_arg(v):
+    m = re.match(r"^([a-z0-9]+(?:[._/-][a-z0-9]+)*):([A-Za-z0-9_][A-Za-z0-9._-]{0,127})=(.+)$", v)
+    if not m:
+        raise argparse.ArgumentTypeError(f"--image REPO:TAG=OCI_LAYOUT, not {v!r}")
+    with open(os.path.join(m.group(3), "index.json")) as f:
+        mans = json.load(f)["manifests"]
+    if len(mans) != 1:
+        raise argparse.ArgumentTypeError(f"{m.group(3)}: {len(mans)} manifests in index.json, want one")
+    return (m.group(1), m.group(2), m.group(3), mans[0]["digest"], mans[0].get("mediaType") or MANIFEST)
+
+
 def serve(a):
     Handler.layout = a.layout
+    Handler.image = a.image
     Handler.logf = open(a.log, "a") if a.log else sys.stdout
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(a.cert, a.key)
@@ -179,6 +206,7 @@ def main():
     s.add_argument("--key", required=True)
     s.add_argument("--port", type=int, default=5000)
     s.add_argument("--log")
+    s.add_argument("--image", type=image_arg)
     a = ap.parse_args()
     {"pack": pack, "serve": serve}[a.cmd](a)
 

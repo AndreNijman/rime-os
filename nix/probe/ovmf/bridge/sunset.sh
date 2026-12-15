@@ -24,7 +24,7 @@
 #           nixos-move.json ON for $PAYLOAD, the TEST payload key as the trusted one and the lab CA as a trust anchor
 #   oci     $BASE as an OCI layout + that layer (oci-layer.py)
 #   disk-A  mkbootc.sh A inside $BASE (no bootc install: ostree deploys the OCI layout; /sys/firmware masked),
-#           its origin an unresolvable name ($TARGET) so bootc never reports the published image as newer
+#           its origin $TARGET, the lab registry's copy of that same OCI layout, so bootc reports nothing newer
 #   disk-L  mkbootc.sh L: the installer's LUKS layout (ESP, ext4 /boot, LUKS2 root, TEST passphrase). Needs the
 #           host's dm_crypt module loaded (`sudo modprobe dm_crypt`, not persistent); this script never loads it
 #   run SCENARIO [args]   sunset-drive.py in localhost/rime-ovmf-probe (with --tpm: localhost/rime-ovmf-tpm, the same
@@ -44,7 +44,10 @@ ART=${ART:-$SCRATCH/evidence/vm}
 BASE=${BASE:-ghcr.io/andrenijman/rime-os@sha256:7b3826a72e38ff97d3dc0ade090b66c79440268a26d9a8db11549e4e3e05044e}
 PAYLOAD=${PAYLOAD:-}   # empty: the one step payload made ($LAB/registry/ref)
 NIXLAB=${NIXLAB:-/var/lab/rime-nix}   # the lab's Nix store (never garbage-collected here) and the copy of HEAD it builds
-TARGET=${TARGET:-ostree-unverified-registry:rime-lab.invalid/rime-os:lab}
+# The lab disks' origin: the lab registry (sunset-drive.py serves $LAB/oci there as rime-os:lab), so `bootc upgrade
+# --check` answers "nothing newer" as on a machine that is up to date. An origin that cannot answer defers the move
+# (bootc-unanswered), and a localhost or digest-pinned one is refused (origin-not-published).
+TARGET=${TARGET:-ostree-unverified-registry:10.0.2.2:5000/rime-os:lab}
 UNTIL=${UNTIL:-2027-01-14}   # the gate's bootc_until in the lab layer (B4: told, never enforced)
 OVMF_WORK=${OVMF_WORK:-/var/lab/rime-nix/artifacts/ovmf/work}
 PROBE() { sudo -n podman run --rm $LIMITS --security-opt label=disable -v "$LAB:/lab" -v "$TREE:/tree:ro" --entrypoint bash \

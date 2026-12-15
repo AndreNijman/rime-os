@@ -1247,9 +1247,13 @@ def registry(a):
     if not os.path.exists(os.path.join(layout, "index.json")):
         return
     keys = os.path.join(a.lab, "keys")
+    # the bootc image as well, by the tag the lab disks' origin names (sunset.sh TARGET): rime-nixos-move asks
+    # `bootc upgrade --check` before it moves anything, and an origin that cannot answer defers the move
+    image = ["--image", f"rime-os:lab={os.path.join(a.lab, 'oci')}"] if os.path.exists(
+        os.path.join(a.lab, "oci", "index.json")) else []
     p = subprocess.Popen([sys.executable, "-u", os.path.join(os.path.dirname(__file__), "lab-registry.py"), "serve",
                           layout, "--cert", os.path.join(keys, "registry.pem"), "--key", os.path.join(keys, "registry.key"),
-                          "--log", os.path.join(a.logs, "registry.log")],
+                          "--log", os.path.join(a.logs, "registry.log")] + image,
                          stdout=open(os.path.join(a.logs, "registry.out"), "w"), stderr=subprocess.STDOUT)
     atexit.register(p.terminate)
     import socket

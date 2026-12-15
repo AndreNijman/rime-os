@@ -865,6 +865,19 @@ class Layout(unittest.TestCase):
                           ("/var/lib/libvirt", "var-lib-libvirt.mount")])
         self.assertEqual(B.carried_mounts("200 22 0:9 / /var/tmp rw - tmpfs tmpfs rw\n", "", {}, self.ROOTS,
                                           self.VAR), [])
+        # what a running machine has under carried paths and that holds no data of its own, or is the root's own
+        quiet = self.MOUNTINFO + (
+            "140 95 0:35 /ostree/deploy/default/var/lib/containers/storage/overlay "
+            "/var/lib/containers/storage/overlay rw - btrfs /dev/vda3 rw\n"          # podman's self-bind
+            "141 140 0:60 / /var/lib/containers/storage/overlay/abc/merged rw - overlay overlay rw,lowerdir=x\n"
+            "142 95 0:61 / /var/lib/containers/storage/overlay-containers/abc/userdata/shm rw - tmpfs shm rw\n"
+            "143 95 0:62 / /var/home/alex/.cache/ram rw - tmpfs tmpfs rw\n")
+        self.assertEqual(B.carried_mounts(quiet, "tmpfs /var/home/alex/t tmpfs defaults 0 0\n", {}, self.ROOTS,
+                                          self.VAR), [])
+        # a bind of the root btrfs from somewhere else is not its own place: refused
+        moved = self.MOUNTINFO + "150 95 0:35 /data /var/lib/libvirt rw - btrfs /dev/vda3 rw\n"
+        self.assertEqual([m["where"] for m in B.carried_mounts(moved, "", {}, self.ROOTS, self.VAR)],
+                         ["/var/lib/libvirt"])
         with self.assertRaises(B.Failed):
             B.carried_mounts("x - y\n", "", {}, self.ROOTS, self.VAR)
 
