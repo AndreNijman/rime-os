@@ -632,8 +632,8 @@ def after_move(a, w, resumed=False):
     greeter_login(a, vm, "last-user=alex" in out)
     nixos_root(vm)
     record(vm, "nixos-rime-update-check", "rime update --check 2>&1 | tail -n 30; echo EXIT=$?", timeout=900, ok=False)
-    rc, out = record(vm, "nixos-rime-update", "rime update 2>&1 | tail -n 60; echo EXIT=${PIPESTATUS[0]}",
-                     timeout=5400, ok=False)
+    rc, out = record(vm, "nixos-rime-update", "rime update 2>&1 | grep -v 'Downloading…' | tail -n 80;"
+                     " echo EXIT=${PIPESTATUS[0]}", timeout=5400, ok=False)
     rc, gens = record(vm, "nixos-generations", "readlink /run/current-system; ls -la /nix/var/nix/profiles/ | tail -n 8;"
                       " grep -nE 'menuentry' /boot/grub2/rime-nixos.cfg | head", ok=False)
     links = dict(re.findall(r"(system-\d+)-link -> (/nix/store/\S+)", gens))
