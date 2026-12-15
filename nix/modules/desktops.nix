@@ -24,7 +24,8 @@ let
   otherDisplayManagers = lib.attrNames (lib.filterAttrs (_: on: on) {
     gdm = config.services.displayManager.gdm.enable;
     sddm = config.services.displayManager.sddm.enable;
-    cosmic-greeter = config.services.displayManager.cosmic-greeter.enable or false;
+    # No `or false`: a renamed or removed option fails evaluation here instead of reading as "off".
+    cosmic-greeter = config.services.displayManager.cosmic-greeter.enable;
   });
   secondPowerDaemons = lib.unique (
     lib.filter (n: lib.elem n [ "power-profiles-daemon" "system76-power" ]) (

@@ -82,7 +82,7 @@ let
       otherDisplayManagers = lib.filter (x: x) [
         c.services.displayManager.gdm.enable
         c.services.displayManager.sddm.enable
-        (c.services.displayManager.cosmic-greeter.enable or false)
+        c.services.displayManager.cosmic-greeter.enable # no `or false`: a renamed option fails evaluation
       ];
     };
 
