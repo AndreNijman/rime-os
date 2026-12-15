@@ -2833,10 +2833,10 @@ def channel_moved(channel, then, now):
         return (f"the live channel document is serial {now['serial'] if now else 'none'}, older than serial "
                 f"{then['serial']} this run read when it started")
     a, b = entry(then), entry(now)
-    if (a or {}).get("digest") != (b or {}).get("digest"):
-        was = f"{a['release']} ({a['digest']})" if a else "nothing"
-        is_ = f"{b.get('release')} ({b['digest']})" if b else "nothing"
-        return f"{channel} offered {was} when this run started and offers {is_} now"
+    if a != b:  # the whole entry: a halt or a percent set meanwhile is not lifted by this offer either
+        say = lambda e: (f"{e.get('release')} ({e.get('digest')}, {e.get('percent')} %"
+                         f"{', halted' if e.get('halt') else ''})") if e else "nothing"
+        return f"{channel} offered {say(a)} when this run started and offers {say(b)} now"
     return None
 
 

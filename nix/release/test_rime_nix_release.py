@@ -1895,6 +1895,20 @@ class PublishResume(RegistryFake):
         self.assertEqual(self.pushed, [])
         self.assertEqual(self.objects[r.CHANNELS_TAG][0], newer["doc"])
 
+    def test_an_offer_does_not_lift_a_halt_set_while_it_published(self):
+        """A promote halted edge (same release) while this run published: offering now would write halt: false."""
+        older = self.put("sha-old", self.manifest("2026.12.13", ["plain", "plain-gaming"]))
+        self.channels(older, "2026.12.13")
+        self.put(self.TAG, self.manifest("2026.12.14", ["plain", "plain-gaming"]))
+
+        def halt_edge():
+            cur = json.loads(self.objects[r.CHANNELS_TAG][1])
+            self.put(r.CHANNELS_TAG, r.next_channels(cur, self.a.repo, time.time(), set_entry={
+                "channel": "edge", "digest": older, "release": "2026.12.13", "halt": True, "reason": "broken"}))
+        with self.assertRaisesRegex(r.Refused, "halted"):
+            self.moved_mid_publish(halt_edge)
+        self.assertEqual(self.pushed, [])
+
     def test_an_offer_is_refused_over_an_older_live_document(self):
         """The live document went BACK to an older serial (an old signed document pushed again) with edge unchanged:
         writing serial + 1 of it would reuse a serial clients already saw. Refused, nothing pushed."""
