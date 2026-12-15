@@ -444,6 +444,18 @@ nothing has to be done at the machine for it to work:
   when the old system comes up: `tried1` goes back to `armed`, `tried2` to
   `tried1`. If the power goes before that service runs, the start stays
   counted.
+- recover reads the count where the ESP is already mounted, else through a
+  read-only mount, else through a read-write one that it only reads. A
+  read-only mount fails while anything holds the ESP read-write ("would change
+  RO state"), and in the VM lab that happened to recover at boot at four
+  starts out of about ten, so a start picked from the menu was not given back.
+  recover now runs after `bootloader-update.service` and
+  `rime-secureboot-key.service`, and tries for 10 seconds. When the fallback is
+  armed and the count still cannot be read, recover changes nothing and fails,
+  and the unit runs again at the next start. A start the power cut after it
+  wrote the NixOS boot entry is rolled back only on a count that says
+  `fellback`; an unreadable count reads as not fallen back, so recover refuses
+  it and changes nothing.
 - At the fallback boot `rime-migrate-recover.service` first reads
   `@nixos/var/lib/rime/nixos-bridge/good-boots.json`. A boot listed there
   means NixOS reached `multi-user.target` but could not record that on the ESP
@@ -458,6 +470,11 @@ nothing has to be done at the machine for it to work:
   so. Either way the record reads rolled back, so `rime update` updates the
   bootc system again. The automatic move does not retry that payload, and it
   says why. A take-back that the power interrupts continues at the next boot.
+  The record says rolled back only after the subvolume deletes and the old
+  label are committed to disk (`btrfs subvolume delete --commit-after`, then
+  `btrfs filesystem sync`). Without that, a VM whose power was cut the moment
+  the take-back finished came back with the record saying rolled back and all
+  four subvolumes still there.
 - A start abandoned at NixOS's LUKS passphrase prompt counts as a failed NixOS
   start. The prompt waits for as long as it takes, so only switching the
   machine off ends such a start, and nothing runs on it that could give the
@@ -470,18 +487,27 @@ is a start like any other, and it counts.
 
 ### An encrypted machine that has only a passphrase
 
-These results come from the VM lab (2026-12-15), not from hardware. With payload
-2026.12.14.5, a machine whose LUKS root is unlocked by a passphrase alone (no
-TPM slot) cannot start Rime OS on NixOS after the move:
-- Its initrd shows the Plymouth splash, but `systemd-ask-password-plymouth.service`
-  cannot run, because `systemd-tty-ask-password-agent` is not in the initrd.
-- The console agent stands down while Plymouth runs.
-- So nothing asks for the passphrase, the root device times out after 90 s, and
-  the start ends in emergency mode.
+These results come from the VM lab (2026-12-15), not from hardware.
 
-The fallback above is what brings such a machine back. Two such starts, then the
-third start is the bootc system, which takes the move back. That run is the
-`first-boot-fails --kind=L` scenario in `nix/probe/ovmf/bridge/sunset.sh`.
+Payload 2026.12.14.5 could not ask for the passphrase: its initrd had no
+password agent that Plymouth could use, and the root device timed out after
+90 s. Main fixed that in two changes: Plymouth's agent, and the root device
+waiting for as long as the prompt does. The lab now builds its payload from this
+tree, which contains both, and on that payload:
+- Plymouth asks for the passphrase, and the passphrase typed on the VM's
+  keyboard opens the volume and starts the greeter. `sunset.sh run move
+  --kind=L` does this at every NixOS start of the move.
+- With `console=ttyS0` on the command line, in either order against
+  `console=tty0`, Plymouth asks in its text view: one line of text on a black
+  screen. The keyboard answered it both times (`console-probe --kind=L`), so
+  the serial console was never what kept the keyboard from the prompt.
+  `plymouth.ignore-serial-consoles`, as `nix/tests/seamless-boot.nix` uses,
+  gives the splash with the prompt under the mark, which is what a laptop
+  with no serial port shows. The lab adds it on the passphrase disk.
+- The 90 s timeout is gone: the prompt waits.
+
+A start nobody answers waits at the prompt until the machine is switched off,
+and that start counts against NixOS (see above).
 
 A machine whose LUKS slot is bound to the TPM (`rime-luks-enroll`) is not asked
 for anything and starts normally.
