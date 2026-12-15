@@ -319,9 +319,11 @@ one the gate reads as off; the exception is a gate that names its machines
 positive integer the owner raises at every gate published. The program keeps
 the highest serial the machine has read in
 `/var/lib/rime/nixos-move/gate-serial.json` (written by `run`, whatever the
-gate says), and a gate with a lower serial reads as off. That is what stops an
+gate says, and by `rime-nixos-move-serial.service` at every boot of a bootc
+image), and a gate with a lower serial reads as off. That is what stops an
 older image (a rollback, an old deployment picked in the boot menu) from turning
-on again a move a newer gate turned off: publish the off gate as
+on again a move a newer gate turned off, once the newer image has booted or run
+`rime update` once: publish the off gate as
 `{"automatic": false, "payload": "", "serial": N+1}`. An on gate without a
 serial, and a serial record that cannot be read, read as off. The program then,
 in order:

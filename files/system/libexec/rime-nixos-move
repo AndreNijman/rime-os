@@ -5,6 +5,8 @@
     rime-nixos-move status --json the same as one JSON object, for rime-update-check (the update notice)
     rime-nixos-move machine-id    this machine's id for the gate's "machines" list (prints, writes nothing)
     rime-nixos-move run           what `rime update` runs before the bootc update (root)
+    rime-nixos-move record-serial raises the recorded gate serial to this image's (root; rime-nixos-move-serial.service,
+                                  at every bootc boot)
 
 The gate is ONE file in the image, /usr/share/rime-os/nixos-move.json:
 
@@ -20,9 +22,10 @@ act on the release side. Nothing else turns the move on: no option, no environme
 gate file that is missing or malformed reads as off, and says so.
 
 Every gate that turns the move on also carries `"serial": N` (a positive integer, raised by one at every gate the
-owner publishes): `run` keeps the highest serial this computer has read in /var/lib/rime/nixos-move/gate-serial.json,
-and a gate whose serial is lower than that is off. An older image that comes back (a rollback, an old deployment
-picked in the boot menu) therefore cannot turn on a move that a newer gate turned off: publish the off gate as
+owner publishes): every boot of the image (rime-nixos-move-serial.service) and every `run` keep the highest serial
+this computer has read in /var/lib/rime/nixos-move/gate-serial.json, and a gate whose serial is lower than that is
+off. An older image that comes back (a rollback, an old deployment picked in the boot menu, once the newer one has
+booted) therefore cannot turn on a move that a newer gate turned off: publish the off gate as
 `{"automatic": false, "payload": "", "serial": N+1}`. An on gate without a serial, or a record of serials that
 cannot be read, is off.
 
@@ -972,6 +975,12 @@ def main(argv=None):
         return cmd_status_json()
     if argv == ["run"]:
         return cmd_run()
+    if argv == ["record-serial"]:
+        if not is_root():
+            print("rime-nixos-move: record-serial needs root", file=sys.stderr)
+            return EXIT_USAGE
+        record_serial()
+        return 0
     if argv == ["machine-id"]:
         mid = move_machine_id()
         if mid is None:
@@ -982,7 +991,7 @@ def main(argv=None):
     if argv in (["--help"], ["-h"]):
         print(__doc__)
         return 0
-    print("usage: rime-nixos-move status [--json]|run|machine-id", file=sys.stderr)
+    print("usage: rime-nixos-move status [--json]|run|record-serial|machine-id", file=sys.stderr)
     return EXIT_USAGE
 
 

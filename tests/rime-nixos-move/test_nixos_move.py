@@ -772,6 +772,19 @@ class GateSerial(Base):
         self.assertEqual(self.run_move(), self.m.EXIT_MOVED, self.out)
         self.assertEqual(self.floor(), 6)
 
+    def test_a_newer_image_that_only_booted_keeps_an_older_gate_off(self):
+        # The rollback case: the newer image (its gate off, serial 5) booted, no `rime update` ran on it, and the
+        # older image (its gate on, serial 4) came back. rime-nixos-move-serial.service ran at that boot.
+        self.gate(automatic=False, payload="", serial=5)
+        self.assertEqual(self.m.main(["record-serial"]), 0)
+        self.assertEqual(self.floor(), 5)
+        self.gate(serial=4)
+        self.assertEqual(self.run_move(), self.m.EXIT_OFF)
+        self.assertEqual(self.bridge_calls(), [])
+        self.m.is_root = lambda: False
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.m.main(["record-serial"]), self.m.EXIT_USAGE)
+
     def test_status_reads_the_floor_and_writes_nothing(self):
         self.gate(automatic=False, payload="", serial=3)
         self.run_move()

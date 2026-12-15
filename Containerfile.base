@@ -1852,8 +1852,12 @@ RUN set -eux; \
 # can do it (docs/nixos-move.md "The automatic move").
 COPY --chmod=0755 files/system/libexec/rime-nixos-move /usr/libexec/rime-nixos-move
 COPY --chmod=0644 files/system/nixos-move/nixos-move.json /usr/share/rime-os/nixos-move.json
+# Every boot keeps the highest gate serial this machine has booted (an older gate cannot come back on).
+COPY files/system/units/rime-nixos-move-serial.service /usr/lib/systemd/system/rime-nixos-move-serial.service
 RUN set -eux; \
     test "$(head -n1 /usr/libexec/rime-nixos-move)" = '#!/usr/bin/python3 -I'; \
+    systemctl enable rime-nixos-move-serial.service; \
+    test -L /etc/systemd/system/multi-user.target.wants/rime-nixos-move-serial.service; \
     /usr/libexec/rime-nixos-move --help >/dev/null; \
     python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d == {"automatic": False, "payload": ""}, d' \
         /usr/share/rime-os/nixos-move.json; \

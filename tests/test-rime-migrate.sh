@@ -205,6 +205,16 @@ if [[ -f $RU ]] && grep -qx 'ExecStart=/usr/libexec/rime-migrate recover' "$RU" 
 else
     bad "rime-migrate-recover.service" "missing, not enabled in Containerfile.base, or not ordered before the check"
 fi
+# The automatic move's gate serial is raised at every bootc boot, so an older image that comes back cannot turn on a
+# move a newer one turned off (tests/rime-nixos-move GateSerial covers the verb).
+SU="$REPO/files/system/units/rime-nixos-move-serial.service"
+if [[ -f $SU ]] && grep -qx 'ExecStart=/usr/libexec/rime-nixos-move record-serial' "$SU" \
+        && grep -qx 'ConditionPathExists=/run/ostree-booted' "$SU" && grep -qx 'WantedBy=multi-user.target' "$SU" \
+        && pipe_has -F 'systemctl enable rime-nixos-move-serial.service' "$REPO/Containerfile.base"; then
+    ok "rime-nixos-move-serial.service records the gate serial at every bootc boot"
+else
+    bad "rime-nixos-move-serial.service" "missing, not running record-serial, or not enabled in Containerfile.base"
+fi
 # It reads the fallback's count through a read-only mount of the ESP, which fails while bootupctl's update holds the
 # ESP read-write at boot (KVM guests, 2026-12-15): ordered after it and after the other ESP writer.
 if grep -qE '^After=.*\bbootloader-update\.service\b' "$RU" && grep -qE '^After=.*\brime-secureboot-key\.service\b' "$RU"; then
@@ -274,9 +284,15 @@ PY
 )"
 [[ $order == ok ]] && ok "rime update runs the move after the halt, the signature gate and the ramp, never during the rename" \
     || bad "where rime update runs the move" "$order"
-# Nothing but `rime update` (as root) runs it: no unit, timer or path unit may.
-if grep -rlF 'rime-nixos-move' "$REPO/files/system/units" "$REPO/files/system/systemd" 2>/dev/null | pipe_has .; then
-    bad "a unit runs rime-nixos-move" "$(grep -rlF 'rime-nixos-move' "$REPO/files/system/units" "$REPO/files/system/systemd")"
+# Nothing but `rime update` (as root) runs it: no unit, timer or path unit may. The one unit that names the program
+# is rime-nixos-move-serial.service, and every line of it that does is its one ExecStart, `record-serial` (which only
+# raises the recorded gate serial; GateSerial in tests/rime-nixos-move).
+units_naming="$(find "$REPO/files/system/units" "$REPO/files/system/systemd" -type f -print0 2>/dev/null \
+    | xargs -0 -r awk -v allowed="$REPO/files/system/units/rime-nixos-move-serial.service" '
+        /rime-nixos-move/ && !/^#/ && !(FILENAME == allowed && ($0 == "ExecStart=/usr/libexec/rime-nixos-move record-serial" \
+            || $0 == "Documentation=file:///usr/libexec/rime-nixos-move")) { print FILENAME ":" FNR ": " $0 }')"
+if [[ -n $units_naming ]]; then
+    bad "a unit runs rime-nixos-move" "$units_naming"
 else
     ok "no systemd unit runs the automatic move"
 fi
