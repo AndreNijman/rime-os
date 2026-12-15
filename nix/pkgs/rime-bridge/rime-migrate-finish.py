@@ -850,7 +850,8 @@ def resync(sx, top):
 
 def login_sessions(sx):
     """[{id, uid, class, service, remote, state}] from logind, or None when loginctl cannot answer."""
-    r = run([sx.loginctl, "list-sessions", "--no-legend", "--no-pager", "-o", "json"], check=False)
+    # --json=short: `-o json` is loginctl's journal output mode and list-sessions prints its table under it
+    r = run([sx.loginctl, "list-sessions", "--no-pager", "--json=short"], check=False)
     if r.returncode != 0:
         return None
     try:

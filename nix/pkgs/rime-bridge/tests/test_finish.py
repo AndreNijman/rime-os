@@ -788,6 +788,30 @@ class AfterTheMove(unittest.TestCase):
         F.login_sessions, saved = fake, F.login_sessions
         self.addCleanup(setattr, F, "login_sessions", saved)
 
+    def test_sessions_are_read_from_loginctl_as_systemd_prints_them(self):
+        """The lab's first run with the login blessing never blessed: `loginctl list-sessions -o json` prints the
+        table (systemd 262: -o is the journal's output mode), so no session was ever read. This stand-in answers the
+        way systemd 262 does: JSON only for --json=, the table otherwise."""
+        fake = os.path.join(self.tmp, "loginctl")
+        with open(fake, "w") as f:
+            f.write("#!/usr/bin/python3 -I\nimport json, sys\na = sys.argv[1:]\n"
+                    "if a[0] == 'list-sessions':\n"
+                    "    if any(x.startswith('--json=') for x in a):\n"
+                    "        print(json.dumps([{'session': '3', 'uid': 1000, 'user': 'alex', 'seat': 'seat0', "
+                    "'leader': 6203, 'class': 'user', 'tty': 'tty1', 'idle': False, 'since': None}]))\n"
+                    "    else:\n"
+                    "        print('    3 1000 alex seat0 6203 user tty1 no -')\n"
+                    "elif a[0] == 'show-session' and a[1] == '3':\n"
+                    "    print('User=1000\\nName=alex\\nRemote=no\\nService=greetd\\nClass=user\\nState=active')\n"
+                    "else:\n"
+                    "    sys.exit(1)\n")
+        os.chmod(fake, 0o755)
+        self.sx.loginctl = fake
+        got = F.login_sessions(self.sx)
+        self.assertEqual(got, [{"id": "3", "uid": 1000, "name": "alex", "class": "user", "service": "greetd",
+                                "remote": "no", "state": "active"}])
+        self.assertEqual(F.person_logged_in(got)["name"], "alex")
+
     def test_only_a_person_at_the_greeter_is_a_first_login(self):
         self.sessions(("c1", 976, "greeter", "greeter", "greetd", "no", "active"),     # the greeter itself
                       ("c2", 1000, "alex", "user", "login", "no", "active"),           # a text console

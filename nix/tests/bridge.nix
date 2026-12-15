@@ -251,6 +251,7 @@ let
     [ "back-without-old" "rime-migrate-finish.py" ''s/^        raise Refused("no-old-system"/        return 0 or Refused("no-old-system"/'' "H3: the way back takes the menu away with no old system to start" ]
     [ "committed-never-completed" "rime-migrate-finish.py" ''s/^        completed = complete_committed(sx.system_top)$/        completed = None/'' "M3: a record cut past the commit point never completed" ]
     [ "committed-over-failed" "rime-migrate-finish.py" ''s/^    if not rec or rec.get("done") is not None or "failed" in rec:$/    if not rec or rec.get("done") is not None:/'' "M3: a rolled-back record marked done" ]
+    [ "loginctl-table" "rime-migrate-finish.py" ''s/"list-sessions", "--no-pager", "--json=short"\]/"list-sessions", "--no-legend", "--no-pager", "-o", "json"]/'' "H3: the sessions read as loginctl's table, so no login is ever seen (the lab's first run)" ]
     [ "login-not-blessed" "rime-migrate-finish.py" ''s/^            r = run(\["systemctl", "start", "--no-block", "rime-boot-good.service"\], check=False)$/            r = B.subprocess.CompletedProcess([], 0)/'' "H3: the first login recorded and the start never blessed" ]
   ];
   runFinishMutant = m:
