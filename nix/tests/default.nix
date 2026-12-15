@@ -8,6 +8,7 @@
   desktop = import ./desktop.nix { inherit pkgs self; };
   desktop-plymouth-stuck = import ./desktop-plymouth-stuck.nix { inherit pkgs self; };
   fast-login = import ./fast-login.nix { inherit pkgs self; };
+  inherit (import ./seamless-boot.nix { inherit pkgs self; }) seamless-boot seamless-boot-luks;
   shell = import ./shell.nix { inherit pkgs self; };
   gaming = import ./gaming.nix { inherit pkgs self; };
   security = import ./security.nix { inherit pkgs self; };

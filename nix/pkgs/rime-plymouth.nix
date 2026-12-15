@@ -4,6 +4,7 @@
 #
 #   $out/share/plymouth/themes/rime-os/                 lockup-base (wordmark), lockup-core/ring/coat, bullet, prompt, script
 #   $out/share/plymouth/themes/rime-os-accent-NN/       the accent images + script; neutral images link to ../rime-os
+#   $out/share/rime/splash/<theme>{,-hd}.png            each theme's settled frame, for the login screen's first frame
 #
 # Theme files name their images under /etc/plymouth/themes/<theme>: NixOS links that path to the theme set both in
 # the initrd (boot.initrd.systemd.contents, nix/modules/branding.nix) and on the running system (plymouth module).
@@ -28,7 +29,7 @@ stdenvNoCC.mkDerivation {
     runHook preBuild
     b=${rime-branding}/share/rime/branding
     python3 make-ridge-themes.py $b/templates $b/accents/accents.json rime-os.script \
-      ${dejavu_fonts.minimal}/share/fonts/truetype/DejaVuSans.ttf themes
+      ${dejavu_fonts.minimal}/share/fonts/truetype/DejaVuSans.ttf themes /etc/plymouth/themes splash
     runHook postBuild
   '';
 
@@ -37,6 +38,11 @@ stdenvNoCC.mkDerivation {
     mkdir -p $out/share/plymouth
     cp -a themes $out/share/plymouth/themes
     test $(ls -d $out/share/plymouth/themes/rime-os-accent-* | wc -l) -eq 24
+    # The settled frames, outside the theme directories: the initrd carries every theme directory whole
+    # (branding.nix), and only the login screen reads these.
+    mkdir -p $out/share/rime
+    cp -a splash $out/share/rime/splash
+    test $(ls $out/share/rime/splash/*.png | wc -l) -eq 50
     runHook postInstall
   '';
 

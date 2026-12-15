@@ -45,7 +45,7 @@ flat interiors of the brand pack's pixels.
 |---|---|---|
 | **Rime Blue** | `#91C2DC` | the mark on dark grounds (sampled from page 1 of the brand pack) |
 | **Rime Blue Deep** | `#3682AA` | the mark on light grounds: Rime Blue's hue at a lightness that holds on white |
-| **Charcoal** | `#212224` | ink on light (the wordmark), the splash ground |
+| **Charcoal** | `#212224` | ink on light (the wordmark) |
 | **Off-white** | `#FAFAFA` | ink on dark |
 | **Dark tile** | `#1F2327` | app icon, dark |
 | **Light tile** | `#FAFAFB`, border `#E2E4E6` | app icon, light |
@@ -150,8 +150,9 @@ itself (`RimeMark.qml` in rime-shell, the same five circles as `ShapePath`s).
 |---|---|---|
 | os-release | `NAME`/`PRETTY_NAME` `Rime OS`, `ID=nixos` + `VARIANT_ID=rime` (the bootc pattern: ID stays the base distro), `DEFAULT_HOSTNAME=rime`, `VARIANT=Rime`, `LOGO=rime-os`, `ANSI_COLOR` Rime Blue, rimeos.com / rime-os URLs | `system.nixos.*` (all `mkDefault`) |
 | icons | hicolor `rime-os` (+ `distributor-logo`, `start-here`, `rime-os-logo`) and `share/pixmaps/rime-os*.png`, `distributor-logo.png` | `pkgs.rime.rime-branding` + a pixmaps derivation |
-| boot splash | `rime-os`: the horizontal lockup centred on charcoal `#212224`. "Grow": the core appears, then the ring, then the coat, 0.35 s apart, with the wordmark; from 2 s a slow wave dims each body by up to 45 % in turn, once every 2.4 s, until the boot ends. Passphrase prompt with bullets on an encrypted disk | `pkgs.rime.rime-plymouth`, built from `templates/rime-lockup-horizontal.svg.in` by `files/branding/plymouth/ridge/make-ridge-themes.py`; script `files/branding/plymouth/ridge/rime-os.script` |
+| boot splash | `rime-os`: the horizontal lockup centred on black, its middle at 46 % of the screen's height. Black because every screen around it is black: the firmware's logo ground, the GPU driver's takeover and the login screen's first frame, which repeats the splash's last one (`wallpapers/.splash.png`, below). "Grow": the core appears, then the ring, then the coat, 0.35 s apart, with the wordmark; from 2 s a slow wave dims each body by up to 45 % in turn, once every 2.4 s, until the boot ends. Passphrase prompt with bullets on an encrypted disk | `pkgs.rime.rime-plymouth`, built from `templates/rime-lockup-horizontal.svg.in` by `files/branding/plymouth/ridge/make-ridge-themes.py`; script `files/branding/plymouth/ridge/rime-os.script` |
 | splash accent | `rime-os-accent-00..23`: identical except the three bodies and the bullets, in `accents.json` slot NN | shutdown/reboot: `rime-plymouth-accent` rewrites `/etc/plymouth/plymouthd.conf` (a real file on NixOS); boot: the initrd unit `rime-plymouth-theme` reads `loader/credentials/rime.accent.cred` from the ESP before plymouthd starts |
+| splash frame | each theme's settled frame (every body at full colour, the wordmark, on black) as `share/rime/splash/<theme>{,-hd}.png`, a 4:3 canvas of 1200 and 2400 lines laid out as the script lays the splash out | `make-ridge-themes.py` (frames dir); `rime-plymouth-accent` links the booted theme's as `/var/lib/rime-greet/wallpapers/.splash{,-hd}.png`, which the greeter's sway host (background, "fit") and rime-greet (first frame, then fading) show |
 | Plymouth logo | `/etc/plymouth/logo.png` (spinner/bgrt fallback) is the dark symbol, not the NixOS snowflake | `boot.plymouth.logo` |
 | greeter | the lockup above the username, the mark in the owner's published accent, else Rime Blue | `files/desktop/rime-greet` patched by `nix/branding/ridge.patch` (`assets/ridge-lockup-base.png` = the wordmark, from `make-logo-assets.sh`; the mark is a `Shape` of five `PathAngleArc`s, `OddEvenFill`) |
 | boot menu | entries are titled `Rime (generation N, <date>)` | the boot hook (nix/boothook), not this module |

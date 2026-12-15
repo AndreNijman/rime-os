@@ -67,6 +67,27 @@ else
     printf '[Daemon]\nTheme=%s\n' "$theme" > "$CONF"
 fi
 
+# ── login screen: the splash's settled frame ─────────────────────────────────
+# The login screen's first frame is the splash's last one (rime-greet's
+# shell.qml, sway-greet.conf), so it needs the picture of the theme this
+# machine boots with: wallpapers/.splash.png and .splash-hd.png link to the
+# theme's frames (rime-plymouth's share/rime/splash; a name with a leading dot
+# is never a user's wallpaper). wallpapers/ is root's, which the greeter only
+# reads. Where the theme has no frame (the bootc spark) the links are removed
+# and the login screen starts from black.
+FRAMES="${RIME_SPLASH_FRAMES:-/usr/share/rime/splash}"
+WALL="$GREET/wallpapers"
+for s in "" -hd; do
+    src="$FRAMES/$theme$s.png"
+    dst="$WALL/.splash$s.png"
+    if [ -f "$src" ]; then
+        [ "$(readlink "$dst" 2>/dev/null)" = "$src" ] && continue
+        mkdir -p "$WALL" && ln -sfn "$src" "$dst.tmp" && mv -fT "$dst.tmp" "$dst"
+    else
+        rm -f "$dst"
+    fi
+done
+
 # ── boot: the credential on each ESP ─────────────────────────────────────────
 write_cred() {  # $1 = a mounted ESP
     for n in rime apex; do   # rime-rename: keep (the pre-rename credential name)
