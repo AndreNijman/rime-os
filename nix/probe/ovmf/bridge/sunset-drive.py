@@ -197,8 +197,9 @@ def bootc_records(vm, name):
     return record(vm, name, f"cat {STATE} 2>/dev/null || echo NO-RECORD; echo; cat {ATTEMPT} 2>/dev/null ||"
                   " echo NO-ATTEMPT; echo; mount -o ro,subvolid=5 /dev/disk/by-label/rime-root /mnt 2>/dev/null ||"
                   " mount -o ro,subvolid=5 \"$(findmnt -no SOURCE /sysroot | sed 's/\\[.*//')\" /mnt;"
-                  " btrfs subvolume list /mnt | head -n 30; grep -nE '^### |source' /mnt/boot/grub2/custom.cfg;"
-                  " ls -la /mnt/boot/grub2/ /mnt/boot/rime 2>&1 | head -n 30; cat /mnt/boot/grub2/rime-nixos.cfg 2>&1 |"
+                  " btrfs subvolume list /mnt | head -n 30; G=/mnt/boot; [ -e $G/grub2/custom.cfg ] || G=/boot;"
+                  " grep -nE '^### |source' $G/grub2/custom.cfg;"
+                  " ls -la $G/grub2/ $G/rime 2>&1 | head -n 30; cat $G/grub2/rime-nixos.cfg 2>&1 |"
                   " head -n 40; umount /mnt; btrfs filesystem usage -b /var/home | head -n 12; ls -la /var/tmp", ok=False)
 
 
@@ -257,7 +258,8 @@ else:
 open(p, 'w').write(s)
 PY
 diff /root/host.toml.before $H || true
-M=/mnt/boot/grub2/rime-nixos.cfg; n=$(grep -cE '^\s*linux ' $M)
+# topology A keeps /boot in the btrfs root; the LUKS layout has it on its own ext4 partition, mounted at /boot
+M=/mnt/boot/grub2/rime-nixos.cfg; [ -e $M ] || M=/boot/grub2/rime-nixos.cfg; n=$(grep -cE '^\s*linux ' $M)
 sed -i -E 's/^(\s*linux .*)$/\1 console=tty0 console=ttyS0,115200/' $M
 test "$(grep -cE '^\s*linux .*console=ttyS0,115200' $M)" = "$n"; grep -nE '^\s*linux ' $M; sync; umount /mnt""",
            ok=True)
