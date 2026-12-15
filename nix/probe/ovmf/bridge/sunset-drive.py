@@ -682,7 +682,8 @@ def scenario_first_boot_fails(a):
     title = booting(vm, "fallback")
     if "ostree" not in title:
         raise Timeout(f"[fallback] the third start is not the old system: {title!r}")
-    vm.expect(r"Roll back a move to Rime OS on NixOS", 600, fail=FAIL_BOOT)
+    # systemd shortens the status line to the console's width: the unit's name is what is always there
+    vm.expect(r"Starting rime-migrate-recover", 600, fail=FAIL_BOOT)
     time.sleep(1)
     say("[fallback] rime-migrate-recover started: cutting the power")
     cut(vm)
@@ -747,7 +748,8 @@ def scenario_wrong_signer(a):
                         " r[\"steps\"][-2:]); print(\"FAILED\", r.get(\"failed\"))'" % STATE, ok=False)
     if "STEPS ['install closure', 'rolled back']" not in steps or "payload-kernel-signature" not in out + rec + steps:
         raise Timeout("[bootc1] the start did not roll back right after the closure, refusing the kernel")
-    if re.search(r"path @(nixos|nix|home|pre-nixos)$", rec, re.M) or "### BEGIN rime-" in rec:
+    # (custom.cfg's rime-secureboot-key block is the old system's own, there before the start)
+    if re.search(r"path @(nixos|nix|home|pre-nixos)$", rec, re.M) or re.search(r"### BEGIN rime-(boot|migrate-fallback)", rec):
         raise Timeout("[bootc1] the start left a subvolume or a GRUB block behind")
     if "keeps the current system up to date" not in out:
         raise Timeout("[bootc1] rime update did not go on to the bootc update")
