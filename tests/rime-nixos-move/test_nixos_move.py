@@ -305,6 +305,19 @@ class Refusals(Base):
         self.supply("hidpp_battery_0", type="Battery", scope="Device")   # a mouse's battery
         self.assertFalse(self.m.on_battery())
 
+    def test_a_low_battery_from_the_bridge_is_a_deferral_and_a_layout_refusal_is_not(self):
+        # M8 (2026-12-16): the bridge's own power check; a deferral is tried again at the next update
+        self.gate()
+        self.control(refusals=[{"name": "battery-low", "text": "the battery is at 12%"}])
+        self.assertEqual(self.run_move(), self.m.EXIT_REFUSED)
+        self.assertEqual(self.attempt()["result"], "deferred")
+        self.assertIn("30% or more", self.out)
+        for name in ("root-lvm", "root-multi-device", "esp-shared", "separate-filesystem"):
+            self.control(refusals=[{"name": name, "text": "x"}])
+            self.assertEqual(self.run_move(), self.m.EXIT_REFUSED)
+            self.assertEqual(self.attempt()["result"], "refused", name)
+            self.assertNotIn("sudo rime migrate check --explain", self.out, name)
+
     def test_a_check_refusal_downloads_nothing(self):
         self.gate()
         self.control(refusals=[{"name": "topology-B", "text": "topology B is not bridged"}],

@@ -54,6 +54,27 @@ subvolume inside home (containers' btrfs storage, for one) is refused as
 `home-nested-subvolume`, with or without `--backup`, naming each: neither the
 copy of home nor a backup enters it, so its files would be left behind.
 
+The move reads home, the system Flatpaks and the carried `/var/lib` trees from
+the root btrfs only. A separate filesystem mounted at, inside or over any of
+them (an ext4 `/var/home`, a disk at `/var/lib`, a network share inside a home
+folder), or named for one of them in `/etc/fstab` or a `.mount`/`.automount`
+unit, would not come with it, and NixOS would not mount it: `check` refuses it
+as `separate-filesystem`, naming the path and the source, before anything is
+written. It is not carried: nothing in the matrix tests a carried mount (for
+one thing, an SELinux `context=` option in its fstab line means nothing on
+NixOS).
+
+`check` also refuses, by name and before any write, every disk layout the
+matrix does not cover: a root btrfs on LVM (`root-lvm`), md RAID
+(`root-md-raid`), bcache (`root-bcache`), a loop device (`root-loop`) or any
+chain other than a partition or LUKS2 on one (`root-layout-untested`); a root
+btrfs over several devices (`root-multi-device`); two ESPs carrying the PARTUUID
+the boot loader names (`esp-ambiguous`); another operating system's directory
+in `EFI/` on the boot loader's ESP (`esp-shared`; Windows' is refused already as
+topology B or `fallback-windows-esp`). An ESP inside an image file attached with
+`losetup` is never taken for one of the machine's own. On a laptop it waits for
+mains power (`on-battery`) and for 30% charge (`battery-low`).
+
 ## How much free space the move needs
 
 `start` makes reflink copies of `/var/home` and of `/var/lib/flatpak` (the

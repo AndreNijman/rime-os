@@ -104,7 +104,8 @@ TRIES = 4
 # rime-migrate-recover.service. It is tried once more on its own; a second one that stops without finishing is left to
 # a person, so a start that crashes the machine every time cannot do so at every update.
 START_TRIES = 2
-DEFERRALS = ("on-battery", "download-interrupted", "payload-unreachable", "bootc-first", "bootc-unanswered")
+DEFERRALS = ("on-battery", "battery-low", "download-interrupted", "payload-unreachable", "bootc-first",
+             "bootc-unanswered")
 # Set by tests to a function that answers instead of the network; None in the product.
 OPENER = None
 
@@ -718,6 +719,11 @@ def explain_refusal(name):
         return "free some disk space (Downloads, Trash, old Flatpaks, Steam games) and run the update again"
     if name == "on-battery":
         return "plug the computer in and run the update again"
+    if name == "battery-low":
+        return "leave the computer plugged in until the battery is at 30% or more, then run the update again"
+    if name == "separate-filesystem":
+        return ("copy those files onto the main disk (or back them up), unmount it and take it out of /etc/fstab, then "
+                "run the update again; this computer keeps working on this system meanwhile")
     if name == "origin-not-published":
         return ("this computer follows a local or digest-pinned image, so the automatic move leaves it alone; move it "
                 "by hand when you are ready (`sudo rime migrate check --explain`)")
@@ -728,9 +734,10 @@ def explain_refusal(name):
         return "run the update again when the computer is online; bootc has to answer before the move runs"
     if name == "download-interrupted":
         return "run the update again on a working connection; the download carries on where it stopped"
-    if name.startswith("topology-") or name in ("boot-chain-unverified", "luks-keymap", "boot-unknown",
-                                                "boot-partition-fstype", "root-not-btrfs", "home-nested-subvolume",
-                                                "home-subvolume-needs-backup"):
+    if name.startswith(("topology-", "root-")) or name in ("boot-chain-unverified", "luks-keymap", "boot-unknown",
+                                                           "boot-partition-fstype", "home-nested-subvolume",
+                                                           "home-subvolume-needs-backup", "esp-shared",
+                                                           "esp-ambiguous"):
         return ("this computer's disk layout cannot be moved in place; it keeps working on this system. Back up "
                 "your files (`rime backup`) and install Rime OS from https://rimeos.com when you can")
     return "run `sudo rime migrate check --explain` for the details"

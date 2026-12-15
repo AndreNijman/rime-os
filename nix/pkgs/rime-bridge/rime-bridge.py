@@ -134,6 +134,17 @@ VAR_CARRIED_ELSEWHERE = {"flatpak": "carried with the system Flatpak apps", "blu
 # /var/lib/rime: the move writes host.toml and carries boot-migrate; pkg is the `rime install` list (named below);
 # the bridge's and the automatic move's own records stay with the old system.
 RIME_VAR_OWN = ("boot-migrate", "pkg", "nixos-bridge", "nixos-move", "host.toml")
+# Where the move reads the owner's data from the root btrfs (cp from the top level's var, the reflink copy of home):
+# a separate filesystem mounted at or under any of them, or over one of them, holds files the move never sees (H4).
+CARRIED_PATHS = ("/var/home", "/home", "/var/" + FLATPAK_REL) + tuple("/var/" + rel for rel, _ in VAR_CARRY)
+# The block-device chains under the root the matrix covers: a btrfs partition, or LUKS2 on one (M8). Anything else
+# (LVM, md RAID, bcache, a loop device, a multi-device btrfs) is refused before any write.
+ROOT_CHAINS = (("part", "disk"), ("crypt", "part", "disk"))
+POWER_SUPPLY = "/sys/class/power_supply"
+BATTERY_FLOOR = 30   # percent: below it the move waits even on mains, so a charger pulled half way cannot end it
+# The EFI directories Rime's own ESP holds (bootupd's BOOT and fedora, the move's rime); systemd and Linux are the
+# failed boot-v2 trial's (topology E), which repair-e archives. Anything else is another operating system's.
+ESP_OWN_DIRS = ("boot", "fedora", "rime")
 VAR_REPORT_REL = "lib/rime/carry/var-report.txt"
 # The payload's manifest is signed (docs/nixos/bridge.md "The payload is signed"). This program is the only verifier
 # (the readiness release's `rime migrate`, rimed/rime/src/nixos_bridge.rs, execs it with no check of its own); the
@@ -623,6 +634,8 @@ def collect_live():
         facts = {"mode": "live", "cmdline": cmdline.strip()}
         facts["root"] = root_facts_from(top, rdev, devs, fm.get("fsroot") or "/")
         facts["root"]["luks"] = luks_of(devs, rdev)
+        facts["root"]["chain"] = root_chain(devs, rdev)
+        facts["root"]["btrfs_devices"] = btrfs_devices(devs, rdev)
         facts["ostree"] = ostree_facts(top, booted=os.path.exists("/run/ostree-booted"),
                                        composefs_native="composefs=" in cmdline)
         b = json.loads(run(["findmnt", "-n", "-J", "-o", "SOURCE,FSTYPE,UUID,FSROOT", "--target", "/boot"]).stdout)
@@ -641,6 +654,17 @@ def collect_live():
         facts["keymap"] = keymap_of("/etc")
         facts["esps"] = esps(devs, mounts)
         facts["nvram"] = nvram_facts()
+        with open("/proc/self/mountinfo") as f:
+            mountinfo = f.read()
+        units = {}
+        for d in ("/etc/systemd/system", "/run/systemd/system"):
+            for n in (sorted(os.listdir(d)) if os.path.isdir(d) else []):
+                if n.endswith((".mount", ".automount")):
+                    units[os.path.join(d, n)] = read(os.path.join(d, n), "")
+        facts["carried_mounts"] = carried_mounts(mountinfo, read("/etc/fstab", ""), units,
+                                                 {rdev["name"], real, os.path.realpath(rdev["name"])},
+                                                 facts["var_fsroot"])
+        facts["power"] = power_facts()
         return facts
     finally:
         mounts.close()
@@ -678,6 +702,8 @@ def collect_disks(disks):
         else:
             facts["root"] = root_facts_from(top, rdev, devs)
             facts["root"]["luks"] = luks_of(devs, rdev)
+            facts["root"]["chain"] = root_chain(devs, rdev)
+            facts["root"]["btrfs_devices"] = btrfs_devices(devs, rdev)
             facts["ostree"] = ostree_facts(top, booted=False, composefs_native=False)
             sr = sorted(os.listdir(os.path.join(top, "ostree/deploy"))) if os.path.isdir(
                 os.path.join(top, "ostree/deploy")) else []
@@ -744,12 +770,168 @@ def keymap_of(etc):
     return m.group(1) if m else "us"
 
 
+def on_loop(devs, d):
+    """True when D sits on a loop device (an image file attached with losetup: a lab disk, an installer image), never
+    one of this machine's own disks: such an ESP is never a candidate and never compared (M8)."""
+    by = {x["name"]: x for x in devs}
+    by.update({x["kname"]: x for x in devs if x.get("kname")})
+    seen = 0
+    while d is not None and seen < 8:
+        if d.get("type") == "loop" or os.path.basename(d.get("kname") or d.get("name") or "").startswith("loop"):
+            return True
+        d = by.get(d.get("pkname")) if d.get("pkname") else None
+        seen += 1
+    return False
+
+
+def machine_esps(devs):
+    return [d for d in devs if d["parttype"] == ESP_TYPE and d.get("fstype") == "vfat" and not on_loop(devs, d)]
+
+
 def esps(devs, mounts):
     out = []
-    for d in devs:
-        if d["parttype"] == ESP_TYPE and d.get("fstype") == "vfat":
-            p = mounts.ro(d["name"], "vfat")
-            out.append(esp_facts(d, p, disk_of(devs, d["name"])))
+    for d in machine_esps(devs):
+        p = mounts.ro(d["name"], "vfat")
+        out.append(esp_facts(d, p, disk_of(devs, d["name"])))
+    return out
+
+
+def root_chain(devs, rdev):
+    """The block devices from the root filesystem's device down to its disk: [{"name", "type"}], at most 8."""
+    by = {x["name"]: x for x in devs}
+    by.update({x["kname"]: x for x in devs})
+    out, d = [], rdev
+    while d is not None and len(out) < 8:
+        out.append({"name": d["name"], "type": d.get("type")})
+        d = by.get(d.get("pkname")) if d.get("pkname") else None
+    return out
+
+
+def btrfs_devices(devs, rdev):
+    """How many block devices hold the root btrfs (one, unless it spans several)."""
+    if rdev.get("fstype") != "btrfs" or not rdev.get("uuid"):
+        return 1
+    return len({x["kname"] for x in devs if x.get("fstype") == "btrfs" and x.get("uuid") == rdev["uuid"]})
+
+
+def under_carried(path):
+    """CARRIED_PATHS that PATH is, is inside, or holds (a mount over /var/lib hides /var/lib/containers)."""
+    p = "/" + "/".join(x for x in path.split("/") if x not in ("", "."))
+    return [c for c in CARRIED_PATHS if p == c or p.startswith(c + "/") or (p != "/" and c.startswith(p + "/"))]
+
+
+def mount_unescape(s):
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), s)
+
+
+def carried_mounts(mountinfo, fstab, units, root_devs, var_fsroot):
+    """Every mount, fstab line and mount unit at, inside or over a CARRIED_PATH, except ostree's own /var (the root
+    btrfs at VAR_FSROOT): [{"where", "source", "fstype", "how"}]. Such a filesystem is not on the root btrfs, so the
+    move's copy never reads it and NixOS would not mount it (H4)."""
+    out = []
+    for ln in mountinfo.splitlines():
+        f = ln.split()
+        if not f:
+            continue
+        sep = f.index("-") if "-" in f else -1
+        if sep < 6 or len(f) < sep + 3:
+            # a line not read is not a mount ruled out (fail closed)
+            raise Failed(f"/proc/self/mountinfo: a line this program does not understand: {ln[:200]!r}")
+        where, fsroot = mount_unescape(f[4]), mount_unescape(f[3])
+        fstype, source = f[sep + 1], f[sep + 2]
+        if not under_carried(where):
+            continue
+        if where == "/var" and fstype == "btrfs" and source in root_devs and fsroot.rstrip("/") == var_fsroot.rstrip("/"):
+            continue
+        out.append({"where": where, "source": source, "fstype": fstype, "how": "mounted"})
+    for ln in fstab.splitlines():
+        f = ln.split()
+        if len(f) < 3 or f[0].startswith("#"):
+            continue
+        where = mount_unescape(f[1])
+        if under_carried(where):
+            out.append({"where": where, "source": f[0], "fstype": f[2], "how": "/etc/fstab"})
+    for path, text in sorted(units.items()):
+        m = re.search(r"^\s*Where\s*=\s*(\S+)", text, re.M)
+        if m and under_carried(m.group(1)):
+            what = re.search(r"^\s*What\s*=\s*(\S+)", text, re.M)
+            out.append({"where": m.group(1), "source": what.group(1) if what else "", "fstype": "",
+                        "how": os.path.basename(path)})
+    return out
+
+
+def power_facts(base=None):
+    """{"battery", "ac", "capacity"}: a system battery present, a mains/USB/wireless supply online, and the lowest
+    capacity of the system batteries in percent (None when none says)."""
+    base = base or POWER_SUPPLY
+    out = {"battery": False, "ac": False, "capacity": None}
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
+        return out
+    for n in names:
+        d = os.path.join(base, n)
+        kind = (read(os.path.join(d, "type"), "") or "").strip()
+        if kind == "Battery" and (read(os.path.join(d, "scope"), "") or "").strip() != "Device":
+            out["battery"] = True
+            cap = (read(os.path.join(d, "capacity"), "") or "").strip()
+            if cap.isdigit():
+                out["capacity"] = int(cap) if out["capacity"] is None else min(out["capacity"], int(cap))
+        elif kind in ("Mains", "USB", "USB_C", "USB_PD", "Wireless") and (
+                read(os.path.join(d, "online"), "") or "").strip() == "1":
+            out["ac"] = True
+    return out
+
+
+def layout_refusals(facts):
+    """M8 and H4: a root on anything but a btrfs partition (LUKS2 or not) on one disk, an ESP another operating system
+    shares or that the boot loader does not name unambiguously, a separate filesystem where the move carries data
+    from, and a battery that could run out half way. Every one before any write."""
+    out = []
+    root = facts.get("root") or {}
+    chain = root.get("chain")
+    if chain is not None:
+        types = tuple(c.get("type") for c in chain)
+        if types not in ROOT_CHAINS:
+            shown_chain = " on ".join(f"{c['name']} ({c.get('type')})" for c in chain)
+            kinds = set(types)
+            name = ("root-lvm" if "lvm" in kinds else "root-md-raid" if any(str(k).startswith("raid") or k == "md"
+                                                                            for k in kinds)
+                    else "root-bcache" if any(os.path.basename(c["name"]).startswith("bcache") for c in chain)
+                    else "root-loop" if "loop" in kinds else "root-layout-untested")
+            out.append((name, f"the root filesystem is on {shown_chain}: the move is tested on a btrfs partition, or "
+                        "LUKS2 on one, only; nothing was changed"))
+    if int(root.get("btrfs_devices") or 1) > 1:
+        out.append(("root-multi-device", f"the root btrfs spans {root['btrfs_devices']} devices: the move is tested on "
+                    "one only; nothing was changed"))
+    le = facts.get("loader_esp")
+    if le is not None and le.get("partuuid"):
+        same = [e for e in facts.get("esps", []) if e.get("partuuid") == le["partuuid"]]
+        if len(same) > 1:
+            out.append(("esp-ambiguous", f"{len(same)} ESPs carry the PARTUUID the boot loader names "
+                        f"({le['partuuid']}): the move cannot tell which one this system started from"))
+        elif len(same) == 1 and not is_windows_esp(same[0]):
+            own = ESP_OWN_DIRS + (("systemd", "linux") if classify(facts)["topology"] == "E" else ())
+            other = [n for n in same[0].get("dirs", []) if n.lower() not in own]
+            if other:
+                out.append(("esp-shared", f"the boot loader's ESP {same[0]['device']} also holds "
+                            + ", ".join(f"EFI/{n}" for n in other) + " (another operating system's): the move is "
+                            "tested on an ESP of Rime's own only; nothing was changed"))
+    for m in facts.get("carried_mounts") or []:
+        how = "is mounted" if m["how"] == "mounted" else f"is mounted by {m['how']}"
+        out.append(("separate-filesystem", f"{m['where']} {how} from {m['source'] or 'another filesystem'}"
+                    + (f" ({m['fstype']})" if m.get("fstype") else "") + ": the move takes "
+                    + ", ".join(under_carried(m["where"])) + " from the root filesystem only, so these files would "
+                    "not come with it. Nothing was changed. Copy them onto the root filesystem first, or back them up "
+                    "and install Rime OS fresh"))
+    pw = facts.get("power")
+    if pw and pw.get("battery"):
+        if not pw.get("ac"):
+            out.append(("on-battery", "the computer is running on battery: plug it in, the move must not stop half "
+                        "way"))
+        elif pw.get("capacity") is not None and pw["capacity"] < BATTERY_FLOOR:
+            out.append(("battery-low", f"the battery is at {pw['capacity']}% (the move waits for {BATTERY_FLOOR}%), "
+                        "so a charger pulled half way cannot end it"))
     return out
 
 
@@ -1155,6 +1337,7 @@ def evaluate(facts, backup=None):
             refusals.append(("free-space", f"data: {data_line} (H9)"))
         if not plan["meta_ok"]:
             refusals.append(("metadata-space", f"metadata: {meta_line} (H9)"))
+    refusals += layout_refusals(facts)
     for s in facts.get("existing_subvols", []):
         refusals.append(("already-started", f"subvolume {s} already exists"))
     if backup is not None:
@@ -1720,19 +1903,19 @@ def containment_snapshot(top, facts):
     snap["deployments"] = deployment_dirs(top)
     m = Mounts()
     try:
-        for d in lsblk():
-            if d["parttype"] == ESP_TYPE and d.get("fstype") == "vfat":
-                # read where it is already mounted (a second, read-only mount of an ESP held read-write is refused:
-                # "would change RO state"), else through a read-only mount of its own
-                held = [q for q in (d.get("mountpoints") or []) if q and os.path.isdir(q)]
-                p = held[0] if held else m.ro(d["name"], "vfat")
-                if not p:
-                    # an ESP that cannot be read is not an ESP unchanged: never compared as None on both sides
-                    raise Refused("esp-unreadable", f"the ESP {d['name']} cannot be read ({m.error}), so the "
-                                  "containment check cannot show the move leaves it unchanged; nothing was kept")
-                # EFI/rime/boot.env is the one file the move writes on an ESP (the fallback's count); GRUB and
-                # rime-boot write it at every start from then on
-                snap["esp:" + d["name"]] = {k: v for k, v in tree_sums(p).items() if k.lower() != "efi/rime/boot.env"}
+        devs = lsblk()
+        for d in machine_esps(devs):
+            # read where it is already mounted (a second, read-only mount of an ESP held read-write is refused:
+            # "would change RO state"), else through a read-only mount of its own
+            held = [q for q in (d.get("mountpoints") or []) if q and os.path.isdir(q)]
+            p = held[0] if held else m.ro(d["name"], "vfat")
+            if not p:
+                # an ESP that cannot be read is not an ESP unchanged: never compared as None on both sides
+                raise Refused("esp-unreadable", f"the ESP {d['name']} cannot be read ({m.error}), so the "
+                              "containment check cannot show the move leaves it unchanged; nothing was kept")
+            # EFI/rime/boot.env is the one file the move writes on an ESP (the fallback's count); GRUB and
+            # rime-boot write it at every start from then on
+            snap["esp:" + d["name"]] = {k: v for k, v in tree_sums(p).items() if k.lower() != "efi/rime/boot.env"}
     finally:
         m.close()
     return snap
@@ -2978,8 +3161,8 @@ def loader_esp():
     uuid = loader_partuuid()
     if uuid is None:
         return None
-    for d in lsblk():
-        if d.get("partuuid") == uuid and d.get("parttype") == ESP_TYPE and d.get("fstype") == "vfat":
+    for d in machine_esps(lsblk()):   # never an ESP inside an attached image file, whatever its PARTUUID
+        if d.get("partuuid") == uuid:
             return d
     return None
 
