@@ -32,7 +32,8 @@ Item {
     property string edition: "mono"
 
     // ── Session model ─────────────────────────────────────────────
-    // sessions: [{ id, name, exec, desktopNames }] parsed from wayland-sessions.
+    // sessions: [{ id, name, exec, desktopNames, icon }] parsed from wayland-sessions.
+    // `icon` is the entry's Icon= when it is an absolute path, else "".
     property var    sessions:     []
     property int    sessionIndex: 0
     property string _wantSession: ""    // desired id from last-session
@@ -60,6 +61,9 @@ Item {
         (sessions.length > 0 && sessionIndex >= 0 && sessionIndex < sessions.length)
             ? sessions[sessionIndex] : null
     readonly property string sessionName: currentSession ? currentSession.name : "Default"
+    // The logo the picker draws beside the name: a file path, or "" for the
+    // picker's generic icon (GreetSurface).
+    readonly property string sessionIcon: currentSession ? currentSession.icon : ""
     // Command line of the selected session; a login shell is the safe
     // fallback when no wayland-sessions exist (e.g. the dev box).
     readonly property string sessionCommand: currentSession ? currentSession.exec : ""
@@ -85,9 +89,15 @@ Item {
         if (parts.length < 3) return
         var exec = parts[2].replace(/%[a-zA-Z]/g, "").trim()   // strip field codes
         if (exec === "") return
+        // Icon= is used only as an absolute path to a file. A theme icon name
+        // would need an icon-theme lookup the greeter does not do, so it gets
+        // the generic icon rather than a guess.
+        var icon = parts.length > 4 ? parts[4].trim() : ""
+        if (icon.charAt(0) !== "/") icon = ""
         var list = ctx.sessions.slice()
         list.push({ id: parts[0], name: parts[1], exec: exec,
-                    desktopNames: parts.length > 3 ? parts[3].trim() : "" })
+                    desktopNames: parts.length > 3 ? parts[3].trim() : "",
+                    icon: icon })
         ctx.sessions = list
         ctx._selectWanted()
     }
@@ -723,10 +733,19 @@ Item {
             " exec=$(sed -n 's/^Exec=//p' \"$f\" | head -n1);" +
             " [ -n \"$exec\" ] || continue;" +
             " dn=$(sed -n 's/^DesktopNames=//p' \"$f\" | head -n1);" +
-            " printf '%s\\t%s\\t%s\\t%s\\n' \"$id\" \"${name:-$id}\" \"$exec\" \"$dn\";" +
+            " icon=$(sed -n 's/^Icon=//p' \"$f\" | head -n1);" +
+            " printf '%s\\t%s\\t%s\\t%s\\t%s\\n' \"$id\" \"${name:-$id}\" \"$exec\" \"$dn\" \"$icon\";" +
             " done"]
         stdout: SplitParser {
             onRead: function(line) { ctx._addSession(line) }
+        }
+        // The list the picker offers, once, in the greeter's journal
+        // (journalctl -t rime-greet): what a VM test or a person reads to see
+        // which sessions this machine can start.
+        onExited: function(exitCode, exitStatus) {
+            var ids = []
+            for (var i = 0; i < ctx.sessions.length; i++) ids.push(ctx.sessions[i].id)
+            console.info("rime-greet: sessions " + ids.join(" "))
         }
     }
 }

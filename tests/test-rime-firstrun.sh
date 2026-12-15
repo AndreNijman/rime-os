@@ -398,7 +398,7 @@ else
 fi
 
 # ─────────────────────────────────────────────────────────────────────────────
-#  labwc window chrome (Rime Floating)
+#  labwc window chrome
 #
 #  themerc-override is the first-boot default; matugen overwrites this exact
 #  path from the live palette once the user changes wallpaper. labwc IGNORES an

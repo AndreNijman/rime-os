@@ -36,4 +36,5 @@ desktops-install-kde    does not fit a hosted runner's disk: four release system
 desktops-install-cosmic does not fit a hosted runner's disk: four release systems (11.5 GB of store paths), cached again in the server VM and installed in the client VM
 desktops-together-install does not fit a hosted runner's disk: six release systems with GNOME and KDE Plasma, cached again in the server VM and installed in the client VM
 desktops-together-login does not fit a hosted runner's disk: one system with all three desktops (plain +5.8 GB, 16.3 GB of store paths)
+greeter-sessions-desktops does not fit a hosted runner's disk: one system with all three desktops (desktops-together-login's, 16.3 GB of store paths); greeter-sessions runs the same script on Rime's own sessions in CI
 kernel-panic        needs the Rime binary cache (TODO(handover) R2): it boots the Rime kernel and panics it
