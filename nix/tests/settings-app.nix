@@ -609,15 +609,18 @@ let
             reader = machine.succeed(user(A11Y)).strip()
             print("ScreenReaderEnabled:", reader)
             assert reader == "b false", reader
-            key = machine.succeed(user("dconf read /org/gnome/desktop/a11y/applications/screen-reader-enabled")).strip()
+            # Through the session's profile: COSMIC's own dconf database comes first in it (start-cosmic's DCONF_PROFILE).
+            key = machine.succeed(user("env $(systemctl --user show-environment | grep ^DCONF_PROFILE=) dconf read /org/gnome/desktop/a11y/applications/screen-reader-enabled")).strip()
             print("dconf screen-reader-enabled:", repr(key))
             assert key != "true", key
 
         with subtest("the screen reader still works when asked for: on starts orca, off stops it"):
             machine.succeed(user("busctl --user set-property org.a11y.Bus /org/a11y/bus org.a11y.Status ScreenReaderEnabled b true"))
-            machine.wait_until_succeeds("pgrep -u rime -f '/bin/[.]?orca'", timeout=60)
+            # By comm: orca renames itself "orca" once it runs (orca_bin.py set_process_name), and its command line
+            # then no longer holds /bin/, so a match on that stops seeing a running orca about a second in.
+            machine.wait_until_succeeds("pgrep -u rime -x 'orca|[.]orca-wrapped'", timeout=60)
             machine.succeed(user("busctl --user set-property org.a11y.Bus /org/a11y/bus org.a11y.Status ScreenReaderEnabled b false"))
-            machine.wait_until_fails("pgrep -u rime -f '/bin/[.]?orca'", timeout=60)
+            machine.wait_until_fails("pgrep -u rime -x 'orca|[.]orca-wrapped'", timeout=60)
 
         with subtest("cosmic-panel runs Rime's applet; it reports and follows rimed"):
             machine.wait_until_succeeds("pgrep -u rime -f cosmic-applet-rime", timeout=120)

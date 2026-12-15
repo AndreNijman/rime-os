@@ -167,11 +167,41 @@ mutate D7 "$CORE" \
 #      A reader started outside the unit has no Restart=always, and a blind user
 #      cannot see that it stopped.
 mutate D8 "$READER" \
-    '    if use_systemd; then
-        systemctl --user start orca.service && return 0' \
-    '    if false; then
-        systemctl --user start orca.service && return 0' \
+    '        if systemctl --user start orca.service && systemctl --user -q is-active orca.service; then' \
+    '        if false; then' \
     "the switch starts the UNIT"
+
+# D9 — the switch no longer names its session: on NixOS the unit's condition
+#      skips it outside GNOME, and the user gets a reader the unit does not restart.
+mutate D9 "$READER" \
+    '        systemctl --user set-environment "RIME_SCREEN_READER=${sid:-none}" 2>/dev/null' \
+    '        :' \
+    "names its session in RIME_SCREEN_READER"
+
+# D10 — start's exit status trusted: a skipped unit leaves the user with no reader.
+mutate D10 "$READER" \
+    '        if systemctl --user start orca.service && systemctl --user -q is-active orca.service; then' \
+    '        if systemctl --user start orca.service; then' \
+    "skipped by its condition"
+
+# D11 — off leaves RIME_SCREEN_READER in the user manager.
+mutate D11 "$READER" \
+    '        systemctl --user unset-environment RIME_SCREEN_READER 2>/dev/null' \
+    '        :' \
+    "takes RIME_SCREEN_READER out"
+
+# D12 — no restart guard: a crashed reader the unit is bringing back gets a
+#       second one beside it.
+mutate D12 "$READER" \
+    '            activating/*|reloading/*|*/auto-restart)' \
+    '            never-matches)' \
+    "does not start a second reader beside it"
+
+# D13 — no watcher: the reader outlives the session that asked for it.
+mutate D13 "$READER" \
+    '            systemctl --user restart rime-screen-reader-session.service 2>/dev/null' \
+    '            :' \
+    "starts the watcher"
 
 echo
 printf 'mutants applied=%d, failed-to-apply=%d, caught=%d, SURVIVED=%d\n' \

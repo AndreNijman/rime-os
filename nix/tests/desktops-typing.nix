@@ -2,7 +2,7 @@
 #
 #   desktops-typing-{gnome,kde,cosmic}   the release's plain-<desktop> system: the shipped profile
 #   desktops-typing-gnome-gaming         (nix/hosts/profile.nix) with the variant's features as variants.nix states
-#                                        them; -gaming is plain-gaming-gnome. Logs in through rime-greet with the
+#   desktops-typing-gnome-screen-reader  them; -gaming is plain-gaming-gnome. Logs in through rime-greet with the
 #                                        typed password, then types where a person types:
 #     - a GTK 4 text field on Wayland and the same field through Xwayland: "abc", Left, Left, Backspace, Right, "X",
 #       End, then every printable ASCII character and Enter. The field must hold exactly "bXc" + the characters, and
@@ -11,6 +11,12 @@
 #     - the desktop's own terminal (GNOME Console, Konsole, COSMIC Terminal): a command that writes a file.
 #     The login proves only that the greeter gets keys: under GNOME every key then goes through fcitx5 (GNOME Shell
 #     talks to it as IBus), and an application can get none.
+#   The first login starts no screen reader: screen-reader-enabled is not true, no orca runs, and the user's
+#   ~/.config/systemd/user has no orca.service (checks.desktops-screen-reader-* for the rest).
+#   -screen-reader: GNOME with the screen reader on the way a laptop had it before its first GNOME login
+#     (screen-reader-enabled true in the user's dconf, GNOME's two orca.service links in the home): orca runs, and
+#     every key above still arrives. Its journal lines are printed (that laptop's said "AT-SPI: Unable to open bus
+#     connection").
 #   GNOME also:
 #     - kimpanel@kde.org and rime@rimeos.org are ACTIVE, and GNOME Shell owns org.kde.impanel (fcitx5's panel);
 #     - with Pinyin switched on in fcitx5, "nihao" then Space commits 你好 (screenshot of the candidate window);
@@ -132,7 +138,7 @@ let
     };
   };
 
-  typingTest = { id, name, gaming, mutant ? null }:
+  typingTest = { id, name, gaming, screenReader ? false, mutant ? null }:
     let d = desktops.${id}; in
     pkgs.testers.runNixOSTest {
       name = name + lib.optionalString (mutant != null) "-mutant-${mutant}";
@@ -220,6 +226,30 @@ let
         machine.wait_until_succeeds("pgrep -u greetd -f 'qs -p .*/rime-greet/shell.qml'", timeout=120)
         machine.sleep(8)
 
+        SCREEN_READER = ${if screenReader then "True" else "False"}
+        KEY = "/org/gnome/desktop/a11y/applications/screen-reader-enabled"
+        UNITS = "/home/rime/.config/systemd/user"
+        ORCA = "pgrep -u rime -x 'orca|[.]orca-wrapped'"  # orca names itself "orca" (orca_bin.py set_process_name)
+
+        def orca_links():
+            out = machine.succeed(f"find {UNITS} -name orca.service -printf '%p\t%l\n' 2>/dev/null || true")
+            return dict(l.split("\t", 1) for l in out.splitlines() if l)
+
+        if SCREEN_READER:
+            with subtest("before the first login: the screen reader on, as GNOME's switch and GNOME's enable leave it"):
+                share = machine.succeed("dirname $(dirname $(readlink -f /run/current-system/sw/bin/orca))").strip() + "/share/systemd/user/orca.service"
+                machine.succeed(
+                    "install -d -o rime -g users /home/rime/.config /home/rime/.config/dconf /tmp/rime-kf",
+                    "printf '[org/gnome/desktop/a11y/applications]\\nscreen-reader-enabled=true\\n' > /tmp/rime-kf/00-reader",
+                    "dconf compile /home/rime/.config/dconf/user /tmp/rime-kf",
+                    "chown rime:users /home/rime/.config/dconf/user",
+                    f"install -d -o rime -g users {UNITS} {UNITS}/graphical-session.target.wants",
+                    f"ln -s {share} {UNITS}/orca.service",
+                    f"ln -s {share} {UNITS}/graphical-session.target.wants/orca.service",
+                    f"chown -h rime:users {UNITS}/orca.service {UNITS}/graphical-session.target.wants/orca.service",
+                )
+                print("planted:", orca_links())
+
         with subtest(f"log in to {ID} through rime-greet, typing the password"):
             machine.send_chars("rime\n")
             machine.sleep(2)
@@ -241,6 +271,25 @@ let
                           "org.gnome.desktop.a11y.keyboard bouncekeys-enable", "org.gnome.desktop.a11y.keyboard stickykeys-enable",
                           "org.gnome.desktop.a11y.applications screen-keyboard-enabled"):
                     print(k, "=", gsettings(k))
+
+        with subtest("the screen reader: " + ("on, as it was asked for" if SCREEN_READER else "off at the first login")):
+            # Read through the session's dconf profile: COSMIC's (DCONF_PROFILE, start-cosmic) keeps its own writable
+            # database over the user's, and at-spi-bus-launcher stores ScreenReaderEnabled in the first.
+            k = machine.succeed(user(f"env $(systemctl --user show-environment | grep ^DCONF_PROFILE=) dconf read {KEY}")).strip()
+            procs = machine.succeed("ps -u rime -o pid=,args= | grep -i -e orca -e speech-dispatcher || true")
+            print(f"screen-reader-enabled={k!r}; orca links {orca_links()}; processes:\n{procs}")
+            if SCREEN_READER:
+                machine.wait_until_succeeds(ORCA, timeout=60)
+                print(machine.succeed(user("systemctl --user status orca.service --no-pager 2>&1 | head -n 15 || true")))
+                print(machine.succeed("journalctl -b --no-pager -o cat _SYSTEMD_USER_UNIT=orca.service | tail -n 40 || true"))
+                print(machine.succeed(user("busctl --user get-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled ScreenReaderEnabled")))
+            else:
+                assert k != "true", f"screen-reader-enabled is {k!r} at the first login"
+                status = machine.succeed(user("busctl --user get-property org.a11y.Bus /org/a11y/bus org.a11y.Status ScreenReaderEnabled")).strip()
+                print("org.a11y.Status ScreenReaderEnabled:", status)
+                assert status == "b false", status
+                machine.fail(ORCA)
+                assert orca_links() == {}, orca_links()
 
         # Every printable ASCII character, after an edit with the arrows and Backspace: "abc", Left, Left, Backspace
         # (removes the a), Right, "X", End gives "bXc".
@@ -433,6 +482,8 @@ in
 {
   desktops-typing-gnome = mk "gnome" "rime-desktops-typing-gnome" false [ "kimpanel-latest" "nixos-wallpaper" "slow-keys" ];
   desktops-typing-gnome-gaming = mk "gnome" "rime-desktops-typing-gnome-gaming" true [ ];
+  desktops-typing-gnome-screen-reader =
+    typingTest { id = "gnome"; name = "rime-desktops-typing-gnome-screen-reader"; gaming = false; screenReader = true; };
   desktops-typing-kde = mk "kde" "rime-desktops-typing-kde" false [ "slow-keys" ];
   desktops-typing-cosmic = mk "cosmic" "rime-desktops-typing-cosmic" false [ "cosmic-wallpaper" ];
 }

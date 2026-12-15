@@ -1186,6 +1186,101 @@ building Akonadi into its Flatpak was read from its manifest, not run.
   `rime update --check` needs no root on NixOS (§8.3 of updates-and-release.md), and the CLI's root gate now lets it
   through; `checks.update-client` runs it as `nobody`.
 
+### 12.16 Orca in every desktop after one GNOME login (branch `fix/screen-reader-leak`)
+
+What a laptop showed: after its first GNOME login, `~/.config/systemd/user/orca.service` and
+`graphical-session.target.wants/orca.service` were links to one Orca build in `/nix/store`, and Orca started at every
+later login in every desktop. In COSMIC it ran beside COSMIC's own Orca, and COSMIC's switch did not stop it.
+
+How, from the sources at the pin and measured in VMs:
+
+- **GNOME enables orca.service for good.** gnome-settings-daemon 50.1 answers `screen-reader-enabled` true by
+  starting orca.service and enabling it in the user's unit directory (`plugins/a11y-settings/`,
+  `gnome_settings_systemd_manage_unit`: `EnableUnitFilesWithFlags`, flags 0). The enable follows nixpkgs'
+  `[Install] WantedBy=graphical-session.target`, and its top-level link takes the place of
+  `/etc/systemd/user/orca.service` with one store path. `checks.desktops-screen-reader-gnome` prints both links.
+- **orca.service starts under every graphical session**: nothing in it names GNOME. In COSMIC, cosmic-session starts
+  its own orca as well.
+- **The start does not depend on the enable.** `gnome_settings_systemd_manage_unit` sends `StartUnit` and
+  `EnableUnitFilesWithFlags` as two separate calls. Only the start's result is handled (a failed start spawns orca
+  directly); a failed enable is logged as a warning. So after an Orca update, when the old `.wants` link makes the
+  enable fail with "File exists", GNOME still starts the reader, and the old link pins the old build until the next
+  garbage collection breaks it.
+- **Who turned the key on is not known for that laptop.** No Rime code writes it. A fresh user's first login to
+  Hyprland, GNOME, Plasma and COSMIC leaves it unset, and a bus monitor records no write of it (checks below). What
+  can write it without the user asking: COSMIC Initial Setup before §12.9's patch sent `ScreenReaderEnabled` true.
+  at-spi-bus-launcher stores that value through the dconf profile it was started with. Started in COSMIC, that is
+  COSMIC's own database (`start-cosmic` sets `DCONF_PROFILE` to `user-db:cosmic` over `user-db:user`). Started in an
+  earlier Hyprland session whose user manager is still running at the COSMIC login, it is the user's own database,
+  the one GNOME reads (measured 2026-12-15: Hyprland, then COSMIC on the same user manager, then
+  `ScreenReaderEnabled` true is written to `/ca/desrt/dconf/Writer/user`).
+- **COSMIC's switch does not reach GNOME or Hyprland.** With the launcher started in COSMIC, turning the reader off
+  writes COSMIC's database only, and the user's own database still says on (`checks.desktops-screen-reader-cosmic`).
+
+Fix (`nix/modules/desktop.nix`, the two session scripts in `nix/modules/screen-reader-session.nix`):
+
+- A drop-in gives orca.service an `ExecCondition=` (`rime-orca-condition`). The unit runs when
+  `XDG_CURRENT_DESKTOP` names GNOME, or when `RIME_SCREEN_READER` names a logind session that is active or online.
+  A session that logind says is closing, or that it has no such session for (`org.freedesktop.login1.NoSuchSession`),
+  skips it: inactive, `Result=exec-condition`, no restart. When logind gives no answer three times, the unit starts
+  (gdbus is given 5 s per call; with logind stopped in the VM each unanswered look took 9 to 10 s, and the reader
+  started 19 s after the first unanswered look was logged): a session that cannot be shown to have ended keeps the reader its user asked for, a crashed
+  reader's restart included. GNOME's enable keeps working in GNOME. In Hyprland, niri, Plasma and COSMIC a GNOME
+  enable starts nothing, and COSMIC runs one Orca.
+- `rime-screen-reader on` sets `RIME_SCREEN_READER` to its session's id (`XDG_SESSION_ID`, else the user manager's
+  `RIME_SESSION_ID`, else `none`). It then starts the unit and checks `is-active`, because a skipped start exits 0.
+  With `none` the unit is skipped and the switch runs orca directly, outside the unit: a reader with no restart,
+  which no session end stops. When the unit runs, the switch starts `rime-screen-reader-session.service`. That
+  service sleeps on an inotify watch of `/run/systemd/sessions` (the directory `sd_login_monitor(3)` watches;
+  logind moves a new file for the session into place at every state change, closing included, and deletes it when
+  the session goes) and asks logind for the session's state only when that session's file changes. While the
+  session lives it does not wake. Measured in the VM over 60 s with the reader on: 0 context switches and 0 µs of
+  CPU for the watcher and its inotifywait. The 2 s poll it replaces: 90 context switches of its shell and 458 ms of
+  CPU (`checks.desktops-screen-reader-gnome` and its `polling` mutant). When the session is closing or gone, it unsets
+  the variable and stops orca.service, unless a newer session has asked since. A look logind does not answer is
+  not an end: the reader stays, and the watcher looks again after 1, 2, 4 ... up to 60 s. If the watch itself cannot
+  be set up, the watcher exits and the reader stays on unwatched; the condition still skips a restart once the
+  session has ended. So a user manager that outlives the session (a second login of the user, logind's
+  `UserStopDelaySec`) carries no reader into the next desktop. `off` unsets the variable. When the unit is
+  `activating`, `reloading` or `auto-restart`, the switch does not start a second orca beside it.
+- **One reader per user.** orca.service is a unit of the user's systemd manager, which all of that user's
+  simultaneous sessions share. A reader Rime's switch started in one session is the reader of every session of that
+  user, and it stops when the session that asked for it ends, even while another of the user's sessions goes on.
+- `rime-screen-reader-links.service` (user, oneshot) runs when the user manager starts, which is at a login after
+  the user had no session. It is not every login. It removes a symlink named `orca.service` from
+  `~/.config/systemd/user` only when its target is `/nix/store/<hash>-orca-*/{share,lib}/systemd/user/orca.service`
+  and one of these holds:
+  - it is the top-level link that takes the place of the system's unit;
+  - its target is gone;
+  - it is a `.wants` link while `screen-reader-enabled` is not true in the user's own database;
+  - it is a `.wants` link to another Orca build than the one `/etc/systemd/user/orca.service` resolves to, so
+    GNOME's next enable links the current build.
+
+  Each removal goes to the journal with its reason (`journalctl --user -t rime-screen-reader-links`). Nothing else
+  is touched. It reads the user's own database (the
+  one GNOME reads), not a `DCONF_PROFILE` a COSMIC session left in the user manager.
+
+**A reader that starts by itself in Rime's own sessions has no supported way after this change.** Rime's switch
+lasts for the session it was pressed in. The next login starts without a reader until the switch is pressed again
+(Super+Alt+S, which runs `rime-screen-reader toggle`: Rime Shell binds it in Hyprland and niri, and labwc and the
+greeter bind it in their own configuration). GNOME's own switch lasts across logins, in GNOME only. Running the switch from a session's autostart would ask in that session's name, but no check covers
+it.
+
+Not fixed: a home whose own database says `screen-reader-enabled` true keeps the reader in GNOME. Rime cannot tell
+that apart from a user who switched it on, so the `.wants` link stays, and GNOME would recreate it anyway. To turn
+it off, use GNOME's switch (Settings, Accessibility), or run this once as that user:
+
+```
+gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled false
+```
+
+| Check | Proves | Mutant, which must fail it |
+|---|---|---|
+| `checks.desktops-screen-reader-gnome` | First logins to Hyprland and GNOME (fresh home, and after Hyprland): key unset, no orca, no links, no bus write turning it on. GNOME's switch: orca runs, both links appear. Next Hyprland login: no orca, unit skipped (`Result=exec-condition`), the top link removed and logged, the `.wants` link kept. After an Orca update (the `.wants` link names an older build): the next GNOME login removes it, GNOME starts orca and links the current build. Rime's switch in Hyprland, run with Hyprland's own environment (what Super+Alt+S gets): orca under orca.service, asked in the seat session's id. The watcher's wakeups over 60 s. logind frozen (SIGSTOP): orca killed comes back under the unit, the watcher keeps it, both log the unanswered look; after logind answers again the reader is still on. No session id (`none`): the unit is skipped and orca runs directly, outside it. The laptop's links with the reader off are removed with their reasons (one dangling, one live to the current build). Two decoys named `orca.service` stay: a user-written one, and one in a store path that is not Orca's. Every bus-write record has a positive control. | `no-condition` (unit runs anywhere), `no-repair` (no links unit), `polling` (the watcher as it was: `loginctl` every 2 s), `watcher-fails-closed` (an unanswered look taken for the end), `condition-fails-closed` (three unanswered looks taken for the end) |
+| `checks.desktops-screen-reader-cosmic` | The laptop's state planted (key on, both links): COSMIC runs one orca, the same process 10 s later, orca.service skipped with no restarts. COSMIC's switch stops it, and the key is off in COSMIC's database and still on in the user's. Then a user manager that outlives the session (`UserStopDelaySec=10min`), with the key on and GNOME's wants link: Rime's switch in Hyprland, run with Hyprland's own environment, the session ends, and orca stops with it and the variable goes. The COSMIC login on the same manager runs one orca, COSMIC's own, with orca.service not running, and a start asked in the dead session's name is skipped (`Result=exec-condition`). | `no-condition`; `unbound` (the condition takes any value of the variable); `no-watcher` (no session watcher) |
+| `checks.desktops-typing-{gnome,kde,cosmic}` | The first login has no screen reader: the key read through the session's profile, `ScreenReaderEnabled` false, no orca, no links. | (the suite's own) |
+| `checks.desktops-typing-gnome-screen-reader` | The laptop's state in GNOME: orca runs, and every printable key still reaches the app and the terminal. | none: a guard |
+
 ## 13. Settings piece: decisions taken while building
 
 Andre asked for no questions; each call below was made while building rime-shell `nix/settings-app` (ab8ca519) and
