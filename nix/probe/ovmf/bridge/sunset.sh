@@ -92,10 +92,30 @@ step_payload() {
       nix $nixflags build --max-jobs 2 --cores 6 --out-link pay-closure 'path:.#rime-bridge-payload-closure'
       nix $nixflags build --max-jobs 2 --cores 6 --out-link pay-tools 'path:.#rime-bridge-payload'
       top=\$(grep -m1 -E '^/nix/store/[0-9a-z]{32}-nixos-system-rime-plain-' pay-closure/store-paths)
-      echo toplevel: \$top
-      pay-tools/bin/rime-bridge-payload-build \$top \$(readlink -f pay-closure) /lab/payload
+      echo toplevel: \$top; echo \$top > /lab/toplevel
+      nix $nixflags path-info --json --json-format 1 -r \$top > /lab/path-info.json" 2>&1 | tee "$ART/payload-build.log"
+  [[ ${PIPESTATUS[0]} -eq 0 ]] || { echo "sunset: the payload build failed" >&2; exit 1; }
+  # A release payload is realised from the caches, never built (nix-release.yml), and the moved system's first
+  # `rime update` refuses an installed path whose narHash differs from the signed release (measured: a locally built
+  # X11-fonts). Every closure path the cache holds is re-substituted until none differs; the payload is packed after.
+  sudo -n chown "$(id -u):$(id -g)" "$LAB/path-info.json"
+  python3 "$RIG/cache-equal.py" "$LAB/path-info.json" https://cache.rimeos.com "$LAB/cache-differs" | tee -a "$ART/payload-build.log"
+  if [[ -s $LAB/cache-differs ]]; then
+    sudo -n podman run --rm $LIMITS --privileged --network=host --security-opt label=disable -v "$NIXLAB/nix:/nix" \
+      -v "$LAB:/lab" docker.io/nixos/nix:2.35.4 bash -c "set -euo pipefail
+        while read -r p; do echo repair: \$p; nix-store $(sed "s/--extra-experimental-features 'nix-command flakes' //" <<< "$nixflags") --repair-path \$p; done < /lab/cache-differs
+        nix $nixflags path-info --json --json-format 1 -r \$(cat /lab/toplevel) > /lab/path-info.json" 2>&1 \
+      | tee -a "$ART/payload-build.log"
+    [[ ${PIPESTATUS[0]} -eq 0 ]] || { echo "sunset: re-substituting from the cache failed" >&2; exit 1; }
+    sudo -n chown "$(id -u):$(id -g)" "$LAB/path-info.json"
+    python3 "$RIG/cache-equal.py" "$LAB/path-info.json" https://cache.rimeos.com "$LAB/cache-differs" | tee -a "$ART/payload-build.log"
+    [[ ! -s $LAB/cache-differs ]] || { echo "sunset: closure paths still differ from the cache" >&2; exit 1; }
+  fi
+  sudo -n podman run --rm $LIMITS --privileged --network=host --security-opt label=disable -v "$NIXLAB:/work" \
+    -v "$NIXLAB/nix:/nix" -v "$LAB:/lab" -w "/work/$copy" docker.io/nixos/nix:2.35.4 bash -c "set -euo pipefail
+      pay-tools/bin/rime-bridge-payload-build \$(cat /lab/toplevel) \$(readlink -f pay-closure) /lab/payload
       RIME_BRIDGE_PAYLOAD_KEY=\$(cat /lab/keys/payload-test.sec) pay-tools/bin/rime-bridge-payload-release /lab/keys/payload-test.pub /lab/payload
-      ls -l /lab/payload" 2>&1 | tee "$ART/payload-build.log"
+      ls -l /lab/payload" 2>&1 | tee -a "$ART/payload-build.log"
   [[ ${PIPESTATUS[0]} -eq 0 ]] || { echo "sunset: the payload build failed" >&2; exit 1; }
   sudo -n chown -R "$(id -u):$(id -g)" "$LAB/payload" "$LAB/keys"
   sudo -n rm -rf "${NIXLAB:?}/$copy"
