@@ -44,16 +44,24 @@ let
 
   # The Orca links GNOME's settings daemon leaves in a user's ~/.config/systemd/user (see services.orca below). Only a
   # symlink named orca.service whose target is an orca.service in an Orca store path is touched; every removal is
-  # logged with its target, which is all a link holds. Run at every login, as the user.
+  # logged with its target, which is all a link holds. Run when the user's systemd manager starts (a login after
+  # the user had no session), as the user.
   screenReaderLinks = pkgs.writeShellScript "rime-screen-reader-links" ''
     set -u
     dir="''${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
     [ -d "$dir" ] || exit 0
-    # The reader is on for this user: GNOME's switch, COSMIC's and Settings all keep it in this key.
+    # GNOME's switch keeps the reader's state in this key, in the user's own dconf database, and that database is
+    # the one GNOME's settings daemon reads when it enables orca.service. COSMIC keeps its own state in a database
+    # of its own (start-cosmic's DCONF_PROFILE puts "cosmic" first), so a DCONF_PROFILE a COSMIC session left in
+    # the user manager is ignored here.
     wanted=no
-    [ "$(${pkgs.dconf}/bin/dconf read /org/gnome/desktop/a11y/applications/screen-reader-enabled 2>/dev/null)" = true ] \
-      && wanted=yes
-    store='^/nix/store/[0-9a-z]{32}-orca-[^/]+/(share|lib)/systemd/user/orca\.service$'
+    [ "$(${pkgs.coreutils}/bin/env -u DCONF_PROFILE ${pkgs.dconf}/bin/dconf read \
+          /org/gnome/desktop/a11y/applications/screen-reader-enabled 2>/dev/null)" = true ] && wanted=yes
+    store='^(/nix/store/[0-9a-z]{32}-orca-[^/]+)/(share|lib)/systemd/user/orca\.service$'
+    # The Orca this system runs. A link to another build is from before an update; GNOME's enable (no force)
+    # cannot replace it ("File exists") and leaves it, pinning that build until it is collected.
+    current=""
+    [[ $(${pkgs.coreutils}/bin/readlink -f /etc/systemd/user/orca.service) =~ $store ]] && current=''${BASH_REMATCH[1]}
     for link in "$dir/orca.service" "$dir"/*.wants/orca.service; do
       [ -L "$link" ] || continue
       target=$(${pkgs.coreutils}/bin/readlink -- "$link") || continue
@@ -66,6 +74,8 @@ let
         why="its target is gone"
       elif [ "$wanted" = no ]; then
         why="the screen reader is off (screen-reader-enabled is not true)"
+      elif [ -n "$current" ] && [ "''${BASH_REMATCH[1]}" != "$current" ]; then
+        why="it names another Orca build than the system's ($current); GNOME enables the current one again"
       else
         continue
       fi
@@ -713,11 +723,13 @@ in
         overrideStrategy = "asDropin";
         unitConfig.ConditionEnvironment = [ "|XDG_CURRENT_DESKTOP=GNOME" "|RIME_SCREEN_READER=1" ];
       };
-      # The links that enable leaves behind, removed at every login: the one that replaces the system's orca.service
-      # with one build of it (a garbage collection breaks it), and the wants link unless the user has the reader on.
+      # The links that enable leaves behind, removed when the user manager starts: the one that replaces the
+      # system's orca.service with one build of it (a garbage collection breaks it), a wants link to another Orca
+      # build than the system's, and the wants link unless the user has the reader on.
       systemd.user.services.rime-screen-reader-links = {
         description = "Remove the Orca links GNOME left in the user's systemd configuration";
         wantedBy = [ "default.target" ];
+        before = [ "orca.service" ];
         unitConfig.ConditionUser = "!@system";
         serviceConfig = {
           Type = "oneshot";
