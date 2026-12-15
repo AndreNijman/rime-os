@@ -3600,23 +3600,23 @@ RUN set -eux; \
           /usr/share/wayland-sessions/labwc.desktop \
           /usr/share/wayland-sessions/hyprland-uwsm.desktop; \
     [ -f /usr/share/wayland-sessions/hyprland.desktop ] || \
-      printf '[Desktop Entry]\nName=Rime Tiling\nComment=Windows tile themselves and reflow as you open and close them (Hyprland)\nExec=Hyprland\nType=Application\nDesktopNames=Hyprland\n' \
+      printf '[Desktop Entry]\nName=Hyprland\nComment=Windows tile themselves and reflow as you open and close them\nExec=Hyprland\nType=Application\nDesktopNames=Hyprland\n' \
         > /usr/share/wayland-sessions/hyprland.desktop; \
     # THE SESSION PICKER SHOWS `Name=`, AND THIS ENTRY COMES FROM THE HYPRLAND
     # PACKAGE, so it is the one session whose wording this repo cannot decide in
-    # a file it owns. rime-labwc.desktop and niri.desktop carry product names of
-    # their own (Rime Floating, Rime Scrolling); without this line the carousel
-    # would read "Rime Floating / Rime Scrolling / Hyprland" and the odd one out
-    # would be the DEFAULT session. Renaming is safe because everything that
-    # depends on this entry depends on its ID or DesktopNames, never on Name:
-    # rime-greet's defaultSession is the literal "hyprland" (the file stem),
-    # /var/lib/rime-greet/last-session stores the stem, and rime-session-select
-    # validates against the stem.
-    sed -i 's/^Name=.*/Name=Rime Tiling/' /usr/share/wayland-sessions/hyprland.desktop; \
-    # The directory-wide sweep that this rename exists to satisfy lives in
+    # a file it owns. The picker shows each desktop under its project's own name
+    # (Hyprland, niri, labwc). Upstream's entry already says "Hyprland"; the line
+    # pins it, so a package that renamed its entry could not change what the
+    # picker says. Until 2026-12 it renamed the entry "Rime Tiling". The name is
+    # free to change because everything that depends on this entry depends on
+    # its ID or DesktopNames, never on Name: rime-greet's defaultSession is the
+    # literal "hyprland" (the file stem), /var/lib/rime-greet/last-session stores
+    # the stem, and rime-session-select validates against the stem.
+    sed -i 's/^Name=.*/Name=Hyprland/' /usr/share/wayland-sessions/hyprland.desktop; \
+    # The directory-wide sweep for the retired wording lives in
     # Containerfile.rime, at the one point in the build where every session
     # entry is present (rime-labwc lands below, rime-gaming a tier up).
-    grep -q '^Name=Rime Tiling$' /usr/share/wayland-sessions/hyprland.desktop
+    grep -q '^Name=Hyprland$' /usr/share/wayland-sessions/hyprland.desktop
 
 # labwc as a THIRD user session, offered alongside Hyprland and niri.
 #
@@ -3838,7 +3838,7 @@ RUN set -eux; \
     test -s /usr/share/rime/labwc/menu.xml; \
     # `qs` is what `rime shell` actually calls; without it the wrapper is inert.
     command -v qs >/dev/null; \
-    # ── Rime Floating window chrome ─────────────────────────────────────────
+    # ── labwc session window chrome ─────────────────────────────────────────
     # labwc IGNORES an unrecognised theme key in silence, so a typo does not
     # break a session, it just leaves that element on the built-in grey — the
     # Openbox-fallback look this theme exists to remove. Assert the shape here
@@ -3859,7 +3859,7 @@ RUN set -eux; \
     grep -qE '<cornerRadius>1[0-2]</cornerRadius>' /usr/share/rime/labwc/rc.xml; \
     grep -q '<dropShadows>yes</dropShadows>' /usr/share/rime/labwc/rc.xml; \
     grep -q 'style="thumbnail"' /usr/share/rime/labwc/rc.xml; \
-    echo "Rime Floating: chrome theme, proportional font and thumbnail switcher verified"
+    echo "labwc session: chrome theme, proportional font and thumbnail switcher verified"
 
 # ── Rime Safe Graphics: the recovery session (roadmap P2-018) ───────────────
 # A second labwc session with a BAKED config directory. `labwc -C` is what

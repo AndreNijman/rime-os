@@ -45,9 +45,9 @@ turn to make a coat, a ring and a core, in the accent colour (Rime Blue,
 
 ## The desktop
 
-You log in to Hyprland running Rime Shell. The login screen also offers niri
-(**Rime Scrolling**), labwc (**Rime Floating**) and **Rime Safe Graphics**;
-**Rime Gaming Mode** appears once you install gamescope.
+You log in to Hyprland running Rime Shell. The login screen also offers
+**niri**, **labwc** and **Rime Safe Graphics**; **Rime Gaming Mode** appears
+once you install gamescope.
 
 - **Rime Shell** is the redesigned shell from rime-shell's `main` branch. Its
   panels open and close on springs, and the Reduce Motion setting removes the

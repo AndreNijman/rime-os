@@ -141,15 +141,16 @@ session to `last-session` (see **Recovery preselection**). The greeter
 tolerates an unwritable state dir without a message.
 
 The greeter prints `Name` verbatim, so the entries set the wording, not this
-file. The image ships five: **Rime Tiling** (Hyprland), **Rime Floating**
-(labwc), **Rime Scrolling** (niri), **Rime Safe Graphics** and **Rime Gaming
-Mode**. Gaming Mode's `TryExec` is gamescope, so the picker offers it only on a
-machine where gamescope is installed. Each entry keeps the compositor's own
-name in `DesktopNames` (and, for the three desktops, in `Comment`), and its
-file name is the id that
-`rime-session-select` and `last-session` store; the portals config keys off
-`DesktopNames`. `tests/test-rime-greet-sessions.sh` runs this enumeration and
-fails if a compositor's name reaches the picker.
+file. The image ships five: **Hyprland**, **niri**, **labwc**, **Rime Safe
+Graphics** and **Rime Gaming Mode**. The three desktops carry their projects'
+own names, spelled as each project spells them; until 2026-12 they were "Rime
+Tiling", "Rime Scrolling" and "Rime Floating". Gaming Mode's `TryExec` is
+gamescope, so the picker offers it only on a machine where gamescope is
+installed. Each entry's file name is the id that `rime-session-select` and
+`last-session` store, and it did not change with the wording, so a machine that
+remembered a session before the rename still gets it; the portals config keys
+off `DesktopNames`. `tests/test-rime-greet-sessions.sh` runs this enumeration
+and fails if a retired style name reaches the picker.
 
 ### Recovery preselection
 

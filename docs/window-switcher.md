@@ -3,7 +3,7 @@
 Two shortcuts follow one rule: **after the keyboard moves focus, the pointer
 goes with it.**
 
-| | Hyprland (Rime Tiling) | labwc (Rime Floating) | niri (Rime Scrolling) |
+| | Hyprland | labwc | niri |
 |---|---|---|---|
 | `SUPER`+arrow | moves focus, cursor warps into the window | moves the window to that edge, cursor warps with it | moves focus along the scroll |
 | `ALT`+`Tab` | Rime Shell switcher | labwc's thumbnail switcher, all desktops | niri's recent-windows switcher |
@@ -159,7 +159,7 @@ action should fire when the modifier is used **without** another key". Holding
 an `Alt_L onRelease` binding zero times; pressing and releasing `ALT` with no
 `Tab` fires it. That is the documented design, and it rules out a shell-drawn
 hold-and-release switcher on labwc. labwc's own switcher does the job well, so
-the Floating session keeps it, with `<action name="NextWindow" workspace="all"/>`
+the labwc session keeps it, with `<action name="NextWindow" workspace="all"/>`
 covering "all windows including other workspaces" for that session.
 
 **labwc's switcher does not warp the pointer.** With
@@ -174,7 +174,7 @@ cycle starts. Rime leaves it undone and records it here.
 
 **niri** 26.04 ships `recent-windows`: hold-and-release, MRU ordering, live
 previews. niri has no key-release binding for the shell's switcher to borrow
-either, so the Scrolling session keeps niri's switcher. Rime Shell writes the
+either, so the niri session keeps niri's switcher. Rime Shell writes the
 two binds into `RimeShellKeybinds.kdl` instead of inheriting them, for the same
 reason the Hyprland seed spells out `cursor { no_warps = false }` although it
 is upstream's default: this is Rime's `ALT`+`Tab`, and a later niri release

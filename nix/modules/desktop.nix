@@ -90,9 +90,10 @@ let
   '';
 
   # ── The session list ─────────────────────────────────────────────────────────────────────────────
-  # bootc keeps only Rime's own entries (Containerfile.base:3147-3237): Hyprland's renamed "Rime Tiling",
-  # niri "Rime Scrolling", labwc "Rime Floating", "Rime Safe Graphics". sway/labwc/hyprland-uwsm stock
-  # entries are not offered. Gaming Mode comes from the gaming area through rime.desktop.extraSessions.
+  # bootc keeps only Rime's own entries (Containerfile.base:3147-3237), each under its project's own name:
+  # "Hyprland", "niri", "labwc", plus "Rime Safe Graphics" (until 2026-12 the first three were "Rime Tiling",
+  # "Rime Scrolling", "Rime Floating"; the ids, which last-session remembers, did not change). sway/labwc/
+  # hyprland-uwsm stock entries are not offered. Gaming Mode comes from the gaming area through rime.desktop.extraSessions.
   # Rime's session-only environment, set by each of Rime's sessions (D7: not global, so GNOME, Plasma and COSMIC never
   # see it). The compositor and everything it starts (the Shell, apps from the launcher) inherit it.
   # The Exec line must stay ONE word: greetd runs a session as `/bin/sh -c "exec <argv joined by spaces>"` and
@@ -117,8 +118,8 @@ let
       mkdir -p $d
       cat > $d/hyprland.desktop <<EOF
       [Desktop Entry]
-      Name=Rime Tiling
-      Comment=Windows tile themselves and reflow as you open and close them (Hyprland)
+      Name=Hyprland
+      Comment=Windows tile themselves and reflow as you open and close them
       Exec=${hyprlandSession}
       Type=Application
       DesktopNames=Hyprland
@@ -137,8 +138,10 @@ let
       grep -qx 'Exec=${safeGraphicsSession}' $d/rime-safe-graphics.desktop
       # One word per Exec (see rimeSessionWrapper).
       if grep -E '^Exec=.*[[:space:]]' $d/*.desktop; then exit 1; fi
-      # Session names are product names (tests/test-rime-greet-sessions.sh rule).
-      if grep -iE '^Name=.*(hyprland|labwc|niri|sway)' $d/*.desktop; then exit 1; fi
+      # Each session under its project's name (tests/test-rime-greet-sessions.sh), never a retired style name.
+      [ "$(sed -n 's/^Name=//p' $d/hyprland.desktop $d/niri.desktop $d/rime-labwc.desktop $d/rime-safe-graphics.desktop)" \
+        = "$(printf 'Hyprland\nniri\nlabwc\nRime Safe Graphics')" ]
+      if grep -iE '^Name=Rime (Tiling|Scrolling|Floating)' $d/*.desktop; then exit 1; fi
     '';
 
   # ── rime-greet: Rime's Quickshell greeter (files/desktop/rime-greet) ────────────────────────────
@@ -499,7 +502,7 @@ in
         "${config.services.displayManager.sessionData.desktops}/share/wayland-sessions";
 
       programs.hyprland.enable = true; # 0.57 + xdg-desktop-portal-hyprland
-      # Rime Tiling execs start-hyprland directly, as bootc does, and never goes through UWSM. The option
+      # The Hyprland session execs start-hyprland directly, as bootc does, and never goes through UWSM. The option
       # stays at the package's own default (true) only because false is a different derivation: Hyprland
       # would be rebuilt from source instead of coming from the binary cache.
       programs.hyprland.withUWSM = true;

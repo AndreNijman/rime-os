@@ -1,4 +1,4 @@
-# Verifying Rime Floating (labwc)
+# Verifying the labwc session
 
 The roadmap's labwc test matrix, split into what a script can check and what
 needs a person.
@@ -35,8 +35,8 @@ you have not walked a checklist, treat it as unwalked.
 ## Screen sharing and portals
 
 The automated test proves the config names installed backends. It cannot prove
-that a video call gets a picture. Log into **Rime Floating** (the session
-picker's name for labwc) and check:
+that a video call gets a picture. Log into **labwc** (the session picker's
+name for it until 2026-12 was "Rime Floating") and check:
 
 - [ ] **Firefox:** screen share in a Jitsi/Meet call. Whole screen, then a
       single window.

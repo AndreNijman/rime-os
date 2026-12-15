@@ -39,6 +39,20 @@ let
       grep -qx 'DesktopNames=COSMIC' $out/share/wayland-sessions/cosmic.desktop
     '';
 
+  # Plasma's session file under the name the login screen shows, "KDE Plasma" (Plasma ships "Plasma (Wayland)"), and
+  # without the translations of that wording (Name[xx]=); everything else in it as Plasma ships it.
+  plasmaSession =
+    pkgs:
+    pkgs.runCommand "rime-plasma-session" { passthru.providedSessions = [ "plasma" ]; } ''
+      src=${pkgs.kdePackages.plasma-workspace.sessions}/share/wayland-sessions/plasma.desktop
+      [ "$(grep -c '^Name=' $src)" = 1 ]
+      mkdir -p $out/share/wayland-sessions
+      sed -e 's/^Name=.*/Name=KDE Plasma/' -e '/^Name\[/d' $src > $out/share/wayland-sessions/plasma.desktop
+      grep -qx 'Name=KDE Plasma' $out/share/wayland-sessions/plasma.desktop
+      grep -qx 'DesktopNames=KDE' $out/share/wayland-sessions/plasma.desktop
+      grep -q '^Exec=.*/bin/startplasma-wayland$' $out/share/wayland-sessions/plasma.desktop
+    '';
+
   # Rime's wallpaper, the one Rime Shell and the greeter show (desktop.nix installs it with rime.desktop). There is one
   # image, so a desktop's light and dark defaults both name it.
   wallpaper = "/run/current-system/sw/share/backgrounds/rime/default.jpg";
@@ -102,7 +116,7 @@ in
     title = "KDE Plasma";
     summary = "the KDE Plasma 6 desktop, at the login screen beside Rime's sessions";
     aliases = [ "plasma" ];
-    sessions = pkgs: [ pkgs.kdePackages.plasma-workspace.sessions ];
+    sessions = pkgs: [ (plasmaSession pkgs) ];
     sessionIds = [ "plasma" ];
     desktopNames = [ "KDE" ];
     delta = 2424402376;

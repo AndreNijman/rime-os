@@ -45,7 +45,7 @@ Window {
         property bool   hasError:  false
         property string errorText: ""
 
-        property var sessions: [ { id: "rime-hyprland", name: "Rime Tiling", exec: "x" } ]
+        property var sessions: [ { id: "rime-hyprland", name: "Hyprland", exec: "x" } ]
         property int  sessionIndex: 0
         readonly property string sessionName: sessions[sessionIndex].name
 

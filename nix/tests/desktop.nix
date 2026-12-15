@@ -86,11 +86,11 @@ let
           machine.succeed("test \"$(readlink /usr/bin/flatpak)\" = /run/current-system/sw/bin/flatpak")
           machine.succeed("/usr/bin/flatpak --version | grep -E '^Flatpak [0-9]'")
 
-      with subtest("sessions: only Rime's, under their product names"):
+      with subtest("sessions: only Rime's, under their projects' names"):
           out = machine.succeed("grep -h '^Name=' /etc/rime/wayland-sessions/*.desktop | sort")
           print(out)
           names = sorted(l.strip() for l in out.strip().splitlines())
-          assert names == ["Name=Rime Floating", "Name=Rime Safe Graphics", "Name=Rime Scrolling", "Name=Rime Tiling"], names
+          assert names == ["Name=Hyprland", "Name=Rime Safe Graphics", "Name=labwc", "Name=niri"], names
           # One word per Exec: greetd joins rime-greet's `sh -lc <Exec>` with spaces, so `sh -lc` would run only the
           # first word of a longer one. Rime's environment comes from the session's wrapper.
           machine.fail("grep -E '^Exec=.*[[:space:]]' /etc/rime/wayland-sessions/*.desktop")

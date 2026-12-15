@@ -1,10 +1,11 @@
 [Desktop Entry]
-Name=Rime Scrolling
-Comment=Windows sit side by side in one endless strip you scroll (niri)
-# See rime-labwc.desktop for why `Name=` is a product name here. ROADMAP.md:91
-# calls this presentation "a niri scrolling workstation". `DesktopNames=niri`
-# below is an id, is what niri-portals.conf keys off, and is asserted by CI —
-# it must not be renamed with this line.
+Name=niri
+Comment=Windows sit side by side in one endless strip you scroll
+# `Name=` is the project's own name, spelled the way niri spells it, and the
+# login screen shows it verbatim. Until 2026-12 this read "Rime Scrolling";
+# only the wording changed. The file name
+# (the session id a machine's last-session remembers) and `DesktopNames=niri`
+# (an id niri-portals.conf keys off, asserted by CI) did not.
 # `niri --session` also imports the environment into the systemd user manager
 # and D-Bus (the supported way to start a niri session), matching how the
 # greeter execs it: rime-greet runs the Exec line via `sh -lc "<Exec>"`.
