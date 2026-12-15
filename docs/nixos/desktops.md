@@ -897,6 +897,71 @@ scale snap is Hyprland-only, pgrep is per user, write failures are refusals, the
 the window helpers and rime-live-session speak `hl.dsp`, `session.lua` names the Adwaita cursor theme, and saved
 keybind combos must be key names. 19 rime-os mutants, all FAIL (`artifacts/hypr-lua/review-fixes/os-mutants/`).
 
+### 12.12 Typing and the default wallpaper in GNOME, Plasma and COSMIC (branch `fix/gnome-keyboard-and-wallpaper`)
+
+Reported on release 2026.12.15.5: in GNOME "only a few keys work", and GNOME's wallpaper was not Rime's. The laptop
+was not reachable; everything below was measured in VMs built from the shipped profile (`nix/hosts/profile.nix`)
+with the variant's features, logged in through rime-greet with a typed password.
+
+**What was found.**
+
+- **fcitx5's panel was never drawn in GNOME.** GNOME Shell sends every key to fcitx5 (it owns `org.freedesktop.IBus`
+  through its IBus frontend), and GNOME shows fcitx5's candidate and mode windows only through the kimpanel extension.
+  Rime installed `pkgs.gnomeExtensions.kimpanel`, which is the newest build across GNOME 49-51: kimpanel 94, whose
+  `shell-version` is 51 only. GNOME 50 refused it (`gnome-extensions info kimpanel@kde.org`: `State: OUT OF DATE`) and
+  nothing owned `org.kde.impanel`, so with Pinyin on the letters went into a composition whose candidates were never
+  shown. Hyprland is not affected: there fcitx5 draws its own panel. Fixed by taking kimpanel from the set built for
+  the running shell's major version (`gnome50Extensions."kimpanel@kde.org"`, 92); evaluation fails if nixpkgs has
+  none. With it, kimpanel is ACTIVE, GNOME Shell owns `org.kde.impanel`, and "nihao" then Space commits 你好 with the
+  candidate window on screen. Typing the whole printable ASCII set with Pinyin on gives the same result with and
+  without the fix (`bXc！“#$%&‘（）*+，-。/0123456789：<=>?@ABCDEFGHIJKLMNOPQRSTUVWXY`, 63 of 153 key presses reach
+  the window, Enter does not): that is Pinyin composing the lowercase letters, not the panel.
+- **With fcitx5's default group (keyboard-us) and the US layout, every key arrives** in GNOME, Plasma and COSMIC, on
+  Wayland and through Xwayland, before and after the fix: the GTK 4 field holds exactly `bXc` plus all 95 printable
+  characters and Enter activates it. `localectl`: layout `us`, model `pc104`, options `terminate:ctrl_alt_bksp`;
+  `org.gnome.desktop.input-sources sources` `[('xkb', 'us')]`, `xkb-options` the GNOME default; every
+  `org.gnome.desktop.a11y.keyboard` feature off; no remapper runs and no Hyprland-session program starts in GNOME;
+  nothing in Rime seeds a per-user fcitx5 profile. So "only a few keys work" is **not reproduced**: the panel fix is a
+  real defect found on the way, not a proven cause. Not covered: a real laptop keyboard, and a home directory that
+  was used by a Hyprland session first.
+- **GNOME's wallpaper** was nixpkgs': its GNOME module installs `zz-nixos-defaults.gschema.override`, which sets
+  `picture-uri` to the NixOS "simple blue" artwork and `picture-uri-dark` and the screensaver's `picture-uri` to
+  "simple dark gray". Rime's system dconf database now sets all three to
+  `file:///run/current-system/sw/share/backgrounds/rime/default.jpg` (one image, so light and dark name the same
+  file). It is a default, not a lock: the user's dconf database comes first, so a wallpaper set in Settings wins, and
+  `gsettings reset` brings Rime's back (both asserted).
+- **COSMIC's wallpaper** was the nebula compiled into cosmic-bg. cosmic-bg's own system default
+  (`share/cosmic/com.system76.CosmicBackground/v1/all`) says `filter_by_theme: #true`, which cosmic-bg does not parse,
+  so in cosmic-bg 1.11.0 its system default does not apply (measured: the same entry in the user's config with `true` shows Rime's
+  wallpaper, with `#true` the nebula). Rime now ships that entry whole, naming Rime's wallpaper, ahead of cosmic-bg's.
+- **Plasma's wallpaper is not changed** (Plasma's own default image). Its default comes from the look-and-feel
+  package (Breeze), so changing it means a Rime look-and-feel or a `plasma-org.kde.plasma.desktop-appletsrc` seeded
+  per user; not done here.
+- **Not a keyboard fault, found on the way:** in GNOME Console in the VM, the terminal greeting's queries
+  (`rime-term-graphics`: CSI 14 t and DA1) were answered after its 35 ms deadline, and the replies
+  (`480;720t61;1;21;22;28c`) sat in the first prompt's input line, in front of whatever was typed first. Not fixed
+  here; the test sends an empty Enter first.
+
+**Why `desktops-install` did not catch it.** It logs in to each desktop and checks processes, the environment and
+the secrets owner; nothing was ever typed into an application, and nothing switched fcitx5 to an engine that uses
+its panel.
+
+**Checks** (`nix/tests/desktops-typing.nix`): `desktops-typing-{gnome,gnome-gaming,kde,cosmic}` type
+"abc", Left, Left, Backspace, Right, "X", End, every printable ASCII character and Enter into a GTK 4 field on Wayland
+and through Xwayland, and a command into the desktop's terminal; the log names every character that did not arrive and
+every key press the window saw. GNOME also asserts kimpanel and `rime@rimeos.org` ACTIVE and `org.kde.impanel` owned
+by GNOME Shell, the Pinyin round, and the three wallpaper keys; GNOME and COSMIC compare a strip of the screenshot
+with the wallpaper scaled to the screen. GNOME closes its overview with Escape first: at login the overview has the
+keyboard and a window started from outside the shell does not take it.
+
+| Mutant | Fails at |
+|---|---|
+| gnome `kimpanel-latest` (`pkgs.gnomeExtensions.kimpanel` again) | kimpanel `State: OUT OF DATE` |
+| gnome `nixos-wallpaper` (nixpkgs' artwork ahead of Rime's database) | `picture-uri` is nix-wallpaper-simple-blue.png |
+| gnome `slow-keys` (Slow Keys on in a database ahead of Rime's) | the first round, before typing: Escape no longer closes the overview |
+| kde `slow-keys` (`/etc/xdg/kaccessrc` SlowKeys) | the GTK 4 field gets nothing (0 key presses) |
+| cosmic `cosmic-wallpaper` (cosmic-bg's own default ahead of Rime's) | the screen shows the nebula |
+
 ## 13. Settings piece: decisions taken while building
 
 Andre asked for no questions; each call below was made while building rime-shell `nix/settings-app` (ab8ca519) and
