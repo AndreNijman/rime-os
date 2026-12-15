@@ -32,6 +32,17 @@
 #                 the splash without --retain-splash after RIME_HANDOVER_WAIT
 #                 seconds (default 20), so the text console, and what went
 #                 wrong, is on the screen.
+#                 After a quit that kept the last frame, the kernel's own
+#                 framebuffer (/dev/fbN, its fbdev emulation) is cleared. The
+#                 kernel puts that buffer back on the screen whenever a
+#                 compositor exits and none holds the display: at a logout, a
+#                 greeter restart, the login screen handing over to a desktop.
+#                 plymouthd draws its splash into it as well on a boot where the
+#                 framebuffer device's udev event reaches it before it has the
+#                 GPU's card open (ply-device-manager.c, fb_device_has_drm_device:
+#                 timing, so some boots and not others), and that frame then
+#                 came back for a second at each of those moments. The login
+#                 screen holds the display by then, so the clearing is not seen.
 #    forget USER  greetd's ExecStartPre: removes a marker an earlier login
 #                 screen left in USER's runtime directory (one survives a greetd
 #                 restart while logind keeps that directory), so the only marker
@@ -54,11 +65,13 @@ set -u
 # it point root's kill at any process. PAM_TYPE is always set by pam_exec, and the caller can add to the environment
 # but cannot remove it.
 if [ -n "${PAM_TYPE:-}" ] || [ "$(id -u)" = 0 ]; then
-    unset RIME_PLYMOUTH_PIDFILE RIME_USER_RUNTIME RIME_PROC RIME_HANDOVER_WAIT
+    unset RIME_PLYMOUTH_PIDFILE RIME_USER_RUNTIME RIME_PROC RIME_HANDOVER_WAIT RIME_SYS_GRAPHICS RIME_DEV
 fi
 PIDFILE="${RIME_PLYMOUTH_PIDFILE:-/run/plymouth/pid}"
 RUNDIR="${RIME_USER_RUNTIME:-/run/user}"
 PROC="${RIME_PROC:-/proc}"
+SYSFB="${RIME_SYS_GRAPHICS:-/sys/class/graphics}"
+DEV="${RIME_DEV:-/dev}"
 WAIT="${RIME_HANDOVER_WAIT:-20}"
 case "$WAIT" in ''|*[!0-9]*) WAIT=20 ;; esac
 
@@ -100,6 +113,26 @@ ask() {  # $@ = plymouth's arguments; bounded. Returns 0 answered, 1 not answere
 }
 splash_pid() { splash_id >/dev/null; }
 
+# Zero every fbdev framebuffer, all of its rows (stride x virtual height: the buffer's size). Only once a compositor
+# holds the display: a framebuffer on the screen would go black.
+clear_console_framebuffers() {
+    for d in "$SYSFB"/fb[0-9]*; do
+        [ -e "$d/stride" ] || continue
+        n="${d##*/}"
+        stride="$(cat "$d/stride" 2>/dev/null)"
+        size="$(cat "$d/virtual_size" 2>/dev/null)"
+        rows="${size#*,}"
+        case "$stride" in ''|*[!0-9]*) stride="" ;; esac
+        case "$rows" in ''|*[!0-9]*) rows="" ;; esac
+        if [ -z "$stride" ] || [ -z "$rows" ] || [ "$stride" = 0 ] || [ "$rows" = 0 ]; then
+            log "/dev/$n: no size to clear (stride '$stride', virtual size '$size'); left as it is"
+            continue
+        fi
+        dd if=/dev/zero of="$DEV/$n" bs="$stride" count="$rows" conv=notrunc status=none 2>/dev/null \
+            || log "/dev/$n could not be cleared; the splash's frame may show when a compositor exits"
+    done
+}
+
 case "${1:-}" in
     deactivate)
         greeter="${2:-}"
@@ -127,7 +160,10 @@ case "${1:-}" in
             done
         fi
         if [ -n "$drawn" ]; then
-            ask quit --retain-splash && log "the login screen has drawn; the splash ended, keeping its last frame"
+            if ask quit --retain-splash; then
+                log "the login screen has drawn; the splash ended, keeping its last frame"
+                clear_console_framebuffers
+            fi
         else
             log "the login screen did not draw within ${WAIT} s; ending the splash without keeping its last frame"
             ask quit

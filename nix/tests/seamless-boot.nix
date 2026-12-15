@@ -21,10 +21,17 @@
 #                     (--retain-splash) after the greeter said it had drawn (rime-plymouth-handover's kernel log lines),
 #                     which it says only once it has put a frame out: the shipped greeter, started again under a
 #                     headless sway, writes no marker with no output and writes it with one.
+#                   - once plymouthd has quit keeping its frame, the kernel's console framebuffer (/dev/fb0, its fbdev
+#                     emulation) holds nothing. The kernel shows that buffer whenever a compositor exits and none
+#                     holds the display (a logout, a greeter restart), and plymouthd draws its splash into it on a boot
+#                     where /dev/fb0's udev event reaches it before it has the GPU's card open: then the boot splash
+#                     came back between two login screens. rime-test-console-frame puts something there on every
+#                     boot, so this does not depend on that race.
 #                 Then, with the splash's picture made unreadable (its links pointed at nothing, as a link left by
-#                 another generation would be), greetd is restarted: the login screen starts as it did before the
-#                 splash was carried over, black from the compositor and then the login screen at full brightness,
-#                 with no splash and no fade in between.
+#                 another generation would be), greetd is restarted: between the old login screen and the new one the
+#                 screen is black (what the console framebuffer holds), and the login screen starts as it did before
+#                 the splash was carried over, black from the compositor and then the login screen at full
+#                 brightness, with no splash and no fade in between.
 # seamless-boot-luks  An encrypted volume the initrd must open. The passphrase prompt is on the screen within 3 s of
 #                 plymouthd starting (on simpledrm: no GPU driver in the initrd), and the passphrase typed at it opens
 #                 the volume. Before UseSimpledrm, plymouthd ignored simpledrm for its DeviceTimeout (8 s) and the
@@ -39,6 +46,7 @@
 #   early-drawn    the greeter says it has drawn when its client has loaded, frame or not (seamless-boot)
 #   ungated-overlay  the login screen covers itself with black and fades in although the splash's picture did not
 #                  load                                                                   (seamless-boot)
+#   keeps-console-frame  the handover leaves the console framebuffer as plymouthd left it (seamless-boot)
 #   agent-outside-initrd  plymouth built against pkgs.systemd: no agent answers the prompt (seamless-boot-luks)
 { pkgs, self }:
 
@@ -102,6 +110,20 @@ let
         })
       ];
     };
+    # the handover without its last step: what the console framebuffer holds stays there
+    keeps-console-frame = { lib, ... }: {
+      nixpkgs.overlays = lib.mkAfter [
+        (_: prev: {
+          rime = prev.rime // {
+            rime-libexec = prev.runCommand "rime-libexec-keeps-console-frame" { } ''
+              cp -r ${prev.rime.rime-libexec} $out; chmod -R u+w $out
+              substituteInPlace $out/libexec/rime-plymouth-handover \
+                --replace-fail '                clear_console_framebuffers' '                :'
+            '';
+          };
+        })
+      ];
+    };
     # plymouth built against pkgs.systemd again (as before the fix): its password agent unit names a binary the
     # initrd does not carry.
     agent-outside-initrd = { lib, pkgs, ... }: {
@@ -129,6 +151,27 @@ let
       QT_QUICK_BACKEND = "software";
     };
     systemd.services.rime-flathub-setup.enable = lib.mkForce false;
+    # What plymouthd leaves in the kernel's console framebuffer on a boot where it opened /dev/fb0 (its frame-buffer
+    # renderer, beside its DRM one: ply-device-manager.c takes the fb device when its udev event arrives before plymouthd
+    # has the card open). Traced here with a kprobe on fb_open: plymouthd opened and mapped /dev/fb0 0.25 s after bochs
+    # registered on a boot that then showed the splash between two login screens, and did not open it on three boots
+    # that showed black there. Written on every boot, before greetd, so the checks do not depend on that race: a white
+    # band across 10-20 % of the height (the sampler's "text").
+    systemd.services.rime-test-console-frame = {
+      wantedBy = [ "greetd.service" ];
+      before = [ "greetd.service" ];
+      serviceConfig = { Type = "oneshot"; RemainAfterExit = true; };
+      path = [ pkgs.coreutils ];
+      script = ''
+        f=/sys/class/graphics/fb0
+        for _ in $(seq 100); do [ "$(cat $f/name 2>/dev/null)" = bochs-drmdrmfb ] && break; sleep 0.1; done
+        [ "$(cat $f/name)" = bochs-drmdrmfb ]
+        stride=$(cat $f/stride); rows=$(cut -d, -f2 $f/virtual_size)
+        head -c $(( stride * (rows / 10) )) /dev/zero | tr '\0' '\377' \
+          | dd of=/dev/fb0 bs="$stride" seek=$(( rows / 10 )) conv=notrunc status=none
+        echo "wrote $(( rows / 10 )) rows into the console framebuffer"
+      '';
+    };
     # What happened around the handover, on the guest's clock (the test prints it next to the screen samples).
     environment.systemPackages = [
       (pkgs.writeShellScriptBin "rime-test-handover-events" ''
@@ -336,7 +379,15 @@ let
           assert "the splash ended, keeping its last frame" in hl, "plymouthd did not quit with --retain-splash"
           machine.succeed("test \"$(cat /sys/class/tty/tty0/active)\" = tty1")
 
-      with subtest("without a picture that loads, the login screen starts as before: no splash, no fade"):
+      with subtest("the kernel's console framebuffer holds nothing of the splash once it has ended"):
+          # rime-test-console-frame put a band there before greetd started (as plymouthd draws its splash there on
+          # some boots); the handover cleared it after plymouthd quit
+          machine.succeed("journalctl -b -u rime-test-console-frame --no-pager | grep -q 'rows into the console framebuffer'")
+          lit = int(machine.succeed("tr -d '\\000' < /dev/fb0 | wc -c").strip())
+          print(f"/dev/fb0: {lit} bytes not zero")
+          assert lit == 0, f"the console framebuffer still holds {lit} bytes that are not black"
+
+      with subtest("between two login screens the screen is black; without a picture that loads, no splash, no fade"):
           machine.succeed("ln -sfn /nonexistent/rime-splash.png /var/lib/rime-greet/wallpapers/.splash.png")
           machine.succeed("ln -sfn /nonexistent/rime-splash.png /var/lib/rime-greet/wallpapers/.splash-hd.png")
           frames.clear(); keep.clear(); stop.clear()
@@ -348,22 +399,36 @@ let
           machine.wait_until_succeeds("test -e /run/user/$(id -u greetd)/rime-greet-drawn", timeout=120)
           time.sleep(5)
           stop.set(); th.join()
-          # on the guest's clock, as above; judged from the new compositor's start: before it, the old greeter is
-          # still up or the display is between owners (what shows there is not the login screen's doing)
+          # on the guest's clock, as above
           t_sway2 = float(machine.succeed("awk -v t=$(getconf CLK_TCK) '{printf \"%.2f\", $22/t}' /proc/$(pgrep -n -u greetd -x sway)/stat"))
-          seq = [(t - off, c, float(d.split()[0].split("=")[1])) for t, c, d in frames]
+          every = [(t - off, c, float(d.split()[0].split("=")[1])) for t, c, d in frames]
           last = None
-          for t, c, gr in seq:
+          for t, c, gr in every:
               if (c, round(gr)) != last:
                   print(f"  {t:7.2f}  {c:8s} ground={gr:.0f}")
                   last = (c, round(gr))
-          seq = [x for x in seq if x[0] >= t_sway2]
-          print(f"new compositor started {t_sway2:.2f}; {len(seq)} samples from then")
+          print(f"new compositor started {t_sway2:.2f}")
+          # Nothing of the boot splash at any point: not while the display is between compositors (the kernel then shows
+          # its console framebuffer, which the handover cleared), not from the new login screen.
+          splash = [x for x in every if x[1] == "splash"]
+          assert not splash, f"a splash frame after the splash ended: {splash[:3]}"
+          # From the old login screen's last frame to the new one's first: black, and nothing lit (the console
+          # framebuffer, then the new compositor's own first frame).
+          gone = next((i for i, x in enumerate(every) if x[1] != "greeter"), None)
+          assert gone is not None, "the old login screen never left the screen"
+          back = next((i for i in range(gone, len(every)) if every[i][1] == "greeter"), None)
+          assert back is not None, "no login screen after the restart"
+          between = every[gone:back]
+          print(f"between the login screens: {len(between)} samples, {every[gone][0]:.2f} to {every[back][0]:.2f}")
+          lit = [x for x in between if x[1] != "black"]
+          assert not lit, "between the login screens: " + "; ".join(f"{t:.2f} {c} ground={gr:.0f}" for t, c, gr in lit[:8])
+          # judged from the new compositor's start: before it, the old greeter is still up or the display is between
+          # compositors (above)
+          seq = [x for x in every if x[0] >= t_sway2]
+          print(f"{len(seq)} samples from the new compositor's start")
           assert len(seq) >= 20, f"only {len(seq)} samples"
           final = seq[-1][2]
           assert seq[-1][1] == "greeter" and final > 10, f"the login screen is not up at the end: {seq[-1]}"
-          splash = [x for x in seq if x[1] == "splash"]
-          assert not splash, f"a splash frame without a picture: {splash[:3]}"
           # once the login screen's ground is lit it is at its own brightness: a fade from black puts samples between
           ramp = [x for x in seq if 0.15 * final < x[2] < 0.85 * final]
           print(f"final ground {final:.0f}; {len(ramp)} part-way")
