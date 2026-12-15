@@ -13,6 +13,9 @@
 #       4. 2026.11.11 on the channel: `rime update` installs plain-gnome-kde; after a restart both desktops' sessions
 #          are offered.
 #       5. `rime remove gnome` (logged out) leaves KDE Plasma installed; `rime install gnome` puts GNOME back beside it.
+#       6. Logged in to KDE Plasma through rime-greet: `rime remove gnome`, then `rime install gnome`, are installed for
+#          the next restart, not switched to: the running system, kwin_wayland's and plasmashell's PIDs, the session
+#          and plasmashell's bus name are what they were before each.
 #
 #   desktops-together-login  One system with GNOME, KDE Plasma and COSMIC all installed (no release machinery: the
 #       configuration the release builds as plain-cosmic-gnome-kde). A login through rime-greet into GNOME, Plasma,
@@ -29,6 +32,7 @@
 # Mutants (passthru.mutants.<name>; each must FAIL):
 #   install  no-waiting-line      rime update's OS step prints no waiting line (the up-to-date return comes first)
 #            second-desktop       rime install refuses a desktop while another desktop is switched on
+#            session-ignored      an open Plasma session does not hold back a change to GNOME (it switches live)
 #   login    cosmic-theme-global  COSMIC's qt5ct back in /etc/set-environment (its module's default restored)
 #            push-everywhere      KUnifiedPush's distributor starts in every graphical session again
 { pkgs, self }:
@@ -99,6 +103,11 @@ let
             rime.services.rimed.package = rimedMutant pkgs.rime.rimed mutant "rimed/rime/src/nixos/update.rs"
               "*chosen = Some((target.clone(), rel.variant.waiting.clone()));\n    if let Some(line) = waiting_notice(&rel.variant.waiting,"
               "*chosen = Some((target.clone(), rel.variant.waiting.clone()));\n    if let Some(line) = waiting_notice(&[],";
+          })
+          (lib.mkIf (mutant == "session-ignored") {
+            rime.services.rimed.package = rimedMutant pkgs.rime.rimed mutant "rimed/rime/src/nixos/desktop.rs"
+              "cat.features.iter().filter(|(id, _)| cat.is_desktop(id)).find_map"
+              "cat.features.iter().filter(|(id, _)| cat.is_desktop(id) && id.as_str() != \"kde\").find_map";
           })
           (lib.mkIf (mutant == "second-desktop") {
             rime.services.rimed.package = rimedMutant pkgs.rime.rimed mutant "rimed/rime/src/nixos/desktop.rs"
@@ -181,6 +190,7 @@ let
           r = nodes.client.system.build.rimeReleases;
         in
         ''
+          import shlex
           A, AK, B, BG, BK, BGK = "${r.A}", "${r.AK}", "${r.B}", "${r.BG}", "${r.BK}", "${r.BGK}"
           SWITCH = "/var/lib/rime/switch/rime-feature@gnome.target.on"
 
@@ -285,6 +295,69 @@ let
                                 "GNOME is installed for the next restart. Restart, then choose GNOME at the login screen.", out)
               have = sessions()
               assert {"gnome.desktop", "plasma.desktop"} <= have, have
+
+          def as_rime(cmd):
+              return "su - rime -c " + shlex.quote("export XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus; " + cmd)
+
+          def plasma_pids():
+              return {p: client.succeed(f"pgrep -u rime -f -- '^([^ ]*/)?\\.?{p}(-wrapped)?( |$)' | sort").split()
+                      for p in ("kwin_wayland", "plasmashell")}
+
+          def plasma_session():
+              """rime's graphical session (logind id and properties): the one the Plasma login opened."""
+              for sid in client.succeed("loginctl list-sessions --no-legend | awk '{print $1}'").split():
+                  out = client.succeed(f"loginctl show-session {sid} -p Name -p Class -p Type -p State -p Desktop")
+                  props = dict(l.split("=", 1) for l in out.splitlines() if "=" in l)
+                  if props.get("Name") == "rime" and props.get("Class") == "user" and props.get("Type") == "wayland":
+                      return sid, props
+              raise Exception("rime has no graphical session: " + client.succeed("loginctl list-sessions --no-legend"))
+
+          def plasma_unchanged(before, session):
+              assert link("/run/current-system") == BGK, f"the open Plasma session's system was switched to {link('/run/current-system')}"
+              now = plasma_pids()
+              assert now == before, f"Plasma's processes changed under its session: {before} -> {now}"
+              now_session = plasma_session()
+              assert now_session[0] == session[0] and now_session[1]["State"] == "active", f"{session} -> {now_session}"
+              client.succeed(as_rime("busctl --user status org.kde.plasmashell >/dev/null"))
+
+          with subtest("logged in to KDE Plasma, rime remove gnome and rime install gnome wait for the restart"):
+              assert link("/run/current-system") == BGK
+              client.succeed(
+                  "printf %s plasma > /var/lib/rime-greet/last-session",
+                  "chown --reference=/var/lib/rime-greet /var/lib/rime-greet/last-session",
+                  "systemctl restart greetd",
+              )
+              client.wait_until_succeeds("pgrep -u greetd -f 'qs -p .*/rime-greet/shell.qml'", timeout=120)
+              client.sleep(8)
+              client.send_chars("rime\n")
+              client.sleep(2)
+              client.send_chars("rime\n")
+              client.wait_until_succeeds("pgrep -u rime -f -- '^([^ ]*/)?\\.?plasmashell(-wrapped)?( |$)'", timeout=300)
+              client.wait_until_succeeds(as_rime("busctl --user status org.kde.plasmashell >/dev/null"), timeout=120)
+              client.sleep(20)
+              before = plasma_pids()
+              session = plasma_session()
+              print("Plasma before:", before, "session", session)
+              client.screenshot("plasma-before")
+
+              code, out = run("rime remove gnome")
+              assert code == 0, out
+              assert "KDE Plasma session is open, so GNOME is removed at the next restart" in out, out
+              assert "GNOME is removed from the next restart." in out, out
+              assert link("/nix/var/nix/profiles/system") == BK, link("/nix/var/nix/profiles/system")
+              client.fail(f"grep -qx gnome {SWITCH}")
+              plasma_unchanged(before, session)
+
+              code, out = run("rime install gnome")
+              assert code == 0, out
+              assert "KDE Plasma session is open, so the running system is not switched for GNOME" in out, out
+              # The system running is the one with GNOME again: it is installed, and the profile boots it.
+              assert "GNOME is installed. Log out and choose GNOME at the login screen." in out, out
+              assert link("/nix/var/nix/profiles/system") == BGK, link("/nix/var/nix/profiles/system")
+              client.succeed(f"grep -qx gnome {SWITCH}")
+              plasma_unchanged(before, session)
+              client.sleep(5)
+              client.screenshot("plasma-after")
         '';
     };
 
@@ -500,7 +573,7 @@ let
 in
 {
   desktops-together-install = mkInstall "" // {
-    mutants = lib.genAttrs [ "no-waiting-line" "second-desktop" ] mkInstall;
+    mutants = lib.genAttrs [ "no-waiting-line" "second-desktop" "session-ignored" ] mkInstall;
   };
   desktops-together-login = mkLogin "" // {
     mutants = lib.genAttrs [ "cosmic-theme-global" "push-everywhere" ] mkLogin;

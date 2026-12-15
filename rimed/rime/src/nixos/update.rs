@@ -446,14 +446,19 @@ pub fn install_running_release(no_live: bool) -> Result<(SameRelease, Vec<String
     let current = resolve_link("/run/current-system").unwrap_or_default();
     let profile = resolve_link(super::PROFILE).unwrap_or_default();
     let waiting = chosen.as_ref().map(|(_, w)| w.clone()).unwrap_or_default();
-    Ok((
-        match chosen.map(|(t, _)| t) {
-            Some(t) if t == current && t != running => SameRelease::Live,
-            Some(t) if t != running && t == profile => SameRelease::NextBoot,
-            _ => SameRelease::NotInRelease,
-        },
-        waiting,
-    ))
+    Ok((same_release_outcome(chosen.as_ref().map(|(t, _)| t.as_str()), &current, &profile), waiting))
+}
+
+/// Where the system a same-release install chose (`chosen`, its toplevel) ended up: running now (`current`), or only
+/// in the system profile (installed for the next restart). Running already counts as running: removing a desktop and
+/// installing it again while a session waits leaves the chosen system the one that runs, and the desktop is there.
+/// `None` (the release offers nothing for these switches) and a system in neither place: not in this release.
+fn same_release_outcome(chosen: Option<&str>, current: &str, profile: &str) -> SameRelease {
+    match chosen {
+        Some(t) if t == current => SameRelease::Live,
+        Some(t) if t == profile => SameRelease::NextBoot,
+        _ => SameRelease::NotInRelease,
+    }
 }
 
 /// The OS step. `same`: install from this (digest, release) instead of the channel's (a same-release install).
@@ -857,6 +862,17 @@ mod tests {
         // A release on offer (not up to date): the waiting line still comes, the size follows it in check().
         assert_eq!(check_says(&["kde".into()], "r", "plain-kde", None).len(), 1);
         assert!(check_says(&[], "r", "plain", None).is_empty());
+    }
+
+    #[test]
+    fn a_same_release_install_is_live_staged_or_not_in_the_release() {
+        assert_eq!(same_release_outcome(Some("/s/bgk"), "/s/bgk", "/s/bgk"), SameRelease::Live);
+        // Installed for the next restart (an open desktop session): the profile has it, the running system does not.
+        assert_eq!(same_release_outcome(Some("/s/bk"), "/s/bgk", "/s/bk"), SameRelease::NextBoot);
+        // Removed for the next restart, then installed again before it: the chosen system is the one running.
+        assert_eq!(same_release_outcome(Some("/s/bgk"), "/s/bgk", "/s/bgk-again"), SameRelease::Live);
+        assert_eq!(same_release_outcome(None, "/s/a", "/s/a"), SameRelease::NotInRelease);
+        assert_eq!(same_release_outcome(Some("/s/x"), "/s/a", "/s/a"), SameRelease::NotInRelease);
     }
 
     #[test]

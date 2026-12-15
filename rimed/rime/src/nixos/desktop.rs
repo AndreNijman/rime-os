@@ -8,8 +8,12 @@
 //! whose closest system leaves this desktop out.
 //!
 //! Remove: the switch file goes, the running release installs the system without it and with every other desktop
-//! still switched on. While a session of that desktop is open the change waits for the next restart (stopping its
-//! services would end the session). User files stay.
+//! still switched on. User files stay.
+//!
+//! Either way, while a session of ANY of these desktops is open (or the sessions cannot be read) the new system is
+//! installed for the next restart, not switched to: stopping the removed desktop's services would end its session,
+//! and switching the system under a GNOME, Plasma or COSMIC session is not proven to leave that session working.
+//! Rime's own sessions do not hold it back.
 
 use std::path::Path;
 
@@ -38,6 +42,19 @@ pub fn floor_refusal(cat: &Catalogue, base: &str, on: &[String], feature: &str, 
 /// An open session of this desktop (logind `Desktop` is one of its session ids).
 pub fn open_session<'a>(f: &Feature, sessions: &'a [SessionState]) -> Option<&'a SessionState> {
     sessions.iter().find(|s| f.session_ids.iter().any(|id| id.eq_ignore_ascii_case(&s.desktop)))
+}
+
+/// Why `rime install` / `rime remove` of a desktop installs for the next restart instead of switching now: an open
+/// session of any desktop in the catalogue (GNOME, Plasma, COSMIC), or sessions that could not be read. `None`: only
+/// Rime's own sessions, or none, are open.
+pub fn waits_for_restart(cat: &Catalogue, sessions: &Result<Vec<SessionState>, String>) -> Option<String> {
+    let sessions = match sessions {
+        Ok(s) => s,
+        Err(e) => return Some(format!("the open sessions could not be read ({e})")),
+    };
+    cat.features.iter().filter(|(id, _)| cat.is_desktop(id)).find_map(|(_, d)| {
+        open_session(d, sessions).map(|s| format!("{}'s {} session is open", s.user, d.title))
+    })
 }
 
 /// Whether the system the release chose leaves this desktop out (`waiting`: the switched-on features it lacks).
@@ -76,7 +93,12 @@ pub fn install(cat: &Catalogue, name: &str, feature: &str) -> Result<(), String>
     let path = Path::new(&f.switch);
     write_list(path, &edit_list(&read_list(path), &[name.to_string()], &[]), false)?;
     say(format!("{} is switched on for this machine; installing it from the release this machine runs", f.title));
-    let (done, waiting) = install_running_release(false)?;
+    let wait = waits_for_restart(cat, &crate::live::sessions());
+    if let Some(why) = &wait {
+        // Not "installed for the next restart": after a remove that waits, the system chosen here is the one running.
+        say(format!("{why}, so the running system is not switched for {}", f.title));
+    }
+    let (done, waiting) = install_running_release(wait.is_some())?;
     say(install_message(&f.title, path, &done, left_out(&waiting, feature)));
     Ok(())
 }
@@ -113,15 +135,11 @@ pub fn remove(cat: &Catalogue, name: &str, feature: &str) -> Result<(), String> 
     let path = Path::new(&f.switch);
     // Every name for this desktop goes: the desktop is one switch, whichever alias put it there.
     write_list(path, &[], true)?;
-    let sessions = crate::live::sessions().unwrap_or_default();
-    let open = open_session(f, &sessions);
-    if let Some(s) = open {
-        say(format!(
-            "{}'s {} session is open, so {} is removed at the next restart (its services keep the session running)",
-            s.user, f.title, f.title
-        ));
+    let wait = waits_for_restart(cat, &crate::live::sessions());
+    if let Some(why) = &wait {
+        say(format!("{why}, so {} is removed at the next restart (the session keeps the system it runs on)", f.title));
     }
-    match install_running_release(open.is_some())?.0 {
+    match install_running_release(wait.is_some())?.0 {
         SameRelease::Live => say(format!("{} is removed.", f.title)),
         SameRelease::NextBoot => say(format!("{} is removed from the next restart.", f.title)),
         SameRelease::NotInRelease => say(format!("{} is switched off for this machine.", f.title)),
@@ -231,6 +249,22 @@ mod tests {
         assert!(left_out(&s(&["gnome", "kde"]), "kde"));
         assert!(!left_out(&s(&["gnome"]), "kde"));
         assert!(!left_out(&[], "kde"));
+    }
+
+    #[test]
+    fn any_desktop_session_open_waits_for_the_restart() {
+        let c = cat();
+        let sess = |d: &str| SessionState { user: "alex".into(), uid: 1000, session_id: "2".into(), desktop: d.into(), locked: Some(false) };
+        // Nobody, or only Rime's own sessions: the change goes live.
+        assert_eq!(waits_for_restart(&c, &Ok(vec![])), None);
+        assert_eq!(waits_for_restart(&c, &Ok(vec![sess("hyprland"), sess("niri")])), None);
+        // Another desktop's session (installing GNOME while logged in to Plasma), or the desktop's own.
+        assert_eq!(waits_for_restart(&c, &Ok(vec![sess("hyprland"), sess("plasma")])).as_deref(),
+                   Some("alex's KDE Plasma session is open"));
+        assert_eq!(waits_for_restart(&c, &Ok(vec![sess("GNOME")])).as_deref(), Some("alex's GNOME session is open"));
+        // Sessions that cannot be read are not taken for none.
+        assert_eq!(waits_for_restart(&c, &Err("loginctl: no such file".into())).as_deref(),
+                   Some("the open sessions could not be read (loginctl: no such file)"));
     }
 
     #[test]
