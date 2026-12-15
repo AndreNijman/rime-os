@@ -14,9 +14,10 @@ import QtTest
 //
 //  What the owner asked for, and what each test holds the surface to:
 //    * a logo to the LEFT of each name                          test_010
-//    * sized to the text's cap height x ~1.3, centred on it     test_011
+//    * as tall as the name's text line, centred on its capitals test_011
 //    * logo and name centred together as one unit               test_012
 //    * no jump when switching between names of other lengths    test_013
+//    * the bigger logo moves nothing else on the login screen   test_014
 //    * the logo and the name change together, with no frame
 //      in between where the logo is missing                     test_020
 //    * a session with no logo gets a generic icon, never a gap  test_021, 022
@@ -167,8 +168,14 @@ Item {
             var cap = surface.sessionCapHeight
             verify(cap > 5, "the measured cap height is " + cap)
             compare(icon.width, icon.height, "the logo box is not square")
-            verify(Math.abs(icon.height - cap * 1.3) <= 1,
-                   "logo " + icon.height + " px for a cap height of " + cap + " (want ~" + (cap * 1.3) + ")")
+            // Read off the label itself, not recomputed from the surface's
+            // formula: at 0.9 of the line or more the logo reads as a logo
+            // beside the name, not a speck.
+            verify(label.height > cap, "the name's line is " + label.height + " px")
+            verify(icon.height >= 0.9 * label.height,
+                   "logo " + icon.height + " px for a " + label.height + " px line (want at least " + (0.9 * label.height) + ")")
+            verify(icon.height <= 1.25 * label.height,
+                   "logo " + icon.height + " px towers over a " + label.height + " px line")
             // The capitals' vertical centre, in the surface's coordinates.
             var l = fixture.box(label), i = fixture.box(icon)
             var capMid = l.y + label.baselineOffset - cap / 2
@@ -201,6 +208,20 @@ Item {
             }
         }
 
+        // The picker's row is as tall as its arrows, so a logo the height of
+        // the name changes nothing above it: the row keeps its bottom margin
+        // and its height, and the logo stays inside it.
+        function test_014_the_logo_moves_nothing_else() {
+            var row = unit.parent
+            compare(row.height, Math.max(prev.height, next.height),
+                    "the picker row is " + row.height + " px, taller than its arrows: everything centred on it moves")
+            compare(surface.height - (row.mapToItem(surface, 0, 0).y + row.height), 40,
+                    "the picker row left its 40 px bottom margin")
+            var i = fixture.box(icon), r = fixture.box(row)
+            verify(i.y >= r.y && i.y + i.h <= r.y + r.h,
+                   "the logo [" + i.y + ", " + (i.y + i.h) + "] spills out of the row [" + r.y + ", " + (r.y + r.h) + "]")
+        }
+
         // Set the index and read back in the SAME turn of the event loop: the
         // logo is loaded synchronously, so a frame drawn now has the new name
         // and the new logo, never the new name beside an empty box.
@@ -217,8 +238,13 @@ Item {
                    "after cycling, the name is Hyprland but the logo is " + logo.source)
             compare(logo.status, Image.Ready, "Hyprland's logo was not ready in the same turn as its name")
             verify(logo.visible && !generic.visible, "Hyprland: the logo is not the one shown")
-            verify(logo.sourceSize.width >= icon.width * 2,
-                   "the logo is rendered at " + logo.sourceSize.width + " px for a " + icon.width + " px box: blurry on HiDPI")
+            // Rasterised at the box's size; Qt multiplies an SVG's sourceSize
+            // by the output's scale factor, so that is device pixels on HiDPI.
+            // Any other size is resampled, and without mipmaps a downscale
+            // aliases.
+            compare(logo.sourceSize.width, icon.width, "the logo is rasterised at a size other than its box")
+            compare(logo.sourceSize.height, icon.height, "the logo is rasterised at a size other than its box")
+            verify(logo.smooth && !logo.mipmap, "the logo is not drawn smooth with mipmaps off")
         }
 
         function test_021_no_logo_gets_the_generic_icon() {

@@ -621,16 +621,17 @@ Item {
     //
     // The logo is the session entry's Icon= file (GreetContext.sessionIcon),
     // drawn in its own colours to the left of the name. It is as tall as the
-    // name's capital letters times 1.3 and centred on them, and the logo and
-    // the name are centred together as one unit. The unit's box is as wide as
+    // name's text line (the label's own height, so it follows the font
+    // size), centred on the capitals, and the logo and the name are centred
+    // together as one unit. The unit's box is as wide as
     // the widest session's logo + gap + name, so the arrows stay put while the
     // picker cycles. A session with no logo, or one whose file does not load,
     // gets the generic desktop drawn below, in the same box: there is never a
     // gap where a logo should be. The file is read synchronously, so the logo
     // and the name change in the same frame.
     readonly property real sessionCapHeight: sessionCapMetrics.tightBoundingRect.height
-    readonly property int  sessionIconSize:  Math.max(12, Math.round(root.sessionCapHeight * 1.3))
-    readonly property int  sessionIconGap:   Math.round(root.sessionIconSize * 0.6)
+    readonly property int  sessionIconSize:  Math.max(12, Math.round(sessionLabel.implicitHeight))
+    readonly property int  sessionIconGap:   Math.round(root.sessionIconSize * 0.5)
 
     TextMetrics {
         id: sessionCapMetrics
@@ -786,16 +787,19 @@ Item {
                         id: sessionLogo
                         objectName: "greetSessionLogo"
                         anchors.fill: parent
-                        // Rendered at four times its size, so it is sharp up to
-                        // a 4x scale factor and smooth when Qt scales it down.
-                        sourceSize: Qt.size(root.sessionIconSize * 4, root.sessionIconSize * 4)
+                        // The SVG is rasterised at the box's size in DEVICE
+                        // pixels: Qt multiplies an SVG's sourceSize by the
+                        // window's scale factor itself, so this is 2x the box
+                        // on a 2x output. Multiplying here as well would render
+                        // at 4x and shrink it back, softening the edges.
+                        sourceSize: Qt.size(root.sessionIconSize, root.sessionIconSize)
                         source: (root.ctx.sessionIcon || "") !== ""
                                 ? "file://" + encodeURI(root.ctx.sessionIcon) : ""
                         fillMode:     Image.PreserveAspectFit
                         asynchronous: false
                         cache:        true
                         smooth:       true
-                        mipmap:       true
+                        mipmap:       false
                         visible:      status === Image.Ready
                     }
 

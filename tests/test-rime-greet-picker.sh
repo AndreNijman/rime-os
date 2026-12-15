@@ -9,7 +9,7 @@
 #  positions, sizes and image status off the live items. Nothing here opens a
 #  window, starts a compositor or talks to greetd.
 #
-#  Then it proves the assertions can fail: four mutants of the surface, each a
+#  Then it proves the assertions can fail: six mutants of the surface, each a
 #  one-line change that breaks one promise, must each make the fixture fail.
 #    no-generic   a session with no logo shows nothing (a gap)
 #    async-logo   the logo loads asynchronously (a frame with the new name and
@@ -17,6 +17,10 @@
 #    logo-right   the logo is drawn to the right of the name
 #    box-follows  the picker's box follows the current name's width (the arrows
 #                 jump while cycling)
+#    speck        the logo is sized off the capitals again (14 px beside a
+#                 20 px line: a speck)
+#    row-grows    the picker's box is padded taller than its arrows (the row
+#                 grows and everything centred on it moves)
 #
 #  Needs qmltestrunner (qt6-qtdeclarative-devel), Qt's SVG image plugin
 #  (qt6-qtsvg) and python3 (the mutants). Without the runner it SKIPs; CI
@@ -103,8 +107,8 @@ if [ -z "$RUN_TOTALS" ]; then
 fi
 ok "the fixture runs to completion"
 
-# Nine test functions, plus the initTestCase and cleanupTestCase TestCase counts.
-EXPECT_TESTS=11
+# Ten test functions, plus the initTestCase and cleanupTestCase TestCase counts.
+EXPECT_TESTS=12
 n_ran=$(( RUN_PASS + RUN_FAIL ))
 if [ "$n_ran" -eq "$EXPECT_TESTS" ]; then
     ok "all $EXPECT_TESTS fixture functions ran"
@@ -157,5 +161,11 @@ mutant logo-right test_010_the_logo_is_left_of_the_name \
 mutant box-follows test_013_arrows_do_not_move_between_sessions \
     '+ Math.max(root._widestSessionName(), sessionLabel.implicitWidth))' \
     '+ sessionLabel.implicitWidth)'
+mutant speck test_011_logo_size_and_vertical_centre_follow_the_capitals \
+    'Math.max(12, Math.round(sessionLabel.implicitHeight))' \
+    'Math.max(12, Math.round(root.sessionCapHeight * 1.3))'
+mutant row-grows test_014_the_logo_moves_nothing_else \
+    'height: Math.max(sessionLabel.implicitHeight, root.sessionIconSize)' \
+    'height: Math.max(sessionLabel.implicitHeight, root.sessionIconSize) + 12'
 
 finish

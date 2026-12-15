@@ -155,9 +155,10 @@ and fails if a retired style name reaches the picker.
 Each name has its desktop's logo to its left. The logo is the entry's `Icon=`,
 which must be an absolute path to an image: the greeter does no icon-theme
 lookup, and a theme name or a missing file gets the picker's generic desktop
-icon, never a gap. The logo is drawn 1.3 times the height of the name's
-capitals and centred on them, and the logo and name are centred together as
-one unit. The picker's box is as wide as the longest name, so the arrows stay
+icon, never a gap. The logo is as tall as the name's text line, centred on
+the name's capitals, and the logo and name are centred together as one unit.
+The SVG is rasterised at that size in device pixels (Qt multiplies an SVG's
+`sourceSize` by the output's scale factor), with mipmaps off. The picker's box is as wide as the longest name, so the arrows stay
 put while cycling. The logo loads synchronously, so a new name never shows for
 a frame without its logo. Where each logo comes from, with its licence, is in
 `session-icons/README.md`. On NixOS, GNOME's and Plasma's logos are copied into
