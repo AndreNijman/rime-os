@@ -322,6 +322,43 @@ mod tests {
             .starts_with("release 2026.12.20 is installed for the next restart"));
     }
 
+    /// Every line that ends a desktop install or removal, as `rime` prints it, with the exit status. Settings →
+    /// Desktops reads these lines to say what happened to a row: rime-shell src/services/desktops.js (`outcome`)
+    /// parses them, and rime-shell tests/fixtures/desktops/outcomes.tsv is this file, byte for byte, which
+    /// tests/desktops-test.js checks against what the page shows. Change a sentence here and that copy, and the
+    /// shell's rules if needed, change with it. Columns: the row status the page shows, the exit status, the line.
+    const OUTCOMES: &str = include_str!("../../tests/fixtures/desktop-outcomes.tsv");
+
+    #[test]
+    fn every_desktop_outcome_line_is_the_one_settings_parses() {
+        let switch = Path::new("/var/lib/rime/switch/rime-feature@kde.target.on");
+        let title = "KDE Plasma";
+        let said = |m: String| format!("rime: {m}");
+        let refused = |e: String| format!("rime: error: kde: {e}");
+        let staged = Some(("2026.12.14.3".to_string(), "2026.12.15.10".to_string()));
+        let newer = SameRelease::NewerStaged("2026.12.15.10".into());
+        let got = [
+            ("Installed", 0, said(install_message(title, switch, &SameRelease::Live, false))),
+            ("Installs at the next restart", 0, said(install_message(title, switch, &SameRelease::NextBoot, false))),
+            ("Selected", 0, said(install_message(title, switch, &SameRelease::NotInRelease, false))),
+            ("Not installed", 0, said(install_message(title, switch, &SameRelease::Live, true))),
+            ("Restart first", 0, said(install_message(title, switch, &newer, false))),
+            ("Removed", 0, said(remove_message(title, &SameRelease::Live))),
+            ("Removes at the next restart", 0, said(remove_message(title, &SameRelease::NextBoot))),
+            ("Switched off", 0, said(remove_message(title, &SameRelease::NotInRelease))),
+            ("Switched off", 0, said(remove_message(title, &newer))),
+            ("Restart first", 1, refused(restart_first(staged.clone(), "install", "kde").unwrap_err())),
+            ("Restart first", 1, refused(restart_first(staged, "remove", "kde").unwrap_err())),
+        ]
+        .iter()
+        .map(|(status, code, line)| {
+            assert!(!line.contains('\t') && !line.contains('\n'), "{line}");
+            format!("{status}\t{code}\t{line}\n")
+        })
+        .collect::<String>();
+        assert!(got == OUTCOMES, "tests/fixtures/desktop-outcomes.tsv is out of date; it is now:\n{got}");
+    }
+
     #[test]
     fn remove_says_what_happened_to_the_desktop() {
         // It said "this update installs for the next restart" and "2026.12.15.10 → 2026.12.15.10" (update.rs) and

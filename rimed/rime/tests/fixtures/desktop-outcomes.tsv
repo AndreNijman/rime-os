@@ -1,0 +1,11 @@
+Installed	0	rime: KDE Plasma is installed. Log out and choose KDE Plasma at the login screen.
+Installs at the next restart	0	rime: KDE Plasma is installed for the next restart. Restart, then choose KDE Plasma at the login screen.
+Selected	0	rime: selected for this machine (/var/lib/rime/switch/rime-feature@kde.target.on): `sudo rime update` installs the system that carries it as soon as Rime's release offers one for this machine
+Not installed	0	rime: KDE Plasma is not installed: this release has no system with it and the other features switched on for this machine. selected for this machine (/var/lib/rime/switch/rime-feature@kde.target.on): `sudo rime update` installs the system that carries it as soon as Rime's release offers one for this machine
+Restart first	0	rime: release 2026.12.15.10 is installed for the next restart; restart into it, then `sudo rime update` installs KDE Plasma (it stays selected for this machine)
+Removed	0	rime: KDE Plasma is removed.
+Removes at the next restart	0	rime: KDE Plasma is removed at the next restart; until then it stays at the login screen.
+Switched off	0	rime: KDE Plasma is switched off for this machine.
+Switched off	0	rime: KDE Plasma is switched off; release 2026.12.15.10, installed for the next restart, is installed without it by the next `sudo rime update` after that restart
+Restart first	1	rime: error: kde: release 2026.12.15.10 is installed for the next restart, and its `rime` decides this, not the one running now (2026.12.14.3). Restart, then run `sudo rime install kde` again. To stay on 2026.12.14.3 instead, `sudo rime update --pin 2026.12.14.3` makes it the system the next restart boots and holds updates until `sudo rime update --unpin`. Nothing was changed.
+Restart first	1	rime: error: kde: release 2026.12.15.10 is installed for the next restart, and its `rime` decides this, not the one running now (2026.12.14.3). Restart, then run `sudo rime remove kde` again. To stay on 2026.12.14.3 instead, `sudo rime update --pin 2026.12.14.3` makes it the system the next restart boots and holds updates until `sudo rime update --unpin`. Nothing was changed.
