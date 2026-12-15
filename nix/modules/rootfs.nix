@@ -168,7 +168,10 @@ in
       };
     };
     systemd.services.rime-boot-good = lib.mkIf (config.rime.boot.enable && config.rime.boot.hideMenu) {
-      # triggering conditions (|): not a moved machine (no old side in the top level), or a login recorded
+      # triggering conditions (|): not a moved machine (no old side in the top level), or a login recorded. The top
+      # level must be mounted for the first to mean anything: without it /ostree is absent on a moved machine too, and
+      # a start nobody logged in to would be blessed.
+      unitConfig.RequiresMountsFor = cfg.topMount;
       unitConfig.ConditionPathExists = [ "|!${cfg.topMount}/ostree" "|/var/lib/rime/nixos-bridge/first-login.json" ];
     };
   };

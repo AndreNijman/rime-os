@@ -863,6 +863,39 @@ class Download(Base):
             self.assertEqual(args[len(self.real_start_unit) - 1:], [self.m.BRIDGE, "start", "--payload",
                                                                      self.m.DOWNLOAD, "--yes"])
 
+    def states(self, *seq):
+        seq = list(seq)
+        self.m.start_unit_state = lambda: seq.pop(0) if len(seq) > 1 else seq[0]
+
+    def test_a_start_still_running_is_waited_for_and_never_doubled(self):
+        # M7: an earlier update's start outlived its terminal. This update waits for it, then reads its record: done,
+        # so nothing more runs here (no download, no second start), and rime sees the record
+        self.gate()
+        self.states("active", "activating", "inactive")
+        os.makedirs(os.path.dirname(self.m.START_RECORD), exist_ok=True)
+        real = self.m.time.sleep
+
+        def finished(s):   # the other start finishes while this one waits
+            with open(self.m.START_RECORD, "w") as f:
+                json.dump({"done": "now", "steps": ["done"]}, f)
+        self.m.time.sleep = finished
+        try:
+            self.assertEqual(self.run_move(), self.m.EXIT_OFF, self.out)
+        finally:
+            self.m.time.sleep = real
+        self.assertIn("still running", self.out)
+        self.assertEqual(self.bridge_calls(), [])
+        self.assertEqual(self.reg.calls, [])
+
+    def test_a_start_that_could_not_be_launched_beside_a_running_one_records_nothing(self):
+        # the unit name was taken between the check and systemd-run: that start owns the download and the outcome
+        self.gate()
+        self.control(space={"data_avail": 100 * GB, "data_need": 20 * GB}, start_rc=1)
+        self.states("inactive", "active", "inactive")
+        self.assertEqual(self.run_move(), self.m.EXIT_OFF, self.out)
+        self.assertTrue(os.path.exists(self.m.DOWNLOAD), "the running start's download was removed")
+        self.assertEqual(self.attempt()["result"], "starting")
+
     def test_files_reach_start_byte_for_byte(self):
         self.gate()
         seen = {}

@@ -92,6 +92,28 @@ BRIDGE = "/usr/libexec/rime-migrate"
 # shutdown for as long as it runs (rime-migrate, take_inhibitor).
 START_UNIT = ["systemd-run", "--unit=rime-nixos-move-start", "--wait", "--pipe", "--collect", "--quiet",
               "--service-type=exec", "-p", "KillMode=mixed", "-p", "TimeoutStopSec=15min", "--"]
+START_UNIT_NAME = "rime-nixos-move-start.service"
+RUNNING_STATES = ("active", "activating", "deactivating", "reloading", "refreshing")
+
+
+def start_unit_state():
+    """The start unit's ActiveState ("inactive" for one that does not exist)."""
+    if not START_UNIT:
+        return "inactive"
+    r = subprocess.run(["systemctl", "show", "--property=ActiveState", "--value", START_UNIT_NAME],
+                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    return r.stdout.strip() if r.returncode == 0 else "unknown"
+
+
+def wait_for_running_start():
+    """A start an earlier `rime update` launched outlives its terminal (M7). Another update meanwhile must neither
+    start a second one nor update bootc under it: this waits for that start to end. True when there was one."""
+    if start_unit_state() not in RUNNING_STATES:
+        return False
+    say(f"a move started earlier is still running ({START_UNIT_NAME}); waiting for it to end")
+    while start_unit_state() in RUNNING_STATES:
+        time.sleep(2)
+    return True
 START_RECORD = "/var/lib/rime/nixos-bridge/state.json"
 ATTEMPT_DIR = "/var/lib/rime/nixos-move"
 DOWNLOAD = "/var/lib/rime/nixos-move/download"
@@ -859,6 +881,7 @@ def cmd_run():
     interrupted = 0
     until = gate_until()
     try:
+        wait_for_running_start()   # its record, read next, then says what it did
         rec = start_record()
         if rec is not None and not rolled_back(rec):
             return EXIT_OFF   # the guard in `rime` refuses the bootc verbs on such a record; nothing to start
@@ -943,6 +966,10 @@ def cmd_run():
         # Recorded before start runs: a start the power takes leaves this behind, and the next update counts it.
         write_attempt(ref, "starting", "", "", tries=interrupted + 1)
         r = subprocess.run([*START_UNIT, BRIDGE, "start", "--payload", DOWNLOAD, "--yes"])
+        if r.returncode != 0 and wait_for_running_start():
+            # systemd-run did not start this one: another start, begun since the check above, holds the unit and the
+            # download. Its record says what happened (rime reads it); nothing is recorded or removed here.
+            return EXIT_OFF
         remove_download_dir()
         if r.returncode == 0:
             write_attempt(ref, "installed", "", "")

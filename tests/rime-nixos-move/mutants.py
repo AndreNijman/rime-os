@@ -13,6 +13,15 @@ PROG = os.path.join(HERE, "..", "..", "files", "system", "libexec", "rime-nixos-
 SUITE = os.path.join(HERE, "test_nixos_move.py")
 
 MUTANTS = [
+    ("a start still running is not waited for",
+     "        wait_for_running_start()   # its record, read next, then says what it did\n",
+     ""),
+    ("a launch beside a running start is recorded as failed",
+     "        if r.returncode != 0 and wait_for_running_start():\n",
+     "        if False:\n"),
+    ("a running start reads as not running",
+     "    if start_unit_state() not in RUNNING_STATES:\n        return False\n",
+     "    return False\n"),
     # first run by hand (2026-12-14): the gate, the download and the run's own checks
     ("gate: truthy instead of True",
      "    if on is not True:\n",
