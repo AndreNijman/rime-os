@@ -1056,6 +1056,11 @@ How, from the sources at the pin and measured in VMs:
   `/etc/systemd/user/orca.service` with one store path. `checks.desktops-screen-reader-gnome` prints both links.
 - **orca.service starts under every graphical session**: nothing in it names GNOME. In COSMIC, cosmic-session starts
   its own orca as well.
+- **The start does not depend on the enable.** `gnome_settings_systemd_manage_unit` sends `StartUnit` and
+  `EnableUnitFilesWithFlags` as two separate calls. Only the start's result is handled (a failed start spawns orca
+  directly); a failed enable is logged as a warning. So after an Orca update, when the old `.wants` link makes the
+  enable fail with "File exists", GNOME still starts the reader, and the old link pins the old build until the next
+  garbage collection breaks it.
 - **Who turned the key on is not known for that laptop.** No Rime code writes it. A fresh user's first login to
   Hyprland, GNOME, Plasma and COSMIC leaves it unset, and a bus monitor records no write of it (checks below). What
   can write it without the user asking: COSMIC Initial Setup before §12.9's patch sent `ScreenReaderEnabled` true.
@@ -1069,25 +1074,48 @@ How, from the sources at the pin and measured in VMs:
 
 Fix (`nix/modules/desktop.nix`):
 
-- A drop-in gives orca.service `ConditionEnvironment=|XDG_CURRENT_DESKTOP=GNOME` and `|RIME_SCREEN_READER=1`.
-  GNOME's enable keeps working in GNOME. In Hyprland, niri, Plasma and COSMIC the unit is skipped, so a GNOME
-  enable starts nothing there and COSMIC runs one Orca. `rime-screen-reader on` sets `RIME_SCREEN_READER=1` in the
-  user manager before it starts the unit and checks `is-active` (a skipped start exits 0). `off` unsets it.
-- `rime-screen-reader-links.service` (user, oneshot, every login) removes a symlink named `orca.service` from
+- A drop-in gives orca.service an `ExecCondition=` (`rime-orca-condition`). The unit runs when
+  `XDG_CURRENT_DESKTOP` names GNOME, or when `RIME_SCREEN_READER` names a logind session that is active or online.
+  Anything else skips it: inactive, `Result=exec-condition`, no restart. GNOME's enable keeps working in GNOME. In
+  Hyprland, niri, Plasma and COSMIC a GNOME enable starts nothing, and COSMIC runs one Orca.
+- `rime-screen-reader on` sets `RIME_SCREEN_READER` to its session's id (`XDG_SESSION_ID`, else the user manager's
+  `RIME_SESSION_ID`). It then starts the unit and checks `is-active`, because a skipped start exits 0. When the unit
+  runs, it starts `rime-screen-reader-session.service`. That service polls the session every 2 s. When the session
+  is gone, it unsets the variable and stops orca.service, unless a newer session has asked since. So a user manager
+  that outlives the session (a second login of the user, logind's `UserStopDelaySec`) carries no reader into the
+  next desktop. `off` unsets the variable. When the unit is `activating`, `reloading` or `auto-restart`, the switch
+  does not start a second orca beside it.
+- `rime-screen-reader-links.service` (user, oneshot) runs when the user manager starts, which is at a login after
+  the user had no session. It is not every login. It removes a symlink named `orca.service` from
   `~/.config/systemd/user` only when its target is `/nix/store/<hash>-orca-*/{share,lib}/systemd/user/orca.service`
-  and one of these holds: it is the top-level link that takes the place of the system's unit; its target is gone;
-  or it is a `.wants` link while `screen-reader-enabled` is not true. Each removal goes to the journal with its
-  reason. Nothing else is touched.
+  and one of these holds:
+  - it is the top-level link that takes the place of the system's unit;
+  - its target is gone;
+  - it is a `.wants` link while `screen-reader-enabled` is not true in the user's own database;
+  - it is a `.wants` link to another Orca build than the one `/etc/systemd/user/orca.service` resolves to, so
+    GNOME's next enable links the current build.
+
+  Each removal goes to the journal with its reason. Nothing else is touched. It reads the user's own database (the
+  one GNOME reads), not a `DCONF_PROFILE` a COSMIC session left in the user manager.
+
+**A reader that starts by itself in Rime's own sessions has no supported way after this change.** Rime's switch
+lasts for the session it was pressed in. The next login starts without a reader until the switch is pressed again
+(`rime-screen-reader on`, bound to Super+Alt+S in labwc and the greeter). GNOME's own switch lasts across logins,
+in GNOME only. Running the switch from a session's autostart would ask in that session's name, but no check covers
+it.
 
 Not fixed: a home whose own database says `screen-reader-enabled` true keeps the reader in GNOME. Rime cannot tell
 that apart from a user who switched it on, so the `.wants` link stays, and GNOME would recreate it anyway. To turn
-it off, use GNOME's switch (Settings, Accessibility) or run
-`gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled false`.
+it off, use GNOME's switch (Settings, Accessibility), or run this once as that user:
+
+```
+gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled false
+```
 
 | Check | Proves | Mutant, which must fail it |
 |---|---|---|
-| `checks.desktops-screen-reader-gnome` | First logins to Hyprland and GNOME (fresh home, and after Hyprland): key unset, no orca, no links, no bus write turning it on. GNOME's switch: orca runs, both links appear. Next Hyprland login: no orca, unit skipped, the top link removed and logged, the `.wants` link kept. `rime-screen-reader on`/`off` in Hyprland. The laptop's links with the reader off (one dangling) are removed, and a store link that is not Orca's and a user-written `orca.service` stay. | `no-condition` (no drop-in), `no-repair` (no links unit) |
-| `checks.desktops-screen-reader-cosmic` | The laptop's state planted (key on, both links): COSMIC runs one orca, the same process 10 s later, orca.service skipped with no restarts. COSMIC's switch stops it, and the key is off in COSMIC's database and still on in the user's. | `no-condition` |
+| `checks.desktops-screen-reader-gnome` | First logins to Hyprland and GNOME (fresh home, and after Hyprland): key unset, no orca, no links, no bus write turning it on. GNOME's switch: orca runs, both links appear. Next Hyprland login: no orca, unit skipped (`Result=exec-condition`), the top link removed and logged, the `.wants` link kept. After an Orca update (the `.wants` link names an older build): the next GNOME login removes it, GNOME starts orca and links the current build. `rime-screen-reader on`/`off` in Hyprland, with its session watcher. The laptop's links with the reader off are removed with their reasons (one dangling, one live to the current build). Two decoys named `orca.service` stay: a user-written one, and one in a store path that is not Orca's. Every bus-write record has a positive control. | `no-condition` (unit runs anywhere), `no-repair` (no links unit) |
+| `checks.desktops-screen-reader-cosmic` | The laptop's state planted (key on, both links): COSMIC runs one orca, the same process 10 s later, orca.service skipped with no restarts. COSMIC's switch stops it, and the key is off in COSMIC's database and still on in the user's. Then a user manager that outlives the session (`UserStopDelaySec=10min`): Rime's switch on in Hyprland, the session ends, and orca stops with it and the variable goes. The COSMIC login on the same manager runs no orca, and a start asked in the dead session's name is skipped. | `no-condition`, `unbound` (any value of the variable starts the unit, no watcher) |
 | `checks.desktops-typing-{gnome,kde,cosmic}` | The first login has no screen reader: the key read through the session's profile, `ScreenReaderEnabled` false, no orca, no links. | (the suite's own) |
 | `checks.desktops-typing-gnome-screen-reader` | The laptop's state in GNOME: orca runs, and every printable key still reaches the app and the terminal. | none: a guard |
 
