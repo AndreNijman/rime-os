@@ -46,7 +46,7 @@ in
 {
   gnome = {
     title = "GNOME";
-    summary = "the GNOME 50 desktop (GNOME Shell, Files, Settings), at the login screen beside Rime's sessions";
+    summary = "The GNOME 50 desktop (GNOME Shell, Files, Settings), at the login screen beside Rime's sessions";
     aliases = [ ];
     sessions = pkgs: [ pkgs.gnome-session.sessions ];
     sessionIds = [ "gnome" ];
@@ -100,7 +100,7 @@ in
 
   kde = {
     title = "KDE Plasma";
-    summary = "the KDE Plasma 6 desktop, at the login screen beside Rime's sessions";
+    summary = "The KDE Plasma 6 desktop, at the login screen beside Rime's sessions";
     aliases = [ "plasma" ];
     sessions = pkgs: [ pkgs.kdePackages.plasma-workspace.sessions ];
     sessionIds = [ "plasma" ];
@@ -141,7 +141,7 @@ in
 
   cosmic = {
     title = "COSMIC";
-    summary = "the COSMIC desktop from System76, at the login screen beside Rime's sessions";
+    summary = "The COSMIC desktop from System76, at the login screen beside Rime's sessions";
     aliases = [ ];
     # COSMIC's own entry with its Exec wrapped: the wrapper exports the Qt platform theme COSMIC's module would set
     # globally (below), so it reaches COSMIC's session and nobody else's.
