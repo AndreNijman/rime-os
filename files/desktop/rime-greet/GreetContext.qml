@@ -349,6 +349,19 @@ Item {
         }
 
         function onError(message) {
+            // After a refused password Quickshell cancels the attempt itself
+            // (auth_error -> cancel_session), and greetd answers that cancel
+            // with an error: the refusal had already ended the PAM worker the
+            // cancel is sent to ("unable to send message: Connection refused
+            // (os error 111)"). Nothing waits on that answer. Shown, it
+            // replaced the refusal on the login screen with "Auth unavailable"
+            // and shook the card a second time. An error that arrives while no
+            // attempt is in flight is that answer; the next attempt starts
+            // clean either way (checks.greet-retry).
+            if (!ctx.checking && Greetd.state === GreetdState.Inactive) {
+                console.info("rime-greet: greetd answered the cancel of a refused attempt: " + message)
+                return
+            }
             if (Greetd.state !== GreetdState.Inactive) Greetd.cancelSession()
             ctx.fail("Auth unavailable: " + message)
         }
