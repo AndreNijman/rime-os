@@ -19,6 +19,11 @@
 #   config        a NixOS module taking { config, lib, pkgs }, applied only while rime.desktops.<id>.enable is true
 #
 # Adding a desktop is one entry here plus its measured delta (the Xfce example in desktops.md §2).
+let
+  # Rime's wallpaper, the one Rime Shell and the greeter show (desktop.nix installs it with rime.desktop). There is one
+  # image, so a desktop's light and dark defaults both name it.
+  wallpaper = "/run/current-system/sw/share/backgrounds/rime/default.jpg";
+in
 {
   gnome = {
     title = "GNOME";
@@ -30,6 +35,15 @@
     delta = 1110685288;
     config =
       { pkgs, lib, ... }@args:
+      let
+        # kimpanel as extensions.gnome.org built it for THIS GNOME Shell. pkgs.gnomeExtensions is the newest build of
+        # each extension across the last three GNOME releases: kimpanel 94 names shell-version 51 only, so GNOME 50
+        # refused it (gnome-extensions info: OUT OF DATE), nothing owned org.kde.impanel, and fcitx5's candidate and
+        # mode windows were never drawn: with Pinyin on, the letters went into a composition whose candidates nobody
+        # could see. The per-version sets are keyed by UUID; evaluation fails when nixpkgs has none for the shell's
+        # major version.
+        kimpanel = pkgs."gnome${lib.versions.major pkgs.gnome-shell.version}Extensions"."kimpanel@kde.org";
+      in
       lib.mkMerge [
         # The screen lock under rime-greet (desktops.md §12.4).
         (import ./gnome-lock.nix args)
@@ -43,14 +57,22 @@
           services.gnome.gnome-user-share.enable = false;
           environment.gnome.excludePackages = with pkgs; [ gnome-tour epiphany gnome-software ];
           # fcitx5 is Rime's one input method (i18n.inputMethod); GNOME shows its candidates through kimpanel.
-          environment.systemPackages = [ pkgs.gnomeExtensions.kimpanel ];
+          environment.systemPackages = [ kimpanel ];
           programs.dconf.profiles.user.databases = [
             {
               # rime@rimeos.org: Gaming and Update in Quick Settings (nix/integrations/gnome, nix/modules/integrations.nix).
               settings."org/gnome/shell".enabled-extensions = [
-                pkgs.gnomeExtensions.kimpanel.extensionUuid
+                kimpanel.extensionUuid
                 pkgs.rime.rime-gnome-extension.passthru.uuid
               ];
+              # Rime's wallpaper on the desktop and the lock screen, where nixpkgs' GNOME module would show the NixOS
+              # artwork (its zz-nixos-defaults.gschema.override). A system dconf default, not a lock: the user's own
+              # dconf database comes first in the profile, so a wallpaper picked in Settings still wins.
+              settings."org/gnome/desktop/background" = {
+                picture-uri = "file://${wallpaper}";
+                picture-uri-dark = "file://${wallpaper}";
+              };
+              settings."org/gnome/desktop/screensaver".picture-uri = "file://${wallpaper}";
             }
           ];
         }
@@ -125,6 +147,24 @@
         ];
         # rimed owns the CPU policy (scx, cpusets, tiers); system76-scheduler would fight it.
         services.system76-scheduler.enable = lib.mkForce false;
+        # Rime's wallpaper on the desktop: cosmic-bg's system default entry (share/cosmic/
+        # com.system76.CosmicBackground/v1/all, found through XDG_DATA_DIRS), ahead of cosmic-bg's own in the system
+        # profile. Written out whole rather than edited from cosmic-bg's copy: that copy says `filter_by_theme: #true`,
+        # which cosmic-bg 1.11.0 does not parse, so it falls back to the image compiled into it (the COSMIC nebula)
+        # (measured: the same entry with `true` shows Rime's wallpaper, with `#true` the nebula). A wallpaper the user picks is written to ~/.config/cosmic and still wins.
+        environment.systemPackages = [
+          (lib.hiPrio (pkgs.writeTextDir "share/cosmic/com.system76.CosmicBackground/v1/all" ''
+            (
+                output: "all",
+                source: Path("${wallpaper}"),
+                filter_by_theme: true,
+                rotation_frequency: 3600,
+                filter_method: Lanczos,
+                scaling_mode: Zoom,
+                sampling_method: Alphanumeric,
+            )
+          ''))
+        ];
       };
   };
 }
