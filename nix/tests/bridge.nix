@@ -481,7 +481,10 @@ in
     { printf '\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00'; cut -d: -f2 nixos-bridge-payload.pub | base64 -d; } > pub.der
     cut -d: -f2 pl/manifest.json.sig | base64 -d > sig.bin
     openssl pkeyutl -verify -pubin -keyform DER -inkey pub.der -rawin -in pl/manifest.json -sigfile sig.bin
-    sed "s|^PAYLOAD_KEY_FILE = .*|PAYLOAD_KEY_FILE = \"$PWD/nixos-bridge-payload.pub\"|" ${bridge}/bin/rime-migrate > img-bridge.py
+    # the build user owns pl/ here; on a machine the payload is root's (H1, payload-not-root-owned)
+    sed -e "s|^PAYLOAD_KEY_FILE = .*|PAYLOAD_KEY_FILE = \"$PWD/nixos-bridge-payload.pub\"|" \
+        -e "s|^PAYLOAD_OWNER = 0$|PAYLOAD_OWNER = $(id -u)|" ${bridge}/bin/rime-migrate > img-bridge.py
+    grep -qx "PAYLOAD_OWNER = $(id -u)" img-bridge.py
     python3 -I -c 'import importlib.machinery as m; b = m.SourceFileLoader("b", "img-bridge.py").load_module(); print("payload-sign.sh payload, bridge verifier:", b.verify_payload("pl")["signed_by"])'
     cp pl/manifest.json manifest.orig
     printf ' ' >> pl/manifest.json
