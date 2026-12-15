@@ -113,6 +113,30 @@ sleep 0.2
 kill -0 "$victim" 2>/dev/null && { bad "the same plymouthd, identified by pid and start time, was not stopped"; kill "$victim"; } \
                               || ok "the plymouthd that was asked, still the same process, is stopped"
 wait "$victim" 2>/dev/null
+
+# g5. the fixture overrides are not honoured where a caller other than this suite can set them. Under pam_exec the
+#     greeter's uid chooses the environment (greetd puts the greeter's start_session environment into PAM's, and
+#     pam_exec passes it on), and as root they would aim root's kill. A process made to look like an unanswering
+#     plymouthd through a fixture /proc and pid file must survive both: under PAM_TYPE, and as uid 0 (a stand-in `id`
+#     reports 0; nothing here runs as root).
+mkdir -p "$T/bin-root"
+printf '#!/bin/sh\n[ "$*" = -u ] && { echo 0; exit 0; }\nexec %s "$@"\n' "$(command -v id)" > "$T/bin-root/id"
+chmod +x "$T/bin-root/id"
+for how in pam root; do
+    sleep 300 & victim=$!
+    P="$T/proc/$victim"; mkdir -p "$P"; echo "$victim" > "$T/pid"
+    printf 'plymouthd\n' > "$P/comm"; stat_line 4242 > "$P/stat"
+    if [ "$how" = pam ]; then
+        read -r rc el <<<"$(PAM_TYPE=open_session PAM_USER=someone RIME_TEST_HANG=1 RIME_PROC="$T/proc" run deactivate greetd)"
+    else
+        read -r rc el <<<"$(PATH="$T/bin-root:$PATH" RIME_TEST_HANG=1 RIME_PROC="$T/proc" run deactivate greetd)"
+    fi
+    sleep 0.2
+    if kill -0 "$victim" 2>/dev/null; then ok "$how: a fixture /proc and pid file are ignored; the process they point at survives (rc $rc)"
+    else bad "$how: root's kill followed a fixture /proc and pid file"; fi
+    grep -q "$victim" "$T/out" && bad "$how: the fixture's pid reached the log: $(cat "$T/out")"
+    kill "$victim" 2>/dev/null; wait "$victim" 2>/dev/null
+done
 rm -rf "$T/proc"
 
 # g4. forget: a "drawn" marker an earlier login screen left is removed before greetd starts the next one, so quit waits

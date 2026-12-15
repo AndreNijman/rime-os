@@ -46,6 +46,16 @@
 #  its pid by then. Exit status is always 0.
 # ─────────────────────────────────────────────────────────────────────────────
 set -u
+# The RIME_* overrides below exist for tests/test-rime-plymouth-handover.sh, which runs this unprivileged against a
+# fixture /proc and pid file. They are dropped when this runs as root or under pam_exec. pam_exec hands its program
+# the PAM environment (linux-pam 1.7.2, pam_exec.c: pam_getenvlist, then PAM_TYPE), and greetd 0.10.3 puts the
+# environment the greeter asked for in start_session into it before open_session (session/worker.rs). So in the
+# `deactivate` call the greeter's uid chooses these variables. Honoured there, a fixture /proc and pid file would let
+# it point root's kill at any process. PAM_TYPE is always set by pam_exec, and the caller can add to the environment
+# but cannot remove it.
+if [ -n "${PAM_TYPE:-}" ] || [ "$(id -u)" = 0 ]; then
+    unset RIME_PLYMOUTH_PIDFILE RIME_USER_RUNTIME RIME_PROC RIME_HANDOVER_WAIT
+fi
 PIDFILE="${RIME_PLYMOUTH_PIDFILE:-/run/plymouth/pid}"
 RUNDIR="${RIME_USER_RUNTIME:-/run/user}"
 PROC="${RIME_PROC:-/proc}"
