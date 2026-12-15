@@ -116,11 +116,24 @@ def swtpm(a, vm):
             "-device", "tpm-crb,tpmdev=tpm0"]
 
 
-def unlock(a, vm):
-    """--kind=L: the passphrase at this start's LUKS prompt. Once the TPM slot is bound (--tpm) there must be no
-    prompt at all: unlocked() checks that after the start."""
-    if a.kind == "L" and not a.tpm_bound:
+def unlock(a, vm, nixos=False):
+    """--kind=L: the passphrase at this start's LUKS prompt. Once the TPM slot is bound (--tpm) nothing is typed: a
+    start that reaches a shell then opened the volume with the TPM, as nobody gave the passphrase.
+
+    bootc: the lab disk's kernel arguments turn Plymouth off (mkbootc.sh L), so the prompt is on the serial console.
+    NixOS: the moved system is left as it is, with Plymouth (`splash`) asking on the screen, which the serial console
+    does not show. So, 20 s after GRUB hands over, the screen is saved (the prompt, as evidence) and the passphrase is
+    typed on the keyboard; if the prompt was not there, the volume does not open and the start fails."""
+    if a.kind != "L" or a.tpm_bound:
+        return
+    if not nixos:
         vm.unlock()
+        return
+    time.sleep(20)
+    vm.screendump(os.path.join(a.logs, f"{a.kind}-{vm.name}-passphrase.png"))
+    vm.type_keys(D.LUKS_PASS)
+    vm.key("ret")
+    say(f"[{vm.name}] LUKS passphrase typed on the keyboard at Plymouth's prompt (screen saved)")
 
 
 def unlocked(a, vm):
@@ -286,7 +299,7 @@ def nixos_up(a, vm, name, hidden_ok=False):
     menu = grub_menu(vm, name)
     if hidden_ok and not menu:
         say(f"[{name}] GRUB drew no menu (hidden after a blessed boot)")
-    unlock(a, vm)
+    unlock(a, vm, nixos=True)
     vm.expect(r"Welcome to (NixOS|Rime OS)|login: ", 900, fail=FAIL_BOOT)
     say(f"[{name}] NixOS is up on the serial console")
     return menu
@@ -302,6 +315,7 @@ def nixos_checks(a, vm, name):
                      " 2>/dev/null); rime --version; echo NVIDIA=$(modinfo -F version nvidia 2>&1 | head -n1);"
                      " echo NVIDIA-SIG=$(modinfo -F sig_id nvidia 2>&1 | head -n1)/$(modinfo -F sig_hashalgo nvidia 2>&1 | head -n1);"
                      " ls /var/lib/rime/switch 2>&1 | sed 's/^/SWITCH /'; cat /etc/rime/update.toml 2>&1 | head -n 5;"
+                     " journalctl -b -o cat -u 'systemd-cryptsetup@*' 2>/dev/null | tail -n 8 | sed 's/^/CRYPT /';"
                      " cd ~ && sha256sum -c .rime-lab/sums && cat Documents/note.txt",
                      timeout=300, ok=False)
     for want, why in (("greetd=active", "greetd is not active"), (": OK", "the user's files do not check"),
@@ -604,7 +618,7 @@ def scenario_cut(a, mode):
     vm = VM(a, "after-cut", w)
     vm.expect(r"Booting `", 600, fail=FAIL_BOOT)
     grub_menu(vm, "after-cut")
-    unlock(a, vm)
+    unlock(a, vm, nixos=True)
     booting = re.search(r"Booting `([^']*)'", vm.buf.decode("utf-8", "replace"))
     say(f"[after-cut] GRUB boots {booting.group(1) if booting else '?'}")
     if not booting or "Rime" not in booting.group(1) or "ostree" in booting.group(1):
