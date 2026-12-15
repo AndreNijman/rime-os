@@ -1008,7 +1008,8 @@ def delta_case(d, payload=b"delta-bytes" * 3, full=100):
 
 
 class Deltas(unittest.TestCase):
-    def deltas_on_a_host_without_the_release(self, d, corrupt=False, upstream_new=False):
+    def deltas_on_a_host_without_the_release(self, d, corrupt=False, upstream_new=False, base_in_store=True,
+                                              cache=None):
         """`rime-nix-release deltas` as the assemble job runs it: the release's Rime-built paths are in the merged stage
         and NOT in this host's store; the previous release's paths (the bases) are. Real NARs, real zstd."""
         import types
@@ -1040,16 +1041,29 @@ class Deltas(unittest.TestCase):
         json.dump(prev, open(os.path.join(d, "prev.json"), "w"))
         dumped = []
 
-        def dump(path, dest, nar_hash, nar_size):  # this host's store: the bases only
+        def dump(path, dest, nar_hash, nar_size):  # this host's store: the bases only (or nothing)
             dumped.append(path)
-            if path != old_shell:
+            if path != old_shell or not base_in_store:
                 raise r.Refused(f"nix-store --dump {path}: path is not valid")
             open(dest, "wb").write(old)
 
+        caches, server = [], None
+        if cache:  # a binary cache serving the base (cache(dir, path, nar bytes) writes it), over HTTP on loopback
+            import functools
+            import http.server
+            import threading
+            root = os.path.join(d, "bincache")
+            cache(root, old_shell, old)
+            handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=root)
+            handler.func.log_message = lambda *a: None
+            server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            caches = [f"http://127.0.0.1:{server.server_address[1]}"]
+
         import contextlib
         import io
-        saved = (r.dump_checked, r.realise_bases, r.download_sizes)
-        r.dump_checked, r.realise_bases = dump, (lambda want, subs, keys: {old_shell} & set(want))
+        saved = (r.dump_checked, r.download_sizes)
+        r.dump_checked = dump
         if upstream_new:  # its download size from the upstream cache
             r.download_sizes = lambda staged, split, upstream: {n["shell"]: 150000}
         stdout, err = io.StringIO(), None
@@ -1057,11 +1071,14 @@ class Deltas(unittest.TestCase):
             with contextlib.redirect_stdout(stdout):
                 r.cmd_deltas(types.SimpleNamespace(
                     artifact=art, previous_manifest=os.path.join(d, "prev.json"), level=19,
-                    max_ratio=r.DELTA_MAX_RATIO, upstream=None, substituter=[], trusted_key=[], tmp=d, jobs=2))
+                    max_ratio=r.DELTA_MAX_RATIO, upstream=None, substituter=caches, trusted_key=[], tmp=d, jobs=2))
         except r.Refused as e:
             err = e
         finally:
-            r.dump_checked, r.realise_bases, r.download_sizes = saved
+            r.dump_checked, r.download_sizes = saved
+            if server:
+                server.shutdown()
+                server.server_close()
         self.last = (stdout.getvalue(), err)
         return json.load(open(os.path.join(art, "deltas.json"))), dumped, n, old_shell
 
@@ -1072,6 +1089,43 @@ class Deltas(unittest.TestCase):
             self.assertLess(table["files"][0]["file_size"], 2000)
             self.assertNotIn(n["shell"], dumped, "the new path was asked of a store that does not hold it")
             self.assertEqual(self.last, ("", None), "a clean run warns or fails")
+
+    @staticmethod
+    def serve(compression, nar_bytes=None):
+        """A binary cache directory holding one path's narinfo and NAR (relative URL), as cache.rimeos.com or
+        cache.nixos.org serve them; nar_bytes replaces the NAR's contents (a cache serving other bytes)."""
+        def write(root, path, nar):
+            os.makedirs(os.path.join(root, "nar"), exist_ok=True)
+            body = nar if nar_bytes is None else nar_bytes
+            name = f"nar/{os.path.basename(path)[:32]}.nar" + {"zstd": ".zst", "xz": ".xz", "none": ""}[compression]
+            tool = {"zstd": ["zstd", "-q", "-c"], "xz": ["xz", "-q", "-c"]}.get(compression)
+            data = subprocess.run(tool, input=body, stdout=subprocess.PIPE, check=True).stdout if tool else body
+            open(os.path.join(root, name), "wb").write(data)
+            open(os.path.join(root, os.path.basename(path)[:32] + ".narinfo"), "w").write(
+                f"StorePath: {path}\nURL: {name}\nCompression: {compression}\nNarSize: {len(nar)}\n")
+        return write
+
+    def test_a_base_this_host_lacks_is_fetched_from_the_cache(self):
+        """The assemble job's store holds no base (realising them never worked there: 615 of 621 no-base in run
+        49666778804). The base NAR comes from the cache, zstd or xz, and the delta is made against it."""
+        for comp in ("zstd", "xz", "none"):
+            with self.subTest(comp), tempfile.TemporaryDirectory() as d:
+                table, _, n, old_shell = self.deltas_on_a_host_without_the_release(
+                    d, base_in_store=False, cache=self.serve(comp))
+                self.assertEqual([(e["path"], e["base"]) for e in table["files"]], [(n["shell"], old_shell)])
+                self.assertLess(table["files"][0]["file_size"], 2000)
+
+    def test_a_cache_serving_other_bytes_gives_no_base(self):
+        with tempfile.TemporaryDirectory() as d:
+            table, _, n, _ = self.deltas_on_a_host_without_the_release(
+                d, base_in_store=False, cache=self.serve("zstd", nar_bytes=b"not the base"))
+            self.assertEqual(table["files"], [])
+            self.assertEqual([(s["path"], s["reason"]) for s in table["skipped"]], [(n["shell"], "no-base")])
+
+    def test_without_the_base_anywhere_there_is_no_delta(self):
+        with tempfile.TemporaryDirectory() as d:
+            table, _, n, _ = self.deltas_on_a_host_without_the_release(d, base_in_store=False)
+            self.assertEqual([(s["path"], s["reason"]) for s in table["skipped"]], [(n["shell"], "no-base")])
 
     def test_a_staged_nar_that_does_not_check_fails_the_step(self):
         # the merged stage is broken: publish would refuse it, so assemble stops here, with the table written

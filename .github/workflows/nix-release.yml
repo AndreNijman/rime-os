@@ -924,9 +924,10 @@ jobs:
           cosign-release: v2.5.2
 
       # Deltas (docs/nixos/delta.md §7): one per changed path against the channel's previous release, verified with
-      # cosign like a client verifies it. The bases (the previous release's paths) come from Rime's cache, which the
-      # daemon trusts since the Nix install. A failure here ships the release without deltas: clients then download
-      # whole paths, as before deltas existed.
+      # cosign like a client verifies it. Each base NAR (a previous release's path) is fetched from Rime's cache, or
+      # cache.nixos.org, and checked against the hash that signed manifest names; this job's store never held them
+      # (`nix-store --realise` of the bases gave none, run 49666778804). A failure here ships the release without
+      # deltas: clients then download whole paths, as before deltas existed.
       - name: Deltas against the previous release
         run: |
           set -euo pipefail

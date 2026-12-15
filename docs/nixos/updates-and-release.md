@@ -649,10 +649,13 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   FileHash/FileSize that narinfo states; the same name with other bytes is refused, naming both stages. Dry run
   49315656345 died on the first case (two narinfos of the base stage, one NAR: the hard link failed, and so did the
   copy fallback, onto itself). `publish` already uploads a shared NAR once (release assets are keyed by name).
-- **Deltas come from the stage.** The assemble job never builds or substitutes the release's own paths: its store
-  holds the tool, the plan and the previous release's paths it realises as bases. So `deltas` reads each new Rime
-  path's NAR from the merged stage (decompressed, checked against closure.json's narHash and size), realises a new
-  upstream path with the bases, and skips a path whose NAR it cannot get instead of failing every delta. Before this,
+- **Deltas come from the stage and the caches.** The assemble job never builds or substitutes the release's own
+  paths, nor the bases. `deltas` reads each new Rime path's NAR from the merged stage (decompressed, checked against
+  closure.json's narHash and size), and fetches each base, and each new upstream path, from Rime's cache or
+  cache.nixos.org by its narinfo (zstd, xz or none), checked against the narHash and size the cosign-verified
+  previous manifest (or closure.json) names. It skips a path whose NAR it cannot get instead of failing every delta.
+  It used to `nix-store --realise` the bases first; on the runner that gave none (run 49666778804: 615 of 621 new
+  paths `no-base`, and every release from 2026.12.15.7 shipped 0 to 2 deltas), and the step hid why. Before this,
   every new path failed `nix-store --dump` on that runner, and the step's fallback would have shipped each matrix
   release without deltas. Measured on a rig of the whole assemble path in a fresh store (base stage with two paths
   sharing a NAR, two legs sharing a NAR name, a previous release as a signed cache): merge, `check-stage`, deltas
@@ -661,7 +664,7 @@ NAR means no client ever sees a narinfo whose NAR is gone.
 - **Why a path has no delta, and when that fails the job.** `deltas.json` gives every skipped path a `reason`. Two
   are expected: `no-earlier-version` (nothing in the previous release to pair with) and `over-ratio` (the delta would
   be over 80 % of the whole download). Five are failures: `no-download-size`, `store-nar` (a new upstream path this
-  host could not get), `no-base` (no base could be realised or dumped), `local-nar` (this host could not unpack a
+  host could not get), `no-base` (no base could be dumped or fetched), `local-nar` (this host could not unpack a
   staged NAR whose source tests sound with `zstd -t`, such as a full `--tmp`) and `stage-nar` (a staged NAR that is
   missing, not valid zstd, or not the bytes closure.json names). The log prints the count per reason and one line per failed path; any failure adds a
   `::warning::` annotation to the job, so a systematic failure does not pass as a low count. A `stage-nar` failure,

@@ -289,6 +289,13 @@ open(os.environ["OUT"], "w").write(s.replace(os.environ["OLD"], os.environ["NEW"
     'if int(r["id"]) < int(run_id) and r.get("status") != "completed")' 'if int(r["id"]) < int(run_id))'
   mutant "the offer ignores a halt set meanwhile" '    if a != b:  # the whole entry' \
     '    if (a or {}).get("digest") != (b or {}).get("digest"):  # the whole entry'
+  # delta bases fetched from the caches, checked against the signed manifest's hash
+  mutant "a fetched base accepted whatever its bytes" '        if os.path.getsize(dest) == int(nar_size) and \' \
+    '        if True or \'
+  mutant "a base this host lacks is not fetched" '            nar_from_cache(path, dest, nar_hash, nar_size, caches)' '            raise'
+  mutant "an xz NAR left compressed" \
+    'NAR_DECOMPRESS = {"zstd": ["zstd", "-q", "-d", "-c"], "xz": ["xz", "-q", "-d", "-c"]}' \
+    'NAR_DECOMPRESS = {"zstd": ["zstd", "-q", "-d", "-c"], "xz": ["cat"]}'
   # the ordering guard: the channel document is read again just before the push (rime_nix_release.offer)
   mutant "an older run offers after a newer one moved the channel" \
     '    why = channel_moved(a.channel, cur_doc, live_doc)' '    why = None'

@@ -1661,25 +1661,86 @@ def make_delta(base_nar, new_nar, new_hash, wlog, dest, level=DELTA_LEVEL):
     return os.path.getsize(dest)
 
 
-def realise_bases(bases, substituters, keys):
-    """The bases this host lacks, substituted (best effort: a base that cannot be had just means no delta)."""
-    have = nix_path_info(sorted(bases))
-    missing = [b for b in sorted(bases) if have.get(b) is None]
-    if not missing:
-        return set(bases)
-    opts = []
-    if substituters:
-        opts += ["--option", "substituters", " ".join(substituters)]
-    if keys:
-        opts += ["--option", "trusted-public-keys", " ".join(keys)]
-    for i in range(0, len(missing), 200):
-        p = run(["nix-store", "--realise"] + opts + ["--option", "fallback", "false"] + FRESH + missing[i:i + 200],
-                check=False)
-        if p.returncode != 0:  # best effort, but never silent: the reason is the only way to tell why bases are absent
-            log(f"deltas: realising bases {i + 1}-{min(i + 200, len(missing))} of {len(missing)} exited "
-                f"{p.returncode}: {p.stderr.decode(errors='replace').strip()[-1500:]}")
-    have = nix_path_info(sorted(bases))
-    return {b for b in bases if have.get(b) is not None}
+def http_download(url, dest):
+    """`url` into the file dest, streamed; asked again as http_request does (429, 5xx, a dropped connection)."""
+    import http.client
+    import urllib.error
+    import urllib.request
+    for n in range(1, HTTP_TRIES + 1):
+        try:
+            with urllib.request.urlopen(url, timeout=300) as r, open(dest, "wb") as f:
+                shutil.copyfileobj(r, f, 1 << 20)
+            return
+        except urllib.error.HTTPError as e:
+            if not (e.code == 429 or 500 <= e.code <= 599) or n == HTTP_TRIES:
+                raise Refused(f"{url}: HTTP {e.code}")
+            why = f"HTTP {e.code}"
+        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as e:
+            why = str(getattr(e, "reason", e)) or type(e).__name__
+            if n == HTTP_TRIES:
+                raise Refused(f"{url}: {why} (asked {HTTP_TRIES} times)")
+        log(f"http: {url}: {why}; asking again in {HTTP_WAIT * 2 ** (n - 1)} s (try {n + 1} of {HTTP_TRIES})")
+        time.sleep(HTTP_WAIT * 2 ** (n - 1))
+
+
+NAR_DECOMPRESS = {"zstd": ["zstd", "-q", "-d", "-c"], "xz": ["xz", "-q", "-d", "-c"]}
+
+
+def nar_from_cache(path, dest, nar_hash, nar_size, caches):
+    """The NAR of `path` from the first binary cache of `caches` that serves it, decompressed into dest; Refused
+    unless it is exactly `nar_hash`/`nar_size`. Those come from the cosign-verified previous manifest (a base) or from
+    closure.json (a new upstream path), so the bytes are checked against what was signed, and the narinfo's own
+    signature adds nothing. This replaces `nix-store --realise` of the bases, which never gave the assemble job one
+    (every release from 2026.12.15.7 on: no-base for all but 0 to 2 paths; run 49666778804, 615 of 621)."""
+    import urllib.parse
+    why = []
+    for cache in caches:
+        base = cache.split("?", 1)[0].rstrip("/")
+        text = http_get(f"{base}/{os.path.basename(path)[:32]}.narinfo")
+        if text is None:
+            why.append(f"{base}: no narinfo")
+            continue
+        try:
+            ni = parse_narinfo(text.decode(errors="replace"))
+        except ValueError as e:
+            why.append(f"{base}: {e}")
+            continue
+        comp = ni.get("Compression", "none")
+        if ni.get("StorePath") != path or not ni.get("URL") or comp not in NAR_DECOMPRESS and comp != "none":
+            why.append(f"{base}: narinfo for {ni.get('StorePath')}, URL {ni.get('URL')!r}, Compression {comp!r}")
+            continue
+        raw = dest + ".download"
+        try:
+            http_download(urllib.parse.urljoin(base + "/", ni["URL"]), raw)
+            if comp == "none":
+                os.replace(raw, dest)
+            else:
+                with open(dest, "wb") as f:
+                    d = subprocess.run(NAR_DECOMPRESS[comp] + [raw], stdout=f, stderr=subprocess.PIPE)
+                if d.returncode != 0:
+                    raise Refused(f"{comp} -d: {d.stderr.decode(errors='replace').strip()[-200:]}")
+        except Refused as e:
+            why.append(f"{base}: {e}")
+            continue
+        finally:
+            if os.path.exists(raw):
+                os.remove(raw)
+        if os.path.getsize(dest) == int(nar_size) and \
+                "sha256-" + base64.b64encode(sha256_file_raw(dest)).decode() == sri(nar_hash):
+            return
+        why.append(f"{base}: the NAR it serves is not the one the manifest names")
+    raise Refused(f"{path}: " + ("; ".join(why) or "no cache to fetch it from"))
+
+
+def nar_checked(path, dest, nar_hash, nar_size, caches):
+    """The NAR of `path`, exactly `nar_hash`/`nar_size`: this host's store when it holds the path, else a cache."""
+    try:
+        dump_checked(path, dest, nar_hash, nar_size)
+    except Refused as local:
+        try:
+            nar_from_cache(path, dest, nar_hash, nar_size, caches)
+        except Refused as e:
+            raise Refused(f"{local}; {e}")
 
 
 def download_sizes(staged, split, upstream):
@@ -1754,10 +1815,9 @@ def cmd_deltas(a):
             result["skipped"].append({"path": p, "reason": "no-earlier-version",
                                       "why": "no earlier version in the previous release"})
     sizes = download_sizes(staged, split, a.upstream)
-    # The new upstream paths are realised with the bases: neither is in the assemble job's store.
-    here = realise_bases({b for bs in pairs.values() for b in bs} | {p for p in pairs if p not in staged},
-                         a.substituter, a.trusted_key)
-    bases = {b for bs in pairs.values() for b in bs if b in here}
+    # Neither the bases nor the new upstream paths are in the assemble job's store: each NAR comes from the caches
+    # (a.substituter: Rime's, then upstream), checked against the hash the signed manifest or closure.json names.
+    caches = list(a.substituter)
     big = threading.Lock()  # one window over 2^29 at a time: zstd -19 with a 1 GiB base needs several GiB
 
     def one(p):
@@ -1772,19 +1832,17 @@ def cmd_deltas(a):
                 if p in staged:
                     nar_from_stage(a.artifact, staged[p][1], new_nar, new["nar_hash"], new["nar_size"])
                 else:
-                    dump_checked(p, new_nar, new["nar_hash"], new["nar_size"])
+                    nar_checked(p, new_nar, new["nar_hash"], new["nar_size"], caches)
             except StageNarBroken as e:
                 return None, "stage-nar", f"no NAR of the new path: {e}"
             except (Refused, OSError) as e:  # this host, this path only (a full --tmp); the others still get theirs
                 return None, "local-nar" if p in staged else "store-nar", f"no NAR of the new path: {e}"
             best = None
             for b in pairs[p]:
-                if b not in bases:
-                    continue
                 be = prev_by_path[b]
                 base_nar = os.path.join(tmp, "base.nar")
                 try:
-                    dump_checked(b, base_nar, be["nar_hash"], be["nar_size"])
+                    nar_checked(b, base_nar, be["nar_hash"], be["nar_size"], caches)
                     w = delta_window_log(be["nar_size"], new["nar_size"])
                     d = os.path.join(tmp, "try.delta")
                     if w > 29:
@@ -3229,7 +3287,8 @@ def main(argv=None):
     p.add_argument("--channel", default="edge", choices=CHANNELS)
     p.add_argument("--upstream", default="https://cache.nixos.org", help="for the upstream paths' download sizes")
     p.add_argument("--substituter", action="append", default=[], help="where the previous release's paths are")
-    p.add_argument("--trusted-key", action="append", default=[])
+    p.add_argument("--trusted-key", action="append", default=[],
+                   help="accepted and unused: a fetched NAR is checked against the signed manifest's hash")
     p.add_argument("--level", type=int, default=DELTA_LEVEL)
     p.add_argument("--max-ratio", type=float, default=DELTA_MAX_RATIO)
     p.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
