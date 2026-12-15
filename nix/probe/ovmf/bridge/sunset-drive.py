@@ -327,7 +327,8 @@ def bootc_records(vm, name):
                   " btrfs subvolume list /mnt | head -n 30; G=/mnt/boot; [ -e $G/grub2/custom.cfg ] || G=/boot;"
                   " grep -nE '^### |source' $G/grub2/custom.cfg;"
                   " ls -la $G/grub2/ $G/rime 2>&1 | head -n 30; cat $G/grub2/rime-nixos.cfg 2>&1 |"
-                  " head -n 40; umount /mnt; btrfs filesystem usage -b /var/home | head -n 12; ls -la /var/tmp", ok=False)
+                  " head -n 40; umount /mnt; btrfs filesystem usage -b /var/home | head -n 12; echo DOWNLOAD-DIR;"
+                  " ls -la /var/lib/rime/nixos-move/download 2>&1; echo END-DOWNLOAD-DIR", ok=False)
 
 
 # The lab deployment's origin is an unresolvable name (the published image plus a test layer cannot carry the
@@ -535,8 +536,10 @@ def scenario_move(a):
     rc2, rec = bootc_records(vm, "after-move")
     if '"done"' not in rec or '"installed"' not in rec:
         raise Timeout("[bootc1] the start record is not done or the attempt not installed")
-    if "rime-nixos-move" in rec.split("ls -la /var/tmp")[-1]:
-        raise Timeout("[bootc1] the download was not removed")
+    m = list(re.finditer(r"^DOWNLOAD-DIR\n(.*?)^END-DOWNLOAD-DIR", rec, re.M | re.S))
+    dl = m[-1].group(1) if m else ""
+    if "No such file or directory" not in dl:
+        raise Timeout(f"[bootc1] the download (/var/lib/rime/nixos-move/download) was not removed: {dl.strip()!r}")
     # H2: a file the user saves after the move was installed and before the restart reaches NixOS (the resync)
     after = f"saved after the start {time.time():.0f}"
     record(vm, "after-start-file", f"runuser -u {USER} -- sh -c 'printf \"%s\\n\" \"{after}\" > ~/after-start.txt';"
@@ -673,7 +676,9 @@ def after_move(a, w, resumed=False):
     greeter_login(a, vm, "last-user=alex" in out)
     nixos_root(vm)
     # H3: the login at the greeter is what blessed this start
-    rc, bl = record(vm, "nixos1-login-blessed", "cat /var/lib/rime/nixos-bridge/first-login.json; echo; for i in"
+    rc, bl = record(vm, "nixos1-login-blessed", "for i in $(seq 120); do [ -e /var/lib/rime/nixos-bridge/first-login.json ]"
+                    " && break; sleep 1; done; systemctl cat rime-boot-good.service | grep -E 'Condition|RequiresMounts';"
+                    " cat /var/lib/rime/nixos-bridge/first-login.json; echo; for i in"
                     " $(seq 60); do [ \"$(systemctl show -P ActiveState rime-boot-good.service)\" = activating ] ||"
                     " break; sleep 1; done; systemctl show -p Result -p ActiveState rime-migrate-first-login.service"
                     " rime-boot-good.service; " + ESP_ENV + f"; runuser -u {USER} -- sh -c 'echo written on NixOS >"
@@ -866,8 +871,10 @@ def scenario_no_login(a):
     if props.get("ActiveState") != "inactive" or props.get("Result") != "success":
         raise Timeout(f"[fallback] rime-migrate-recover.service did not finish cleanly: {props}")
     rc2, rec = bootc_records(vm, "after-recover")
-    if '"rolled back"' not in rec or "nixos-migration-started" in out:
+    if '"rolled back"' not in rec or "nixos-migration-started" in out or "were kept" not in rec:
         raise Timeout("[fallback] the move was not taken back after two starts nobody logged in to")
+    if not all(re.search(rf"path {v}$", rec, re.M) for v in ("@nixos", "@nix", "@home")):
+        raise Timeout("[fallback] a NixOS that reached multi-user.target lost a subvolume at the take-back")
     env = esp_env(vm, "fallback-boot-env")
     if env.get("rime_move") != "fellback":
         raise Timeout(f"[fallback] the count is not fellback: {env}")
