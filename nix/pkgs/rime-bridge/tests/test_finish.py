@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -794,7 +795,7 @@ class AfterTheMove(unittest.TestCase):
         way systemd 262 does: JSON only for --json=, the table otherwise."""
         fake = os.path.join(self.tmp, "loginctl")
         with open(fake, "w") as f:
-            f.write("#!/usr/bin/python3 -I\nimport json, sys\na = sys.argv[1:]\n"
+            f.write(f"#!{sys.executable} -I\nimport json, sys\na = sys.argv[1:]\n"
                     "if a[0] == 'list-sessions':\n"
                     "    if any(x.startswith('--json=') for x in a):\n"
                     "        print(json.dumps([{'session': '3', 'uid': 1000, 'user': 'alex', 'seat': 'seat0', "
