@@ -1372,7 +1372,8 @@ def evaluate(facts, backup=None):
             refusals.append(("metadata-space", f"metadata: {meta_line} (H9)"))
     refusals += layout_refusals(facts)
     for s in facts.get("existing_subvols", []):
-        refusals.append(("already-started", f"subvolume {s} already exists"))
+        refusals.append(("already-started", f"subvolume {s} already exists (left by a move that was taken back: "
+                         "`sudo rime migrate cleanup` shows what is in it and deletes it)"))
     if backup is not None:
         b = backup
         if not b.get("exists"):
@@ -2844,6 +2845,15 @@ def cmd_start(a):
             run(["btrfs", "filesystem", "sync", top], check=False)
         unmask_old_side(state)
         state["failed"] = str(e) or type(e).__name__   # a Ctrl-C's text is "": the record names it
+        # M4: "rolled back" only when every subvolume the start made is gone. One left (a delete the kernel refused,
+        # a name in use) leaves the record unfinished, so rime-migrate-recover.service deletes it at the next start
+        # (and refuses by name, its unit failed, if it cannot): never a record that says rolled back over leftovers.
+        left = [s for s in made if os.path.lexists(os.path.join(top, s))]
+        if left:
+            state["rollback_left"] = left
+            step("rollback incomplete")
+            raise Failed(f"{e or type(e).__name__}; the rollback could not delete {', '.join(left)}: "
+                         "rime-migrate-recover.service tries again at the next start") from e
         step("rolled back")
         raise
     state["done"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
@@ -2858,6 +2868,13 @@ UNDO_SUBVOLS = SUBVOLS + ("@pre-nixos",)  # the restore point goes last: until t
 HOOK_BEGIN = "### BEGIN rime-boot"   # rime-boot.py BLOCK_BEGIN starts with this
 HOOK_END = "### END rime-boot ###"  # rime-boot.py BLOCK_END
 UNDONE = "undone by `rime migrate undo`"
+BACK_KEPT = ("taken back by `rime migrate back`; NixOS's subvolumes were kept with everything written in them "
+             "(`rime migrate cleanup` deletes them)")
+BACK_REQUEST = "back-request.json"   # written by `rime migrate back` on NixOS into this system's STATE
+
+
+def back_request_path():
+    return os.path.join(STATE, BACK_REQUEST)
 FELL_BACK_KEPT = ("taken back after the boot loader's fallback; NixOS's subvolumes were kept because something may "
                   "have written them")
 # What a take-back after GRUB's fallback does not refuse over: each of these only protects or enables the deletion of
@@ -3603,6 +3620,7 @@ def cmd_undo(a):
     if why:
         raise Refused(*why)
     fallback = getattr(a, "fallback", False)  # recover, at the boot GRUB's fallback started (B1)
+    back = getattr(a, "back", False)          # `rime migrate back`, or recover over NixOS's back request (H3)
     facts = undo_facts()
     if facts.get("mode") != "live":
         raise Refused("not-live", "undo runs on the booted bootc system only")
@@ -3628,14 +3646,25 @@ def cmd_undo(a):
             refusals.append(("nixos-used", f"NixOS reached multi-user.target {len(boots)} time(s) since the move "
                              f"({nb}/good-boots.json): its home may hold work the old one does not have"))
         done = datetime.datetime.fromisoformat(rec["done"]).timestamp()
-        print("reading @home for anything written after the move (one stat per name; minutes for millions)", flush=True)
-        try:
-            changed = newest_change(os.path.join(top, "@home"), done)
-            if changed:
-                refusals.append(("home-changed-since-move", f"{shown(changed)} changed after the move finished "
-                                 f"({rec['done']}): something wrote NixOS's home; undo would delete it"))
-        except Unreadable as e:
-            refusals.append(("home-unreadable", f"{e}: @home was not read whole, so undo cannot say nothing wrote it"))
+        if fallback or back:
+            # At boot (recover) and for the way back nothing is walked (M5: a home of millions of names would hold the
+            # boot for minutes): a person logged in on NixOS (first-login.json, which NixOS writes as root) is what
+            # can have written @home, and either way these keep the subvolumes rather than delete them.
+            login = os.path.join(nb, "first-login.json")
+            if os.path.lexists(login):
+                refusals.append(("home-changed-since-move", f"someone logged in on Rime OS on NixOS ({login}): its "
+                                 "home may hold work the old one does not have"))
+        else:
+            print("reading @home for anything written after the move (one stat per name; minutes for millions)",
+                  flush=True)
+            try:
+                changed = newest_change(os.path.join(top, "@home"), done)
+                if changed:
+                    refusals.append(("home-changed-since-move", f"{shown(changed)} changed after the move finished "
+                                     f"({rec['done']}): something wrote NixOS's home; undo would delete it"))
+            except Unreadable as e:
+                refusals.append(("home-unreadable", f"{e}: @home was not read whole, so undo cannot say nothing "
+                                 "wrote it"))
         try:
             busy = mounted_subvols({root["device"], dev, os.path.realpath(dev)}, UNDO_SUBVOLS)
             if busy:
@@ -3655,7 +3684,16 @@ def cmd_undo(a):
             except Refused as e:
                 refusals.append((e.name, str(e)))
         kept, kept_why = [], []
-        if fallback:
+        if back:
+            # The way back keeps every subvolume, whatever NixOS wrote in them: nothing is deleted on the person's
+            # request to go back; `rime migrate cleanup` deletes them later, when they say so.
+            kept_why = [(n, t) for n, t in refusals if n in KEEP_ON_FALLBACK] or [
+                ("back", "the way back keeps them: `sudo rime migrate cleanup` deletes them once nothing in them is "
+                 "needed")]
+            refusals = [(n, t) for n, t in refusals if n not in KEEP_ON_FALLBACK]
+            kept = targets if targets is not None else [s for s in UNDO_SUBVOLS if "/" not in s]
+            targets = []
+        elif fallback:
             # Rime OS on NixOS did not start well twice and the boot loader put this system back. Undo's data
             # refusals protect what NixOS may have written; here they decide only whether its subvolumes are deleted:
             # the move is taken back either way (the old system is what runs, so it must update), and anything NixOS
@@ -3700,6 +3738,8 @@ def cmd_undo(a):
         rec.setdefault("undo_started", datetime.datetime.now(datetime.timezone.utc).isoformat())
         if fallback:
             rec["fallback"] = "fellback"
+        if back:
+            rec["back"] = rec.get("back") or datetime.datetime.now(datetime.timezone.utc).isoformat()
         if kept:
             rec["fallback_kept"] = {"subvolumes": kept, "why": [[n, t] for n, t in kept_why]}
         # The record keeps `done` until the very end: an undo that stops half way still reads as moved (every bootc
@@ -3733,8 +3773,11 @@ def cmd_undo(a):
         rec["undone"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
         rec["done_before_undo"] = rec["done"]
         rec["done"] = None
-        rec["failed"] = FELL_BACK_KEPT if kept else UNDONE
+        rec["failed"] = BACK_KEPT if back else FELL_BACK_KEPT if kept else UNDONE
         step("rolled back")
+        req = back_request_path()
+        if os.path.lexists(req):
+            os.unlink(req)   # answered: a later start of this system must not take anything back again
         # The timers start only now: one that fires at once (rime-update-check's OnBootSec passed long ago) must read
         # a record that no longer says moved, or its check is refused and the unit left failed. From recover
         # (rime-migrate-recover.service, ordered before rime-update-check.timer) the start is queued, never waited for.
@@ -3744,7 +3787,12 @@ def cmd_undo(a):
             print(f"{PROG}: undone, but {', '.join(bad)} did not start: run `sudo systemctl start {' '.join(bad)}` "
                   "(they are enabled, so the next boot starts them too)", file=sys.stderr)
             return EXIT_FAILED
-        if kept:
+        if back:
+            print("taken back: this system is as it was before the move and `rime update` works again. Everything "
+                  f"written on Rime OS on NixOS is still there: {', '.join(kept)} in the btrfs top level (your files "
+                  "from there: `sudo mount -o subvol=@home <the root device> /mnt`, then /mnt/<your name>). "
+                  "`sudo rime migrate cleanup` deletes them once nothing in them is needed")
+        elif kept:
             print("taken back: the old system is as it was before the move and `rime update` works again; "
                   f"{', '.join(kept)} stay in the btrfs top level with whatever NixOS wrote in them")
         else:
@@ -3755,7 +3803,85 @@ def cmd_undo(a):
         run(["umount", top], check=False)
 
 
+def cmd_cleanup(a):
+    """M4: delete the subvolumes a move left after it was taken back (the fallback and `rime migrate back` keep them,
+    and a rollback the kernel refused a delete in leaves them), so a later move is not refused `already-started` for
+    good. Only when no move is in progress or done; a plan without --yes. Every delete is checked: the record says
+    cleaned only when they are all gone."""
+    _lock = start_lock()
+    rec = start_record()
+    if rec is not None:
+        if "unreadable" in rec:
+            raise Refused("start-record-unreadable", f"{os.path.join(STATE, 'state.json')} cannot be read "
+                          f"({rec['unreadable']}); nothing was changed")
+        why = record_refusal(rec)
+        if why is not None:
+            raise Refused("move-not-taken-back", f"{why[1]}: cleanup deletes only what a move that was taken back "
+                          "left behind")
+    facts = undo_facts()
+    if facts.get("mode") != "live":
+        raise Refused("not-live", "cleanup runs on the booted bootc system only")
+    root = facts["root"]
+    dev = root["luks"]["mapper"] if root.get("luks") else root["device"]
+    top = os.path.join(RUN_DIR, "top")
+    os.makedirs(top, exist_ok=True)
+    mount("-o", "subvolid=5" if a.yes else "ro,subvolid=5", dev, top)
+    try:
+        targets = undo_targets(top)
+        if targets is None:
+            raise Refused("subvolumes-unlisted", f"`btrfs subvolume list {top}` failed; nothing was changed")
+        if not targets:
+            print("cleanup: no subvolume of a move is left; nothing to do")
+            return EXIT_OK
+        busy = mounted_subvols({root["device"], dev, os.path.realpath(dev)}, UNDO_SUBVOLS)
+        if busy:
+            raise Refused("subvolume-in-use", "mounted: " + ", ".join(f"{n} at {shown(m)}" for n, m in busy))
+        print("cleanup: these subvolumes of a move that was taken back are still in the btrfs top level:")
+        for t in targets:
+            print(f"  {t}")
+        login = os.path.join(top, "@nixos", "var/lib/rime/nixos-bridge", "first-login.json")
+        if os.path.lexists(login):
+            print("  someone logged in on Rime OS on NixOS: @home may hold files this system's home does not have. "
+                  f"Look first: sudo mount -o ro,subvol=@home {dev} /mnt")
+        if not a.yes:
+            print("nothing was changed; run again with --yes to delete them")
+            return EXIT_OK
+        for t in targets:
+            # each delete checked by what is left, below: one the kernel refuses does not stop the others
+            run(["btrfs", "subvolume", "delete", "--commit-after", os.path.join(top, t)], check=False)
+        left = [t for t in targets if os.path.lexists(os.path.join(top, t))]
+        if left:
+            raise Failed("still there after the delete: " + ", ".join(left))
+        if rec is not None:
+            rec["cleaned"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            rec["cleaned_subvolumes"] = targets
+            write_record(rec)
+        print("cleanup: deleted; the disk space comes back over the next minutes, and a move can start again")
+        return EXIT_OK
+    finally:
+        run(["umount", top], check=False)
+
+
 RECOVERED = "stopped without finishing (power lost or killed); rolled back by `rime migrate recover`"
+COMPLETED = object()   # recover_unfinished completed a record cut past its commit point (M3)
+
+
+def menu_gone():
+    """True when the boot loader's NixOS menu file is not there (`rime migrate back` renamed it away)."""
+    facts = undo_facts()
+    if facts.get("mode") != "live" or not facts["boot"].get("mounted"):
+        return False
+    if facts["boot"]["kind"] != "top-level-dir":
+        return not os.path.lexists("/boot/grub2/rime-nixos.cfg")
+    root = facts["root"]
+    dev = root["luks"]["mapper"] if root.get("luks") else root["device"]
+    top = os.path.join(RUN_DIR, "top")
+    os.makedirs(top, exist_ok=True)
+    mount("-o", "ro,subvolid=5", dev, top)
+    try:
+        return not os.path.lexists(os.path.join(top, "boot/grub2/rime-nixos.cfg"))
+    finally:
+        run(["umount", top], check=False)
 
 
 def cmd_recover(a):
@@ -3781,6 +3907,16 @@ def cmd_recover(a):
             raise Failed("the automatic fallback is armed, but its count (EFI/rime/boot.env on the ESP the boot loader "
                          "started from) cannot be read; nothing was changed, and rime-migrate-recover.service tries "
                          "again at the next start")
+        if os.path.lexists(back_request_path()):
+            # H3: `rime migrate back` on NixOS asked for this, and took the NixOS menu out (its commit). Before the
+            # count: this start was not a pick from the menu, it is the only system GRUB offers.
+            if menu_gone():
+                print("recover: Rime OS on NixOS asked to go back (`rime migrate back`); taking the move back and "
+                      "keeping everything written there", flush=True)
+                return cmd_undo(argparse.Namespace(yes=True, back=True))
+            print("recover: a request to go back is here, but the NixOS menu is still in the boot loader (the way "
+                  "back stopped before its commit): nothing is taken back; run `rime migrate back` again on NixOS, "
+                  "or `sudo rime migrate back --yes` here", flush=True)
         if fstate in REFUND:
             return refund_start(fstate)
         if not fell:
@@ -3804,9 +3940,12 @@ def cmd_recover(a):
         return cmd_undo(argparse.Namespace(yes=True, fallback=True))
     lock = start_lock()  # a start that is RUNNING holds it: never roll back under a live start
     try:
-        return recover_unfinished(rec, steps, fell)
+        r = recover_unfinished(rec, steps, fell)
     finally:
         lock.close()
+    if r is COMPLETED:
+        return cmd_recover(a)   # now a finished move: the count (a pick from the menu is given back) as for any
+    return r
 
 
 def recover_unfinished(rec, steps, fell=False):
@@ -3834,9 +3973,19 @@ def recover_unfinished(rec, steps, fell=False):
                   flush=True)
             rec["fallback"] = "fellback"
         elif committed:
-            raise Refused("committed", "the start wrote the NixOS boot entry before it stopped, so the move is past "
-                          f"its commit point (last step {steps[-1] if steps else 'none'!r}); nothing was removed. "
-                          "Choose Rime OS on NixOS in the boot menu")
+            # M3: past the commit point the move stands. The record is completed here (the checks after the commit
+            # point did not run, and it says so), so this start is a pick from the menu like any other, refunded
+            # below, and NixOS's own first good boot has nothing left to complete. Never a unit failed at every start.
+            rec["done"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            rec["completed_after_cut"] = ("the start stopped past its commit point (last step "
+                                          f"{steps[-1] if steps else 'none'!r}); completed by recover on the old "
+                                          "system. The fsck gate and the containment check after the commit point "
+                                          "did not run")
+            rec.setdefault("steps", []).append("done")
+            write_record(rec)
+            print("recover: the start wrote the NixOS boot entry before it stopped, so the move stands: its record "
+                  "is completed; the next start is Rime OS on NixOS", flush=True)
+            return COMPLETED
         busy = mounted_subvols({root["device"], dev, os.path.realpath(dev)}, UNDO_SUBVOLS)
         if busy:
             raise Refused("subvolume-in-use", "mounted: " + ", ".join(f"{n} at {shown(m)}" for n, m in busy))
@@ -3911,6 +4060,12 @@ def main(argv=None):
     u.set_defaults(disk=[], backup=None, payload=None)
     v = sub.add_parser("recover")
     v.set_defaults(disk=[], backup=None, payload=None)
+    bk = sub.add_parser("back")
+    bk.add_argument("--yes", action="store_true")
+    bk.set_defaults(disk=[], backup=None, payload=None, back=True)
+    cl = sub.add_parser("cleanup")
+    cl.add_argument("--yes", action="store_true")
+    cl.set_defaults(disk=[], backup=None, payload=None)
     a = ap.parse_args(argv)
     if os.geteuid() != 0:
         print(f"{PROG}: needs root (sudo rime migrate {a.cmd})", file=sys.stderr)
@@ -3918,7 +4073,8 @@ def main(argv=None):
     in_private_namespace(argv)
     try:
         return {"check": cmd_check, "repair-e": cmd_repair_e, "key-export": cmd_key_export,
-                "start": cmd_start, "undo": cmd_undo, "recover": cmd_recover}[a.cmd](a)
+                "start": cmd_start, "undo": cmd_undo, "recover": cmd_recover, "back": cmd_undo,
+                "cleanup": cmd_cleanup}[a.cmd](a)
     except Refused as e:
         print(f"REFUSED [{e.name}] {e}")
         return EXIT_REFUSED

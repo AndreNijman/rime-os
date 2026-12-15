@@ -85,6 +85,19 @@ let
     [ "layout-no-data-fs-refused" "rime-bridge.py" ''s/^        if fstype in NO_DATA_FS:$/        if False:/'' "H4: a running container's overlay refused as a separate filesystem" ]
     # M2 (2026-12-16): everything the new system needs is on disk before the menu file that commits the move.
     [ "commit-not-synced" "rime-bridge.py" ''s/^        run(\["btrfs", "filesystem", "sync", top\])$/        pass/'' "M2: the boot entry written before the new system is on disk" ]
+    # H3, M3, M4, M5 (2026-12-16) on the old side: the way back, a cut past the commit point, cleanup, no walk at boot.
+    [ "rollback-unchecked" "rime-bridge.py" ''s/^        left = \[s for s in made if os.path.lexists(os.path.join(top, s))\]$/        left = []/'' "M4: a start records rolled back over a subvolume its rollback could not delete" ]
+    [ "fallback-walks-home" "rime-bridge.py" ''s/^        if fallback or back:$/        if False:/'' "M5: the fallback at boot walks the whole of @home" ]
+    [ "fallback-ignores-login" "rime-bridge.py" ''s/^            if os.path.lexists(login):$/            if False:/'' "M5: the fallback deletes a home someone logged in to on NixOS" ]
+    [ "back-deletes" "rime-bridge.py" ''s/^        if back:$/        if False:/'' "H3: the way back deletes what NixOS wrote" ]
+    [ "back-request-ignored" "rime-bridge.py" ''s/^        if os.path.lexists(back_request_path()):$/        if False:/'' "H3: the old system ignores NixOS's request to go back" ]
+    [ "back-before-commit" "rime-bridge.py" ''s/^            if menu_gone():$/            if True:/'' "H3: a way back that stopped before its commit is taken back all the same" ]
+    [ "back-request-kept" "rime-bridge.py" ''s/^            os.unlink(req)   # answered/            pass   # answered/'' "H3: an answered request to go back answered again" ]
+    [ "committed-refused" "rime-bridge.py" ''s/^            return COMPLETED$/            raise Refused("committed", "x")/'' "M3: a start cut past its commit point fails recover at every boot" ]
+    [ "committed-no-count" "rime-bridge.py" ''s/^        return cmd_recover(a)   # now a finished move/        return EXIT_OK   # now a finished move/'' "M3: a completed record's start never counted (a pick from the menu not given back)" ]
+    [ "cleanup-live-move" "rime-bridge.py" ''s/^        if why is not None:$/        if False:/'' "M4: cleanup deletes the subvolumes of a move that stands" ]
+    [ "cleanup-unverified" "rime-bridge.py" ''s/^        left = \[t for t in targets if os.path.lexists(os.path.join(top, t))\]$/        left = []/'' "M4: cleanup records cleaned over a delete that did not take" ]
+    [ "cleanup-no-plan" "rime-bridge.py" ''/run again with --yes to delete them/{n;s/return EXIT_OK/pass/}'' "M4: cleanup without --yes deletes" ]
     # bridge2 (D2 completion): the LUKS-A layout, the boot table, grub.cfg shapes, the signed payload, the preview,
     # key-export and the repair-e archive.
     [ "boot-partition-refused" "rime-bridge.py" ''s/if b.get("fstype") not in BOOT_PART_FSTYPES or not b.get("uuid"):/if True:/'' "the installer's LUKS layout refused again" ]
@@ -213,6 +226,22 @@ let
     [ "finish-claims-a-backup" "rime-migrate-finish.py" ''s/^                if rec.get("backup") else$/                if True else/'' "finish points at an off-disk backup start never took" ]
     [ "boot-autofs-unchecked" "rime-migrate-finish.py" ''s/    if vis and vis\["fstype"\] == "autofs":/    if False:/'' "a bare /boot automount in finish's namespace reported as a missing NixOS menu (the L16, 2026-11-13)" ]
     [ "dry-run-measures-first" "rime-migrate-finish.py" ''s/^        p = plan(sx, facts, measure=False)$/        p = plan(sx, facts)/'' "the dry run measures the whole disk (hours) before it prints its plan" ]
+    # H2, H3, M3 (2026-12-16): the resync, the first login, the old home finish keeps, the way back, a cut record.
+    [ "resync-deletes-nothing-check" "rime-migrate-finish.py" ''s/^                    if dt is not None and stat_kind(dt) == stat_kind(st) and dt.st_size == st.st_size \\$/                    if dt is not None and \\/'' "H2: the resync skips a file the old system changed" ]
+    [ "resync-in-place" "rime-migrate-finish.py" ''s/^    os.replace(tmp, dst)$/    os.replace(tmp, dst) if False else None/'' "H2: the resync leaves its copy under a temporary name" ]
+    [ "resync-after-login" "rime-migrate-finish.py" ''s/^    if os.path.exists(os.path.join(sx.state, FIRST_LOGIN)):$/    if False:/'' "H2: the old home copied over NixOS's after someone logged in there" ]
+    [ "resync-errors-ignored" "rime-migrate-finish.py" ''s/^    if counts\["errors"\]:$/    if False:/'' "H2: a resync that could not copy a file recorded as complete" ]
+    [ "login-any-session" "rime-migrate-finish.py" ''s/^        if x\["class"\] == "user" and x\["remote"\] == "no" and 1000 <= x\["uid"\] < 60000 \\$/        if True or \\/'' "H3: the greeter's own session, root or ssh counted as a first login" ]
+    [ "login-any-service" "rime-migrate-finish.py" ''s/                and x\["service"\] in LOGIN_SERVICES and/                and/'' "H3: a text-console login counted as a login at the greeter" ]
+    [ "unsynced-ignored" "rime-migrate-finish.py" ''s/^    refusals += unsynced_refusals(sx, top, facts)$/    pass/'' "H2: finish deletes an old home holding what this one lacks" ]
+    [ "unsynced-no-ctime" "rime-migrate-finish.py" ''s/^                if st.st_ctime > since:$/                if False:/'' "H2: a file the old system changed after the last copy deleted by finish" ]
+    [ "unsynced-no-missing" "rime-migrate-finish.py" ''s/^                elif not os.path.lexists(os.path.join(dst, rel)):$/                elif False:/'' "H2: a file only the old home has deleted by finish" ]
+    [ "resync-record-optional" "rime-migrate-finish.py" ''s/^    if not rs or not rs.get("at"):$/    if not rs:\n        return []\n    if not rs.get("at"):/'' "H2: finish runs with no resync ever done" ]
+    [ "back-menu-first" "rime-migrate-finish.py" ''s/^    write_json(os.path.join(var, "lib\/rime\/nixos-bridge", BACK_REQUEST), {"at": now(), "from": "nixos"})$/    pass/'' "H3: the way back renames the menu without asking the old side to take the move back" ]
+    [ "back-without-old" "rime-migrate-finish.py" ''s/^        raise Refused("no-old-system"/        return 0 or Refused("no-old-system"/'' "H3: the way back takes the menu away with no old system to start" ]
+    [ "committed-never-completed" "rime-migrate-finish.py" ''s/^        completed = complete_committed(sx.system_top)$/        completed = None/'' "M3: a record cut past the commit point never completed" ]
+    [ "committed-over-failed" "rime-migrate-finish.py" ''s/^    if not rec or rec.get("done") is not None or "failed" in rec:$/    if not rec or rec.get("done") is not None:/'' "M3: a rolled-back record marked done" ]
+    [ "login-not-blessed" "rime-migrate-finish.py" ''s/^            r = run(\["systemctl", "start", "--no-block", "rime-boot-good.service"\], check=False)$/            r = B.subprocess.CompletedProcess([], 0)/'' "H3: the first login recorded and the start never blessed" ]
   ];
   runFinishMutant = m:
     let

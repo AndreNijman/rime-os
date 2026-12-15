@@ -121,8 +121,55 @@ in
       };
       serviceConfig = {
         Type = "oneshot";
-        ExecStart = "${pkgs.rime.rime-bridge}/bin/rime-migrate-finish --record-boot";
+        # also completes a start record a power cut left past its commit point (M3)
+        ExecStart = "${pkgs.rime.rime-bridge}/bin/rime-migrate-finish --record-boot --top ${cfg.topMount}";
       };
+    };
+    # H2: until someone logs in here, the old home is the one that counts. What the old system changed in it (and
+    # in the carried /var trees) after `start` copied it comes over at every start, before the greeter and before
+    # any session can begin, until the first login. Copies only; deletes nothing on either side.
+    systemd.services.rime-migrate-resync = {
+      description = "Copy what the old system changed after the move began";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "local-fs.target" ];
+      before = [ "display-manager.service" "greetd.service" "systemd-user-sessions.service" ];
+      unitConfig = {
+        RequiresMountsFor = [ cfg.topMount "/var/home" ];
+        ConditionPathExists = [ "${cfg.topMount}/ostree" "!/var/lib/rime/nixos-bridge/finish.json"
+                                "!/var/lib/rime/nixos-bridge/first-login.json" ];
+      };
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${pkgs.rime.rime-bridge}/bin/rime-migrate-finish --resync --top ${cfg.topMount}";
+        # A failure leaves the greeter to start all the same (Before= is order, not a requirement): finish then
+        # refuses (resync-missing) until a later start copied everything, or the person says to go on without it.
+        TimeoutStartSec = "30min";
+      };
+    };
+    # H3: the start GRUB's fallback waits for is blessed only once a person has logged in at the greeter
+    # (first-login.json), not when multi-user.target is reached: a greeter that never comes up, or a login that
+    # never works, is a start that did not go well. On a moved machine rime-boot-good.service (rime.boot, the
+    # blessing) is skipped at boot until that file exists; this unit waits for the login (Type=simple: the boot
+    # does not wait with it), records it and starts rime-boot-good.service then. After FALLBACK_TRIES (2) starts
+    # with no login GRUB starts the old system again, which takes the move back. Once recorded, both conditions
+    # read it and the blessing is as on any NixOS machine.
+    systemd.services.rime-migrate-first-login = {
+      description = "Wait for the first login on Rime OS on NixOS after the move";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "multi-user.target" "systemd-logind.service" "display-manager.service" "greetd.service" ];
+      unitConfig = {
+        RequiresMountsFor = cfg.topMount;
+        ConditionPathExists = [ "${cfg.topMount}/ostree" "!/var/lib/rime/nixos-bridge/finish.json"
+                                "!/var/lib/rime/nixos-bridge/first-login.json" ];
+      };
+      serviceConfig = {
+        Type = "simple";
+        ExecStart = "${pkgs.rime.rime-bridge}/bin/rime-migrate-finish --await-login";
+      };
+    };
+    systemd.services.rime-boot-good = lib.mkIf (config.rime.boot.enable && config.rime.boot.hideMenu) {
+      # triggering conditions (|): not a moved machine (no old side in the top level), or a login recorded
+      unitConfig.ConditionPathExists = [ "|!${cfg.topMount}/ostree" "|/var/lib/rime/nixos-bridge/first-login.json" ];
     };
   };
 }

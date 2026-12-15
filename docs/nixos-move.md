@@ -195,9 +195,22 @@ check. When the start never wrote the NixOS boot entry (custom.cfg's rime-boot
 block, `rime-nixos.cfg`), it deletes what the start made (`@nixos`, `@nix`,
 `@home`, then `@pre-nixos`), puts the label back, unmasks the old side, records
 the start rolled back and starts the update timers. A start that did write the
-entry is past its commit point: GRUB boots NixOS by default, and `recover`
-refuses by name (`committed`) and removes nothing. Without such a record it
+entry is past its commit point: GRUB boots NixOS by default and the move
+stands. `recover` removes nothing and completes the record (`done`, with
+`completed_after_cut` saying the fsck gate and the containment check after the
+commit point did not run); NixOS's first good boot does the same when it comes
+first (`rime-migrate-good-boot.service`). Either way `finish` and `undo` see a
+finished move, and no unit fails at every start. Without such a record it
 changes nothing.
+
+A rollback says `rolled back` only when every subvolume the start made is
+gone. One the kernel would not delete leaves the record unfinished
+(`rollback incomplete`, the names in `rollback_left`), and recover deletes it at
+the next start. Subvolumes a move left on purpose (the fallback and
+`rime migrate back` keep them) make the next move refuse as `already-started`
+until `sudo rime migrate cleanup` deletes them: without `--yes` it lists them
+and says whether anyone logged in on NixOS; it refuses while a move is done or
+under way, and records `cleaned` only when every delete took.
 
 The automatic move records its attempt as `starting` before it runs `start`.
 A start the power took is therefore counted: the next `sudo rime update`
@@ -500,10 +513,17 @@ nothing has to be done at the machine for it to work:
 - It puts two blocks of its own in `/boot/grub2/custom.cfg`, one before
   rime-boot's include block and one after it. Every GRUB start counts once:
   `armed`, `tried1`, `tried2`, `fellback`. `rime-boot mark-good` runs once
-  NixOS has reached `multi-user.target` and the greeter, and the next start
-  then reads `blessed` and stops counting for good. NixOS gets two starts. At
-  the third, GRUB makes the bootc system the default again and shows the menu
-  for 5 seconds.
+  a person has logged in at the greeter after the move: on a moved machine
+  `rime-boot-good.service` is skipped at boot until
+  `/var/lib/rime/nixos-bridge/first-login.json` exists, and
+  `rime-migrate-first-login.service` writes it when logind shows a local
+  session of class `user`, uid 1000 or above, opened by the greeter's PAM
+  service (`greetd`), then starts the blessing. A greeter that never comes up,
+  or a login that never succeeds, is therefore a start that did not go well;
+  a text-console or ssh login does not count. The next start then reads
+  `blessed` and stops counting for good. NixOS gets two starts (the bound).
+  At the third, GRUB makes the bootc system the default again and shows the
+  menu for 5 seconds.
 - GRUB counts before its menu, so it also counts a start of the old system
   picked from the menu. `rime-migrate-recover.service` gives that start back
   when the old system comes up: `tried1` goes back to `armed`, `tried2` to
@@ -551,7 +571,54 @@ nothing has to be done at the machine for it to work:
 
 A power cut at any point before the commit point leaves the NixOS menu file
 unwritten, and recover rolls the start back as it always did. A cut after it
-is a start like any other, and it counts.
+is a start like any other, and it counts. Everything the new system needs is
+synced to disk (`os.sync` and `btrfs filesystem sync`) after the first
+activation and before `switch-to-configuration` writes the menu file.
+
+At boot the take-back reads no home: whether anyone logged in on NixOS is
+`first-login.json`, which only NixOS writes, as root. With it, the subvolumes
+are kept; without it, nobody can have written `@home` but the resync below,
+which copies only from the old home. `rime migrate undo` run by hand still
+reads all of `@home`.
+
+### Files saved between the start and the restart
+
+`start` copies home (a reflink copy) while the old system is in use, and the
+restart may come hours later. Until someone logs in on NixOS, the old home is
+the one that counts: `rime-migrate-resync.service` runs at every NixOS start
+before the greeter and before any session can begin, and copies over every
+name in the old home (and in each carried `/var` tree) that is missing on the
+NixOS side or differs in type, size or modification time. Each copy goes to a
+temporary name and is renamed into place, so a power cut leaves the old file or
+the new one; it runs again at the next start and copies what is still
+different. It deletes nothing on either side: a file deleted on the old side
+after `start` is still on NixOS. It records `resync.json` only when every name
+was copied. After the first login it does not run again.
+
+`rime migrate finish` refuses to delete the old home while it holds anything
+this one lacks: no `resync.json` (`resync-missing`), a file whose ctime is
+after the last resync (`old-home-changed`: the old system wrote it since), or a
+file `@home` does not have (`old-home-not-carried`: deleted here, or never
+copied). Each lists up to ten paths. `--discard-unsynced` goes on anyway, once
+the person has looked. Not covered: changes to `/etc` after `start` (the carry
+of `/etc` runs once, inside `start`).
+
+### Going back
+
+`sudo rime migrate back` on Rime OS on NixOS (without `--yes` it says what it
+would do) writes a request into the old system's `/var/lib/rime/nixos-bridge`
+first, then renames `rime-nixos.cfg` to `rime-nixos.cfg.back`: that one rename
+is the commit, in reverse, and GRUB then offers only the old system. At its
+next start `recover` reads the request and, only if the menu file is gone,
+takes the move back keeping `@nixos`, `@nix`, `@home` and `@pre-nixos`, and
+says how to reach the files written on NixOS (`@home`). A request whose rename
+never happened takes nothing back. From the old system picked in the boot
+menu, `sudo rime migrate back --yes` does the same directly. Either way
+`rime update` updates the bootc system again, and `rime migrate cleanup`
+deletes the kept subvolumes when the person says so. A NixOS update between
+`back` and the restart writes the menu file again (rime-boot), and the old
+system then takes nothing back: run `back` again. Nothing copies the files
+written on NixOS into the old home; they stay in `@home` until cleanup.
 
 ### An encrypted machine that has only a passphrase
 

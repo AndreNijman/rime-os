@@ -4,7 +4,7 @@
 //! The bridge's other verbs (`check`, `repair-e`, `key-export`, `start`) run
 //! on the old (bootc) system, where this CLI execs `/usr/libexec/rime-migrate`
 //! with the arguments it was given (the readiness release, rime-os main).
-//! On NixOS only `finish` exists: it execs the helper the rime.rootfs module
+//! On NixOS `finish` and `back` (the way back to the old system, H3) exist: they exec the helper the rime.rootfs module
 //! installs on a migrated machine (nix/pkgs/rime-bridge/rime-migrate-finish.py),
 //! by its `/run/current-system/sw` path. Every other verb is refused by name,
 //! with where it runs. Like every engine path here, no program path comes from
@@ -33,17 +33,27 @@ pub fn route(args: &[String], nixos: bool) -> Route {
     let verb = args.first().map(String::as_str);
     match (nixos, verb) {
         (true, Some("finish")) => Route::Exec(FINISH, args[1..].to_vec()),
+        // The way back (H3): the helper's --back, with --yes spelled as its --confirm (its --yes is finish's).
+        (true, Some("back")) => Route::Exec(
+            FINISH,
+            std::iter::once("--back".to_string())
+                .chain(args[1..].iter().map(|a| if a == "--yes" { "--confirm".to_string() } else { a.clone() }))
+                .collect(),
+        ),
         (true, None | Some("-h" | "--help" | "help")) => Route::Usage(
             "rime migrate finish [--dry-run | --yes]\n\
              \x20 Removes the old (bootc) system this machine was moved from: the GRUB menu's ostree\n\
              \x20 entries, @pre-nixos and ostree/ (the old home with it). --dry-run (the default) writes\n\
              \x20 nothing and says what --yes would delete, the space it should free and what stops working.\n\
-             \x20 Needs three good NixOS boots since the move.\n"
+             \x20 Needs three good NixOS boots since the move.\n\
+             rime migrate back [--yes]\n\
+             \x20 Goes back to the old (bootc) system: it takes the move back at its next start and keeps\n\
+             \x20 everything written here (@home stays). Without --yes it says what it would do.\n"
                 .to_string(),
         ),
         (true, Some(v)) => Route::Refused(format!(
             "rime: `rime migrate {v}` runs on the old (bootc) system, before the move; \
-             this is Rime OS on NixOS, where only `rime migrate finish` is left to do"
+             this is Rime OS on NixOS, where `rime migrate finish` (or `rime migrate back`) is left to do"
         )),
         (false, Some("finish")) => Route::Refused(
             "rime: `rime migrate finish` runs on Rime OS on NixOS, after `rime migrate start` \
@@ -91,6 +101,20 @@ mod tests {
         );
         assert_eq!(route(&v(&["finish"]), true), Route::Exec(FINISH, vec![]));
         assert_eq!(FINISH, "/run/current-system/sw/bin/rime-migrate-finish");
+    }
+
+    #[test]
+    fn back_on_nixos_execs_the_helper_with_its_confirm() {
+        assert_eq!(route(&v(&["back"]), true), Route::Exec(FINISH, v(&["--back"])));
+        assert_eq!(
+            route(&v(&["back", "--yes"]), true),
+            Route::Exec(FINISH, v(&["--back", "--confirm"]))
+        );
+        // on the old system it is the bridge's own verb, unchanged
+        assert_eq!(
+            route(&v(&["back", "--yes"]), false),
+            Route::Exec(BOOTC_ENGINE, v(&["back", "--yes"]))
+        );
     }
 
     #[test]

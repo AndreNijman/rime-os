@@ -19,7 +19,18 @@ itself (docs/nixos/bridge.md "rime migrate finish").
                 with the rime-boot block, the Secure Boot key entry and anything else in it), any ESP or the LUKS
                 header: a containment check compares them before and after and a difference is a failure.
   --record-boot (rime-migrate-good-boot.service, once per boot after multi-user.target) Counts this boot as a good
-                NixOS boot when / is @nixos.
+                NixOS boot when / is @nixos, and completes a start record a power cut left between the commit point
+                and `done` (M3): this boot is the proof the commit took.
+  --resync      (rime-migrate-resync.service, at every NixOS start before the greeter, until someone logs in) Copies
+                what changed in the old home (and the carried /var trees) after `start` copied it: a file newer or
+                missing on the NixOS side is copied over it, through a temporary name and a rename; nothing is ever
+                deleted, on either side (H2). Until the first login the old home is the one that counts.
+  --await-login (rime-migrate-first-login.service) Waits for the first person to log in at the greeter, records
+                it in first-login.json and starts rime-boot-good.service, the blessing GRUB's fallback waits for,
+                which on a moved machine is skipped at boot until then (H3).
+  --back [--confirm]  The way back, from Rime OS on NixOS: asks the old system to take the move back at its next start
+                (back-request.json in the old /var), then takes the NixOS menu out of GRUB in one rename (the commit
+                point, in reverse). Nothing is deleted: the files written on NixOS stay in @home.
 
 Preconditions, each refused by name (exit 3, "REFUSED [name] ..."): booted NixOS (not ostree) from @nixos, /var/home
 from @home on the same filesystem, the start record says done, GOOD_BOOTS good NixOS boots, nothing of the old side
@@ -43,6 +54,7 @@ import re
 import shutil
 import struct
 import sys
+import time
 
 
 def _load_bridge():
@@ -125,6 +137,10 @@ class System:
         self.booted_system = "/run/booted-system"
         self.top_dir = "/run/rime-migrate-finish/top"
         self.self_pid = os.getpid()
+        self.system_top = "/mnt/rime-top"   # rime.rootfs topMount (the units pass --top)
+        self.home = "/var/home"
+        self.var = "/var"
+        self.loginctl = "loginctl"
 
     def mounts(self):
         return parse_mountinfo(read(self.mountinfo, ""))
@@ -400,7 +416,7 @@ def in_use(sx, prefixes):
 def preconditions(sx, writable):
     """(refusals [(name, text)], facts). Mounts the top level (read-only unless WRITABLE) only when the booted system
     is the moved one."""
-    refusals, facts = [], {}
+    refusals, facts = [], {"discard_unsynced": getattr(sx, "discard_unsynced", False)}
     fin = load_json(os.path.join(sx.state, "finish.json")) or {}
     facts["finish"] = fin
     if fin.get("done") is not None:
@@ -515,6 +531,7 @@ def preconditions(sx, writable):
     else:
         rec = None
     facts["record"] = rec
+    refusals += unsynced_refusals(sx, top, facts)
     r = B.record_refusal(rec) if rec is not None else ("start-record-missing", "")
     if r is None or r[0] != "already-moved":
         name = r[0] if r and r[0] != "already-moved" else "start-record-not-done"
@@ -711,6 +728,286 @@ def cmd_yes(sx, facts):
     return EXIT_OK
 
 
+# ── after the move, on NixOS: the resync, the first login, the way back (H2, H3, M3) ───────────────────────────
+FIRST_LOGIN = "first-login.json"     # in the NixOS state directory: a person logged in at the greeter
+RESYNC = "resync.json"               # in the NixOS state directory: the last complete resync
+BACK_REQUEST = "back-request.json"   # in the OLD /var's nixos-bridge directory: take the move back at the next start
+# The PAM service a login at the greeter opens its session with (greetd, and rime-switch-greeter@ which runs greetd).
+LOGIN_SERVICES = ("greetd",)
+LOGIN_POLL = 2.0
+UNSYNCED_SHOWN = 10
+
+
+def old_var(top):
+    """The old /var in the btrfs top level mounted at TOP, or None when there is not exactly one."""
+    hits = sorted(glob.glob(os.path.join(top, "ostree/deploy/*/var")))
+    return hits[0] if len(hits) == 1 else None
+
+
+def resync_pairs(sx, var):
+    """(old tree, NixOS tree) for home and every carried /var tree the start copied (one that is not there on the
+    NixOS side was left on the old side, and stays there)."""
+    pairs = [(os.path.join(var, "home"), sx.home)]
+    for rel, _ in B.VAR_CARRY:
+        dst = os.path.join(sx.var, rel)
+        if os.path.isdir(dst):
+            pairs.append((os.path.join(var, rel), dst))
+    return pairs
+
+
+def copy_one(src, dst):
+    """Copy SRC over DST through a temporary name beside DST and a rename: a power cut leaves the old DST or the new
+    one, never half of one, and never a DST whose time says it is newer than the file it is half of."""
+    tmp = os.path.join(os.path.dirname(dst), ".rime-resync." + os.path.basename(dst)[:200])
+    if os.path.lexists(tmp):
+        if os.path.isdir(tmp) and not os.path.islink(tmp):
+            shutil.rmtree(tmp)
+        else:
+            os.unlink(tmp)
+    run(["cp", "-a", "--reflink=auto", "--no-target-directory", "--", src, tmp])
+    os.replace(tmp, dst)
+
+
+def resync_tree(src, dst, counts):
+    """Old tree SRC onto NixOS tree DST: every name missing on DST, or whose type, size or mtime differ, is copied;
+    every name only DST has is kept. Reads SRC only."""
+    stack = [(src, dst)]
+    while stack:
+        s, d = stack.pop()
+        try:
+            it = os.scandir(s)
+        except OSError as e:
+            counts["errors"].append(f"{s}: {e.strerror or e}")
+            continue
+        with it:
+            for e in it:
+                if e.name.startswith(".rime-resync."):
+                    continue
+                sp, dp = e.path, os.path.join(d, e.name)
+                try:
+                    st = e.stat(follow_symlinks=False)
+                    try:
+                        dt = os.lstat(dp)
+                    except FileNotFoundError:
+                        dt = None
+                    if stat_kind(st) == "dir":
+                        if dt is None:
+                            copy_one(sp, dp)      # a whole new directory: one copy, one rename
+                            counts["copied"] += 1
+                        elif stat_kind(dt) == "dir":
+                            stack.append((sp, dp))
+                        else:
+                            counts["errors"].append(f"{dp}: a directory on the old side, not one here")
+                        continue
+                    if stat_kind(st) not in ("file", "link"):
+                        continue          # sockets, fifos and devices are made by programs, not kept
+                    if dt is not None and stat_kind(dt) == stat_kind(st) and dt.st_size == st.st_size \
+                            and dt.st_mtime_ns == st.st_mtime_ns:
+                        continue
+                    if dt is not None and stat_kind(dt) == "dir":
+                        counts["errors"].append(f"{dp}: a directory here, a file on the old side")
+                        continue
+                    copy_one(sp, dp)
+                    counts["copied"] += 1
+                except (OSError, Failed) as err:
+                    counts["errors"].append(f"{sp}: {getattr(err, 'strerror', None) or err}")
+
+
+def stat_kind(st):
+    import stat as _s
+    return ("dir" if _s.S_ISDIR(st.st_mode) else "file" if _s.S_ISREG(st.st_mode)
+            else "link" if _s.S_ISLNK(st.st_mode) else "other")
+
+
+def resync(sx, top):
+    """--resync: until someone has logged in on NixOS the old home is the one that counts, so what changed in it
+    between `start` and this start comes over. Idempotent: run again after a power cut, it copies what is still
+    different. Writes RESYNC only when every name was read and copied."""
+    if os.path.exists(os.path.join(sx.state, FIRST_LOGIN)):
+        print("resync: someone has logged in on Rime OS on NixOS: its home is the one that counts now; nothing copied")
+        return EXIT_OK
+    if (load_json(os.path.join(sx.state, "finish.json")) or {}).get("started"):
+        print("resync: `rime migrate finish` has run; nothing copied")
+        return EXIT_OK
+    var = old_var(top)
+    if var is None:
+        print("resync: no old /var (exactly one ostree/deploy/*/var) in the top level; nothing copied")
+        return EXIT_OK
+    t0 = now()
+    counts = {"copied": 0, "errors": []}
+    for src, dst in resync_pairs(sx, var):
+        if os.path.isdir(src):
+            resync_tree(src, dst, counts)
+    run(["sync"])
+    if counts["errors"]:
+        print(f"resync: copied {counts['copied']} name(s); {len(counts['errors'])} could not be: "
+              + "; ".join(counts["errors"][:5]), file=sys.stderr)
+        return EXIT_FAILED
+    write_json(os.path.join(sx.state, RESYNC), {"at": t0, "copied": counts["copied"]})
+    print(f"resync: copied {counts['copied']} name(s) the old system changed after the move")
+    return EXIT_OK
+
+
+def login_sessions(sx):
+    """[{id, uid, class, service, remote, state}] from logind, or None when loginctl cannot answer."""
+    r = run([sx.loginctl, "list-sessions", "--no-legend", "--no-pager", "-o", "json"], check=False)
+    if r.returncode != 0:
+        return None
+    try:
+        sessions = json.loads(r.stdout or "[]")
+    except ValueError:
+        return None
+    out = []
+    for x in sessions if isinstance(sessions, list) else []:
+        sid = str(x.get("session", ""))
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", sid):
+            continue
+        q = run([sx.loginctl, "show-session", sid, "-p", "Class", "-p", "Service", "-p", "Remote", "-p", "State",
+                 "-p", "User", "-p", "Name"], check=False)
+        props = dict(ln.split("=", 1) for ln in (q.stdout or "").splitlines() if "=" in ln)
+        try:
+            uid = int(props.get("User", ""))
+        except ValueError:
+            continue
+        out.append({"id": sid, "uid": uid, "name": props.get("Name"), "class": props.get("Class"),
+                    "service": props.get("Service"), "remote": props.get("Remote"), "state": props.get("State")})
+    return out
+
+
+def person_logged_in(sessions):
+    """The first session that is a person's login at the greeter: class user (not the greeter's own), local, a
+    uid of a person (1000 and up), opened by the greeter's PAM service, active or online."""
+    for x in sessions or []:
+        if x["class"] == "user" and x["remote"] == "no" and 1000 <= x["uid"] < 60000 \
+                and x["service"] in LOGIN_SERVICES and x["state"] in ("active", "online"):
+            return x
+    return None
+
+
+def await_login(sx, poll=None, tries=None):
+    """--await-login: returns once a person has logged in at the greeter (recorded in FIRST_LOGIN). TRIES bounds the
+    polls (tests); the unit has no timeout: until someone logs in, the start is not blessed."""
+    path = os.path.join(sx.state, FIRST_LOGIN)
+    if os.path.exists(path):
+        print(f"first login: recorded already ({path})")
+        return EXIT_OK
+    n = 0
+    while tries is None or n < tries:
+        n += 1
+        who = person_logged_in(login_sessions(sx))
+        if who:
+            write_json(path, {"at": now(), "uid": who["uid"], "user": who["name"], "session": who["id"],
+                              "service": who["service"]})
+            print(f"first login: {who['name']} (uid {who['uid']}) logged in at the greeter; this start is a good one")
+            # the blessing (rime-boot-good.service, skipped at boot on a moved machine until this file exists)
+            r = run(["systemctl", "start", "--no-block", "rime-boot-good.service"], check=False)
+            if r.returncode != 0:
+                print("first login: rime-boot-good.service could not be started; the boot menu shows at the next "
+                      "start, and the start after that counts toward the fallback", file=sys.stderr)
+                return EXIT_FAILED
+            return EXIT_OK
+        time.sleep(LOGIN_POLL if poll is None else poll)
+    return EXIT_FAILED
+
+
+def unsynced_refusals(sx, top, facts):
+    """H2: finish deletes the old home only when it holds nothing NixOS's home lacks: no file changed after the last
+    resync (ctime: the old system wrote it since), and no file that @home does not have. --discard-unsynced, given
+    after reading the list, lets it go anyway."""
+    if facts.get("discard_unsynced"):
+        return []
+    rs = load_json(os.path.join(sx.state, RESYNC))
+    if not rs or not rs.get("at"):
+        return [("resync-missing", f"{sx.state}/{RESYNC} is missing: what the old system changed after the move was "
+                 "never copied over (rime-migrate-resync.service); finish deletes nothing until it has been, or until "
+                 "you run it with --discard-unsynced")]
+    var = old_var(top)
+    if var is None:
+        return []
+    since = datetime.datetime.fromisoformat(rs["at"]).timestamp()
+    newer, missing, n = [], [], 0
+    for src, dst in resync_pairs(sx, var):
+        for d, dirs, files in os.walk(src):
+            for f in files:
+                sp = os.path.join(d, f)
+                n += 1
+                try:
+                    st = os.lstat(sp)
+                except OSError:
+                    continue
+                if stat_kind(st) not in ("file", "link"):
+                    continue
+                rel = os.path.relpath(sp, src)
+                if st.st_ctime > since:
+                    newer.append(os.path.join(dst, rel))
+                elif not os.path.lexists(os.path.join(dst, rel)):
+                    missing.append(os.path.join(dst, rel))
+    out = []
+    if newer:
+        out.append(("old-home-changed", f"{len(newer)} file(s) changed on the old system after the last copy "
+                    f"({rs['at']}), so Rime OS on NixOS does not have them: " + ", ".join(newer[:UNSYNCED_SHOWN])
+                    + (" ..." if len(newer) > UNSYNCED_SHOWN else "") + ". Copy what you need from "
+                    f"{var}/home, then run finish again with --discard-unsynced"))
+    if missing:
+        out.append(("old-home-not-carried", f"{len(missing)} file(s) of the old home are not in this home (deleted "
+                    "here, or never copied): " + ", ".join(missing[:UNSYNCED_SHOWN])
+                    + (" ..." if len(missing) > UNSYNCED_SHOWN else "") + f". They are in {var}/home until finish "
+                    "deletes it; run finish again with --discard-unsynced once nothing there is needed"))
+    return out
+
+
+def complete_committed(top):
+    """M3: a start record a power cut left between the commit point and `done` (neither done nor failed), completed
+    from the first good NixOS boot: that boot is the proof the commit took. The checks the start runs after the
+    commit point (its fsck gate and the containment check) did not run, and the record says so."""
+    found = sorted(glob.glob(os.path.join(top, RECORD_GLOB)))
+    if len(found) != 1:
+        return None
+    rec = load_json(found[0])
+    if not rec or rec.get("done") is not None or "failed" in rec:
+        return None
+    rec["done"] = now()
+    rec["completed_after_cut"] = ("the start stopped past its commit point; this record was completed at the first "
+                                  "good boot of Rime OS on NixOS. The fsck gate and the containment check after the "
+                                  "commit point did not run")
+    rec.setdefault("steps", []).append("done")
+    write_json(found[0], rec)
+    return found[0]
+
+
+def back(sx, top, yes):
+    """--back: the way back, from Rime OS on NixOS. The request goes to the old /var first (durable), then the NixOS
+    menu file is renamed away: that rename is the commit. Until it, the next start is NixOS as before; after it, the
+    next start is the old system, whose recover reads the request and takes the move back, keeping every subvolume."""
+    var = old_var(top)
+    if var is None:
+        raise Refused("no-old-system", "the old system is not in the top level (finish removed it, or this machine "
+                      "was not moved): there is nothing to go back to")
+    if (load_json(os.path.join(sx.state, "finish.json")) or {}).get("started"):
+        raise Refused("finished", "`rime migrate finish` has run: the old system is gone or going")
+    menu = os.path.join(sx.boot, "grub2/rime-nixos.cfg")
+    if not ostree_entries(sx.boot):
+        raise Refused("no-old-entries", f"{sx.boot} has no ostree boot entries: GRUB would have nothing to start")
+    print("rime migrate back: the next start is the old (bootc) system, which takes the move back:")
+    print(f"  boot: {menu} renamed to rime-nixos.cfg.back (GRUB then offers the old system only)")
+    print("  kept: @nixos, @nix and @home stay, with every file written here; the old system says where they are")
+    print("  the old system updates again once it has taken the move back")
+    if not yes:
+        print("nothing was changed; run again with --yes to go back")
+        return EXIT_OK
+    write_json(os.path.join(var, "lib/rime/nixos-bridge", BACK_REQUEST), {"at": now(), "from": "nixos"})
+    if os.path.lexists(menu):
+        os.replace(menu, menu + ".back")
+        fd = os.open(os.path.dirname(menu), os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    run(["sync"])
+    print("done: restart the computer; the old system takes the move back at its next start")
+    return EXIT_OK
+
+
 # ── --record-boot ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 
@@ -732,6 +1029,10 @@ def record_boot(sx):
         boots.append({"boot_id": bid, "at": now(), "system": system})
         write_json(os.path.join(sx.state, "good-boots.json"), {"boots": boots[-GOOD_BOOTS_KEPT:]})
     n = len(boots)
+    if os.path.isdir(sx.system_top):
+        completed = complete_committed(sx.system_top)
+        if completed:
+            print(f"the start record {completed} stopped past its commit point: completed (this boot is the proof)")
     done = (load_json(os.path.join(sx.state, "finish.json")) or {}).get("done") is not None
     if done:
         print(f"good NixOS boot {n}; the old side was removed already")
@@ -768,19 +1069,52 @@ def main(argv=None, sx=None):
     g.add_argument("--dry-run", action="store_true", help="write nothing; say what --yes would do (the default)")
     g.add_argument("--yes", action="store_true", help="delete the old side")
     g.add_argument("--record-boot", action="store_true", help=argparse.SUPPRESS)
+    g.add_argument("--resync", action="store_true", help=argparse.SUPPRESS)
+    g.add_argument("--await-login", action="store_true", help=argparse.SUPPRESS)
+    g.add_argument("--back", action="store_true", help="go back to the old system (with --confirm: do it)")
+    ap.add_argument("--confirm", action="store_true", help="with --back: do it")
+    ap.add_argument("--discard-unsynced", action="store_true",
+                    help="delete the old home even though it holds files this home does not (listed by the dry run)")
+    ap.add_argument("--top", default=None, help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
+    if a.confirm and not a.back:
+        ap.error("--confirm goes with --back")
     if sx is None:
         if os.geteuid() != 0:
             print(f"{PROG}: needs root (sudo rime migrate finish{' --yes' if a.yes else ''})", file=sys.stderr)
             return EXIT_USAGE
         if TOOLS:
             os.environ["PATH"] = TOOLS + ":" + os.environ.get("PATH", "")
+        early = System()
+        if a.top:
+            early.system_top = a.top
         if a.record_boot:
-            return record_boot(System())
+            return record_boot(early)
+        if a.resync:
+            return resync(early, early.system_top)
+        if a.await_login:
+            return await_login(early)
+        if a.back:
+            try:
+                return back(early, early.system_top, a.confirm)
+            except Refused as e:
+                print(f"REFUSED [{e.name}] {e}")
+                return EXIT_REFUSED
         in_private_namespace(argv)
         sx = System()
     elif a.record_boot:
         return record_boot(sx)
+    elif a.resync:
+        return resync(sx, sx.system_top)
+    elif a.await_login:
+        return await_login(sx, poll=0, tries=3)
+    elif a.back:
+        try:
+            return back(sx, sx.system_top, a.confirm)
+        except Refused as e:
+            print(f"REFUSED [{e.name}] {e}")
+            return EXIT_REFUSED
+    sx.discard_unsynced = a.discard_unsynced
     try:
         refusals, facts = preconditions(sx, writable=a.yes)
         if refusals:

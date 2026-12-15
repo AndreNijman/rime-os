@@ -1240,6 +1240,22 @@ class StartRecord(unittest.TestCase):
         self.assertEqual(self.record()["steps"][-2:], ["first activation and boot entry", "rolled back"])
         self.assertEqual(pathlib.Path(g, "custom.cfg").read_text(), self.old_custom)
 
+    def test_a_rollback_that_leaves_a_subvolume_does_not_say_rolled_back(self):
+        # M4: the deletes are checked; a subvolume still there leaves the record unfinished for recover to finish
+        self.to_the_boot_entry()
+        top = os.path.join(B.RUN_DIR, "top")
+        os.makedirs(os.path.join(top, "@nix"), exist_ok=True)       # the delete below "fails": it stays
+        B.chroot = lambda t, *cmd, **kw: (_ for _ in ()).throw(B.Failed("TEST stop at switch-to-configuration")) \
+            if cmd and cmd[0].endswith("/bin/switch-to-configuration") else B.subprocess.CompletedProcess(cmd, 0, "", "")
+        with self.assertRaises(B.Failed) as e:
+            self.start()
+        self.assertIn("could not delete @nix", str(e.exception))
+        rec = self.record()
+        self.assertEqual(rec["steps"][-1], "rollback incomplete")
+        self.assertEqual(rec["rollback_left"], ["@nix"])
+        self.assertEqual(B.record_refusal(rec)[0], "start-unfinished")
+        os.rmdir(os.path.join(top, "@nix"))
+
     def test_everything_is_on_disk_before_the_commit_point(self):
         # M2: a cut right after the menu file must find the first activation's writes, host.toml and the rest durable
         g = self.to_the_boot_entry()
@@ -2384,10 +2400,15 @@ class Recover(unittest.TestCase):
                 pathlib.Path(g, "custom.cfg").write_text(self.user + "\n" + self.SB)
                 pathlib.Path(g, "rime-nixos.cfg").write_text("menuentry 'Rime (NixOS)' {}\n")
             self.calls = []
-            with self.assertRaises(B.Refused) as e:
-                self.recover()
-            self.assertEqual(e.exception.name, "committed", what)
-            self.assertEqual(self.record(), self.rec, what)
+            self.write_record()
+            # M3 (2026-12-16): the move stands, so the record is completed (never a unit failed at every start) and
+            # nothing is taken back; it says the checks after the commit point did not run
+            rc, out = self.recover()
+            self.assertEqual(rc, B.EXIT_OK, (what, out))
+            rec = self.record()
+            self.assertIsNotNone(rec["done"], what)
+            self.assertIn("did not run", rec["completed_after_cut"], what)
+            self.assertIsNone(B.undo_record_refusal(rec), what)
             self.assertEqual(self.deleted(), [], what)
             for sub in self.SUBS:
                 self.assertTrue(os.path.isdir(os.path.join(self.top, sub)), (what, sub))
@@ -2862,13 +2883,23 @@ class Fallback(unittest.TestCase):
         self.assertIsNone(B.record_refusal(B.start_record()))
 
     def test_an_unfinished_start_past_its_commit_point_stays_without_a_fallback(self):
+        # M3: completed, and this start counted as any start of the old system: a pick from the menu is given back
+        self.fake_env()
+        for state, back in (("armed", None), ("blessed", None), ("tried1", "armed"), ("tried2", "tried1")):
+            self.unfinished(menu=True)
+            self.state, self.env_writes = state, []
+            rc, out = self.recover()
+            self.assertEqual(rc, B.EXIT_OK, (state, out))
+            self.assertIsNotNone(self.record()["done"], state)
+            self.assertEqual(self.deleted(), [], state)
+            self.assertEqual([w[1].get(B.MOVE_VAR) for w in self.env_writes], [back] if back else [], state)
+        # a count it cannot read: completed all the same, then the unit fails and tries again (never removed)
         self.unfinished(menu=True)
-        for state in ("armed", "tried1", "tried2", "blessed", None):
-            self.state = state
-            with self.assertRaises(B.Refused) as e:
-                self.recover()
-            self.assertEqual(e.exception.name, "committed")
-            self.assertEqual(self.deleted(), [])
+        self.state = None
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(B.Failed):
+            self.recover()
+        self.assertIsNotNone(self.record()["done"])
+        self.assertEqual(self.deleted(), [])
 
     def test_the_include_block_alone_is_not_the_commit_point(self):
         # a cut between custom.cfg's fallback blocks and rime-nixos.cfg: GRUB sources nothing new, so it rolls back
@@ -2879,6 +2910,95 @@ class Fallback(unittest.TestCase):
         self.assertEqual(pathlib.Path(self.g, "custom.cfg").read_text(), self.user + "\n" + self.SB)
         self.assertEqual(self.record()["failed"], B.RECOVERED)
 
+
+
+class Back(Fallback):
+    """H3, M4, M5 (2026-12-16) on the old side: the way back keeps everything NixOS wrote; a request from NixOS is
+    honoured only once its menu is gone; cleanup deletes what a taken-back move left, never a live move's; the
+    fallback reads no home at boot."""
+
+    def cmd(self, fn, **kw):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = fn(B.argparse.Namespace(**kw))
+        return rc, out.getvalue()
+
+    def test_back_keeps_every_subvolume_and_updates_again(self):
+        nb = os.path.join(self.top, "@nixos/var/lib/rime/nixos-bridge")
+        os.makedirs(nb)
+        pathlib.Path(nb, "good-boots.json").write_text(json.dumps({"boots": ["x"]}))   # used: undo would refuse
+        rc, out = self.cmd(B.cmd_undo, yes=True, back=True)
+        self.assertEqual(rc, B.EXIT_OK, out)
+        self.assertEqual(self.deleted(), [])
+        for sub in ("@nixos", "@nix", "@home", "@pre-nixos"):
+            self.assertTrue(os.path.isdir(os.path.join(self.top, sub)), sub)
+        rec = self.record()
+        self.assertEqual(rec["failed"], B.BACK_KEPT)
+        self.assertIsNone(B.record_refusal(rec))
+        self.assertIn("rime migrate cleanup", out)
+        self.assertFalse(os.path.lexists(os.path.join(self.g, "rime-nixos.cfg")))
+
+    def test_a_request_from_nixos_is_honoured_once_its_menu_is_gone(self):
+        os.makedirs(B.STATE, exist_ok=True)
+        pathlib.Path(B.STATE, B.BACK_REQUEST).write_text("{}")
+        self.state = "blessed"
+        B.menu_gone, saved = (lambda: False), B.menu_gone
+        self.addCleanup(setattr, B, "menu_gone", saved)
+        rc, out = self.recover()        # the way back stopped before its commit: nothing taken back
+        self.assertEqual(rc, B.EXIT_OK, out)
+        self.assertIsNotNone(self.record()["done"])
+        B.menu_gone = lambda: True
+        rc, out = self.recover()
+        self.assertEqual(rc, B.EXIT_OK, out)
+        rec = self.record()
+        self.assertEqual(rec["failed"], B.BACK_KEPT)
+        self.assertEqual(self.deleted(), [])
+        self.assertFalse(os.path.lexists(os.path.join(B.STATE, B.BACK_REQUEST)), "answered once")
+
+    def test_the_fallback_reads_no_home_at_boot(self):
+        B.newest_change = lambda *a: self.fail("the fallback walked @home at boot")
+        rc, out = self.recover()
+        self.assertEqual(rc, B.EXIT_OK, out)
+        self.assertEqual(sorted(self.deleted()), sorted(self.SUBS))   # nobody logged in: deleted as before
+
+    def test_the_fallback_keeps_a_home_someone_logged_in_to(self):
+        B.newest_change = lambda *a: self.fail("the fallback walked @home at boot")
+        nb = os.path.join(self.top, "@nixos/var/lib/rime/nixos-bridge")
+        os.makedirs(nb)
+        pathlib.Path(nb, "first-login.json").write_text("{}")
+        rc, out = self.recover()
+        self.assertEqual(rc, B.EXIT_OK, out)
+        self.assertEqual(self.deleted(), [], "someone logged in on NixOS: kept")
+        self.assertIn("home-changed-since-move", json.dumps(self.record()["fallback_kept"]))
+
+    def test_cleanup_deletes_what_a_taken_back_move_left_and_nothing_of_a_live_one(self):
+        with self.assertRaises(B.Refused) as e:
+            self.cmd(B.cmd_cleanup, yes=True)        # the move is done and stands
+        self.assertEqual(e.exception.name, "move-not-taken-back")
+        self.assertEqual(self.deleted(), [])
+        self.cmd(B.cmd_undo, yes=True, back=True)
+        rc, out = self.cmd(B.cmd_cleanup, yes=False)
+        self.assertEqual(rc, B.EXIT_OK, out)
+        self.assertEqual(self.deleted(), [], "a plan deletes nothing")
+        rc, out = self.cmd(B.cmd_cleanup, yes=True)
+        self.assertEqual(rc, B.EXIT_OK, out)
+        self.assertEqual(sorted(self.deleted()), sorted(self.SUBS))
+        self.assertIn("cleaned", self.record())
+        self.fail_delete = None
+        rc, out = self.cmd(B.cmd_cleanup, yes=True)
+        self.assertIn("nothing to do", out)
+
+    def test_cleanup_says_so_when_a_delete_did_not_take(self):
+        self.cmd(B.cmd_undo, yes=True, back=True)
+        self.fail_delete = "@nix"
+        with self.assertRaises(B.Failed):
+            self.cmd(B.cmd_cleanup, yes=True)
+        self.assertNotIn("cleaned", self.record())
+
+
+
+for _n in [n for n in dir(Fallback) if n.startswith("test_") and n not in Back.__dict__]:
+    setattr(Back, _n, None)   # Back reuses Fallback's machine, not its tests (they run once, in Fallback)
 
 
 def der(tag, content):

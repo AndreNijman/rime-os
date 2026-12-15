@@ -222,8 +222,11 @@ if grep -qE '^After=.*\bbootloader-update\.service\b' "$RU" && grep -qE '^After=
 else
     bad "rime-migrate-recover.service" "not ordered after bootloader-update.service and rime-secureboot-key.service"
 fi
-"$PROG" --help 2>&1 | pipe_has -E '^usage: rime-migrate .*[{,]recover[,}]' && ok "recover is a verb of the program" \
-    || bad "rime-migrate has no recover verb"
+# argparse wraps the usage line once the verbs do not fit on one: read it as one line
+for verb in recover back cleanup; do
+    "$PROG" --help 2>&1 | tr '\n' ' ' | pipe_has -E "usage: rime-migrate .*[{,]${verb}[,}]" \
+        && ok "$verb is a verb of the program" || bad "rime-migrate has no $verb verb"
+done
 
 # ── 1b. the automatic move, and its one gate ───────────────────────────────
 # `rime update` runs /usr/libexec/rime-nixos-move before the bootc update. It
