@@ -898,6 +898,18 @@ def scenario_separate_fs(a):
     if "NO-RECORD" not in rec or re.search(r"path @(nixos|nix|home|pre-nixos)$", rec, re.M):
         raise Timeout("[bootc1] the refusal left a start record or a subvolume behind")
     say("[bootc1] refused [separate-filesystem] with nothing written")
+    # M8: a root btrfs on LVM. Not this guest's own root (that would need a disk builder of its own): an image file
+    # laid out as a bootc root on LVM, read by `check --disk`, which takes an image file's layout as the disk's own.
+    rc, out = record(vm, "lvm-root", "set -e; truncate -s 1200M /var/tmp/lvm.img; printf 'label: gpt\\n,100M,U\\n,,L\\n'"
+                     " | sfdisk -q /var/tmp/lvm.img; L=$(losetup -fP --show /var/tmp/lvm.img); mkfs.vfat ${L}p1 >/dev/null;"
+                     " pvcreate -q ${L}p2; vgcreate -q sunsetlab ${L}p2; lvcreate -q -y -l 100%FREE -n root sunsetlab;"
+                     " mkfs.btrfs -q /dev/sunsetlab/root; mkdir -p /run/lvmtop; mount /dev/sunsetlab/root /run/lvmtop;"
+                     " mkdir -p /run/lvmtop/ostree/deploy/default/var/home/alex; umount /run/lvmtop; lsblk -o NAME,TYPE,FSTYPE $L;"
+                     " set +e; rime migrate check --disk $L 2>&1 | tail -n 30; echo CHECK-EXIT=${PIPESTATUS[0]};"
+                     " vgchange -q -an sunsetlab; losetup -d $L; rm -f /var/tmp/lvm.img", timeout=600, ok=False)
+    if "root-lvm" not in out or "CHECK-EXIT=0" in out:
+        raise Timeout("[bootc1] check --disk did not refuse a root btrfs on LVM by name (root-lvm)")
+    say("[bootc1] a root btrfs on LVM is refused as root-lvm")
     D.poweroff(vm)
 
 
