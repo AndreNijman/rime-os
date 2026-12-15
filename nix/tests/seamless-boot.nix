@@ -481,14 +481,17 @@ let
           assert not lit, "between the login screens: " + "; ".join(lit[:8])
           if tolerated:
               print(f"{len(tolerated)} sample(s) read halfway through a frame's copy, let through")
-          # and the exception holds: half the new login screen on black passes, the fixture's band on black does not
+          # and the exception holds: half the new login screen on black passes, the fixture's band on black does not.
+          # The reference is the kept image of the new login screen with the most lit, not the first: the first is
+          # itself often read mid-copy (on CI: ground=27, its lower part still black).
           assert held_after, "no image of the new login screen kept"
-          ref = held_after[0]
+          ref = max(held_after, key=lambda im: stray(im, [im])[0])
           w, h = ref.size
           half = Image.new("RGB", (w, h))
           half.paste(ref.crop((0, h * 6 // 10, w, h)), (0, h * 6 // 10))
           band = Image.new("RGB", (w, h))
           band.paste((255, 255, 255), (0, h // 10, w, h // 5))
+          assert stray(half, [ref])[0] > 10000, f"the login screen's lower part has too little lit to test with: {stray(half, [ref])}"
           assert torn(*stray(half, [ref])[:2]), f"a torn read of the login screen is not let through: {stray(half, [ref])}"
           assert not torn(*stray(band, [ref])[:2]), f"a band of console pixels is let through: {stray(band, [ref])}"
           # judged from the new compositor's start: before it, the old greeter is still up or the display is between
