@@ -264,6 +264,11 @@ open("mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))
   mutant "a NAR URL left unasked" \
     '        codes = dict(zip(urls, pool.map(http_reachable, urls)))' '        codes = dict(zip(urls, pool.map(http_reachable, list(urls)[:-1])))'
   mutant "a NAR URL that does not answer accepted" '        if codes[url] != 200:' '        if False:'
+  mutant "unchanged with an older run in flight" '        if older:' '        if False:'
+  mutant "a finished older run counts as in flight" \
+    'if int(r["id"]) < int(run_id) and r.get("status") != "completed")' 'if int(r["id"]) < int(run_id))'
+  mutant "the offer ignores a halt set meanwhile" '    if a != b:  # the whole entry' \
+    '    if (a or {}).get("digest") != (b or {}).get("digest"):  # the whole entry'
   # the ordering guard: the channel document is read again just before the push (rime_nix_release.offer)
   mutant "an older run offers after a newer one moved the channel" \
     '    why = channel_moved(a.channel, cur_doc, live_doc)' '    why = None'
@@ -413,6 +418,10 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
 " ""
   wmutant "a release skipped whenever the check could not answer" \
     "needs.unchanged.outputs.unchanged != 'true' ||" "needs.unchanged.outputs.unchanged == 'false' ||"
+  wmutant "nothing to release with an older run still in flight" \
+    "--runs \"\$t/runs.json\" --run-id \"\$GITHUB_RUN_ID\"" "--runs <(echo []) --run-id \"\$GITHUB_RUN_ID\""
+  wmutant "a failed listing taken as no run in flight" \
+    "--jq '.workflow_runs[] | {id, status}' || exit 1" "--jq '.workflow_runs[] | {id, status}'"
   wmutant "a verify that skips the legs" \
     "      && (needs.unchanged.outputs.unchanged != 'true' || needs.changes.outputs.action != 'release')" \
     "      && needs.unchanged.outputs.unchanged != 'true'"

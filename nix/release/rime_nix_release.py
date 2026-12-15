@@ -3002,6 +3002,16 @@ def unchanged_problem(plan, m):
     return None
 
 
+def older_runs_in_flight(runs, run_id):
+    """The IDs of the runs in `runs` (GitHub's workflow_runs objects, every run of this workflow on main that is not
+    completed) created before run `run_id`: GitHub assigns run IDs in increasing order. `unchanged` holds only when
+    there is none: an older run still building can publish after this one is skipped (a revert merged while the change
+    it reverts is in flight would leave edge on the reverted change)."""
+    if not isinstance(runs, list) or not re.fullmatch(r"[1-9][0-9]*", str(run_id)):
+        raise Refused(f"cannot read the runs in flight ({type(runs).__name__}) or this run's ID ({run_id!r})")
+    return sorted(int(r["id"]) for r in runs if int(r["id"]) < int(run_id) and r.get("status") != "completed")
+
+
 def cmd_unchanged(a):
     """Is there anything to release? `unchanged=true` ONLY when what a.channel offers (read and VERIFIED) is what a
     release of this plan would offer (unchanged_problem): then a new release would ship machines nothing new, and the
@@ -3009,6 +3019,10 @@ def cmd_unchanged(a):
     as it would have before this check existed. Writes `unchanged=true|false` to --out (GITHUB_OUTPUT)."""
     unchanged, why = False, ""
     try:
+        older = older_runs_in_flight(load_json(a.runs), a.run_id)
+        if older:
+            raise Refused(f"older run(s) {', '.join(map(str, older))} of this workflow on main are not finished: one "
+                          "may still publish what this commit reverts or replaces, so this run releases")
         plan = load_json(a.plan)
         reg = Registry(a.repo, tls_verify=not a.plain_http, cosign=a.cosign)
         _, offered, _ = live_channels(reg, a, a.signer or [NIX_SIGNER])
@@ -3337,6 +3351,8 @@ def main(argv=None):
     p = sub.add_parser("unchanged", help="is there nothing to release? (every variant's toplevel as published)")
     registry_args(p)
     p.add_argument("--plan", required=True)
+    p.add_argument("--runs", required=True, help="JSON list: this workflow's runs on main that are not completed")
+    p.add_argument("--run-id", required=True, help="this run's ID (github.run_id)")
     p.add_argument("--channel", default="edge", choices=CHANNELS)
     p.add_argument("--cosign", default=os.environ.get("RIME_COSIGN", "cosign"))
     p.add_argument("--out", required=True)

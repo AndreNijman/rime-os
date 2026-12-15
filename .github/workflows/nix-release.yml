@@ -276,8 +276,9 @@ jobs:
   # differs from what edge offers only in its commit IDs. This job reads edge's manifest (anonymously, verified with
   # cosign as a client verifies it) beside the plan, in parallel with the base job (it evaluates the plan, about 5
   # minutes; the base job takes over 20), and on a release run the legs, and so assemble and publish, stop when it
-  # says `unchanged=true`. Any other answer, a read error included, is false: the run releases as before. A verify
-  # builds every leg anyway and only prints the decision.
+  # says `unchanged=true`. Any other answer, a read error included, is false: the run releases as before. So is an
+  # older run of this workflow on main that has not finished: it can still publish (a revert merged while the change
+  # it reverts builds would otherwise leave edge on the change). A verify builds every leg and prints the decision.
   unchanged:
     name: is there anything to release?
     needs: [changes, variants]
@@ -287,6 +288,7 @@ jobs:
       && needs.variants.result == 'success'
       && needs.variants.outputs.released != 'true'
     permissions:
+      actions: read
       contents: read
     timeout-minutes: 30
     outputs:
@@ -313,15 +315,26 @@ jobs:
         env:
           SHELL_SHA: ${{ needs.changes.outputs.shell }}
           ACTION: ${{ needs.changes.outputs.action }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           t="$RUNNER_TEMP"
           o=(--override-input rime-shell "github:AndreNijman/rime-shell/$SHELL_SHA")
           nix build "${o[@]}" --out-link "$t/tool" .#rime-nix-release
           nix build "${o[@]}" --out-link "$t/plan" .#rime-release-plan
+          # This workflow's runs on main that are not finished (an older one can still publish). A failed listing
+          # leaves no runs.json, which the tool answers with unchanged=false: the run releases.
+          if ! for st in requested queued pending waiting in_progress; do
+                 gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nix-release.yml/runs?branch=main&status=$st&per_page=100" \
+                   --jq '.workflow_runs[] | {id, status}' || exit 1
+               done | python3 -c 'import json,sys; print(json.dumps([json.loads(l) for l in sys.stdin if l.strip()]))' > "$t/runs.json"; then
+            echo "::warning::could not list the runs in flight; releasing"
+            rm -f "$t/runs.json"
+          fi
           "$t/tool/bin/rime-nix-release" unchanged --repo "$IMAGE_REPO" \
             --fulcio-root files/system/trust/fulcio-root.pem --signer "$NIX_SIGNER" \
-            --plan "$t/plan" --channel edge --out "$t/unchanged.txt" 2>&1 | tee "$t/unchanged.log"
+            --plan "$t/plan" --runs "$t/runs.json" --run-id "$GITHUB_RUN_ID" \
+            --channel edge --out "$t/unchanged.txt" 2>&1 | tee "$t/unchanged.log"
           cat "$t/unchanged.txt" >> "$GITHUB_OUTPUT"
           if grep -qx 'unchanged=true' "$t/unchanged.txt"; then
             if [ "$ACTION" = release ]; then

@@ -2061,11 +2061,14 @@ class NothingToRelease(RegistryFake):
         self.channels(self.put("sha-edge", m), release)
         return m
 
-    def unchanged(self, reg_error=None):
+    def unchanged(self, reg_error=None, runs=()):
         out = os.path.join(self.tmp.name, "gh-output-unchanged")
         if os.path.exists(out):
             os.remove(out)
-        a = argparse_ns(self.a, out=out)
+        runs_file = os.path.join(self.tmp.name, "runs.json")
+        with open(runs_file, "w") as f:
+            json.dump([{"id": 500, "status": "in_progress"}] + list(runs), f)  # this run itself is in flight
+        a = argparse_ns(self.a, out=out, runs=runs_file, run_id="500")
         saved = r.Registry.tag_state
         if reg_error:
             def boom(*_):
@@ -2103,6 +2106,27 @@ class NothingToRelease(RegistryFake):
         self.plan["variants"]["plain"]["components"] = {"systemd": [self.lib]}
         self.write_plan()
         self.assertEqual(self.unchanged(), "unchanged=false\n")
+
+    def test_an_older_run_in_flight_is_a_release(self):
+        """A revert merged while the change it reverts is still building: the older run can publish the change after
+        this one, so this run releases (a newer run, or a finished older one, does not count)."""
+        self.published()
+        self.assertEqual(self.unchanged(runs=[{"id": 499, "status": "queued"}]), "unchanged=false\n")
+        self.assertEqual(self.unchanged(runs=[{"id": 499, "status": "completed"}, {"id": 501, "status": "queued"}]),
+                         "unchanged=true\n")
+
+    def test_runs_that_cannot_be_read_are_a_release(self):
+        self.published()
+        runs_file = os.path.join(self.tmp.name, "runs.json")
+        for bad in ({"message": "Bad credentials"}, None):
+            out = os.path.join(self.tmp.name, f"out-{bad is None}")
+            with open(runs_file, "w") as f:
+                json.dump(bad, f)
+            r.cmd_unchanged(argparse_ns(self.a, out=out, runs=runs_file, run_id="500"))
+            self.assertEqual(open(out).read(), "unchanged=false\n")
+        out = os.path.join(self.tmp.name, "out-missing")
+        r.cmd_unchanged(argparse_ns(self.a, out=out, runs=os.path.join(self.tmp.name, "absent.json"), run_id="500"))
+        self.assertEqual(open(out).read(), "unchanged=false\n")
 
     def test_no_release_yet_is_a_release(self):
         self.assertEqual(self.unchanged(), "unchanged=false\n")
