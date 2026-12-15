@@ -3,18 +3,25 @@
 #
 # What it proves differs from prepare.sh + run.sh in three ways, on purpose:
 #   * the bootc side is TODAY's published image ($BASE, by digest) plus ONE layer with this tree's `rime`, the move
-#     program, the bridge and its recover unit, and the gate file switched ON for the published payload by digest.
+#     program, the bridge and its recover unit, and the gate file switched ON for this tree's payload by digest.
 #     The gate is flipped in that layer only: the image this tree builds ships it off (Containerfile.base asserts it);
-#   * the payload is the PUBLISHED one, signed by rime-bridge-payload-1 (the key the published image already
-#     carries), fetched by the guest from the registry over user-mode NAT: no TEST key, no payload disk;
+#   * the payload is THIS tree's: the plain toplevel built from it (step payload; the kernel is the release-signed one,
+#     nix/pkgs/kernel/signing), packed by the product's payload-build.sh and signed with the lab's TEST key, which
+#     the lab layer trusts in place of rime-bridge-payload-1 (/usr/share/rime-os/trust/nixos-bridge-payload.pub). The
+#     guest downloads it with the move's own code from lab-registry.py, an HTTPS registry inside the lab container at
+#     10.0.2.2:5000 (user-mode NAT), whose certificate a lab CA signed and the lab layer's CA bundle trusts;
 #   * Secure Boot is on with the real Rime MOK as the only MokList entry, so both kernels are the release-signed ones.
 #
 # Steps (each writes under $LAB; nothing here touches the host's disks, ESP or NVRAM):
-#   keys    the Rime MOK certificate (public, nix/pkgs/kernel/signing/rime-mok.pem) in DER, and an owner GUID
+#   keys    the Rime MOK certificate (public, nix/pkgs/kernel/signing/rime-mok.pem) in DER, an owner GUID, and the
+#           lab registry's CA and certificate (for 10.0.2.2)
+#   payload the bridge payload of this tree's plain toplevel (Nix in a throwaway container, on a copy of HEAD under
+#           /var/lab/rime-nix), signed with the lab's TEST key (made once, kept in $LAB/keys), checked with the
+#           product's payload-release.sh against its public half, packed by lab-registry.py into $LAB/registry
 #   vars    fw/vars-sb-sunset.fd: Fedora's enrolled SB varstore ($OVMF_WORK) + MokList = [Rime MOK]
 #   image   layer/: this tree's `rime` built INSIDE $BASE as Containerfile.base builds it (thrown-away container),
-#           rime-nixos-move, rime-migrate (+ recover unit, enabled), rime-update-check, rime-update-notice, and
-#           nixos-move.json ON for $PAYLOAD
+#           rime-nixos-move, rime-migrate (+ recover unit, enabled), rime-update-check, rime-update-notice,
+#           nixos-move.json ON for $PAYLOAD, the TEST payload key as the trusted one and the CA bundle with the lab CA
 #   oci     $BASE as an OCI layout + that layer (oci-layer.py)
 #   disk-A  mkbootc.sh A inside $BASE (no bootc install: ostree deploys the OCI layout; /sys/firmware masked),
 #           its origin an unresolvable name ($TARGET) so bootc never reports the published image as newer
@@ -23,9 +30,8 @@
 #   run SCENARIO [args]   sunset-drive.py in localhost/rime-ovmf-probe (with --tpm: localhost/rime-ovmf-tpm, the same
 #           plus swtpm), under tests/lab/nvram-guard; evidence in $ART/SCENARIO[-L][-tpm]
 #   matrix  every step above, then every scenario in order, one guest at a time; stops at the first failure:
-#           $MATRIX on disk A, $MATRIX_TPM on disk L bound to a TPM, then $MATRIX_L on disk L with the passphrase.
-#           L's cut-late is last because it fails on payload 2026.12.14.5: the start after the cut is the moved
-#           system as it is, whose initrd cannot ask for the passphrase under Plymouth (evidence/vm-L-plymouth/)
+#           $MATRIX on disk A, $MATRIX_TPM on disk L bound to a TPM, then $MATRIX_L on disk L with the passphrase,
+#           which is typed on the VM's keyboard at Plymouth's prompt on every NixOS start (sunset-drive.py)
 #
 # The guest boots are wrapped in tests/lab/nvram-guard (AGENTS.md "Touching a machine's boot path" 6): read-only, it
 # fails the run if this host's boot entries moved.
@@ -36,7 +42,8 @@ SCRATCH=${SCRATCH:?set SCRATCH to a directory with about 70 GB free (the lab dis
 LAB=${LAB:-$SCRATCH/lab}
 ART=${ART:-$SCRATCH/evidence/vm}
 BASE=${BASE:-ghcr.io/andrenijman/rime-os@sha256:7b3826a72e38ff97d3dc0ade090b66c79440268a26d9a8db11549e4e3e05044e}
-PAYLOAD=${PAYLOAD:-ghcr.io/andrenijman/rime-os-nixos-payload@sha256:69fc8f8126ded85414b0a65f6dcc80c1095372ee1af97ac1f78d374e1a80e7f8}
+PAYLOAD=${PAYLOAD:-}   # empty: the one step payload made ($LAB/registry/ref)
+NIXLAB=${NIXLAB:-/var/lab/rime-nix}   # the lab's Nix store (never garbage-collected here) and the copy of HEAD it builds
 TARGET=${TARGET:-ostree-unverified-registry:rime-lab.invalid/rime-os:lab}
 UNTIL=${UNTIL:-2027-01-14}   # the gate's bootc_until in the lab layer (B4: told, never enforced)
 OVMF_WORK=${OVMF_WORK:-/var/lab/rime-nix/artifacts/ovmf/work}
@@ -50,7 +57,51 @@ step_keys() {
     cp /tree/nix/pkgs/kernel/signing/rime-mok.pem rime-mok.pem
     openssl x509 -in rime-mok.pem -outform DER -out rime-mok.der
     [ -f owner.guid ] || cat /proc/sys/kernel/random/uuid > owner.guid
-    openssl x509 -in rime-mok.pem -noout -subject -fingerprint -sha256'
+    openssl x509 -in rime-mok.pem -noout -subject -fingerprint -sha256
+    if [ ! -f lab-ca.pem ]; then
+      openssl req -x509 -newkey rsa:2048 -nodes -keyout lab-ca.key -out lab-ca.pem -days 60 -subj "/CN=rime sunset lab CA" \
+        -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign 2>/dev/null
+      openssl req -newkey rsa:2048 -nodes -keyout registry.key -out registry.csr -subj /CN=10.0.2.2 2>/dev/null
+      printf "subjectAltName=IP:10.0.2.2\nextendedKeyUsage=serverAuth\n" > registry.ext
+      openssl x509 -req -in registry.csr -CA lab-ca.pem -CAkey lab-ca.key -CAcreateserial -days 60 \
+        -extfile registry.ext -out registry.pem 2>/dev/null
+      rm -f registry.csr registry.ext
+    fi
+    openssl verify -CAfile lab-ca.pem registry.pem'
+}
+
+# The payload from THIS tree. Nix runs in a throwaway container on a copy of HEAD (git archive) in the lab store; the
+# payload (about 4.5 GB) is written to $LAB, not to the store's disk.
+step_payload() {
+  local copy nixflags
+  copy="sunset-pay-$(git -C "$TREE" rev-parse --short HEAD)"
+  nixflags="--extra-experimental-features 'nix-command flakes' --option extra-substituters https://cache.rimeos.com"
+  nixflags+=" --option extra-trusted-public-keys rime-cache-1:LXocssi9/mdVEgEUlO+thxyiumct4b+HfqW2nIFmX1k="
+  wait_for_memory
+  sudo -n rm -rf "${NIXLAB:?}/$copy"
+  sudo -n mkdir -p "$NIXLAB/$copy"
+  git -C "$TREE" archive HEAD | sudo -n tar -x -C "$NIXLAB/$copy"
+  sudo -n rm -rf "$LAB/payload" "$LAB/registry"
+  sudo -n podman run --rm $LIMITS --privileged --network=host --security-opt label=disable -v "$NIXLAB:/work" \
+    -v "$NIXLAB/nix:/nix" -v "$LAB:/lab" -w "/work/$copy" docker.io/nixos/nix:2.35.4 bash -c "set -euo pipefail
+      [ -s /lab/keys/payload-test.sec ] || nix $nixflags key generate-secret --key-name rime-bridge-lab-TEST-2 > /lab/keys/payload-test.sec
+      nix $nixflags key convert-secret-to-public < /lab/keys/payload-test.sec > /lab/keys/payload-test.pub
+      nix $nixflags build --max-jobs 2 --cores 6 --out-link pay-closure 'path:.#rime-bridge-payload-closure'
+      nix $nixflags build --max-jobs 2 --cores 6 --out-link pay-tools 'path:.#rime-bridge-payload'
+      top=\$(grep -m1 -E '^/nix/store/[0-9a-z]{32}-nixos-system-rime-plain-' pay-closure/store-paths)
+      echo toplevel: \$top
+      pay-tools/bin/rime-bridge-payload-build \$top \$(readlink -f pay-closure) /lab/payload
+      RIME_BRIDGE_PAYLOAD_KEY=\$(cat /lab/keys/payload-test.sec) pay-tools/bin/rime-bridge-payload-release /lab/keys/payload-test.pub /lab/payload
+      ls -l /lab/payload" 2>&1 | tee "$ART/payload-build.log"
+  [[ ${PIPESTATUS[0]} -eq 0 ]] || { echo "sunset: the payload build failed" >&2; exit 1; }
+  sudo -n chown -R "$(id -u):$(id -g)" "$LAB/payload" "$LAB/keys"
+  sudo -n rm -rf "${NIXLAB:?}/$copy"
+  local d
+  d=$(python3 "$RIG/lab-registry.py" pack "$LAB/payload" "$LAB/registry")
+  [[ $d =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "sunset: lab-registry.py pack printed no digest" >&2; exit 1; }
+  echo "10.0.2.2:5000/rime-os-nixos-payload@$d" > "$LAB/registry/ref"
+  { echo "tree: $(git -C "$TREE" rev-parse HEAD)"; echo "ref: $(cat "$LAB/registry/ref")"
+    echo "key: $(cat "$LAB/keys/payload-test.pub")"; (cd "$LAB/payload" && sha256sum ./*); } | tee "$ART/payload.txt"
 }
 
 step_vars() {
@@ -64,7 +115,8 @@ step_vars() {
 step_image() {
   local c=$LAB/ctx l=$LAB/layer
   sudo -n rm -rf "$c" "$l"
-  mkdir -p "$c" "$l/usr/bin" "$l/usr/libexec" "$l/usr/share/rime-os" "$l/usr/lib/systemd/system/multi-user.target.wants"
+  [[ -n $PAYLOAD ]] || PAYLOAD=$(cat "$LAB/registry/ref")
+  mkdir -p "$c" "$l/usr/bin" "$l/usr/libexec" "$l/usr/share/rime-os/trust" "$l/usr/lib/systemd/system/multi-user.target.wants"
   git -C "$TREE" archive HEAD rimed config | tar -C "$c" -xf -
   # As Containerfile.base's rime-builder stage: FROM the image, rust + cargo, CARGO_HOME in the build tree.
   sudo -n podman run --rm $LIMITS --security-opt label=disable -v "$c:/build" -e CARGO_HOME=/build/.cargo \
@@ -81,6 +133,14 @@ step_image() {
   install -m755 "$TREE/files/system/libexec/rime-update-notice" "$l/usr/libexec/rime-update-notice"
   install -m644 "$TREE/files/system/units/rime-migrate-recover.service" "$l/usr/lib/systemd/system/"
   ln -sf ../rime-migrate-recover.service "$l/usr/lib/systemd/system/multi-user.target.wants/rime-migrate-recover.service"
+  # The lab's TEST payload key in place of rime-bridge-payload-1, and the lab CA in the CA bundle (update-ca-trust in a
+  # thrown-away $BASE container): what lets the move's own code take this tree's payload from the lab registry.
+  install -m644 "$LAB/keys/payload-test.pub" "$l/usr/share/rime-os/trust/nixos-bridge-payload.pub"
+  sudo -n podman run --rm $LIMITS --security-opt label=disable -v "$LAB/keys:/keys:ro" -v "$l:/layer" --entrypoint bash \
+    "$BASE" -c 'set -euo pipefail; cp /keys/lab-ca.pem /etc/pki/ca-trust/source/anchors/rime-sunset-lab.pem
+      update-ca-trust extract; mkdir -p /layer/etc/pki/ca-trust; cp -a /etc/pki/ca-trust/extracted /layer/etc/pki/ca-trust/
+      grep -c "BEGIN CERTIFICATE" /layer/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem'
+  sudo -n chown -R "$(id -u):$(id -g)" "$l/etc"
   # THE GATE, ON, in this lab layer only.
   printf '{\n  "automatic": true,\n  "payload": "%s",\n  "bootc_until": "%s"\n}\n' "$PAYLOAD" "$UNTIL" \
     > "$l/usr/share/rime-os/nixos-move.json"
@@ -137,9 +197,9 @@ dm_crypt_loaded() {
   [[ -d /sys/module/dm_crypt ]] || { echo "sunset: disk-L needs the host's dm_crypt module: sudo modprobe dm_crypt" >&2; exit 2; }
 }
 
-MATRIX="move first-boot-fails wrong-signer refused cut-early cut-mid cut-late sb-off sb-off-after"
-MATRIX_L="move first-boot-fails refused cut-early cut-mid cut-late"
-MATRIX_TPM="move refused cut-early cut-mid cut-late"
+MATRIX="move first-boot-fails blessing-fails machines wrong-signer refused cut-early cut-mid cut-late sb-off sb-off-after"
+MATRIX_TPM="move first-boot-fails wrong-signer refused cut-early cut-mid cut-late sb-off sb-off-after"
+MATRIX_L="move first-boot-fails wrong-signer refused cut-early cut-mid cut-late sb-off sb-off-after"
 
 # A moved disk is about 17 GB: matrix removes each scenario's work directory when it is done, except sb-off's, which
 # sb-off-after resumes.
@@ -152,7 +212,7 @@ drop_work() {
 case ${1:-} in
   run) shift; step_run "$@"; exit ;;
   matrix)
-    for s in keys vars image oci; do say "step $s"; "step_$s"; done
+    for s in keys vars payload image oci; do say "step $s"; "step_$s"; done
     say "step disk-A"; step_disk A
     dm_crypt_loaded; say "step disk-L"; step_disk L
     for scen in $MATRIX; do
@@ -175,7 +235,7 @@ esac
 for s in "$@"; do
   say "step $s"
   case $s in
-    keys|vars|image|oci) "step_$s" ;;
+    keys|vars|payload|image|oci) "step_$s" ;;
     disk-A) step_disk A ;;
     disk-L) dm_crypt_loaded; step_disk L ;;
     *) echo "sunset: unknown step $s" >&2; exit 2 ;;
