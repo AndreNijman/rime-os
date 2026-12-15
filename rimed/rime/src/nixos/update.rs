@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use rimed_core::live::Component;
-use rimed_core::nixrel::activation::{activation, parse_dry_activate, Activation, BootFacts, DryActivate, Inputs, Kind};
+use rimed_core::nixrel::activation::{activation, failures_not_caused_by_switch, parse_dry_activate, Activation, BootFacts, DryActivate, Inputs, Kind};
 use rimed_core::nixrel::classify::by_component;
 use rimed_core::nixrel::manifest::{bind, check_local, BindError, Manifest, Variant};
 use rimed_core::nixrel::release;
@@ -723,12 +723,27 @@ fn os_step_from(
         }
         Stop { code: 1, message: format!("rime: {} applies at the next restart", m.release) }
     };
+    // Exit 4 also means that some service on the machine waits to restart after a failure, one the switch may never
+    // have touched: one that was already waiting before it, did not run during it, and that it left alone, is no
+    // reason to undo it (failures_not_caused_by_switch). The list is taken before the switch, and each one's
+    // InvocationID read again after it.
+    let waiting = store::waiting_to_restart();
     match store::switch_to_configuration(&target, "test") {
         Ok(r) if r.ok => {}
         Ok(r) => {
-            let s = undo(r.why());
-            status("rolled-back", !opts.live.live_only, components_json(&a, false, &[]), "reboot", "restart when convenient", "Live activation failed and was undone; the update applies at the next restart.".into());
-            return Err(s);
+            let not_caused = match &dry {
+                DryActivate::Ran(d) if !waiting.is_empty() => {
+                    failures_not_caused_by_switch(r.code, &r.stderr, d, &waiting, &store::invocation_ids(waiting.keys()))
+                }
+                _ => None,
+            };
+            if let Some(units) = not_caused {
+                println!("rime: {} was already waiting to restart after a failure before this update, and did not run during it; the update stays active", units.join(", "));
+            } else {
+                let s = undo(r.why());
+                status("rolled-back", !opts.live.live_only, components_json(&a, false, &[]), "reboot", "restart when convenient", "Live activation failed and was undone; the update applies at the next restart.".into());
+                return Err(s);
+            }
         }
         Err(e) => return Err(undo(e)),
     }

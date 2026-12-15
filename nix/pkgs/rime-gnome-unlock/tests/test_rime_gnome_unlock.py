@@ -680,9 +680,10 @@ def fake_worker(mode):
 class WorkerTest(unittest.TestCase):
     """Each conversation's PAM runs in a worker process: whatever it does, it ends that attempt only."""
 
+    # The daemon's own step timeout, except where a test sets one. A worker is a new interpreter: on a loaded builder
+    # its first prompt took over 1 s, and a 1 s limit killed the real worker before it asked for the password.
     def setUp(self):
         self.step = rgu.PAM_STEP_TIMEOUT_S
-        rgu.PAM_STEP_TIMEOUT_S = 1
 
     def tearDown(self):
         rgu.PAM_STEP_TIMEOUT_S = self.step
@@ -707,6 +708,7 @@ class WorkerTest(unittest.TestCase):
         self.assertIn(("SecretInfoQuery", "gdm-password", "Password: "), channel.emitted)
 
     def test_a_worker_that_stops_answering_is_killed(self):
+        rgu.PAM_STEP_TIMEOUT_S = 1
         channel, conversation, took = self.run_worker("hang")
         self.assertEqual(channel.done, [(False, None)])
         self.assertEqual(conversation.proc.returncode, -9)
