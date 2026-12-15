@@ -62,12 +62,15 @@ step_keys() {
       openssl req -x509 -newkey rsa:2048 -nodes -keyout lab-ca.key -out lab-ca.pem -days 60 -subj "/CN=rime sunset lab CA" \
         -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign 2>/dev/null
       openssl req -newkey rsa:2048 -nodes -keyout registry.key -out registry.csr -subj /CN=10.0.2.2 2>/dev/null
-      printf "subjectAltName=IP:10.0.2.2\nextendedKeyUsage=serverAuth\n" > registry.ext
+      # Python 3.13 and later verify strictly (VERIFY_X509_STRICT): the leaf needs its Authority Key Identifier
+      printf "%s\n" subjectAltName=IP:10.0.2.2 extendedKeyUsage=serverAuth basicConstraints=critical,CA:FALSE \
+        keyUsage=critical,digitalSignature,keyEncipherment subjectKeyIdentifier=hash \
+        authorityKeyIdentifier=keyid,issuer > registry.ext
       openssl x509 -req -in registry.csr -CA lab-ca.pem -CAkey lab-ca.key -CAcreateserial -days 60 \
         -extfile registry.ext -out registry.pem 2>/dev/null
       rm -f registry.csr registry.ext
     fi
-    openssl verify -CAfile lab-ca.pem registry.pem'
+    openssl verify -x509_strict -CAfile lab-ca.pem registry.pem'
 }
 
 # The payload from THIS tree. Nix runs in a throwaway container on a copy of HEAD (git archive) in the lab store; the
@@ -143,7 +146,7 @@ step_image() {
       # OpenSSL (Python, curl) reads the hashed directory: this image has no /etc/pki/tls/cert.pem
       cp -a /etc/pki/tls/certs /layer/etc/pki/tls/
       h=$(openssl x509 -hash -noout -in /keys/lab-ca.pem); ls -l "/layer/etc/pki/tls/certs/$h.0"
-      openssl verify -CApath /etc/pki/tls/certs /keys/registry.pem'
+      openssl verify -x509_strict -CApath /etc/pki/tls/certs /keys/registry.pem'
   sudo -n chown -R "$(id -u):$(id -g)" "$l/etc"
   # THE GATE, ON, in this lab layer only.
   printf '{\n  "automatic": true,\n  "payload": "%s",\n  "bootc_until": "%s"\n}\n' "$PAYLOAD" "$UNTIL" \

@@ -278,9 +278,12 @@ def bootc_up(a, vm, prep=False):
 
 
 def network(vm):
-    """The lab registry answers over TLS with the guest's own CA bundle (the lab layer's)."""
-    return record(vm, f"{vm.name}-network", "ip -br addr; for i in $(seq 60); do curl -sS -o /dev/null -w 'HTTP %{http_code}\\n'"
-                  " https://10.0.2.2:5000/v2/ && break; sleep 2; done; curl -sS https://10.0.2.2:5000/v2/", timeout=200)
+    """The lab registry answers over TLS, checked by Python's default context with the guest's own CA store (the lab
+    layer's), as the move's download checks it."""
+    py = ("python3 -c 'import urllib.request; print(\"HTTP\", urllib.request.urlopen(\"https://10.0.2.2:5000/v2/\","
+          " timeout=10).status)'")
+    return record(vm, f"{vm.name}-network", f"ip -br addr; for i in $(seq 30); do {py} && break; sleep 2; done; {py}",
+                  timeout=200)
 
 
 def registry_requests(a):
