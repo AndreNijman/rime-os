@@ -287,6 +287,16 @@ Changes (desktops piece):
 - **Units present in only one of the two systems** may start (install) or stop (remove) without forcing Boot.
   `update.rs` lists `etc/systemd/{system,user}` of both toplevels and passes the symmetric difference to `Inputs`;
   rule 3 ignores stops of those. Without it, `rime remove gnome` stops accounts-daemon and is Boot-class.
+- **Why only the first desktop added, or the last removed, goes live** (what Settings → Desktops tells the user).
+  Every desktop enables accounts-daemon, and nixpkgs sets its unit's `XDG_DATA_DIRS` to
+  `${config.system.path}/share` (`nixos/modules/services/desktops/accountsservice.nix`, line 50 at the pinned
+  rev). `system.path` holds every installed package, so between two systems that both have a desktop the unit's
+  content differs, `switch-to-configuration` restarts accounts-daemon, and rule 3 makes the change Boot-class. Only
+  when one side has no desktop is accounts-daemon a one-sided unit (above), and only then can the change go live.
+  This is read from the module and the classifier, not measured on a machine with two desktops: the VM test that
+  adds a second desktop, `desktops-together`, is not in CI (§12.15). Separately, `rime install|remove` of a desktop
+  never switches the running system while a GNOME, KDE Plasma or COSMIC session is open (`waits_for_restart`,
+  desktop.rs).
 - The KDE user unit `nixos-activation.service` change: measured by the VM test; if dry-activate restarts it, it joins
   the user-unit allowlist with its own test.
 - **Rule 6 and non-Rime sessions.** Rule 6 defers when a session is locked or its lock state is unknown and the switch
@@ -1152,7 +1162,21 @@ building Akonadi into its Flatpak was read from its manifest, not run.
 - When the system profile, the system the next restart boots, is a newer release than the one running,
   `rime install|remove <desktop>` changes nothing. It says that the newer release's `rime` decides, and asks for a
   restart first (`restart_first`, desktop.rs). The `rime` that runs is the running release's, so this protects only
-  machines whose running release already has it.
+  machines whose running release already has it. The refusal also says how to stay on the running release instead:
+  `sudo rime update --pin <running release>` (generations.rs `hold`) makes the newest generation of that release the
+  boot default and holds updates until `--unpin`; after that nothing newer waits and the desktop change goes ahead.
+  `sudo rime rollback` is not the way: it boots the newest generation older than the one running, so someone who
+  started an older generation from the boot menu on purpose would go one further back.
+- The same question, "what does the next restart boot?", decides whether the same-release install runs at all
+  (`install_from`, update.rs). It used to compare the running release with the newest release ever installed (the
+  high-water mark), which `rime rollback` never lowers: on a rolled-back machine `rime install gnome` installed
+  nothing, exited 0 and said "release R is installed for the next restart; restart into it", which was false. It now
+  installs the running release with GNOME.
+- Every line that ends a desktop install or removal is pinned, as printed and with its exit status, in
+  `rimed/rime/tests/fixtures/desktop-outcomes.tsv` (`every_desktop_outcome_line_is_the_one_settings_parses`).
+  rime-shell keeps the same file at `tests/fixtures/desktops/outcomes.tsv` and checks that Settings → Desktops shows
+  the status in its first column for each line. A line the page does not recognise shows "Restart to finish" on the
+  row, never "Installed".
 - A root-only verb run without sudo on NixOS names what it changes there, not bootc's /ostree and /boot.
   `rime update --check` needs no root on NixOS (§8.3 of updates-and-release.md), and the CLI's root gate now lets it
   through; `checks.update-client` runs it as `nobody`.
