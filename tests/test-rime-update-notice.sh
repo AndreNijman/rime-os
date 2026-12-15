@@ -11,8 +11,9 @@
 set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CHECK="$REPO/files/system/libexec/rime-update-check"
-NOTICE="$REPO/files/system/libexec/rime-update-notice"
+# The mutants at the end run this suite again against a changed copy of one program (and only they set these).
+CHECK="${RIME_NOTICE_MUTANT_CHECK:-$REPO/files/system/libexec/rime-update-check}"
+NOTICE="${RIME_NOTICE_MUTANT_NOTICE:-$REPO/files/system/libexec/rime-update-notice}"
 U="$REPO/files/system/units"
 
 pass=0; fail=0
@@ -303,6 +304,39 @@ grep -qx 'move_state=refused' "$W/run/state" && grep -qx 'state=available' "$W/r
 rm -f "$W/run/state"; run_check
 grep -qx 'state=unknown' "$W/run/state" && grep -qx 'move_state=refused' "$W/run/state" \
     && ok "with no answer yet: state=unknown, and the move's answer" || bad "offline first" "$(cat "$W/run/state")"
+
+# The move's notice mutants (first run by hand 2026-12-14, N-M1..M4; the restart notice 2026-12-16): each changes one
+# line of a copy of a program and must fail this suite. Skipped inside a mutant run, and when the suite itself failed.
+nmutant() {  # $1 label, $2 check|notice, $3 the line as it is, $4 what it becomes
+    local prog var m
+    if [[ "$2" == check ]]; then prog="$CHECK"; var=RIME_NOTICE_MUTANT_CHECK; else prog="$NOTICE"; var=RIME_NOTICE_MUTANT_NOTICE; fi
+    m="$W/mutant-$2"
+    python3 -I - "$prog" "$m" "$3" "$4" <<'PY' || { bad "mutant '$1' is caught" "its line is not in $2 exactly once"; return; }
+import sys
+src, dst, old, new = sys.argv[1:]
+text = open(src).read()
+if text.count(old) != 1:
+    sys.exit(1)
+open(dst, "w").write(text.replace(old, new))
+PY
+    chmod +x "$m"
+    if env "$var=$m" RIME_NOTICE_MUTANT=1 bash "${BASH_SOURCE[0]}" >/dev/null 2>&1; then
+        bad "mutant '$1' is caught" "every check still passed"
+    else
+        ok "mutant '$1' is caught"
+    fi
+}
+if [[ -z "${RIME_NOTICE_MUTANT:-}" && "$fail" -eq 0 ]]; then
+    sec "mutants"
+    nmutant "N-M1 the notice never says the move" notice '        moves)
+            title=' '        never-moves)
+            title='
+    nmutant "N-M2 a refusal without the end date" notice '                body+=" This system gets security updates until $mu;' '                body+=" This system gets security updates;'
+    nmutant "N-M3 the check does not write the move" check '"$1" "${2:-}" "${3:-}" "$(running_release)" "$(move_keys)")"' '"$1" "${2:-}" "${3:-}" "$(running_release)" "")"'
+    nmutant "N-M4 a newline splits a key" check '    v = " ".join(str(d.get(k) or "").split())' '    v = str(d.get(k) or "")'
+    nmutant "an installed move says nothing" check '("moves", "refused", "failed", "started")' '("moves", "refused", "failed")'
+    nmutant "the restart notice without why" notice ' Until you restart, this system gets no updates.' ''
+fi
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [[ "$fail" -eq 0 ]]

@@ -258,6 +258,13 @@ if PYTHONDONTWRITEBYTECODE=1 python3 -I "$REPO/tests/rime-nixos-move/mutants.py"
 else
     bad "rime-nixos-move mutants" "$(grep -vE '^killed' "$W/move-mutants.log" | tail -n 20)"
 fi
+# The bridge's saved string mutants (B1 fallback, B5 kernel signature, D /var carry, recover); its sed mutants run in
+# the nix check (nix/tests/bridge.nix).
+if PYTHONDONTWRITEBYTECODE=1 python3 -I "$REPO/tests/rime-migrate/mutants.py" >"$W/bridge-mutants.log" 2>&1; then
+    ok "rime-migrate mutants: $(tail -n 1 "$W/bridge-mutants.log")"
+else
+    bad "rime-migrate mutants" "$(grep -vE '^killed' "$W/bridge-mutants.log" | tail -n 20)"
+fi
 # Where `rime update` runs it: after the halt (§26 stop), the signature gate
 # (§27) and the rollout ramp, never during the APEX rename. Read from the
 # source because each of those reads the machine: a halt published to stop a

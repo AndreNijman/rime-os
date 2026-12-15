@@ -250,7 +250,10 @@ class Gate(Base):
 
     def test_missing_or_malformed_gate_is_off(self):
         for raw in (None, "", "{", "[]", '{"automatic": "true", "payload": "reg.test/x@sha256:' + "0" * 64 + '"}',
-                    '{"automatic": 1, "payload": ""}', '{"automatic": true, "payload": "", "force": true}'):
+                    '{"automatic": 1, "payload": ""}', '{"automatic": true, "payload": "", "force": true}',
+                    # truthy but not true, with everything else an on gate needs
+                    '{"automatic": "true", "serial": 9, "bootc_until": "2027-01-14", "payload": "reg.test/x@sha256:' + "0" * 64 + '"}',
+                    '{"automatic": 1, "serial": 9, "bootc_until": "2027-01-14", "payload": "reg.test/x@sha256:' + "0" * 64 + '"}'):
             if raw is None:
                 if os.path.exists(self.m.GATE):
                     os.unlink(self.m.GATE)
