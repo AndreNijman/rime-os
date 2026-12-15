@@ -9,7 +9,7 @@
 #     nix/pkgs/kernel/signing), packed by the product's payload-build.sh and signed with the lab's TEST key, which
 #     the lab layer trusts in place of rime-bridge-payload-1 (/usr/share/rime-os/trust/nixos-bridge-payload.pub). The
 #     guest downloads it with the move's own code from lab-registry.py, an HTTPS registry inside the lab container at
-#     10.0.2.2:5000 (user-mode NAT), whose certificate a lab CA signed and the lab layer's CA bundle trusts;
+#     10.0.2.2:5000 (user-mode NAT), whose certificate a lab CA signed that the lab layer adds as a trust anchor;
 #   * Secure Boot is on with the real Rime MOK as the only MokList entry, so both kernels are the release-signed ones.
 #
 # Steps (each writes under $LAB; nothing here touches the host's disks, ESP or NVRAM):
@@ -21,7 +21,7 @@
 #   vars    fw/vars-sb-sunset.fd: Fedora's enrolled SB varstore ($OVMF_WORK) + MokList = [Rime MOK]
 #   image   layer/: this tree's `rime` built INSIDE $BASE as Containerfile.base builds it (thrown-away container),
 #           rime-nixos-move, rime-migrate (+ recover unit, enabled), rime-update-check, rime-update-notice,
-#           nixos-move.json ON for $PAYLOAD, the TEST payload key as the trusted one and the CA bundle with the lab CA
+#           nixos-move.json ON for $PAYLOAD, the TEST payload key as the trusted one and the lab CA as a trust anchor
 #   oci     $BASE as an OCI layout + that layer (oci-layer.py)
 #   disk-A  mkbootc.sh A inside $BASE (no bootc install: ostree deploys the OCI layout; /sys/firmware masked),
 #           its origin an unresolvable name ($TARGET) so bootc never reports the published image as newer
@@ -136,18 +136,13 @@ step_image() {
   install -m755 "$TREE/files/system/libexec/rime-update-notice" "$l/usr/libexec/rime-update-notice"
   install -m644 "$TREE/files/system/units/rime-migrate-recover.service" "$l/usr/lib/systemd/system/"
   ln -sf ../rime-migrate-recover.service "$l/usr/lib/systemd/system/multi-user.target.wants/rime-migrate-recover.service"
-  # The lab's TEST payload key in place of rime-bridge-payload-1, and the lab CA in the CA bundle (update-ca-trust in a
-  # thrown-away $BASE container): what lets the move's own code take this tree's payload from the lab registry.
+  # The lab's TEST payload key in place of rime-bridge-payload-1, and the lab CA as a trust anchor: the image's
+  # atomic-update-ca-trust.service runs update-ca-trust at the first boot of a deployment (ConditionNeedsUpdate=/etc)
+  # and rebuilds /etc/pki/ca-trust/extracted and OpenSSL's /etc/pki/tls/certs from the anchors, so a bundle copied
+  # into the layer's /etc would be replaced. This is what lets the move's own code take this tree's payload from the
+  # lab registry.
   install -m644 "$LAB/keys/payload-test.pub" "$l/usr/share/rime-os/trust/nixos-bridge-payload.pub"
-  sudo -n podman run --rm $LIMITS --security-opt label=disable -v "$LAB/keys:/keys:ro" -v "$l:/layer" --entrypoint bash \
-    "$BASE" -c 'set -euo pipefail; cp /keys/lab-ca.pem /etc/pki/ca-trust/source/anchors/rime-sunset-lab.pem
-      update-ca-trust extract; mkdir -p /layer/etc/pki/ca-trust /layer/etc/pki/tls
-      cp -a /etc/pki/ca-trust/extracted /layer/etc/pki/ca-trust/
-      # OpenSSL (Python, curl) reads the hashed directory: this image has no /etc/pki/tls/cert.pem
-      cp -a /etc/pki/tls/certs /layer/etc/pki/tls/
-      h=$(openssl x509 -hash -noout -in /keys/lab-ca.pem); ls -l "/layer/etc/pki/tls/certs/$h.0"
-      openssl verify -x509_strict -CApath /etc/pki/tls/certs /keys/registry.pem'
-  sudo -n chown -R "$(id -u):$(id -g)" "$l/etc"
+  install -Dm644 "$LAB/keys/lab-ca.pem" "$l/usr/share/pki/ca-trust-source/anchors/rime-sunset-lab.pem"
   # THE GATE, ON, in this lab layer only.
   printf '{\n  "automatic": true,\n  "payload": "%s",\n  "bootc_until": "%s"\n}\n' "$PAYLOAD" "$UNTIL" \
     > "$l/usr/share/rime-os/nixos-move.json"
