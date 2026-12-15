@@ -10,30 +10,34 @@
 #   plain-gaming                   Steam, Gaming Mode, gamescope, 32-bit graphics
 #   plain-virtualization           QEMU/KVM, libvirt, OVMF, swtpm, virtiofsd
 #   plain-gaming-virtualization    both
+#   plain-gnome, plain-gnome-kde, plain-cosmic-gaming-gnome-kde-virtualization, ...
+#                                  any combination of GNOME, KDE Plasma and COSMIC on top (D3, superseded 2026-12-14:
+#                                  every subset of the offered features, 2^5 = 32 variants)
 #
 # checks.release-plan fails when an offered feature set has no variant here, or a variant's system does not carry
 # exactly its features. The shipped profile (nix/hosts/profile.nix) turns gaming ON for rime-vm and the test
 # machines, so every variant states both options with mkForce.
 #
 # `publishable = false` makes `rime-nix-release publish` refuse the variant unless --allow-test-variants is given.
+#
+# EVALUATING EVERY VARIANT: use `withSystem`, never `system`. `system` is an attribute, so once read it stays in this
+# attrset for as long as the attrset is reachable: reading all 32 that way held every configuration at once (20.8 GB
+# peak in one evaluator, measured 2026-12-14, against a 16 GB hosted runner). `withSystem f` evaluates the variant's
+# system afresh and keeps only what `f` returns, so the evaluator frees each system after its result is forced
+# (4.4 GB peak for all 32 toplevel drvPaths). `system` is for code that reads one or two variants.
 { self, lib ? self.inputs.nixpkgs.lib }:
 let
   catalogue = import ../catalogue/catalogue.nix;
   features = lib.sort (a: b: a < b) (lib.attrNames (lib.filterAttrs (_: f: f.offered) catalogue.features));
   base = "plain";
 
-  # Every subset of the offered features, each sorted, with at most one feature of each `group` (D3: one other
-  # desktop at a time, so desktops add 4 variants each instead of doubling the count).
-  groupOf = f: catalogue.features.${f}.group or null;
-  oneOfEachGroup = set:
-    let grouped = lib.filter (g: g != null) (map groupOf set);
-    in lib.length grouped == lib.length (lib.unique grouped);
-  subsets = lib.filter oneOfEachGroup (lib.foldr (f: acc: acc ++ map (s: [ f ] ++ s) acc) [ [ ] ] features);
+  # Every subset of the offered features, each sorted: any combination of desktops beside gaming and virtualization.
+  subsets = lib.foldr (f: acc: acc ++ map (s: [ f ] ++ s) acc) [ [ ] ] features;
   desktops = lib.attrNames (import ../desktops);
   name = set: lib.concatStringsSep "-" ([ base ] ++ lib.sort (a: b: a < b) set);
 
-  variant = set: {
-    system = self.nixosConfigurations.rime.extendModules {
+  mkSystem = set:
+    self.nixosConfigurations.rime.extendModules {
       modules = [
         {
           rime.gaming.enable = lib.mkForce (lib.elem "gaming" set);
@@ -45,6 +49,10 @@ let
         }
       ];
     };
+
+  variant = set: {
+    system = mkSystem set;
+    withSystem = f: f (mkSystem set);
     inherit features;
     selected = set;
     publishable = true;

@@ -29,7 +29,10 @@
 #                         (past systemd's default start limit), it is still running and the lock still works.
 #   desktop-lock-kde      Plasma's own locker (kscreenlocker, PAM service `kde`): `loginctl lock-session`, wrong
 #                         password refused, right one unlocks; Meta+L, wrong then right again; sessions, seats and
-#                         the error journal as above.
+#                         the error journal as above. Each password is typed once kscreenlocker's PAM worker has asked
+#                         for one (its debug line, type_password), not a fixed time after the wake-up key; while
+#                         none has come, Shift is pressed again every 10 s, because the greeter asks only while
+#                         its UI shows.
 #   desktop-lock-cosmic   COSMIC's locker (cosmic-greeter in the session, PAM service `cosmic-greeter`): the same,
 #                         with COSMIC's Super+Escape. cosmic-greeter 1.11 never sets logind's LockedHint (it stays
 #                         "no" while locked; printed in the log); its lock state is its own file
@@ -84,6 +87,10 @@ let
         environment.sessionVariables = {
           WLR_RENDERER = "pixman";
           QT_QUICK_BACKEND = "software";
+        } // lib.optionalAttrs (id == "kde") {
+          # kscreenlocker_greet logs its PAM worker's prompts at debug level only: the test waits for the prompt
+          # before it types (type_password). Its category alone, in the test machine only.
+          QT_LOGGING_RULES = "kscreenlocker_greet.debug=true";
         };
         systemd.services.rime-flathub-setup.enable = lib.mkForce false;
         # The update check's timer fires at a random 2-22 min after boot; offline it exits 1 at error priority, which
@@ -97,6 +104,7 @@ let
       };
 
       testScript = ''
+        import time
         import json
         import re
         import shlex
@@ -150,11 +158,51 @@ let
         def pam_failures():
             return machine.succeed(f"journalctl -b --no-pager -o cat | grep -c 'pam_unix({PAM}:auth): authentication failure' || true").strip()
 
+        # Plasma's lock screen takes a password only while its PAM worker (kscreenlocker_worker, PAM service `kde`) has
+        # a prompt pending. Keys pressed while its UI shows but before then are dropped: the greeter logs "Worker not
+        # ready yet, cannot authenticate" while the worker starts, and "Received prompt response, but no pending
+        # prompt was found!" for the Enter. A wake-up key starts the worker again when the UI had faded, and a failed
+        # password asks again. Each prompt is logged ("[PAM worker kde] Message: Echo-off prompt: Password: ",
+        # QT_LOGGING_RULES above), after the worker's start line when it (re)starts; a prompt is answered once.
+        KDE_PAM = ("journalctl -b --no-pager -o cat | awk '/^Starting PAM worker for service \"kde\" /"
+                   " || /^\\[PAM worker kde\\] Message: Echo-off prompt/'")
+        kde_prompts_answered = [0]
+
+        def kde_wait_for_prompt():
+            # kscreenlocker asks PAM only while its UI is shown: a 1 s heartbeat retries while it is, and a key press
+            # shows it again. A request made before the worker is ready is dropped ("Worker not ready yet"), and if
+            # the UI hides before the worker pings, nothing asks again until a key is pressed (CI, 2026-12-15:
+            # worker ready at 96.6 s, no prompt in the next 90 s). So Shift, which types nothing, is pressed again
+            # every 10 s while no prompt has come.
+            def pending():
+                lines = machine.succeed(KDE_PAM).splitlines()
+                prompts = sum(1 for l in lines if l.startswith("[PAM worker kde]"))
+                # A prompt nobody answered, and no worker started after it (a restarted worker asks again).
+                return lines, prompts > kde_prompts_answered[0] and lines[-1].startswith("[PAM worker kde]")
+            with machine.nested("waiting for kscreenlocker's PAM prompt"):
+                start = time.monotonic()
+                poked = start
+                while True:
+                    lines, ready = pending()
+                    if ready:
+                        break
+                    now = time.monotonic()
+                    if now - start > 90:
+                        raise Exception(f"kscreenlocker asked for no password in 90 s: {lines}, answered {kde_prompts_answered[0]}")
+                    if now - poked >= 10:
+                        machine.send_key("shift")
+                        poked = now
+                    time.sleep(0.5)
+            kde_prompts_answered[0] = sum(1 for l in lines if l.startswith("[PAM worker kde]"))
+
         def type_password(password):
             # Shift wakes a blanked screen and types nothing. GNOME's lock screen ignores it (js/ui/unlockDialog.js:678)
             # and raises its prompt on the first character, which it keeps.
             machine.send_key("shift")
-            machine.sleep(3)
+            if ID == "kde":
+                kde_wait_for_prompt()
+            else:
+                machine.sleep(3)
             machine.send_chars(password + "\n")
 
         def unlock_wrong(shot):

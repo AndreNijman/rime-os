@@ -50,9 +50,11 @@ let
     plain-gaming-virtualization = { unpacked = 13905262472; onDisk = 6701510656; estimated = false; };
   };
 
-  # Desktops (docs/nixos/desktops.md §9, D14): each desktop on each base above, ESTIMATED like virtualization: the
-  # desktop's measured closure NAR delta (nix/desktops `delta`, 2026-11-03: the same on plain and on plain-gaming to
-  # 0.07 MB) added to the base, its on-disk part at the gate's ratio. Kept apart from `measured`, so a new base
+  # Desktops (docs/nixos/desktops.md §9, D14): every combination of desktops on each base above, ESTIMATED like
+  # virtualization: the desktops' measured closure NAR deltas (nix/desktops `delta`, 2026-11-03: the same on plain and
+  # on plain-gaming to 0.07 MB) added to the base, their on-disk part at the gate's ratio. Two or three desktops add
+  # the SUM of their deltas, an upper bound: they share little (GNOME and KDE: 15 paths, 0.20 GB), and plain with all
+  # three measured +5.829 GB against the sum's 6.055 GB (desktops.md §3.3). Kept apart from `measured`, so a new base
   # measurement carries every desktop floor with it.
   desktopDeltas = builtins.mapAttrs (_: d: d.delta) (import ../desktops);
   featuresOf = name: builtins.filter (f: builtins.isString f && f != "plain") (builtins.split "-" name);
@@ -62,11 +64,15 @@ let
     onDisk = m.onDisk + onDiskEstimate delta;
     estimated = true;
   };
+  # Every non-empty set of desktops, as lists of ids.
+  desktopSets = builtins.filter (s: s != [ ]) (builtins.foldl'
+    (acc: d: acc ++ map (s: s ++ [ d ]) acc) [ [ ] ] (builtins.attrNames desktopDeltas));
+  sumDeltas = set: builtins.foldl' (a: d: a + desktopDeltas.${d}) 0 set;
   desktopMeasured = builtins.listToAttrs (builtins.concatLists (builtins.attrValues (builtins.mapAttrs (base: m:
-    builtins.attrValues (builtins.mapAttrs (d: delta: {
-      name = variantName (featuresOf base ++ [ d ]);
-      value = withDesktop m delta;
-    }) desktopDeltas)) measured)));
+    map (set: {
+      name = variantName (featuresOf base ++ set);
+      value = withDesktop m (sumDeltas set);
+    }) desktopSets) measured)));
 
   ratioPermille = 550;
   reserve = GB; # the gate's reserve (§11.5)
@@ -114,6 +120,23 @@ in
     plain-gaming-gnome-virtualization = 20;
     plain-gaming-kde-virtualization = 22;
     plain-cosmic-gaming-virtualization = 22;
+    # Two or three desktops (the sum of their deltas, above)
+    plain-gnome-kde = 20;
+    plain-cosmic-gnome = 20;
+    plain-cosmic-kde = 22;
+    plain-cosmic-gnome-kde = 23;
+    plain-gaming-gnome-kde = 22;
+    plain-cosmic-gaming-gnome = 22;
+    plain-cosmic-gaming-kde = 24;
+    plain-cosmic-gaming-gnome-kde = 25;
+    plain-gnome-kde-virtualization = 21;
+    plain-cosmic-gnome-virtualization = 21;
+    plain-cosmic-kde-virtualization = 22;
+    plain-cosmic-gnome-kde-virtualization = 24;
+    plain-gaming-gnome-kde-virtualization = 23;
+    plain-cosmic-gaming-gnome-virtualization = 23;
+    plain-cosmic-gaming-kde-virtualization = 24;
+    plain-cosmic-gaming-gnome-kde-virtualization = 26;
   };
   publishedPartition = {
     plain = 14;
@@ -132,5 +155,21 @@ in
     plain-gaming-gnome-virtualization = 18;
     plain-gaming-kde-virtualization = 20;
     plain-cosmic-gaming-virtualization = 20;
+    plain-gnome-kde = 18;
+    plain-cosmic-gnome = 18;
+    plain-cosmic-kde = 20;
+    plain-cosmic-gnome-kde = 21;
+    plain-gaming-gnome-kde = 20;
+    plain-cosmic-gaming-gnome = 20;
+    plain-cosmic-gaming-kde = 22;
+    plain-cosmic-gaming-gnome-kde = 23;
+    plain-gnome-kde-virtualization = 19;
+    plain-cosmic-gnome-virtualization = 19;
+    plain-cosmic-kde-virtualization = 20;
+    plain-cosmic-gnome-kde-virtualization = 21;
+    plain-gaming-gnome-kde-virtualization = 21;
+    plain-cosmic-gaming-gnome-virtualization = 21;
+    plain-cosmic-gaming-kde-virtualization = 22;
+    plain-cosmic-gaming-gnome-kde-virtualization = 24;
   };
 }

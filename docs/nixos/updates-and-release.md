@@ -205,7 +205,7 @@ bytes. Media type `application/vnd.rimeos.nix-release.v1+json`.
 - **`delta`** is the download a machine on `previous` makes, computed by CI for the `plain` variant. It feeds the
   release byte log (the P4 30-day gate) and the release page. It is informational; the client computes its own.
   On the GitHub backend it also carries the release's zstd deltas (docs/nixos/delta.md §7): `delta_size` (the bytes
-  a machine on `from` downloads when every delta is used) and `files`, one entry per changed path: `path` (an index),
+  a machine on `from` downloads when every delta is used; 0 when the release gives `plain` no new path) and `files`, one entry per changed path: `path` (an index),
   `base` (the path in `from` it is rebuilt from) with `base_nar_hash`/`base_nar_size`, `file` (`<tag>/<nix32>.delta`
   under the client's own `rime.update.deltas.url`, never a URL from the manifest), `file_hash`, `file_size` and
   `window_log`. The manifest's signature covers every one, so a delta file, its base and the NAR it rebuilds are all
@@ -622,6 +622,11 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   reach shell steps only through `env:`, never as `${{ inputs.* }}` inside a `run:` script, so the free-text `reason`
   cannot become a command.
 - **Concurrency.** One group, `nix-release`, `cancel-in-progress: false`. It never shares `build-image.yml`'s group.
+- **Legs at once.** The `variant` matrix runs at most 16 legs at once (`max-parallel: 16`; `check_workflow.py` refuses
+  none, or one at or above the account's 20 hosted jobs). The 32 variants (desktops.md D3) build in two waves of 16,
+  the same two waves 20 would take, and 4 hosted slots stay free for PR validation while they run. A release's wall
+  time is about the base job plus two leg times plus assemble and publish. A leg queued for a slot is not running, and
+  `timeout-minutes` counts only running time, so a queue does not time a leg out.
 - **All or nothing.** A release carries every variant `nix/release/variants.nix` names. The matrix is generated from
   that file through the flake, never written in the workflow (`check_workflow.py` refuses a variant name there, a
   matrix other than `fromJSON(needs.variants.outputs.matrix)`, `fail-fast` not false, and a publish that does not wait

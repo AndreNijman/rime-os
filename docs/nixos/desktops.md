@@ -38,7 +38,7 @@ Contents:
 |---|---|---|
 | D1 | GNOME 50.4, KDE Plasma 6.8.2 and COSMIC 1.11.0, from nixpkgs' own modules. Xfce is the worked example of "one more entry", not shipped. | §2: the three are the desktops people ask for by name and nixpkgs maintains their modules; Xfce's Wayland session is experimental. |
 | D2 | A desktop is a **catalogue feature** (class 1, like `gaming`), turned on by a switch file. The release prebuilds every variant. No local build, ever. | §3.1: the variant machinery, the signed manifest and the cache already exist and are tested (`checks.update-e2e` installs `plain-gaming` live from the same release). |
-| D3 | **One other desktop at a time.** Variants = {plain, gaming, virtualization, both} x {none, gnome, kde, cosmic} = 16, linear in desktops (+4 per desktop), not 2^n. | §3.2: two extra desktops on one machine are rare and cost the union closure; the honest cost of "any combination" is 32 variants today and doubling per entry. |
+| D3 | ~~One other desktop at a time (16 variants).~~ **Superseded 2026-12-14: any combination.** GNOME, KDE Plasma and COSMIC may all be installed together, beside Rime's own sessions; the release builds every subset of the offered features, 2^5 = **32** variants. | §3.2: two desktops on one machine is what people did (install GNOME, then try KDE) and the refusal left them stuck; measured in §12.13, the 32-variant release fits hosted CI once every reader of all variants evaluates one system at a time. |
 | D4 | `rime install gnome` installs the **same release's** GNOME variant from the saved, re-verified manifest, live, without a reboot; it never moves the channel. `rime remove gnome` does the reverse. | §3.4: adding a desktop must not slip in a kernel update. |
 | D5 | The activation classifier learns: `systemd-udevd.service` and `geoclue.service` are restart-safe (one VM test each), and a unit present in only one of the two systems may start or stop. | §3.5: measured: those are the only restarts a desktop install causes; without this every install degrades to "at next restart". |
 | D6 | power-profiles-daemon is **not run**. rimed owns `org.freedesktop.UPower.PowerProfiles` and `net.hadess.PowerProfiles` and maps them 1:1 to its tiers. system76-power is forced off. | §7: GNOME, KDE, COSMIC and Quickshell all read that API; rimed already writes platform_profile/EPP itself, so PPD today is a second writer of the same files. |
@@ -142,12 +142,17 @@ Features offered after this work: gaming, virtualization, gnome, kde, cosmic.
 
 | Rule | Variants | Growth |
 |---|---|---|
-| any combination (today's "every subset") | 2^5 = 32 | doubles per desktop |
-| **one other desktop at a time (chosen)** | 4 x 4 = **16** (12 new) | +4 per desktop |
+| **any combination (chosen 2026-12-14; D3 superseded)** | 2^5 = **32** | doubles per offered feature |
+| one other desktop at a time (2026-11 to 2026-12-14) | 4 x 4 = 16 | +4 per desktop |
 
-`variants.nix` builds every subset that holds at most one member of each `group` (here only `desktop`). `rime install
-kde` on a machine with GNOME switched on refuses by name: "GNOME is installed; Rime adds one other desktop at a time:
-`sudo rime remove gnome` first". No desktop is ever removed implicitly.
+`variants.nix` builds every subset of the offered features. `rime install kde` on a machine with GNOME installed (or
+only switched on, waiting for a release that carries it) installs KDE Plasma beside it; `rime remove gnome` removes
+GNOME and keeps KDE Plasma. Nothing refuses a second or third desktop, and no desktop is ever removed implicitly.
+
+**The cost of doubling, and where it stops.** Each offered feature doubles the release: a sixth feature is 64 legs.
+At 32 the release is two waves of 16 hosted legs (`max-parallel: 16`, updates-and-release.md §7). The variant set is
+not the limit any more for evaluation (each reader evaluates one system at a time, §12.13) but for build minutes and
+cache assets: a next feature should be weighed against making desktops runtime-gated in one system instead.
 
 **`choose()` priority.** With full coverage no release lacks a combination, but a later release can drop a desktop.
 Today's tie-break is size, then lexical order, so a machine with gaming + virtualization + gnome on a release without
@@ -166,7 +171,7 @@ Closures (NAR bytes, from the store DB, `measure-sizes.txt`) **(checked)**:
 | plain + GNOME | 1,985 | 11.54 GB | +166 / -44 paths, **+1.111 GB** |
 | plain + KDE Plasma | 2,206 | 12.86 GB | +378 / -35 paths, **+2.424 GB** |
 | plain + COSMIC | 1,919 | 12.95 GB | +85 / -29 paths, **+2.520 GB** |
-| plain + all three (not offered, D3) | 2,359 | 16.26 GB | +5.829 GB |
+| plain + all three (plain-cosmic-gnome-kde) | 2,359 | 16.26 GB | +5.829 GB |
 | plain-gaming | 2,164 | 12.63 GB | |
 | plain-gaming + GNOME | 2,285 | 13.74 GB | +1.111 GB (same as on plain) |
 | plain-gaming + KDE | 2,507 | 15.06 GB | +2.424 GB (same as on plain) |
@@ -205,7 +210,8 @@ variants out.
 `rime install gnome` (root; refuses without, like `rime update`):
 
 1. Catalogue lookup: `gnome` (or alias) → feature `gnome`, group `desktop`.
-2. Another desktop switched on → refuse by name (§3.2). Nothing written.
+2. ~~Another desktop switched on → refuse by name (§3.2).~~ Superseded 2026-12-14 (D3): any number of desktops may
+   be on, and nothing refuses a second one (`check_install`, desktop.rs).
 3. Floor: the exact floor of the variant it would select (§9), against the filesystem holding `/nix`; refuse below it.
 4. Write `rime-feature@gnome.target.on` (`gnome` on one line, as the existing toggles do).
 5. **Same-release install.** Read the running release from `/var/lib/rime/releases/<id>/` (`save_release` writes
@@ -226,8 +232,29 @@ installed **for the next boot only** and the message says so ("you are logged in
 restart"). Otherwise it is live. User files (`~/.config`, `~/.local/share`) are left alone and the message says that
 too. Store space returns when the old generation is pruned by Rime's existing generation policy, not at once.
 
+**Any desktop's session holds both back (2026-12-15).** Since several desktops can be installed together, `rime
+install` and `rime remove` of a desktop install for the next boot only while a session of ANY desktop in the catalogue
+is open (GNOME, Plasma, COSMIC: `waits_for_restart`, desktop.rs), and also when the sessions cannot be read. Rime's
+own sessions (Hyprland, niri) do not hold them back. Switching the system under another desktop's session is not
+proven to leave that session working: the classifier lets units only one system has start and stop (§3.5) and rule 6
+does not ask other desktops' sessions, so nothing else would stop it. `checks.desktops-together-install` logs in to
+Plasma and asserts that `rime remove gnome` and then `rime install gnome` change neither the running system nor
+kwin_wayland's and plasmashell's processes, and that the session stays active.
+
+**The update that follows keeps the rule.** After such a remove, the profile holds the system without that desktop and
+the running system still has it. A plain `sudo rime update` (or the Update button, which runs `rime-update.service`)
+then found the profile's system installed and not running and switched to it live, under the session. The update path
+now compares the desktops the running system carries with the target's (each system's own catalogue, `in_system`) and,
+when they differ while a GNOME, Plasma or COSMIC session is open or the sessions cannot be read, installs for the next
+restart and says why (`desktops_hold_back`, update.rs; `update_waits`, desktop.rs). An update that keeps the desktops
+is not held back. Removing a desktop and installing it again before the restart leaves the running system the one
+installed: the update says nothing waits for a restart, and status.json says `remaining` `nothing`.
+`checks.desktops-together-install` asserts both while logged in to Plasma.
+
 `rime remove` of a desktop that is the remembered greeter session: the greeter already ignores a remembered session
 that is no longer installed **(checked, GreetContext.qml "A remembered session wins — WHILE IT IS STILL INSTALLED")**.
+`checks.desktops-together-install` restarts with `last-session` naming GNOME after GNOME was removed: the greeter
+preselects Hyprland, its named default, and the typed login starts Hyprland.
 
 ### 3.5 Live, not "at next restart": the classifier
 
@@ -266,6 +293,7 @@ Changes (desktops piece):
 
 | Area | Rule | Why / evidence |
 |---|---|---|
+| Several desktops (D3 superseded) | Any combination is one system. Three conflicts appear only together, and each is resolved where it arises: (1) COSMIC's module sets `qt.platformTheme = "qt5ct"` (mkDefault), which put `QT_QPA_PLATFORMTHEME=qt5ct` in `/etc/set-environment`, and every session rime-greet starts runs `sh -lc`, so Plasma and GNOME beside COSMIC were themed with qt5ct **(checked, eval of plain-cosmic-gnome-kde)**. Rime sets `qt.platformTheme = null` in COSMIC's entry and exports qt5ct from a wrapper around COSMIC's own session file (`rime-session-cosmic`), so it reaches COSMIC only; an assertion refuses any global Qt theme. (2) GNOME (seahorse) and Plasma (ksshaskpass) both define `programs.ssh.askPassword` at mkDefault, so with both on the option has no value and reading it throws **(checked)**; with both on, GNOME's wins one priority step above mkDefault, beside gnome-keyring (D12). (3) An assertion that rime-greet stays the one display manager (no GDM, SDDM or cosmic-greeter) replaces the at-most-one-desktop assertion. | `checks.desktops-eval` reads all three on every variant; `checks.desktops-together-login` logs in to each desktop on one system with all three. |
 | Display manager | greetd + rime-greet for every desktop; GDM/SDDM off. | One login path, one PAM stack, Rime's recovery watchdog. plasma6 configures SDDM but does not enable it; gdm/sddm are false in every variant **(checked, opts.json.txt)**. |
 | Session env | rime-greet passes `XDG_SESSION_TYPE=wayland` always, and `XDG_CURRENT_DESKTOP` (DesktopNames, `;` → `:`) and `XDG_SESSION_DESKTOP` (session id) when the file has DesktopNames, through Quickshell's `Greetd.launch(command, environment)` (the overload with a `KEY=VALUE` list exists in quickshell 0.3.2 **(checked, Greetd qmltypes)**). | It launches `["sh","-lc",cmd]` with no environment today **(checked, GreetContext.qml launch())**; gnome-session and portal selection need them. The greeter files are shared with bootc, so the change is additive. Rime's own files: hyprland.desktop has no DesktopNames (gets `XDG_SESSION_TYPE` only); niri, labwc and gaming have `DesktopNames=niri`/`labwc`/`gamescope` **(checked)**, values those sessions already set themselves. The test asserts each Rime session's environment inside the session is the same with and without the change, apart from `XDG_SESSION_TYPE`. |
 | Rime-only env | `QT_QPA_PLATFORMTHEME=qt6ct` and `ELECTRON_OZONE_PLATFORM_HINT=auto` move from `environment.sessionVariables` (desktop.nix:646) into Rime's sessions (the session wrappers Hyprland, niri and labwc start from). | COSMIC does not evaluate otherwise: `environment.variables.QT_QPA_PLATFORMTHEME has conflicting definition values: shells-environment.nix "qt6ct", qt.nix "qt5ct"` **(checked)**. KDE evaluates but would export qt6ct globally and theme Plasma with it **(checked, opts.json.txt)**. `sh -lc` sources /etc/profile, so anything global reaches every desktop. |
@@ -440,10 +468,10 @@ Every VM test boots no more than two VMs at once on katana (L16 when katana load
 
 | Check | Proves | Mutants that must fail it |
 |---|---|---|
-| `checks.desktops-eval` (eval only, every published variant via `nix/ci/eval-each.sh`) | 16 variants evaluate; no PPD/system76-power path in any; `QT_QPA_PLATFORMTHEME` absent from `/etc/set-environment`; each desktop's sessionIds present in `sessionData`; desktops never pairwise in a variant; kernel/initrd/params identical to plain | PPD left on; QT var left global (COSMIC eval fails); a variant with two desktops generated |
+| `checks.desktops-eval` (eval only, every published variant via `nix/ci/eval-each.sh`) | 32 variants evaluate, one with every desktop; no PPD/system76-power path in any; `QT_QPA_PLATFORMTHEME` absent from `/etc/set-environment` in every variant; COSMIC's session is Rime's wrapper; `programs.ssh.askPassword` has a value; each desktop's sessionIds present in `sessionData`; kernel/initrd/params identical to plain; in every GNOME variant kimpanel is the build for its Shell and enabled, and dconf defaults to Rime's wallpaper; in every COSMIC variant cosmic-bg's default entry names it, parseably (§12.12, with any other desktops beside) | PPD left on; QT var left global (the assertion refuses it); `filter_by_theme: #true` (every COSMIC variant fails); kimpanel from `pkgs.gnomeExtensions` (94: every GNOME variant fails) |
 | rimed unit tests (private system bus, zbus) for §7 | every row of the §7 table: write → SetTier path; write releases holds + `ProfileReleased`; power-saver beats performance; hold dies with its bus name; gaming hold survives a write; `Profiles` never placeholder; PropertiesChanged on AC change; legacy name answers the same | write not releasing holds; precedence swapped; no NameOwnerChanged cleanup; no PropertiesChanged from the AC path |
 | `powerprofilesctl` (in the VM below) | `powerprofilesctl list/get/set`, `launch -p performance sleep 5` (hold seen, released) against rimed | — |
-| variant.rs/pkg.rs unit tests | choose() keeps non-desktop features (the triple in §3.2); second desktop refused by name; floor per desktop variant exact | lexical tie-break restored; refusal removed |
+| variant.rs/pkg.rs/desktop.rs/update.rs unit tests | choose() keeps non-desktop features (the triple in §3.2); any combination of desktops is one variant; a second desktop installs beside a switched-on one (`check_install`); floor of exactly the system selected; `left_out` only when the chosen system lacks the desktop; any desktop's open session (or unreadable sessions) makes install/remove wait for the restart; `--check` prints the waiting line before "up to date"; a same-release install's outcome | lexical tie-break restored; the second-desktop refusal restored; `left_out` inverted; unreadable sessions go live; Plasma's session ignored; the waiting line dropped from `--check`; a chosen system already running not called live |
 | activation.rs unit tests | udevd/geoclue restarts are Switch; stops of units only in the old system are Switch; a non-Rime session does not defer rule 6 | each allowlist entry removed |
 | `checks.desktops-install-gnome` (VM, release stand-in from update-e2e: server + client) | client on plain runs `rime install gnome` against a release with `plain` and `plain-gnome`; a NEWER release is on the channel and must NOT be installed; installs live (`/run/booted-system` unchanged, `/run/current-system` = the gnome toplevel); log out; greeter lists GNOME (screenshot); log in through rime-greet as the test user (correct password only); gnome-shell runs, screenshot; no quickshell/rime-shell, mate-polkit, blueman-applet, hypridle, ibus-daemon, power-profiles-daemon, system76-power process; exactly one owner of `org.freedesktop.secrets` (gnome-keyring); `XDG_CURRENT_DESKTOP=GNOME`; GNOME's power-profiles property = rimed's tier after `rime tier performance`; `systemd-inhibit --list` recorded; `rime remove gnome` while logged in → next boot only; log out, `rime remove gnome` → live, session gone from `/etc/rime/wayland-sessions`, accounts-daemon stopped | same-release path reading the channel (installs the newer release); greeter env not passed (record what breaks; if nothing does, the test asserts the env var instead); udevd not allowlisted (install becomes "at next restart"); blueman override removed |
 | `checks.desktops-install-kde`, `-cosmic` | the same sequence, smaller: install, greeter, login, screenshot, process/bus-owner assertions, powerdevil reads rimed's profile, remove. COSMIC: `com.system76.PowerDaemon` has no owner and the battery applet shows rimed's tier | system76-power left on; kwallet secrets API left on (two owners) |
@@ -471,15 +499,15 @@ virtualization's is (`withVirtualization`). The script reproduces the published 
 (16/18/17/19 disk, 14/16/14/16 partition) before adding anything **(checked, measure-sizes.txt)**. Since then wave 4
 ("updates2", in this branch's base) MEASURED the two virtualization bases instead of estimating them (smaller on disk:
 plain-virtualization 5,564,084,224 B against the 5,800,374,254 B estimate), so their published figures are now 16/18
-disk, 14/16 partition, and the virtualization rows below are the as-built `floors.nix` figures, which
-`checks.release-plan` recomputes:
+disk, 14/16 partition. The table is what `floors.nix` publishes now (`published` / `publishedPartition`, which
+`checks.release-plan` recomputes; read 2026-12-15, after later measurements raised several rows):
 
 | Base | none | + GNOME | + KDE Plasma | + COSMIC |
 |---|---|---|---|---|
-| plain | 16 / 14 | **17 / 15** | **18 / 16** | **19 / 16** |
-| plain-gaming | 18 / 16 | **19 / 17** | **21 / 18** | **21 / 19** |
-| plain-virtualization | 16 / 14 | **18 / 15** | **19 / 17** | **19 / 17** |
-| plain-gaming-virtualization | 18 / 16 | **20 / 17** | **21 / 19** | **21 / 19** |
+| plain | 16 / 14 | **18 / 15** | **19 / 17** | **19 / 17** |
+| plain-gaming | 19 / 16 | **20 / 18** | **21 / 19** | **21 / 19** |
+| plain-virtualization | 17 / 15 | **18 / 16** | **20 / 17** | **20 / 18** |
+| plain-gaming-virtualization | 19 / 17 | **20 / 18** | **22 / 20** | **22 / 20** |
 
 (disk GB / partition GB). The deltas are `gnomeDelta = 1110685288`, `kdeDelta = 2424402376`, `cosmicDelta =
 2519964376` bytes (NAR, measured 2026-11-03). They are estimates on disk (marked `estimated = true`, like
@@ -540,10 +568,10 @@ this section says otherwise. Evidence (logs, screenshots) is in `/var/lab/rime-n
 | Area | Where | Notes |
 |---|---|---|
 | Desktop table, module | `nix/desktops/default.nix`, `nix/modules/desktops.nix` | `rime.desktops.<id>.enable`; one table drives the catalogue, variants, the greeter's session list and the eval check. |
-| Variants and floors | `nix/release/variants.nix`, `nix/release/floors.nix` | 16 published variants, at most one desktop each; names list their features sorted (`plain-gaming-gnome`, `plain-cosmic-gaming`). Floors = measured base + measured NAR delta x 0.55, marked `estimated`. Published: plain 16, plain-gnome 17, plain-kde 18, plain-cosmic 19, plain-gaming 18, plain-gaming-gnome 19, plain-gaming-kde 21, plain-cosmic-gaming 21 (disk GB); the virtualization rows are §9's table (plain-gnome-virtualization 18/15, plain-gaming-gnome-virtualization 20/17): computed on the wave-4 MEASURED virtualization bases, which are smaller than the estimates the first draft of §9 used. |
+| Variants and floors | `nix/release/variants.nix`, `nix/release/floors.nix` | 32 published variants since 2026-12-14 (16 before, at most one desktop each, §12.13); names list their features sorted (`plain-gaming-gnome`, `plain-cosmic-gaming`). Floors = measured base + measured NAR delta x 0.55, marked `estimated`. Published (`floors.nix` `published` / `publishedPartition`, which checks.release-plan recomputes): plain 16, plain-gnome 18, plain-kde 19, plain-cosmic 19, plain-gaming 19, plain-gaming-gnome 20, plain-gaming-kde 21, plain-cosmic-gaming 21 (disk GB); plain-gnome-virtualization 18/16, plain-gaming-gnome-virtualization 20/18 (disk/partition GB); two and three desktops 20-26. The virtualization rows are computed on the wave-4 MEASURED virtualization bases, which are smaller than the estimates the first draft of §9 used. |
 | Catalogue | `nix/catalogue/catalogue.nix`, `rime/src/nixos/pkg.rs` | features carry `group = "desktop"` and `session_ids`; `variant::choose` prefers, among the largest variants a release builds, one that keeps every non-desktop feature. |
 | CI | `.github/workflows/nix-release.yml` | Every variant is a matrix leg on a hosted runner (the matrix is read from the flake, `legacyPackages.x86_64-linux.rime-release.names`); the base job builds once what two or more variants share; the assemble job merges the legs and refuses a stage without every variant of the plan (updates-and-release.md §7). `update-floors` installs only the variants `floors.nix` records as measured. |
-| PPD off | `nix/modules/desktop.nix`, `nix/modules/desktops.nix` | `services.power-profiles-daemon.enable = mkForce false`, `hardware.system76.power-daemon.enable = mkForce false`, an assertion refusing either (and a second desktop). |
+| PPD off | `nix/modules/desktop.nix`, `nix/modules/desktops.nix` | `services.power-profiles-daemon.enable = mkForce false`, `hardware.system76.power-daemon.enable = mkForce false`, an assertion refusing either (and, until 2026-12-14, a second desktop: §12.13). |
 | Rime-only env | `nix/modules/desktop.nix` | `QT_QPA_PLATFORMTHEME=qt6ct` and `ELECTRON_OZONE_PLATFORM_HINT=auto` are exported by a one-line wrapper each of Rime's four sessions (Tiling, Scrolling, Floating, Safe Graphics) runs as its whole Exec, not globally. The Exec stays one word because `rime-session-select` (the Gaming Mode switch back) refuses an Exec with `=` in it, and the build refuses an Exec with a space. `rime-gaming` and `extraSessions` do not get them (§12.4). |
 | Greeter env and command | `files/desktop/rime-greet/GreetContext.qml` | as §4; Rime's own sessions are named in `ownSessions` (hyprland, niri, rime-labwc, rime-safe-graphics, rime-gaming) and get `XDG_SESSION_TYPE` only, so their environment is byte-for-byte what it was. A desktop is recognised by DesktopNames, not by an allowlist of other desktops. The command is single-quoted for greetd (§12.6): `launch()` hands greetd `["sh", "-lc", '<Exec>']`. |
 | Autostart overrides | `nix/modules/desktops.nix` | blueman `NotShowIn=GNOME;KDE;COSMIC;`, `pam_kwallet_init` `OnlyShowIn=KDE;`, `/etc/xdg/kwalletrc` secrets API off. |
@@ -800,7 +828,7 @@ re-run at 8fba04cf6: `review/vm-kde-7.log`, `review/vm-cosmic-7.log`, both PASS;
 |---|---|---|
 | `checks.gnome-unlock` (the package; its installCheck runs 48 tests on a private dbus-daemon with a fake logind, pam_wrapper + pam_matrix, real Linux-PAM `pam_succeed_if`, and GNOME's own libgdm `Gdm.Client` as the caller) | right password unlocks (logind `UnlockSession`), wrong one refused with GNOME's message and no unlock; another uid on the bus or on the private socket turned away; another user's name, root, a remote, inactive, greeter or other-uid session refused; `OpenSession` refused; only `gdm-password`; PAM ending with another user refused; the daemon refuses to run as non-root; no `__pycache__` in `$out`. After the review: the socket is 0600 and owned by the session's uid, and gone once its client is in (a socket that cannot be given to that uid is never served); a third channel for a uid closes the oldest; a connected channel with no conversation closes after the idle timeout, never under a running conversation, and again after a failed one; logind's `SessionRemoved` closes that session's channels; `Version` answers in under 1.5 s while a lookup waits 3 s on logind; `PAM_TTY` is the session's terminal (a stack that requires `tty = /dev/tty7` passes only with it); the PAM worker: a crash or an end without a result is a refusal, a stack silent past the step timeout is killed, cancel kills it, the real worker runs PAM; a conversation that could not start is an error and is not kept, a started one is kept and then announced; the fd watchdog trips past 3/4 of the limit | `.mutants.<name>`, 14, each observed failing (failing tests): `any-peer` (1), `pam-user-unchecked` (2), `remote-allowed` (4), `other-user-channel` (1), `channel-cap` (1), `no-idle-timeout` (2), `session-removed-ignored` (1), `stored-before-start` (1), `socket-world-connectable` (6), `sync-lookup` (4), `no-pam-tty` (15), `unbounded-pam-step` (1), `worker-eof-passes` (2), `fd-watchdog-off` (1): `review/mutant-<name>.log` |
 | `checks.desktop-lock-gnome` (VM, 210 s of test script, `vm-gnome-9.log`) | login through rime-greet with the daemon STOPPED first, so GNOME Shell's one start-up `canLock` question is answered by bus activation (new MainPID); `org.gnome.DisplayManager` owned by rime-gnome-unlock, no gdm process; GNOME Shell deletes the "Screen Lock disabled" marker (`gnome-session.png`: no notice); Quick Settings shows the lock button (`gnome-quick-settings.png`); the unit's sandbox in force in the running daemon (`CapBnd 00000000200000c5`, `Seccomp: 2`, `NoNewPrivs: 1`, nofile 1024/1024); a channel opened from `systemd-run --user` has a socket `rime 600`, `nobody` gets "Permission denied" connecting, the user gets an answer, the socket is gone after; locks from `loginctl lock-session`, Super+L, `org.gnome.ScreenSaver.Lock` and the idle timeout (10 s delay, locked within 10 s); wrong password refused (`pam_unix(rime-gnome-unlock:auth): authentication failure` with `tty=/dev/tty1`, `gdm-password refused (PAM 7)`, still locked, shield up), right one unlocks (`unlocked by gdm-password`, LockedHint no, shield down); the daemon killed (SIGKILL) while the lock prompt has a channel open: still locked, shield up (`gnome-locked-daemon-killed.png`), systemd restarts it, Escape and the password unlock through the new daemon; eight more kills in about 16 s (NRestarts 1 → 9), then Super+L, wrong password refused, right one unlocks; suspend: `SetLockedHint(true)` 0.07 s after the request and 0.35 s BEFORE `PM: suspend entry`, still locked afterwards; sessions and seats unchanged (also after suspend); no new error-priority line; no daemon warning but pam_gnome_keyring's; no socket left behind | `.mutants.pam-ignored` ("a wrong password unlocked the session", `review/vm-gnome-mutant-pam-ignored-2.log`), `.mutants.no-shim` (no owner of `org.gnome.DisplayManager`, `review/vm-gnome-mutant-no-shim-9.log`), `.mutants.start-limited` (systemd's default-style start limit, 60 s: `start-limit-hit` in the crash loop, `review/vm-gnome-mutant-start-limited-3.log`) |
-| `checks.desktop-lock-kde` (VM, 105 s) | Plasma's kscreenlocker: `loginctl lock-session` and Meta+L lock; wrong password refused (`pam_unix(kde:auth)`), right one unlocks; sessions, seats, error journal unchanged | none of its own: it tests Plasma's locker, which Rime does not change |
+| `checks.desktop-lock-kde` (VM, 105 s) | Plasma's kscreenlocker: `loginctl lock-session` and Meta+L lock; wrong password refused (`pam_unix(kde:auth)`), right one unlocks; sessions, seats, error journal unchanged. Each password is typed once the `kde` PAM worker has asked for it (kscreenlocker_greet's debug line, on in the test machine only): typed 3 s after the wake-up key, it was dropped on a loaded runner ("Worker not ready yet", then "no pending prompt was found"). The greeter asks only while its UI shows, so while no prompt has come Shift is pressed again every 10 s | none of its own: it tests Plasma's locker, which Rime does not change |
 | `checks.desktop-lock-cosmic` (VM, 105 s) | cosmic-greeter's locker: `loginctl lock-session` and Super+Escape lock; wrong password refused (`pam_unix(cosmic-greeter:auth)`, "Incorrect password" on screen), right one unlocks; sessions, seats unchanged; the error journal gains only cosmic-greeter's own "no rectangle for surface Id(N)" (logged on every lock, src/common.rs:426: the lock surface opens before its rectangle is known; harmless) | as KDE |
 
 Found while building:
@@ -896,6 +924,122 @@ rollback from the live snapshot, an ICC refusal is not persisted and exits 1, on
 scale snap is Hyprland-only, pgrep is per user, write failures are refusals, the self-tests detect a payload that runs,
 the window helpers and rime-live-session speak `hl.dsp`, `session.lua` names the Adwaita cursor theme, and saved
 keybind combos must be key names. 19 rime-os mutants, all FAIL (`artifacts/hypr-lua/review-fixes/os-mutants/`).
+
+### 12.12 Typing and the default wallpaper in GNOME, Plasma and COSMIC (branch `fix/gnome-keyboard-and-wallpaper`)
+
+Reported on release 2026.12.15.5: in GNOME "only a few keys work", and GNOME's wallpaper was not Rime's. The laptop
+was not reachable; everything below was measured in VMs built from the shipped profile (`nix/hosts/profile.nix`)
+with the variant's features, logged in through rime-greet with a typed password.
+
+**What was found.**
+
+- **fcitx5's panel was never drawn in GNOME.** GNOME Shell sends every key to fcitx5 (it owns `org.freedesktop.IBus`
+  through its IBus frontend), and GNOME shows fcitx5's candidate and mode windows only through the kimpanel extension.
+  Rime installed `pkgs.gnomeExtensions.kimpanel`, which is the newest build across GNOME 49-51: kimpanel 94, whose
+  `shell-version` is 51 only. GNOME 50 refused it (`gnome-extensions info kimpanel@kde.org`: `State: OUT OF DATE`) and
+  nothing owned `org.kde.impanel`, so with Pinyin on the letters went into a composition whose candidates were never
+  shown. Hyprland is not affected: there fcitx5 draws its own panel. Fixed by taking kimpanel from the set built for
+  the running shell's major version (`gnome50Extensions."kimpanel@kde.org"`, 92); evaluation fails if nixpkgs has
+  none. With it, kimpanel is ACTIVE, GNOME Shell owns `org.kde.impanel`, and "nihao" then Space commits 你好 with the
+  candidate window on screen. Typing the whole printable ASCII set with Pinyin on gives the same result with and
+  without the fix (`bXc！“#$%&‘（）*+，-。/0123456789：<=>?@ABCDEFGHIJKLMNOPQRSTUVWXY`, 63 of 153 key presses reach
+  the window, Enter does not): that is Pinyin composing the lowercase letters, not the panel.
+- **With fcitx5's default group (keyboard-us) and the US layout, every key arrives** in GNOME, Plasma and COSMIC, on
+  Wayland and through Xwayland, before and after the fix: the GTK 4 field holds exactly `bXc` plus all 95 printable
+  characters and Enter activates it. `localectl`: layout `us`, model `pc104`, options `terminate:ctrl_alt_bksp`;
+  `org.gnome.desktop.input-sources sources` `[('xkb', 'us')]`, `xkb-options` the GNOME default; every
+  `org.gnome.desktop.a11y.keyboard` feature off; no remapper runs and no Hyprland-session program starts in GNOME;
+  nothing in Rime seeds a per-user fcitx5 profile. So "only a few keys work" is **not reproduced**: the panel fix is a
+  real defect found on the way, not a proven cause. Not covered: a real laptop keyboard, and a home directory that
+  was used by a Hyprland session first.
+- **GNOME's wallpaper** was nixpkgs': its GNOME module installs `zz-nixos-defaults.gschema.override`, which sets
+  `picture-uri` to the NixOS "simple blue" artwork and `picture-uri-dark` and the screensaver's `picture-uri` to
+  "simple dark gray". Rime's system dconf database now sets all three to
+  `file:///run/current-system/sw/share/backgrounds/rime/default.jpg` (one image, so light and dark name the same
+  file). It is a default, not a lock: the user's dconf database comes first, so a wallpaper set in Settings wins, and
+  `gsettings reset` brings Rime's back (both asserted).
+- **COSMIC's wallpaper** was the nebula compiled into cosmic-bg. cosmic-bg's own system default
+  (`share/cosmic/com.system76.CosmicBackground/v1/all`) says `filter_by_theme: #true`, which cosmic-bg does not parse,
+  so in cosmic-bg 1.11.0 its system default does not apply (measured: the same entry in the user's config with `true` shows Rime's
+  wallpaper, with `#true` the nebula). Rime now ships that entry whole, naming Rime's wallpaper, ahead of cosmic-bg's.
+- **Plasma's wallpaper is not changed** (Plasma's own default image). Its default comes from the look-and-feel
+  package (Breeze), so changing it means a Rime look-and-feel or a `plasma-org.kde.plasma.desktop-appletsrc` seeded
+  per user; not done here.
+- **Not a keyboard fault, found on the way:** in GNOME Console in the VM, the terminal greeting's queries
+  (`rime-term-graphics`: CSI 14 t and DA1) were answered after its 35 ms deadline, and the replies
+  (`480;720t61;1;21;22;28c`) sat in the first prompt's input line, in front of whatever was typed first. Not fixed
+  here; the test sends an empty Enter first.
+
+**Why `desktops-install` did not catch it.** It logs in to each desktop and checks processes, the environment and
+the secrets owner; nothing was ever typed into an application, and nothing switched fcitx5 to an engine that uses
+its panel.
+
+**Checks** (`nix/tests/desktops-typing.nix`): `desktops-typing-{gnome,gnome-gaming,kde,cosmic}` type
+"abc", Left, Left, Backspace, Right, "X", End, every printable ASCII character and Enter into a GTK 4 field on Wayland
+and through Xwayland, and a command into the desktop's terminal; the log names every character that did not arrive and
+every key press the window saw. Each key goes to the field once the window has logged every earlier key released: sent
+10 ms apart, a loaded runner delivered them to COSMIC in bursts and Shift landed on the wrong key ("Xc" for "bXc"). GNOME also asserts kimpanel and `rime@rimeos.org` ACTIVE and `org.kde.impanel` owned
+by GNOME Shell, the Pinyin round, and the three wallpaper keys; GNOME and COSMIC compare a strip of the screenshot
+with the wallpaper scaled to the screen. GNOME closes its overview with Escape first: at login the overview has the
+keyboard and a window started from outside the shell does not take it.
+
+| Mutant | Fails at |
+|---|---|
+| gnome `kimpanel-latest` (`pkgs.gnomeExtensions.kimpanel` again) | kimpanel `State: OUT OF DATE` |
+| gnome `nixos-wallpaper` (nixpkgs' artwork ahead of Rime's database) | `picture-uri` is nix-wallpaper-simple-blue.png |
+| gnome `slow-keys` (Slow Keys on in a database ahead of Rime's) | the first round, before typing: Escape no longer closes the overview |
+| kde `slow-keys` (`/etc/xdg/kaccessrc` SlowKeys) | the GTK 4 field gets nothing (0 key presses) |
+| cosmic `cosmic-wallpaper` (cosmic-bg's own default ahead of Rime's) | the screen shows the nebula |
+
+### 12.13 Any combination of desktops (2026-12-14, branch `feat/multi-desktop`; D3 superseded)
+
+Why: a machine had GNOME switched on, then `rime install kde` was refused ("GNOME is installed; Rime adds one other
+desktop at a time"), even though GNOME was only switched on: the release it ran built no GNOME system, so neither
+desktop could be installed. D3 is replaced by any combination.
+
+**What the release builds.** Every subset of the offered features: 2^5 = 32 variants, two waves of 16 hosted legs
+(updates-and-release.md §7). The cost per extra desktop on one machine is its closure delta, about the sum of the
+single-desktop deltas (plain with all three: +5.829 GB measured against the sum's 6.055 GB, §3.3); the floors use the
+sum, an upper bound (`floors.nix`, every combination published, largest plain-cosmic-gaming-gnome-kde-virtualization
+26 / 24 GB).
+
+**Evaluation, measured in the rime-nix container (Nix 2.35.4), peak RSS of one evaluator:**
+
+| What | Before (each variant's `system` attribute, retained) | After (`withSystem`) |
+|---|---|---|
+| the 32 toplevel drvPaths (`rime-release.drvPaths`, what the base job evaluates) | 825.6 s, 20.8 GB | 118.8 s, 7.48 GB |
+| `rime-release-plan` (32 variants) | 291 s, 21.1 GB | in `checks.release-plan` below |
+| `checks.desktops-eval` (32 variants, build included) | not run (would hold 32 systems) | 130.9 s, 8.95 GB |
+| `checks.release-plan` (32 variants, build included) | not run | 135.0 s, 6.49 GB |
+
+At 16 variants the retaining readers already peaked at 11-12.5 GB (`nix/ci/eval-heavy.txt`); at 32 the two measured
+above peaked at 20.8 and 21.1 GB, beyond a hosted runner's 16 GB. `withSystem f` (variants.nix) evaluates a variant's
+system inside a function call and keeps only what `f` returns, so the evaluator frees each configuration once its result
+is forced. The readers of all variants use it: the plan, the matrix's `toplevel`/`drvPaths`, `rime-release-toplevels`,
+desktops-eval, release-plan, release-licences, bridge-published-boot, update-floors, update-variants, and
+settings-integrations-eval. That last one was missed at first and still read `system`: it peaked at 13,591 MiB on a
+15,983 MiB hosted runner (the PR's review); with `withSystem` its evaluation peaks at 7.2 GB (rime-nix container,
+2026-12-15). Code that reads one or two variants keeps `system`.
+
+**Coexistence found by evaluating plain-cosmic-gnome-kde** (§4, "Several desktops"): COSMIC's global qt5ct (moved into
+COSMIC's session), `programs.ssh.askPassword` defined twice at mkDefault by GNOME and Plasma (GNOME's wins), and the
+display-manager guard, which was only the at-most-one assertion.
+
+**Found by the login test, and older than any combination.** KUnifiedPush's distributor (`kunifiedpush`, pulled in by
+Plasma) is a systemd user unit `WantedBy=graphical-session.target`; its autostart entry is `X-systemd-skip=true`, so
+the autostart overrides of §4 could not catch it. Once KDE Plasma was installed it ran in every graphical session:
+GNOME, COSMIC and Rime's Hyprland (`checks.desktops-together-login`, first run). KDE's entry now gives the unit
+`ConditionEnvironment=XDG_CURRENT_DESKTOP=KDE`; the test asserts it runs in Plasma and nowhere else, and
+`desktops-eval` checks the condition on every KDE variant. No GNOME process (gnome-shell, gsd-*, evolution's
+services) and no COSMIC process ran in another desktop's session (the process list of each login). GNOME's `gnome-mimeapps.list` is read only under
+`XDG_CURRENT_DESKTOP=GNOME` (the desktop-specific list), so it does not change another desktop's defaults. The greeter
+is not themed by any of this: `rime-greet-session` is `#!/bin/sh` run by greetd and sources no profile, so nothing in
+`/etc/set-environment` reaches it; no global theme setting is the cause of a greeter or lock-screen border.
+
+**Tests.** `checks.desktops-together-install` (the half-state, the waiting line, KDE beside GNOME, remove one keeps the
+other) and `checks.desktops-together-login` (a login into GNOME, Plasma, COSMIC and Hyprland on one system with all
+three: portal backend, one notification daemon, polkit agent, one Secret Service, no other session's processes, Rime's
+environment absent, rimed's power profiles). Neither fits a hosted runner's disk (`checks-not-in-ci.txt`).
 
 ## 13. Settings piece: decisions taken while building
 

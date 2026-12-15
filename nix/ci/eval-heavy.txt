@@ -2,12 +2,14 @@
 # the parallel batch, so a 16 GB hosted runner never holds two of them at once. Peak RSS of one evaluator, measured
 # 2026-11-04 (hosted nix-release run 41687259044 and the rime-nix container at feat/nixos 06e715def).
 # Three at once (7.1 + 5.2 + ~3 GB) got the hosted runner's step killed (exit 143) on that run.
-checks.x86_64-linux.desktops-eval            # 11.1 GB
-checks.x86_64-linux.settings-integrations-eval  # 7.1 GB
+checks.x86_64-linux.desktops-eval            # 8.95 GB at 32 variants, one system at a time (rime-nix container, 2026-12-14); 11.1 GB at 16 retained
+checks.x86_64-linux.settings-integrations-eval  # 7.2 GB at 32 variants, one system at a time (rime-nix container, 2026-12-15);
+                                             # 13.6 GB read through `system` (hosted runner, 2026-12-15)
+checks.x86_64-linux.desktops-together-install  # 4.9 GB (hosted eval-each warning, 2026-12-15); 5.6 GB in the rime-nix container (2026-12-15)
 checks.x86_64-linux.release-licences         # 5.2 GB
 checks.x86_64-linux.update-variants          # 12.1 GB (rime-nix container, 2026-11-04): Nix run 41692268474's
                                              # runner shut down while it ran beside two others
-checks.x86_64-linux.release-plan             # 11.0 GB (rime-nix container, 2026-11-04): Nix run 41720602044's RES log
-checks.x86_64-linux.release-unit             # 11.2 GB   showed these two at 8 + 6.3 GB side by side when it died
+checks.x86_64-linux.release-plan             # 6.49 GB at 32 variants (2026-12-14); 11.0 GB at 16 retained (rime-nix container, 2026-11-04): Nix run 41720602044's RES log
+checks.x86_64-linux.release-unit             # 8.95 GB (2026-12-14); 11.2 GB   showed these two at 8 + 6.3 GB side by side when it died
 packages.x86_64-linux.rime-release-toplevels # 10.8 GB (rime-nix container, 2026-11-04, full eval-each run)
-packages.x86_64-linux.rime-release-plan      # 10.8 GB
+packages.x86_64-linux.rime-release-plan      # 10.8 GB at 16 retained (2026-11-04); at 32, one system at a time: within checks.release-plan, 6.49 GB (2026-12-14)

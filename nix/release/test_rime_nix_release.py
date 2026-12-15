@@ -1169,6 +1169,21 @@ class Deltas(unittest.TestCase):
             self.assertEqual(m["delta"]["delta_size"], entry["file_size"])
             self.assertEqual(m["delta"]["file_size"], 100)
 
+    def test_a_release_that_gives_plain_no_new_path_still_publishes_its_deltas(self):
+        # Only another variant changed (a desktop's packages): plain has 0 new paths, so delta_size is 0, and the
+        # other variant's delta is still listed. The release of 2026-12-15 was refused at publish for exactly this.
+        with tempfile.TemporaryDirectory() as d:
+            clo, plan, sizes, prev, entry, n = delta_case(d)
+            kept = r.bind_deltas(d, clo, prev, sizes)
+            pub = [dict(kept[0], file="2026.11.02/" + kept[0]["name"])]
+            m = r.build_manifest(clo, plan, sizes, release="2026.11.02", previous="2026.11.01", issued=1,
+                                 source={"rime_os": SHA_A, "rime_shell": SHA_B, "nixpkgs": SHA_N},
+                                 cache_url_hint="https://cache.rimeos.com", cache_keys=[KEY],
+                                 previous_manifest=prev, deltas=pub)
+            m["delta"].update(paths=0, file_size=0, delta_size=0)
+            self.assertEqual(len(m["delta"]["files"]), 1)
+            self.assertEqual(r.validate(m), [])
+
     def test_bind_drops_what_does_not_match(self):
         cases = {
             "made against another release": lambda prev, e, d, sizes: prev.update(release="2026.10.31"),
@@ -1207,6 +1222,9 @@ class Deltas(unittest.TestCase):
             "window": lambda f, dd: f.update(window_log=26),
             "duplicate": lambda f, dd: dd["files"].append(dict(f)),
             "no delta_size": lambda f, dd: dd.pop("delta_size"),
+            "negative delta_size": lambda f, dd: dd.update(delta_size=-1),
+            "delta_size is a bool": lambda f, dd: dd.update(delta_size=True),
+            "delta_size 0 with new plain paths": lambda f, dd: dd.update(delta_size=0),
         }
         for name, mut in cases.items():
             with self.subTest(name):

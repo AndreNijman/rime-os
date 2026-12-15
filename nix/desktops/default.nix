@@ -2,8 +2,9 @@
 #
 #   nix/modules/desktops.nix      options rime.desktops.<id>.enable; applies `config` and the session packages
 #   nix/catalogue/catalogue.nix   one class 1 feature per entry (group "desktop") plus a toggle per id and alias
-#   nix/release/variants.nix      the release variants: every feature subset with at most one desktop (D3)
-#   nix/release/floors.nix        the disk floor of each published desktop variant (base + the measured delta, D14)
+#   nix/release/variants.nix      the release variants: every subset of the features, so any combination of desktops
+#                                 (D3, superseded 2026-12-14)
+#   nix/release/floors.nix        the disk floor of each published variant (base + the measured deltas, D14)
 #
 # Pure data at the top level (no pkgs): the catalogue imports this file and reads only title/summary/aliases.
 #
@@ -19,6 +20,29 @@
 #   config        a NixOS module taking { config, lib, pkgs }, applied only while rime.desktops.<id>.enable is true
 #
 # Adding a desktop is one entry here plus its measured delta (the Xfce example in desktops.md §2).
+let
+  # COSMIC's session file with its Exec wrapped (one word: rime-greet runs `sh -lc <Exec>`, nix/modules/desktop.nix
+  # rimeSessionWrapper), everything else in it as COSMIC ships it.
+  cosmicSession =
+    pkgs:
+    let
+      start = pkgs.writeShellScript "rime-session-cosmic" ''
+        export QT_QPA_PLATFORMTHEME=qt5ct
+        exec ${pkgs.cosmic-session}/bin/start-cosmic "$@"
+      '';
+    in
+    pkgs.runCommand "rime-cosmic-session" { passthru.providedSessions = [ "cosmic" ]; } ''
+      mkdir -p $out/share/wayland-sessions
+      sed 's|^Exec=${pkgs.cosmic-session}/bin/start-cosmic$|Exec=${start}|' \
+        ${pkgs.cosmic-session}/share/wayland-sessions/cosmic.desktop > $out/share/wayland-sessions/cosmic.desktop
+      grep -qx 'Exec=${start}' $out/share/wayland-sessions/cosmic.desktop
+      grep -qx 'DesktopNames=COSMIC' $out/share/wayland-sessions/cosmic.desktop
+    '';
+
+  # Rime's wallpaper, the one Rime Shell and the greeter show (desktop.nix installs it with rime.desktop). There is one
+  # image, so a desktop's light and dark defaults both name it.
+  wallpaper = "/run/current-system/sw/share/backgrounds/rime/default.jpg";
+in
 {
   gnome = {
     title = "GNOME";
@@ -30,6 +54,15 @@
     delta = 1110685288;
     config =
       { pkgs, lib, ... }@args:
+      let
+        # kimpanel as extensions.gnome.org built it for THIS GNOME Shell. pkgs.gnomeExtensions is the newest build of
+        # each extension across the last three GNOME releases: kimpanel 94 names shell-version 51 only, so GNOME 50
+        # refused it (gnome-extensions info: OUT OF DATE), nothing owned org.kde.impanel, and fcitx5's candidate and
+        # mode windows were never drawn: with Pinyin on, the letters went into a composition whose candidates nobody
+        # could see. The per-version sets are keyed by UUID; evaluation fails when nixpkgs has none for the shell's
+        # major version.
+        kimpanel = pkgs."gnome${lib.versions.major pkgs.gnome-shell.version}Extensions"."kimpanel@kde.org";
+      in
       lib.mkMerge [
         # The screen lock under rime-greet (desktops.md §12.4).
         (import ./gnome-lock.nix args)
@@ -43,14 +76,22 @@
           services.gnome.gnome-user-share.enable = false;
           environment.gnome.excludePackages = with pkgs; [ gnome-tour epiphany gnome-software ];
           # fcitx5 is Rime's one input method (i18n.inputMethod); GNOME shows its candidates through kimpanel.
-          environment.systemPackages = [ pkgs.gnomeExtensions.kimpanel ];
+          environment.systemPackages = [ kimpanel ];
           programs.dconf.profiles.user.databases = [
             {
               # rime@rimeos.org: Gaming and Update in Quick Settings (nix/integrations/gnome, nix/modules/integrations.nix).
               settings."org/gnome/shell".enabled-extensions = [
-                pkgs.gnomeExtensions.kimpanel.extensionUuid
+                kimpanel.extensionUuid
                 pkgs.rime.rime-gnome-extension.passthru.uuid
               ];
+              # Rime's wallpaper on the desktop and the lock screen, where nixpkgs' GNOME module would show the NixOS
+              # artwork (its zz-nixos-defaults.gschema.override). A system dconf default, not a lock: the user's own
+              # dconf database comes first in the profile, so a wallpaper picked in Settings still wins.
+              settings."org/gnome/desktop/background" = {
+                picture-uri = "file://${wallpaper}";
+                picture-uri-dark = "file://${wallpaper}";
+              };
+              settings."org/gnome/desktop/screensaver".picture-uri = "file://${wallpaper}";
             }
           ];
         }
@@ -85,6 +126,16 @@
         # started KWallet's daemon (ksecretd --pam-login) in every greetd login, Hyprland included. Plasma's own
         # screen locker (`kde`) keeps it.
         security.pam.services.login.kwallet.enable = lib.mkForce false;
+        # KUnifiedPush's distributor is a user unit WantedBy graphical-session.target (its autostart entry says
+        # X-systemd-skip), so it started in every graphical session once KDE was installed: GNOME, COSMIC and Rime's
+        # Hyprland included (checks.desktops-together-login). Plasma imports XDG_CURRENT_DESKTOP=KDE into the user
+        # manager before that target; other sessions import their own value. asDropin: the unit comes from the
+        # package through the profile's share/systemd/user, not systemd.packages, so NixOS would otherwise write a
+        # whole unit with no ExecStart over it (measured: "Service has no ExecStart=. Refusing.").
+        systemd.user.services.kunifiedpush-distributor = {
+          overrideStrategy = "asDropin";
+          unitConfig.ConditionEnvironment = "XDG_CURRENT_DESKTOP=KDE";
+        };
       };
   };
 
@@ -92,7 +143,9 @@
     title = "COSMIC";
     summary = "the COSMIC desktop from System76, at the login screen beside Rime's sessions";
     aliases = [ ];
-    sessions = pkgs: [ pkgs.cosmic-session ];
+    # COSMIC's own entry with its Exec wrapped: the wrapper exports the Qt platform theme COSMIC's module would set
+    # globally (below), so it reaches COSMIC's session and nobody else's.
+    sessions = pkgs: [ (cosmicSession pkgs) ];
     sessionIds = [ "cosmic" ];
     desktopNames = [ "COSMIC" ];
     delta = 2519964376;
@@ -125,6 +178,32 @@
         ];
         # rimed owns the CPU policy (scx, cpusets, tiers); system76-scheduler would fight it.
         services.system76-scheduler.enable = lib.mkForce false;
+        # COSMIC's module sets qt.platformTheme = "qt5ct" (mkDefault), which puts QT_QPA_PLATFORMTHEME=qt5ct into
+        # /etc/set-environment, and rime-greet starts every session with `sh -lc`: Plasma and GNOME on the same
+        # machine were themed with qt5ct (desktops.md §4, "Several desktops"). The theme goes in COSMIC's session wrapper instead
+        # (cosmicSession); its plugins stay installed.
+        qt.platformTheme = null;
+        # Rime's wallpaper on the desktop: cosmic-bg's system default entry (share/cosmic/
+        # com.system76.CosmicBackground/v1/all, found through XDG_DATA_DIRS), ahead of cosmic-bg's own in the system
+        # profile. Written out whole rather than edited from cosmic-bg's copy: that copy says `filter_by_theme: #true`,
+        # which cosmic-bg 1.11.0 does not parse, so it falls back to the image compiled into it (the COSMIC nebula)
+        # (measured: the same entry with `true` shows Rime's wallpaper, with `#true` the nebula). A wallpaper the user picks is written to ~/.config/cosmic and still wins.
+        environment.systemPackages = [
+          # The Qt theme plugins COSMIC's session wrapper names (qt.platformTheme above).
+          pkgs.libsForQt5.qt5ct
+          pkgs.qt6Packages.qt6ct
+          (lib.hiPrio (pkgs.writeTextDir "share/cosmic/com.system76.CosmicBackground/v1/all" ''
+            (
+                output: "all",
+                source: Path("${wallpaper}"),
+                filter_by_theme: true,
+                rotation_frequency: 3600,
+                filter_method: Lanczos,
+                scaling_mode: Zoom,
+                sampling_method: Alphanumeric,
+            )
+          ''))
+        ];
       };
   };
 }

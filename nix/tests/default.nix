@@ -8,7 +8,7 @@
   desktop = import ./desktop.nix { inherit pkgs self; };
   desktop-plymouth-stuck = import ./desktop-plymouth-stuck.nix { inherit pkgs self; };
   fast-login = import ./fast-login.nix { inherit pkgs self; };
-  inherit (import ./seamless-boot.nix { inherit pkgs self; }) seamless-boot seamless-boot-luks;
+  inherit (import ./seamless-boot.nix { inherit pkgs self; }) seamless-boot seamless-boot-luks seamless-boot-luks-root;
   shell = import ./shell.nix { inherit pkgs self; };
   gaming = import ./gaming.nix { inherit pkgs self; };
   security = import ./security.nix { inherit pkgs self; };
@@ -91,6 +91,8 @@
 // import ./desktops.nix { inherit pkgs self; }
 # desktops-install-{gnome,kde,cosmic} (+ .mutants; docs/nixos/desktops.md §8.1)
 // import ./desktops-install.nix { inherit pkgs self; }
+# desktops-together-{install,login} (+ .mutants): several desktops on one machine (docs/nixos/desktops.md D3)
+// import ./desktops-together.nix { inherit pkgs self; }
 # settings-quicksettings-{gnome,kde,cosmic} (docs/nixos/desktops.md §8.2; + .mutants)
 // import ./settings-quicksettings.nix { inherit pkgs self; }
 // import ./settings-integrations-eval.nix { inherit pkgs self; }
@@ -100,6 +102,9 @@
 // import ./gnome-unlock.nix { inherit pkgs self; }
 # desktop-lock-{gnome,kde,cosmic} (VM; docs/nixos/desktops.md §12.4, §12.5; + gnome .mutants)
 // import ./desktop-lock.nix { inherit pkgs self; }
+# desktops-typing-{gnome,gnome-gaming,kde,cosmic} (VM: every key reaches apps and the terminal, fcitx5's panel in GNOME,
+# the default wallpaper; + .mutants)
+// import ./desktops-typing.nix { inherit pkgs self; }
 # greet-lock-edges{,-gnome,-kde,-cosmic} (VM: no light frame round the greeter and the lock; + .mutants), -pin
 // import ./greet-lock-edges.nix { inherit pkgs self; }
 # avahi-resolvconf (+ .mutants: no-ready-gate, unprivileged-cleanup; nix/modules/avahi-resolvconf.nix)

@@ -1,4 +1,5 @@
-# checks.seamless-boot and checks.seamless-boot-luks: power-on to the login screen is one picture.
+# checks.seamless-boot, checks.seamless-boot-luks and checks.seamless-boot-luks-root: power-on to the login screen is
+# one picture.
 #
 # Both boot through UEFI firmware (OVMF loads the kernel itself, so the kernel gets the firmware's framebuffer and
 # simpledrm drives it) with the GPU driver outside the initrd (bochs, the std VGA's driver, loads in the real root, as
@@ -21,14 +22,32 @@
 #                     (--retain-splash) after the greeter said it had drawn (rime-plymouth-handover's kernel log lines),
 #                     which it says only once it has put a frame out: the shipped greeter, started again under a
 #                     headless sway, writes no marker with no output and writes it with one.
+#                   - once plymouthd has quit keeping its frame, the kernel's console framebuffer (/dev/fb0, its fbdev
+#                     emulation) holds nothing. The kernel shows that buffer whenever a compositor exits and none
+#                     holds the display (a logout, a greeter restart), and plymouthd draws its splash into it on a boot
+#                     where /dev/fb0's udev event reaches it before it has the GPU's card open: then the boot splash
+#                     came back between two login screens. rime-test-console-frame puts something there on every
+#                     boot, so this does not depend on that race.
 #                 Then, with the splash's picture made unreadable (its links pointed at nothing, as a link left by
-#                 another generation would be), greetd is restarted: the login screen starts as it did before the
-#                 splash was carried over, black from the compositor and then the login screen at full brightness,
-#                 with no splash and no fade in between.
+#                 another generation would be), greetd is restarted: between the old login screen and the new one the
+#                 screen is black (what the console framebuffer holds), and the login screen starts as it did before
+#                 the splash was carried over, black from the compositor and then the login screen at full
+#                 brightness, with no splash and no fade in between. One kind of sample is let through there, at most
+#                 two of them and only at an edge of the gap: one whose every lit pixel is lit the same in the login
+#                 screen on that side of the gap (a QEMU read while bochs was copying a frame into the buffer it
+#                 displays, or a first frame with only part of the login screen in it). The test proves the rule on
+#                 two made-up frames: half the settled login screen on black passes, a band of console pixels does
+#                 not.
 # seamless-boot-luks  An encrypted volume the initrd must open. The passphrase prompt is on the screen within 3 s of
 #                 plymouthd starting (on simpledrm: no GPU driver in the initrd), and the passphrase typed at it opens
 #                 the volume. Before UseSimpledrm, plymouthd ignored simpledrm for its DeviceTimeout (8 s) and the
 #                 prompt was not drawn until then.
+# seamless-boot-luks-root  The root itself is the encrypted volume, opened as a passphrase-only machine opens it
+#                 (rime.luks: rd.luks.uuid= on the command line, no crypttab entry) and mounted by its label, as
+#                 rime.rootfs mounts it. Plymouth asks (plymouthd answers --ping, systemd-ask-password-plymouth is active,
+#                 the console agent is not, a request is pending) and the prompt is on the splash; it is still there
+#                 110 s after power-on, past the initrd's 90 s device timeout; a wrong passphrase typed on the VM's
+#                 keyboard is refused and asked again; the right one opens the root and the login screen comes up.
 #
 # Mutants (nix build path:.#checks.x86_64-linux.seamless-boot.mutants.<name>; each must FAIL):
 #   no-simpledrm   UseSimpledrm removed: no splash in the initrd                          (seamless-boot, and -luks)
@@ -39,7 +58,10 @@
 #   early-drawn    the greeter says it has drawn when its client has loaded, frame or not (seamless-boot)
 #   ungated-overlay  the login screen covers itself with black and fades in although the splash's picture did not
 #                  load                                                                   (seamless-boot)
-#   agent-outside-initrd  plymouth built against pkgs.systemd: no agent answers the prompt (seamless-boot-luks)
+#   keeps-console-frame  the handover leaves the console framebuffer as plymouthd left it (seamless-boot)
+#   agent-outside-initrd  plymouth built against pkgs.systemd: no agent answers the prompt (seamless-boot-luks, -luks-root)
+#   root-wait-unordered  the root's device job not ordered after cryptsetup.target (nix/modules/luks.nix): the initrd
+#                  gives up on the root 90 s after it starts, with the prompt still up                (seamless-boot-luks-root)
 { pkgs, self }:
 
 let
@@ -47,6 +69,25 @@ let
 
   ovmf = "${pkgs.OVMF.fd}/FV/OVMF.fd";
   pw = "rime-lab-passphrase";
+  # The root's device unit, as the initrd names /dev/disk/by-label/rime-root (rime.rootfs's label).
+  rootDeviceUnit = "dev-disk-by\\x2dlabel-rime\\x2droot.device";
+
+  # The passphrase prompt on the splash, read from the screen (both LUKS checks).
+  promptOnScreen = ''
+    def prompt_on_screen():
+        machine.screenshot("luks-now")
+        rgb = Image.open(os.path.join(machine.out_dir, "luks-now.png")).convert("RGB")
+        w, h = rgb.size
+        # the splash's mark in Rime Blue (#91C2DC) in the lockup's box, not the firmware's logo: Rime Blue's
+        # proportions (r:g:b = 0.66:0.88:1) at any brightness, since the prompt dims the mark
+        box = rgb.crop((w // 2 - int(h * 0.22), int(h * 0.39), w // 2 + int(h * 0.22), int(h * 0.53)))
+        raw = box.tobytes()
+        blue = sum(1 for i in range(0, len(raw), 3)
+                   if raw[i + 2] > 60 and 0.55 < raw[i] / raw[i + 2] < 0.78 and 0.78 < raw[i + 1] / raw[i + 2] < 0.98)
+        # the prompt sits under the lockup (which ends at about 51 % of the height): lit pixels from 54 % to 66 %
+        band = rgb.convert("L").crop((w // 4, int(h * 0.54), 3 * w // 4, int(h * 0.66))).point(lambda v: 255 if v > 120 else 0)
+        return blue > 300 and band.histogram()[255] > 150
+  '';
 
   mutantModules = {
     no-simpledrm = { lib, ... }: { boot.plymouth.extraConfig = lib.mkForce ""; };
@@ -102,16 +143,35 @@ let
         })
       ];
     };
+    # the handover without its last step: what the console framebuffer holds stays there
+    keeps-console-frame = { lib, ... }: {
+      nixpkgs.overlays = lib.mkAfter [
+        (_: prev: {
+          rime = prev.rime // {
+            rime-libexec = prev.runCommand "rime-libexec-keeps-console-frame" { } ''
+              cp -r ${prev.rime.rime-libexec} $out; chmod -R u+w $out
+              substituteInPlace $out/libexec/rime-plymouth-handover \
+                --replace-fail '                clear_console_framebuffers' '                :'
+            '';
+          };
+        })
+      ];
+    };
     # plymouth built against pkgs.systemd again (as before the fix): its password agent unit names a binary the
     # initrd does not carry.
     agent-outside-initrd = { lib, pkgs, ... }: {
       boot.plymouth.package = lib.mkForce pkgs.plymouth;
+    };
+    root-wait-unordered = { lib, ... }: {
+      boot.initrd.systemd.units.${rootDeviceUnit}.text = lib.mkForce "[Unit]\n";
     };
   };
 
   common = { lib, pkgs, ... }: {
     imports = [ self.nixosModules.default ];
     rime.desktop.enable = true;
+    # As on every shipped machine (rime.rootfs turns it on): an unencrypted boot carries rime.luks's initrd units too.
+    rime.luks.enable = true;
     virtualisation = {
       memorySize = 4096;
       cores = 4;
@@ -129,6 +189,27 @@ let
       QT_QUICK_BACKEND = "software";
     };
     systemd.services.rime-flathub-setup.enable = lib.mkForce false;
+    # What plymouthd leaves in the kernel's console framebuffer on a boot where it opened /dev/fb0 (its frame-buffer
+    # renderer, beside its DRM one: ply-device-manager.c takes the fb device when its udev event arrives before plymouthd
+    # has the card open). Traced here with a kprobe on fb_open: plymouthd opened and mapped /dev/fb0 0.25 s after bochs
+    # registered on a boot that then showed the splash between two login screens, and did not open it on three boots
+    # that showed black there. Written on every boot, before greetd, so the checks do not depend on that race: a white
+    # band across 10-20 % of the height (the sampler's "text").
+    systemd.services.rime-test-console-frame = {
+      wantedBy = [ "greetd.service" ];
+      before = [ "greetd.service" ];
+      serviceConfig = { Type = "oneshot"; RemainAfterExit = true; };
+      path = [ pkgs.coreutils ];
+      script = ''
+        f=/sys/class/graphics/fb0
+        for _ in $(seq 100); do [ "$(cat $f/name 2>/dev/null)" = bochs-drmdrmfb ] && break; sleep 0.1; done
+        [ "$(cat $f/name)" = bochs-drmdrmfb ]
+        stride=$(cat $f/stride); rows=$(cut -d, -f2 $f/virtual_size)
+        head -c $(( stride * (rows / 10) )) /dev/zero | tr '\0' '\377' \
+          | dd of=/dev/fb0 bs="$stride" seek=$(( rows / 10 )) conv=notrunc status=none
+        echo "wrote $(( rows / 10 )) rows into the console framebuffer"
+      '';
+    };
     # What happened around the handover, on the guest's clock (the test prints it next to the screen samples).
     environment.systemPackages = [
       (pkgs.writeShellScriptBin "rime-test-handover-events" ''
@@ -168,6 +249,13 @@ let
 
       frames = []          # (wall time, class, detail)
       keep = {}            # class -> first image of that class after the splash, kept as evidence
+      # while hold is set: the last login-screen image before the first sample that is not one, the first five
+      # after it, and up to ten others that are not black, by sample index
+      held_before = []     # (at most one image)
+      held_after = []
+      held_odd = {}
+      hold = threading.Event()
+      in_gap = threading.Event()
       stop = threading.Event()
       shots = os.path.join(machine.out_dir, "frames")
       os.makedirs(shots, exist_ok=True)
@@ -213,6 +301,15 @@ let
               if (not frames or frames[-1][1] != cls) and len(keep) < 80:
                   keep[len(frames)] = cls
                   img.convert("RGB").save(os.path.join(shots, f"{len(frames):04d}-{cls}.png"))
+              if hold.is_set():
+                  if cls == "greeter" and not in_gap.is_set():
+                      held_before[:] = [img.convert("RGB")]
+                  elif cls == "greeter" and len(held_after) < 5:
+                      held_after.append(img.convert("RGB"))
+                  elif cls != "greeter" and cls != "black" and len(held_odd) < 10:
+                      held_odd[len(frames)] = img.convert("RGB")
+                  if cls != "greeter":
+                      in_gap.set()
               frames.append((t, cls, det))
 
       machine.start()
@@ -336,10 +433,19 @@ let
           assert "the splash ended, keeping its last frame" in hl, "plymouthd did not quit with --retain-splash"
           machine.succeed("test \"$(cat /sys/class/tty/tty0/active)\" = tty1")
 
-      with subtest("without a picture that loads, the login screen starts as before: no splash, no fade"):
+      with subtest("the kernel's console framebuffer holds nothing of the splash once it has ended"):
+          # rime-test-console-frame put a band there before greetd started (as plymouthd draws its splash there on
+          # some boots); the handover cleared it after plymouthd quit
+          machine.succeed("journalctl -b -u rime-test-console-frame --no-pager | grep -q 'rows into the console framebuffer'")
+          lit = int(machine.succeed("tr -d '\\000' < /dev/fb0 | wc -c").strip())
+          print(f"/dev/fb0: {lit} bytes not zero")
+          assert lit == 0, f"the console framebuffer still holds {lit} bytes that are not black"
+
+      with subtest("between two login screens the screen is black; without a picture that loads, no splash, no fade"):
           machine.succeed("ln -sfn /nonexistent/rime-splash.png /var/lib/rime-greet/wallpapers/.splash.png")
           machine.succeed("ln -sfn /nonexistent/rime-splash.png /var/lib/rime-greet/wallpapers/.splash-hd.png")
           frames.clear(); keep.clear(); stop.clear()
+          held_before.clear(); held_after.clear(); held_odd.clear(); in_gap.clear(); hold.set()
           shots = os.path.join(machine.out_dir, "frames-no-picture")
           os.makedirs(shots, exist_ok=True)
           th = threading.Thread(target=sample, daemon=True)
@@ -347,23 +453,92 @@ let
           machine.succeed("systemctl restart greetd.service")
           machine.wait_until_succeeds("test -e /run/user/$(id -u greetd)/rime-greet-drawn", timeout=120)
           time.sleep(5)
-          stop.set(); th.join()
-          # on the guest's clock, as above; judged from the new compositor's start: before it, the old greeter is
-          # still up or the display is between owners (what shows there is not the login screen's doing)
+          stop.set(); th.join(); hold.clear()
+          # the login screen as it stays, read once it has been up for 5 s
+          machine.send_monitor_command(f"screendump {os.path.join(shots, 'settled.ppm')}")
+          settled = Image.open(os.path.join(shots, "settled.ppm")).convert("RGB")
+          # on the guest's clock, as above
           t_sway2 = float(machine.succeed("awk -v t=$(getconf CLK_TCK) '{printf \"%.2f\", $22/t}' /proc/$(pgrep -n -u greetd -x sway)/stat"))
-          seq = [(t - off, c, float(d.split()[0].split("=")[1])) for t, c, d in frames]
+          every = [(t - off, c, float(d.split()[0].split("=")[1])) for t, c, d in frames]
           last = None
-          for t, c, gr in seq:
+          for t, c, gr in every:
               if (c, round(gr)) != last:
                   print(f"  {t:7.2f}  {c:8s} ground={gr:.0f}")
                   last = (c, round(gr))
-          seq = [x for x in seq if x[0] >= t_sway2]
-          print(f"new compositor started {t_sway2:.2f}; {len(seq)} samples from then")
+          print(f"new compositor started {t_sway2:.2f}")
+          # Nothing of the boot splash at any point: not while the display is between compositors (the kernel then shows
+          # its console framebuffer, which the handover cleared), not from the new login screen.
+          splash = [x for x in every if x[1] == "splash"]
+          assert not splash, f"a splash frame after the splash ended: {splash[:3]}"
+          # From the old login screen's last frame to the new one's first: black, and nothing lit (the console
+          # framebuffer, then the new compositor's own first frame).
+          gone = next((i for i, x in enumerate(every) if x[1] != "greeter"), None)
+          assert gone is not None, "the old login screen never left the screen"
+          back = next((i for i in range(gone, len(every)) if every[i][1] == "greeter"), None)
+          assert back is not None, "no login screen after the restart"
+          between = every[gone:back]
+          print(f"between the login screens: {len(between)} samples, {every[gone][0]:.2f} to {every[back][0]:.2f} "
+                f"(the first after: {frames[back][2]})")
+          # One exception. bochs copies each new frame into the one buffer QEMU displays, in place, and QEMU's
+          # screendump can read it halfway through the copy: part old frame, part new (seen locally: a black top over
+          # the login screen's lower part, 148,520 pixels lit, 384 of them unlike the login screen). A sample at the
+          # edge of the gap whose every lit pixel is lit the same in the login screen on that side is let through:
+          # the first two samples, against the old login screen; the last two, once the new compositor runs, against
+          # the new one; at most two of them. That covers such a read, and equally a first frame the new login screen
+          # draws with only part of itself in it. Text on the console, a splash, or anything else drawn there is not.
+          def stray(img, refs):
+              mask = img.convert("L").point(lambda v: 255 if v > 40 else 0)
+              n = mask.histogram()[255]
+              off = min((ImageChops.multiply(ImageChops.difference(img, r).convert("L").point(lambda v: 255 if v > 24 else 0),
+                                             mask).histogram()[255] for r in refs), default=n)
+              return n, off, mask.getbbox()
+          def torn(n, off):
+              return n > 0 and off <= n // 100
+          lit, tolerated = [], []
+          for i in range(gone, back):
+              t, c, gr = every[i]
+              if c == "black":
+                  continue
+              img = held_odd.get(i)
+              if img is None:
+                  lit.append(f"{t:.2f} {c} {frames[i][2]} (the first ten are kept)")
+                  continue
+              img.save(os.path.join(shots, f"gap-{i:04d}-{c}.png"))
+              if i <= gone + 1:
+                  refs, side = held_before, "the old login screen"
+              elif i >= back - 2 and t >= t_sway2:
+                  refs, side = held_after + [settled], "the new login screen"
+              else:
+                  refs, side = [], "nothing (not at an edge of the gap)"
+              n, off, bbox = stray(img, refs)
+              note = f"{t:.2f} {c} {frames[i][2]}: {n} pixels lit in {bbox}, {off} of them not lit so in {side}"
+              print("  " + note)
+              if torn(n, off) and len(tolerated) < 2:
+                  tolerated.append(note)
+              else:
+                  lit.append(note)
+          assert not lit, "between the login screens: " + "; ".join(lit[:8])
+          if tolerated:
+              print(f"{len(tolerated)} sample(s) at an edge of the gap with only the login screen's pixels lit, let through")
+          # and the exception holds: half the settled login screen on black passes, the fixture's band on black does
+          # not. (Not the first image after the gap: on CI that was a dim frame, ground=27, nothing lit in its lower
+          # part.)
+          ref = settled
+          w, h = ref.size
+          half = Image.new("RGB", (w, h))
+          half.paste(ref.crop((0, h * 6 // 10, w, h)), (0, h * 6 // 10))
+          band = Image.new("RGB", (w, h))
+          band.paste((255, 255, 255), (0, h // 10, w, h // 5))
+          assert stray(half, [ref])[0] > 10000, f"the login screen's lower part has too little lit to test with: {stray(half, [ref])}"
+          assert torn(*stray(half, [ref])[:2]), f"a torn read of the login screen is not let through: {stray(half, [ref])}"
+          assert not torn(*stray(band, [ref])[:2]), f"a band of console pixels is let through: {stray(band, [ref])}"
+          # judged from the new compositor's start: before it, the old greeter is still up or the display is between
+          # compositors (above)
+          seq = [x for x in every if x[0] >= t_sway2]
+          print(f"{len(seq)} samples from the new compositor's start")
           assert len(seq) >= 20, f"only {len(seq)} samples"
           final = seq[-1][2]
           assert seq[-1][1] == "greeter" and final > 10, f"the login screen is not up at the end: {seq[-1]}"
-          splash = [x for x in seq if x[1] == "splash"]
-          assert not splash, f"a splash frame without a picture: {splash[:3]}"
           # once the login screen's ground is lit it is at its own brightness: a fade from black puts samples between
           ramp = [x for x in seq if 0.15 * final < x[2] < 0.85 * final]
           print(f"final ground {final:.0f}; {len(ramp)} part-way")
@@ -421,19 +596,7 @@ let
       machine.shutdown()
       machine.start()
 
-      def prompt_on_screen():
-          machine.screenshot("luks-now")
-          rgb = Image.open(os.path.join(machine.out_dir, "luks-now.png")).convert("RGB")
-          w, h = rgb.size
-          # the splash's mark in Rime Blue (#91C2DC) in the lockup's box, not the firmware's logo: Rime Blue's
-          # proportions (r:g:b = 0.66:0.88:1) at any brightness, since the prompt dims the mark
-          box = rgb.crop((w // 2 - int(h * 0.22), int(h * 0.39), w // 2 + int(h * 0.22), int(h * 0.53)))
-          raw = box.tobytes()
-          blue = sum(1 for i in range(0, len(raw), 3)
-                     if raw[i + 2] > 60 and 0.55 < raw[i] / raw[i + 2] < 0.78 and 0.78 < raw[i + 1] / raw[i + 2] < 0.98)
-          # the prompt sits under the lockup (which ends at about 51 % of the height): lit pixels from 54 % to 66 %
-          band = rgb.convert("L").crop((w // 4, int(h * 0.54), 3 * w // 4, int(h * 0.66))).point(lambda v: 255 if v > 120 else 0)
-          return blue > 300 and band.histogram()[255] > 150
+      ${promptOnScreen}
 
       t_seen = None
       for _ in range(600):
@@ -463,8 +626,127 @@ let
           machine.succeed("test -b /dev/mapper/cryptdata")
     '';
   };
+
+  luksUuid = "0d0d0d0d-7b4e-4a51-8d1c-d1d1d1d1d1d1";
+  # The shipped configuration orders its root's device after cryptsetup.target as this check's machine does.
+  shippedRootWait = (self.nixosConfigurations.rime.config.boot.initrd.systemd.units.${rootDeviceUnit} or { text = ""; }).text;
+  mkLuksRoot = mutant: assert lib.hasInfix "After=cryptsetup.target" shippedRootWait; pkgs.testers.runNixOSTest {
+    name = "rime-seamless-boot-luks-root" + lib.optionalString (mutant != null) "-mutant-${mutant}";
+    node.pkgsReadOnly = false;
+    globalTimeout = 1800;
+    passthru.mutants = lib.optionalAttrs (mutant == null) {
+      agent-outside-initrd = mkLuksRoot "agent-outside-initrd";
+      root-wait-unordered = mkLuksRoot "root-wait-unordered";
+    };
+    extraPythonPackages = p: [ p.pillow ];
+
+    nodes.machine = { lib, ... }: {
+      imports = [ common ] ++ lib.optional (mutant != null) mutantModules.${mutant};
+      # The root as a passphrase-only machine has it: opened from rd.luks.uuid= alone (rime.luks; on a real machine
+      # host.toml puts it on the command line), no crypttab entry, so systemd-cryptsetup's own retry count; mounted by
+      # its filesystem label (rime.rootfs mounts /dev/disk/by-label/rime-root), whose device unit has the initrd's
+      # default timeout.
+      rime.luks = {
+        enable = true;
+        uuid = luksUuid;
+      };
+      virtualisation.qemu.drives = [{
+        name = "root";
+        file = "/tmp/rime-root.luks";
+        driveExtraOpts = { format = "raw"; };
+        deviceExtraOpts = { serial = "rimeroot"; };
+      }];
+      virtualisation.rootDevice = "/dev/disk/by-label/rime-root";
+      # The test harness gives every device 300 s; a shipped initrd sets none, so systemd's 90 s applies.
+      boot.initrd.systemd.settings.Manager.DefaultDeviceTimeoutSec = lib.mkForce 90;
+      testing.initrdBackdoor = true;
+    };
+
+    testScript = ''
+      import os, subprocess, time
+      from PIL import Image
+
+      # The volume, made on the host without privileges: an ext4 labelled rime-root, encrypted by qemu-img, the LUKS
+      # UUID set by cryptsetup (a header write). qemu-img writes LUKS1 (cryptsetup cannot convert its header to LUKS2);
+      # the initrd's path (generator, systemd-cryptsetup, the password agents) is the same for both versions.
+      def run(*argv):
+          subprocess.run(list(argv), check=True)
+      run("${pkgs.coreutils}/bin/truncate", "-s", "512M", "/tmp/rime-root.raw")
+      run("${pkgs.e2fsprogs}/bin/mkfs.ext4", "-q", "-L", "rime-root", "/tmp/rime-root.raw")
+      run("${pkgs.qemu_kvm}/bin/qemu-img", "convert", "--object", "secret,id=pw,data=${pw}", "-f", "raw", "-O", "luks",
+          "-o", "key-secret=pw,iter-time=10", "/tmp/rime-root.raw", "/tmp/rime-root.luks")
+      os.unlink("/tmp/rime-root.raw")
+      run("${pkgs.cryptsetup}/bin/cryptsetup", "--disable-locks", "-q", "luksUUID", "--uuid", "${luksUuid}", "/tmp/rime-root.luks")
+
+      machine.start()
+
+      ${promptOnScreen}
+
+      def wait_prompt(what):
+          for _ in range(600):
+              if prompt_on_screen():
+                  return
+              time.sleep(0.1)
+          machine.screenshot("luks-root-no-prompt")
+          raise AssertionError(f"{what}: the passphrase prompt is not on the splash")
+
+      def asked_by_plymouth():
+          """The pending request is plymouth's to answer: its agent runs, the console's stands down for plymouthd."""
+          machine.succeed("plymouth --ping")
+          machine.wait_until_succeeds("systemctl is-active systemd-ask-password-plymouth.service", timeout=30)
+          console = machine.execute("systemctl is-active systemd-ask-password-console.service")[1].strip()
+          assert console != "active", f"the console agent is {console}"
+          asks = machine.succeed("echo /run/systemd/ask-password/ask.*").strip()
+          assert "*" not in asks, "no pending password request"
+          return asks
+
+      def cryptsetup_log():
+          return machine.succeed("journalctl -b -o cat --no-pager SYSLOG_IDENTIFIER=systemd-cryptsetup")
+
+      wait_prompt("first boot")
+      machine.screenshot("luks-root-prompt")
+      with subtest("plymouth asks for the passphrase"):
+          print("pending:", asked_by_plymouth())
+
+      with subtest("the prompt waits for the user past the initrd's device timeout"):
+          # a device job times out 90 s after it starts running; the root's label appears only once the volume is open
+          while float(machine.succeed("cut -d' ' -f1 /proc/uptime")) < 110:
+              time.sleep(2)
+          emergency = machine.execute("systemctl is-active emergency.target")[1].strip()
+          assert emergency != "active", "the initrd gave up waiting for the root"
+          wait_prompt("after 110 s")
+          asked_by_plymouth()
+
+      with subtest("a wrong passphrase typed on the keyboard is refused and asked again"):
+          machine.send_chars("not-${pw}\n")
+          for _ in range(150):
+              if "incorrect" in cryptsetup_log().lower():
+                  break
+              time.sleep(0.2)
+          print(cryptsetup_log())
+          assert "incorrect" in cryptsetup_log().lower(), "systemd-cryptsetup did not refuse the wrong passphrase"
+          machine.fail("test -e /dev/mapper/luks-${luksUuid}")
+          wait_prompt("after a wrong passphrase")
+          asked_by_plymouth()
+          machine.screenshot("luks-root-asked-again")
+
+      with subtest("the right passphrase typed on the keyboard opens the root and the login screen comes up"):
+          machine.send_chars("${pw}\n")
+          machine.switch_root()
+          machine.wait_for_unit("greetd.service", timeout=600)
+          machine.wait_until_succeeds("test -e /run/user/$(id -u greetd)/rime-greet-drawn", timeout=300)
+          machine.screenshot("luks-root-greeter")
+          src = machine.succeed("findmnt -no SOURCE /").strip()
+          assert src == "/dev/mapper/luks-${luksUuid}", src
+          agent = machine.succeed("journalctl -b -o cat --no-pager -u systemd-ask-password-plymouth.service")
+          assert "203/EXEC" not in agent, agent
+          cycles = machine.succeed("journalctl -b -o cat --no-pager | grep -i 'ordering cycle' || true").strip()
+          assert not cycles, cycles
+    '';
+  };
 in
 {
   seamless-boot = mk null;
   seamless-boot-luks = mkLuks null;
+  seamless-boot-luks-root = mkLuksRoot null;
 }
