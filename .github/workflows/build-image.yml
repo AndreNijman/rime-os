@@ -1224,8 +1224,19 @@ jobs:
           #
           # This is the narrow exception AGENTS.md allows for a tolerated
           # upstream defect, with the hard postcondition it requires.
+          #
+          # ── --jobs=4: the four stages are independent until the last ──
+          # Containerfile.base has three builder stages (rime-builder: cargo,
+          # rime-i18n-catalogue, gnome-keyring-builder) and the final stage,
+          # and podman runs them ONE AFTER ANOTHER by default. Measured on run
+          # 49645402483: cargo 4m08s, then i18n 0m18s, then gnome-keyring
+          # 1m38s, then the final stage 1m13s, 7m37s in all. The final stage
+          # reads the builders only through its COPY --from lines, so with
+          # --jobs the builders run alongside it and the build takes about as
+          # long as its longest stage. What the stages produce is unchanged;
+          # only when each one runs.
           set +e
-          sudo podman build --isolation=chroot --layers=false \
+          sudo podman build --isolation=chroot --layers=false --jobs=4 \
             --build-arg CORE="$IMAGE@${{ steps.core.outputs.digest }}" \
             --build-arg RIME_REVISION="${{ github.sha }}" \
             --build-arg RIME_SHELL_REF="${{ needs.changes.outputs.shell_sha }}" \
