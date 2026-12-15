@@ -133,12 +133,16 @@ reader_on() {
 
 # ── off ─────────────────────────────────────────────────────────────────────
 reader_off() {
+    # Taken back even when no reader runs (one that died): left in the user
+    # manager, it lets a GNOME-enabled orca.service start in this session.
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl --user unset-environment RIME_SCREEN_READER 2>/dev/null
+    fi
     if ! is_running; then
         log "the screen reader is not running"
         return 0
     fi
     if use_systemd; then
-        systemctl --user unset-environment RIME_SCREEN_READER 2>/dev/null
         systemctl --user stop orca.service 2>/dev/null
     fi
     # And then the processes themselves, because `systemctl --user stop` only
