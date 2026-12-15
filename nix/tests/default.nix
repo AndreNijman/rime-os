@@ -108,6 +108,8 @@
 # desktops-screen-reader-{gnome,cosmic} (VM: no screen reader unless asked; GNOME's orca.service enable stays in
 # GNOME; the leaked links are repaired; + .mutants)
 // import ./desktops-screen-reader.nix { inherit pkgs self; }
+# greeter-sessions, greeter-sessions-desktops (VM: the session picker's list, names and logos; + .mutants)
+// import ./greeter-sessions.nix { inherit pkgs self; }
 # greet-lock-edges{,-gnome,-kde,-cosmic} (VM: no light frame round the greeter and the lock; + .mutants), -pin
 // import ./greet-lock-edges.nix { inherit pkgs self; }
 # greet-retry (VM: the session picked at rime-greet survives a refused password; + .mutants)

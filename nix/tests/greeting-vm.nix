@@ -1,4 +1,4 @@
-# The terminal greeting on the real desktop: log in through rime-greet into Rime Tiling (Hyprland), let Rime
+# The terminal greeting on the real desktop: log in through rime-greet into Hyprland, let Rime
 # Shell's first wallpaper run its own matugen config, then open terminals the way a user does (Hyprland's exec):
 #
 #   - the Shell's matugen post_hook rendered ~/.cache/rime/logo/rime-mark-{dark,light}.png in the wallpaper's
@@ -162,7 +162,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed(f"test -s {sw}/share/rime/branding/png/symbol/rime-symbol-dark-512.png")
         print(machine.succeed("getent passwd rime"))
 
-    with subtest("log in to Rime Tiling"):
+    with subtest("log in to Hyprland"):
         machine.send_chars("rime\n")
         machine.sleep(2)
         machine.send_chars("rime\n")

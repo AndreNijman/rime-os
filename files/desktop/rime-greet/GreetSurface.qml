@@ -617,7 +617,81 @@ Item {
 
     // ── Session picker (subtle, bottom-centre) ────────────────────
     // Matches the Lockscreen typography: JetBrainsMono, subtext colour.
-    // Rendered as "‹ Session ›"; arrows cycle, hover picks up the accent.
+    // Rendered as "‹ [logo] Session ›"; arrows cycle, hover picks up the accent.
+    //
+    // The logo is the session entry's Icon= file (GreetContext.sessionIcon),
+    // drawn in its own colours to the left of the name. It is as tall as the
+    // name's text line (the label's own height, so it follows the font
+    // size), centred on the capitals, and the logo and the name are centred
+    // together as one unit. The unit's box is as wide as
+    // the widest session's logo + gap + name, so the arrows stay put while the
+    // picker cycles. A session with no logo, or one whose file does not load,
+    // gets the generic desktop drawn below, in the same box: there is never a
+    // gap where a logo should be. The file is read synchronously, so the logo
+    // and the name change in the same frame.
+    readonly property real sessionCapHeight: sessionCapMetrics.tightBoundingRect.height
+    readonly property int  sessionIconSize:  Math.max(12, Math.round(sessionLabel.implicitHeight))
+    readonly property int  sessionIconGap:   Math.round(root.sessionIconSize * 0.5)
+
+    TextMetrics {
+        id: sessionCapMetrics
+        font: sessionLabel.font
+        text: "H"
+    }
+
+    // What the picker shows, one line per change, for the VM tests and for
+    // anyone reading the greeter's journal (journalctl -t rime-greet). Logged
+    // only once the logo has settled (ready, error, or none to load). `logo=`
+    // is the file the Image actually holds, not the one the context asked for,
+    // so a logo that failed to follow the name shows up as a mismatch.
+    readonly property string sessionIconState:
+        (root.ctx.sessionIcon || "") === ""       ? "generic"
+      : sessionLogo.status === Image.Ready        ? "ready"
+      : sessionLogo.status === Image.Error        ? "error"
+      : sessionLogo.status === Image.Loading      ? "loading"
+      :                                             "none"
+    function _logPicker() {
+        if (root.sessionIconState === "loading") return
+        var s = root.ctx.currentSession
+        var held = sessionLogo.source.toString()
+        console.info("rime-greet: picker session=" + (s ? s.id : "")
+                     + " name=" + JSON.stringify(root.ctx.sessionName)
+                     + " logo=" + (held !== "" ? decodeURI(held.replace(/^file:\/\//, "")) : "-")
+                     + " state=" + root.sessionIconState)
+    }
+    // Qt.callLater: after every binding the change touched has settled, so the
+    // line reports the name and the logo of the same frame. Calls within one
+    // turn of the event loop collapse into one line.
+    onSessionIconStateChanged: Qt.callLater(root._logPicker)
+    Connections {
+        target: root.ctx
+        function onSessionIndexChanged() { Qt.callLater(root._logPicker) }
+        function onSessionsChanged()     { Qt.callLater(root._logPicker) }
+    }
+
+    // The widest name any session would show, measured with the label's own
+    // font, so the unit's box can be sized for all of them at once.
+    Item {
+        visible: false
+        Repeater {
+            id: sessionNameProbe
+            model: root.ctx.sessions
+            delegate: Text {
+                required property var modelData
+                text: modelData.name
+                font: sessionLabel.font
+            }
+        }
+    }
+    function _widestSessionName() {
+        var w = 0
+        for (var i = 0; i < sessionNameProbe.count; i++) {
+            var it = sessionNameProbe.itemAt(i)
+            if (it) w = Math.max(w, it.implicitWidth)
+        }
+        return w
+    }
+
     Row {
         id: sessionPicker
         anchors.horizontalCenter: parent.horizontalCenter
@@ -679,23 +753,108 @@ Item {
                 onClicked:    root.ctx.cycleSession(-1)
             }
         }
-        Text {
-            id: sessionLabel
-            objectName: "greetSessionName"
-            anchors.verticalCenter:  parent.verticalCenter
-            horizontalAlignment:     Text.AlignHCenter
-            width: Math.max(160, implicitWidth)
-            text:  root.ctx.sessionName
-            color: root.theme.subtext
-            font.family:    root.theme.fontFamily
-            font.pixelSize: 15
+        Item {
+            id: sessionUnit
+            objectName: "greetSessionUnit"
+            anchors.verticalCenter: parent.verticalCenter
+            width: Math.max(160, root.sessionIconSize + root.sessionIconGap
+                                 + Math.max(root._widestSessionName(), sessionLabel.implicitWidth))
+            height: Math.max(sessionLabel.implicitHeight, root.sessionIconSize)
 
-            // Named rather than left to the default text reading, so the
-            // announcement says WHAT the value is. Two buttons that change an
-            // unnamed word are two buttons that change nothing a reader can
-            // report.
-            Accessible.role: Accessible.StaticText
-            Accessible.name: "Session: " + root.ctx.sessionName
+            // The logo and the name, centred together.
+            Item {
+                id: sessionContent
+                objectName: "greetSessionContent"
+                anchors.horizontalCenter: parent.horizontalCenter
+                width:  root.sessionIconSize + root.sessionIconGap + sessionLabel.implicitWidth
+                height: parent.height
+
+                Item {
+                    id: sessionIcon
+                    objectName: "greetSessionIcon"
+                    x: 0
+                    // Centred on the capitals, not on the line box: the line
+                    // box includes the descender, and an icon centred on it
+                    // sits visibly low.
+                    y: Math.round(sessionLabel.y + sessionLabel.baselineOffset
+                                  - root.sessionCapHeight / 2 - height / 2)
+                    width:  root.sessionIconSize
+                    height: root.sessionIconSize
+                    // Decoration: the name beside it is what a reader announces.
+                    Accessible.ignored: true
+
+                    Image {
+                        id: sessionLogo
+                        objectName: "greetSessionLogo"
+                        anchors.fill: parent
+                        // The SVG is rasterised at the box's size in DEVICE
+                        // pixels: Qt multiplies an SVG's sourceSize by the
+                        // window's scale factor itself, so this is 2x the box
+                        // on a 2x output. Multiplying here as well would render
+                        // at 4x and shrink it back, softening the edges.
+                        sourceSize: Qt.size(root.sessionIconSize, root.sessionIconSize)
+                        source: (root.ctx.sessionIcon || "") !== ""
+                                ? "file://" + encodeURI(root.ctx.sessionIcon) : ""
+                        fillMode:     Image.PreserveAspectFit
+                        asynchronous: false
+                        cache:        true
+                        smooth:       true
+                        mipmap:       false
+                        visible:      status === Image.Ready
+                    }
+
+                    // The generic desktop: a screen on a stand, in the
+                    // picker's text colour, for a session with no logo.
+                    Item {
+                        id: sessionGeneric
+                        objectName: "greetSessionGenericIcon"
+                        anchors.fill: parent
+                        visible: sessionLogo.status !== Image.Ready
+                        Rectangle {
+                            x: 0; y: Math.round(parent.height * 0.1)
+                            width: parent.width
+                            height: Math.round(parent.height * 0.62)
+                            radius: Math.max(1, Math.round(parent.width * 0.12))
+                            color: "transparent"
+                            border.color: root.theme.subtext
+                            border.width: Math.max(1, Math.round(parent.width / 10))
+                        }
+                        Rectangle {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            y: Math.round(parent.height * 0.72)
+                            width: Math.max(1, Math.round(parent.width / 10))
+                            height: Math.round(parent.height * 0.12)
+                            color: root.theme.subtext
+                        }
+                        Rectangle {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            y: Math.round(parent.height * 0.82)
+                            width: Math.round(parent.width * 0.5)
+                            height: Math.max(1, Math.round(parent.width / 10))
+                            radius: height / 2
+                            color: root.theme.subtext
+                        }
+                    }
+                }
+
+                Text {
+                    id: sessionLabel
+                    objectName: "greetSessionName"
+                    x: root.sessionIconSize + root.sessionIconGap
+                    anchors.verticalCenter: parent.verticalCenter
+                    text:  root.ctx.sessionName
+                    color: root.theme.subtext
+                    font.family:    root.theme.fontFamily
+                    font.pixelSize: 15
+
+                    // Named rather than left to the default text reading, so the
+                    // announcement says WHAT the value is. Two buttons that change an
+                    // unnamed word are two buttons that change nothing a reader can
+                    // report.
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: "Session: " + root.ctx.sessionName
+                }
+            }
         }
         Text {
             id: nextArrow

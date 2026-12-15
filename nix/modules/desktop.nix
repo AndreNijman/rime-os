@@ -169,9 +169,10 @@ let
   '';
 
   # ── The session list ─────────────────────────────────────────────────────────────────────────────
-  # bootc keeps only Rime's own entries (Containerfile.base:3147-3237): Hyprland's renamed "Rime Tiling",
-  # niri "Rime Scrolling", labwc "Rime Floating", "Rime Safe Graphics". sway/labwc/hyprland-uwsm stock
-  # entries are not offered. Gaming Mode comes from the gaming area through rime.desktop.extraSessions.
+  # bootc keeps only Rime's own entries (Containerfile.base:3147-3237), each under its project's own name:
+  # "Hyprland", "niri", "labwc", plus "Rime Safe Graphics" (until 2026-12 the first three were "Rime Tiling",
+  # "Rime Scrolling", "Rime Floating"; the ids, which last-session remembers, did not change). sway/labwc/
+  # hyprland-uwsm stock entries are not offered. Gaming Mode comes from the gaming area through rime.desktop.extraSessions.
   # Rime's session-only environment, set by each of Rime's sessions (D7: not global, so GNOME, Plasma and COSMIC never
   # see it). The compositor and everything it starts (the Shell, apps from the launcher) inherit it.
   # The Exec line must stay ONE word: greetd runs a session as `/bin/sh -c "exec <argv joined by spaces>"` and
@@ -196,9 +197,10 @@ let
       mkdir -p $d
       cat > $d/hyprland.desktop <<EOF
       [Desktop Entry]
-      Name=Rime Tiling
-      Comment=Windows tile themselves and reflow as you open and close them (Hyprland)
+      Name=Hyprland
+      Comment=Windows tile themselves and reflow as you open and close them
       Exec=${hyprlandSession}
+      Icon=${rimeGreet}/share/rime-greet/session-icons/hyprland.svg
       Type=Application
       DesktopNames=Hyprland
       Keywords=tiling;wayland;compositor;
@@ -214,11 +216,68 @@ let
       grep -qx 'Exec=${niriSession}' $d/niri.desktop
       grep -qx 'Exec=${labwcSession}' $d/rime-labwc.desktop
       grep -qx 'Exec=${safeGraphicsSession}' $d/rime-safe-graphics.desktop
+      # The logos the login screen draws beside the names (files/desktop/rime-greet/session-icons/README.md): the
+      # vendored ones from the greeter's own tree, labwc's from the labwc package (Fedora's ships none, so the bootc
+      # image uses the greeter tree's copy). Store paths, so the file the greeter loads is the one this build
+      # checked. Safe Graphics, a Rime session rather than a desktop project's, gets Rime's own mark: the Origin
+      # small-size master (files/branding/ridge/templates) in the colour the picker draws the session names in, read
+      # from the greeter's palette so the two cannot drift apart. The bootc image's entry has no Icon= (that greeter
+      # keeps the spark, and the picker's generic icon).
+      sed -i 's|^Icon=/usr/share/rime-greet/|Icon=${rimeGreet}/share/rime-greet/|' $d/niri.desktop
+      sed -i 's|^Icon=/usr/share/rime-greet/session-icons/labwc.svg$|Icon=${pkgs.labwc}/share/icons/hicolor/scalable/apps/labwc.svg|' \
+        $d/rime-labwc.desktop
+      if grep -q '^Icon=' $d/rime-safe-graphics.desktop; then exit 1; fi
+      subtext=$(sed -n 's/^ *readonly property color subtext: *"\(#[0-9a-fA-F]\{6\}\)"$/\1/p' ${rimeGreet}/share/rime-greet/shell.qml)
+      [ "$(printf '%s\n' "$subtext" | grep -c '^#')" = 1 ]
+      mkdir -p $out/share/rime-greet/session-icons
+      origin=$out/share/rime-greet/session-icons/rime-safe-graphics.svg
+      [ "$(grep -o '{{accent}}' ${files}/branding/ridge/templates/rime-symbol-small.svg.in | wc -l)" = 3 ]
+      sed "s/{{accent}}/$subtext/g" ${files}/branding/ridge/templates/rime-symbol-small.svg.in > $origin
+      if grep -q '{{' $origin; then exit 1; fi
+      [ "$(grep -o "fill=\"$subtext\"" $origin | wc -l)" = 3 ]
+      sed -i "/^Exec=/a Icon=$origin" $d/rime-safe-graphics.desktop
+      grep -qx "Icon=$origin" $d/rime-safe-graphics.desktop
+      for f in hyprland niri rime-labwc rime-safe-graphics; do
+        icon=$(sed -n 's/^Icon=//p' $d/$f.desktop)
+        case "$icon" in /nix/store/*.svg) ;; *) echo "$f.desktop: Icon=$icon is not a store path" >&2; exit 1 ;; esac
+        [ -s "$icon" ] || { echo "$f.desktop: $icon is missing or empty" >&2; exit 1; }
+        grep -q '<svg' "$icon"
+      done
       # One word per Exec (see rimeSessionWrapper).
       if grep -E '^Exec=.*[[:space:]]' $d/*.desktop; then exit 1; fi
-      # Session names are product names (tests/test-rime-greet-sessions.sh rule).
-      if grep -iE '^Name=.*(hyprland|labwc|niri|sway)' $d/*.desktop; then exit 1; fi
+      # Each session under its project's name (tests/test-rime-greet-sessions.sh), never a retired style name.
+      [ "$(sed -n 's/^Name=//p' $d/hyprland.desktop $d/niri.desktop $d/rime-labwc.desktop $d/rime-safe-graphics.desktop)" \
+        = "$(printf 'Hyprland\nniri\nlabwc\nRime Safe Graphics')" ]
+      if grep -iE '^Name=Rime (Tiling|Scrolling|Floating)' $d/*.desktop; then exit 1; fi
     '';
+
+  # ── Default applications in Rime's own sessions ─────────────────────────────────────────────────
+  # Nothing declared these, so the first mimeinfo.cache on XDG_DATA_DIRS decided, and the Flatpak export dirs come
+  # before the system profile there (nixpkgs' flatpak module adds them to environment.profiles at normal priority, the
+  # system profile is mkAfter): a Flatpak disk-usage tool (Filelight) claiming inode/directory opened every folder.
+  # One file per lowercased DesktopNames value of Rime's sessions (Hyprland; niri; labwc, which Safe Graphics is too),
+  # in /etc/xdg: the MIME-apps spec reads $XDG_CONFIG_DIRS/<desktop>-mimeapps.list for each XDG_CURRENT_DESKTOP entry
+  # before mimeapps.list, and both before any mimeinfo.cache. GLib (gio, GTK, the portal's OpenURI) and xdg-utils
+  # 1.2.1 (xdg-open, which Rime Shell calls) both do. NOT /etc/xdg/mimeapps.list: that applies in every session and
+  # outranks GNOME's own gnome-mimeapps.list (in the system profile's share/applications, a data dir), so folders in
+  # GNOME would open in Thunar (checks.desktops-together-login, mutant global-defaults). Plasma and COSMIC keep theirs
+  # only because nix/desktops repeats them in /etc/xdg, where a desktop's own file comes before mimeapps.list. The
+  # user's ~/.config/mimeapps.list still comes first. Only types with an obvious handler this module installs, written
+  # as shared-mime-info's canonical names (xdg-mime compares the string; checks.desktop asserts both).
+  rimeSessionDefaults = {
+    "inode/directory" = "thunar.desktop";
+    "application/pdf" = "org.gnome.Evince.desktop";
+    "image/png" = "qimgv.desktop";
+    "image/jpeg" = "qimgv.desktop";
+    "image/gif" = "qimgv.desktop";
+    "image/webp" = "qimgv.desktop";
+    "audio/mpeg" = "mpv.desktop";
+    "audio/flac" = "mpv.desktop";
+    "video/mp4" = "mpv.desktop";
+    "video/webm" = "mpv.desktop";
+    "video/matroska" = "mpv.desktop";
+  };
+  rimeSessionMimeapps = lib.generators.toINI { } { "Default Applications" = rimeSessionDefaults; };
 
   # ── rime-greet: Rime's Quickshell greeter (files/desktop/rime-greet) ────────────────────────────
   # Read in place by the greeter, so its own files are store paths; helpers it calls use the stable
@@ -578,7 +637,7 @@ in
         "${config.services.displayManager.sessionData.desktops}/share/wayland-sessions";
 
       programs.hyprland.enable = true; # 0.57 + xdg-desktop-portal-hyprland
-      # Rime Tiling execs start-hyprland directly, as bootc does, and never goes through UWSM. The option
+      # The Hyprland session execs start-hyprland directly, as bootc does, and never goes through UWSM. The option
       # stays at the package's own default (true) only because false is a different derivation: Hyprland
       # would be rebuilt from source instead of coming from the binary cache.
       programs.hyprland.withUWSM = true;
@@ -917,6 +976,10 @@ in
         "xdg/gtk-4.0/settings.ini".source = files + "/system/gtk/gtk-4.0-settings.ini";
         "xdg/qt6ct/qt6ct.conf".source = files + "/system/qt6ct/qt6ct.conf";
         "mpv/mpv.conf".source = files + "/desktop/mpv/mpv.conf";
+        # Default applications in Rime's own sessions (rimeSessionMimeapps above).
+        "xdg/hyprland-mimeapps.list".text = rimeSessionMimeapps;
+        "xdg/niri-mimeapps.list".text = rimeSessionMimeapps;
+        "xdg/labwc-mimeapps.list".text = rimeSessionMimeapps;
       };
       programs.dconf.profiles.user.databases = [
         { settings."org/gnome/desktop/interface" = { color-scheme = "prefer-dark"; gtk-theme = "Adwaita"; }; }

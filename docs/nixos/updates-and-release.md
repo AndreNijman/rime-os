@@ -606,8 +606,11 @@ NAR means no client ever sees a narinfo whose NAR is gone.
 | `variants` | hosted | none | `nix eval --json .#legacyPackages.x86_64-linux.rime-release.names`: the variant set of `nix/release/variants.nix`, emitted as the matrix (non-empty, unique, at most 256, each `plain(-feature)*`) |
 | `base` | hosted, fork-PR guard | `GITHUB_TOKEN` read | evaluates every toplevel's derivation, asks `nix build --dry-run` what it would build, builds once what two or more variants need (`rime-nix-release shared`) and the catalogue, stages the Rime-built paths among them |
 | `variant` (matrix, one job per variant, `fail-fast: false`) | hosted, fork-PR guard | `GITHUB_TOKEN` read | builds that variant's toplevel, substituting the base job's stage (signed on the runner by a key made there, `rime-nix-release substituter`), stages only what the base did not (`stage --skip-staged`) |
-| `checks` | hosted, fork-PR guard | `GITHUB_TOKEN` read | every flake output evaluated, `release-unit`, `release-plan`, `rimed-cargo-test`; off `main` a push's dry-run proof instead |
-| `assemble` | hosted | `GITHUB_TOKEN` read | needs every leg: `merge` (refuses one path built two ways, a variant twice, a Rime path nobody staged, one NAR name with two contents), `check-stage` (every variant of the plan and nothing else, as `publish` checks), deltas; uploads the one artifact `publish` takes |
+| `checks-eval` (matrix, 8 shards, `fail-fast: false`) | hosted, fork-PR guard | `GITHUB_TOKEN` read | every flake output evaluated, one evaluator per attribute (`nix/ci/eval-each.sh --shard K/N`), beside `base` |
+| `checks-release` | hosted, fork-PR guard | `GITHUB_TOKEN` read | `release-unit`, then `release-plan`, beside `base` |
+| `checks-rimed` | hosted, fork-PR guard | `GITHUB_TOKEN` read | `rimed-cargo-test`, beside `base` |
+| `checks` | hosted, fork-PR guard | `GITHUB_TOKEN` read | needs the three above: `eval-each.sh --merge` refuses unless every flake output was evaluated by exactly one shard, OK; off `main` a push's dry-run proof instead (the three above are skipped) |
+| `assemble` | hosted | `GITHUB_TOKEN` read | needs every leg and every check job above, each `success` (`check_workflow.py` release_checks): `merge` (refuses one path built two ways, a variant twice, a Rime path nobody staged, one NAR name with two contents), `check-stage` (every variant of the plan and nothing else, as `publish` checks), deltas; uploads the one artifact `publish` takes |
 | `publish` | `ubuntu-24.04`, environment `nix-release`, `if: github.ref == 'refs/heads/main'` | narinfo key, `RIME_CACHE_TOKEN`; `id-token: write`, `packages: write` | §18 GitHub fill, manifest, channel document, self-checks, site dispatch |
 | `refresh` | hosted, daily schedule, environment `nix-release`, `main` only | `id-token`, `packages` | re-signs the channel document (`serial + 1`, new `expires`); fails loudly when the live document has under 7 days left (§4) |
 | `promote` | hosted, `workflow_dispatch` (channel, release, percent, halt, reason), environment `nix-release`, `main` only | `id-token`, `packages` | edits one channel entry, carries every other entry forward, refuses a release older than the one the channel offers (§4), re-signs |
@@ -695,15 +698,21 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   one the channel's verified manifest names, or to descend from it (`git merge-base --is-ancestor`), and the same for
   the rime-shell commit. The rime-shell check closes the case of two runs of one rime-os commit with different shell
   heads: a "re-run failed jobs" keeps the older run's shell SHA. The publish job checks out rime-os with full history
-  (`fetch-depth: 0`, blobless) and clones rime-shell anonymously (commits only). A shallow clone, a commit not in the
+  (`fetch-depth: 0`, blobless) and clones rime-shell anonymously (commits only). Both are promisor clones, whose git
+  would fetch a missing object from the remote on demand, so every git command of the check runs with
+  `GIT_NO_LAZY_FETCH=1`: only what the clone already holds counts. A shallow clone, a commit not in the
   clone, or any git answer other than "is an ancestor" is a refusal: the run exits non-zero, nothing is uploaded and
   the channel is left as it is. A deliberate rollback is a dispatch with `action=release` and `rollback=true`, which
-  passes `--allow-older-source`; a push or the schedule never can. `check_workflow.py` requires the histories, the
-  full checkout, and the override only from that input. The test harnesses with made-up commit SHAs (the stand-ins,
+  passes `--allow-older-source`; a push or the schedule never can. It holds on the run's first attempt only: a
+  re-run keeps the dispatch's inputs, so re-running a rollback after a newer release would move edge back again.
+  The publish job refuses `rollback=true` when `github.run_attempt` is not 1, and a rollback that failed is
+  dispatched again. `check_workflow.py` requires the histories, the full checkout, the override only from that
+  input, and the first-attempt refusal before it. The test harnesses with made-up commit SHAs (the stand-ins,
   update-e2e, update-delta) pass the override; release-github uses real commits and checks the refusal.
 - **GitHub's rate limits at 16 variants.** The GitHub API and asset-upload calls also wait out a rate limit: a 403 or
   429 with `retry-after` (waited as given), with `x-ratelimit-remaining: 0` (waited until `x-ratelimit-reset`), or
-  whose message names the secondary rate limit (60 s, doubled). One wait is at most 15 minutes and one request waits
+  whose message names the secondary rate limit (60 s, doubled), and every other 429 too (60 s, doubled), because 429
+  is Too Many Requests whatever its body says. One wait is at most 15 minutes and one request waits
   at most an hour in all; a 403 that says none of these is a refusal and is returned at once. A rate limit refuses
   the request before it is processed, so an upload is asked again with the same bytes. The public check's requests,
   counted for dry run 3's 1990 Rime-built paths of 8017: 1990 narinfo GETs at Pages, one HEAD per distinct NAR URL at

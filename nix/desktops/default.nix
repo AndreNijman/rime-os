@@ -22,7 +22,10 @@
 # Adding a desktop is one entry here plus its measured delta (the Xfce example in desktops.md §2).
 let
   # COSMIC's session file with its Exec wrapped (one word: rime-greet runs `sh -lc <Exec>`, nix/modules/desktop.nix
-  # rimeSessionWrapper), everything else in it as COSMIC ships it.
+  # rimeSessionWrapper), everything else in it as COSMIC ships it. COSMIC ships no logo in any of its packages or
+  # repositories, so its glyph is COSMIC's own start-here icon (cosmic-icons' four rounded squares, the launcher's
+  # symbol), filled white like the other desktops' marks and framed to 2..14 of its 16-unit canvas so it is drawn at
+  # the size of the others. The build fails if the icon gains a colour, a class or a style the swap would miss.
   cosmicSession =
     pkgs:
     let
@@ -30,14 +33,84 @@ let
         export QT_QPA_PLATFORMTHEME=qt5ct
         exec ${pkgs.cosmic-session}/bin/start-cosmic "$@"
       '';
+      glyph = "${pkgs.cosmic-icons}/share/icons/Cosmic/scalable/places/start-here-symbolic.svg";
     in
-    pkgs.runCommand "rime-cosmic-session" { passthru.providedSessions = [ "cosmic" ]; } ''
+    pkgs.runCommand "rime-cosmic-session" { passthru.providedSessions = [ "cosmic" ]; } (''
       mkdir -p $out/share/wayland-sessions
       sed 's|^Exec=${pkgs.cosmic-session}/bin/start-cosmic$|Exec=${start}|' \
         ${pkgs.cosmic-session}/share/wayland-sessions/cosmic.desktop > $out/share/wayland-sessions/cosmic.desktop
       grep -qx 'Exec=${start}' $out/share/wayland-sessions/cosmic.desktop
       grep -qx 'DesktopNames=COSMIC' $out/share/wayland-sessions/cosmic.desktop
-    '';
+      [ "$(grep -c 'fill="#232323"' ${glyph})" = 4 ]
+      [ "$(grep -o 'fill="[^"]*"' ${glyph} | sort -u | tr '\n' ' ')" = 'fill="#232323" fill="#808080" fill="none" fill="white" ' ]
+      [ "$(grep -c 'viewBox="0 0 16 16"' ${glyph})" = 1 ]
+      if grep -qE 'fill:|class=|style=|stroke' ${glyph}; then echo "${glyph} is no longer one flat colour" >&2; exit 1; fi
+    '' + withSessionIcon "cosmic"
+      "sed -e 's|fill=\"#232323\"|fill=\"#ffffff\"|g' -e 's|viewBox=\"0 0 16 16\"|viewBox=\"2 2 12 12\"|' ${glyph}");
+
+  # A desktop's session file gets the logo the login screen draws beside its name: the file is copied into the session
+  # package and named by Icon= (an absolute path; the greeter does no icon-theme lookup). Only the logo is copied,
+  # never a reference to the package it came from, so a machine without the desktop carries neither. The entry must
+  # have one group, so the appended Icon= lands in [Desktop Entry]. files/desktop/rime-greet/session-icons/README.md
+  # lists the sources and licences. `logo` is a shell command printing the SVG.
+  withSessionIcon = id: logo: ''
+    f=$out/share/wayland-sessions/${id}.desktop
+    [ "$(grep -c '^\[' $f)" = 1 ]
+    grep -qx '\[Desktop Entry\]' $f
+    if grep -q '^Icon=' $f; then echo "${id}.desktop already has an Icon=" >&2; exit 1; fi
+    mkdir -p $out/share/rime-greet/session-icons
+    ${logo} > $out/share/rime-greet/session-icons/${id}.svg
+    grep -q '<svg' $out/share/rime-greet/session-icons/${id}.svg
+    if grep -q /nix/store $out/share/rime-greet/session-icons/${id}.svg; then exit 1; fi
+    sed -i "\$a Icon=$out/share/rime-greet/session-icons/${id}.svg" $f
+    grep -qx "Icon=$out/share/rime-greet/session-icons/${id}.svg" $f
+  '';
+
+  # GNOME's entry as GNOME ships it, with GNOME's foot beside it: Adwaita's symbolic start-here icon, a single-colour
+  # glyph drawn in Adwaita's dark grey for light backgrounds, filled white instead (the foot's colour in GNOME's logo
+  # for dark backgrounds, gnome-control-center's gnome-logo-text-dark.svg). The build fails if the icon ever uses any
+  # other colour, or a class or style a theme would colour, so the swap cannot leave part of it dark.
+  gnomeSession =
+    pkgs:
+    let
+      foot = "${pkgs.adwaita-icon-theme}/share/icons/Adwaita/symbolic/places/start-here-symbolic.svg";
+    in
+    pkgs.runCommand "rime-gnome-session" { passthru.providedSessions = [ "gnome" ]; } (''
+      mkdir -p $out/share/wayland-sessions
+      cp ${pkgs.gnome-session.sessions}/share/wayland-sessions/gnome.desktop $out/share/wayland-sessions/gnome.desktop
+      chmod u+w $out/share/wayland-sessions/gnome.desktop
+      grep -qx 'Name=GNOME' $out/share/wayland-sessions/gnome.desktop
+      [ "$(grep -o 'fill="[^"]*"' ${foot} | sort -u)" = 'fill="#2e3436"' ]
+      if grep -qE 'fill:|class=|style=|stroke' ${foot}; then echo "${foot} is no longer one flat colour" >&2; exit 1; fi
+    '' + withSessionIcon "gnome" "sed 's|fill=\"#2e3436\"|fill=\"#ffffff\"|g' ${foot}");
+
+  # Plasma's session file under the name the login screen shows, "KDE Plasma" (Plasma ships "Plasma (Wayland)"), and
+  # without the translations of that wording (Name[xx]=); everything else in it as Plasma ships it. Its logo is
+  # Breeze Dark's symbolic Plasma mark (start-here-kde-plasma-symbolic, 22 px): the chevron and dots in the one text
+  # colour Breeze sets through a stylesheet, made white like the other desktops' marks. The artwork spans 3..19 of
+  # its 22-unit canvas, so it is framed to 2..20 to be drawn at the size of the others; the 64 px artwork's coloured
+  # dots shrink to a pixel or two at the picker's size. The build fails if the colour or the frame moves.
+  plasmaSession =
+    pkgs:
+    let
+      mark = "${pkgs.kdePackages.breeze-icons}/share/icons/breeze-dark/places/22/start-here-kde-plasma-symbolic.svg";
+    in
+    pkgs.runCommand "rime-plasma-session" { passthru.providedSessions = [ "plasma" ]; } (''
+      src=${pkgs.kdePackages.plasma-workspace.sessions}/share/wayland-sessions/plasma.desktop
+      [ "$(grep -c '^Name=' $src)" = 1 ]
+      mkdir -p $out/share/wayland-sessions
+      sed -e 's/^Name=.*/Name=KDE Plasma/' -e '/^Name\[/d' $src > $out/share/wayland-sessions/plasma.desktop
+      grep -qx 'Name=KDE Plasma' $out/share/wayland-sessions/plasma.desktop
+      grep -qx 'DesktopNames=KDE' $out/share/wayland-sessions/plasma.desktop
+      grep -q '^Exec=.*/bin/startplasma-wayland$' $out/share/wayland-sessions/plasma.desktop
+      [ "$(grep -c 'color: #fcfcfc;' ${mark})" = 1 ]
+      [ "$(grep -c 'viewBox="0 0 22 22"' ${mark})" = 1 ]
+      [ "$(grep -o 'style="[^"]*"' ${mark} | sort -u)" = 'style="fill:currentColor"' ]
+      if grep -qE 'fill="|stroke|#[0-9a-fA-F]{3,6}' <(grep -v 'color: #fcfcfc;' ${mark}); then
+        echo "${mark} is no longer one stylesheet colour" >&2; exit 1
+      fi
+    '' + withSessionIcon "plasma"
+      "sed -e 's|color: #fcfcfc;|color: #ffffff;|' -e 's|viewBox=\"0 0 22 22\"|viewBox=\"2 2 18 18\"|' ${mark}");
 
   # Rime's wallpaper, the one Rime Shell and the greeter show (desktop.nix installs it with rime.desktop). There is one
   # image, so a desktop's light and dark defaults both name it.
@@ -48,7 +121,7 @@ in
     title = "GNOME";
     summary = "the GNOME 50 desktop (GNOME Shell, Files, Settings), at the login screen beside Rime's sessions";
     aliases = [ ];
-    sessions = pkgs: [ pkgs.gnome-session.sessions ];
+    sessions = pkgs: [ (gnomeSession pkgs) ];
     sessionIds = [ "gnome" ];
     desktopNames = [ "GNOME" ];
     delta = 1110685288;
@@ -102,7 +175,7 @@ in
     title = "KDE Plasma";
     summary = "the KDE Plasma 6 desktop, at the login screen beside Rime's sessions";
     aliases = [ "plasma" ];
-    sessions = pkgs: [ pkgs.kdePackages.plasma-workspace.sessions ];
+    sessions = pkgs: [ (plasmaSession pkgs) ];
     sessionIds = [ "plasma" ];
     desktopNames = [ "KDE" ];
     delta = 2424402376;
@@ -136,6 +209,15 @@ in
           overrideStrategy = "asDropin";
           unitConfig.ConditionEnvironment = "XDG_CURRENT_DESKTOP=KDE";
         };
+        # Folders in Dolphin, as plasma-desktop's own kde-mimeapps.list says. That list sits in the system profile's
+        # share/applications, a data dir, and nixpkgs' GNOME module puts a plain mimeapps.list naming Nautilus on every
+        # session's XDG_DATA_DIRS, ahead of it: with GNOME installed too, xdg-mime and GLib (which read each data dir's
+        # lists in turn) answered Nautilus inside Plasma. A config dir outranks every data dir
+        # (checks.desktops-together-login).
+        environment.etc."xdg/kde-mimeapps.list".text = ''
+          [Default Applications]
+          inode/directory=org.kde.dolphin.desktop
+        '';
       };
   };
 
@@ -153,6 +235,12 @@ in
       { lib, pkgs, ... }:
       {
         services.desktopManager.cosmic.enable = true;
+        # Folders in COSMIC Files, as cosmic-session's own cosmic-mimeapps.list says, from a config dir: the same
+        # reason as KDE's kde-mimeapps.list above (GNOME's Nautilus list precedes it on XDG_DATA_DIRS).
+        environment.etc."xdg/cosmic-mimeapps.list".text = ''
+          [Default Applications]
+          inode/directory=com.system76.CosmicFiles.desktop
+        '';
         # D15: Rime installs apps; the COSMIC module adds its store only because Flatpak is on (not a core package).
         environment.cosmic.excludePackages = [ pkgs.cosmic-store ];
         # COSMIC Initial Setup (one of the module's core packages: kept, desktops.md §12.4) turned the screen reader
