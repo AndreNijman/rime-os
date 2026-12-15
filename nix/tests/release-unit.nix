@@ -223,6 +223,7 @@ open("mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))
   mutant "rime-shell never checked" '    for key, flag in (("rime_os", "--os-history"), ("rime_shell", "--shell-history")):' \
     '    for key, flag in (("rime_os", "--os-history"),):'
   mutant "no history taken as proof" '        return "no history was given to show that"' '        return None'
+  mutant "a promisor clone fetches the commit it is asked about" 'env = dict(os.environ, GIT_NO_LAZY_FETCH="1")' 'env = dict(os.environ)'
   mutant "a broken stage only warns" '    if failed.get("stage-nar"):' '    if False:'
   mutant "a failed delta without its warning" '    if failed:
         # stdout' '    if False:

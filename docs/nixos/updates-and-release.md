@@ -690,7 +690,9 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   one the channel's verified manifest names, or to descend from it (`git merge-base --is-ancestor`), and the same for
   the rime-shell commit. The rime-shell check closes the case of two runs of one rime-os commit with different shell
   heads: a "re-run failed jobs" keeps the older run's shell SHA. The publish job checks out rime-os with full history
-  (`fetch-depth: 0`, blobless) and clones rime-shell anonymously (commits only). A shallow clone, a commit not in the
+  (`fetch-depth: 0`, blobless) and clones rime-shell anonymously (commits only). Both are promisor clones, whose git
+  would fetch a missing object from the remote on demand, so every git command of the check runs with
+  `GIT_NO_LAZY_FETCH=1`: only what the clone already holds counts. A shallow clone, a commit not in the
   clone, or any git answer other than "is an ancestor" is a refusal: the run exits non-zero, nothing is uploaded and
   the channel is left as it is. A deliberate rollback is a dispatch with `action=release` and `rollback=true`, which
   passes `--allow-older-source`; a push or the schedule never can. `check_workflow.py` requires the histories, the

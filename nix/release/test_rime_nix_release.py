@@ -2179,6 +2179,35 @@ class SourceAncestry(unittest.TestCase):
         self.assertIn("no history", r.source_problem(None, self.c0, self.c2))
         self.assertIn("not a git repository", r.source_problem(self.tmp.name, self.c0, self.c2))
 
+    def test_a_promisor_clone_never_fetches_a_missing_commit(self):
+        # The publish job's checkout is blobless: a promisor clone, whose git fetches a missing object from the remote
+        # on demand. A commit made after the clone must read as missing, not be fetched and then pass as a descendant.
+        def git(*args, cwd):
+            return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+                                   "-c", "maintenance.auto=false", "-c", "gc.auto=0", *args], cwd=cwd, env=self.env,
+                                  check=True, capture_output=True).stdout.decode().strip()
+        git("config", "uploadpack.allowFilter", "true", cwd=self.repo)
+        git("config", "uploadpack.allowAnySHA1InWant", "true", cwd=self.repo)
+        partial = os.path.join(self.tmp.name, "partial")
+        git("clone", "-q", "--filter=blob:none", "--no-checkout", "--branch", "main", "file://" + self.repo, partial,
+            cwd=self.tmp.name)
+        self.assertEqual(git("config", "--get", "remote.origin.promisor", cwd=partial), "true")
+        git("commit", "-q", "--allow-empty", "-m", "c3", cwd=self.repo)
+        c3 = git("rev-parse", "HEAD", cwd=self.repo)
+        saved = os.environ.copy()
+        os.environ.update(self.env)
+        try:
+            why = r.source_problem(partial, self.c2, c3)
+            self.assertIsNotNone(why, "a commit the clone does not hold passed as a descendant")
+            self.assertIn("is not in", why)
+            have = subprocess.run(["git", "-C", partial, "cat-file", "-e", c3 + "^{commit}"], capture_output=True,
+                                  env=dict(self.env, GIT_NO_LAZY_FETCH="1")).returncode
+            self.assertNotEqual(have, 0, "source_problem fetched the missing commit into the clone")
+            self.assertIsNone(r.source_problem(partial, self.c0, self.c2), "what the clone holds still counts")
+        finally:
+            os.environ.clear()
+            os.environ.update(saved)
+
     def ns(self, os_sha, shell_sha, **k):
         import types
         return types.SimpleNamespace(rime_os=os_sha, rime_shell=shell_sha, channel="edge", **k)

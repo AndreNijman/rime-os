@@ -2624,13 +2624,18 @@ def refuse_unpublishable(plan, allow_test_variants):
 def source_problem(repo, old, new):
     """None when commit `old` is `new` or an ancestor of it in the git repository `repo`; else why that is not shown.
     Only `new`'s own full history is needed: an ancestor of it is in it. A shallow clone proves nothing (a missing
-    ancestor reads like "not an ancestor"), so it is refused, and so is every git answer other than "is ancestor"."""
+    ancestor reads like "not an ancestor"), so it is refused, and so is every git answer other than "is ancestor".
+    Only what the clone holds counts: the publish job's checkout is blobless, a promisor clone, and git would fetch a
+    missing object from its remote on demand. GIT_NO_LAZY_FETCH=1 turns that off, so a commit the history does not
+    hold reads as missing instead of being fetched by its SHA."""
     if old == new:
         return None
     if not repo:
         return "no history was given to show that"
+    env = dict(os.environ, GIT_NO_LAZY_FETCH="1")
+
     def g(*args):
-        return subprocess.run(["git", "-C", repo, *args], capture_output=True)
+        return subprocess.run(["git", "-C", repo, *args], capture_output=True, env=env)
     p = g("rev-parse", "--is-shallow-repository")
     if p.returncode != 0:
         return f"{repo} is not a git repository"
