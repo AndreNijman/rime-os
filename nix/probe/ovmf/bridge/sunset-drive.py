@@ -26,6 +26,8 @@ sunset.sh made (today's published bootc image + this tree's layer with the autom
             reads rolled back with `fallback: fellback`, the NixOS entry and subvolumes are gone, the automatic move
             does not retry and says why, and the boot after that is bootc again. `--mutant no-apply` removes the
             fallback's apply block after the sabotage: the scenario must then FAIL at the third start.
+            `--mutant no-commit` has the recover unit run a copy without `--commit-after` (lab drop-in): with the cut
+            the moment the unit finishes, the scenario must then FAIL on the subvolumes left behind.
             Between the two NixOS starts the old system is picked from the menu once: GRUB counts that start too,
             and recover must give it back (boot.env tried1 again), so it never counts against NixOS (B1).
             With --kind=L the passphrase is typed at Plymouth's prompt on every NixOS start, so each fails for the
@@ -526,13 +528,13 @@ def scenario_move(a):
 
 
 def console_probe(a, w, vm):
-    """Two NixOS starts on the moved passphrase disk that differ only in the order of console=, Plymouth on in both:
-    first ttyS0 last (the order the lab used before this run), then tty0 last. Each: the screen 30 s after GRUB, then
+    """Three NixOS starts on the moved passphrase disk, Plymouth on in all: ttyS0 last (the order the lab used before
+    this run), tty0 last, then ttyS0 last with plymouth.ignore-serial-consoles. Each: the screen 30 s after GRUB, then
     up to 180 s for the prompt on the screen, the passphrase typed, and up to 300 s for the serial login. The count
     the first start used is set back between them (lab only), so both are NixOS's first start."""
     results = []
-    for tag, last in (("ttyS0-last", False), ("tty0-last", True)):
-        lab_console(vm, tty0_last=last, ignore_serial=False)
+    for tag, last, ign in (("ttyS0-last", False, False), ("tty0-last", True, False), ("ttyS0-last-ignore", False, True)):
+        lab_console(vm, tty0_last=last, ignore_serial=ign)
         record(vm, f"{tag}-env", RESET_ENV, ok=True)
         D.poweroff(vm)
         vm = VM(a, f"nixos-{tag}", w)
@@ -886,6 +888,18 @@ def scenario_first_boot_fails(a):
     if a.tpm:
         vm = tpm_bind(a, vm)
     network(vm)
+    if a.mutant == "no-commit":
+        # lab only: rime-migrate-recover runs a copy whose subvolume deletes are not committed before the record says
+        # rolled back (the defect the 2026-12-15 run found)
+        record(vm, "mutant-no-commit", r"""set -e; install -d /usr/local/bin
+sed 's/"--commit-after", //' /usr/libexec/rime-migrate > /usr/local/bin/rime-migrate-no-commit
+test "$(grep -c -- '--commit-after' /usr/local/bin/rime-migrate-no-commit)" = 0
+test "$(grep -c -- '--commit-after' /usr/libexec/rime-migrate)" -ge 3
+chmod 755 /usr/local/bin/rime-migrate-no-commit; restorecon -v /usr/local/bin/rime-migrate-no-commit
+install -d /etc/systemd/system/rime-migrate-recover.service.d
+printf '[Service]\nExecStart=\nExecStart=/usr/local/bin/rime-migrate-no-commit recover\n' \
+  > /etc/systemd/system/rime-migrate-recover.service.d/mutant.conf
+systemctl daemon-reload; systemctl show -P ExecStart rime-migrate-recover.service""", ok=True)
     rc, out = run_update(vm, "rime-update-moves")
     if rc != 0 or MOVED not in out or "fallback armed" not in out:
         raise Timeout(f"[bootc1] rime update did not install the move with the fallback armed (exit {rc})")
@@ -895,7 +909,9 @@ def scenario_first_boot_fails(a):
     env = esp_env(vm, "armed-boot-env")
     if env.get("rime_move") != "armed" or env.get("rime_boot_ok") != "0":
         raise Timeout(f"[bootc1] boot.env is not armed: {env}")
-    lab_console(vm)
+    # the passphrase disk: ttyS0 last, so systemd's status lines and the emergency shell's text reach the serial port
+    # (with tty0 last they go to the screen only); plymouth.ignore-serial-consoles keeps Plymouth's splash and prompt
+    lab_console(vm, tty0_last=False)
     sabotage(vm, a.mutant == "no-apply")
     D.poweroff(vm)
     # NixOS, first start: (the passphrase typed at Plymouth's prompt, so the start fails for the sabotage and not for
@@ -920,7 +936,8 @@ def scenario_first_boot_fails(a):
         raise Timeout(f"[nixos-try2] the second start is not NixOS: {title!r}")
     if passphrase(a):
         screen_unlock(a, vm)
-        say("[nixos-try2] the power is cut after the passphrase")
+        vm.expect(r"OK  \] (Started|Reached|Finished|Listening)", 300)
+        say("[nixos-try2] the power is cut after the passphrase, while NixOS starts")
     else:
         vm.expect(r"OK  \] (Started|Reached|Finished|Listening)", 300)
         time.sleep(1)
@@ -936,10 +953,11 @@ def scenario_first_boot_fails(a):
         # the login prompt), so the cut in the middle of the take-back cannot be timed here: topology A covers it
         say("[fallback] L: no cut during the take-back; recover runs to the end on this start")
     else:
-        # systemd shortens the status line to the console's width: the unit's name is what is always there
-        vm.expect(r"Starting rime-migrate-recover", 600, fail=FAIL_BOOT)
-        time.sleep(1)
-        say("[fallback] rime-migrate-recover started: cutting the power")
+        # systemd shortens the status line to the console's width: the unit's name is what is always there. The cut
+        # comes the moment the unit reports Finished: the record says rolled back by then, so whatever the take-back
+        # deleted must already be on disk (`--mutant no-commit` drops the commits and must fail below)
+        vm.expect(r"Finished rime-migrate-recover", 600, fail=FAIL_BOOT)
+        say("[fallback] rime-migrate-recover finished: cutting the power at once")
         cut(vm)
         # fourth start: still the old system; recover finishes the take-back
         vm = VM(a, "after-fallback", w)
@@ -1173,7 +1191,7 @@ def main():
     ap.add_argument("scenario", choices=["move", "after-move", "refused", "cut-early", "cut-mid", "cut-late",
                                          "sb-off", "sb-off-after", "first-boot-fails", "blessing-fails", "machines",
                                          "wrong-signer", "console-probe"])
-    ap.add_argument("--mutant", choices=["no-apply"], default=None)
+    ap.add_argument("--mutant", choices=["no-apply", "no-commit"], default=None)
     ap.add_argument("--kind", choices=["A", "L"], default="A")
     ap.add_argument("--tpm", action="store_true")
     ap.add_argument("--lab", default="/lab")
@@ -1185,7 +1203,7 @@ def main():
     if a.scenario == "console-probe" and (a.kind != "L" or a.tpm):
         ap.error("console-probe needs --kind=L without --tpm (the passphrase disk)")
     if a.mutant and (a.kind != "A" or a.scenario != "first-boot-fails"):
-        ap.error("--mutant no-apply is first-boot-fails on topology A")
+        ap.error("--mutant is first-boot-fails on topology A")
     a.suffix = ("-L" if a.kind == "L" else "") + ("-tpm" if a.tpm else "")
     a.tpm_bound = a.tpm and a.scenario in ("after-move", "sb-off-after")   # resumes a disk whose slot is bound
     a.vm_extra = lambda vm: swtpm(a, vm)
