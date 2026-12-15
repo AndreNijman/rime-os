@@ -700,7 +700,8 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   update-e2e, update-delta) pass the override; release-github uses real commits and checks the refusal.
 - **GitHub's rate limits at 16 variants.** The GitHub API and asset-upload calls also wait out a rate limit: a 403 or
   429 with `retry-after` (waited as given), with `x-ratelimit-remaining: 0` (waited until `x-ratelimit-reset`), or
-  whose message names the secondary rate limit (60 s, doubled). One wait is at most 15 minutes and one request waits
+  whose message names the secondary rate limit (60 s, doubled), and every other 429 too (60 s, doubled), because 429
+  is Too Many Requests whatever its body says. One wait is at most 15 minutes and one request waits
   at most an hour in all; a 403 that says none of these is a refusal and is returned at once. A rate limit refuses
   the request before it is processed, so an upload is asked again with the same bytes. The public check's requests,
   counted for dry run 3's 1990 Rime-built paths of 8017: 1990 narinfo GETs at Pages, one HEAD per distinct NAR URL at

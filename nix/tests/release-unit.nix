@@ -205,6 +205,8 @@ open("mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))
     return max(1, min(RATE_LIMIT_MAX_WAIT, wait))' '    else:
         wait = 60
     return max(1, min(RATE_LIMIT_MAX_WAIT, wait))'
+  mutant "a 429 whose body names no rate limit fails at once" \
+    'elif "secondary rate limit" in text or code == 429:' 'elif "secondary rate limit" in text or (code == 429 and "rate limit" in text):'
   mutant "rate-limit waits without a budget" '                if wait is not None and waited + wait <= RATE_LIMIT_BUDGET:' '                if wait is not None:'
   mutant "Retry-After ignored" '    if retry_after is not None and retry_after.strip().isdigit():' '    if False:'
   mutant "a lagging Pages deploy asked for every narinfo each pass" '            if passes and len(todo) > 1:' '            if False:'

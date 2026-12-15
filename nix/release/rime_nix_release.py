@@ -1164,7 +1164,8 @@ def cmd_merge(a):
 # GitHub's rate limits (docs: "Rate limits for the REST API"): a primary limit answers 403 or 429 with
 # x-ratelimit-remaining: 0 and x-ratelimit-reset (epoch seconds); a secondary limit answers 403 or 429 with
 # retry-after, or without it and a message naming the secondary rate limit (wait at least a minute, then longer).
-# A 403 that says neither is a real refusal and is never retried. One request waits at most RATE_LIMIT_BUDGET in all.
+# 429 means Too Many Requests whatever its body says, so every 429 is a rate limit (a minute, then longer, when it
+# names no wait). A 403 that says neither is a real refusal and is never retried. One request waits at most RATE_LIMIT_BUDGET in all.
 RATE_LIMIT_BUDGET = 3600
 RATE_LIMIT_MAX_WAIT = 900
 
@@ -1180,7 +1181,7 @@ def rate_limit_wait(code, headers, body, n, now=None):
         wait = int(retry_after)
     elif get("x-ratelimit-remaining") == "0" and (get("x-ratelimit-reset") or "").strip().isdigit():
         wait = int(get("x-ratelimit-reset")) - int(now if now is not None else time.time()) + 1
-    elif "secondary rate limit" in text or (code == 429 and "rate limit" in text):
+    elif "secondary rate limit" in text or code == 429:
         wait = 60 * 2 ** n
     else:
         return None

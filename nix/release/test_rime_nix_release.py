@@ -2047,6 +2047,12 @@ class GitHubRateLimit(unittest.TestCase):
         got, n, slept = self.req([(403, {}, msg), (403, {}, msg), 200])
         self.assertEqual((got[0], n, slept), (200, 3, [60, 120]))
 
+    def test_every_429_is_a_rate_limit(self):
+        # no retry-after, no x-ratelimit headers and a body that names no rate limit: still Too Many Requests
+        for body in ("", '{"message": "Too Many Requests"}', "<html>busy</html>"):
+            got, n, slept = self.req([(429, {}, body), (429, {"x-ratelimit-remaining": "4999"}, body), 200])
+            self.assertEqual((got[0], n, slept), (200, 3, [60, 120]), body)
+
     def test_a_permission_403_is_not_asked_again(self):
         got, n, slept = self.req([(403, {"x-ratelimit-remaining": "4999"},
                                    '{"message": "Resource not accessible by integration"}')])
