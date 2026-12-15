@@ -386,27 +386,44 @@ EOF
         bad "where the user manager knows orca.service, the switch starts the UNIT" \
             "it went straight to orca, so a reader that crashes never comes back"
     fi
-    if [ -z "$(stub_pids)" ]; then
+    # A direct start is `setsid orca &`: it may appear a moment after the
+    # switch returned, so "none appeared" is only true after a wait.
+    stub_appears_within() {   # <tenths of a second>
+        local i
+        for ((i = 0; i < $1; i++)); do
+            [ -n "$(stub_pids)" ] && return 0
+            sleep 0.1
+        done
+        [ -n "$(stub_pids)" ]
+    }
+    if ! stub_appears_within 20; then
         ok "and does not also exec a second reader behind systemd's back"
     else
         stub_pids | xargs -r kill -TERM 2>/dev/null
         bad "and does not also exec a second reader behind systemd's back" \
             "both paths ran; two readers speak over each other"
     fi
-
-    # On NixOS orca.service starts only in GNOME or with RIME_SCREEN_READER=1
-    # in the user manager (nix/modules/desktop.nix; GNOME enables the unit
-    # for every later session otherwise). The switch has to say so before it
-    # starts the unit, and a unit whose condition fails is skipped while
-    # `start` exits 0, so it has to ask whether the unit runs.
-    first() { grep -n -m1 -F -- "$1" "$W/systemctl.calls" | cut -d: -f1; }
-    s_env=$(first "set-environment RIME_SCREEN_READER=1")
-    s_start=$(first "start orca.service")
-    if [ -n "$s_env" ] && [ -n "$s_start" ] && [ "$s_env" -lt "$s_start" ]; then
-        ok "the switch sets RIME_SCREEN_READER=1 in the user manager before it starts the unit"
+    if grep -qxF -- "--user restart rime-screen-reader-session.service" "$W/systemctl.calls"; then
+        ok "with the unit running, the switch starts the watcher that ends it with the session"
     else
-        bad "the switch sets RIME_SCREEN_READER=1 in the user manager before it starts the unit" \
-            "set-environment at line '${s_env}', start at line '${s_start}' of the calls"
+        bad "with the unit running, the switch starts the watcher that ends it with the session" \
+            "a reader the switch started outlives the session that asked for it"
+    fi
+
+    # On NixOS orca.service starts only in GNOME or while the session named in
+    # RIME_SCREEN_READER is live (nix/modules/desktop.nix; GNOME enables the
+    # unit for every later session otherwise). The switch has to name its
+    # session before it starts the unit, and a unit whose condition fails is
+    # skipped while `start` exits 0, so it has to ask whether the unit runs.
+    first() { grep -n -m1 -F -- "$1" "$W/systemctl.calls" | cut -d: -f1; }
+    s_env=$(first "set-environment RIME_SCREEN_READER=")
+    s_start=$(first "start orca.service")
+    s_val=$(grep -m1 -o 'set-environment RIME_SCREEN_READER=.*' "$W/systemctl.calls" | cut -d= -f2-)
+    if [ -n "$s_env" ] && [ -n "$s_start" ] && [ "$s_env" -lt "$s_start" ] && [ -n "$s_val" ]; then
+        ok "the switch names its session in RIME_SCREEN_READER ($s_val) before it starts the unit"
+    else
+        bad "the switch names its session in RIME_SCREEN_READER before it starts the unit" \
+            "set-environment at line '${s_env}' (value '${s_val}'), start at line '${s_start}' of the calls"
     fi
     reader_do off
     if grep -qF -- "unset-environment RIME_SCREEN_READER" "$W/systemctl.calls"; then
@@ -426,12 +443,37 @@ esac
 exit 0
 STUB
     reader_do on
-    if [ -n "$(stub_pids)" ]; then
+    if stub_appears_within 50; then
         ok "a unit skipped by its condition (start exits 0, nothing runs): the switch starts orca itself"
         stub_pids | xargs -r kill -TERM 2>/dev/null
     else
         bad "a unit skipped by its condition (start exits 0, nothing runs): the switch starts orca itself" \
             "the switch trusted start's exit status and the user got no reader"
+    fi
+    for _ in $(seq 50); do [ -z "$(stub_pids)" ] && break; sleep 0.1; done
+
+    # A unit in its restart loop (orca crashed; Restart=always brings it back):
+    # `start` fails, and a reader started directly now would be the second one
+    # when the unit comes back.
+    cat >"$RB/systemctl" <<STUB
+#!/bin/sh
+printf '%s\n' "\$*" >>"$W/systemctl.calls"
+case "\$*" in
+    *'show -p LoadState'*) printf 'loaded\n'; exit 0 ;;
+    *'show -p ActiveState'*) printf 'activating\n'; exit 0 ;;
+    *'show -p SubState'*) printf 'auto-restart\n'; exit 0 ;;
+    *'start orca.service'*) exit 1 ;;
+    *is-active*) exit 3 ;;
+esac
+exit 0
+STUB
+    reader_do on
+    if ! stub_appears_within 20; then
+        ok "a unit that is restarting: the switch does not start a second reader beside it"
+    else
+        stub_pids | xargs -r kill -TERM 2>/dev/null
+        bad "a unit that is restarting: the switch does not start a second reader beside it" \
+            "it started orca directly while Restart=always was bringing the unit back"
     fi
 fi
 

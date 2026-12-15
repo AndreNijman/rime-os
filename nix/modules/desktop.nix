@@ -84,6 +84,43 @@ let
     exit 0
   '';
 
+  # orca.service's ExecCondition (services.orca below): GNOME, or a live session that asked through Rime's switch.
+  # rime-screen-reader records the asking session's logind id in RIME_SCREEN_READER. The user manager outlives a
+  # session (another login of the user, a re-login inside logind's UserStopDelaySec), so a bare "it was asked" in
+  # its environment would start a reader at the next login of any desktop.
+  orcaCondition = pkgs.writeShellScript "rime-orca-condition" ''
+    case ":''${XDG_CURRENT_DESKTOP:-}:" in *:GNOME:*) exit 0 ;; esac
+    s=''${RIME_SCREEN_READER:-}
+    if [ -z "$s" ]; then
+      echo "not GNOME, and Rime's switch did not ask for a reader: not starting"
+      exit 1
+    fi
+    state=$(${config.systemd.package}/bin/loginctl show-session "$s" -p State --value 2>/dev/null) || state=gone
+    case "$state" in
+      active|online) exit 0 ;;
+    esac
+    echo "the session that asked for a reader ($s) is $state: not starting"
+    exit 1
+  '';
+  # Started by rime-screen-reader beside the reader it asked for: when the asking session ends, the reader stops
+  # and the asking goes, so a session that comes after it (COSMIC, Plasma, with readers of their own) starts clean.
+  screenReaderSession = pkgs.writeShellScript "rime-screen-reader-session" ''
+    set -u
+    s=''${RIME_SCREEN_READER:-}
+    [ -n "$s" ] || exit 0
+    while :; do
+      state=$(${config.systemd.package}/bin/loginctl show-session "$s" -p State --value 2>/dev/null) || state=gone
+      case "$state" in active|online) sleep 2 ;; *) break ;; esac
+    done
+    systemctl=${config.systemd.package}/bin/systemctl
+    # Only if nothing asked again since: a newer session's asking is that session's.
+    if $systemctl --user show-environment | ${pkgs.gnugrep}/bin/grep -qxF "RIME_SCREEN_READER=$s"; then
+      $systemctl --user unset-environment RIME_SCREEN_READER
+      echo "session $s ($state) asked for the reader: stopping it"
+      $systemctl --user --no-block stop orca.service
+    fi
+  '';
+
   # The NixOS PATH, written so it can replace bootc's "/usr/local/bin:/usr/bin:/usr/local/sbin".
   nixosPathFor = home: user:
     "/run/wrappers/bin:${home}/.nix-profile/bin:/etc/profiles/per-user/${user}/bin"
@@ -711,17 +748,24 @@ in
       # ── Accessibility: Orca + the AT-SPI bus the greeter publishes on (Containerfile.core:1815) ──
       services.gnome.at-spi2-core.enable = true;
       services.orca.enable = true;
-      # Orca starts in GNOME, or where Rime's switch asked for it, and nowhere else. GNOME's settings daemon
-      # (gsd-a11y-settings, manage_orca) answers screen-reader-enabled=true at every GNOME start with StartUnit AND a
-      # persistent EnableUnitFilesWithFlags: links in ~/.config/systemd/user (orca.service and
+      # Orca starts in GNOME, or for a live session whose user asked through Rime's switch, and nowhere else.
+      # GNOME's settings daemon (gsd-a11y-settings, manage_orca) answers screen-reader-enabled=true at every GNOME
+      # start with StartUnit and, independently of it, a persistent EnableUnitFilesWithFlags (gnome-settings-systemd.c:
+      # two separate D-Bus calls; a failed enable is only a warning): links in ~/.config/systemd/user (orca.service and
       # graphical-session.target.wants/orca.service) that point into the store. orca.service is
       # WantedBy=graphical-session.target, so from then on every graphical session of that user started a reader:
       # Rime's Hyprland, and COSMIC, where cosmic-session runs its own orca and the two `orca --replace` replaced each
-      # other until the unit's restart limit. rime-screen-reader sets RIME_SCREEN_READER=1 in the user manager before
-      # it starts the unit. Anywhere else the unit is skipped. checks.desktops-screen-reader-{gnome,cosmic}.
+      # other until the unit's restart limit. A skipped unit is inactive with Result=exec-condition.
+      # checks.desktops-screen-reader-{gnome,cosmic}.
       systemd.user.services.orca = {
         overrideStrategy = "asDropin";
-        unitConfig.ConditionEnvironment = [ "|XDG_CURRENT_DESKTOP=GNOME" "|RIME_SCREEN_READER=1" ];
+        serviceConfig.ExecCondition = "${orcaCondition}";
+      };
+      systemd.user.services.rime-screen-reader-session = {
+        description = "Stop the screen reader Rime's switch started when the session that asked for it ends";
+        partOf = [ "orca.service" ];
+        after = [ "orca.service" ];
+        serviceConfig.ExecStart = screenReaderSession;
       };
       # The links that enable leaves behind, removed when the user manager starts: the one that replaces the
       # system's orca.service with one build of it (a garbage collection breaks it), a wants link to another Orca
