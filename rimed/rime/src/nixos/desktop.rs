@@ -58,6 +58,15 @@ pub fn waits_for_restart(cat: &Catalogue, sessions: &Result<Vec<SessionState>, S
     })
 }
 
+/// `waits_for_restart` for an update, where the catalogue may be missing: with no catalogue readable on either side
+/// nothing says which sessions are desktops, so the update waits. `sessions` is read only when there is a catalogue.
+pub fn waits_with(cat: Option<&Catalogue>, sessions: impl FnOnce() -> Result<Vec<SessionState>, String>) -> Option<String> {
+    match cat {
+        Some(c) => waits_for_restart(c, &sessions()),
+        None => Some("no catalogue could be read to tell which sessions are desktops".into()),
+    }
+}
+
 /// The catalogue a system was built with: `file` is its /etc/rime/catalogue.json. `Ok(None)`: it was built without
 /// one, so it carries no desktop.
 pub fn catalogue_of(file: &Path) -> Result<Option<Catalogue>, String> {
@@ -355,6 +364,19 @@ mod tests {
         std::fs::write(dir.join("bad.json"), "{").unwrap();
         assert!(catalogue_of(&dir.join("bad.json")).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_update_waits_when_no_catalogue_says_which_sessions_are_desktops() {
+        let c = cat();
+        let sess = |d: &str| SessionState { user: "alex".into(), uid: 1000, session_id: "2".into(), desktop: d.into(), locked: Some(false) };
+        // No catalogue on either side (both unreadable): held, and the sessions are not what decides it.
+        assert_eq!(waits_with(None, || Ok(vec![])).as_deref(),
+                   Some("no catalogue could be read to tell which sessions are desktops"));
+        // With a catalogue it is waits_for_restart: only a desktop session holds the update.
+        assert_eq!(waits_with(Some(&c), || Ok(vec![sess("hyprland")])), None);
+        assert_eq!(waits_with(Some(&c), || Ok(vec![sess("plasma")])).as_deref(), Some("alex's KDE Plasma session is open"));
+        assert!(waits_with(Some(&c), || Err("loginctl: no such file".into())).is_some());
     }
 
     #[test]

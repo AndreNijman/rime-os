@@ -409,7 +409,7 @@ fn check_says(waiting: &[String], release: &str, wanted: &str, up_to_date: Optio
 /// system carries while a GNOME, Plasma or COSMIC session is open (desktop::update_waits). Each system's desktops
 /// are its own catalogue's; a catalogue that cannot be read counts as a change.
 fn desktops_hold_back(target: &str) -> Option<String> {
-    use super::desktop::{carried, catalogue_of, desktop_change, update_waits, waits_for_restart};
+    use super::desktop::{carried, catalogue_of, desktop_change, update_waits, waits_with};
     let running = catalogue_of(Path::new(super::pkg::CATALOGUE));
     let next = catalogue_of(&Path::new(target).join("etc/rime/catalogue.json"));
     let change = match (&running, &next) {
@@ -418,8 +418,8 @@ fn desktops_hold_back(target: &str) -> Option<String> {
     };
     update_waits(change, || {
         // Whose sessions count: the desktops either system knows.
-        let cat = running.ok().flatten().or(next.ok().flatten())?;
-        waits_for_restart(&cat, &crate::live::sessions())
+        let cat = running.ok().flatten().or(next.ok().flatten());
+        waits_with(cat.as_ref(), crate::live::sessions)
     })
 }
 
