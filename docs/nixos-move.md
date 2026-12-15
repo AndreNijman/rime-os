@@ -317,12 +317,22 @@ in order:
    anything is downloaded;
 4. counts the download on top of the space `start` needs;
 5. downloads the five payload files from the registry anonymously into a btrfs
-   subvolume of its own (`/var/tmp/rime-nixos-move`), resuming an interrupted
-   download at the next `rime update`, and checks every file against the digest
-   the manifest names and the manifest against the gate's digest;
+   subvolume of its own (`/var/lib/rime/nixos-move/download`), resuming an
+   interrupted download at the next `rime update`, and checks every file
+   against the digest the manifest names and the manifest against the gate's
+   digest. The subvolume and the directory it is in must be real directories
+   only root can enter, or the move is refused (`download-unsafe`) and the
+   directory left for a person to look at; every file in it is opened without
+   following a link, and a new one is created exclusively. (Until 2026-12-16 it
+   was `/var/tmp/rime-nixos-move`, in a directory every user can write: another
+   user could make it first and plant a link that root then wrote through.);
 6. runs `rime-migrate check --payload …` again (the signature, and any refusal
    the download itself caused), then `rime-migrate start --payload … --yes`,
-   and deletes the download.
+   and deletes the download. The bridge opens each payload file once, without
+   following a link, refuses one that anyone but root can write
+   (`payload-not-root-owned`), and installs the store and the registration from
+   the same descriptor it hashed, so a file swapped after the check changes
+   nothing that is installed.
 
 `rime update` runs it after the §26 stop, the §27 signature gate and the
 rollout ramp, and not while the machine is being renamed from APEX, so a

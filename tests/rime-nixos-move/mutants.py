@@ -35,6 +35,19 @@ MUTANTS = [
     ("an on gate needs no serial",
      '    serial = data.get("serial", 0 if on is not True else None)',
      '    serial = data.get("serial", 0)'),
+    # H1 (2026-12-16): the download directory and its files cannot be prepared by another user
+    ("the download goes back to /var/tmp",
+     'DOWNLOAD = "/var/lib/rime/nixos-move/download"',
+     'DOWNLOAD = "/var/tmp/rime-nixos-move"'),
+    ("any existing download directory is used",
+     "    if not stat.S_ISDIR(st.st_mode) or st.st_uid != DOWNLOAD_OWNER or st.st_mode & 0o077:",
+     "    if False:"),
+    ("the part file is opened through a link",
+     "        fd = own_file(os.open(name, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dfd), name)",
+     "        fd = own_file(os.open(name, os.O_RDWR | os.O_CLOEXEC, dir_fd=dfd), name)"),
+    ("a finished file that is a link is trusted",
+     "    if not stat.S_ISREG(st.st_mode) or st.st_uid != DOWNLOAD_OWNER:\n        raise unsafe",
+     "    if False:\n        raise unsafe"),
 ]
 
 

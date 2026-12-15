@@ -56,6 +56,12 @@ let
     [ "containment-all-custom" "rime-bridge.py" ''s/    return hashlib.sha256(text.encode()).hexdigest()/    return hashlib.sha256(b"").hexdigest()/'' "H8: custom.cfg outside the block not compared" ]
     [ "backup-same-disk" "rime-bridge.py" ''s/elif b.get("disk") and b.get("disk") == root.get("disk"):/elif False:/'' "backup on the migrated disk" ]
     [ "rollback-keeps-kernels" "rime-bridge.py" ''s/if not had.get("rime") and os.path.isdir(kdir)/if False and os.path.isdir(kdir)/'' "H8 rollback leaves the hook's kernels on /boot" ]
+    # H1 (2026-12-16): the payload is installed from the descriptors verify_payload hashed, opened without following a
+    # link, and only from files root alone can write.
+    [ "payload-tar-by-path" "rime-bridge.py" ''s/        run(\["tar", "--zstd", "-xpf", "-", "-C", t\], capture=False, stdin=pf.fd(man\["store"\]\["file"\]))/        run(["tar", "--zstd", "-xpf", os.path.join(a.payload, man["store"]["file"]), "-C", t], capture=False)/'' "H1: the store re-read by path after it was verified" ]
+    [ "payload-reg-by-path" "rime-bridge.py" ''s/        chroot(t, f"{nix}\/bin\/nix-store", "--load-db", stdin=pf.fd(man\["registration"\]\["file"\]))/        chroot(t, f"{nix}\/bin\/nix-store", "--load-db", stdin=open(os.path.join(a.payload, man["registration"]["file"])))/'' "H1: the registration re-read by path" ]
+    [ "payload-follows-links" "rime-bridge.py" ''s/os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC/os.O_RDONLY | os.O_CLOEXEC/'' "H1: a payload file opened through a link" ]
+    [ "payload-any-owner" "rime-bridge.py" ''s/            elif st.st_uid != PAYLOAD_OWNER or st.st_mode \& 0o022:/            elif False:/'' "H1: a payload file another user can rewrite after the hash" ]
     # bridge2 (D2 completion): the LUKS-A layout, the boot table, grub.cfg shapes, the signed payload, the preview,
     # key-export and the repair-e archive.
     [ "boot-partition-refused" "rime-bridge.py" ''s/if b.get("fstype") not in BOOT_PART_FSTYPES or not b.get("uuid"):/if True:/'' "the installer's LUKS layout refused again" ]

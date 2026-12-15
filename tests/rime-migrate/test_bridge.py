@@ -30,6 +30,8 @@ def load():
 
 
 B = load()
+# Payload files must be root's (Payload, H1); the suite's own files are the uid that runs it.
+B.PAYLOAD_OWNER = os.getuid()
 GB = 10**9
 ROOT_UUID = "0b0b0b0b-0000-4000-8000-000000000001"
 RIME_ESP = "11111111-1111-4111-8111-111111111111"

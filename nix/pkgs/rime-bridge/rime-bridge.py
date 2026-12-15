@@ -1419,13 +1419,15 @@ def cmd_check(a):
         try:
             # --json is read by programs (rime-nixos-move): stdout carries the report and nothing else, so the
             # payload's own "signed by" line goes to stderr there.
-            with contextlib.redirect_stdout(sys.stderr if a.json else sys.stdout):
-                man = verify_payload(a.payload)
-            if a.explain and not a.disk:
-                rc, text = carry_preview(a.payload, man)
-                preview = {"rc": rc, "text": text}
-                if rc:
-                    refusals.append(("carry-refused", f"rime-hostlayer carry --plan exited {rc} (its report below)"))
+            with Payload(a.payload) as pf:
+                with contextlib.redirect_stdout(sys.stderr if a.json else sys.stdout):
+                    man = verify_payload(pf)
+                if a.explain and not a.disk:
+                    rc, text = carry_preview(pf, man)
+                    preview = {"rc": rc, "text": text}
+                    if rc:
+                        refusals.append(("carry-refused", f"rime-hostlayer carry --plan exited {rc} (its report "
+                                         "below)"))
         except Refused as e:
             refusals.append((e.name, str(e)))
     if a.json:
@@ -1950,30 +1952,109 @@ def wait_units(timeout=3600, poll=5):
             time.sleep(poll)
 
 
+# Who may own a payload file: root only. A file another user owns can be rewritten in place after it was hashed,
+# through any descriptor that user holds; one only root can write cannot. (Tests set the uid that runs them.)
+PAYLOAD_OWNER = 0
+
+
+class Payload:
+    """The payload's files, each opened ONCE (O_NOFOLLOW: never through a link) and read only through that descriptor
+    from then on: verify_payload hashes it, start extracts and loads from it (rewound), and nothing re-reads a payload
+    file by its path. A file swapped or renamed in the directory after it was verified changes nothing that is
+    installed (H1, 2026-12-16). Each file must be a regular file owned by PAYLOAD_OWNER and writable by nobody else."""
+
+    def __init__(self, path):
+        self.path = path
+        self.fds = {}
+
+    def fd(self, name):
+        """The descriptor of NAME (a file name in the payload directory, never a path), rewound to its start."""
+        if os.path.basename(name) != name or name in ("", ".", ".."):
+            raise Refused("payload-corrupt", f"{name!r} is not a file name in {self.path}")
+        if name not in self.fds:
+            p = os.path.join(self.path, name)
+            try:
+                fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+            except OSError as e:
+                raise Refused("payload-missing" if e.errno == errno.ENOENT else "payload-corrupt",
+                              f"{p}: {e.strerror}" + (" (a link: payload files are opened only as themselves)"
+                                                      if e.errno == errno.ELOOP else ""))
+            st = os.fstat(fd)
+            why = None
+            if not stat.S_ISREG(st.st_mode):
+                why = "is not a regular file"
+            elif st.st_uid != PAYLOAD_OWNER or st.st_mode & 0o022:
+                why = (f"is owned by uid {st.st_uid} with mode {stat.S_IMODE(st.st_mode):o}: a payload file must be "
+                       "root's and writable by nobody else (`sudo chown -R root: DIR; sudo chmod -R go-w DIR`)")
+            if why:
+                os.close(fd)
+                raise Refused("payload-not-root-owned" if "uid" in why else "payload-corrupt", f"{p} {why}")
+            os.set_blocking(fd, True)
+            self.fds[name] = fd
+        os.lseek(self.fds[name], 0, os.SEEK_SET)
+        return self.fds[name]
+
+    def read(self, name, limit=1 << 20):
+        fd, out = self.fd(name), b""
+        while len(out) <= limit:
+            b = os.read(fd, 1 << 16)
+            if not b:
+                return out
+            out += b
+        raise Refused("payload-corrupt", f"{os.path.join(self.path, name)} is larger than {limit} bytes")
+
+    def sha256(self, name):
+        fd, h = self.fd(name), hashlib.sha256()
+        for b in iter(lambda: os.read(fd, 1 << 20), b""):
+            h.update(b)
+        return h.hexdigest()
+
+    def fileobj(self, name):
+        """A file object over a duplicate of NAME's descriptor, at its start (close it when done)."""
+        return os.fdopen(os.dup(self.fd(name)), "rb")
+
+    def close(self):
+        for fd in self.fds.values():
+            os.close(fd)
+        self.fds.clear()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
 def verify_payload(payload, trusted=None):
     """The payload: manifest.json signed (PAYLOAD_SIG, by a key payload_keys() trusts), then every file it names by
-    sha256. Refused by name: payload-key-missing, payload-key-bad, payload-missing, payload-unsigned,
-    payload-key-untrusted, payload-signature-bad, payload-corrupt."""
+    sha256. PAYLOAD is a Payload (its descriptors are what start then installs from) or a directory (opened here and
+    closed again: check only). Refused by name: payload-key-missing, payload-key-bad, payload-missing,
+    payload-unsigned, payload-key-untrusted, payload-signature-bad, payload-corrupt, payload-not-root-owned."""
+    if not isinstance(payload, Payload):
+        with Payload(payload) as pf:
+            return verify_payload(pf, trusted)
     trusted = payload_keys() if trusted is None else trusted
-    mp = os.path.join(payload, "manifest.json")
+    raw = payload.read("manifest.json")
     try:
-        with open(mp, "rb") as f:
-            raw = f.read()
-    except OSError as e:
-        raise Refused("payload-missing", f"{mp}: {e.strerror}")
-    signer = verify_manifest_signature(raw, read(os.path.join(payload, PAYLOAD_SIG)), trusted)
+        sig = payload.read(PAYLOAD_SIG).decode("utf-8", "replace")
+    except Refused as e:
+        if e.name != "payload-missing":
+            raise
+        sig = None
+    signer = verify_manifest_signature(raw, sig, trusted)
     man = json.loads(raw)
     for key in ("store", "registration", "preview"):
         if key not in man:
             if key == "preview":
                 continue
             raise Refused("payload-corrupt", f"the manifest names no {key}")
-        p = os.path.join(payload, man[key]["file"])
-        if os.path.basename(man[key]["file"]) != man[key]["file"] or not os.path.isfile(p):
-            raise Refused("payload-corrupt", f"{key} file {man[key]['file']!r} is not a file in {payload}")
-        got = sha256_file(p)
+        name = man[key]["file"]
+        if not isinstance(name, str) or os.path.basename(name) != name:
+            raise Refused("payload-corrupt", f"{key} file {name!r} is not a file in {payload.path}")
+        got = payload.sha256(name)
         if got != man[key]["sha256"]:
-            raise Refused("payload-corrupt", f"{p}: sha256 {got}, manifest says {man[key]['sha256']}")
+            raise Refused("payload-corrupt", f"{os.path.join(payload.path, name)}: sha256 {got}, manifest says "
+                          f"{man[key]['sha256']}")
     if not re.fullmatch(r"/nix/store/[0-9a-z]{32}-[^/]+", man["toplevel"]) or not re.fullmatch(
             r"/nix/store/[0-9a-z]{32}-[^/]+", man["nix"]):
         raise Refused("payload-corrupt", "manifest toplevel/nix are not store paths")
@@ -2004,7 +2085,7 @@ def preview_extract(tar, dest):
             skipped.append(m.name)
             return None
 
-    with tarfile.open(tar) as tf:
+    with (tarfile.open(fileobj=tar) if hasattr(tar, "read") else tarfile.open(tar)) as tf:
         tf.extractall(dest, filter=keep)
     real = os.path.realpath(dest)
     for name in masks:
@@ -2072,7 +2153,11 @@ def carry_preview(payload, man, src="/", cmdline="/proc/cmdline"):
         raise Refused("payload-no-preview", "this payload carries no preview.tar, so the carry cannot be shown first")
     tmp = tempfile.mkdtemp(prefix="rime-migrate-preview-")
     try:
-        masks, skipped = preview_extract(os.path.join(payload, man["preview"]["file"]), tmp)
+        if isinstance(payload, Payload):
+            with payload.fileobj(man["preview"]["file"]) as tar:
+                masks, skipped = preview_extract(tar, tmp)
+        else:
+            masks, skipped = preview_extract(os.path.join(payload, man["preview"]["file"]), tmp)
         boot_from_build(os.path.join(tmp, "system"))
         note = (f"preview: {len(masks)} unit mask(s) kept as links to /dev/null"
                 + (f", {len(skipped)} special file(s) left out: {', '.join(skipped[:5])}" if skipped else "") + "\n")
@@ -2319,10 +2404,12 @@ def cmd_start(a):
     if refusals:
         sys.stdout.write(report(facts, c, refusals, notes, True))
         return EXIT_REFUSED
-    man = verify_payload(a.payload)
+    # Every payload file is opened once here and installed from that descriptor (Payload): closed with the process.
+    pf = Payload(a.payload)
+    man = verify_payload(pf)
     # The left-behind report comes first, always (D2): a payload with no preview.tar is refused by name
     # (payload-no-preview, raised by carry_preview) instead of starting without showing what stays behind.
-    rc, text = carry_preview(a.payload, man)
+    rc, text = carry_preview(pf, man)
     sys.stdout.write("the /etc carry (preview; the real one runs below):\n"
                      + "".join(f"  | {ln}\n" for ln in text.splitlines()))
     if rc:
@@ -2396,7 +2483,8 @@ def cmd_start(a):
         os.makedirs(os.path.join(t, "boot"), exist_ok=True)
         mount("--bind", os.path.join(top, "boot") if facts["boot"]["kind"] == "top-level-dir" else "/boot",
               os.path.join(t, "boot"))
-        run(["tar", "--zstd", "-xpf", os.path.join(a.payload, man["store"]["file"]), "-C", t], capture=False)
+        # from the descriptor verify_payload hashed, never the path again (H1)
+        run(["tar", "--zstd", "-xpf", "-", "-C", t], capture=False, stdin=pf.fd(man["store"]["file"]))
         for d in ("dev", "proc", "sys", "run", "etc", "tmp", "var/lib/rime", "run/rime-src"):
             os.makedirs(os.path.join(t, d), exist_ok=True)
         os.chmod(os.path.join(t, "tmp"), 0o1777)
@@ -2407,8 +2495,7 @@ def cmd_start(a):
         mount("--rbind", "/sys", os.path.join(t, "sys"))
         mount("-t", "tmpfs", "-o", "mode=0755", "tmpfs", os.path.join(t, "run"))
         nix = man["nix"]
-        with open(os.path.join(a.payload, man["registration"]["file"])) as reg:
-            chroot(t, f"{nix}/bin/nix-store", "--load-db", stdin=reg)
+        chroot(t, f"{nix}/bin/nix-store", "--load-db", stdin=pf.fd(man["registration"]["file"]))
         chroot(t, f"{nix}/bin/nix-store", "--verify", "--check-contents")
         chroot(t, f"{nix}/bin/nix-env", "-p", "/nix/var/nix/profiles/system", "--set", man["toplevel"])
         installed_boot_from_build(t, man["toplevel"])

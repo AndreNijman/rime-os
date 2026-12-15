@@ -44,8 +44,11 @@ What `run` does when the gate is on, in this order, and why it stops where it st
   3. `rime-migrate check --json` (no payload yet): every refusal by name BEFORE 4+ GB are downloaded.
   4. Space: the download is counted on top of what `start` needs (the bridge's own space plan).
   5. The download, from the registry the payload reference names, into its own btrfs subvolume
-     (/var/tmp/rime-nixos-move): the read-only snapshot `start` takes of the old system does not hold a nested
-     subvolume's files, so the download is not kept on disk until `rime migrate finish`. Each blob is fetched with
+     (/var/lib/rime/nixos-move/download, inside root's 0700 directory: never a world-writable one such as /var/tmp,
+     where another user could make the directory first and plant links in it): the read-only snapshot `start` takes
+     of the old system does not hold a nested subvolume's files, so the download is not kept on disk until
+     `rime migrate finish`. The directory is refused unless it, and the one it is in, are real directories root
+     alone can enter; every file in it is opened without following a link, and a new one is created exclusively. Each blob is fetched with
      HTTP Range requests: an interrupted download carries on where it stopped, at the next `rime update`. Every
      blob is checked against the digest the manifest names, and the manifest against the digest in the gate.
   6. `rime-migrate start --payload DIR --yes`: the bridge checks the payload's signature itself (the image's
@@ -56,6 +59,7 @@ Exit codes (rime update reads them): 0 the move was installed (restart to finish
 or deferred (the bootc update goes ahead), 4 failed (the bootc update goes ahead), 2 usage.
 """
 import datetime
+import errno
 import hashlib
 import hmac
 from http.client import HTTPException
@@ -63,6 +67,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -79,7 +84,9 @@ MACHINE_RE = re.compile(r"^[0-9a-f]{32}$")
 BRIDGE = "/usr/libexec/rime-migrate"
 START_RECORD = "/var/lib/rime/nixos-bridge/state.json"
 ATTEMPT_DIR = "/var/lib/rime/nixos-move"
-DOWNLOAD = "/var/tmp/rime-nixos-move"
+DOWNLOAD = "/var/lib/rime/nixos-move/download"
+# Who must own the download and the directory it is in: root. (Tests set the uid that runs them.)
+DOWNLOAD_OWNER = 0
 POWER_SUPPLY = "/sys/class/power_supply"
 EXIT_MOVED, EXIT_USAGE, EXIT_REFUSED, EXIT_FAILED, EXIT_OFF = 0, 2, 3, 4, 10
 # The files a payload holds (nix/pkgs/rime-bridge/payload-build.sh, payload-sign.sh); anything else is refused.
@@ -537,35 +544,44 @@ class Registry:
         return files
 
     def blob(self, f, dest_dir, progress=say):
-        """Fetch one blob into dest_dir/<title>, resuming a .part file. Returns bytes downloaded now."""
-        final = os.path.join(dest_dir, f["title"])
+        """Fetch one blob into dest_dir/<title>, resuming a .part file. Returns bytes downloaded now. Every file is
+        reached through the directory's descriptor and opened without following a link (H1)."""
+        dfd = os.open(dest_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            return self._blob(f, dfd, progress)
+        finally:
+            os.close(dfd)
+
+    def _blob(self, f, dfd, progress):
+        final = f["title"]
         part = final + ".part"
-        if os.path.exists(final) and os.path.getsize(final) == f["size"] and sha256_of(final) == f["digest"]:
+        if own_size(final, dfd) == f["size"] and sha256_at(final, dfd) == f["digest"]:
             return 0
         got = 0
         for attempt in range(1, TRIES + 1):
-            have = os.path.getsize(part) if os.path.exists(part) else 0
+            have = own_size(part, dfd) or 0
             if have > f["size"]:
-                os.unlink(part)
+                os.unlink(part, dir_fd=dfd)
                 have = 0
             if have < f["size"]:
                 try:
-                    got += self._fetch(f, part, have, progress)
+                    got += self._fetch(f, dfd, part, have, progress)
                 except (OSError, HTTPException) as e:
                     if attempt == TRIES:
                         raise Stop("download-interrupted", f"{f['title']}: {e}; the next `sudo rime update` "
                                    "carries on from here")
                     time.sleep(min(30, 2 ** attempt))
                     continue
-            if os.path.getsize(part) == f["size"]:
-                if sha256_of(part) != f["digest"]:
-                    os.unlink(part)
+            if own_size(part, dfd) == f["size"]:
+                if sha256_at(part, dfd) != f["digest"]:
+                    os.unlink(part, dir_fd=dfd)
                     raise Stop("payload-corrupt", f"{f['title']} does not match its digest; it was removed")
-                os.rename(part, final)
+                os.rename(part, final, src_dir_fd=dfd, dst_dir_fd=dfd)
+                os.fsync(dfd)
                 return got
         raise Stop("download-interrupted", f"{f['title']}: incomplete after {TRIES} tries")
 
-    def _fetch(self, f, part, have, progress):
+    def _fetch(self, f, dfd, part, have, progress):
         url = f"{self.base}/blobs/{f['digest']}"
         status, hdrs, resp = self.get(url)
         if status in (301, 302, 303, 307, 308):
@@ -587,7 +603,7 @@ class Registry:
         elif status != 200:
             raise OSError(f"HTTP {status} for {f['title']}")
         got, last = 0, time.monotonic()
-        with open(part, "r+b" if have else "wb") as out:
+        with open_part(part, dfd) as out:
             out.seek(have)
             out.truncate()
             while True:
@@ -606,24 +622,83 @@ class Registry:
         return got
 
 
-def sha256_of(path):
+def unsafe(text):
+    return Stop("download-unsafe", f"{text}; nothing was downloaded or changed there. A person must look at it: "
+                "the move does not use or remove it")
+
+
+def own_file(fd, name):
+    """FD's file is a regular file of DOWNLOAD_OWNER with one link: else download-unsafe (the descriptor is closed)."""
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != DOWNLOAD_OWNER or st.st_nlink != 1:
+        os.close(fd)
+        raise unsafe(f"{name} in {DOWNLOAD} is not a regular file of root's with one link")
+    return fd
+
+
+def own_size(name, dfd):
+    """NAME's size in the directory DFD, None when it does not exist; anything but a regular file (a link) refuses."""
+    try:
+        st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != DOWNLOAD_OWNER:
+        raise unsafe(f"{name} in {DOWNLOAD} is not a regular file of root's")
+    return st.st_size
+
+
+def sha256_at(name, dfd):
+    fd = own_file(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dfd), name)
     h = hashlib.sha256()
-    with open(path, "rb") as f:
+    with os.fdopen(fd, "rb") as f:
         for chunk in iter(lambda: f.read(CHUNK), b""):
             h.update(chunk)
     return "sha256:" + h.hexdigest()
 
 
+def open_part(name, dfd):
+    """The .part file for writing: the existing one (never through a link, root's, one link) or a new one made
+    exclusively (O_EXCL: nothing already there is ever opened in its place)."""
+    try:
+        fd = own_file(os.open(name, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dfd), name)
+    except FileNotFoundError:
+        fd = os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=dfd)
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            raise unsafe(f"{name} in {DOWNLOAD} is a link")
+        raise
+    return os.fdopen(fd, "r+b")
+
+
+def private_dir(path):
+    """PATH is a real directory (not a link) owned by DOWNLOAD_OWNER that nobody else can enter or write, or
+    download-unsafe."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != DOWNLOAD_OWNER or st.st_mode & 0o077:
+        kind = "a link" if stat.S_ISLNK(st.st_mode) else (
+            f"owned by uid {st.st_uid}, mode {stat.S_IMODE(st.st_mode):o}" if stat.S_ISDIR(st.st_mode) else
+            "not a directory")
+        raise unsafe(f"{path} is {kind}, not a directory only root can enter")
+    return True
+
+
 def make_download_dir():
-    """The download's own btrfs subvolume (see the module docstring); a directory when it exists already."""
-    if os.path.isdir(DOWNLOAD):
+    """The download's own btrfs subvolume (see the module docstring), inside ATTEMPT_DIR. Both must be directories
+    only root can enter: one that already exists and is anything else is refused, never used or removed (H1)."""
+    if not private_dir(ATTEMPT_DIR):
+        os.makedirs(ATTEMPT_DIR, mode=0o700, exist_ok=True)
+        private_dir(ATTEMPT_DIR)
+    if private_dir(DOWNLOAD):
         return
-    os.makedirs(os.path.dirname(DOWNLOAD), exist_ok=True)
     r = subprocess.run(["btrfs", "subvolume", "create", DOWNLOAD], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                        text=True)
     if r.returncode != 0:
         raise Stop("download-space", f"could not make {DOWNLOAD}: {r.stderr.strip()}")
-    os.chmod(DOWNLOAD, 0o700)
+    os.chmod(DOWNLOAD, 0o700, follow_symlinks=False)
+    private_dir(DOWNLOAD)
 
 
 def remove_download_dir():
@@ -646,6 +721,9 @@ def explain_refusal(name):
     if name == "origin-not-published":
         return ("this computer follows a local or digest-pinned image, so the automatic move leaves it alone; move it "
                 "by hand when you are ready (`sudo rime migrate check --explain`)")
+    if name == "download-unsafe":
+        return ("something other than this program made the download directory or a file in it; look at it as root, "
+                "remove it, and run the update again")
     if name == "bootc-unanswered":
         return "run the update again when the computer is online; bootc has to answer before the move runs"
     if name == "download-interrupted":
@@ -823,9 +901,10 @@ def cmd_run():
         except OSError as e:
             raise Stop("payload-unreachable", f"the payload could not be reached ({e})")
         total = sum(f["size"] for f in files)
-        have = sum(os.path.getsize(os.path.join(DOWNLOAD, f["title"]) + sfx)
+        have = sum(os.lstat(os.path.join(DOWNLOAD, f["title"]) + sfx).st_size
                    for f in files for sfx in ("", ".part")
-                   if os.path.exists(os.path.join(DOWNLOAD, f["title"]) + sfx))
+                   if os.path.isfile(os.path.join(DOWNLOAD, f["title"]) + sfx)
+                   and not os.path.islink(os.path.join(DOWNLOAD, f["title"]) + sfx))
         short = space_after_download(space, max(0, total - have))
         if short:
             raise Stop("download-space", short)

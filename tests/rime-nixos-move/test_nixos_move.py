@@ -158,7 +158,8 @@ class Base(unittest.TestCase):
         m.GATE = os.path.join(t, "usr/share/rime-os/nixos-move.json")
         m.START_RECORD = os.path.join(t, "var/lib/rime/nixos-bridge/state.json")
         m.ATTEMPT_DIR = os.path.join(t, "var/lib/rime/nixos-move")
-        m.DOWNLOAD = os.path.join(t, "var/tmp/rime-nixos-move")
+        m.DOWNLOAD = os.path.join(m.ATTEMPT_DIR, "download")
+        m.DOWNLOAD_OWNER = os.getuid()
         m.POWER_SUPPLY = os.path.join(t, "sys/class/power_supply")
         m.MACHINE_ID = os.path.join(t, "etc/machine-id")   # absent unless a test writes it: never this host's
         m.BRIDGE = os.path.join(t, "bridge")
@@ -166,6 +167,7 @@ class Base(unittest.TestCase):
         m.time.sleep = lambda s: None
         m.is_root = lambda: True
         self.real_bootc_newer = m.bootc_newer
+        self.real_make_download_dir = m.make_download_dir
         m.bootc_newer = lambda: None
         self.made = []
 
@@ -533,6 +535,111 @@ class OneMachineFirst(Base):
         self.assertEqual(out.getvalue().strip(), self.m.move_machine_id())
 
 
+class DownloadDir(Base):
+    """H1 (2026-12-16): the download lived in a world-writable directory (/var/tmp), where any user could make it
+    first and plant a link that root then wrote through or a file swapped after the digest check. It is now inside
+    root's 0700 directory, refused unless both are directories only root can enter, and every file in it is opened
+    without following a link."""
+
+    def setUp(self):
+        super().setUp()
+        d = os.path.join(self.t, "bin")
+        os.makedirs(d)
+        with open(os.path.join(d, "btrfs"), "w") as f:   # `btrfs subvolume create DIR`, as a directory
+            f.write('#!/bin/sh\n[ "$1 $2" = "subvolume create" ] && mkdir "$3"\n')
+        os.chmod(os.path.join(d, "btrfs"), 0o755)
+        self.path = os.environ["PATH"]
+        os.environ["PATH"] = d + ":" + self.path
+        self.m.make_download_dir = self.real_make_download_dir
+        self.gate()
+
+    def tearDown(self):
+        os.environ["PATH"] = self.path
+        super().tearDown()
+
+    def test_the_product_downloads_under_root_only_directory(self):
+        prod = load()
+        self.assertEqual(prod.DOWNLOAD, "/var/lib/rime/nixos-move/download")
+        self.assertEqual(os.path.dirname(prod.DOWNLOAD), prod.ATTEMPT_DIR)
+        self.assertEqual(prod.DOWNLOAD_OWNER, 0)
+        self.assertNotIn("/var/tmp", prod.DOWNLOAD)
+
+    def test_a_clean_machine_makes_both_private_and_moves(self):
+        self.assertEqual(self.run_move(), self.m.EXIT_MOVED, self.out)
+        self.assertEqual(stat.S_IMODE(os.lstat(self.m.ATTEMPT_DIR).st_mode), 0o700)
+
+    def refused(self):
+        self.assertEqual(self.run_move(), self.m.EXIT_REFUSED, self.out)
+        self.assertIn("REFUSED [download-unsafe]", self.out)
+        self.assertNotIn("start", [c[0] for c in self.bridge_calls()])
+
+    def test_a_pre_created_download_directory_is_refused(self):
+        os.makedirs(self.m.ATTEMPT_DIR, mode=0o700)
+        os.chmod(self.m.ATTEMPT_DIR, 0o700)
+        os.makedirs(self.m.DOWNLOAD)
+        os.chmod(self.m.DOWNLOAD, 0o777)             # someone else's, open to everyone
+        self.refused()
+        self.assertTrue(os.path.isdir(self.m.DOWNLOAD), "never removed: a person looks at it")
+
+    def test_an_open_parent_is_refused(self):
+        os.makedirs(self.m.ATTEMPT_DIR)
+        os.chmod(self.m.ATTEMPT_DIR, 0o1777)
+        self.refused()
+        self.assertFalse(os.path.exists(self.m.DOWNLOAD))
+
+    def test_a_download_directory_that_is_a_link_is_refused(self):
+        os.makedirs(self.m.ATTEMPT_DIR, mode=0o700)
+        os.chmod(self.m.ATTEMPT_DIR, 0o700)
+        elsewhere = os.path.join(self.t, "elsewhere")
+        os.makedirs(elsewhere, mode=0o700)
+        os.symlink(elsewhere, self.m.DOWNLOAD)
+        self.refused()
+        self.assertEqual(os.listdir(elsewhere), [])
+
+    def test_a_part_file_that_is_a_link_is_never_written_through(self):
+        os.makedirs(self.m.DOWNLOAD, mode=0o700)
+        for d in (self.m.ATTEMPT_DIR, self.m.DOWNLOAD):
+            os.chmod(d, 0o700)
+        victim = os.path.join(self.t, "etc-shadow")
+        with open(victim, "w") as f:
+            f.write("root:x:1::::::\n")
+        os.symlink(victim, os.path.join(self.m.DOWNLOAD, "store.tar.zst.part"))
+        self.refused()
+        with open(victim) as f:
+            self.assertEqual(f.read(), "root:x:1::::::\n")
+
+    def test_open_part_never_follows_a_link(self):
+        # the second line of defence, should a link appear between the size check and the open
+        d = os.path.join(self.t, "dl")
+        os.makedirs(d, mode=0o700)
+        victim = os.path.join(self.t, "victim")
+        with open(victim, "w") as f:
+            f.write("keep\n")
+        os.symlink(victim, os.path.join(d, "x.part"))
+        dfd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            with self.assertRaises(self.m.Stop) as cm:
+                self.m.open_part("x.part", dfd)
+            self.assertEqual(cm.exception.name, "download-unsafe")
+            with self.m.open_part("new.part", dfd) as f:   # a new one is made exclusively, mode 0600
+                f.write(b"x")
+            self.assertEqual(stat.S_IMODE(os.stat(os.path.join(d, "new.part")).st_mode), 0o600)
+        finally:
+            os.close(dfd)
+        with open(victim) as f:
+            self.assertEqual(f.read(), "keep\n")
+
+    def test_a_finished_file_that_is_a_link_is_refused(self):
+        os.makedirs(self.m.DOWNLOAD, mode=0o700)
+        for d in (self.m.ATTEMPT_DIR, self.m.DOWNLOAD):
+            os.chmod(d, 0o700)
+        real = os.path.join(self.t, "store")
+        with open(real, "wb") as f:
+            f.write(FILES["store.tar.zst"])
+        os.symlink(real, os.path.join(self.m.DOWNLOAD, "store.tar.zst"))
+        self.refused()
+
+
 class Bootc(Base):
     def fake_bootc(self, status, check_rc=0):
         d = os.path.join(self.t, "bin")
@@ -730,7 +837,7 @@ class Download(Base):
         self.gate()
         self.assertEqual(self.run_move(), self.m.EXIT_REFUSED)
         self.assertIn("unexpected file", self.out)
-        self.assertFalse(os.path.exists(os.path.join(self.t, "var/tmp/etc/passwd")))
+        self.assertFalse(os.path.exists(os.path.join(self.m.ATTEMPT_DIR, "etc/passwd")))
 
     def test_an_interrupted_download_resumes_where_it_stopped(self):
         self.gate()

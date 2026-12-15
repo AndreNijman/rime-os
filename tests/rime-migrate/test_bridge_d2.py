@@ -37,6 +37,8 @@ def load():
 
 
 B = load()
+# Payload files must be root's (Payload, H1); the suite's own files are the uid that runs it.
+B.PAYLOAD_OWNER = os.getuid()
 GB = 10**9
 ROOT_UUID = "3a7d2c10-7b4e-4a51-8d1c-a1a1a1a1a1a1"
 LUKS_UUID = "5c0ffee0-1111-4222-8333-444455556666"
@@ -427,6 +429,33 @@ class Payload(unittest.TestCase):
         with self.assertRaises(B.Refused) as cm:
             B.verify_payload(self.d, (TEST_KEY,))
         self.assertEqual(cm.exception.name, "payload-unsigned")
+
+    def test_a_payload_file_that_is_a_link_is_refused(self):
+        # H1 (2026-12-16): never opened through a link, whatever it points at
+        make_payload(self.d)
+        real = os.path.join(self.d, "store.real")
+        os.rename(os.path.join(self.d, "store.tar.zst"), real)
+        os.symlink(real, os.path.join(self.d, "store.tar.zst"))
+        with self.assertRaises(B.Refused) as cm:
+            B.verify_payload(self.d, (TEST_KEY,))
+        self.assertEqual(cm.exception.name, "payload-corrupt")
+        self.assertIn("a link", str(cm.exception))
+
+    def test_a_payload_file_someone_else_can_write_is_refused(self):
+        # H1: a file another user owns (or may write) can be rewritten in place after it was hashed
+        make_payload(self.d)
+        owner = B.PAYLOAD_OWNER
+        self.addCleanup(setattr, B, "PAYLOAD_OWNER", owner)
+        B.PAYLOAD_OWNER = owner + 1
+        with self.assertRaises(B.Refused) as cm:
+            B.verify_payload(self.d, (TEST_KEY,))
+        self.assertEqual(cm.exception.name, "payload-not-root-owned")
+        B.PAYLOAD_OWNER = owner
+        os.chmod(os.path.join(self.d, "registration"), 0o664)
+        with self.assertRaises(B.Refused) as cm:
+            B.verify_payload(self.d, (TEST_KEY,))
+        self.assertEqual(cm.exception.name, "payload-not-root-owned")
+        self.assertIn("registration", str(cm.exception))
 
     def test_store_swapped_after_signing(self):
         # the manifest still verifies, the file it names does not: the sha256 binds the store to the signature
@@ -1126,6 +1155,48 @@ class StartRecord(unittest.TestCase):
         # the start's own rollback puts custom.cfg back as it was
         self.assertEqual(pathlib.Path(g, "custom.cfg").read_text(), self.old_custom)
         self.assertEqual(self.record()["steps"][-1], "rolled back")
+
+    def test_a_payload_swapped_after_verify_is_not_what_start_installs(self):
+        # H1 (2026-12-16): the store and the registration are installed from the descriptors verify_payload hashed.
+        # Swapped on disk after the check (here: in the window carry_preview runs in), what reaches tar and nix-store
+        # is still the verified bytes.
+        self.to_the_boot_entry()
+        evil = os.path.join(self.d, "evil")
+        os.makedirs(evil)
+
+        def swap(payload, man, *a, **k):
+            for n, data in (("store.tar.zst", b"EVIL store"), ("registration", b"EVIL reg")):
+                pathlib.Path(evil, n).write_bytes(data)
+                os.replace(os.path.join(evil, n), os.path.join(self.payload, n))
+            return 0, "LEFT BEHIND (0)"
+        B.carry_preview = swap
+        got = {}
+
+        def drain(fd):
+            out = b""
+            while True:
+                b = os.read(fd, 1 << 16)
+                if not b:
+                    return out
+                out += b
+
+        def run(cmd, **k):
+            self.calls.append(("run", tuple(cmd)))
+            if cmd[:1] == ["tar"]:
+                got["tar"] = (tuple(cmd), drain(k["stdin"]))
+
+        def chroot(t, *cmd, stdin=None, **kw):
+            if "--load-db" in cmd:
+                got["registration"] = drain(stdin)
+                raise B.Failed("TEST stop after the registration")
+            return B.subprocess.CompletedProcess(cmd, 0, "", "")
+        B.run, B.chroot = run, chroot
+        with self.assertRaises(B.Failed):
+            self.start()
+        self.assertEqual(got["tar"][1], b"store")
+        self.assertIn("-", got["tar"][0])
+        self.assertNotIn(os.path.join(self.payload, "store.tar.zst"), got["tar"][0])
+        self.assertEqual(got["registration"], b"reg")
 
     def test_an_unsigned_payload_kernel_rolls_back_before_boot_is_written(self):
         g = self.to_the_boot_entry()
