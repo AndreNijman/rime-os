@@ -2409,6 +2409,16 @@ jobs:
       #       Moved here rather than in the base job, which no longer waits
       #       for `rust`: a floating name moves only once the whole build has
       #       passed.
+      #
+      # ── Each phase at once, the phases in order ──
+      # Every copy here is a manifest write of a digest whose blobs are already
+      # in the repository, but skopeo HEADs all 129 of them first, so each one
+      # took 4-5 s and the 21 of them ran one after another (1.1-1.8 min on
+      # main, 2026-12-14..15). Within a phase the writes are independent and
+      # now run together; `each` waits for every one and fails the step if any
+      # failed. The order BETWEEN phases is the one that protects the fleet and
+      # is unchanged: per-SHA names, then platform and build-tier names, then
+      # the plan, then the names installed machines track, then edge.
       - name: Promote to every published tag
         if: ${{ steps.push.outputs.digest != '' }}
         env:
@@ -2423,15 +2433,23 @@ jobs:
             skopeo copy --retry-times 3 --src-creds "$creds" --dest-creds "$creds" \
               "docker://$IMAGE@$digest" "docker://$IMAGE:$1"
           }
+          each() {   # each <function> <name>...: all at once; fails if any failed
+            local fn="$1" p rc=0 pids=()
+            shift
+            for n in "$@"; do "$fn" "$n" & pids+=("$!"); done
+            for p in "${pids[@]}"; do wait "$p" || rc=1; done
+            [ "$rc" = 0 ] || echo "::error::a write in this phase failed; later phases were not started"
+            return "$rc"
+          }
           # `apex` is the tag machines installed before the rebrand track, and (rime-rename: keep)
           # `rime` an alias for the same digest. Both, always.
           FLAVORS="apex rime daily gaming-mesa gaming-nvidia"  # rime-rename: keep (apex is a tag machines track)
           # Per-SHA names first. Nothing tracks these, so they are written from
           # any ref: they are what makes a non-main build a real, complete,
           # inspectable build rather than a dry run.
-          for f in $FLAVORS; do
-            promote "$f-${{ github.sha }}"
-          done
+          per_sha=()
+          for f in $FLAVORS; do per_sha+=("$f-${{ github.sha }}"); done
+          each promote "${per_sha[@]}"
           if [ "${PUBLISH:-false}" != "true" ]; then
             echo "not publishing from ${GITHUB_REF:-unknown}: per-SHA tags written;"
             echo "  :apex :rime :daily :gaming-mesa :gaming-nvidia :platform-* :edge :base NOT moved."  # rime-rename: keep
@@ -2441,10 +2459,9 @@ jobs:
           # The floating names, and the ones installed machines actually track
           # are moved LAST, so any earlier registry failure leaves the fleet on
           # the previous signed release rather than half-migrated.
-          for f in $FLAVORS; do
-            promote "platform-$f-${{ github.sha }}"
-            promote "platform-$f"
-          done
+          platform=()
+          for f in $FLAVORS; do platform+=("platform-$f-${{ github.sha }}" "platform-$f"); done
+          each promote "${platform[@]}"
           [[ "$BASE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] \
             || { echo "::error::no base digest from the base job ('$BASE_DIGEST'); :$TAG_BASE not moved"; exit 1; }
           skopeo copy --retry-times 3 --src-creds "$creds" --dest-creds "$creds" \
@@ -2453,9 +2470,8 @@ jobs:
           # still finds the plan of whatever :rime resolves to by its rev.
           skopeo copy --retry-times 3 --src-creds "$creds" --dest-creds "$creds" \
             "docker://$IMAGE:rechunk-plan-${{ github.sha }}" "docker://$IMAGE:rechunk-plan"
-          for f in $FLAVORS; do
-            promote "$f"
-          done
+          # shellcheck disable=SC2086  # FLAVORS is a word list on purpose
+          each promote $FLAVORS
           # §26. `edge` is a NAME for what those four already are: every
           # successful build of main, as soon as it is published. It is moved
           # here, with them, because a channel that lagged its own definition
@@ -2474,6 +2490,10 @@ jobs:
       # registry is the only thing that proves a machine tracking `:gaming-mesa`
       # will actually receive this build; the promotion step succeeding only
       # proves skopeo exited zero.
+      #
+      # The reads run at once (each is a 3-4 s registry round trip, and there
+      # were eleven in a row); every result is then judged in order, and any
+      # tag that is missing or elsewhere fails the step.
       - name: Assert every published tag resolves to this digest
         if: ${{ steps.push.outputs.digest != '' }}
         env:
@@ -2497,8 +2517,14 @@ jobs:
           else
             TAGS="apex-${{ github.sha }} rime-${{ github.sha }} daily-${{ github.sha }}"  # rime-rename: keep
           fi
+          r="$RUNNER_TEMP/readback"; rm -rf "$r"; mkdir -p "$r"
           for t in $TAGS; do
-            got="$(skopeo inspect --creds "$creds" --format '{{.Digest}}' "docker://$IMAGE:$t" 2>/dev/null || echo MISSING)"
+            ( skopeo inspect --creds "$creds" --format '{{.Digest}}' "docker://$IMAGE:$t" 2>/dev/null \
+                || echo MISSING ) > "$r/$t" &
+          done
+          wait
+          for t in $TAGS; do
+            got="$(cat "$r/$t" 2>/dev/null || true)"; got="${got:-MISSING}"
             if [ "$got" = "$want" ]; then
               echo "  ok   :$t -> $got"
             else
@@ -2586,22 +2612,36 @@ jobs:
               --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
           fi
 
-          # The same names the new image carries, the tracked ones last.
+          # The same names the new image carries, the tracked ones last. Each
+          # phase's copies run at once (the blobs are already in this
+          # repository after the first copy, so each is a manifest write behind
+          # 129 HEADs); the tracked phase starts only once every untracked
+          # copy succeeded, as the promotion step does for the new name.
+          each() {   # each <function> <name>...: all at once; fails if any failed
+            local fn="$1" p rc=0 pids=()
+            shift
+            for n in "$@"; do "$fn" "$n" & pids+=("$!"); done
+            for p in "${pids[@]}"; do wait "$p" || rc=1; done
+            [ "$rc" = 0 ] || echo "::error::a copy to $OLD_IMAGE failed; later phases were not started"
+            return "$rc"
+          }
           FLAVORS="apex rime daily gaming-mesa gaming-nvidia"  # rime-rename: keep (apex is a tag machines track)
+          untracked=()
           for f in $FLAVORS; do
-            copy_to "$f-${{ github.sha }}"
-            copy_to "platform-$f-${{ github.sha }}"
-            copy_to "platform-$f"
+            untracked+=("$f-${{ github.sha }}" "platform-$f-${{ github.sha }}" "platform-$f")
           done
-          for f in $FLAVORS edge; do
-            copy_to "$f"
-          done
+          each copy_to "${untracked[@]}"
+          # shellcheck disable=SC2086  # FLAVORS is a word list on purpose
+          each copy_to $FLAVORS edge
 
           fail=0
           TAGS="$FLAVORS edge"
           for f in $FLAVORS; do TAGS="$TAGS platform-$f"; done
+          r="$RUNNER_TEMP/readback-old"; rm -rf "$r"; mkdir -p "$r"
+          for t in $TAGS; do resolves "$t" > "$r/$t" & done
+          wait
           for t in $TAGS; do
-            got="$(resolves "$t")"
+            got="$(cat "$r/$t" 2>/dev/null || true)"; got="${got:-MISSING}"
             if [ "$got" = "$digest" ]; then
               echo "  ok   $OLD_IMAGE:$t -> $got"
             else
