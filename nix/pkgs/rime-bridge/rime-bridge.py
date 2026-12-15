@@ -415,22 +415,28 @@ def nvram_facts():
 
 
 class Mounts:
-    """Read-only mounts in a private directory, undone in reverse order."""
+    """Mounts in a private directory, read-only unless mount() is asked otherwise, undone in reverse order."""
 
     def __init__(self):
         self.base = tempfile.mkdtemp(prefix="rime-migrate-")
         self.stack = []
+        self.error = ""
 
     def ro(self, dev, fstype, extra=""):
-        d = os.path.join(self.base, str(len(self.stack)))
-        os.mkdir(d)
         opts = {"btrfs": "ro,rescue=nologreplay", "ext4": "ro,noload", "xfs": "ro,norecovery",
                 "vfat": "ro"}.get(fstype, "ro")
         if extra:
             opts += "," + extra
+        return self.mount(dev, fstype, opts)
+
+    def mount(self, dev, fstype, opts):
+        """DEV mounted with OPTS in a private directory, or None (the reason in self.error)."""
+        d = os.path.join(self.base, str(len(self.stack)))
+        os.mkdir(d)
         r = run(["mount", "-t", fstype, "-o", opts, dev, d], check=False)
         if r.returncode != 0:
             os.rmdir(d)
+            self.error = " ".join(((r.stderr or "") + " " + (r.stdout or "")).split()) or f"exit {r.returncode}"
             return None
         self.stack.append(d)
         return d
@@ -2874,12 +2880,35 @@ def loader_esp():
     return None
 
 
+# A read-only mount of the ESP fails while another mount holds it read-write ("would change RO state"), and a
+# read-only read was all this did: at boot recover read nothing at four starts in KVM guests (2026-12-15, with no
+# mount of the ESP in lsblk at the time; bootloader-update.service mounts the ESP at boot, and rime-secureboot-key
+# met the same error beside it), and a machine with two ESPs has Rime's mounted read-write at /boot/efi for good
+# (installer/rime-install), where it could never have read at all. So: an ESP already mounted is read where it is;
+# one held read-write out of sight is mounted read-write too (the same superblock; only read); tries again for a while.
+ESP_MOUNT_TRIES, ESP_MOUNT_WAIT = 10, 1.0
+
+
 def boot_env_read(dev):
-    """{name: value} of DEV's EFI/rime/boot.env, read through a read-only mount; None when there is none or it is not
-    a GRUB environment block."""
+    """{name: value} of DEV's EFI/rime/boot.env, read where DEV is already mounted, else through a read-only mount,
+    else through a read-write one (see above); None when there is none, it is not a GRUB environment block, or the
+    ESP could not be mounted in ESP_MOUNT_TRIES tries."""
+    held = [p for p in (dev.get("mountpoints") or []) if p and os.path.isdir(p)]
     m = Mounts()
     try:
-        p = m.ro(dev["name"], "vfat")
+        p = held[0] if held else None
+        for i in range(0 if p else ESP_MOUNT_TRIES):
+            p = m.ro(dev["name"], "vfat")
+            if p:
+                break
+            why = m.error
+            p = m.mount(dev["name"], "vfat", "rw,nodev,nosuid,noexec")
+            print(f"boot.env: {dev['name']} could not be mounted read-only ({why}); read-write: "
+                  + ("mounted, only read" if p else f"also not ({m.error})"), flush=True)
+            if p:
+                break
+            if i + 1 < ESP_MOUNT_TRIES:
+                time.sleep(ESP_MOUNT_WAIT)
         if not p:
             return None
         q = find_ci(p, "/".join(BOOT_ENV_REL))
@@ -3419,6 +3448,12 @@ def cmd_recover(a):
     fstate = fallback_state() if rec.get("fallback") is not None else None
     fell = fstate == "fellback"
     if rec.get("done") is not None:
+        if rec.get("fallback") is not None and fstate is None:
+            # Never "nothing to recover" on a count it could not read: that is a fallback start whose take-back, or a
+            # start picked from the menu whose give-back, silently did not happen
+            raise Failed("the automatic fallback is armed, but its count (EFI/rime/boot.env on the ESP the boot loader "
+                         "started from) cannot be read; nothing was changed, and rime-migrate-recover.service tries "
+                         "again at the next start")
         if fstate in REFUND:
             return refund_start(fstate)
         if not fell:

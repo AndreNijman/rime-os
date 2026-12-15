@@ -2376,6 +2376,79 @@ def rime_boot_module():
     return None
 
 
+class BootEnvRead(unittest.TestCase):
+    """boot_env_read through the real Mounts. A read-only mount of the ESP fails while another mount holds it
+    read-write ("would change RO state"): at boot (KVM guests, out of lsblk's sight), and for good on a machine with
+    two ESPs (Rime's mounted read-write at /boot/efi by the installer)."""
+
+    ENV = {"rime_move": "tried2", "rime_boot_ok": "0"}
+
+    def setUp(self):
+        self.saved = {n: getattr(B, n) for n in ("run", "ESP_MOUNT_WAIT", "ESP_MOUNT_TRIES")}
+        B.ESP_MOUNT_WAIT = 0
+        self.fail = {"ro": 0, "rw": 0}
+        self.mounts = []
+        self.d = tempfile.mkdtemp()
+
+        def run(cmd, check=True, **k):
+            cmd = list(cmd)
+            if cmd[0] == "mount":
+                self.mounts.append(cmd)
+                kind = cmd[4].split(",")[0]
+                if sum(m[4].split(",")[0] == kind for m in self.mounts) <= self.fail[kind]:
+                    return B.subprocess.CompletedProcess(cmd, 32, "", "mount: would change RO state")
+                self.env_in(cmd[-1])
+            elif cmd[0] == "umount":
+                shutil.rmtree(os.path.join(cmd[-1], "EFI"), ignore_errors=True)
+            return B.subprocess.CompletedProcess(cmd, 0, "", "")
+        B.run = run
+
+    def tearDown(self):
+        for n, v in self.saved.items():
+            setattr(B, n, v)
+        shutil.rmtree(self.d)
+
+    def env_in(self, top):
+        d = os.path.join(top, "EFI", "rime")
+        os.makedirs(d)
+        pathlib.Path(d, "boot.env").write_bytes(B.envblock(self.ENV))
+
+    def read(self, dev):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            got = B.boot_env_read(dev)
+        return got, out.getvalue()
+
+    def test_an_esp_already_mounted_is_read_where_it_is(self):
+        # two ESPs: the installer mounts Rime's read-write at /boot/efi for good, so no read-only mount ever works
+        self.env_in(self.d)
+        self.fail = {"ro": 99, "rw": 99}
+        got, out = self.read({"name": "/dev/vda2", "mountpoints": [None, self.d]})
+        self.assertEqual(got, self.ENV)
+        self.assertEqual(self.mounts, [])
+
+    def test_an_esp_held_read_write_out_of_sight_is_read_through_a_read_write_mount(self):
+        self.fail = {"ro": 99, "rw": 0}
+        got, out = self.read({"name": "/dev/vda2", "mountpoints": [None]})
+        self.assertEqual(got, self.ENV)
+        self.assertEqual([m[4] for m in self.mounts], ["ro", "rw,nodev,nosuid,noexec"])
+        self.assertIn("could not be mounted read-only (mount: would change RO state)", out)
+
+    def test_an_esp_that_cannot_be_mounted_for_a_moment_is_read_after_a_retry(self):
+        self.fail = {"ro": 3, "rw": 3}
+        got, out = self.read({"name": "/dev/vda2"})
+        self.assertEqual(got, self.ENV)
+        self.assertEqual([m[4].split(",")[0] for m in self.mounts], ["ro", "rw"] * 3 + ["ro"])
+        self.assertEqual(out.count("also not"), 3)
+
+    def test_an_esp_that_never_mounts_reads_as_nothing_after_every_try(self):
+        self.fail = {"ro": 99, "rw": 99}
+        got, out = self.read({"name": "/dev/vda2"})
+        self.assertIsNone(got)
+        self.assertEqual(len(self.mounts), 2 * B.ESP_MOUNT_TRIES)
+        self.assertGreaterEqual(B.ESP_MOUNT_TRIES, 5)
+
+
 class Fallback(unittest.TestCase):
     """B1, the automatic fallback: start arms it before its commit point (EFI/rime/boot.env on the boot loader's ESP and
     custom.cfg's fallback blocks around rime-boot's include block); GRUB counts NixOS starts that never got to
@@ -2404,6 +2477,18 @@ class Fallback(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             rc = B.cmd_recover(a)
         return rc, out.getvalue()
+
+    def test_a_count_recover_cannot_read_fails_the_unit_and_changes_nothing(self):
+        # an armed fallback whose boot.env cannot be read (a KVM guest's ESP held read-write at boot) must not read as
+        # "nothing to recover": that silently skips a take-back, or the give-back of a start picked from the menu
+        self.state = None
+        with self.assertRaises(B.Failed) as e:
+            self.recover()
+        self.assertIn("cannot be read", str(e.exception))
+        self.assertEqual(self.deleted(), [])
+        rec = self.record()
+        self.assertNotIn("failed", rec)
+        self.assertEqual(rec["fallback"], "armed")
 
     def test_the_include_block_is_rime_boots_byte_for_byte(self):
         rb = rime_boot_module()
@@ -2507,7 +2592,8 @@ class Fallback(unittest.TestCase):
 
     def test_nothing_is_taken_back_until_grub_fell_back(self):
         self.fake_env()
-        for state in ("armed", "tried1", "tried2", "blessed", None):
+        # (an unreadable count, None, fails the unit: test_a_count_recover_cannot_read_fails_the_unit_and_changes_nothing)
+        for state in ("armed", "tried1", "tried2", "blessed"):
             self.state = state
             self.calls = []
             rc, out = self.recover()
@@ -2532,7 +2618,10 @@ class Fallback(unittest.TestCase):
             self.assertIsNotNone(self.record()["done"])
         for state in ("armed", "blessed", None):
             self.state, self.env_writes = state, []
-            self.recover()
+            try:
+                self.recover()
+            except B.Failed:
+                self.assertIsNone(state)
             self.assertEqual(self.env_writes, [], state)
 
     def test_no_count_is_given_back_to_a_record_that_never_armed_the_fallback(self):

@@ -19,7 +19,9 @@ Documentation=file:///usr/libexec/rime-migrate
 ConditionPathExists=/run/ostree-booted
 ConditionPathExists=/var/lib/rime/nixos-bridge/state.json
 RequiresMountsFor=/var/lib/rime /boot
-After=local-fs.target
+# bootloader-update.service (bootupctl update) mounts the ESP read-write, and the read-only mount that reads the
+# fallback's count then fails ("would change RO state"); rime-secureboot-key.service writes the ESP on its first run.
+After=local-fs.target bootloader-update.service rime-secureboot-key.service
 Before=rime-update-check.service rime-update-check.timer
 
 [Service]

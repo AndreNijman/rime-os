@@ -193,6 +193,13 @@ if [[ -f $RU ]] && grep -qx 'ExecStart=/usr/libexec/rime-migrate recover' "$RU" 
 else
     bad "rime-migrate-recover.service" "missing, not enabled in Containerfile.base, or not ordered before the check"
 fi
+# It reads the fallback's count through a read-only mount of the ESP, which fails while bootupctl's update holds the
+# ESP read-write at boot (KVM guests, 2026-12-15): ordered after it and after the other ESP writer.
+if grep -qE '^After=.*\bbootloader-update\.service\b' "$RU" && grep -qE '^After=.*\brime-secureboot-key\.service\b' "$RU"; then
+    ok "rime-migrate-recover.service reads the ESP after bootloader-update and rime-secureboot-key"
+else
+    bad "rime-migrate-recover.service" "not ordered after bootloader-update.service and rime-secureboot-key.service"
+fi
 "$PROG" --help 2>&1 | pipe_has -E '^usage: rime-migrate .*[{,]recover[,}]' && ok "recover is a verb of the program" \
     || bad "rime-migrate has no recover verb"
 
