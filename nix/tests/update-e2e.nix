@@ -429,6 +429,23 @@ pkgs.testers.runNixOSTest {
           assert link("/run/booted-system") == A
           assert "6.12" not in client.succeed("uname -r")
 
+      with subtest("a rolled-back machine changes no desktop: refused before anything is written, exit 1"):
+          # Running A (2026.11.01) with B (2026.11.02) installed: the downgrade guard installs nothing older than B,
+          # so `rime install gnome` used to switch GNOME on, install nothing, exit 0 and say "selected for this
+          # machine". It refuses before writing anything now (docs/nixos/desktops.md §12.15).
+          gens_before = client.succeed("ls /nix/var/nix/profiles")
+          for verb in ("install", "remove"):
+              code, out = client.execute(f"rime {verb} gnome 2>&1")
+              print(out)
+              assert code == 1, (verb, code, out)
+              assert "this machine is running 2026.11.01, older than the newest release it has installed (2026.11.02)" in out, out
+              assert f"then run `sudo rime {verb} gnome` again. Nothing was changed." in out, out
+              assert "selected for this machine" not in out and "--pin" not in out, out
+              client.fail("test -e /var/lib/rime/switch/rime-feature@gnome.target.on")
+              assert link("/nix/var/nix/profiles/system") == A
+              assert link("/run/current-system") == A
+              assert client.succeed("ls /nix/var/nix/profiles") == gens_before
+
       with subtest("release C (Shell only): applies live with no reboot, greetd untouched"):
           publish("C", {"plain": C, "plain-gaming": G}, "c" * 40, "2026.11.03")
           bid, pid = boot_id(), greetd_pid()
