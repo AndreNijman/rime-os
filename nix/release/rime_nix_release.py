@@ -2188,8 +2188,13 @@ def validate_delta(d, paths, ok_index):
         wl = e.get("window_log")
         if not isinstance(wl, int) or isinstance(wl, bool) or not DELTA_LONG <= wl <= 31:
             errs.append(f"{w}.window_log is not {DELTA_LONG}..31")
-    if files and not pos_int(d.get("delta_size")):
-        errs.append("delta.delta_size is not a positive integer")
+    # 0 is a real figure: `delta_size` counts the plain variant's new paths, and a release that changes only another
+    # variant (a desktop's packages) gives plain none, while `files` still lists that variant's deltas.
+    ds = d.get("delta_size")
+    if files and not (isinstance(ds, int) and not isinstance(ds, bool) and ds >= 0):
+        errs.append("delta.delta_size is not an integer of 0 or more")
+    elif files and ds == 0 and d.get("paths") != 0:
+        errs.append("delta.delta_size is 0 although the plain variant has new paths")
     return errs
 
 
