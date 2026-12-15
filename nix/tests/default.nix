@@ -105,6 +105,9 @@
 # desktops-typing-{gnome,gnome-gaming,kde,cosmic} (VM: every key reaches apps and the terminal, fcitx5's panel in GNOME,
 # the default wallpaper; + .mutants)
 // import ./desktops-typing.nix { inherit pkgs self; }
+# desktops-screen-reader-{gnome,cosmic} (VM: no screen reader unless asked; GNOME's orca.service enable stays in
+# GNOME; the leaked links are repaired; + .mutants)
+// import ./desktops-screen-reader.nix { inherit pkgs self; }
 # greet-lock-edges{,-gnome,-kde,-cosmic} (VM: no light frame round the greeter and the lock; + .mutants), -pin
 // import ./greet-lock-edges.nix { inherit pkgs self; }
 # avahi-resolvconf (+ .mutants: no-ready-gate, unprivileged-cleanup; nix/modules/avahi-resolvconf.nix)

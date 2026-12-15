@@ -42,6 +42,38 @@ let
   sessionsDir = "/etc/rime/wayland-sessions";
   hyprland = config.programs.hyprland.package;
 
+  # The Orca links GNOME's settings daemon leaves in a user's ~/.config/systemd/user (see services.orca below). Only a
+  # symlink named orca.service whose target is an orca.service in an Orca store path is touched; every removal is
+  # logged with its target, which is all a link holds. Run at every login, as the user.
+  screenReaderLinks = pkgs.writeShellScript "rime-screen-reader-links" ''
+    set -u
+    dir="''${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+    [ -d "$dir" ] || exit 0
+    # The reader is on for this user: GNOME's switch, COSMIC's and Settings all keep it in this key.
+    wanted=no
+    [ "$(${pkgs.dconf}/bin/dconf read /org/gnome/desktop/a11y/applications/screen-reader-enabled 2>/dev/null)" = true ] \
+      && wanted=yes
+    store='^/nix/store/[0-9a-z]{32}-orca-[^/]+/(share|lib)/systemd/user/orca\.service$'
+    for link in "$dir/orca.service" "$dir"/*.wants/orca.service; do
+      [ -L "$link" ] || continue
+      target=$(${pkgs.coreutils}/bin/readlink -- "$link") || continue
+      [[ $target =~ $store ]] || continue
+      if [ "$link" = "$dir/orca.service" ]; then
+        # It decides nothing about whether a reader starts: it replaces the system's orca.service, kept current
+        # by every update, with this one build.
+        why="it replaced the system's orca.service with one build of it"
+      elif [ ! -e "$link" ]; then
+        why="its target is gone"
+      elif [ "$wanted" = no ]; then
+        why="the screen reader is off (screen-reader-enabled is not true)"
+      else
+        continue
+      fi
+      ${pkgs.coreutils}/bin/rm -f -- "$link" && echo "removed $link -> $target: $why"
+    done
+    exit 0
+  '';
+
   # The NixOS PATH, written so it can replace bootc's "/usr/local/bin:/usr/bin:/usr/local/sbin".
   nixosPathFor = home: user:
     "/run/wrappers/bin:${home}/.nix-profile/bin:/etc/profiles/per-user/${user}/bin"
@@ -669,6 +701,29 @@ in
       # ── Accessibility: Orca + the AT-SPI bus the greeter publishes on (Containerfile.core:1815) ──
       services.gnome.at-spi2-core.enable = true;
       services.orca.enable = true;
+      # Orca starts in GNOME, or where Rime's switch asked for it, and nowhere else. GNOME's settings daemon
+      # (gsd-a11y-settings, manage_orca) answers screen-reader-enabled=true at every GNOME start with StartUnit AND a
+      # persistent EnableUnitFilesWithFlags: links in ~/.config/systemd/user (orca.service and
+      # graphical-session.target.wants/orca.service) that point into the store. orca.service is
+      # WantedBy=graphical-session.target, so from then on every graphical session of that user started a reader:
+      # Rime's Hyprland, and COSMIC, where cosmic-session runs its own orca and the two `orca --replace` replaced each
+      # other until the unit's restart limit. rime-screen-reader sets RIME_SCREEN_READER=1 in the user manager before
+      # it starts the unit. Anywhere else the unit is skipped. checks.desktops-screen-reader-{gnome,cosmic}.
+      systemd.user.services.orca = {
+        overrideStrategy = "asDropin";
+        unitConfig.ConditionEnvironment = [ "|XDG_CURRENT_DESKTOP=GNOME" "|RIME_SCREEN_READER=1" ];
+      };
+      # The links that enable leaves behind, removed at every login: the one that replaces the system's orca.service
+      # with one build of it (a garbage collection breaks it), and the wants link unless the user has the reader on.
+      systemd.user.services.rime-screen-reader-links = {
+        description = "Remove the Orca links GNOME left in the user's systemd configuration";
+        wantedBy = [ "default.target" ];
+        unitConfig.ConditionUser = "!@system";
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = screenReaderLinks;
+        };
+      };
       services.speechd.enable = true;
       # size: espeak-ng without MBROLA, as bootc ships it (no mbrola voices on Fedora); mbrola-voices is 645 MiB.
       services.speechd.package = pkgs.speechd.override { espeak = pkgs.espeak-ng.override { mbrolaSupport = false; }; };

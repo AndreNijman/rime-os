@@ -112,8 +112,17 @@ reader_on() {
         return 1
     }
     if use_systemd; then
-        systemctl --user start orca.service && return 0
-        log "systemctl --user start orca.service failed; starting orca directly"
+        # The asking. On NixOS orca.service starts only in GNOME or with this
+        # in the user manager's environment (nix/modules/desktop.nix): GNOME's
+        # settings daemon enables the unit persistently, and without that
+        # condition every later session of the user started a reader. A unit
+        # whose condition fails is skipped and `start` still exits 0, so the
+        # unit is asked whether it runs rather than trusted.
+        systemctl --user set-environment RIME_SCREEN_READER=1 2>/dev/null
+        if systemctl --user start orca.service && systemctl --user -q is-active orca.service; then
+            return 0
+        fi
+        log "orca.service did not start; starting orca directly"
     fi
     # Detached. A compositor keybind runs its command as a short-lived child and
     # reaps it; without setsid the reader dies with the handler.
@@ -129,6 +138,7 @@ reader_off() {
         return 0
     fi
     if use_systemd; then
+        systemctl --user unset-environment RIME_SCREEN_READER 2>/dev/null
         systemctl --user stop orca.service 2>/dev/null
     fi
     # And then the processes themselves, because `systemctl --user stop` only
