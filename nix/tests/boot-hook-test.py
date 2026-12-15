@@ -848,7 +848,8 @@ class SecureBootKeyTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(f.boot, "EFI", "rime")))
         self.assertNotIn(HOOK.SB_BEGIN, self.custom())
         self.assertIn("has no EFI/fedora/mmx64.efi", f.stderr)
-        self.assertIn("boot menu entry not written", f.stderr)
+        self.assertIn("the menu has no Secure Boot key entry (the rest of the menu is written)", f.stderr)
+        self.assertNotIn("boot menu entry not written", f.stderr)
 
     def test_a_block_already_there_is_kept_when_the_hook_does_not_write_one(self):
         f = self.f
@@ -920,11 +921,21 @@ class SecureBootKeyTest(unittest.TestCase):
         base = "24 1 0:22 / / rw - btrfs /dev/vda3 rw\n31 24 0:31 /boot %s rw - btrfs /dev/vda3 rw\n" % boot
         bootc_cfg = f.windows + "\n" + HOOK.SB_BLOCK  # what bootc's helper left there
         self.custom(bootc_cfg)
-        # Not mounted (bootc never mounts it): the hook does not go looking for one; bootc's block stays.
+        # Not mounted (bootc never mounts it): the hook does not go looking for one. With no entry in the menu it says
+        # so, and that the rest of the menu is written (it printed "boot menu entry not written" and wrote the menu).
         with open(mi, "w") as fh:
             fh.write(base)
+        self.custom(f.windows)
         self.assertEqual(f.run("install"), 0, f.stderr)
-        self.assertIn("not a mounted FAT filesystem", f.stderr)
+        self.assertIn("/efi is not a mounted FAT filesystem (not mounted)", f.stderr)
+        self.assertIn("the certificate is not placed, and the menu has no Secure Boot key entry (the rest of the menu "
+                      "is written)", f.stderr)
+        self.assertFalse(os.path.exists(self.esp_cert(esp)))
+        # bootc's block there (a moved machine, every hook run): nothing is wrong, and nothing is said; the block stays.
+        self.custom(bootc_cfg)
+        self.assertEqual(f.run("install"), 0, f.stderr)
+        self.assertNotIn("secure boot key", f.stderr)
+        self.assertIn("menu: ", f.stderr)  # the run logged, and wrote the menu
         self.assertFalse(os.path.exists(self.esp_cert(esp)))
         self.assertEqual(self.custom(), bootc_cfg + HOOK.INCLUDE_BLOCK)
         # A FAT filesystem mounted there that is Windows' ESP: never written.

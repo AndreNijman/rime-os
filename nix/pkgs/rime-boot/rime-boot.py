@@ -734,28 +734,48 @@ def secureboot_esp(cfg, boot, layout):
     return esp, None
 
 
-def place_secureboot_key(cfg, boot, layout):
+def secureboot_entry_present(grub2):
+    """custom.cfg already holds a Secure Boot key block (this hook's, or the one bootc's helper left)."""
+    try:
+        return SB_BEGIN in read_text(os.path.join(grub2, "custom.cfg")).splitlines()
+    except (FileNotFoundError, UnicodeDecodeError):
+        return False
+
+
+def secureboot_entry_note(present):
+    """What happens to the "Enrol the Rime OS Secure Boot key" entry when this run writes none: it is only that one
+    entry; the rest of the menu (the generations) is written either way."""
+    if present:
+        return "the Secure Boot key entry already in the menu is kept as it is"
+    return "the menu has no Secure Boot key entry (the rest of the menu is written)"
+
+
+def place_secureboot_key(cfg, boot, layout, present=False):
     """Put the Rime certificate on the ESP at EFI/rime/rime-mok.der (tmp + fsync + rename, read back; nothing written
     when an identical file is there). True = the menu entry may be written; False = the Secure Boot block in
     custom.cfg is left exactly as it is, and the log says why. Never raises: a machine without the entry is what
-    every machine was before it existed, so this never fails a switch."""
+    every machine was before it existed, so this never fails a switch. `present`: custom.cfg already holds the block
+    (secureboot_entry_present), which only changes what the log says."""
     src = cfg.get("mokCert")
     if not src:
         log("secure boot key: the kernel is not signed with a Rime key (rime.boot.mokCertificate unset): "
-            "nothing to enrol, no boot menu entry")
+            f"nothing to enrol; {secureboot_entry_note(present)}")
         return False
     try:
         with open(src, "rb") as f:
             cert = f.read()
     except OSError as e:
-        log(f"secure boot key: cannot read the certificate {src}: {e}; no boot menu entry")
+        log(f"secure boot key: cannot read the certificate {src}: {e}; {secureboot_entry_note(present)}")
         return False
     if not cert.startswith(b"\x30"):
-        log(f"secure boot key: {src} is not a DER certificate; no boot menu entry")
+        log(f"secure boot key: {src} is not a DER certificate; {secureboot_entry_note(present)}")
         return False
     esp, why = secureboot_esp(cfg, boot, layout)
     if esp is None:
-        log(f"secure boot key: {why}; certificate not placed, boot menu entry not written")
+        # A moved machine's ESP is mounted nowhere (nix/modules/rootfs.nix), and the entry bootc's helper left in
+        # custom.cfg is kept: nothing is wrong, so nothing is said. Every other reason is said, once.
+        if not (present and layout == "custom-cfg" and mounted_fstype(cfg, os.path.join(boot, "efi")) is None):
+            log(f"secure boot key: {why}; the certificate is not placed, and {secureboot_entry_note(present)}")
         return False
     dst = os.path.join(esp, *SB_CERT_REL)
     try:
@@ -764,10 +784,10 @@ def place_secureboot_key(cfg, boot, layout):
             log(f"secure boot key: certificate written to {dst}")
         with open(dst, "rb") as f:
             if f.read() != cert:
-                log(f"secure boot key: {dst} does not match {src} after writing it; boot menu entry not written")
+                log(f"secure boot key: {dst} does not match {src} after writing it; {secureboot_entry_note(present)}")
                 return False
     except OSError as e:
-        log(f"secure boot key: could not place {dst}: {e}; boot menu entry not written")
+        log(f"secure boot key: could not place {dst}: {e}; {secureboot_entry_note(present)}")
         return False
     return True
 
@@ -884,7 +904,7 @@ def install(cfg, toplevel_arg):
         interim = default if default in present else present[0]
         log(f"making room: menu of generation(s) {', '.join(str(g.number) for g in present)} "
             f"(default {interim.number}) while the unlisted files are removed")
-        secureboot = place_secureboot_key(cfg, boot, layout)
+        secureboot = place_secureboot_key(cfg, boot, layout, secureboot_entry_present(grub2))
         write_menus(cfg, boot, grub2, layout, present, interim, files, grub_path, host_params, vendors, secureboot)
         # Keep every file a KEPT generation names (some may be on disk for a generation not yet complete): exactly
         # the `reclaim` bytes space_plan counted go.
@@ -907,7 +927,7 @@ def install(cfg, toplevel_arg):
             + " + ".join(files[i] for i in g.initrds(vendors))
         )
     if secureboot is None:
-        secureboot = place_secureboot_key(cfg, boot, layout)
+        secureboot = place_secureboot_key(cfg, boot, layout, secureboot_entry_present(grub2))
     write_menus(cfg, boot, grub2, layout, kept, default, files, grub_path, host_params, vendors, secureboot)
     # Only now remove what nothing names any more.
     collect_garbage(boot, rdir, layout, kept, {files[p] for g in kept for p in [g.kernel] + g.initrds(vendors)})
