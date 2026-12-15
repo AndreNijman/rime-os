@@ -840,10 +840,12 @@ def sabotage(vm, strip_apply):
     or rime-boot mark-good (a system that does not start). STRIP_APPLY (the VM mutant) also takes the fallback's apply
     block out of custom.cfg."""
     record(vm, "sabotage", r"""set -e; mount -o subvolid=5 /dev/disk/by-label/rime-root /mnt
-M=/mnt/boot/grub2/rime-nixos.cfg; n=$(grep -cE '^\s*linux ' $M)
+# topology A keeps /boot in the btrfs root; the LUKS layout has it on its own partition, mounted at /boot
+G=/mnt/boot/grub2; [ -e $G/rime-nixos.cfg ] || G=/boot/grub2
+M=$G/rime-nixos.cfg; n=$(grep -cE '^\s*linux ' $M)
 sed -i -E 's/^(\s*linux .*)$/\1 systemd.unit=emergency.target/' $M
 test "$(grep -cE '^\s*linux .*systemd.unit=emergency.target' $M)" = "$n"
-C=/mnt/boot/grub2/custom.cfg; grep -nE '^### ' $C
+C=$G/custom.cfg; grep -nE '^### ' $C
 """ + (r"""python3 - $C <<'PY'
 import re, sys
 p = sys.argv[1]; s = open(p).read()
