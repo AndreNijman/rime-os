@@ -346,9 +346,12 @@ the update notice:
   Rime OS again);
 - the date.
 
-Nothing on a machine stops it updating, and nothing reads the date to decide
-anything. Ending bootc releases is the owner's act on the release side: after
-`bootc_until`, no bootc image is published.
+The date never decides anything on a machine, and nothing there stops it
+updating. Ending bootc releases is the owner's act on the release side: after
+`bootc_until`, no bootc image is published. A refused machine is still told
+when that day has passed. Its next notice, and every `rime update`, say that
+its security updates ended on that date, so it does not just stop hearing
+about updates with no explanation.
 
 ### Which channel a moved machine follows
 

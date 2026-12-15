@@ -273,9 +273,14 @@ run_check; run_notice
 [[ "$(grep -c '^move_' "$W/run/state")" -eq 6 ]] && ok "a multi-line reason stays one line per key" || bad "newline" "$(cat "$W/run/state")"
 run_notice
 [[ "$(count)" -eq 2 ]] && ok "the refusal is announced once" || bad "refused repeat"
+RIME_TODAY=2027-01-15 run_notice
+[[ "$(count)" -eq 3 ]] && grep -q 'security updates ended on 2027-01-14' "$W/notified" \
+    && ok "past the date the refused machine is told its updates have ended (once)" || bad "ended" "$(tail -n1 "$W/notified")"
+RIME_TODAY=2027-01-16 run_notice
+[[ "$(count)" -eq 3 ]] && ok "and not again the next day" || bad "ended repeat"
 printf '{"state": "failed", "name": "nixos-did-not-start", "until": "2027-01-14", "payload": "%s", "text": "Rime OS on NixOS did not start", "fix": "x"}' "$P" > "$W/move.json"
 run_check; run_notice
-[[ "$(count)" -eq 3 ]] && grep -q 'did not start' "$W/notified" && ok "a new answer is a new notice" || bad "failed notice"
+[[ "$(count)" -eq 4 ]] && grep -q 'did not start' "$W/notified" && ok "a new answer is a new notice" || bad "failed notice"
 rm -f "$W/move.json"; run_check
 ! grep -q '^move_' "$W/run/state" && ok "no answer: no move keys (the move program missing or failing)" || bad "no answer"
 printf '{"state": "moves", "until": "2027-01-14", "payload": "%s", "text": "x"}' "$P" > "$W/move.json"

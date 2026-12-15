@@ -59,6 +59,8 @@ available() {
     printf '%s\n' "$digest" > "$SEEN"
 }
 
+today() { printf '%s\n' "${RIME_TODAY:-$(date +%F)}"; }
+
 # The move (rime-update-check's move_* keys), once per answer.
 move() {
     [[ -r "$STATE" ]] || return 0
@@ -80,10 +82,17 @@ move() {
         refused|failed)
             title="This computer is not moving to Rime OS on NixOS"
             body="${mt:-The move did not run}. What to do: ${mf:-run sudo rime migrate check --explain}."
-            [[ -n "$mu" ]] && body+=" This system gets security updates until $mu; after that, only Rime OS on NixOS is updated." ;;
+            if [[ -n "$mu" && "$(today)" > "$mu" ]]; then
+                body+=" This system's security updates ended on $mu: it gets no more updates until it moves or Rime OS is installed again."
+            elif [[ -n "$mu" ]]; then
+                body+=" This system gets security updates until $mu; after that, only Rime OS on NixOS is updated."
+            fi ;;
         *) return 0 ;;
     esac
-    local key="$ms|$mp|$mn|$mu"
+    # past the date the same answer is a new notice: the updates have ended
+    local ended="" key
+    [[ -n "$mu" && "$(today)" > "$mu" ]] && ended=ended
+    key="$ms|$mp|$mn|$mu|$ended"
     [[ -f "$MOVE_SEEN" && "$(cat "$MOVE_SEEN")" == "$key" ]] && return 0
     notify "$title" "$body" || return 0
     mkdir -p "$SEEN_DIR"

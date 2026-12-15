@@ -371,6 +371,14 @@ class RefusedPolicy(Base):
         self.assertIn("install Rime OS", self.out)
         self.assertIn(f"security updates until {UNTIL}", self.out)
 
+    def test_past_the_date_the_machine_is_told_its_updates_ended(self):
+        import datetime
+        before = self.m.until_line(UNTIL, today=datetime.date(2027, 1, 14))
+        after = self.m.until_line(UNTIL, today=datetime.date(2027, 1, 15))
+        self.assertIn(f"keeps getting security updates until {UNTIL}", before)
+        self.assertIn(f"security updates ended on {UNTIL}", after)
+        self.assertNotIn("keeps getting", after)
+
     def test_a_deferral_does_not(self):
         self.gate()
         self.supply("BAT0", type="Battery", scope="System")

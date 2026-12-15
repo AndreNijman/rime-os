@@ -146,8 +146,12 @@ def gate_until(path=None):
         return None
 
 
-def until_line(until):
-    """B4, the owner's policy, in the words a refused machine is given."""
+def until_line(until, today=None):
+    """B4, the owner's policy, in the words a refused machine is given. Past the date it says the updates have
+    ended: the machine is told, it is never what stops them (that is the release side's act)."""
+    if (today or datetime.date.today()).isoformat() > until:
+        return (f"this system's security updates ended on {until}: Rime OS is now released for NixOS only, and this "
+                "computer gets no more updates until it moves or Rime OS is installed again")
     return (f"this system keeps getting security updates until {until}. After that day Rime OS is released for NixOS "
             "only, and this computer gets no more updates until it moves or Rime OS is installed again")
 
