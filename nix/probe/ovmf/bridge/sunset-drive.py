@@ -869,6 +869,9 @@ def picked_old_is_given_back(a, w, want):
     pick_old(vm)
     bootc_up(a, vm)
     props, out = recover_unit(vm, "picked-old-recover")
+    # when each ran: recover reads the ESP read-only, and bootloader-update.service mounts it read-write at boot
+    record(vm, "picked-old-esp-order", "systemctl show -p Id -p Result -p ExecMainStartTimestampMonotonic"
+           " -p ExecMainExitTimestampMonotonic bootloader-update.service rime-migrate-recover.service", ok=False)
     if props.get("ActiveState") != "inactive" or props.get("Result") != "success":
         raise Timeout(f"[picked-old] rime-migrate-recover.service did not finish cleanly: {props}")
     env = esp_env(vm, "picked-old-boot-env")
@@ -888,6 +891,41 @@ def scenario_first_boot_fails(a):
     if a.tpm:
         vm = tpm_bind(a, vm)
     network(vm)
+    if a.trace_recover:
+        # lab diagnosis: what rime-migrate-recover sees when it starts (the ESP in lsblk, the loader's PARTUUID, the
+        # bridge's own mount and its error). It found "would change RO state" (2026-12-15); being an ExecStartPre it
+        # also delays recover, which can hide a race of that kind.
+        record(vm, "trace-recover", r"""set -e; install -d /usr/local/bin /etc/systemd/system/rime-migrate-recover.service.d
+cat > /usr/local/bin/rime-recover-trace <<'SH'
+#!/bin/sh
+echo "TRACE uptime=$(cut -d' ' -f1 /proc/uptime)"
+lsblk -J -b -l -p -o NAME,TYPE,FSTYPE,PARTTYPE,PARTUUID,MOUNTPOINTS | tr -d '\n '; echo
+echo "TRACE loader=$(tail -c +5 /sys/firmware/efi/efivars/LoaderDevicePartUUID-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f | tr -d '\000')"
+udevadm info /dev/vda1 | grep -E 'ID_PART_ENTRY_(TYPE|UUID)|ID_FS_TYPE|USEC_INITIALIZED' | sed 's/^/TRACE /'
+python3 - <<'PY' 2>&1 | sed 's/^/TRACE /'
+import importlib.machinery as m, importlib.util as u, os
+l = m.SourceFileLoader("b", "/usr/libexec/rime-migrate"); B = u.module_from_spec(u.spec_from_loader("b", l)); l.exec_module(B)
+real = B.run
+def run(cmd, **k):
+    r = real(cmd, **k)
+    if cmd and cmd[0] in ("mount", "umount"):
+        print("run", cmd, "rc", r.returncode, "out", (r.stdout or "")[-300:], "err", (getattr(r, "stderr", "") or "")[-300:])
+    return r
+B.run = run
+print("lsmod", [x.split()[0] for x in open("/proc/modules") if x.split()[0] in ("vfat", "fat", "nls_cp437", "nls_ascii", "nls_utf8", "nls_iso8859_1")])
+d = B.loader_esp(); print("esp", d and d.get("name"))
+mm = B.Mounts(); p = mm.ro(d["name"], "vfat") if d else None; print("mounted", p)
+if p:
+    print("files", os.listdir(p)); q = B.find_ci(p, "/".join(B.BOOT_ENV_REL)); print("env", q)
+    print("parsed", B.parse_envblock(open(q, "rb").read()) if q else None)
+mm.close()
+print("state", B.fallback_state())
+PY
+exit 0
+SH
+chmod 755 /usr/local/bin/rime-recover-trace; restorecon -v /usr/local/bin/rime-recover-trace
+printf '[Service]\nExecStartPre=/usr/local/bin/rime-recover-trace\n' > /etc/systemd/system/rime-migrate-recover.service.d/trace.conf
+systemctl daemon-reload; /usr/local/bin/rime-recover-trace""", ok=True)
     if a.mutant == "no-commit":
         # lab only: rime-migrate-recover runs a copy whose subvolume deletes are not committed before the record says
         # rolled back (the defect the 2026-12-15 run found)
@@ -1193,6 +1231,7 @@ def main():
                                          "sb-off", "sb-off-after", "first-boot-fails", "blessing-fails", "machines",
                                          "wrong-signer", "console-probe"])
     ap.add_argument("--mutant", choices=["no-apply", "no-commit"], default=None)
+    ap.add_argument("--trace-recover", action="store_true")
     ap.add_argument("--kind", choices=["A", "L"], default="A")
     ap.add_argument("--tpm", action="store_true")
     ap.add_argument("--lab", default="/lab")
