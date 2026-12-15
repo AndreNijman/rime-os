@@ -63,6 +63,8 @@ for name, v in sorted(variants.items()):
               f"{name}: Baloo's indexing default is off ({v['baloofilerc']!r})")
     else:
         check(v["baloofilerc"] is None, f"{name}: no Baloo default without Plasma ({v['baloofilerc']!r})")
+    check(not v["merkuro"] and v["merkuroPackages"] == [],
+          f"{name}: Merkuro is not installed (programs.kde-pim.merkuro {v['merkuro']}, packages {v['merkuroPackages']})")
     if "gnome" in v["desktops"]:
         check(v["kimpanels"] == [v["kimpanelForShell"]],
               f"{name}: kimpanel is the build for this GNOME Shell, once ({v['kimpanels']})")

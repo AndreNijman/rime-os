@@ -4,13 +4,16 @@
 #       checks.desktops-typing builds it). A first login through rime-greet with the typed password, then:
 #     - a census of the first three minutes, printed: the user's processes (RSS, CPU time, command line), the
 #       user slice's CPU-seconds and memory, and the journal lines at warning or worse in the first minute;
-#     - KDE: no Baloo file indexer (baloo_file, baloo_file_extractor) runs 60 s after the login or at three
-#       minutes; Baloo's indexing default reads off (/etc/xdg/baloofilerc). Then a user who turns indexing on in their own baloofilerc gets the indexer at the
+#     - KDE: no Baloo file indexer (baloo_file, baloo_file_extractor) and nothing of Akonadi (akonadi_*,
+#       its MariaDB) runs 60 s after the login or at three minutes; Akonadi is still installed for KMail and
+#       Kontact and starts when asked (`akonadictl start`); Baloo's indexing default reads off
+#       (/etc/xdg/baloofilerc). Then a user who turns indexing on in their own baloofilerc gets the indexer at the
 #       next login.
 #     - GNOME and COSMIC: the census only (nothing is turned off there; desktops.md §12.14 says why).
 #
 # Mutants (passthru.mutants; each must FAIL):
-#   kde  baloo-on   Rime's /etc/xdg/baloofilerc gone (Baloo's own default: index the whole home)
+#   kde  merkuro    nixpkgs' default back: Merkuro installed with Plasma (its tray widget starts Akonadi)
+#        baloo-on   Rime's /etc/xdg/baloofilerc gone (Baloo's own default: index the whole home)
 { pkgs, self }:
 
 let
@@ -23,6 +26,7 @@ let
   };
 
   mutantModules = {
+    merkuro = { lib, ... }: { programs.kde-pim.merkuro = lib.mkForce true; };
     baloo-on = { lib, ... }: { environment.etc."xdg/baloofilerc".enable = lib.mkForce false; };
   };
 
@@ -164,12 +168,22 @@ let
       ''
       + lib.optionalString (id == "kde") ''
 
+        AKONADI = r"akonadi|mariadbd|mysqld|kalendarac"
         BALOO = r"baloo_file"
 
-        with subtest("KDE: no file indexer at login"):
+        with subtest("KDE: no file indexer and no Akonadi at login"):
             for tag, procs in (("60 s", at60), ("180 s", at180)):
+                bad = [p[3][:120] for p in procs if re.search(AKONADI, p[3])]
+                assert not bad, f"Akonadi runs {tag} after the login: {bad}"
                 bad = [p[3][:120] for p in procs if re.search(BALOO, p[3])]
                 assert not bad, f"Baloo's file indexer runs {tag} after the login: {bad}"
+
+        with subtest("KDE: Akonadi is still there for KMail and Kontact, and starts when asked"):
+            machine.succeed("command -v kmail kontact akonadictl")
+            machine.succeed(user("akonadictl start"))
+            machine.wait_until_succeeds(running("akonadiserver"), timeout=120)
+            machine.succeed(user("akonadictl stop"))
+            machine.wait_until_fails(running("akonadiserver"), timeout=120)
 
         with subtest("KDE: Baloo's indexing default reads off, and balooctl6 says so"):
             got = machine.succeed(user("kreadconfig6 --file baloofilerc --group 'Basic Settings' --key Indexing-Enabled")).strip()
@@ -199,6 +213,6 @@ let
 in
 {
   desktops-background-gnome = mk "gnome" [ ];
-  desktops-background-kde = mk "kde" [ "baloo-on" ];
+  desktops-background-kde = mk "kde" [ "merkuro" "baloo-on" ];
   desktops-background-cosmic = mk "cosmic" [ ];
 }

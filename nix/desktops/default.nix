@@ -145,6 +145,13 @@ in
           [Basic Settings]
           Indexing-Enabled=false
         '';
+        # Merkuro's contact widget started Akonadi at every Plasma login. nixpkgs' plasma6 turns programs.kde-pim on
+        # (mkDefault), which installs Merkuro; its contact widget is a system tray item (X-Plasma-NotificationArea),
+        # so Plasma's tray loads it, and it starts Akonadi with its own MariaDB (measured in the VM: plasmashell had
+        # the widget and Akonadi's libraries mapped, then 17 processes, 1.3 GB RSS and most of the first minute's
+        # journal warnings). Without Merkuro nothing started Akonadi in three minutes, nor did a KRunner search.
+        # KMail, Kontact and Akonadi stay installed; opening one of them starts Akonadi.
+        programs.kde-pim.merkuro = false;
       };
   };
 
