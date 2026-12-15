@@ -3616,16 +3616,8 @@ RUN set -eux; \
     # The directory-wide sweep for the retired wording lives in
     # Containerfile.rime, at the one point in the build where every session
     # entry is present (rime-labwc lands below, rime-gaming a tier up).
-    grep -q '^Name=Hyprland$' /usr/share/wayland-sessions/hyprland.desktop; \
-    # The logo the picker draws beside the name: Hyprland's, vendored in the
-    # greeter's tree (files/desktop/rime-greet/session-icons, COPY below), as an
-    # absolute path because the greeter does no icon-theme lookup.
-    if grep -q '^Icon=' /usr/share/wayland-sessions/hyprland.desktop; then \
-        sed -i 's|^Icon=.*|Icon=/usr/share/rime-greet/session-icons/hyprland.svg|' /usr/share/wayland-sessions/hyprland.desktop; \
-    else \
-        printf 'Icon=/usr/share/rime-greet/session-icons/hyprland.svg\n' >> /usr/share/wayland-sessions/hyprland.desktop; \
-    fi; \
-    grep -qx 'Icon=/usr/share/rime-greet/session-icons/hyprland.svg' /usr/share/wayland-sessions/hyprland.desktop
+    grep -q '^Name=Hyprland$' /usr/share/wayland-sessions/hyprland.desktop
+    # Its logo (Icon=) is set after the greeter tree is copied in, below.
 
 # labwc as a THIRD user session, offered alongside Hyprland and niri.
 #
@@ -4187,6 +4179,16 @@ RUN set -eux; \
              /usr/share/rime/shared-machine/greetd-kiosk.toml \
         ; then echo "FATAL: the shipped greetd config IS the shared-machine kiosk recipe"; exit 1; fi; \
     echo "login config: no auto-login, and not the kiosk recipe"; \
+    : 'The logo the picker draws beside "Hyprland": the Hyprland logo, vendored in'; \
+    : 'the greeter tree copied above, as an absolute path because the greeter'; \
+    : 'does no icon-theme lookup. The entry comes from the hyprland package, so'; \
+    : 'this is the one Icon= set here rather than in a file this repo owns.'; \
+    if grep -q '^Icon=' /usr/share/wayland-sessions/hyprland.desktop; then \
+        sed -i 's|^Icon=.*|Icon=/usr/share/rime-greet/session-icons/hyprland.svg|' /usr/share/wayland-sessions/hyprland.desktop; \
+    else \
+        printf 'Icon=/usr/share/rime-greet/session-icons/hyprland.svg\n' >> /usr/share/wayland-sessions/hyprland.desktop; \
+    fi; \
+    grep -qx 'Icon=/usr/share/rime-greet/session-icons/hyprland.svg' /usr/share/wayland-sessions/hyprland.desktop; \
     : 'Every logo a session entry names is here, now that the greeter tree'; \
     : 'is: a missing one would quietly become the generic icon at login.'; \
     : 'The greeter takes Icon= only as an absolute path, so a theme name is'; \
