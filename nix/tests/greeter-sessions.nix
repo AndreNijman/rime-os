@@ -35,7 +35,7 @@ let
     hyprland = { name = "Hyprland"; logo = "/share/rime-greet/session-icons/hyprland.svg"; };
     niri = { name = "niri"; logo = "/share/rime-greet/session-icons/niri.svg"; };
     rime-labwc = { name = "labwc"; logo = "/share/icons/hicolor/scalable/apps/labwc.svg"; };
-    rime-safe-graphics = { name = "Rime Safe Graphics"; logo = null; };
+    rime-safe-graphics = { name = "Rime Safe Graphics"; logo = "/share/rime-greet/session-icons/rime-safe-graphics.svg"; };
   };
   desktopSessions = {
     gnome = { name = "GNOME"; logo = "/share/rime-greet/session-icons/gnome.svg"; };
