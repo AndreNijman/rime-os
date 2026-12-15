@@ -149,10 +149,11 @@ let
   # in /etc/xdg: the MIME-apps spec reads $XDG_CONFIG_DIRS/<desktop>-mimeapps.list for each XDG_CURRENT_DESKTOP entry
   # before mimeapps.list, and both before any mimeinfo.cache. GLib (gio, GTK, the portal's OpenURI) and xdg-utils
   # 1.2.1 (xdg-open, which Rime Shell calls) both do. NOT /etc/xdg/mimeapps.list: that applies in every session and
-  # outranks the other desktops' own lists (gnome-, kde- and cosmic-mimeapps.list, in the system profile's
-  # share/applications, a data dir), so folders in GNOME, Plasma and COSMIC would open in Thunar. The user's ~/.config/mimeapps.list still comes first. Only types with an obvious handler this
-  # module installs, written as shared-mime-info's canonical names (xdg-mime compares the string; checks.desktop
-  # asserts both).
+  # outranks GNOME's own gnome-mimeapps.list (in the system profile's share/applications, a data dir), so folders in
+  # GNOME would open in Thunar (checks.desktops-together-login, mutant global-defaults). Plasma and COSMIC keep theirs
+  # only because nix/desktops repeats them in /etc/xdg, where a desktop's own file comes before mimeapps.list. The
+  # user's ~/.config/mimeapps.list still comes first. Only types with an obvious handler this module installs, written
+  # as shared-mime-info's canonical names (xdg-mime compares the string; checks.desktop asserts both).
   rimeSessionDefaults = {
     "inode/directory" = "thunar.desktop";
     "application/pdf" = "org.gnome.Evince.desktop";
