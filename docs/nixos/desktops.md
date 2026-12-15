@@ -1095,13 +1095,14 @@ Fix (`nix/modules/desktop.nix`):
   - it is a `.wants` link to another Orca build than the one `/etc/systemd/user/orca.service` resolves to, so
     GNOME's next enable links the current build.
 
-  Each removal goes to the journal with its reason. Nothing else is touched. It reads the user's own database (the
+  Each removal goes to the journal with its reason (`journalctl --user -t rime-screen-reader-links`). Nothing else
+  is touched. It reads the user's own database (the
   one GNOME reads), not a `DCONF_PROFILE` a COSMIC session left in the user manager.
 
 **A reader that starts by itself in Rime's own sessions has no supported way after this change.** Rime's switch
 lasts for the session it was pressed in. The next login starts without a reader until the switch is pressed again
-(`rime-screen-reader on`, bound to Super+Alt+S in labwc and the greeter). GNOME's own switch lasts across logins,
-in GNOME only. Running the switch from a session's autostart would ask in that session's name, but no check covers
+(Super+Alt+S, which runs `rime-screen-reader toggle`: Rime Shell binds it in Hyprland and niri, and labwc and the
+greeter bind it in their own configuration). GNOME's own switch lasts across logins, in GNOME only. Running the switch from a session's autostart would ask in that session's name, but no check covers
 it.
 
 Not fixed: a home whose own database says `screen-reader-enabled` true keeps the reader in GNOME. Rime cannot tell
@@ -1115,7 +1116,7 @@ gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled false
 | Check | Proves | Mutant, which must fail it |
 |---|---|---|
 | `checks.desktops-screen-reader-gnome` | First logins to Hyprland and GNOME (fresh home, and after Hyprland): key unset, no orca, no links, no bus write turning it on. GNOME's switch: orca runs, both links appear. Next Hyprland login: no orca, unit skipped (`Result=exec-condition`), the top link removed and logged, the `.wants` link kept. After an Orca update (the `.wants` link names an older build): the next GNOME login removes it, GNOME starts orca and links the current build. `rime-screen-reader on`/`off` in Hyprland, with its session watcher. The laptop's links with the reader off are removed with their reasons (one dangling, one live to the current build). Two decoys named `orca.service` stay: a user-written one, and one in a store path that is not Orca's. Every bus-write record has a positive control. | `no-condition` (unit runs anywhere), `no-repair` (no links unit) |
-| `checks.desktops-screen-reader-cosmic` | The laptop's state planted (key on, both links): COSMIC runs one orca, the same process 10 s later, orca.service skipped with no restarts. COSMIC's switch stops it, and the key is off in COSMIC's database and still on in the user's. Then a user manager that outlives the session (`UserStopDelaySec=10min`): Rime's switch on in Hyprland, the session ends, and orca stops with it and the variable goes. The COSMIC login on the same manager runs no orca, and a start asked in the dead session's name is skipped. | `no-condition`, `unbound` (any value of the variable starts the unit, no watcher) |
+| `checks.desktops-screen-reader-cosmic` | The laptop's state planted (key on, both links): COSMIC runs one orca, the same process 10 s later, orca.service skipped with no restarts. COSMIC's switch stops it, and the key is off in COSMIC's database and still on in the user's. Then a user manager that outlives the session (`UserStopDelaySec=10min`), with the key on and GNOME's wants link: Rime's switch on in Hyprland (with the compositor's own `XDG_SESSION_ID`), the session ends, and orca stops with it and the variable goes. The COSMIC login on the same manager runs one orca, COSMIC's own, with orca.service skipped, and a start asked in the dead session's name is skipped too. | `no-condition`; `unbound` (the condition takes any value of the variable); `no-watcher` (no session watcher) |
 | `checks.desktops-typing-{gnome,kde,cosmic}` | The first login has no screen reader: the key read through the session's profile, `ScreenReaderEnabled` false, no orca, no links. | (the suite's own) |
 | `checks.desktops-typing-gnome-screen-reader` | The laptop's state in GNOME: orca runs, and every printable key still reaches the app and the terminal. | none: a guard |
 
