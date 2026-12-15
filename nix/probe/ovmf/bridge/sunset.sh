@@ -30,7 +30,7 @@
 set -euo pipefail
 RIG=$(cd "$(dirname "$0")" && pwd)
 TREE=$(cd "$RIG/../../../.." && pwd)
-SCRATCH=${SCRATCH:?set SCRATCH to a directory with about 80 GB free (the lab disks, the OCI layout, the evidence)}
+SCRATCH=${SCRATCH:?set SCRATCH to a directory with about 70 GB free (the lab disks, the OCI layout, the evidence, two moved disks at a time)}
 LAB=${LAB:-$SCRATCH/lab}
 ART=${ART:-$SCRATCH/evidence/vm}
 BASE=${BASE:-ghcr.io/andrenijman/rime-os@sha256:7b3826a72e38ff97d3dc0ade090b66c79440268a26d9a8db11549e4e3e05044e}
@@ -137,7 +137,16 @@ dm_crypt_loaded() {
 
 MATRIX="move first-boot-fails wrong-signer refused cut-early cut-mid cut-late sb-off sb-off-after"
 MATRIX_L="move refused cut-early cut-mid cut-late"
-MATRIX_TPM="move cut-mid"
+MATRIX_TPM="move refused cut-early cut-mid cut-late"
+
+# A moved disk is about 17 GB: matrix removes each scenario's work directory when it is done, except sb-off's, which
+# sb-off-after resumes.
+drop_work() {
+  local scen=$1 suf=$2
+  [[ $scen == sb-off ]] && return 0
+  [[ $scen == sb-off-after ]] && scen=sb-off
+  sudo -n rm -rf "$LAB/sunset-$scen$suf"
+}
 case ${1:-} in
   run) shift; step_run "$@"; exit ;;
   matrix)
@@ -147,14 +156,17 @@ case ${1:-} in
     for scen in $MATRIX; do
       say "scenario $scen"
       step_run "$scen" || { say "MATRIX: $scen FAILED (evidence: $ART/$scen)"; exit 1; }
+      drop_work "$scen" ""
     done
     for scen in $MATRIX_L; do
       say "scenario $scen on LUKS (passphrase)"
       step_run "$scen" --kind=L || { say "MATRIX: $scen-L FAILED (evidence: $ART/$scen-L)"; exit 1; }
+      drop_work "$scen" -L
     done
     for scen in $MATRIX_TPM; do
       say "scenario $scen on LUKS bound to a TPM"
       step_run "$scen" --kind=L --tpm || { say "MATRIX: $scen-L-tpm FAILED (evidence: $ART/$scen-L-tpm)"; exit 1; }
+      drop_work "$scen" -L-tpm
     done
     say "MATRIX: A: $MATRIX; L: $MATRIX_L; L+TPM: $MATRIX_TPM; all PASS"; exit ;;
 esac
