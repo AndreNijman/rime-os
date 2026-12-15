@@ -18,11 +18,19 @@
 #            (the user's choice) stays;
 #         6. an Orca update for that user: the wants link names another Orca build than the system's. The next GNOME
 #            login removes it (logged), GNOME starts the reader and enables the current build again;
-#         7. Rime's own switch in Hyprland: `rime-screen-reader on` runs orca under orca.service, `off` stops it;
-#         8. the leaked state with the reader OFF (the laptop's links, one of them dangling as after a garbage
-#            collection; a wants link to the current build), and three links that are not the leak (an orca.service
+#         7. Rime's switch in Hyprland, run with Hyprland's own environment: orca runs under orca.service, asked
+#            in the name of the compositor's own logind session;
+#         8. the session watcher sleeps while the session lives: its context switches over 60 s (printed, with its
+#            CPU time) stay at 4 or fewer;
+#         9. logind stops answering (SIGSTOP, so every call times out): orca, killed, comes back under orca.service,
+#            the watcher keeps it, both log that logind did not answer; once logind answers the reader is still on,
+#            and the switch turns it off;
+#        10. no session id at all (the "none" the switch records): orca.service is skipped, and the user gets a
+#            reader run directly, outside the unit;
+#        11. the leaked state with the reader OFF (the laptop's links, one of them dangling as after a garbage
+#            collection; a wants link to the current build), and two links that are not the leak (an orca.service
 #            the user wrote, one in a store path that is not Orca's): the next login removes the three leaked links,
-#            logs each with its reason, and leaves the others alone.
+#            logs each with its reason, and leaves the two others alone.
 #       Every login also records who writes the key: a test-only monitor of the session bus prints each
 #       org.a11y.Status property write and each dconf write (sender, member, object path, arguments), with a
 #       positive control (a write of its own that the monitor has to report).
@@ -38,6 +46,9 @@
 # Mutants (passthru.mutants; each must FAIL):
 #   gnome   no-condition   orca.service without its ExecCondition (GNOME's enable starts a reader in Hyprland)
 #           no-repair      no rime-screen-reader-links unit (the leaked links stay)
+#           polling        the watcher as it was before: `loginctl show-session` every 2 s, any error taken as the end
+#           watcher-fails-closed    the watcher takes a look logind did not answer for the session's end
+#           condition-fails-closed  the condition takes three unanswered looks for the session's end
 #   cosmic  no-condition   as gnome's (COSMIC's orca and the unit's replace each other)
 #           unbound        the condition takes any value of RIME_SCREEN_READER (the watcher stays)
 #           no-watcher     no rime-screen-reader-session unit (the condition stays)
@@ -58,7 +69,40 @@ let
       ''}";
     };
     no-watcher = { lib, ... }: { systemd.user.services.rime-screen-reader-session.enable = lib.mkForce false; };
+    polling = { config, lib, pkgs, ... }: {
+      systemd.user.services.rime-screen-reader-session.serviceConfig.ExecStart = lib.mkForce "${pkgs.writeShellScript "rime-screen-reader-session" ''
+        set -u
+        s=''${RIME_SCREEN_READER:-}
+        [ -n "$s" ] || exit 0
+        while :; do
+          state=$(${config.systemd.package}/bin/loginctl show-session "$s" -p State --value 2>/dev/null) || state=gone
+          case "$state" in active|online) sleep 2 ;; *) break ;; esac
+        done
+        systemctl=${config.systemd.package}/bin/systemctl
+        if $systemctl --user show-environment | ${pkgs.gnugrep}/bin/grep -qxF "RIME_SCREEN_READER=$s"; then
+          $systemctl --user unset-environment RIME_SCREEN_READER
+          echo "session $s ($state) asked for the reader: stopping it"
+          $systemctl --user --no-block stop orca.service
+        fi
+      ''}";
+    };
+    watcher-fails-closed = { config, lib, pkgs, ... }: {
+      systemd.user.services.rime-screen-reader-session.serviceConfig.ExecStart = lib.mkForce "${pkgs.writeShellScript "rime-screen-reader-session"
+        (mutate "watcher-fails-closed" "delay=$(( delay == 0 ?" "state=unanswered; break; delay=$(( delay == 0 ?"
+          (shipped pkgs config).watcher)}";
+    };
+    condition-fails-closed = { config, lib, pkgs, ... }: {
+      systemd.user.services.orca.serviceConfig.ExecCondition = lib.mkForce "${pkgs.writeShellScript "rime-orca-condition"
+        (mutate "condition-fails-closed" ''starting the reader it asked for"'' ''starting the reader it asked for"; exit 1''
+          (shipped pkgs config).condition)}";
+    };
   };
+
+  # The shipped scripts' text, and one replacement in it (refused if it replaces nothing).
+  shipped = pkgs': config: import ../modules/screen-reader-session.nix { pkgs = pkgs'; systemd = config.systemd.package; };
+  mutate = what: from: to: text:
+    let out = builtins.replaceStrings [ from ] [ to ] text; in
+    if out == text then throw "mutant ${what}: ${from} is not in the shipped script" else out;
 
   # Another Orca build's unit, as a home has it after an update (the link GNOME made names the old build), and an
   # orca.service in a store path that is not Orca's (a decoy the repair must not take for Orca's).
@@ -102,9 +146,35 @@ let
         assert sid == [seat_session()], f"{proc} has XDG_SESSION_ID {sid}, the seat's session is {seat_session()}"
         return sid[0]
 
-    def switch(verb):
-        """rime-screen-reader as the compositor's keybinding runs it: with the compositor's session id."""
-        return machine.succeed(user(f"{SESSION} XDG_SESSION_ID={compositor_session()} /run/current-system/sw/libexec/rime-screen-reader {verb}"))
+    def as_user(cmd):
+        """As rime, without PAM: su opens a logind session of its own, and a check below stops logind."""
+        env = "PATH=/run/current-system/sw/bin HOME=/home/rime XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus"
+        return f"setpriv --reuid=rime --regid=users --init-groups env -i {env} sh -c " + shlex.quote(cmd)
+
+    def keybind():
+        """`rime-screen-reader toggle`, what Super+Alt+S runs, with the environment a keybinding of the compositor
+        starts with: Hyprland's own, read from /proc, and no session id set by this check. (Rime Shell's binding
+        itself is not in this VM's Hyprland: a fresh home's `hyprctl binds` did not list it within 60 s.)"""
+        pid = machine.succeed(running("Hyprland")).split()[0]
+        machine.succeed(
+            f"mapfile -d \"\" -t e < /proc/{pid}/environ && "
+            "setpriv --reuid=rime --regid=users --init-groups env -i \"''${e[@]}\" "
+            "/run/current-system/sw/libexec/rime-screen-reader toggle"
+        )
+
+    def manager_env():
+        """The user manager's environment. Fails when the manager does not answer, so an absent variable is never
+        read off an empty answer."""
+        env = machine.succeed(as_user("systemctl --user show-environment"))
+        assert re.search(r"^PATH=", env, re.M), f"the user manager's environment has no PATH: {env!r}"
+        return dict(l.split("=", 1) for l in env.splitlines() if "=" in l)
+
+    def wait_asking_gone(timeout=60):
+        for _ in range(timeout):
+            if "RIME_SCREEN_READER" not in manager_env():
+                return
+            machine.sleep(1)
+        raise AssertionError(f"RIME_SCREEN_READER is still in the user manager: {manager_env().get('RIME_SCREEN_READER')}")
 
     def running(proc):
         return f"pgrep -u rime -f -- '^([^ ]*/)?\\.?{proc}(-wrapped)?( |$)'"
@@ -208,8 +278,8 @@ let
         machine.fail(ORCA)
         assert l == {}, f"{tag}: orca.service links in the user's unit directory: {l}"
 
-    def unit(prop):
-        return machine.succeed(user(f"systemctl --user show -p {prop} --value orca.service")).strip()
+    def unit(prop, name="orca.service"):
+        return machine.succeed(as_user(f"systemctl --user show -p {prop} --value {name}")).strip()
 
     def repair_log():
         # By identifier: the unit's last lines often arrive after its process is gone, without the unit's name.
@@ -348,15 +418,93 @@ let
             login("hyprland", "Hyprland")
             machine.fail(ORCA)
 
-        with subtest("Rime's own switch still works in Hyprland: on runs orca under orca.service, off stops it"):
-            switch("on")
+        with subtest("Rime's switch, pressed in Hyprland: orca runs under orca.service, asked in the session's name"):
+            keybind()
             machine.wait_until_succeeds(ORCA, timeout=60)
-            assert unit("ActiveState") == "active", unit("ActiveState")
-            machine.succeed(user("systemctl --user is-active rime-screen-reader-session.service"))
-            machine.succeed(user("/run/current-system/sw/libexec/rime-screen-reader status"))
-            switch("off")
+            machine.wait_until_succeeds(as_user("systemctl --user is-active orca.service"), timeout=60)
+            sid = compositor_session()
+            asked = manager_env().get("RIME_SCREEN_READER")
+            print("RIME_SCREEN_READER:", asked, "the seat's session:", sid)
+            assert asked == sid, f"the switch asked in the name of {asked!r}, the session is {sid}"
+            machine.wait_until_succeeds(as_user("systemctl --user is-active rime-screen-reader-session.service"), timeout=30)
+            machine.succeed(as_user("/run/current-system/sw/libexec/rime-screen-reader status"))
+
+        with subtest("the session watcher sleeps while the session lives"):
+            machine.sleep(5)  # past the watcher's start
+            main = unit("MainPID", "rime-screen-reader-session.service")
+            pids = [main] + machine.succeed(f"pgrep -P {main} || true").split()
+            cgroup = "/sys/fs/cgroup" + unit("ControlGroup", "rime-screen-reader-session.service")
+
+            def switches():
+                n = {}
+                for pid in pids:
+                    st = machine.succeed(f"cat /proc/{pid}/status 2>/dev/null || true")
+                    if st:  # a child that has exited since is left out
+                        n[pid] = sum(int(l.split()[1]) for l in st.splitlines() if "ctxt_switches:" in l)
+                return n
+
+            def cpu():
+                return int(machine.succeed(f"awk '$1==\"usage_usec\"{{print $2}}' {cgroup}/cpu.stat").strip())
+
+            before, cpu0 = switches(), cpu()
+            machine.sleep(60)
+            after, cpu1 = switches(), cpu()
+            woke = {pid: after[pid] - before[pid] for pid in pids if pid in before and pid in after}
+            print(f"rime-screen-reader-session over 60 s: context switches {woke} (pids {pids}, "
+                  f"{[machine.succeed(f'cat /proc/{p}/comm 2>/dev/null || echo gone').strip() for p in pids]}), "
+                  f"CPU {cpu1 - cpu0} us")
+            assert sum(woke.values()) <= 4, f"the watcher woke {woke} times in 60 s"
+
+        with subtest("logind stops answering: the reader stays, and a crashed reader comes back"):
+            sid = seat_session()
+            first = unit("MainPID")
+            logind = machine.succeed("systemctl show -p MainPID --value systemd-logind").strip()
+            # Stopped for at most about 90 s below: logind's own watchdog (WatchdogSec) is 3 min.
+            print("logind:", machine.succeed("systemctl show -p WatchdogUSec systemd-logind").strip())
+            machine.succeed(f"kill -STOP {logind}")
+            try:
+                machine.succeed(f"kill -KILL {first}")
+                # What the switch does after every start, so the watcher's first look meets the outage too.
+                machine.succeed(as_user("systemctl --user restart rime-screen-reader-session.service"))
+                machine.wait_until_succeeds(as_user(
+                    f"systemctl --user -q is-active orca.service && [ \"$(systemctl --user show -p MainPID --value orca.service)\" != {first} ]"
+                ), timeout=60)
+                machine.wait_until_succeeds(f"journalctl -b -o cat | grep -F 'logind did not answer about session {sid} three times: starting the reader it asked for'", timeout=10)
+                machine.wait_until_succeeds(f"journalctl -b -o cat -t rime-screen-reader-session | grep -F 'logind did not answer about session {sid}'", timeout=10)
+                machine.sleep(10)
+                print(machine.succeed("journalctl -b --no-pager -o cat -t rime-screen-reader-session | tail -n 8"))
+                print("orca.service:", unit("ActiveState"), unit("MainPID"), "NRestarts", unit("NRestarts"))
+                assert unit("ActiveState") == "active", unit("ActiveState")
+                machine.succeed(ORCA)
+                assert unit("ActiveState", "rime-screen-reader-session.service") == "active"
+                assert manager_env().get("RIME_SCREEN_READER") == sid, manager_env().get("RIME_SCREEN_READER")
+            finally:
+                machine.succeed(f"kill -CONT {logind}")
+            again = unit("MainPID")
+            machine.sleep(70)  # the watcher's next look, after its backoff
+            assert unit("MainPID") == again and unit("ActiveState") == "active", (again, unit("MainPID"), unit("ActiveState"))
+            assert unit("ActiveState", "rime-screen-reader-session.service") == "active"
+            keybind()
             machine.wait_until_fails(ORCA, timeout=60)
-            machine.fail(user("systemctl --user show-environment | grep ^RIME_SCREEN_READER="))
+            assert "RIME_SCREEN_READER" not in manager_env(), manager_env()
+
+        with subtest("no session id at all: orca.service is skipped, and the user gets a reader run directly"):
+            kept = manager_env().get("RIME_SESSION_ID")
+            machine.succeed(as_user("systemctl --user unset-environment RIME_SESSION_ID"))
+            print(machine.succeed(as_user(f"{SESSION} /run/current-system/sw/libexec/rime-screen-reader on 2>&1")))
+            assert manager_env().get("RIME_SCREEN_READER") == "none", manager_env().get("RIME_SCREEN_READER")
+            assert unit("Result") == "exec-condition", unit("Result")
+            pid = machine.wait_until_succeeds(ORCA, timeout=60).split()[0]
+            cg = machine.succeed(f"cat /proc/{pid}/cgroup").strip()
+            print("the reader:", pid, cg)
+            assert "orca.service" not in cg, cg
+            # The switch finds a reader by its command line, which orca sets to "orca" once it is up (it starts as
+            # .orca-wrapped on NixOS).
+            machine.wait_until_succeeds(as_user("/run/current-system/sw/libexec/rime-screen-reader status"), timeout=60)
+            machine.succeed(as_user(f"{SESSION} /run/current-system/sw/libexec/rime-screen-reader off"))
+            machine.wait_until_fails(ORCA, timeout=60)
+            if kept:
+                machine.succeed(as_user(f"systemctl --user set-environment RIME_SESSION_ID={kept}"))
             # The reader off again for the next part: what GNOME's switch does to the key.
             machine.succeed(user("gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled false"))
             logout()
@@ -454,29 +602,30 @@ let
             machine.fail(ORCA)
             sid = seat_session()
             mgr = machine.succeed("systemctl show -p MainPID --value user@1000.service").strip()
-            switch("on")
+            keybind()
             machine.wait_until_succeeds(ORCA, timeout=60)
-            assert unit("ActiveState") == "active", unit("ActiveState")
-            print(machine.succeed(user("systemctl --user show-environment | grep ^RIME_SCREEN_READER=")))
+            machine.wait_until_succeeds(as_user("systemctl --user is-active orca.service"), timeout=60)
+            assert manager_env().get("RIME_SCREEN_READER") == sid, (manager_env().get("RIME_SCREEN_READER"), sid)
             # The session ends with the reader still on; logind keeps the user manager.
             machine.succeed(f"loginctl terminate-session {sid}")
             machine.wait_until_fails(running("Hyprland"), timeout=60)
             # Orca exits by itself when its display goes (measured: "Error reading events from display"); the unit's
             # restart, if any, is skipped by its condition. The asking goes when the watcher sees the session end.
             machine.wait_until_fails(ORCA, timeout=60)
-            machine.wait_until_fails(user("systemctl --user show-environment | grep ^RIME_SCREEN_READER="), timeout=60)
+            wait_asking_gone()
             print(machine.succeed("journalctl -b --no-pager -o cat -t rime-screen-reader-session || true"))
             print("orca.service:", unit("ActiveState"), unit("Result"), "NRestarts", unit("NRestarts"))
             login("cosmic", "cosmic-comp")
             assert machine.succeed("systemctl show -p MainPID --value user@1000.service").strip() == mgr, "a new user manager"
-            # COSMIC runs its own reader (the key says on), and orca.service, asked for by the wants link, is skipped.
+            # COSMIC runs its own reader (the key says on), and orca.service does not run beside it. (Its Result is
+            # not asserted here: it keeps whatever ended the unit last, here orca's own exit when Hyprland's display
+            # went, which the watcher's stop overtook before any restart.)
             first = machine.succeed(ORCA).split()
             machine.sleep(10)
             again = machine.succeed(ORCA).split()
-            print("orca pids:", first, "then", again, "orca.service:", unit("ActiveState"), unit("Result"))
+            print("orca pids:", first, "then", again, "orca.service:", unit("ActiveState"), unit("Result"), "NRestarts", unit("NRestarts"))
             assert len(again) == 1 and first == again, f"orca is not one steady process: {first} then {again}"
             assert unit("ActiveState") != "active", unit("ActiveState")
-            assert unit("Result") == "exec-condition", unit("Result")
             # Asked in the name of the session that has ended (what a manager kept the asking as before this check):
             # orca.service does not start beside COSMIC's.
             machine.succeed(user(f"systemctl --user set-environment RIME_SCREEN_READER={sid}"))
@@ -492,6 +641,6 @@ let
   mk = id: muts: test { inherit id; } // { mutants = lib.genAttrs muts (m: test { inherit id; mutant = m; }); };
 in
 {
-  desktops-screen-reader-gnome = mk "gnome" [ "no-condition" "no-repair" ];
+  desktops-screen-reader-gnome = mk "gnome" [ "no-condition" "no-repair" "polling" "watcher-fails-closed" "condition-fails-closed" ];
   desktops-screen-reader-cosmic = mk "cosmic" [ "no-condition" "unbound" "no-watcher" ];
 }
