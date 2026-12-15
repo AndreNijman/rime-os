@@ -13,7 +13,8 @@
 #   keys    the Rime MOK certificate (public, nix/pkgs/kernel/signing/rime-mok.pem) in DER, and an owner GUID
 #   vars    fw/vars-sb-sunset.fd: Fedora's enrolled SB varstore ($OVMF_WORK) + MokList = [Rime MOK]
 #   image   layer/: this tree's `rime` built INSIDE $BASE as Containerfile.base builds it (thrown-away container),
-#           rime-nixos-move, rime-migrate (+ recover unit, enabled), and nixos-move.json ON for $PAYLOAD
+#           rime-nixos-move, rime-migrate (+ recover unit, enabled), rime-update-check, rime-update-notice, and
+#           nixos-move.json ON for $PAYLOAD
 #   oci     $BASE as an OCI layout + that layer (oci-layer.py)
 #   disk-A  mkbootc.sh A inside $BASE (no bootc install: ostree deploys the OCI layout; /sys/firmware masked),
 #           its origin an unresolvable name ($TARGET) so bootc never reports the published image as newer
@@ -73,6 +74,9 @@ step_image() {
   install -m755 "$c/target/release/rime" "$l/usr/bin/rime"
   install -m755 "$TREE/files/system/libexec/rime-nixos-move" "$l/usr/libexec/rime-nixos-move"
   install -m755 "$TREE/files/system/libexec/rime-migrate" "$l/usr/libexec/rime-migrate"
+  # the update check and the notice: what they say about the move before it happens (T11, B4)
+  install -m755 "$TREE/files/system/libexec/rime-update-check" "$l/usr/libexec/rime-update-check"
+  install -m755 "$TREE/files/system/libexec/rime-update-notice" "$l/usr/libexec/rime-update-notice"
   install -m644 "$TREE/files/system/units/rime-migrate-recover.service" "$l/usr/lib/systemd/system/"
   ln -sf ../rime-migrate-recover.service "$l/usr/lib/systemd/system/multi-user.target.wants/rime-migrate-recover.service"
   # THE GATE, ON, in this lab layer only.
