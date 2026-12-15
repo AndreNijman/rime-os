@@ -39,7 +39,8 @@
 #   gnome   no-condition   orca.service without its ExecCondition (GNOME's enable starts a reader in Hyprland)
 #           no-repair      no rime-screen-reader-links unit (the leaked links stay)
 #   cosmic  no-condition   as gnome's (COSMIC's orca and the unit's replace each other)
-#           unbound        the asking not bound to a session: any value starts the unit, and no watcher
+#           unbound        the condition takes any value of RIME_SCREEN_READER (the watcher stays)
+#           no-watcher     no rime-screen-reader-session unit (the condition stays)
 { pkgs, self }:
 
 let
@@ -55,8 +56,8 @@ let
         case "''${XDG_CURRENT_DESKTOP:-}" in GNOME) exit 0 ;; esac
         [ -n "''${RIME_SCREEN_READER:-}" ]
       ''}";
-      systemd.user.services.rime-screen-reader-session.enable = lib.mkForce false;
     };
+    no-watcher = { lib, ... }: { systemd.user.services.rime-screen-reader-session.enable = lib.mkForce false; };
   };
 
   # Another Orca build's unit, as a home has it after an update (the link GNOME made names the old build), and an
@@ -93,9 +94,17 @@ let
         """The logind id of the graphical login (su opens sessions of its own, without a seat)."""
         return machine.succeed("loginctl list-sessions --no-legend | awk '$3==\"rime\" && $4==\"seat0\"{print $1}'").strip()
 
+    def compositor_session(proc="Hyprland"):
+        """XDG_SESSION_ID as the compositor has it, which every keybinding it runs inherits: the graphical login's."""
+        pid = machine.succeed(running(proc)).split()[0]
+        env = machine.succeed(f"tr '\\0' '\\n' < /proc/{pid}/environ")
+        sid = [l.split("=", 1)[1] for l in env.splitlines() if l.startswith("XDG_SESSION_ID=")]
+        assert sid == [seat_session()], f"{proc} has XDG_SESSION_ID {sid}, the seat's session is {seat_session()}"
+        return sid[0]
+
     def switch(verb):
-        """rime-screen-reader as the compositor's keybinding runs it: in the graphical session's environment."""
-        return machine.succeed(user(f"{SESSION} XDG_SESSION_ID={seat_session()} /run/current-system/sw/libexec/rime-screen-reader {verb}"))
+        """rime-screen-reader as the compositor's keybinding runs it: with the compositor's session id."""
+        return machine.succeed(user(f"{SESSION} XDG_SESSION_ID={compositor_session()} /run/current-system/sw/libexec/rime-screen-reader {verb}"))
 
     def running(proc):
         return f"pgrep -u rime -f -- '^([^ ]*/)?\\.?{proc}(-wrapped)?( |$)'"
@@ -120,7 +129,9 @@ let
 
     def logout():
         machine.succeed("loginctl terminate-user rime")
-        machine.wait_until_succeeds("! loginctl list-sessions --no-legend | awk '$3==\"rime\"' | grep .", timeout=60)
+        # 150 s: a COSMIC session's scope has taken longer than 60 s to stop after terminate-user (twice in this
+        # check's runs), and the user manager stays until it has.
+        machine.wait_until_succeeds("! loginctl list-sessions --no-legend | awk '$3==\"rime\"' | grep .", timeout=150)
         machine.wait_until_fails("pgrep -u rime", timeout=60)
 
     def fresh_home():
@@ -201,7 +212,8 @@ let
         return machine.succeed(user(f"systemctl --user show -p {prop} --value orca.service")).strip()
 
     def repair_log():
-        return machine.succeed("journalctl -b --no-pager -o cat _SYSTEMD_USER_UNIT=rime-screen-reader-links.service || true")
+        # By identifier: the unit's last lines often arrive after its process is gone, without the unit's name.
+        return machine.succeed("journalctl -b --no-pager -o cat -t rime-screen-reader-links || true")
   '';
 
   test = { id, mutant ? null }:
@@ -385,20 +397,26 @@ let
       ''
       + lib.optionalString (id == "cosmic") ''
 
-        with subtest("the laptop's state before the first COSMIC login: the key on, GNOME's two links"):
+        def plant(top=True):
+            """A fresh home with the laptop's state: the key on in the user's own database, GNOME's wants link to
+            the system's Orca build, and (top) the link that replaces the system's unit."""
             fresh_home()
-            share = machine.succeed("dirname $(dirname $(readlink -f /run/current-system/sw/bin/orca))").strip() + "/share/systemd/user/orca.service"
+            share = current_orca() + "/share/systemd/user/orca.service"
             machine.succeed(
                 "install -d -o rime -g users /home/rime/.config/dconf /tmp/rime-kf",
                 "printf '[org/gnome/desktop/a11y/applications]\\nscreen-reader-enabled=true\\n' > /tmp/rime-kf/00-reader",
                 "dconf compile /home/rime/.config/dconf/user /tmp/rime-kf",
                 "chown rime:users /home/rime/.config/dconf/user",
                 f"install -d -o rime -g users {UNITS} {UNITS}/graphical-session.target.wants",
-                f"ln -s {share} {UNITS}/orca.service",
                 f"ln -s {share} {UNITS}/graphical-session.target.wants/orca.service",
-                f"chown -h rime:users {UNITS}/orca.service {UNITS}/graphical-session.target.wants/orca.service",
+                f"chown -h rime:users {UNITS}/graphical-session.target.wants/orca.service",
             )
+            if top:
+                machine.succeed(f"ln -s {share} {UNITS}/orca.service", f"chown -h rime:users {UNITS}/orca.service")
             assert key() == "true", key()
+
+        with subtest("the laptop's state before the first COSMIC login: the key on, GNOME's two links"):
+            plant()
 
         with subtest("COSMIC runs one orca, its own, and orca.service stays out of it"):
             login("cosmic", "cosmic-comp")
@@ -429,8 +447,11 @@ let
             logout()
 
         with subtest("the user manager outlives a Hyprland session that had Rime's reader on: COSMIC starts clean"):
-            fresh_home()
+            # The key on and GNOME's wants link, so graphical-session.target asks for orca.service at each login.
+            plant(top=False)
             login("hyprland", "Hyprland")
+            assert unit("Result") == "exec-condition", unit("Result")
+            machine.fail(ORCA)
             sid = seat_session()
             mgr = machine.succeed("systemctl show -p MainPID --value user@1000.service").strip()
             switch("on")
@@ -444,22 +465,27 @@ let
             # restart, if any, is skipped by its condition. The asking goes when the watcher sees the session end.
             machine.wait_until_fails(ORCA, timeout=60)
             machine.wait_until_fails(user("systemctl --user show-environment | grep ^RIME_SCREEN_READER="), timeout=60)
-            print(machine.succeed("journalctl -b --no-pager -o cat _SYSTEMD_USER_UNIT=rime-screen-reader-session.service || true"))
+            print(machine.succeed("journalctl -b --no-pager -o cat -t rime-screen-reader-session || true"))
             print("orca.service:", unit("ActiveState"), unit("Result"), "NRestarts", unit("NRestarts"))
             login("cosmic", "cosmic-comp")
             assert machine.succeed("systemctl show -p MainPID --value user@1000.service").strip() == mgr, "a new user manager"
+            # COSMIC runs its own reader (the key says on), and orca.service, asked for by the wants link, is skipped.
+            first = machine.succeed(ORCA).split()
             machine.sleep(10)
-            machine.fail(ORCA)
+            again = machine.succeed(ORCA).split()
+            print("orca pids:", first, "then", again, "orca.service:", unit("ActiveState"), unit("Result"))
+            assert len(again) == 1 and first == again, f"orca is not one steady process: {first} then {again}"
             assert unit("ActiveState") != "active", unit("ActiveState")
+            assert unit("Result") == "exec-condition", unit("Result")
             # Asked in the name of the session that has ended (what a manager kept the asking as before this check):
-            # orca.service does not start beside COSMIC.
+            # orca.service does not start beside COSMIC's.
             machine.succeed(user(f"systemctl --user set-environment RIME_SCREEN_READER={sid}"))
             machine.succeed(user("systemctl --user start orca.service"))
-            machine.sleep(3)
-            machine.fail(ORCA)
+            machine.sleep(5)
+            assert machine.succeed(ORCA).split() == first, machine.succeed("ps -u rime -o pid=,args= | grep -i orca")
+            assert unit("ActiveState") != "active", unit("ActiveState")
             assert unit("Result") == "exec-condition", unit("Result")
             print(machine.succeed("journalctl -b --no-pager -o cat _SYSTEMD_USER_UNIT=orca.service | tail -n 5"))
-            logout()
       '';
     };
 
@@ -467,5 +493,5 @@ let
 in
 {
   desktops-screen-reader-gnome = mk "gnome" [ "no-condition" "no-repair" ];
-  desktops-screen-reader-cosmic = mk "cosmic" [ "no-condition" "unbound" ];
+  desktops-screen-reader-cosmic = mk "cosmic" [ "no-condition" "unbound" "no-watcher" ];
 }
