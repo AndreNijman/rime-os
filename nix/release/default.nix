@@ -75,12 +75,13 @@ let
   # the plan builds nothing), publishable, and the component paths. The workflow builds it from the checked-out
   # commit; `manifest` refuses a plan whose toplevel is not the one the build job produced.
   rime-release-plan = pkgs.writeText "rime-release-plan.json" (builtins.toJSON {
+    # withSystem, not system: every variant's configuration would otherwise stay in memory at once (variants.nix).
     variants = lib.mapAttrs
-      (_: v: {
-        toplevel = str v.system.config.system.build.toplevel;
+      (_: v: v.withSystem (s: {
+        toplevel = str s.config.system.build.toplevel;
         inherit (v) publishable note;
-        components = lib.mapAttrs (_: map str) (components v.system.config v.system.pkgs);
-      })
+        components = lib.mapAttrs (_: map str) (components s.config s.pkgs);
+      }))
       variants;
     # The class 2 catalogue (§3.1 `catalogue[]`): one build per buildable `nix` entry of nix/catalogue/catalogue.nix,
     # from the plain system's own package set (system.build.rimeCatalogue), so every variant's machines fetch the
@@ -94,7 +95,8 @@ let
 
   # Building this builds every variant's toplevel; `result/<variant>` is each one.
   rime-release-toplevels = pkgs.linkFarm "rime-release-toplevels"
-    (lib.mapAttrsToList (name: v: { inherit name; path = v.system.config.system.build.toplevel; }) variants);
+    (lib.mapAttrsToList (name: v: { inherit name; path = v.withSystem (s: "${s.config.system.build.toplevel}"); })
+      variants);
 
   # What nix-release.yml's matrix is made of (flake.nix: legacyPackages.<system>.rime-release, which CI's per-output
   # evaluation does not walk). `names` is the variant set itself: the workflow's matrix is `names` as JSON, never a
@@ -107,8 +109,8 @@ let
   matrix = {
     names = lib.attrNames variants;
     base = variants.plain.system.config.system.build.toplevel;
-    toplevel = lib.mapAttrs (_: v: v.system.config.system.build.toplevel) variants;
-    drvPaths = lib.mapAttrs (_: v: str v.system.config.system.build.toplevel.drvPath) variants;
+    toplevel = lib.mapAttrs (_: v: v.withSystem (s: s.config.system.build.toplevel)) variants;
+    drvPaths = lib.mapAttrs (_: v: v.withSystem (s: str s.config.system.build.toplevel.drvPath)) variants;
   };
 
   # The bridge payload's closure (docs/nixos/bridge.md "Where a payload comes from"; the workflow's payload job): a

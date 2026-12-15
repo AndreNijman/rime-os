@@ -11,10 +11,14 @@ let
   ids = lib.attrNames (import ../desktops);
   d = builtins.unsafeDiscardStringContext;
 
-  facts = _: v:
+  # withSystem, not system: all 32 configurations would otherwise stay in memory at once (variants.nix; read through
+  # `system`, this check peaked at 13.6 GB on a 16 GB hosted runner). deepSeq: the facts hold nothing of the
+  # configuration once forced.
+  facts = _: v: v.withSystem (s: let f = facts' s; in builtins.deepSeq f f);
+  facts' = s:
     let
-      c = v.system.config;
-      p = v.system.pkgs.rime;
+      c = s.config;
+      p = s.pkgs.rime;
       paths = map (x: d (toString x)) c.environment.systemPackages;
       has = drv: lib.elem (d (toString drv)) paths;
       dbs = c.programs.dconf.profiles.user.databases or [ ];

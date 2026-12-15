@@ -456,6 +456,9 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
         variant: [plain, plain-gaming]'
   wmutant "a variant named in the workflow" 'name: build ''${{ matrix.variant }}' 'name: build plain-gaming'
   wmutant "the first failing leg cancels the rest" "fail-fast: false" "fail-fast: true"
+  wmutant "the legs take every hosted slot" "max-parallel: 16" "max-parallel: 20"
+  wmutant "no cap on the legs" "      max-parallel: 16
+" ""
   wmutant "the variant set not read from the flake" \
     'nix eval --json .#legacyPackages.x86_64-linux.rime-release.names' "echo '[\"plain\"]'"
   wmutant "the merged stage never checked against the plan" \

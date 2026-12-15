@@ -127,8 +127,12 @@ fn check(cfg: &Config, roots: &Roots, opts: &UpdateOptions) -> i32 {
             let target = m.path(v.toplevel);
             let current = generations::list().ok().and_then(|g| g.all.get(&g.current).cloned());
             let newer = Applied::load().high_water().map_or(true, |hw| release::compare(&m.release, &hw) != Some(std::cmp::Ordering::Less));
-            if current.as_deref() == Some(target) || !newer {
-                println!("rime: the OS is up to date ({})", Applied::load().high_water().unwrap_or(m.release.clone()));
+            let up_to_date = (current.as_deref() == Some(target) || !newer)
+                .then(|| Applied::load().high_water().unwrap_or(m.release.clone()));
+            for line in check_says(&rel.variant.waiting, &m.release, &rel.variant.wanted, up_to_date.as_deref()) {
+                println!("{line}");
+            }
+            if up_to_date.is_some() {
                 ("none", digest, String::new())
             } else {
                 let closure: Vec<&str> = m.variant_closure(v).keys().copied().collect();
@@ -375,6 +379,50 @@ fn os_step(cfg: &Config, roots: &Roots, opts: &UpdateOptions) -> Result<i32, Sto
     os_step_from(cfg, roots, opts, None, &mut None)
 }
 
+/// The line every update path prints when a switched-on feature is not in the system the release offers this
+/// machine: what waits, and why. Printed before "up to date", so a machine whose release lacks a desktop it selected
+/// is never told only that it is up to date.
+pub fn waiting_notice(waiting: &[String], release: &str, wanted: &str) -> Option<String> {
+    (!waiting.is_empty()).then(|| {
+        format!(
+            "rime: {} {} switched on for this machine, and release {release} builds no {wanted} system yet; {} \
+             not installed and {} selected for a later release",
+            waiting.join(" and "),
+            if waiting.len() == 1 { "is" } else { "are" },
+            if waiting.len() == 1 { "it is" } else { "they are" },
+            if waiting.len() == 1 { "stays" } else { "stay" },
+        )
+    })
+}
+
+/// What `--check` says about the release on offer before it measures a download: first the switched-on features the
+/// offered system leaves out (so a machine whose release lacks a desktop it selected is never told only that it is up
+/// to date), then, when `up_to_date` names the release this machine has, that it is up to date.
+fn check_says(waiting: &[String], release: &str, wanted: &str, up_to_date: Option<&str>) -> Vec<String> {
+    waiting_notice(waiting, release, wanted)
+        .into_iter()
+        .chain(up_to_date.map(|r| format!("rime: the OS is up to date ({r})")))
+        .collect()
+}
+
+/// Why the update to `target` (a toplevel in the store) is not switched to now: it changes the desktops the running
+/// system carries while a GNOME, Plasma or COSMIC session is open (desktop::update_waits). Each system's desktops
+/// are its own catalogue's; a catalogue that cannot be read counts as a change.
+fn desktops_hold_back(target: &str) -> Option<String> {
+    use super::desktop::{carried, catalogue_of, desktop_change, update_waits, waits_with};
+    let running = catalogue_of(Path::new(super::pkg::CATALOGUE));
+    let next = catalogue_of(&Path::new(target).join("etc/rime/catalogue.json"));
+    let change = match (&running, &next) {
+        (Ok(r), Ok(n)) => desktop_change(&carried(r.as_ref()), &carried(n.as_ref())),
+        (Err(e), _) | (_, Err(e)) => Some(format!("may change the desktops (a catalogue could not be read: {e})")),
+    };
+    update_waits(change, || {
+        // Whose sessions count: the desktops either system knows.
+        let cat = running.ok().flatten().or(next.ok().flatten());
+        waits_with(cat.as_ref(), crate::live::sessions)
+    })
+}
+
 /// What a same-release install did (docs/nixos/desktops.md §5: `rime install <desktop>` / `rime remove <desktop>`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SameRelease {
@@ -391,7 +439,8 @@ pub enum SameRelease {
 /// Install the system the switch files select from the release this machine RUNS: its digest from the record
 /// `rime update` kept (`/var/lib/rime/releases/<release>/digest`), its manifest fetched by that digest and verified
 /// again. The channel is never read, so a newer release on the channel is not installed (§8.2 step 3 is skipped).
-pub fn install_running_release(no_live: bool) -> Result<SameRelease, String> {
+/// Also returns the switched-on features the system it chose leaves out (the release builds none with all of them).
+pub fn install_running_release(no_live: bool) -> Result<(SameRelease, Vec<String>), String> {
     let cfg = Config::load()?;
     let roots = Roots::from_env();
     let _lock = lock("the update")?;
@@ -402,7 +451,7 @@ pub fn install_running_release(no_live: bool) -> Result<SameRelease, String> {
     };
     if let Some(hw) = applied.high_water() {
         if release::compare(&rec.release, &hw) == Some(std::cmp::Ordering::Less) {
-            return Ok(SameRelease::NewerStaged(hw));
+            return Ok((SameRelease::NewerStaged(hw), vec![]));
         }
     }
     let digest = std::fs::read_to_string(state("releases").join(&rec.release).join("digest"))
@@ -414,21 +463,31 @@ pub fn install_running_release(no_live: bool) -> Result<SameRelease, String> {
     os_step_from(&cfg, &roots, &opts, Some((digest, rec.release.clone())), &mut chosen).map_err(|s| s.message)?;
     let current = resolve_link("/run/current-system").unwrap_or_default();
     let profile = resolve_link(super::PROFILE).unwrap_or_default();
-    Ok(match chosen {
-        Some(t) if t == current && t != running => SameRelease::Live,
-        Some(t) if t != running && t == profile => SameRelease::NextBoot,
+    let waiting = chosen.as_ref().map(|(_, w)| w.clone()).unwrap_or_default();
+    Ok((same_release_outcome(chosen.as_ref().map(|(t, _)| t.as_str()), &current, &profile), waiting))
+}
+
+/// Where the system a same-release install chose (`chosen`, its toplevel) ended up: running now (`current`), or only
+/// in the system profile (installed for the next restart). Running already counts as running: removing a desktop and
+/// installing it again while a session waits leaves the chosen system the one that runs, and the desktop is there.
+/// `None` (the release offers nothing for these switches) and a system in neither place: not in this release.
+fn same_release_outcome(chosen: Option<&str>, current: &str, profile: &str) -> SameRelease {
+    match chosen {
+        Some(t) if t == current => SameRelease::Live,
+        Some(t) if t == profile => SameRelease::NextBoot,
         _ => SameRelease::NotInRelease,
-    })
+    }
 }
 
 /// The OS step. `same`: install from this (digest, release) instead of the channel's (a same-release install).
-/// `chosen`: set to the toplevel of the system the release offers this machine, once known.
+/// `chosen`: set to the toplevel of the system the release offers this machine and the switched-on features it
+/// leaves out, once known.
 fn os_step_from(
     cfg: &Config,
     roots: &Roots,
     opts: &UpdateOptions,
     same: Option<(String, String)>,
-    chosen: &mut Option<String>,
+    chosen: &mut Option<(String, Vec<String>)>,
 ) -> Result<i32, Stop> {
     if roots.fixture.is_some() && !opts.live.plan_only {
         return Err(stop("rime: RIME_TRUST_ROOT is set: this program will not deploy on fixture facts"));
@@ -455,7 +514,10 @@ fn os_step_from(
     let m = &rel.manifest;
     let v = m.variant(&rel.variant.chosen).expect("chosen by fetch::manifest");
     let target = m.path(v.toplevel).to_string();
-    *chosen = Some(target.clone());
+    *chosen = Some((target.clone(), rel.variant.waiting.clone()));
+    if let Some(line) = waiting_notice(&rel.variant.waiting, &m.release, &rel.variant.wanted) {
+        println!("{line}");
+    }
     let gens = generations::list().map_err(|e| stop(format!("rime: {e}")))?;
     let current_gen_top = gens.all.get(&gens.current).cloned().unwrap_or_default();
     let running = resolve_link("/run/current-system").unwrap_or_default();
@@ -477,7 +539,8 @@ fn os_step_from(
         save_release(&rel);
         // Running it is up to date; booting it is not, when a live switch moved away from it since (`rime install
         // gnome` live, then `rime remove gnome` while logged in to GNOME installs plain again for the next boot: once
-        // that session ends, plain goes live here).
+        // that session ends, plain goes live here; while a desktop session is open, desktops_hold_back keeps it for
+        // the next restart).
         if running == target {
             println!("rime: the OS is up to date ({})", m.release);
             return Ok(0);
@@ -513,10 +576,6 @@ fn os_step_from(
     if rel.variant.chosen != cfg.variant {
         println!("rime: installing the {} system (switched on for this machine: {})", rel.variant.chosen,
                  rel.variant.chosen.strip_prefix(&format!("{}-", cfg.variant)).unwrap_or(&rel.variant.chosen).replace('-', ", "));
-    }
-    if !rel.variant.waiting.is_empty() {
-        println!("rime: {} is switched on for this machine, and release {} builds no {} system yet; it stays selected for a later release",
-                 rel.variant.waiting.join(" and "), m.release, rel.variant.wanted);
     }
     if let Some(b) = &m.batch {
         if b.mass_rebuild {
@@ -655,9 +714,28 @@ fn os_step_from(
     }
 
     // 13. live.
+    // The system this machine runs is the one just installed (a desktop removed for the next restart, then installed
+    // again before it): nothing is activated and nothing waits for a restart.
+    if running == target {
+        status("active", !opts.live.live_only, vec![], "nothing", "nothing: everything in this release is active",
+               format!("{} is running; nothing waits for a restart.", m.release));
+        println!("rime: {} is the system running now; nothing waits for a restart", m.release);
+        return Ok(0);
+    }
     if opts.live.no_live {
         status("active", true, components_json(&plan, false, &[]), "reboot", "restart when convenient", format!("{} applies at the next restart.", m.release));
         println!("rime: {} installs at the next restart (--no-live)", m.release);
+        return Ok(0);
+    }
+    if let Some(why) = desktops_hold_back(&target) {
+        println!("rime: {why}, so it is not switched to now (the session keeps the system it runs on)");
+        if opts.live.live_only {
+            println!("rime: --live-only: nothing was installed; this update needs a restart");
+        } else {
+            println!("rime: this update installs for the next restart.");
+        }
+        status("active", !opts.live.live_only, components_json(&plan, false, &[]), "reboot", "restart when convenient",
+               format!("{} applies at the next restart.", m.release));
         return Ok(0);
     }
     let dry = match store::dry_activate(&target) {
@@ -799,6 +877,42 @@ pub fn catalogue_outs(m: &Manifest) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_feature_the_release_lacks_is_named_with_the_reason() {
+        assert_eq!(waiting_notice(&[], "2026.12.14", "plain"), None);
+        let w = waiting_notice(&["gnome".into()], "2026.12.14", "plain-gnome").unwrap();
+        assert_eq!(w, "rime: gnome is switched on for this machine, and release 2026.12.14 builds no plain-gnome system \
+                       yet; it is not installed and stays selected for a later release");
+        assert!(waiting_notice(&["gnome".into(), "kde".into()], "r", "plain-gnome-kde").unwrap()
+            .starts_with("rime: gnome and kde are switched on for this machine, and release r builds no plain-gnome-kde"));
+    }
+
+    #[test]
+    fn check_names_a_waiting_desktop_before_saying_up_to_date() {
+        let says = check_says(&["gnome".into()], "2026.11.10", "plain-gnome", Some("2026.11.10"));
+        assert_eq!(says, [
+            "rime: gnome is switched on for this machine, and release 2026.11.10 builds no plain-gnome system yet; it is \
+             not installed and stays selected for a later release",
+            "rime: the OS is up to date (2026.11.10)",
+        ]);
+        assert_eq!(check_says(&[], "2026.11.10", "plain", Some("2026.11.10")), ["rime: the OS is up to date (2026.11.10)"]);
+        // A release on offer (not up to date): the waiting line still comes, the size follows it in check().
+        assert_eq!(check_says(&["kde".into()], "r", "plain-kde", None).len(), 1);
+        assert!(check_says(&[], "r", "plain", None).is_empty());
+    }
+
+    #[test]
+    fn a_same_release_install_is_live_staged_or_not_in_the_release() {
+        assert_eq!(same_release_outcome(Some("/s/bgk"), "/s/bgk", "/s/bgk"), SameRelease::Live);
+        // Installed for the next restart (an open desktop session): the profile has it, the running system does not.
+        assert_eq!(same_release_outcome(Some("/s/bk"), "/s/bgk", "/s/bk"), SameRelease::NextBoot);
+        // Removed for the next restart (profile /s/bk), then installed again before it: the install chooses the
+        // system that runs, installs it in the profile again, and nothing is left for the restart.
+        assert_eq!(same_release_outcome(Some("/s/bgk"), "/s/bgk", "/s/bgk"), SameRelease::Live);
+        assert_eq!(same_release_outcome(None, "/s/a", "/s/a"), SameRelease::NotInRelease);
+        assert_eq!(same_release_outcome(Some("/s/x"), "/s/a", "/s/a"), SameRelease::NotInRelease);
+    }
 
     #[test]
     fn the_check_state_file_carries_the_release_on_offer_and_the_running_one() {

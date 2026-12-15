@@ -1,14 +1,17 @@
 # Other desktops (docs/nixos/desktops.md §8.1).
 #
-#   desktops-eval   Evaluation only (no system is built): every release variant (nix/release/variants.nix, 16 with the
-#                   three desktops) evaluates to a toplevel, with these facts read from its configuration:
+#   desktops-eval   Evaluation only (no system is built): every release variant (nix/release/variants.nix, 32 with the
+#                   three desktops: any combination of them) evaluates to a toplevel, with these facts read from its
+#                   configuration:
 #                     - no power-profiles-daemon and no system76-power: neither enabled nor in any package list
 #                       (system.path, D-Bus, systemd), so rimed is the only owner of the PowerProfiles API (D6);
-#                     - Rime's session-only environment (qt6ct, the Electron hint) is not in /etc/set-environment (D7);
-#                       a variant with no desktop has no QT_QPA_PLATFORMTHEME there at all;
+#                     - Rime's session-only environment (qt6ct, the Electron hint) is not in /etc/set-environment (D7),
+#                       and no variant has a QT_QPA_PLATFORMTHEME there at all: COSMIC's qt5ct is set by COSMIC's
+#                       session (nix/desktops), so Plasma and GNOME beside it are not themed with it;
+#                     - programs.ssh.askPassword has a value (GNOME and Plasma together both define it at mkDefault);
 #                     - each enabled desktop's sessionIds are in the display manager's session set, and Rime's
 #                       own sessions are still there;
-#                     - no variant has two desktops, and each carries exactly the desktop its name says;
+#                     - each carries exactly the desktops its name says;
 #                     - kernel, initrd and kernel parameters are plain's (a desktop never changes how the machine boots,
 #                       so installing one never needs a restart for that reason, §3.5);
 #                     - the blueman autostart override (NotShowIn GNOME/KDE/COSMIC) is in every system with
@@ -16,7 +19,10 @@
 #                       `login` (greetd's stack) in every KDE system, and
 #                       COSMIC's system76-scheduler is off and its Initial Setup is Rime's build (it does not turn
 #                       the screen reader on, desktops.md §12.9);
-#                     - no desktop's app store (GNOME Software, Discover, COSMIC Store) is installed (D15).
+#                     - no desktop's app store (GNOME Software, Discover, COSMIC Store) is installed (D15);
+#                     - in every GNOME system, kimpanel is the build for its GNOME Shell and is enabled, and the dconf
+#                       defaults name Rime's wallpaper; in every COSMIC system, cosmic-bg's default entry names it
+#                       (desktops.md §12.12), with any other desktops on beside them.
 { pkgs, self }:
 let
   lib = pkgs.lib;
@@ -27,9 +33,12 @@ let
   appStores = [ "gnome-software" "discover" "cosmic-store" ]; # D15: Rime installs apps
   nameOf = p: p.pname or (builtins.parseDrvName (p.name or "")).name;
 
-  facts = name: v:
+  # withSystem, not system: all 32 configurations would otherwise stay in memory at once (variants.nix). deepSeq: the
+  # facts hold nothing of the configuration once forced.
+  facts = name: v: v.withSystem (s: let f = facts' name v s; in builtins.deepSeq f f);
+  facts' = name: v: s:
     let
-      c = v.system.config;
+      c = s.config;
       pkgsIn = l: lib.filter (n: lib.elem n forbidden) (map nameOf l);
       vars = c.environment.variables;
       setEnv = c.system.build.setEnvironment.text;
@@ -55,6 +64,9 @@ let
       setEnvHasQt6ct = lib.hasInfix "qt6ct" setEnv;
       setEnvHasQtTheme = lib.hasInfix "QT_QPA_PLATFORMTHEME" setEnv;
       setEnvHasElectronHint = lib.hasInfix "ELECTRON_OZONE_PLATFORM_HINT" setEnv;
+      askPassword = let r = builtins.tryEval (builtins.seq c.programs.ssh.askPassword c.programs.ssh.askPassword);
+        in if r.success then d r.value else null;
+      sessionPackages = map nameOf c.services.displayManager.sessionPackages;
       sessions = c.services.displayManager.sessionData.sessionNames;
       wantSessions = lib.concatMap (id: table.${id}.sessionIds) (lib.filter (id: c.rime.desktops.${id}.enable) ids);
       kernel = d c.system.build.kernel.drvPath;
@@ -64,14 +76,22 @@ let
       bluemanOverride = c.environment.etc ? "xdg/autostart/blueman.desktop";
       kwalletOverride = c.environment.etc ? "xdg/autostart/pam_kwallet_init.desktop";
       kwalletrc = c.environment.etc."xdg/kwalletrc".text or null;
+      pushCondition = c.systemd.user.services.kunifiedpush-distributor.unitConfig.ConditionEnvironment or null;
+      pushDropin = c.systemd.user.services.kunifiedpush-distributor.overrideStrategy or null;
       loginKwallet = c.security.pam.services.login.kwallet.enable;
       greetd = c.services.greetd.enable;
       updateUnitRestartIfChanged = c.systemd.services.rime-update.restartIfChanged;
       updateUnitStopOnRemoval = c.systemd.services.rime-update.unitConfig.X-StopOnRemoval or true;
+      # GNOME's input-method panel and wallpaper, and COSMIC's wallpaper (nix/desktops; desktops.md §12.12): read
+      # here so they are known to hold with every other desktop on beside them.
+      dconfDefaults = lib.foldl' lib.recursiveUpdate { } (map (db: db.settings or { }) c.programs.dconf.profiles.user.databases);
+      kimpanels = map (p: d p.drvPath) (lib.filter (p: lib.hasPrefix "gnome-shell-extension-kimpanel" (p.name or "")) c.environment.systemPackages);
+      kimpanelForShell = d s.pkgs."gnome${lib.versions.major s.pkgs.gnome-shell.version}Extensions"."kimpanel@kde.org".drvPath;
+      cosmicBackgrounds = map (p: p.text or null) (lib.filter (p: (p.name or "") == "all") c.environment.systemPackages);
       otherDisplayManagers = lib.filter (x: x) [
         c.services.displayManager.gdm.enable
         c.services.displayManager.sddm.enable
-        (c.services.displayManager.cosmic-greeter.enable or false)
+        c.services.displayManager.cosmic-greeter.enable # no `or false`: a renamed option fails evaluation
       ];
     };
 
