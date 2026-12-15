@@ -15,6 +15,7 @@
 //! and switching the system under a GNOME, Plasma or COSMIC session is not proven to leave that session working.
 //! Rime's own sessions do not hold it back.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use rimed_core::live::SessionState;
@@ -55,6 +56,54 @@ pub fn waits_for_restart(cat: &Catalogue, sessions: &Result<Vec<SessionState>, S
     cat.features.iter().filter(|(id, _)| cat.is_desktop(id)).find_map(|(_, d)| {
         open_session(d, sessions).map(|s| format!("{}'s {} session is open", s.user, d.title))
     })
+}
+
+/// The catalogue a system was built with: `file` is its /etc/rime/catalogue.json. `Ok(None)`: it was built without
+/// one, so it carries no desktop.
+pub fn catalogue_of(file: &Path) -> Result<Option<Catalogue>, String> {
+    match std::fs::read_to_string(file) {
+        Ok(text) => Catalogue::parse(&text).map(Some).map_err(|e| format!("{}: {e}", file.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", file.display())),
+    }
+}
+
+/// The desktops a system carries (its catalogue's `in_system`), as id → title.
+pub fn carried(cat: Option<&Catalogue>) -> BTreeMap<String, String> {
+    cat.map(|c| {
+        c.features
+            .iter()
+            .filter(|(id, f)| c.is_desktop(id) && f.in_system)
+            .map(|(id, f)| (id.clone(), f.title.clone()))
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// What an update from the system carrying `running` to the one carrying `target` does to its desktops, in words
+/// ("removes GNOME", "adds COSMIC and removes GNOME"). `None`: the same desktops.
+pub fn desktop_change(running: &BTreeMap<String, String>, target: &BTreeMap<String, String>) -> Option<String> {
+    let titles = |a: &BTreeMap<String, String>, b: &BTreeMap<String, String>| {
+        a.iter().filter(|(id, _)| !b.contains_key(*id)).map(|(_, t)| t.as_str()).collect::<Vec<_>>().join(" and ")
+    };
+    let (added, removed) = (titles(target, running), titles(running, target));
+    match (added.is_empty(), removed.is_empty()) {
+        (true, true) => None,
+        (false, true) => Some(format!("adds {added}")),
+        (true, false) => Some(format!("removes {removed}")),
+        (false, false) => Some(format!("adds {added} and removes {removed}")),
+    }
+}
+
+/// Why `rime update` installs for the next restart instead of switching the running system: the update changes the
+/// desktops the system carries (`change`) while a session of one is open, or the sessions cannot be read (`wait`,
+/// [`waits_for_restart`], asked only when the desktops change). The rule `rime install` and `rime remove` follow,
+/// kept by the update that comes after them: removing a desktop while logged in to Plasma installs the system
+/// without it for the next restart, and a plain `sudo rime update` (or the Update button) must not then switch to it
+/// under the session. An update that keeps the desktops is not held back.
+pub fn update_waits(change: Option<String>, wait: impl FnOnce() -> Option<String>) -> Option<String> {
+    let change = change?;
+    wait().map(|why| format!("{why} and this update {change}"))
 }
 
 /// Whether the system the release chose leaves this desktop out (`waiting`: the switched-on features it lacks).
@@ -265,6 +314,47 @@ mod tests {
         // Sessions that cannot be read are not taken for none.
         assert_eq!(waits_for_restart(&c, &Err("loginctl: no such file".into())).as_deref(),
                    Some("the open sessions could not be read (loginctl: no such file)"));
+    }
+
+    #[test]
+    fn an_update_that_changes_the_desktops_waits_while_a_desktop_session_is_open() {
+        let mut gk = cat();
+        for d in ["gnome", "kde"] {
+            gk.features.get_mut(d).unwrap().in_system = true;
+        }
+        let mut k = cat();
+        k.features.get_mut("kde").unwrap().in_system = true;
+        let (gk, k, none) = (carried(Some(&gk)), carried(Some(&k)), carried(None));
+        assert_eq!(gk.keys().collect::<Vec<_>>(), ["gnome", "kde"]);
+        assert!(none.is_empty());
+        assert_eq!(desktop_change(&gk, &gk), None);
+        assert_eq!(desktop_change(&gk, &k).as_deref(), Some("removes GNOME"));
+        assert_eq!(desktop_change(&k, &gk).as_deref(), Some("adds GNOME"));
+        assert_eq!(desktop_change(&none, &gk).as_deref(), Some("adds GNOME and KDE Plasma"));
+        let mut c = cat();
+        c.features.get_mut("gnome").unwrap().in_system = true;
+        assert_eq!(desktop_change(&k, &carried(Some(&c))).as_deref(), Some("adds GNOME and removes KDE Plasma"));
+
+        // `rime remove gnome` while logged in to Plasma waited; a plain `rime update` afterwards waits too.
+        let plasma = || Some("alex's KDE Plasma session is open".to_string());
+        assert_eq!(update_waits(desktop_change(&gk, &k), plasma).as_deref(),
+                   Some("alex's KDE Plasma session is open and this update removes GNOME"));
+        // Nobody in a desktop session: it goes live, as every update did.
+        assert_eq!(update_waits(desktop_change(&gk, &k), || None), None);
+        // The same desktops: not held back, and the sessions are not even read.
+        assert_eq!(update_waits(desktop_change(&gk, &gk), || panic!("sessions read for an update that keeps the desktops")), None);
+    }
+
+    #[test]
+    fn a_systems_catalogue_is_read_from_its_own_etc() {
+        let dir = std::env::temp_dir().join(format!("rime-desktop-cat-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Built without a catalogue: no desktop.
+        assert!(catalogue_of(&dir.join("absent.json")).unwrap().is_none());
+        // A catalogue that does not parse is not taken for "no desktops".
+        std::fs::write(dir.join("bad.json"), "{").unwrap();
+        assert!(catalogue_of(&dir.join("bad.json")).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

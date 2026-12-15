@@ -15,7 +15,12 @@
 #       5. `rime remove gnome` (logged out) leaves KDE Plasma installed; `rime install gnome` puts GNOME back beside it.
 #       6. Logged in to KDE Plasma through rime-greet: `rime remove gnome`, then `rime install gnome`, are installed for
 #          the next restart, not switched to: the running system, kwin_wayland's and plasmashell's PIDs, the session
-#          and plasmashell's bus name are what they were before each.
+#          and plasmashell's bus name are what they were before each. The install leaves the running system the one
+#          installed: it says nothing waits for a restart, and status.json says remaining "nothing".
+#       7. Still in Plasma: `rime remove gnome`, then a plain `rime update`, which finds plain-kde installed and not
+#          running: it is not switched to either (the same five facts), it says so, and status.json owes a restart.
+#       8. With the greeter's last-session naming GNOME, the restart runs plain-kde, GNOME's session is gone, and the
+#          greeter preselects Hyprland (its named default): the typed login starts Hyprland and is remembered.
 #
 #   desktops-together-login  One system with GNOME, KDE Plasma and COSMIC all installed (no release machinery: the
 #       configuration the release builds as plain-cosmic-gnome-kde). A login through rime-greet into GNOME, Plasma,
@@ -33,6 +38,7 @@
 #   install  no-waiting-line      rime update's OS step prints no waiting line (the up-to-date return comes first)
 #            second-desktop       rime install refuses a desktop while another desktop is switched on
 #            session-ignored      an open Plasma session does not hold back a change to GNOME (it switches live)
+#            update-ignores-session  rime update switches to a system without GNOME under the Plasma session
 #   login    cosmic-theme-global  COSMIC's qt5ct back in /etc/set-environment (its module's default restored)
 #            push-everywhere      KUnifiedPush's distributor starts in every graphical session again
 { pkgs, self }:
@@ -108,6 +114,11 @@ let
             rime.services.rimed.package = rimedMutant pkgs.rime.rimed mutant "rimed/rime/src/nixos/desktop.rs"
               "cat.features.iter().filter(|(id, _)| cat.is_desktop(id)).find_map"
               "cat.features.iter().filter(|(id, _)| cat.is_desktop(id) && id.as_str() != \"kde\").find_map";
+          })
+          (lib.mkIf (mutant == "update-ignores-session") {
+            rime.services.rimed.package = rimedMutant pkgs.rime.rimed mutant "rimed/rime/src/nixos/update.rs"
+              "    if let Some(why) = desktops_hold_back(&target) {"
+              "    if let Some(why) = None::<String> {";
           })
           (lib.mkIf (mutant == "second-desktop") {
             rime.services.rimed.package = rimedMutant pkgs.rime.rimed mutant "rimed/rime/src/nixos/desktop.rs"
@@ -190,6 +201,7 @@ let
           r = nodes.client.system.build.rimeReleases;
         in
         ''
+          import json
           import shlex
           A, AK, B, BG, BK, BGK = "${r.A}", "${r.AK}", "${r.B}", "${r.BG}", "${r.BK}", "${r.BGK}"
           SWITCH = "/var/lib/rime/switch/rime-feature@gnome.target.on"
@@ -351,13 +363,57 @@ let
               code, out = run("rime install gnome")
               assert code == 0, out
               assert "KDE Plasma session is open, so the running system is not switched for GNOME" in out, out
-              # The system running is the one with GNOME again: it is installed, and the profile boots it.
+              # The system running is the one with GNOME again: it is installed, and the profile boots it. Nothing
+              # waits for a restart, and the update status says so (Rime Shell shows no "Restart recommended").
               assert "GNOME is installed. Log out and choose GNOME at the login screen." in out, out
+              assert "nothing waits for a restart" in out and "installs at the next restart" not in out, out
+              st = json.loads(client.succeed("cat /run/rime-live/status.json"))
+              assert (st["state"], st["remaining"]) == ("active", "nothing"), st
               assert link("/nix/var/nix/profiles/system") == BGK, link("/nix/var/nix/profiles/system")
               client.succeed(f"grep -qx gnome {SWITCH}")
               plasma_unchanged(before, session)
               client.sleep(5)
               client.screenshot("plasma-after")
+
+          with subtest("logged in to KDE Plasma, rime remove gnome then rime update: the update waits for the restart too"):
+              code, out = run("rime remove gnome")
+              assert code == 0 and "GNOME is removed from the next restart." in out, out
+              assert link("/nix/var/nix/profiles/system") == BK, link("/nix/var/nix/profiles/system")
+              # A plain update (the Update button runs the same) finds plain-kde installed and not running. It used to
+              # switch to it here, under the Plasma session.
+              code, out = run("rime update --skip-firmware")
+              assert code == 0, out
+              assert "KDE Plasma session is open and this update removes GNOME, so it is not switched to now" in out, out
+              assert "this update installs for the next restart." in out, out
+              st = json.loads(client.succeed("cat /run/rime-live/status.json"))
+              assert (st["state"], st["remaining"], st["staged_for_boot"]) == ("active", "reboot", True), st
+              plasma_unchanged(before, session)
+              client.screenshot("plasma-after-update")
+
+          with subtest("the restart applies it; the greeter offers Rime's session in place of the removed GNOME"):
+              # The greeter remembers GNOME (its last login), which the restart removes: it must preselect a session
+              # that exists (its named default, Hyprland), not one that is gone or whatever sorts first.
+              client.succeed(
+                  "printf %s gnome > /var/lib/rime-greet/last-session",
+                  "chown --reference=/var/lib/rime-greet /var/lib/rime-greet/last-session",
+              )
+              client.shutdown()
+              client.start()
+              client.wait_for_unit("multi-user.target")
+              assert link("/run/current-system") == BK, link("/run/current-system")
+              have = sessions()
+              assert "gnome.desktop" not in have and {"plasma.desktop", "hyprland.desktop"} <= have, have
+              client.wait_until_succeeds("pgrep -u greetd -f 'qs -p .*/rime-greet/shell.qml'", timeout=120)
+              client.sleep(8)
+              client.screenshot("greeter-after-remove")
+              client.send_chars("rime\n")
+              client.sleep(2)
+              client.send_chars("rime\n")
+              client.wait_until_succeeds("pgrep -u rime -f -- '^([^ ]*/)?\\.?Hyprland(-wrapped)?( |$)'", timeout=300)
+              client.fail("pgrep -u rime -f -- '^([^ ]*/)?\\.?(gnome-shell|plasmashell)(-wrapped)?( |$)'")
+              client.wait_until_succeeds("test \"$(cat /var/lib/rime-greet/last-session)\" = hyprland", timeout=60)
+              client.sleep(10)
+              client.screenshot("hyprland-after-remove")
         '';
     };
 
@@ -573,7 +629,7 @@ let
 in
 {
   desktops-together-install = mkInstall "" // {
-    mutants = lib.genAttrs [ "no-waiting-line" "second-desktop" "session-ignored" ] mkInstall;
+    mutants = lib.genAttrs [ "no-waiting-line" "second-desktop" "session-ignored" "update-ignores-session" ] mkInstall;
   };
   desktops-together-login = mkLogin "" // {
     mutants = lib.genAttrs [ "cosmic-theme-global" "push-everywhere" ] mkLogin;

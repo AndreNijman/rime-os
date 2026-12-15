@@ -241,8 +241,20 @@ does not ask other desktops' sessions, so nothing else would stop it. `checks.de
 Plasma and asserts that `rime remove gnome` and then `rime install gnome` change neither the running system nor
 kwin_wayland's and plasmashell's processes, and that the session stays active.
 
+**The update that follows keeps the rule.** After such a remove, the profile holds the system without that desktop and
+the running system still has it. A plain `sudo rime update` (or the Update button, which runs `rime-update.service`)
+then found the profile's system installed and not running and switched to it live, under the session. The update path
+now compares the desktops the running system carries with the target's (each system's own catalogue, `in_system`) and,
+when they differ while a GNOME, Plasma or COSMIC session is open or the sessions cannot be read, installs for the next
+restart and says why (`desktops_hold_back`, update.rs; `update_waits`, desktop.rs). An update that keeps the desktops
+is not held back. Removing a desktop and installing it again before the restart leaves the running system the one
+installed: the update says nothing waits for a restart, and status.json says `remaining` `nothing`.
+`checks.desktops-together-install` asserts both while logged in to Plasma.
+
 `rime remove` of a desktop that is the remembered greeter session: the greeter already ignores a remembered session
 that is no longer installed **(checked, GreetContext.qml "A remembered session wins — WHILE IT IS STILL INSTALLED")**.
+`checks.desktops-together-install` restarts with `last-session` naming GNOME after GNOME was removed: the greeter
+preselects Hyprland, its named default, and the typed login starts Hyprland.
 
 ### 3.5 Live, not "at next restart": the classifier
 

@@ -405,6 +405,24 @@ fn check_says(waiting: &[String], release: &str, wanted: &str, up_to_date: Optio
         .collect()
 }
 
+/// Why the update to `target` (a toplevel in the store) is not switched to now: it changes the desktops the running
+/// system carries while a GNOME, Plasma or COSMIC session is open (desktop::update_waits). Each system's desktops
+/// are its own catalogue's; a catalogue that cannot be read counts as a change.
+fn desktops_hold_back(target: &str) -> Option<String> {
+    use super::desktop::{carried, catalogue_of, desktop_change, update_waits, waits_for_restart};
+    let running = catalogue_of(Path::new(super::pkg::CATALOGUE));
+    let next = catalogue_of(&Path::new(target).join("etc/rime/catalogue.json"));
+    let change = match (&running, &next) {
+        (Ok(r), Ok(n)) => desktop_change(&carried(r.as_ref()), &carried(n.as_ref())),
+        (Err(e), _) | (_, Err(e)) => Some(format!("may change the desktops (a catalogue could not be read: {e})")),
+    };
+    update_waits(change, || {
+        // Whose sessions count: the desktops either system knows.
+        let cat = running.ok().flatten().or(next.ok().flatten())?;
+        waits_for_restart(&cat, &crate::live::sessions())
+    })
+}
+
 /// What a same-release install did (docs/nixos/desktops.md §5: `rime install <desktop>` / `rime remove <desktop>`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SameRelease {
@@ -521,7 +539,8 @@ fn os_step_from(
         save_release(&rel);
         // Running it is up to date; booting it is not, when a live switch moved away from it since (`rime install
         // gnome` live, then `rime remove gnome` while logged in to GNOME installs plain again for the next boot: once
-        // that session ends, plain goes live here).
+        // that session ends, plain goes live here; while a desktop session is open, desktops_hold_back keeps it for
+        // the next restart).
         if running == target {
             println!("rime: the OS is up to date ({})", m.release);
             return Ok(0);
@@ -695,9 +714,28 @@ fn os_step_from(
     }
 
     // 13. live.
+    // The system this machine runs is the one just installed (a desktop removed for the next restart, then installed
+    // again before it): nothing is activated and nothing waits for a restart.
+    if running == target {
+        status("active", !opts.live.live_only, vec![], "nothing", "nothing: everything in this release is active",
+               format!("{} is running; nothing waits for a restart.", m.release));
+        println!("rime: {} is the system running now; nothing waits for a restart", m.release);
+        return Ok(0);
+    }
     if opts.live.no_live {
         status("active", true, components_json(&plan, false, &[]), "reboot", "restart when convenient", format!("{} applies at the next restart.", m.release));
         println!("rime: {} installs at the next restart (--no-live)", m.release);
+        return Ok(0);
+    }
+    if let Some(why) = desktops_hold_back(&target) {
+        println!("rime: {why}, so it is not switched to now (the session keeps the system it runs on)");
+        if opts.live.live_only {
+            println!("rime: --live-only: nothing was installed; this update needs a restart");
+        } else {
+            println!("rime: this update installs for the next restart.");
+        }
+        status("active", !opts.live.live_only, components_json(&plan, false, &[]), "reboot", "restart when convenient",
+               format!("{} applies at the next restart.", m.release));
         return Ok(0);
     }
     let dry = match store::dry_activate(&target) {
@@ -869,8 +907,9 @@ mod tests {
         assert_eq!(same_release_outcome(Some("/s/bgk"), "/s/bgk", "/s/bgk"), SameRelease::Live);
         // Installed for the next restart (an open desktop session): the profile has it, the running system does not.
         assert_eq!(same_release_outcome(Some("/s/bk"), "/s/bgk", "/s/bk"), SameRelease::NextBoot);
-        // Removed for the next restart, then installed again before it: the chosen system is the one running.
-        assert_eq!(same_release_outcome(Some("/s/bgk"), "/s/bgk", "/s/bgk-again"), SameRelease::Live);
+        // Removed for the next restart (profile /s/bk), then installed again before it: the install chooses the
+        // system that runs, installs it in the profile again, and nothing is left for the restart.
+        assert_eq!(same_release_outcome(Some("/s/bgk"), "/s/bgk", "/s/bgk"), SameRelease::Live);
         assert_eq!(same_release_outcome(None, "/s/a", "/s/a"), SameRelease::NotInRelease);
         assert_eq!(same_release_outcome(Some("/s/x"), "/s/a", "/s/a"), SameRelease::NotInRelease);
     }
