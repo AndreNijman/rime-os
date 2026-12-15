@@ -1669,8 +1669,11 @@ def realise_bases(bases, substituters, keys):
     if keys:
         opts += ["--option", "trusted-public-keys", " ".join(keys)]
     for i in range(0, len(missing), 200):
-        run(["nix-store", "--realise"] + opts + ["--option", "fallback", "false"] + FRESH + missing[i:i + 200],
-            check=False)
+        p = run(["nix-store", "--realise"] + opts + ["--option", "fallback", "false"] + FRESH + missing[i:i + 200],
+                check=False)
+        if p.returncode != 0:  # best effort, but never silent: the reason is the only way to tell why bases are absent
+            log(f"deltas: realising bases {i + 1}-{min(i + 200, len(missing))} of {len(missing)} exited "
+                f"{p.returncode}: {p.stderr.decode(errors='replace').strip()[-1500:]}")
     have = nix_path_info(sorted(bases))
     return {b for b in bases if have.get(b) is not None}
 
