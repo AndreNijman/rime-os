@@ -128,6 +128,20 @@ pkgs.testers.runNixOSTest {
         luks = json.loads(machine.succeed(f"{HL} host get luks"))
         assert luks[0]["name"] == "luks-fixture" and luks[0]["tpm2"] is True, luks
 
+    with subtest("a machine whose carry wrote no locale gets the system's default at its first boot"):
+        # A lone LANG=C.UTF-8 is not carried (test_hostlayer.py, test_the_c_locale_is_not_carried_as_a_choice), so
+        # `apply` writes no /etc/locale.conf and the system's own tmpfiles rule seeds it. Run here on an empty root
+        # (the rule's source is a store path, so the store is bound into it).
+        machine.succeed(
+            "install -d /tmp/fresh/etc /tmp/fresh/nix/store",
+            "mount --bind /nix/store /tmp/fresh/nix/store",
+            "systemd-tmpfiles --create --root=/tmp/fresh --prefix=/etc/locale.conf /etc/tmpfiles.d/00-nixos.conf",
+        )
+        seeded = machine.succeed("cat /tmp/fresh/etc/locale.conf")
+        machine.succeed("umount /tmp/fresh/nix/store")
+        print(seeded)
+        assert "LANG=en_US.UTF-8" in seeded.splitlines(), seeded
+
     with subtest("the old disks: generated nofail mounts, and the boot went on without them"):
         check_mounts(machine)
         machine.succeed("grep -x 'What=/dev/disk/by-uuid/f1a70001-0000-4000-8000-00000000f1a7' "

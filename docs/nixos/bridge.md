@@ -51,6 +51,19 @@ temporary file and `rename`; unit test `BootTable.test_written_over_carrys_file_
 `boot-table-clobbers-carry`. The earlier A and E lab runs (`artifacts/bridge/`) had this defect; the `bridge2` runs
 check the carried host.toml after the first NixOS boot.
 
+**The C locale is not carried as a choice.** Anaconda writes `LANG=C.UTF-8` when the image has no langpack for the
+language picked (`installer/bib-config.toml`), and systemd falls back to it when nothing is set. carry copied it into
+host.toml `[locale]`, and `rime-hostlayer apply` then wrote it to `/etc/locale.conf` at every activation: COSMIC logs
+`Unable to parse your locale` for it. carry now leaves out a `locale.conf` that holds only `LANG` of `C`, `C.UTF-8`,
+`C.utf8` or `POSIX` (the installers already treat those as no choice), and the first boot's tmpfiles seed the file
+from `i18n.defaultLocale`, `en_US.UTF-8`. Beside an `LC_*` the C `LANG` is carried: `localectl set-locale` replaces
+every variable at once, so that file was written on purpose. A host.toml that already says `C.UTF-8` is left alone,
+because it could be a choice: edit `[locale]`. The carry report lists the dropped file under `checked` with that
+reason, not under `left_behind`. Unit test `test_the_c_locale_is_not_carried_as_a_choice` runs the lone C file
+through carry and then `apply`, which writes no `/etc/locale.conf`. The carry from before this change fails it, and
+so does one that drops the C `LANG` beside an `LC_*` or reports the file as left behind. `checks.hostlayer` runs the
+system's tmpfiles rule on an empty root and reads `LANG=en_US.UTF-8` back.
+
 ### One option set: `rime.rootfs`
 
 `rime.installTarget` (the installer's) and `rime.rootfs` (the bridge's) declared the same three subvolumes of the same

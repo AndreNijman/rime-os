@@ -42,6 +42,54 @@ let
   sessionsDir = "/etc/rime/wayland-sessions";
   hyprland = config.programs.hyprland.package;
 
+  # The Orca links GNOME's settings daemon leaves in a user's ~/.config/systemd/user (see services.orca below). Only a
+  # symlink named orca.service whose target is an orca.service in an Orca store path is touched; every removal is
+  # logged with its target, which is all a link holds. Run when the user's systemd manager starts (a login after
+  # the user had no session), as the user.
+  screenReaderLinks = pkgs.writeShellScript "rime-screen-reader-links" ''
+    set -u
+    dir="''${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+    [ -d "$dir" ] || exit 0
+    # GNOME's switch keeps the reader's state in this key, in the user's own dconf database, and that database is
+    # the one GNOME's settings daemon reads when it enables orca.service. COSMIC keeps its own state in a database
+    # of its own (start-cosmic's DCONF_PROFILE puts "cosmic" first), so a DCONF_PROFILE a COSMIC session left in
+    # the user manager is ignored here.
+    wanted=no
+    [ "$(${pkgs.coreutils}/bin/env -u DCONF_PROFILE ${pkgs.dconf}/bin/dconf read \
+          /org/gnome/desktop/a11y/applications/screen-reader-enabled 2>/dev/null)" = true ] && wanted=yes
+    store='^(/nix/store/[0-9a-z]{32}-orca-[^/]+)/(share|lib)/systemd/user/orca\.service$'
+    # The Orca this system runs. A link to another build is from before an update; GNOME's enable (no force)
+    # cannot replace it ("File exists") and leaves it, pinning that build until it is collected.
+    current=""
+    [[ $(${pkgs.coreutils}/bin/readlink -f /etc/systemd/user/orca.service) =~ $store ]] && current=''${BASH_REMATCH[1]}
+    for link in "$dir/orca.service" "$dir"/*.wants/orca.service; do
+      [ -L "$link" ] || continue
+      target=$(${pkgs.coreutils}/bin/readlink -- "$link") || continue
+      [[ $target =~ $store ]] || continue
+      if [ "$link" = "$dir/orca.service" ]; then
+        # It decides nothing about whether a reader starts: it replaces the system's orca.service, kept current
+        # by every update, with this one build.
+        why="it replaced the system's orca.service with one build of it"
+      elif [ ! -e "$link" ]; then
+        why="its target is gone"
+      elif [ "$wanted" = no ]; then
+        why="the screen reader is off (screen-reader-enabled is not true)"
+      elif [ -n "$current" ] && [ "''${BASH_REMATCH[1]}" != "$current" ]; then
+        why="it names another Orca build than the system's ($current); GNOME enables the current one again"
+      else
+        continue
+      fi
+      ${pkgs.coreutils}/bin/rm -f -- "$link" && echo "removed $link -> $target: $why"
+    done
+    exit 0
+  '';
+
+  # orca.service's ExecCondition and the session watcher (services.orca below): the reader Rime's switch asks for is
+  # bound to the logind session that asked (screen-reader-session.nix).
+  screenReader = import ./screen-reader-session.nix { inherit pkgs; systemd = config.systemd.package; };
+  orcaCondition = pkgs.writeShellScript "rime-orca-condition" screenReader.condition;
+  screenReaderSession = pkgs.writeShellScript "rime-screen-reader-session" screenReader.watcher;
+
   # The NixOS PATH, written so it can replace bootc's "/usr/local/bin:/usr/bin:/usr/local/sbin".
   nixosPathFor = home: user:
     "/run/wrappers/bin:${home}/.nix-profile/bin:/etc/profiles/per-user/${user}/bin"
@@ -728,6 +776,45 @@ in
       # ── Accessibility: Orca + the AT-SPI bus the greeter publishes on (Containerfile.core:1815) ──
       services.gnome.at-spi2-core.enable = true;
       services.orca.enable = true;
+      # Orca starts in GNOME, or for a live session whose user asked through Rime's switch, and nowhere else.
+      # GNOME's settings daemon (gsd-a11y-settings, manage_orca) answers screen-reader-enabled=true at every GNOME
+      # start with StartUnit and, independently of it, a persistent EnableUnitFilesWithFlags (gnome-settings-systemd.c:
+      # two separate D-Bus calls; a failed enable is only a warning): links in ~/.config/systemd/user (orca.service and
+      # graphical-session.target.wants/orca.service) that point into the store. orca.service is
+      # WantedBy=graphical-session.target, so from then on every graphical session of that user started a reader:
+      # Rime's Hyprland, and COSMIC, where cosmic-session runs its own orca and the two `orca --replace` replaced each
+      # other until the unit's restart limit. A skipped unit is inactive with Result=exec-condition.
+      # checks.desktops-screen-reader-{gnome,cosmic}.
+      systemd.user.services.orca = {
+        overrideStrategy = "asDropin";
+        serviceConfig.ExecCondition = "${orcaCondition}";
+      };
+      systemd.user.services.rime-screen-reader-session = {
+        description = "Stop the screen reader Rime's switch started when the session that asked for it ends";
+        partOf = [ "orca.service" ];
+        after = [ "orca.service" ];
+        unitConfig.ConditionUser = "!@system";
+        serviceConfig = {
+          ExecStart = screenReaderSession;
+          SyslogIdentifier = "rime-screen-reader-session";
+        };
+      };
+      # The links that enable leaves behind, removed when the user manager starts: the one that replaces the
+      # system's orca.service with one build of it (a garbage collection breaks it), a wants link to another Orca
+      # build than the system's, and the wants link unless the user has the reader on.
+      systemd.user.services.rime-screen-reader-links = {
+        description = "Remove the Orca links GNOME left in the user's systemd configuration";
+        wantedBy = [ "default.target" ];
+        before = [ "orca.service" ];
+        unitConfig.ConditionUser = "!@system";
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = screenReaderLinks;
+          # `journalctl --user -t rime-screen-reader-links`. A oneshot this short often exits before the journal
+          # attributes its lines to the unit, so a query by unit misses some of them.
+          SyslogIdentifier = "rime-screen-reader-links";
+        };
+      };
       services.speechd.enable = true;
       # size: espeak-ng without MBROLA, as bootc ships it (no mbrola voices on Fedora); mbrola-voices is 645 MiB.
       services.speechd.package = pkgs.speechd.override { espeak = pkgs.espeak-ng.override { mbrolaSupport = false; }; };

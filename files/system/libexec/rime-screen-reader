@@ -112,8 +112,33 @@ reader_on() {
         return 1
     }
     if use_systemd; then
-        systemctl --user start orca.service && return 0
-        log "systemctl --user start orca.service failed; starting orca directly"
+        # The asking, bound to the session that asks. On NixOS orca.service
+        # starts only in GNOME or while the logind session named here is live
+        # (its ExecCondition, nix/modules/desktop.nix): GNOME's settings daemon
+        # enables the unit persistently, and the user manager outlives a
+        # session, so a plain "asked" would start a reader at the next login of
+        # any desktop. A unit whose condition fails is skipped and `start`
+        # still exits 0, so the unit is asked whether it runs rather than
+        # trusted.
+        local sid="${XDG_SESSION_ID:-}"
+        [ -n "$sid" ] || sid="$(systemctl --user show-environment 2>/dev/null | sed -n 's/^RIME_SESSION_ID=//p')"
+        systemctl --user set-environment "RIME_SCREEN_READER=${sid:-none}" 2>/dev/null
+        if systemctl --user start orca.service && systemctl --user -q is-active orca.service; then
+            # NixOS: stops the reader when that session ends. Absent on bootc.
+            systemctl --user restart rime-screen-reader-session.service 2>/dev/null
+            return 0
+        fi
+        # A unit that is restarting is a reader that will be back: a second
+        # one started here would speak over it.
+        local state sub
+        state="$(systemctl --user show -p ActiveState --value orca.service 2>/dev/null)"
+        sub="$(systemctl --user show -p SubState --value orca.service 2>/dev/null)"
+        case "$state/$sub" in
+            activating/*|reloading/*|*/auto-restart)
+                log "orca.service is $state ($sub); not starting a second reader beside it"
+                return 1 ;;
+        esac
+        log "orca.service did not start; starting orca directly"
     fi
     # Detached. A compositor keybind runs its command as a short-lived child and
     # reaps it; without setsid the reader dies with the handler.
@@ -124,6 +149,11 @@ reader_on() {
 
 # ── off ─────────────────────────────────────────────────────────────────────
 reader_off() {
+    # Taken back even when no reader runs (one that died): left in the user
+    # manager, it lets a GNOME-enabled orca.service start in this session.
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl --user unset-environment RIME_SCREEN_READER 2>/dev/null
+    fi
     if ! is_running; then
         log "the screen reader is not running"
         return 0
