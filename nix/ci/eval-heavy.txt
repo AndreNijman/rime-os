@@ -5,6 +5,7 @@
 checks.x86_64-linux.desktops-eval            # 8.95 GB at 32 variants, one system at a time (rime-nix container, 2026-12-14); 11.1 GB at 16 retained
 checks.x86_64-linux.settings-integrations-eval  # 7.2 GB at 32 variants, one system at a time (rime-nix container, 2026-12-15);
                                              # 13.6 GB read through `system` (hosted runner, 2026-12-15)
+checks.x86_64-linux.desktops-together-install  # 4.9 GB (hosted eval-each warning, 2026-12-15); 5.6 GB in the rime-nix container (2026-12-15)
 checks.x86_64-linux.release-licences         # 5.2 GB
 checks.x86_64-linux.update-variants          # 12.1 GB (rime-nix container, 2026-11-04): Nix run 41692268474's
                                              # runner shut down while it ran beside two others
