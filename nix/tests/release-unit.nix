@@ -76,20 +76,40 @@ open("gate-mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]
         return lambda: require(a)'
   gmutant "the gate listens beyond loopback" 'u.hostname not in ("127.0.0.1", "localhost")' 'False'
 
+  # Each mutant runs the whole suite (about 7 s), so they run NIX_BUILD_CORES at once (at most 8): one at a time, the
+  # ~110 of them were most of this check's 20 minutes in run 49596721618. Each writes its own mutants/<n>.py and its
+  # verdict to mutants/<n>.result; every verdict is read after the last one finished, and a missing one fails. Controls
+  # (the tool itself, run in the same pool) must SURVIVE, so a suite that fails only because of the load is caught.
   echo "== mutants of the tool: the suite must fail against each"
+  par=''${NIX_BUILD_CORES:-1}
+  [[ "$par" =~ ^[1-9][0-9]*$ ]] || par=1
+  [ "$par" -le 8 ] || par=8
+  # The tool imports delta/rime_delta.py from beside itself: without this link every mutant failed the Deltas tests
+  # on an ImportError, so every one was "killed" whatever it changed (the controls below found it).
+  mkdir mutants
+  ln -s ../rel/delta mutants/delta
+  nmut=0
   mutant() {
-    local name="$1" old="$2" new="$3"
+    local name="$1" old="$2" new="$3" expect="''${4:-killed}"
     grep -F -- "$old" rel/rime_nix_release.py >/dev/null || { echo "FAIL: mutant $name: pattern not found"; exit 1; }
-    OLD="$old" NEW="$new" python3 -c '
+    nmut=$((nmut + 1))
+    OLD="$old" NEW="$new" OUT="mutants/$nmut.py" python3 -c '
 import os
 s = open("rel/rime_nix_release.py").read()
-open("mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))'
-    if (cd rel && RIME_NIX_RELEASE_MODULE=$PWD/../mutant.py RIME_NIX_RELEASE_SCHEMAS=$PWD \
-          python3 -m unittest test_rime_nix_release >/dev/null 2>&1); then
-      echo "FAIL: mutant '$name' survived"; exit 1
-    fi
-    echo "killed: $name"
+open(os.environ["OUT"], "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))'
+    printf '%s\n' "$name" > "mutants/$nmut.name"
+    printf '%s\n' "$expect" > "mutants/$nmut.expect"
+    while [ "$(jobs -rp | wc -l)" -ge "$par" ]; do wait -n; done
+    (
+      if (cd rel && RIME_NIX_RELEASE_MODULE=$PWD/../mutants/$nmut.py RIME_NIX_RELEASE_SCHEMAS=$PWD \
+            python3 -m unittest test_rime_nix_release >/dev/null 2>&1); then
+        echo survived > "mutants/$nmut.result"
+      else
+        echo killed > "mutants/$nmut.result"
+      fi
+    ) &
   }
+  mutant "control: the tool unchanged (first)" 'def ' 'def ' survived
   mutant "reference indices unchecked" \
     'if not isinstance(r, list) or not all(ok_index(x) for x in r):' 'if not isinstance(r, list):'
   mutant "boot path outside the closure accepted" 'elif boot[k] not in clo:' 'elif False:'
@@ -279,6 +299,16 @@ open("mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))
   mutant "a re-run offers a manifest without every variant" \
     '    refuse_incomplete({"variants": {n: {"toplevel": m["paths"][v["toplevel"]]["path"]}' \
     '    ({"variants": {n: {"toplevel": m["paths"][v["toplevel"]]["path"]}'
+  mutant "control: the tool unchanged (last)" 'def ' 'def ' survived
+  wait
+  [ "$nmut" -gt 100 ] || { echo "FAIL: only $nmut tool mutants ran"; exit 1; }
+  for i in $(seq 1 "$nmut"); do
+    name="$(cat "mutants/$i.name")"
+    [ -f "mutants/$i.result" ] || { echo "FAIL: mutant '$name' has no verdict"; exit 1; }
+    [ "$(cat "mutants/$i.result")" = "$(cat "mutants/$i.expect")" ] \
+      || { echo "FAIL: mutant '$name' $(cat "mutants/$i.result"), expected $(cat "mutants/$i.expect")"; exit 1; }
+    echo "$(cat "mutants/$i.result"): $name"
+  done
 
   echo "== the workflow's security shape"
   cp -r ${workflows} wf
