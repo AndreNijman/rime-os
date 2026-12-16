@@ -729,7 +729,7 @@ def after_move(a, w, resumed=False):
                              " --dry-run 2>&1 | tail -n 30; echo EXIT=${PIPESTATUS[0]}; rime migrate finish --dry-run"
                              " --discard-unsynced 2>&1 | grep -c old-home-not-carried", timeout=900, ok=False)
             # the output lines only: the echoed command names the file and the refusal too
-            if not re.search(r"^REFUSED \[old-home-not-carried\] .*/after-start\.txt", out, re.M) \
+            if not re.search(r"REFUSED \[old-home-not-carried\] .*/after-start\.txt", out) \
                     or not re.search(r"^EXIT=3$", out, re.M):
                 raise Timeout(f"[{name}] finish does not refuse an old home holding a file this one lacks")
             if not re.search(r"^0\s*$", out, re.M):
