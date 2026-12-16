@@ -863,6 +863,8 @@ def scenario_no_login(a):
         fl = re.findall(r"^first-login=(.*)$", out, re.M)
         if want_greetd not in out or not fl or "No such file" not in fl[-1]:
             raise Timeout(f"[{name}] not a NixOS start with {want_greetd} and nobody logged in")
+        if a.scenario == "big-home" and not re.search(rf"^/var/home/{USER}/many/0/after-start$", out, re.M):
+            raise Timeout(f"[{name}] the file saved after the start, among 500 000, did not reach NixOS (resync)")
         if env.get("rime_boot_ok") == "1" or env.get("rime_move") != ("tried1" if i == 1 else "tried2"):
             raise Timeout(f"[{name}] a start nobody logged in to was blessed, or the count is off: {env}")
         t = re.findall(r"ExecMain(Start|Exit)TimestampMonotonic=(\d+)", out)
