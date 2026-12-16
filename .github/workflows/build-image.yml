@@ -3,7 +3,8 @@ name: build-image
 # Build, sign (cosign keyless), and push the Rime OS images to GHCR.
 #
 #   core            → ghcr.io/andrenijman/rime-os:core   (heavy, slow-moving)
-#   base            → ghcr.io/andrenijman/rime-os:base   (thin, per-commit)
+#   base            → ghcr.io/andrenijman/rime-os:base   (moved by the image job's
+#                     promotion, with the image it was built into)
 #   the image       → ghcr.io/andrenijman/rime-os:apex (rime-rename: keep)
 #                     …and :rime, :daily, :gaming-mesa, :gaming-nvidia, which
 #                     are the SAME MANIFEST DIGEST under their other names.
@@ -548,17 +549,19 @@ jobs:
       # in the second workflow that runs them. rime/tests/mcp_sidecar_live.rs
       # confines a real MCP server and checks the confinement holds; Rime ships
       # bubblewrap so they pass on any Rime machine, and the GitHub runner is
-      # Ubuntu and does not. Without this the rust job fails, and because
-      # `base` needs `rust` and `image` needs `base`, THE IMAGE NEVER BUILDS —
-      # which is how this branch went from 2026-09-07 to 2026-09-12 without a
-      # single image, behind two other defects that each looked like the cause.
+      # Ubuntu and does not. Without this the rust job fails, and because the
+      # `image` job needs `rust`, THE IMAGE NEVER BUILDS — which is how this
+      # branch went from 2026-09-07 to 2026-09-12 without a single image, behind
+      # two other defects that each looked like the cause. (Then `base` needed
+      # `rust`; it now builds alongside it. A red `rust` therefore still leaves a
+      # pushed, signed `base-<sha>` in the registry, which nothing tracks: `:base`
+      # moves only in the image job's promotion.)
       #
       # Ubuntu 24.04 also ships kernel.apparmor_restrict_unprivileged_userns=1,
       # so bwrap installs and then cannot create the namespace. Relaxed for the
       # ephemeral runner and PROVEN before any test runs, so a sandbox that
       # cannot start fails here, naming the reason, rather than later as five
-      # assertion failures that read like product defects. (The chain is now
-  # `image` needs `rust`; base builds regardless and is never published.)
+      # assertion failures that read like product defects.
       - name: Sandbox tooling the confinement assertions need
         run: |
           set -euo pipefail
@@ -1061,7 +1064,7 @@ jobs:
   # builds, resolving the last-good core digest from GHCR.
   #
   # NOT gated on `rust`, which it used to be. The rust job (clippy + the
-  # workspace tests, 5.2-6.4 min on main 2026-12-15) ran FIRST and base waited
+  # workspace tests: median 5.7 min, 5.6-6.4, on main 2026-12-15) ran FIRST and base waited
   # for it, so every build spent those minutes doing nothing. Base now builds
   # alongside it, and the gate moved to where it protects anything: the image
   # job needs `rust` to have succeeded, and nothing a machine or another

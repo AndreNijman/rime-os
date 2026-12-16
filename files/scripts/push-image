@@ -31,6 +31,14 @@
 # sends anything, asks the registry for each, and uploads only the missing
 # ones. A retry repeats only the upload, never the compression.
 #
+# DISK: the layout holds the WHOLE compressed image (5.0 G for base, 4.0 G for
+# the image, run 49681996061) on PUSH_WORKDIR (default /var/tmp, the root
+# filesystem), in addition to podman's own storage. Both jobs run the
+# free-disk-space action first, which guarantees 60 GB free on / (88 GB on that
+# run) against ~13 GB of core and ~5 GB of base; mktemp or podman fails the
+# step on ENOSPC rather than writing a short layout, and the digest checks
+# below would refuse one anyway.
+#
 # What proves the bytes did not change is not this comment:
 # files/scripts/check-layer-reuse, run by the workflow after every push,
 # fails the build if any layer whose uncompressed content (diff_id) is
