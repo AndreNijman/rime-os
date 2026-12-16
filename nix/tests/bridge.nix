@@ -239,7 +239,7 @@ let
     # H2, H3, M3 (2026-12-16): the resync, the first login, the old home finish keeps, the way back, a cut record.
     [ "resync-deletes-nothing-check" "rime-migrate-finish.py" ''s/^                    if dt is not None and stat_kind(dt) == stat_kind(st) and dt.st_size == st.st_size \\$/                    if dt is not None and \\/'' "H2: the resync skips a file the old system changed" ]
     [ "resync-in-place" "rime-migrate-finish.py" ''s/^    os.replace(tmp, dst)$/    os.replace(tmp, dst) if False else None/'' "H2: the resync leaves its copy under a temporary name" ]
-    [ "resync-after-login" "rime-migrate-finish.py" ''s/^    if os.path.exists(os.path.join(sx.state, FIRST_LOGIN)):$/    if False:/'' "H2: the old home copied over NixOS's after someone logged in there" ]
+    [ "resync-after-login" "rime-migrate-finish.py" ''s/^        if os.path.exists(os.path.join(sx.state, marker)):$/        if False:/'' "H2: the old home copied over NixOS's after someone logged in there" ]
     [ "resync-errors-ignored" "rime-migrate-finish.py" ''s/^    if counts\["errors"\]:$/    if False:/'' "H2: a resync that could not copy a file recorded as complete" ]
     [ "login-any-session" "rime-migrate-finish.py" ''s/^        if x\["class"\] == "user" and x\["remote"\] == "no" and 1000 <= x\["uid"\] < 60000 \\$/        if True or \\/'' "H3: the greeter's own session, root or ssh counted as a first login" ]
     [ "login-any-service" "rime-migrate-finish.py" ''s/                and x\["service"\] in LOGIN_SERVICES and/                and/'' "H3: a text-console login counted as a login at the greeter" ]
@@ -251,6 +251,8 @@ let
     [ "back-without-old" "rime-migrate-finish.py" ''s/^        raise Refused("no-old-system"/        return 0 or Refused("no-old-system"/'' "H3: the way back takes the menu away with no old system to start" ]
     [ "committed-never-completed" "rime-migrate-finish.py" ''s/^        completed = complete_committed(sx.system_top)$/        completed = None/'' "M3: a record cut past the commit point never completed" ]
     [ "committed-over-failed" "rime-migrate-finish.py" ''s/^    if not rec or rec.get("done") is not None or "failed" in rec:$/    if not rec or rec.get("done") is not None:/'' "M3: a rolled-back record marked done" ]
+    [ "any-login-not-written" "rime-migrate-finish.py" ''s/^        if anyone and not os.path.exists(anywhere):$/        if False:/'' "H2: a login on a text console never stops the resync, which then reverts what the person changed" ]
+    [ "resync-ignores-any-login" "rime-migrate-finish.py" ''s/^    for marker in (FIRST_LOGIN, ANY_LOGIN):$/    for marker in (FIRST_LOGIN,):/'' "H2: the resync copies the old home over one a person has used on a text console" ]
     [ "loginctl-table" "rime-migrate-finish.py" ''s/"list-sessions", "--no-pager", "--json=short"\]/"list-sessions", "--no-legend", "--no-pager", "-o", "json"]/'' "H3: the sessions read as loginctl's table, so no login is ever seen (the lab's first run)" ]
     [ "login-not-blessed" "rime-migrate-finish.py" ''s/^            r = run(\["systemctl", "start", "--no-block", "rime-boot-good.service"\], check=False)$/            r = B.subprocess.CompletedProcess([], 0)/'' "H3: the first login recorded and the start never blessed" ]
   ];

@@ -730,6 +730,7 @@ def cmd_yes(sx, facts):
 
 # ── after the move, on NixOS: the resync, the first login, the way back (H2, H3, M3) ───────────────────────────
 FIRST_LOGIN = "first-login.json"     # in the NixOS state directory: a person logged in at the greeter
+ANY_LOGIN = "any-login.json"         # in the NixOS state directory: a person logged in here by any means
 RESYNC = "resync.json"               # in the NixOS state directory: the last complete resync
 BACK_REQUEST = "back-request.json"   # in the OLD /var's nixos-bridge directory: take the move back at the next start
 # The PAM service a login at the greeter opens its session with (greetd, and rime-switch-greeter@ which runs greetd).
@@ -823,9 +824,13 @@ def resync(sx, top):
     """--resync: until someone has logged in on NixOS the old home is the one that counts, so what changed in it
     between `start` and this start comes over. Idempotent: run again after a power cut, it copies what is still
     different. Writes RESYNC only when every name was read and copied."""
-    if os.path.exists(os.path.join(sx.state, FIRST_LOGIN)):
-        print("resync: someone has logged in on Rime OS on NixOS: its home is the one that counts now; nothing copied")
-        return EXIT_OK
+    # Any login, not only the greeter's: a person on a text console (the greeter would not come up) or over ssh may
+    # have changed a file the old home also has, and a resync would put the old one back over it.
+    for marker in (FIRST_LOGIN, ANY_LOGIN):
+        if os.path.exists(os.path.join(sx.state, marker)):
+            print(f"resync: someone has logged in on Rime OS on NixOS ({marker}): its home is the one that counts "
+                  "now; nothing copied")
+            return EXIT_OK
     if (load_json(os.path.join(sx.state, "finish.json")) or {}).get("started"):
         print("resync: `rime migrate finish` has run; nothing copied")
         return EXIT_OK
@@ -875,6 +880,14 @@ def login_sessions(sx):
     return out
 
 
+def any_person(sessions):
+    """The first session of a person (a uid from 1000, class user), by any service, local or remote."""
+    for x in sessions or []:
+        if x["class"] == "user" and 1000 <= x["uid"] < 60000 and x["state"] in ("active", "online"):
+            return x
+    return None
+
+
 def person_logged_in(sessions):
     """The first session that is a person's login at the greeter: class user (not the greeter's own), local, a
     uid of a person (1000 and up), opened by the greeter's PAM service, active or online."""
@@ -895,7 +908,16 @@ def await_login(sx, poll=None, tries=None):
     n = 0
     while tries is None or n < tries:
         n += 1
-        who = person_logged_in(login_sessions(sx))
+        sessions = login_sessions(sx)
+        anyone = any_person(sessions)
+        anywhere = os.path.join(sx.state, ANY_LOGIN)
+        if anyone and not os.path.exists(anywhere):
+            # stops the resync from the next start on; the blessing still waits for the greeter
+            write_json(anywhere, {"at": now(), "uid": anyone["uid"], "user": anyone["name"],
+                                  "service": anyone["service"]})
+            print(f"login: {anyone['name']} (uid {anyone['uid']}) logged in through {anyone['service']}; the old "
+                  "home is no longer copied over this one")
+        who = person_logged_in(sessions)
         if who:
             write_json(path, {"at": now(), "uid": who["uid"], "user": who["name"], "session": who["id"],
                               "service": who["service"]})

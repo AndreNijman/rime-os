@@ -618,7 +618,11 @@ temporary name and is renamed into place, so a power cut leaves the old file or
 the new one; it runs again at the next start and copies what is still
 different. It deletes nothing on either side: a file deleted on the old side
 after `start` is still on NixOS. It records `resync.json` only when every name
-was copied. After the first login it does not run again.
+was copied. After the first login it does not run again, and a login by any
+other means (a text console when the greeter does not come up, ssh) stops it
+too: `rime-migrate-first-login` records that as `any-login.json`, and from the
+next start on the home here is not overwritten. Only the greeter's login
+blesses the start.
 
 `rime migrate finish` refuses to delete the old home while it holds anything
 this one lacks: no `resync.json` (`resync-missing`), a file whose ctime is

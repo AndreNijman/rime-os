@@ -813,6 +813,25 @@ class AfterTheMove(unittest.TestCase):
                                 "remote": "no", "state": "active"}])
         self.assertEqual(F.person_logged_in(got)["name"], "alex")
 
+    def test_a_login_on_a_text_console_stops_the_resync_but_does_not_bless(self):
+        """A person who logs in on a text console (the greeter did not come up) may change a file the old home also
+        has: from then on the resync must not put the old one back over it. The blessing still waits for the
+        greeter."""
+        self.started = []
+        self.sessions(("c2", 1000, "alex", "user", "login", "no", "active"))
+        rc, out = run(self.sx, "--await-login")
+        self.assertEqual(rc, F.EXIT_FAILED)
+        self.assertFalse(os.path.exists(os.path.join(self.sx.state, "first-login.json")))
+        self.assertEqual(jload(os.path.join(self.sx.state, "any-login.json"))["service"], "login")
+        self.assertEqual(self.started, [])
+        w(os.path.join(self.old, "home/alex/edited.txt"), "old")
+        w(os.path.join(self.sx.home, "alex/edited.txt"), "edited on NixOS")
+        rc, out = run(self.sx, "--resync")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("nothing copied", out)
+        with open(os.path.join(self.sx.home, "alex/edited.txt")) as f:
+            self.assertEqual(f.read(), "edited on NixOS")
+
     def test_only_a_person_at_the_greeter_is_a_first_login(self):
         self.sessions(("c1", 976, "greeter", "greeter", "greetd", "no", "active"),     # the greeter itself
                       ("c2", 1000, "alex", "user", "login", "no", "active"),           # a text console

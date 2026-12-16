@@ -135,8 +135,11 @@ in
       before = [ "display-manager.service" "greetd.service" "systemd-user-sessions.service" ];
       unitConfig = {
         RequiresMountsFor = [ cfg.topMount "/var/home" ];
+        # any-login.json: a login by any means (a text console, ssh), written by rime-migrate-first-login; from then
+        # on the home here may hold changes the old one would overwrite
         ConditionPathExists = [ "${cfg.topMount}/ostree" "!/var/lib/rime/nixos-bridge/finish.json"
-                                "!/var/lib/rime/nixos-bridge/first-login.json" ];
+                                "!/var/lib/rime/nixos-bridge/first-login.json"
+                                "!/var/lib/rime/nixos-bridge/any-login.json" ];
       };
       serviceConfig = {
         Type = "oneshot";
