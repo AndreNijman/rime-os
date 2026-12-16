@@ -905,7 +905,8 @@ def scenario_separate_fs(a):
     if "REFUSED [separate-filesystem]" not in out:
         raise Timeout("[bootc1] a filesystem mounted under /var/home was not refused by name")
     rc2, rec = bootc_records(vm, "after-refusal")
-    if not re.search(r"^NO-RECORD$", rec, re.M) or re.search(r"path @(nixos|nix|home|pre-nixos)$", rec, re.M):
+    # NO-RECORD ends its output line (the shell's OSC 3008 context can precede it); in the echoed command a ; follows
+    if not re.search(r"NO-RECORD$", rec, re.M) or re.search(r"path @(nixos|nix|home|pre-nixos)$", rec, re.M):
         raise Timeout("[bootc1] the refusal left a start record or a subvolume behind")
     say("[bootc1] refused [separate-filesystem] with nothing written")
     # M8: a root btrfs on LVM. Not this guest's own root (that would need a disk builder of its own): an image file
