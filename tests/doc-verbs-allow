@@ -57,6 +57,11 @@ rime migrate repair-e
 rime migrate key-export
 rime migrate start
 rime migrate undo
+# `back` and `cleanup` are the way back after a move, from the old system; on
+# Rime OS on NixOS `rime migrate back` is rime-migrate-finish --back, proved in
+# nix/pkgs/rime-bridge.
+rime migrate back
+rime migrate cleanup
 
 # docs/nixos-move.md names the step that gives back the space the old system
 # keeps after a move. `rime migrate finish` runs on Rime OS on NixOS (the system
