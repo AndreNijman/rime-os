@@ -768,15 +768,16 @@ def taken_back(vm, name):
                      " 2>&1 | tail -n 5; mount -o ro,subvolid=5 /dev/disk/by-label/rime-root /mnt 2>/dev/null ||"
                      " mount -o ro,subvolid=5 \"$(findmnt -no SOURCE /sysroot | sed 's/\\[.*//')\" /mnt;"
                      f" cat /mnt/@home/{USER}/written-on-nixos.txt; G=/mnt/boot; [ -e $G/grub2/custom.cfg ] || G=/boot;"
-                     " ls $G/grub2; umount /mnt", ok=False)
+                     " echo GRUB-DIR; ls -1 $G/grub2; umount /mnt", ok=False)
     if "rime migrate back" not in out or '"rolled back"' not in out:
         raise Timeout(f"[{name}] the start record does not say the move was taken back by rime migrate back")
     if "written on NixOS" not in out:
         raise Timeout(f"[{name}] the file written on NixOS is not in @home after the way back")
     if "nixos-migration-started" in out or "back-request.json" in out:
         raise Timeout(f"[{name}] rime update is still refused, or the request to go back was left behind")
-    if re.search(r"^rime-nixos\.cfg$", out, re.M):
-        raise Timeout(f"[{name}] the NixOS menu file is still there")
+    listing = out.rsplit("GRUB-DIR", 1)[-1]
+    if "grub.cfg" not in listing or re.search(r"^rime-nixos\.cfg$", listing, re.M):
+        raise Timeout(f"[{name}] the boot directory was not listed, or the NixOS menu file is still there")
     say(f"[{name}] taken back: the old system updates again, and @home kept what was written on NixOS")
 
 
@@ -803,7 +804,7 @@ def back_from_nixos(a, w):
     nixos_root(vm)
     rc, out = record(vm, "nixos-back", f"runuser -u {USER} -- sh -c 'echo written on NixOS > ~/written-on-nixos.txt';"
                      " rime migrate back; echo EXIT=$?; rime migrate back --yes 2>&1 | tail -n 20;"
-                     " echo EXIT=${PIPESTATUS[0]}; ls /boot/grub2", timeout=900, ok=False)
+                     " echo EXIT=${PIPESTATUS[0]}; ls -1 /boot/grub2", timeout=900, ok=False)
     if not re.search(r"^rime-nixos\.cfg\.back$", out, re.M) or "EXIT=0" not in out.split("--yes")[-1]:
         raise Timeout("[nixos1] rime migrate back --yes did not move the NixOS menu file aside")
     D.poweroff(vm)
