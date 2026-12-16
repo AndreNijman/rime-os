@@ -728,7 +728,9 @@ def after_move(a, w, resumed=False):
             rc, out = record(vm, f"{name}-finish-refuses", f"rm /var/home/{USER}/after-start.txt; rime migrate finish"
                              " --dry-run 2>&1 | tail -n 30; echo EXIT=${PIPESTATUS[0]}; rime migrate finish --dry-run"
                              " --discard-unsynced 2>&1 | grep -c old-home-not-carried", timeout=900, ok=False)
-            if "old-home-not-carried" not in out or "after-start.txt" not in out:
+            # the output lines only: the echoed command names the file and the refusal too
+            if not re.search(r"^REFUSED \[old-home-not-carried\] .*/after-start\.txt", out, re.M) \
+                    or not re.search(r"^EXIT=3$", out, re.M):
                 raise Timeout(f"[{name}] finish does not refuse an old home holding a file this one lacks")
             if not re.search(r"^0\s*$", out, re.M):
                 raise Timeout(f"[{name}] --discard-unsynced did not drop the refusal")
@@ -903,7 +905,7 @@ def scenario_separate_fs(a):
     if "REFUSED [separate-filesystem]" not in out:
         raise Timeout("[bootc1] a filesystem mounted under /var/home was not refused by name")
     rc2, rec = bootc_records(vm, "after-refusal")
-    if "NO-RECORD" not in rec or re.search(r"path @(nixos|nix|home|pre-nixos)$", rec, re.M):
+    if not re.search(r"^NO-RECORD$", rec, re.M) or re.search(r"path @(nixos|nix|home|pre-nixos)$", rec, re.M):
         raise Timeout("[bootc1] the refusal left a start record or a subvolume behind")
     say("[bootc1] refused [separate-filesystem] with nothing written")
     # M8: a root btrfs on LVM. Not this guest's own root (that would need a disk builder of its own): an image file
