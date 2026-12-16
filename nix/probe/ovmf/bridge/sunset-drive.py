@@ -1074,7 +1074,8 @@ def scenario_cut(a, mode):
     rc2, rec = bootc_records(vm, "after-cut-records")
     if not re.search(r"path @nixos$", rec, re.M) or '"completed_after_cut"' not in rec:
         raise Timeout(f"[cut-{mode}] recover removed the NixOS system, or did not complete its record")
-    if "nixos-migration-started" not in out:
+    # rime-nixos-move status, and the verb guard's text under `rime update --check` (its REFUSED line is above tail -n 5)
+    if "has already started; restart into it" not in out or "its ostree entries are your way back" not in out:
         raise Timeout(f"[cut-{mode}] the old system updates on bootc over a move that stands")
     lab_console(vm)
     D.poweroff(vm)
