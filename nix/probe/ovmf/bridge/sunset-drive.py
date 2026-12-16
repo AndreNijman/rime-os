@@ -312,10 +312,11 @@ def network(vm):
 
 
 def registry_requests(a):
-    """Lines in lab-registry.py's request log so far."""
+    """Lines in lab-registry.py's request log so far that ask for the payload. The same registry serves the bootc
+    image (the lab disks' origin), which an ordinary bootc update asks for on every machine."""
     try:
         with open(os.path.join(a.logs, "registry.log")) as f:
-            return f.read().splitlines()
+            return [ln for ln in f.read().splitlines() if "/v2/rime-os-nixos-payload/" in ln]
     except FileNotFoundError:
         return []
 
@@ -947,7 +948,7 @@ def scenario_refused(a):
     if ns.get("move_state") != "refused" or ns.get("move_until") != UNTIL or not ns.get("move_fix"):
         raise Timeout(f"[refused] the update notice's state does not carry the refusal, the fix and the date: {ns}")
     rc2, rec = bootc_records(vm, "after-refusal")
-    if "NO-RECORD" not in rec or '"refused"' not in rec:
+    if not re.search(r"NO-RECORD$", rec, re.M) or '"refused"' not in rec:
         raise Timeout("[refused] a start record exists, or the attempt is not recorded as refused")
     D.poweroff(vm)
     vm = VM(a, "bootc2", w)
@@ -1438,7 +1439,8 @@ def scenario_machines(a):
         rc3, rec = bootc_records(vm, f"{tag}-records")
         say(f"[machines-{tag}] notice {ns}; bridge calls {n_calls}; registry requests {len(reg)}")
         if tag != "listed":
-            if ns or MOVED in out or n_calls or reg or "NO-RECORD" not in rec or "NO-ATTEMPT" not in rec:
+            if ns or MOVED in out or n_calls or reg or not re.search(r"NO-RECORD$", rec, re.M) \
+                    or not re.search(r"NO-ATTEMPT$", rec, re.M):
                 raise Timeout(f"[machines-{tag}] a machine the gate does not name was asked about the move: notice {ns}, "
                               f"bridge calls {n_calls}, registry requests {len(reg)}")
             continue
