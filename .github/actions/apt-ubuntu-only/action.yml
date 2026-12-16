@@ -19,8 +19,17 @@ description: >-
 # still fails on anything that matters.
 #
 # A file mixing Ubuntu's archive with another host is not guessed at: the step
-# fails and names it. A package that only a third-party source carried now fails
-# its install, loudly, naming the package.
+# fails and names it.
+#
+# A package that only a third-party source carried is no longer installable.
+# Where a job installs with plain `apt-get install`, that fails the job and names
+# the package. Six install steps in pr-validation.yml tolerate a missing package
+# instead (`|| echo "note: <pkg> unavailable"`): installer, installer-ui,
+# installer-a11y, engine-greeter (two steps) and engine-services. The job then
+# carries on and the suite that needs the tool decides what its absence means,
+# as before this action, so a package lost this way may show only as a "note:"
+# line. Every package those steps name is in Ubuntu 24.04's archive (checked
+# with apt-cache against the archive alone, 2026-12-16).
 
 runs:
   using: composite
