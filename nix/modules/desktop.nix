@@ -36,14 +36,27 @@ let
       echo "<4>rime: plymouthd (pid $pid) did not answer $1 ($SERVICE_RESULT); stopping it so the boot goes on" > /dev/kmsg
       # Where it is stuck, before the kill erases it: why plymouthd stops answering is still open
       # (docs/nixos/open-items.md), it recurs about once in 370 hosted boots, and a hosted VM is gone once its job
-      # ends. Per thread: state, wait channel, the syscall it sits in, and its kernel stack. Bash builtins only.
-      for t in /proc/"$pid"/task/*; do
-        st=; while IFS= read -r l; do case $l in State:*) st=''${l#State:}; break ;; esac; done 2>/dev/null < "$t/status"
-        read -r wchan 2>/dev/null < "$t/wchan"; read -r sc 2>/dev/null < "$t/syscall"
-        echo "<4>rime: plymouthd thread ''${t##*/}: state=''${st//[[:space:]]/} wchan=''${wchan:-?} syscall=''${sc:-?}" > /dev/kmsg
-        while IFS= read -r l; do echo "<4>rime: plymouthd thread ''${t##*/} stack: $l" > /dev/kmsg; done 2>/dev/null < "$t/stack"
+      # ends. Per thread: state, wait channel, the syscall it sits in, and its kernel stack.
+      #
+      # Bounded, because the reads can block: /proc/<pid>/task/*/stack and syscall take the stuck task's locks. They
+      # run in the background under a 4 s SIGKILL timeout, this script waits for them at most 5 s, and the kill below
+      # runs whatever they did. Without the bound a blocked read would hold this hook until systemd's stop timeout
+      # (90 s), with plymouthd never killed: the very hang the bound exists to end.
+      ${pkgs.coreutils}/bin/timeout -s KILL 4 ${pkgs.bash}/bin/bash -c '
+        for t in /proc/"$1"/task/*; do
+          st=; while IFS= read -r l; do case $l in State:*) st=''${l#State:}; break ;; esac; done 2>/dev/null < "$t/status"
+          read -r wchan 2>/dev/null < "$t/wchan"; read -r sc 2>/dev/null < "$t/syscall"
+          echo "<4>rime: plymouthd thread ''${t##*/}: state=''${st//[[:space:]]/} wchan=''${wchan:-?} syscall=''${sc:-?}" > /dev/kmsg
+          while IFS= read -r l; do echo "<4>rime: plymouthd thread ''${t##*/} stack: $l" > /dev/kmsg; done 2>/dev/null < "$t/stack"
+        done' rime-plymouth-diag "$pid" &
+      diag=$!
+      for _ in 1 2 3 4 5 6 7 8 9 10; do
+        kill -0 "$diag" 2>/dev/null || break
+        ${pkgs.coreutils}/bin/sleep 0.5
       done
-      kill -KILL "$pid" 2>/dev/null || true
+      # Unconditional once here: the diagnostics' outcome does not decide it. Its one failure is a plymouthd that
+      # exited meanwhile, which is said and is not this hook's failure.
+      kill -KILL "$pid" 2>/dev/null || echo "<6>rime: plymouthd (pid $pid) had already exited" > /dev/kmsg
     ''} %N";
   };
   files = ../../files;
