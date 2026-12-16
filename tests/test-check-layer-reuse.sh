@@ -5,7 +5,9 @@
 # keep its published compressed blob, and base must inherit every core layer.
 #
 # Each case builds a manifest and config pair the way the registry returns
-# them (`skopeo inspect --raw` / `--config --raw`) and asserts the exit code.
+# them (`skopeo inspect --raw` / `--config --raw`) and asserts the exit code,
+# and for every refusal the error that refused it (so a case cannot pass
+# because some other rule happened to fail).
 # The two that matter most are the ones that must go RED: a layer with
 # published content under a new blob (an inherited layer recompressed), and a
 # base missing one of core's layers.
@@ -68,10 +70,19 @@ img base a:1:100 b:2:200 z:6:60
 is "base = every core layer + its own: passes" "$(run --require-all base core)" 0
 img base_short a:1:100 z:6:60
 is "base missing a core layer is refused" "$(run --require-all base_short core)" 1
+grep -q "::error::the parent's layer sha256:$(printf 'b%.0s' {1..64}) is not in the new image" "$W/out"
+is "…naming the missing core layer" "$?" 0
 img base_recomp a:1:100 b:3:200 z:6:60
 is "base with a core layer recompressed is refused" "$(run --require-all base_recomp core)" 1
+grep -q '::error::layer 1 has the content of a published layer' "$W/out"
+is "…naming the recompressed layer" "$?" 0
 img base_none z:6:60
 is "base sharing nothing with core is refused" "$(run --require-all base_none core)" 1
+# An empty overlap under --require-all always also means every core layer is
+# missing, so that rule fails too; the empty-overlap rule is asserted by its
+# own message, which only it prints.
+grep -q -- '--require-all cannot pass on an empty overlap' "$W/out"
+is "…by the empty-overlap rule" "$?" 0
 
 echo "── input it must not guess about ──"
 img bad a:1:100
@@ -81,6 +92,102 @@ printf '{}' > "$W/empty.m"; cp "$W/prev.c" "$W/empty.c"
 is "a manifest with no layers is unusable (2)" "$(run empty prev)" 2
 printf 'not json' > "$W/junk.m"; cp "$W/prev.c" "$W/junk.c"
 is "unparseable JSON is unusable (2)" "$(run junk prev)" 2
+
+echo "── wired into build-image.yml ──"
+WF="${WORKFLOW:-.github/workflows/build-image.yml}"   # WORKFLOW=<file> runs these against another revision
+# Order: each gate sits after its push and before its signature, in the job
+# that pushes. A gate after the signature would refuse an image already signed.
+python3 - "$WF" > "$W/order" <<'PY'
+import re, sys
+lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+job, order = None, {}
+for l in lines:
+    m = re.match(r"^  ([a-z][a-z0-9-]*):\s*$", l)
+    if m: job = m.group(1)
+    m = re.match(r"^      - name: (.*?)\s*(#.*)?$", l)
+    if m and job: order.setdefault(job, []).append(m.group(1))
+def pos(job, name):
+    hits = [i for i, n in enumerate(order.get(job, [])) if n == name]
+    return hits[0] if len(hits) == 1 else -1
+for job, push, gate, sign in (
+    ("base", "Push base + capture digest", "Base inherits every core blob unchanged", "Sign base (cosign keyless)"),
+    ("image", "Push the image + capture digest", "Published content keeps its published blobs", "Sign the image (cosign keyless)"),
+):
+    p, g, s = pos(job, push), pos(job, gate), pos(job, sign)
+    print(f"{job} {'ok' if -1 < p < g < s else f'BAD push={p} gate={g} sign={s}'}")
+PY
+is "base: push, then the gate, then the signature" "$(grep '^base ' "$W/order")" "base ok"
+is "image: push, then the gate, then the signature" "$(grep '^image ' "$W/order")" "image ok"
+
+# The gate steps themselves, executed: a stub skopeo serves the fixtures above
+# as the registry, and the override input decides the verdict.
+python3 - "$WF" "$W" <<'PY' || { echo "FATAL: could not extract the gate steps"; exit 1; }
+import re, sys
+wf, w = sys.argv[1], sys.argv[2]
+lines = open(wf, encoding="utf-8").read().splitlines()
+for key, name in (("base", "Base inherits every core blob unchanged"),
+                  ("image", "Published content keeps its published blobs")):
+    starts = [i for i, l in enumerate(lines) if l.startswith("      - name: " + name)]
+    if len(starts) != 1: sys.exit(f"{name}: {len(starts)} matches")
+    i = starts[0] + 1; body = []; allow = None; inrun = False
+    while i < len(lines) and not re.match(r"^      - name:|^  \S", lines[i]):
+        l = lines[i]; i += 1
+        m = re.match(r"^          ALLOW_LAYER_DIGEST_CHANGE: (.*)$", l)
+        if m and not inrun: allow = m.group(1)
+        if l.startswith("        run: |"): inrun = True; continue
+        if inrun:
+            if l.strip() and not l.startswith("          "): break
+            body.append(l[10:])
+    open(f"{w}/{key}.allow", "w").write(allow or "")
+    open(f"{w}/{key}.run", "w").write("\n".join(body) + "\n")
+PY
+for k in base image; do
+    case "$(cat "$W/$k.allow")" in
+        *"github.event_name == 'workflow_dispatch' && inputs.allow_layer_digest_change"*)
+            is "$k gate: the override is a dispatch input only" ok ok ;;
+        *) is "$k gate: the override is a dispatch input only" "$(cat "$W/$k.allow")" "dispatch-gated" ;;
+    esac
+done
+mkdir -p "$W/bin"
+cat > "$W/bin/skopeo" <<'SK'
+#!/usr/bin/env bash
+# The registry: NEW_* / OLD_* name fixture files; `--format` resolves :rime.
+cmd="$1"; shift; cfg=0; fmt=0; ref=""
+for a in "$@"; do
+    case "$a" in --config) cfg=1 ;; --format) fmt=1 ;; docker://*) ref="$a" ;; esac
+done
+[ "$cmd" = login ] && exit 0
+[ "$fmt" = 1 ] && { echo "sha256:$(printf 'f%.0s' {1..64})"; exit 0; }
+case "$ref" in *"$NEW_DIGEST") f="$NEW" ;; *) f="$OLD" ;; esac
+[ "$cfg" = 1 ] && cat "$f.c" || cat "$f.m"
+SK
+chmod +x "$W/bin/skopeo"
+NEWD="sha256:$(printf 'a%.0s' {1..64})"
+gate() {   # gate <base|image> <new fixture> <old fixture> <allow> → exit code
+    local step="$1" new="$2" old="$3" allow="$4"
+    : > "$W/summary"
+    sed -e "s|\${{ steps.push.outputs.digest }}|$NEWD|g" \
+        -e "s|\${{ steps.core.outputs.digest }}|sha256:$(printf 'c%.0s' {1..64})|g" \
+        "$W/$step.run" > "$W/$step.sh"
+    if grep -q '\${{' "$W/$step.sh"; then echo "unresolved-expression"; return; fi
+    ( export PATH="$W/bin:$PATH" RUNNER_TEMP="$W/rt" GITHUB_STEP_SUMMARY="$W/summary" \
+             IMAGE=registry.test/r REGISTRY=registry.test GHCR_USER=u GHCR_TOKEN=t GITHUB_ACTOR=someone \
+             ALLOW_LAYER_DIGEST_CHANGE="$allow" NEW="$W/$new" OLD="$W/$old" \
+             NEW_DIGEST="$NEWD"
+      mkdir -p "$RUNNER_TEMP"
+      bash --noprofile --norc -eo pipefail "$W/$step.sh" ) > "$W/out" 2>&1
+    echo $?
+}
+is "image gate step: clean release passes" "$(gate image next prev false)" 0
+is "image gate step: recompressed content fails" "$(gate image recomp prev false)" 1
+is "image gate step: …and the override lets it through" "$(gate image recomp prev true)" 0
+grep -q 'Gate overridden' "$W/summary"; is "…recording it in the run summary" "$?" 0
+grep -q '::warning::update-size gate FAILED and was overridden' "$W/out"; is "…and as a warning" "$?" 0
+is "image gate step: unusable input fails even with the override" "$(gate image bad prev true)" 2
+is "base gate step: base over core passes" "$(gate base base core false)" 0
+is "base gate step: a recompressed core layer fails" "$(gate base base_recomp core false)" 1
+is "base gate step: …and the override lets it through, recorded" "$(gate base base_recomp core true)/$(grep -c 'Gate overridden' "$W/summary")" "0/1"
+grep -q -- '--creds' "$W/base.run" "$W/image.run"; is "the gate steps keep the token off skopeo's command line" "$?" 1
 
 echo
 echo "test-check-layer-reuse: $pass passed, $fail failed"

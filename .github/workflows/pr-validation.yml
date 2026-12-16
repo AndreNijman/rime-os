@@ -1204,10 +1204,19 @@ jobs:
       # build-image.yml refuses to sign or promote when a layer whose content
       # is already published carries a new compressed blob (a download for
       # every machine that buys nothing), and when base does not carry every
-      # core layer unchanged. This proves that gate goes red for both.
+      # core layer unchanged. This proves that gate goes red for both, runs
+      # the workflow's own gate steps (push, gate, sign in that order; the
+      # dispatch-only override recorded), and fails on unusable input.
       - name: Published content keeps its published blobs (the gate's own test)
         if: ${{ !cancelled() }}
         run: ./tests/test-check-layer-reuse.sh
+
+      # The digest push-image writes is the one that gets signed and promoted.
+      # Each of its three checks (layout, upload, read-back) must refuse and
+      # leave no digest behind.
+      - name: push-image refuses a digest it cannot prove
+        if: ${{ !cancelled() }}
+        run: ./tests/test-push-image.sh
 
       # The names installed machines follow move only on main, so no branch
       # build runs the code that moves them. This executes build-image.yml's
