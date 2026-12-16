@@ -204,15 +204,33 @@ The Tab ring runs username → keyboard layout → password → session picker.
 logind handles the power key (`HandlePowerKey=`, systemd's default
 `poweroff`), so a short press at the login screen used to power the machine off
 at once. When `RIME_GREET_POWER_KEY=1` is in its environment, the greeter holds
-a logind `handle-power-key` inhibitor in block mode for as long as it runs
-(`systemd-inhibit` running `cat` on a pipe only the greeter writes to, so the
-lock ends with the greeter however it ends). logind then leaves the key alone,
-the key reaches the greeter as `Qt.Key_PowerOff`, and it opens a power menu:
-Suspend, Restart, Shut Down, Cancel. Focus starts on Cancel; Up/Down and
-Tab/Shift+Tab move, Enter or Space picks, Escape or a click outside closes it.
-The actions run `systemctl suspend|reboot|poweroff`, so logind and polkit decide
-as they do everywhere else. The menu opens only after logind has granted the
-lock; a refused lock leaves the key as it was.
+a logind `handle-power-key` inhibitor in block mode. logind then leaves the key
+alone, the key reaches the greeter as `Qt.Key_PowerOff`, and it opens a power
+menu: Suspend, Restart, Shut Down, Cancel. The actions run
+`systemctl suspend|reboot|poweroff`, so logind and polkit decide as they do
+everywhere else. The menu opens only after logind has granted the lock; a
+refused lock leaves the key as it was.
+
+The lock is held only while something can answer the key:
+
+- while a greeter window exists: with every output gone there is no window for
+  the key to reach, so the lock is let go, and taken again when a screen
+  returns;
+- while the greeter lives: the holder is `systemd-inhibit` running a shell that
+  reads a pipe only the greeter writes to, so it ends with the greeter however
+  the greeter ends;
+- while the greeter runs: the greeter writes a heartbeat into that pipe every
+  5 s and the holder gives up after 15 s without one, so a hung greeter gives
+  the key back to logind.
+
+The menu is built for a press brushed while typing blind. Focus starts on
+Cancel. Any printable key closes the menu and is not passed on. Enter and Space
+do nothing on Suspend, Restart or Shut Down for 400 ms after the menu opens, or
+1.5 s if text was typed in the 1.5 s before. Up/Down move down the list and
+stop at its ends; Tab/Shift+Tab cycle inside the menu; Escape or a click outside
+closes it. A screen plugged in while the menu is open shows the menu too, on
+Cancel. The choices' rules (`power.js`) are plain functions so
+`tests/greet-a11y-test.qml` tests the shipped code.
 
 Only the power key is inhibited: the lid switch and the suspend key stay
 logind's, and a long press is the firmware's. The lock goes with the greeter,
@@ -227,7 +245,8 @@ session in front of the user.
 The NixOS greetd command sets `RIME_GREET_POWER_KEY=1`. The bootc image does
 not: its greeter runs as `xdm_t`, and that domain taking the inhibitor has not
 been measured, so there the key powers off as before.
-`nix/tests/greet-power-key.nix` checks it in a VM.
+`nix/tests/greet-power-key.nix` checks it in a VM; `tests/mutate-greet-power.sh`
+proves the menu's QML assertions can fail.
 
 ### Wallpaper, accent and motion
 

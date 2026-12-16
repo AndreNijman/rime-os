@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import Quickshell.Services.Greetd
+import "power.js" as Power
 
 // ─────────────────────────────────────────────────────────────
 // GreetContext — shared, non-visual greeter state.
@@ -396,15 +397,31 @@ Item {
     // switch and the suspend key are not inhibited, and a long press is the
     // firmware's and never reaches software.
     //
-    // The lock must never outlive the greeter, or a machine is left with a
-    // power key that does nothing. So the holder is `systemd-inhibit` running
-    // `cat` on a pipe that only this process writes to (stdinEnabled): when the
-    // greeter goes away by any route (a login, which ends sway and with it this
-    // client, a crash, a SIGKILL) the kernel closes the pipe, cat sees EOF and
-    // exits, systemd-inhibit exits with it, and logind drops the lock. logind
-    // also ignores a key inhibitor held from an inactive session, so a greeter
-    // on another VT (a fast user switch, rime-switch-greeter@) never takes the
-    // key from the session in front of the user.
+    // The lock must never be held when nothing can answer the key, or the
+    // machine is left with a power key that does nothing. Three ways that
+    // could happen, and what closes each:
+    //
+    //  * The greeter is gone (a login, which ends sway and with it this
+    //    client, a crash, a SIGKILL). The holder is `systemd-inhibit` running
+    //    a shell that reads a pipe only this process writes to
+    //    (stdinEnabled): the kernel closes the pipe, the read sees EOF, the
+    //    holder exits, and logind drops the lock.
+    //  * The greeter is alive but hung. While the lock is held a Timer writes
+    //    a line into that pipe every powerKeyBeatMs, and the holder's read
+    //    gives up after three missed beats (`read -t`), so a greeter whose
+    //    event loop stopped gives the key back to logind within about 15 s.
+    //    A greeter that recovers takes the lock again (powerKeyRetry).
+    //  * The greeter has no window: every output went away, so there is no
+    //    surface for the key to reach (Qt then puts the window on a
+    //    placeholder screen with no size, which the compositor maps nowhere).
+    //    Each GreetSurface counts itself in while its screen has an area
+    //    (surfaceShown/surfaceGone), and the lock is held only while at least
+    //    one does (power.js lockWanted); it is let go when the last one goes
+    //    and taken again when a screen comes back.
+    //
+    // logind also ignores a key inhibitor held from an inactive session, so a
+    // greeter on another VT (a fast user switch, rime-switch-greeter@) never
+    // takes the key from the session in front of the user.
     //
     // The menu opens only once logind has granted the lock (the holder prints
     // `held` after systemd-inhibit has it). A refused lock leaves the key
@@ -419,6 +436,22 @@ Item {
     readonly property bool powerKeyMenu: Quickshell.env("RIME_GREET_POWER_KEY") === "1"
     property bool powerKeyHeld:  false   // logind granted the handle-power-key lock
     property bool powerMenuOpen: false
+    property int  powerSurfaces: 0       // GreetSurfaces on a screen with an area
+    readonly property bool powerKeyWanted: Power.lockWanted(ctx.powerKeyMenu, ctx.powerSurfaces)
+    readonly property int  powerKeyBeatMs: 5000
+
+    function surfaceShown() { ctx.powerSurfaces = ctx.powerSurfaces + 1 }
+    function surfaceGone()  { ctx.powerSurfaces = Math.max(0, ctx.powerSurfaces - 1) }
+
+    onPowerKeyWantedChanged: ctx.syncPowerKeyLock()
+    function syncPowerKeyLock() {
+        if (powerKeyLock.running === ctx.powerKeyWanted) return
+        if (ctx.powerKeyWanted)
+            console.info("rime-greet: power key: taking logind's handle-power-key lock")
+        else if (ctx.powerKeyMenu)
+            console.info("rime-greet: power key: no screen to show the menu on, letting the lock go")
+        powerKeyLock.running = ctx.powerKeyWanted
+    }
 
     function openPowerMenu() {
         if (!ctx.powerKeyHeld) {
@@ -435,17 +468,14 @@ Item {
         ctx.powerMenuOpen = false
     }
 
-    // The three things the menu can do, by name; anything else does nothing.
-    readonly property var powerVerbs: ({ "suspend": "suspend", "reboot": "reboot", "poweroff": "poweroff" })
-    function powerAction(verb) {
-        // Only from the open menu. Qt keeps the closed menu's buttons on the
-        // accessibility bus, where their press action can still be invoked.
-        if (!ctx.powerMenuOpen) return
-        var v = ctx.powerVerbs[verb]
+    // Only from the open menu, and only one of the three verbs (power.js
+    // actionFor, which the QML suite tests as shipped).
+    function powerAction(choice) {
+        var v = Power.actionFor(ctx.powerMenuOpen, choice)
         // Closed first: the menu must not be the first thing on screen after a
         // resume, and a refused action must leave the login screen usable.
         ctx.closePowerMenu()
-        if (!v || powerActionProc.running) return
+        if (v === "" || powerActionProc.running) return
         console.info("rime-greet: power action " + v)
         powerActionProc.command = ["/usr/bin/systemctl", v]
         powerActionProc.running = true
@@ -466,12 +496,17 @@ Item {
 
     Process {
         id: powerKeyLock
-        running: ctx.powerKeyMenu
+        // Started and stopped by syncPowerKeyLock, never by a binding: the
+        // retry after a lost lock assigns it, which would break one.
+        running: false
         stdinEnabled: true
+        // bash for `read -t`. The read ends on EOF (the greeter is gone) or
+        // after three missed beats (the greeter is hung); either way the
+        // holder exits and logind drops the lock.
         command: ["/usr/bin/systemd-inhibit", "--what=handle-power-key", "--mode=block",
                   "--who=Rime login screen",
                   "--why=The power key opens the login screen's power menu",
-                  "sh", "-c", "echo held; exec cat >/dev/null"]
+                  "bash", "-c", "echo held; while read -r -t " + (3 * ctx.powerKeyBeatMs / 1000) + " _; do :; done"]
         stdout: SplitParser {
             onRead: function(line) {
                 if (line.trim() !== "held") return
@@ -483,11 +518,32 @@ Item {
             onRead: function(line) { console.warn("rime-greet: systemd-inhibit: " + line) }
         }
         onExited: function(exitCode, exitStatus) {
+            var wasHeld = ctx.powerKeyHeld
             ctx.powerKeyHeld = false
             ctx.closePowerMenu()
             console.warn("rime-greet: power key lock ended (exit " + exitCode
                          + "): logind handles the power key again")
+            // A lock that was held and lost while it is still wanted (the
+            // greeter was stalled past the holder's timeout) is taken again. A
+            // lock that was never granted is not retried: logind said no.
+            if (wasHeld && ctx.powerKeyWanted) powerKeyRetry.restart()
         }
+    }
+
+    // The heartbeat the holder waits for. It runs only while the lock is held,
+    // so it costs nothing anywhere but at the login screen.
+    Timer {
+        id: powerKeyBeat
+        interval: ctx.powerKeyBeatMs
+        repeat:   true
+        running:  ctx.powerKeyHeld
+        onTriggered: powerKeyLock.write("\n")
+    }
+
+    Timer {
+        id: powerKeyRetry
+        interval: ctx.powerKeyBeatMs
+        onTriggered: ctx.syncPowerKeyLock()
     }
 
     // ── Edition detection ─────────────────────────────────────────

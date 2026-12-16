@@ -53,7 +53,10 @@ ROOT="$(cd .. && pwd)"
 
 SURFACE="$ROOT/files/desktop/rime-greet/GreetSurface.qml"
 FIXTURE="$ROOT/tests/greet-a11y-test.qml"
-for f in "$SURFACE" "$FIXTURE"; do
+# The power menu's rules, which GreetContext.qml imports and the fixture tests.
+POWERJS="$ROOT/files/desktop/rime-greet/power.js"
+CONTEXT="$ROOT/files/desktop/rime-greet/GreetContext.qml"
+for f in "$SURFACE" "$FIXTURE" "$POWERJS" "$CONTEXT"; do
     [ -f "$f" ] || { echo "FATAL: cannot find $f" >&2; exit 2; }
 done
 
@@ -85,6 +88,7 @@ trap cleanup EXIT INT TERM
 
 cp "$SURFACE" "$STAGE/GreetSurface.qml"           || exit 2
 cp "$FIXTURE" "$STAGE/tst_greet_a11y.qml"          || exit 2
+cp "$POWERJS" "$STAGE/power.js"                    || exit 2
 
 section "the staged surface is the shipped one"
 # A staging step that silently truncated, or copied an older file, would make
@@ -100,6 +104,21 @@ if [ "$(sum_of "$SURFACE")" = "$(sum_of "$STAGE/GreetSurface.qml")" ]; then
 else
     bad "GreetSurface.qml staged byte for byte" "the staged copy differs from the shipped file"
     finish; exit 1
+fi
+if [ "$(sum_of "$POWERJS")" = "$(sum_of "$STAGE/power.js")" ]; then
+    ok "power.js staged byte for byte"
+else
+    bad "power.js staged byte for byte" "the staged copy differs from the shipped file"
+    finish; exit 1
+fi
+# The fixture tests power.js; these tie it to the context that ships it. The
+# context needs Quickshell and cannot be loaded here, so this one is read.
+if grep -qF 'import "power.js" as Power' "$CONTEXT" \
+   && grep -qF 'Power.actionFor(ctx.powerMenuOpen, choice)' "$CONTEXT" \
+   && grep -qF 'Power.lockWanted(ctx.powerKeyMenu, ctx.powerSurfaces)' "$CONTEXT"; then
+    ok "GreetContext.qml decides the power menu through power.js"
+else
+    bad "GreetContext.qml decides the power menu through power.js" "the context no longer calls the tested rules"
 fi
 
 section "the accessibility and keyboard assertions"
@@ -141,7 +160,7 @@ n_fail="$(printf '%s' "$totals" | sed -E 's/.*, ([0-9]+) failed.*/\1/')"
 # The count is exact rather than a floor: the QtTest total is
 # initTestCase + the assertions + cleanupTestCase, so a test function that is
 # dropped changes it, and so does one that is added without this line moving.
-EXPECT_TESTS=30
+EXPECT_TESTS=35
 n_ran=$(( n_pass + n_fail ))
 if [ "$n_ran" -eq "$EXPECT_TESTS" ]; then
     ok "all $EXPECT_TESTS fixture test functions ran"
