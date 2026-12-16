@@ -1541,18 +1541,18 @@ jobs:
       - name: Base inherits every core blob unchanged
         run: |
           set -euo pipefail
-          # Same trap as the push helpers: point skopeo at an auth file we own.
-          export REGISTRY_AUTH_FILE="$RUNNER_TEMP/skopeo-auth.json"
-          [ -f "$REGISTRY_AUTH_FILE" ] || echo '{}' > "$REGISTRY_AUTH_FILE"
-          creds="$GHCR_USER:$GHCR_TOKEN"
+          # Credentials in a file we own, as push-image takes them, not on
+          # skopeo's command line.
+          auth="$RUNNER_TEMP/gate-auth.json"
+          printf '%s' "$GHCR_TOKEN" | skopeo login --authfile "$auth" -u "$GHCR_USER" --password-stdin "$REGISTRY"
           d="$RUNNER_TEMP/reuse"; mkdir -p "$d"
-          skopeo inspect --retry-times 3 --creds "$creds" --raw \
+          skopeo inspect --retry-times 3 --authfile "$auth" --raw \
             "docker://$IMAGE@${{ steps.push.outputs.digest }}" > "$d/base.m"
-          skopeo inspect --retry-times 3 --creds "$creds" --config --raw \
+          skopeo inspect --retry-times 3 --authfile "$auth" --config --raw \
             "docker://$IMAGE@${{ steps.push.outputs.digest }}" > "$d/base.c"
-          skopeo inspect --retry-times 3 --creds "$creds" --raw \
+          skopeo inspect --retry-times 3 --authfile "$auth" --raw \
             "docker://$IMAGE@${{ steps.core.outputs.digest }}" > "$d/core.m"
-          skopeo inspect --retry-times 3 --creds "$creds" --config --raw \
+          skopeo inspect --retry-times 3 --authfile "$auth" --config --raw \
             "docker://$IMAGE@${{ steps.core.outputs.digest }}" > "$d/core.c"
           echo "### base over core" >> "$GITHUB_STEP_SUMMARY"
           python3 files/scripts/check-layer-reuse --require-all --summary "$GITHUB_STEP_SUMMARY" \
@@ -1803,21 +1803,21 @@ jobs:
         if: ${{ steps.push.outputs.digest != '' }}
         run: |
           set -euo pipefail
-          # Same trap as the push helpers: point skopeo at an auth file we own.
-          export REGISTRY_AUTH_FILE="$RUNNER_TEMP/skopeo-auth.json"
-          [ -f "$REGISTRY_AUTH_FILE" ] || echo '{}' > "$REGISTRY_AUTH_FILE"
-          creds="$GHCR_USER:$GHCR_TOKEN"
+          # Credentials in a file we own, as push-image takes them, not on
+          # skopeo's command line.
+          auth="$RUNNER_TEMP/gate-auth.json"
+          printf '%s' "$GHCR_TOKEN" | skopeo login --authfile "$auth" -u "$GHCR_USER" --password-stdin "$REGISTRY"
           d="$RUNNER_TEMP/reuse"; mkdir -p "$d"
           new="$IMAGE@${{ steps.push.outputs.digest }}"
-          prev_digest="$(skopeo inspect --retry-times 3 --creds "$creds" --format '{{.Digest}}' "docker://$IMAGE:rime")"
+          prev_digest="$(skopeo inspect --retry-times 3 --authfile "$auth" --format '{{.Digest}}' "docker://$IMAGE:rime")"
           [[ "$prev_digest" =~ ^sha256:[0-9a-f]{64}$ ]] \
             || { echo "::error::cannot resolve the published :rime ('$prev_digest'); refusing to publish unchecked"; exit 1; }
           prev="$IMAGE@$prev_digest"
           echo "comparing $new against the published $prev (:rime)"
-          skopeo inspect --retry-times 3 --creds "$creds" --raw "docker://$new" > "$d/new.m"
-          skopeo inspect --retry-times 3 --creds "$creds" --config --raw "docker://$new" > "$d/new.c"
-          skopeo inspect --retry-times 3 --creds "$creds" --raw "docker://$prev" > "$d/prev.m"
-          skopeo inspect --retry-times 3 --creds "$creds" --config --raw "docker://$prev" > "$d/prev.c"
+          skopeo inspect --retry-times 3 --authfile "$auth" --raw "docker://$new" > "$d/new.m"
+          skopeo inspect --retry-times 3 --authfile "$auth" --config --raw "docker://$new" > "$d/new.c"
+          skopeo inspect --retry-times 3 --authfile "$auth" --raw "docker://$prev" > "$d/prev.m"
+          skopeo inspect --retry-times 3 --authfile "$auth" --config --raw "docker://$prev" > "$d/prev.c"
           echo "### \`rime\` against the published \`:rime\` (\`${prev#*@}\`)" >> "$GITHUB_STEP_SUMMARY"
           python3 files/scripts/check-layer-reuse --summary "$GITHUB_STEP_SUMMARY" \
             "$d/new.m" "$d/new.c" "$d/prev.m" "$d/prev.c"
