@@ -401,6 +401,39 @@ from core, and how many are new. If a future change pushes content back down
 into core, that number climbs, and the regression shows the week it happens
 instead of the month someone next runs `rime update` on a hotel connection.
 
+### The update-size gate
+
+A machine reuses a layer only when it already holds that exact compressed blob.
+The same content stays under the same blob only because the same podman
+compresses it to the same bytes. Until 2026-12-16 nothing checked that. Since
+then `build-image.yml` reads the pushed images back out of the registry, runs
+`files/scripts/check-layer-reuse`, and refuses to sign or promote in two cases:
+
+- **base over core** (`--require-all`): base must carry every core layer under
+  core's own blob.
+- **the image over the published `:rime`**: any layer whose uncompressed content
+  (diff_id) is already published must keep a blob published for it.
+
+On consecutive main releases this holds for 120-122 of 129 layers.
+
+The gate fails closed. The one way past it is the dispatch input
+`allow_layer_digest_change`. It defaults to false and is false on every push and
+schedule. It overrides only a broken rule (exit 1), never unusable input
+(exit 2). The run prints it as a warning and writes it into the run summary,
+together with the account that dispatched it.
+
+**When it is legitimate:** the runner's podman, containers/image or zstd changed
+on purpose (a new runner image, a pinned podman upgrade), and the same content
+now compresses to different bytes. The gate cannot tell that from a mistake. The
+change has to be paid for once, and the override says it was meant.
+
+**What it costs:** every layer the gate named is a new blob. Every machine
+downloads it on its next `rime update`, which for base over core is up to the
+whole ~5 GB core, the same as a `force_core` rebuild. Releases after it reuse
+the new blobs again, as long as the new compressor is deterministic. Do not use
+the override to get a build out when the cause is unknown: find out why the
+bytes changed first.
+
 ## What an update really costs: the backtest (2026-11-01)
 
 The figures above are per build. What a machine pays depends on how often

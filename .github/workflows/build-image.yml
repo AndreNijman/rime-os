@@ -117,6 +117,10 @@ on:
         description: "Force a full, cache-bypassing CORE rebuild (~45 min; makes the next update a full download for every user)"
         type: boolean
         default: false
+      allow_layer_digest_change:
+        description: "Let the update-size gate pass when already-published content gets new compressed blobs. Only for a deliberate change of the runner's podman/zstd; every machine re-downloads those layers. Recorded in the run summary (docs/update-cost.md)."
+        type: boolean
+        default: false
       release_id:
         description: "Release ID to publish as (YYYY.MM.DD or YYYY.MM.DD.N); blank computes it (files/scripts/next-release-id). Must match the page on rimeos.com."
         type: string
@@ -1539,6 +1543,8 @@ jobs:
       # layer would be a multi-gigabyte download for every machine; a missing
       # one, a base that is not built on the core it names.
       - name: Base inherits every core blob unchanged
+        env:
+          ALLOW_LAYER_DIGEST_CHANGE: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_layer_digest_change }}
         run: |
           set -euo pipefail
           # Credentials in a file we own, as push-image takes them, not on
@@ -1555,8 +1561,22 @@ jobs:
           skopeo inspect --retry-times 3 --authfile "$auth" --config --raw \
             "docker://$IMAGE@${{ steps.core.outputs.digest }}" > "$d/core.c"
           echo "### base over core" >> "$GITHUB_STEP_SUMMARY"
+          # A failure here is overridable only by the dispatch input
+          # allow_layer_digest_change, and only for exit 1 (the rule broken);
+          # unusable input (exit 2) always fails. See "The update-size gate" in
+          # docs/update-cost.md for when the override is legitimate.
+          rc=0
           python3 files/scripts/check-layer-reuse --require-all --summary "$GITHUB_STEP_SUMMARY" \
-            "$d/base.m" "$d/base.c" "$d/core.m" "$d/core.c"
+            "$d/base.m" "$d/base.c" "$d/core.m" "$d/core.c" || rc=$?
+          if [ "$rc" = 1 ] && [ "$ALLOW_LAYER_DIGEST_CHANGE" = true ]; then
+            echo "::warning::update-size gate FAILED and was overridden (allow_layer_digest_change, dispatched by $GITHUB_ACTOR): every layer named above is a new download for every machine"
+            echo "**Gate overridden** by \`allow_layer_digest_change\` (dispatched by \`$GITHUB_ACTOR\`): every layer named in this step's log is a new download for every machine." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$rc" != 0 ]; then
+            exit "$rc"
+          elif [ "$ALLOW_LAYER_DIGEST_CHANGE" = true ]; then
+            echo "allow_layer_digest_change was set and not needed: the gate passed on its own"
+            echo "(\`allow_layer_digest_change\` was set; not needed, the gate passed.)" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Sign base (cosign keyless)
         run: |
@@ -1799,8 +1819,17 @@ jobs:
       # on main shared 120 of 129 layers (2026-12-15); a toolchain or push
       # change that recompressed them would have shipped ~3.6 GB to every
       # machine with every check above still green.
+      #
+      # It fails closed. The one way past it is the dispatch input
+      # allow_layer_digest_change (false by default, and false on push and
+      # schedule whatever it says): for a deliberate change of the runner's
+      # podman or zstd, whose new blobs are then a full download that has to
+      # be paid once. The override is printed as a warning and written into
+      # the run summary with the actor who dispatched it.
       - name: Published content keeps its published blobs
         if: ${{ steps.push.outputs.digest != '' }}
+        env:
+          ALLOW_LAYER_DIGEST_CHANGE: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_layer_digest_change }}
         run: |
           set -euo pipefail
           # Credentials in a file we own, as push-image takes them, not on
@@ -1819,8 +1848,22 @@ jobs:
           skopeo inspect --retry-times 3 --authfile "$auth" --raw "docker://$prev" > "$d/prev.m"
           skopeo inspect --retry-times 3 --authfile "$auth" --config --raw "docker://$prev" > "$d/prev.c"
           echo "### \`rime\` against the published \`:rime\` (\`${prev#*@}\`)" >> "$GITHUB_STEP_SUMMARY"
+          # A failure here is overridable only by the dispatch input
+          # allow_layer_digest_change, and only for exit 1 (the rule broken);
+          # unusable input (exit 2) always fails. See "The update-size gate" in
+          # docs/update-cost.md for when the override is legitimate.
+          rc=0
           python3 files/scripts/check-layer-reuse --summary "$GITHUB_STEP_SUMMARY" \
-            "$d/new.m" "$d/new.c" "$d/prev.m" "$d/prev.c"
+            "$d/new.m" "$d/new.c" "$d/prev.m" "$d/prev.c" || rc=$?
+          if [ "$rc" = 1 ] && [ "$ALLOW_LAYER_DIGEST_CHANGE" = true ]; then
+            echo "::warning::update-size gate FAILED and was overridden (allow_layer_digest_change, dispatched by $GITHUB_ACTOR): every layer named above is a new download for every machine"
+            echo "**Gate overridden** by \`allow_layer_digest_change\` (dispatched by \`$GITHUB_ACTOR\`): every layer named in this step's log is a new download for every machine." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$rc" != 0 ]; then
+            exit "$rc"
+          elif [ "$ALLOW_LAYER_DIGEST_CHANGE" = true ]; then
+            echo "allow_layer_digest_change was set and not needed: the gate passed on its own"
+            echo "(\`allow_layer_digest_change\` was set; not needed, the gate passed.)" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Sign the image (cosign keyless)
         if: ${{ steps.push.outputs.digest != '' }}
