@@ -709,8 +709,22 @@ inherited layers. It does not, and no client-side flag changes that:
     no --compression-format at all ....... 159 blobs copied,  0 skipped
 
 Compressing out of `containers-storage` only produces the blob digest *after*
-compression, so there is nothing to ask the registry about first. The remaining
-push cost is inherent: ~5 GB compressed and uploaded per image.
+compression, so there is nothing to ask the registry about first.
+
+**Since 2026-12-16 that is done in two steps** (`files/scripts/push-image`).
+podman compresses into a local OCI layout, with the same binary and the same
+`zstd:chunked`. skopeo then copies the layout with `--preserve-digests`, so it
+knows every digest before sending, and it skips the blobs the registry already
+holds. Measured on run 49681996061:
+
+| | compress | upload |
+|---|---:|---:|
+| base | 254 s | 22 s (core's 125 layers skipped) |
+| the image | 215 s | 99 s (7 new layers) |
+
+Before, the base push took 5.0-21.0 min. The compression is the part that
+remains: the runner's podman (4.9) still compresses every layer before it knows
+the layer's digest.
 
 When there were three editions, building the flavors inside the base job was
 also considered (it would have removed one 5 GB upload and three downloads) and
