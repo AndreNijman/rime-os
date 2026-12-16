@@ -496,6 +496,11 @@ in
             # signature (docs/nixos/open-items.md, "Why plymouthd stopped answering"). Only the units the bound names
             # in its own kernel log line, and plymouth-start it kills, are excused; a plymouth unit that fails any
             # other way still fails H8.
+            # LIMITATION: this does not check that the stall began before the bad disk's fsck. Nothing in the guest
+            # records when plymouthd stopped answering (the bound's line is written when its timeout fires, after
+            # the fsck either way), and the console evidence above was read by hand from the job log. So a bad
+            # disk that itself made plymouthd stop answering would be excused here too. No such case has been seen:
+            # in the 74 runs measured, the one stall had begun before the fsck ran.
             stalled: set[str] = set()
             for line in self.m.succeed("journalctl -b -k --no-pager -o cat").splitlines():
                 if "plymouthd (pid " in line and " did not answer " in line:
