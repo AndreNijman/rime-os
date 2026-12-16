@@ -14,6 +14,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PROG = os.path.join(HERE, "..", "..", "files", "system", "libexec", "rime-migrate")
 
 MUTANTS = [
+    ("take-back ignores a login on a text console",
+     'NIXOS_LOGIN_MARKERS = ("first-login.json", "any-login.json")',
+     'NIXOS_LOGIN_MARKERS = ("first-login.json",)'),
     ("payload without the move's NixOS units accepted",
      "        move_units_present(os.path.join(tmp, \"system\"))\n",
      ""),

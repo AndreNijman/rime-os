@@ -3185,6 +3185,18 @@ class Back(Fallback):
         self.assertEqual(self.deleted(), [], "someone logged in on NixOS: kept")
         self.assertIn("home-changed-since-move", json.dumps(self.record()["fallback_kept"]))
 
+    def test_the_fallback_keeps_a_home_someone_used_on_a_text_console(self):
+        # a login on a text console (or ssh) is recorded at once as any-login.json, before rime-migrate-good-boot may
+        # have counted the start: a power-off then must not cost the home
+        B.newest_change = lambda *a: self.fail("the fallback walked @home at boot")
+        nb = os.path.join(self.top, "@nixos/var/lib/rime/nixos-bridge")
+        os.makedirs(nb)
+        pathlib.Path(nb, "any-login.json").write_text('{"service": "login"}')
+        rc, out = self.recover()
+        self.assertEqual(rc, B.EXIT_OK, out)
+        self.assertEqual(self.deleted(), [], "someone logged in on NixOS: kept")
+        self.assertIn("any-login.json", json.dumps(self.record()["fallback_kept"]))
+
     def test_cleanup_deletes_what_a_taken_back_move_left_and_nothing_of_a_live_one(self):
         with self.assertRaises(B.Refused) as e:
             self.cmd(B.cmd_cleanup, yes=True)        # the move is done and stands

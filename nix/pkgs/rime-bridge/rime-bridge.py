@@ -2458,6 +2458,9 @@ def boot_from_build(system):
 
 # H2/H3 run on the new system: a payload built before them moves a machine with no resync before the first login, a
 # blessing at multi-user.target instead of at a login, and no `rime migrate back`. Its preview's etc/ must have them.
+# What NixOS (rime-migrate-first-login) writes in its state directory when a person logs in: at the greeter, and by
+# any means. Either keeps @home at a take-back.
+NIXOS_LOGIN_MARKERS = ("first-login.json", "any-login.json")
 MOVE_UNITS = ("rime-migrate-good-boot.service", "rime-migrate-resync.service", "rime-migrate-first-login.service")
 
 
@@ -3787,12 +3790,15 @@ def cmd_undo(a):
         done = datetime.datetime.fromisoformat(rec["done"]).timestamp()
         if fallback or back:
             # At boot (recover) and for the way back nothing is walked (M5: a home of millions of names would hold the
-            # boot for minutes): a person logged in on NixOS (first-login.json, which NixOS writes as root) is what
-            # can have written @home, and either way these keep the subvolumes rather than delete them.
-            login = os.path.join(nb, "first-login.json")
-            if os.path.lexists(login):
-                refusals.append(("home-changed-since-move", f"someone logged in on Rime OS on NixOS ({login}): its "
-                                 "home may hold work the old one does not have"))
+            # boot for minutes): a person logged in on NixOS is what can have written @home, and either way these keep
+            # the subvolumes rather than delete them. first-login.json is a login at the greeter; any-login.json is a
+            # login by any means (a text console, ssh), which NixOS records before its start may have been counted.
+            for marker in NIXOS_LOGIN_MARKERS:
+                login = os.path.join(nb, marker)
+                if os.path.lexists(login):
+                    refusals.append(("home-changed-since-move", f"someone logged in on Rime OS on NixOS ({login}): "
+                                     "its home may hold work the old one does not have"))
+                    break
         else:
             print("reading @home for anything written after the move (one stat per name; minutes for millions)",
                   flush=True)
@@ -3978,8 +3984,8 @@ def cmd_cleanup(a):
         print("cleanup: these subvolumes of a move that was taken back are still in the btrfs top level:")
         for t in targets:
             print(f"  {t}")
-        login = os.path.join(top, "@nixos", "var/lib/rime/nixos-bridge", "first-login.json")
-        if os.path.lexists(login):
+        nb = os.path.join(top, "@nixos", "var/lib/rime/nixos-bridge")
+        if any(os.path.lexists(os.path.join(nb, m)) for m in NIXOS_LOGIN_MARKERS):
             print("  someone logged in on Rime OS on NixOS: @home may hold files this system's home does not have. "
                   f"Look first: sudo mount -o ro,subvol=@home {dev} /mnt")
         if not a.yes:

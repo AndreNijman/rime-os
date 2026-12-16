@@ -601,9 +601,11 @@ synced to disk (`os.sync` and `btrfs filesystem sync`) after the first
 activation and before `switch-to-configuration` writes the menu file.
 
 At boot the take-back reads no home: whether anyone logged in on NixOS is
-`first-login.json`, which only NixOS writes, as root. With it, the subvolumes
-are kept; without it, nobody can have written `@home` but the resync below,
-which copies only from the old home. `rime migrate undo` run by hand still
+`first-login.json` (at the greeter) or `any-login.json` (by any means, a text
+console or ssh), which only NixOS writes, as root, within two seconds of the
+login. With either, the subvolumes are kept; without both, nobody can have
+logged in to write `@home`, and the resync below copies only from the old
+home. `rime migrate undo` run by hand still
 reads all of `@home`.
 
 ### Files saved between the start and the restart
