@@ -3,13 +3,15 @@
 # push-image — upload a locally built image, sending only the blobs the
 # registry does not already hold.
 #
-#   push-image <local-image> <registry-ref> <digestfile>
+#   push-image <local-image> <registry-ref> <digestfile> <authfile>
 #
-# Run as root by build-image.yml (the build's podman storage is rootful), with
-# registry credentials in the authfile `sudo podman login` wrote
-# (PUSH_AUTHFILE, default /run/containers/0/auth.json). Writes the pushed
-# manifest digest to <digestfile> and exits 0 only after reading that digest
-# back out of the registry.
+# Run as root by build-image.yml (the build's podman storage is rootful).
+# <authfile> holds the registry credentials; the workflow writes it with
+# `sudo podman login --authfile`, because where a bare `sudo podman login`
+# leaves its file depends on the environment sudo passes through (on the
+# hosted runner it is the invoking user's runtime dir, not root's). Writes the
+# pushed manifest digest to <digestfile> and exits 0 only after reading that
+# digest back out of the registry.
 #
 # WHY NOT `podman push <image> docker://…` AS BEFORE
 #
@@ -39,7 +41,7 @@ set -euo pipefail
 src="${1:?local image}"
 dest="${2:?registry reference (host/repo:tag)}"
 digestfile="${3:?digest file}"
-authfile="${PUSH_AUTHFILE:-/run/containers/0/auth.json}"
+authfile="${4:?registry credentials file}"
 
 [ -s "$authfile" ] || { echo "::error::push-image: no registry credentials at $authfile" >&2; exit 1; }
 

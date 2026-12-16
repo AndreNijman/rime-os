@@ -1521,8 +1521,11 @@ jobs:
         run: |
           set -euo pipefail
           command -v skopeo >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq skopeo; }
+          # An auth file at a path this step names, for root's skopeo.
+          auth="$RUNNER_TEMP/push-auth.json"
+          printf '%s' "$GHCR_TOKEN" | sudo podman login --authfile "$auth" "$REGISTRY" -u "$GHCR_USER" --password-stdin
           sudo files/scripts/push-image "$IMAGE:$TAG_BASE-${{ github.sha }}" \
-            "$IMAGE:$TAG_BASE-${{ github.sha }}" /tmp/base.digest
+            "$IMAGE:$TAG_BASE-${{ github.sha }}" /tmp/base.digest "$auth"
           DIGEST="$(cat /tmp/base.digest)"
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
           echo "Base digest: $DIGEST"
@@ -1774,8 +1777,11 @@ jobs:
           # zstd:chunked (inside push-image) — see the note on the core push.
           # This is the one users actually pull, so it is where the download
           # saving lands.
+          # An auth file at a path this step names, for root's skopeo.
+          auth="$RUNNER_TEMP/push-auth.json"
+          printf '%s' "$GHCR_TOKEN" | sudo podman login --authfile "$auth" "$REGISTRY" -u "$GHCR_USER" --password-stdin
           sudo files/scripts/push-image "$IMAGE:rime-${{ github.sha }}" \
-            "$IMAGE:rime-${{ github.sha }}" /tmp/image.digest
+            "$IMAGE:rime-${{ github.sha }}" /tmp/image.digest "$auth"
           DIGEST="$(cat /tmp/image.digest)"
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
           echo "image digest: $DIGEST"
