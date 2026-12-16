@@ -858,7 +858,8 @@ def scenario_no_login(a):
                          f" ls /var/home/{USER}/many/0/after-start 2>&1; " + ESP_ENV, timeout=300, ok=False)
         env = dict(re.findall(r"^ENV (\w+)=(\S*)", out, re.M))
         want_greetd = "greetd=inactive" if a.scenario == "no-greeter" else "greetd=active"
-        if want_greetd not in out or "No such file" not in out.split("first-login=")[1].split("\n")[0]:
+        fl = re.findall(r"^first-login=(.*)$", out, re.M)
+        if want_greetd not in out or not fl or "No such file" not in fl[-1]:
             raise Timeout(f"[{name}] not a NixOS start with {want_greetd} and nobody logged in")
         if env.get("rime_boot_ok") == "1" or env.get("rime_move") != ("tried1" if i == 1 else "tried2"):
             raise Timeout(f"[{name}] a start nobody logged in to was blessed, or the count is off: {env}")
