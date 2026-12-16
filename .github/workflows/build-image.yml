@@ -2419,16 +2419,25 @@ jobs:
       #       for `rust`: a floating name moves only once the whole build has
       #       passed.
       #
-      # ── Each phase at once, the phases in order ──
+      # ── The phases in order; the untracked ones at once ──
       # Every copy here is a manifest write of a digest whose blobs are already
       # in the repository, but skopeo HEADs all 129 of them first, so each one
       # took 4-5 s and the 21 of them ran one after another (1.1-1.8 min on
-      # main, 2026-12-14..15). Within a phase the writes are independent and
-      # now run together; `each` waits for every one and fails the step if any
-      # failed. The order BETWEEN phases is the one that protects the fleet and
-      # is unchanged: per-SHA names, then platform and build-tier names, then
-      # the plan, then the names installed machines track, then edge.
+      # main, 2026-12-14..15). The per-SHA and platform phases (15 names that
+      # no installed machine follows) now run their writes together; `each`
+      # waits for every one and fails the step if any failed. The order BETWEEN
+      # phases is the one that protects the fleet and is unchanged: per-SHA
+      # names, then platform and build-tier names, then the plan, then the
+      # names installed machines track, then edge.
+      #
+      # The five names machines track are written ONE AT A TIME, and the first
+      # failure stops the step. In parallel they would save ~15 s, and a
+      # partial failure would leave an unknown subset moved; in series the
+      # subset is a prefix of FLAVORS, the error names it, and "Assert every
+      # published tag" and "Where every tracked name points" below run anyway
+      # and print, name by name, which digest each one is on.
       - name: Promote to every published tag
+        id: promote
         if: ${{ steps.push.outputs.digest != '' }}
         env:
           BASE_DIGEST: ${{ needs.base.outputs.digest }}
@@ -2465,22 +2474,30 @@ jobs:
             echo "  This build is complete; it is simply not a release."
             exit 0
           fi
+          # Checked before the first floating write, so a missing base digest
+          # stops the promotion with nothing moved.
+          [[ "$BASE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] \
+            || { echo "::error::no base digest from the base job ('$BASE_DIGEST'); no floating name moved"; exit 1; }
           # The floating names, and the ones installed machines actually track
           # are moved LAST, so any earlier registry failure leaves the fleet on
           # the previous signed release rather than half-migrated.
           platform=()
           for f in $FLAVORS; do platform+=("platform-$f-${{ github.sha }}" "platform-$f"); done
           each promote "${platform[@]}"
-          [[ "$BASE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] \
-            || { echo "::error::no base digest from the base job ('$BASE_DIGEST'); :$TAG_BASE not moved"; exit 1; }
           skopeo copy --retry-times 3 --src-creds "$creds" --dest-creds "$creds" \
             "docker://$IMAGE@$BASE_DIGEST" "docker://$IMAGE:$TAG_BASE"
           # The rechunk plan first: if a flavor move then fails, the next build
           # still finds the plan of whatever :rime resolves to by its rev.
           skopeo copy --retry-times 3 --src-creds "$creds" --dest-creds "$creds" \
             "docker://$IMAGE:rechunk-plan-${{ github.sha }}" "docker://$IMAGE:rechunk-plan"
-          # shellcheck disable=SC2086  # FLAVORS is a word list on purpose
-          each promote $FLAVORS
+          moved=""
+          for f in $FLAVORS; do
+            promote "$f" || {
+              echo "::error:::$f was not moved to $digest. Moved before it: ${moved:-none}. Not attempted after it: the rest of '$FLAVORS', and edge. The read-back steps list every name's digest."
+              exit 1
+            }
+            moved="$moved :$f"
+          done
           # §26. `edge` is a NAME for what those four already are: every
           # successful build of main, as soon as it is published. It is moved
           # here, with them, because a channel that lagged its own definition
@@ -2502,9 +2519,14 @@ jobs:
       #
       # The reads run at once (each is a 3-4 s registry round trip, and there
       # were eleven in a row); every result is then judged in order, and any
-      # tag that is missing or elsewhere fails the step.
+      # tag that is missing or elsewhere fails the step. Each read retries, so
+      # one 429 does not turn a complete promotion red.
+      #
+      # It runs whenever the promotion step ran, INCLUDING when it failed or
+      # was cancelled part way: that is exactly when a split (some names on
+      # this build, some on the last) has to be reported name by name.
       - name: Assert every published tag resolves to this digest
-        if: ${{ steps.push.outputs.digest != '' }}
+        if: ${{ always() && steps.push.outputs.digest != '' && (steps.promote.outcome == 'success' || steps.promote.outcome == 'failure' || steps.promote.outcome == 'cancelled') }}
         env:
           BASE_DIGEST: ${{ needs.base.outputs.digest }}
         run: |
@@ -2528,7 +2550,7 @@ jobs:
           fi
           r="$RUNNER_TEMP/readback"; rm -rf "$r"; mkdir -p "$r"
           for t in $TAGS; do
-            ( skopeo inspect --creds "$creds" --format '{{.Digest}}' "docker://$IMAGE:$t" 2>/dev/null \
+            ( skopeo inspect --retry-times 3 --creds "$creds" --format '{{.Digest}}' "docker://$IMAGE:$t" 2>/dev/null \
                 || echo MISSING ) > "$r/$t" &
           done
           wait
@@ -2543,7 +2565,7 @@ jobs:
           done
           # :base names the base this image was built FROM, not the image.
           if [ "${PUBLISH:-false}" = "true" ]; then
-            got="$(skopeo inspect --creds "$creds" --format '{{.Digest}}' "docker://$IMAGE:$TAG_BASE" 2>/dev/null || echo MISSING)"
+            got="$(skopeo inspect --retry-times 3 --creds "$creds" --format '{{.Digest}}' "docker://$IMAGE:$TAG_BASE" 2>/dev/null || echo MISSING)"
             if [ "$got" = "$BASE_DIGEST" ]; then
               echo "  ok   :$TAG_BASE -> $got"
             else
@@ -2568,7 +2590,12 @@ jobs:
       # asserted, so a failure here leaves every machine that has moved
       # updating exactly as before, and every machine that has not on its
       # previous signed release, and the run red.
+      #
+      # It does not run when an earlier step failed (a half-promoted new name
+      # is not a state to copy). "Where every tracked name points" below then
+      # names every old-name tag this run did not move.
       - name: Publish under the old name too (apex-os)  # rime-rename: keep
+        id: oldname
         if: ${{ steps.push.outputs.digest != '' && env.PUBLISH == 'true' }}
         env:
           OLD_IMAGE: ghcr.io/andrenijman/apex-os  # rime-rename: keep (machines that have not moved pull this)
@@ -2586,7 +2613,7 @@ jobs:
               "docker://$IMAGE@$digest" "docker://$OLD_IMAGE:$1"
           }
           resolves() {
-            skopeo inspect --creds "$creds" --format '{{.Digest}}' "docker://$OLD_IMAGE:$1" 2>/dev/null || echo MISSING
+            skopeo inspect --retry-times 3 --creds "$creds" --format '{{.Digest}}' "docker://$OLD_IMAGE:$1" 2>/dev/null || echo MISSING
           }
 
           # The bytes first, under a name nothing tracks, and proven to be the
@@ -2621,11 +2648,11 @@ jobs:
               --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
           fi
 
-          # The same names the new image carries, the tracked ones last. Each
-          # phase's copies run at once (the blobs are already in this
+          # The same names the new image carries, the tracked ones last. The
+          # untracked copies run at once (the blobs are already in this
           # repository after the first copy, so each is a manifest write behind
-          # 129 HEADs); the tracked phase starts only once every untracked
-          # copy succeeded, as the promotion step does for the new name.
+          # 129 HEADs); the tracked names start only once every untracked copy
+          # succeeded, and go one at a time, as in the promotion step.
           each() {   # each <function> <name>...: all at once; fails if any failed
             local fn="$1" p rc=0 pids=()
             shift
@@ -2640,8 +2667,9 @@ jobs:
             untracked+=("$f-${{ github.sha }}" "platform-$f-${{ github.sha }}" "platform-$f")
           done
           each copy_to "${untracked[@]}"
-          # shellcheck disable=SC2086  # FLAVORS is a word list on purpose
-          each copy_to $FLAVORS edge
+          for t in $FLAVORS edge; do
+            copy_to "$t" || { echo "::error::$OLD_IMAGE:$t was not moved; the names after it in '$FLAVORS edge' were not attempted"; exit 1; }
+          done
 
           fail=0
           TAGS="$FLAVORS edge"
@@ -2668,6 +2696,66 @@ jobs:
           else
             echo "::notice::$IMAGE is not publicly pullable yet (a new package starts private); machines keep updating from $OLD_IMAGE until it is made public"
           fi
+
+      # The last word on the fleet, and the one that cannot be skipped by an
+      # earlier failure: every name an installed machine follows, under BOTH
+      # package names, read out of the registry and written to the run summary
+      # as a table. Any name not on this build fails the run and is named, with
+      # the digest it is still on, so a partial promotion (or an old-name publish
+      # that never ran) cannot leave part of the fleet behind without saying so.
+      - name: Where every tracked name points
+        if: ${{ always() && env.PUBLISH == 'true' && steps.push.outputs.digest != '' && (steps.promote.outcome == 'success' || steps.promote.outcome == 'failure' || steps.promote.outcome == 'cancelled') }}
+        env:
+          OLD_IMAGE: ghcr.io/andrenijman/apex-os  # rime-rename: keep (machines that have not moved pull this)
+          OLD_NAME_OUTCOME: ${{ steps.oldname.outcome }}
+        run: |
+          set -euo pipefail
+          command -v skopeo >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq skopeo; }
+          export REGISTRY_AUTH_FILE="$RUNNER_TEMP/skopeo-auth.json"
+          echo '{}' > "$REGISTRY_AUTH_FILE"
+          creds="$GHCR_USER:$GHCR_TOKEN"
+          want="${{ steps.push.outputs.digest }}"
+          FLAVORS="apex rime daily gaming-mesa gaming-nvidia"  # rime-rename: keep (apex is a tag machines track)
+          names=()
+          for repo in "$IMAGE" "$OLD_IMAGE"; do
+            for t in $FLAVORS edge; do names+=("$repo:$t"); done
+          done
+          r="$RUNNER_TEMP/fleet"; rm -rf "$r"; mkdir -p "$r"
+          i=0
+          for n in "${names[@]}"; do
+            ( skopeo inspect --retry-times 3 --creds "$creds" --format '{{.Digest}}' "docker://$n" 2>/dev/null \
+                || echo MISSING ) > "$r/$i" &
+            i=$((i + 1))
+          done
+          wait
+          behind=()
+          {
+            echo "### Where every tracked name points"
+            echo
+            echo "| name | digest | |"
+            echo "|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          i=0
+          for n in "${names[@]}"; do
+            got="$(cat "$r/$i" 2>/dev/null || true)"; got="${got:-MISSING}"
+            if [ "$got" = "$want" ]; then
+              echo "  ok   $n -> $got"
+              echo "| \`$n\` | \`$got\` | this build |" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "  BEHIND $n -> $got"
+              echo "| \`$n\` | \`$got\` | **NOT this build** |" >> "$GITHUB_STEP_SUMMARY"
+              behind+=("$n")
+            fi
+            i=$((i + 1))
+          done
+          if [ "${#behind[@]}" -gt 0 ]; then
+            echo "::error::${#behind[@]} tracked name(s) are not on this build ($want): ${behind[*]}. Machines following them stay where the table in the run summary says until a run moves them."
+            if [ "$OLD_NAME_OUTCOME" != "success" ]; then
+              echo "::error::the publish under $OLD_IMAGE did not complete (outcome: ${OLD_NAME_OUTCOME:-not run}), so machines still on the old name were not moved"
+            fi
+            exit 1
+          fi
+          echo "every tracked name, under both package names, is on $want"
 
       # How much this push actually costs the fleet. The point of the core tier
       # is that this number is small; printing it into the run summary is what

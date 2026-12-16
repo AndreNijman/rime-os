@@ -1209,6 +1209,16 @@ jobs:
         if: ${{ !cancelled() }}
         run: ./tests/test-check-layer-reuse.sh
 
+      # The names installed machines follow move only on main, so no branch
+      # build runs the code that moves them. This executes build-image.yml's
+      # promotion and read-back steps against a fake registry: one failed
+      # write must stop the promotion, and both read-backs must still run and
+      # name every name left behind, under both package names. In `static`
+      # because the build-image.yml path is in no other selector's scope.
+      - name: A failed promotion stops, and says which names moved
+        if: ${{ !cancelled() }}
+        run: ./tests/test-image-promotion.sh
+
       # docs/update-cost.md quotes what tools/update-cost-backtest.py prints
       # from the ledger committed in docs/update-cost/. This re-runs the report
       # offline and fails if a quoted figure moved, plus the script's fixture.
