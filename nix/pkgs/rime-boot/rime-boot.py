@@ -1294,6 +1294,16 @@ def oneshot(cfg, name):
         if name not in names:
             raise Refusal(f"generation {current} has no boot entry {name!r} (it has: {', '.join(names) or 'none'}); "
                           "nothing was written")
+        # The menu GRUB reads, not the toplevel, decides: an entry left out for space has no line in the one-shot
+        # block, and writing the variable would only make the next start the default entry without a word.
+        try:
+            menu = open(os.path.join(cfg["bootDir"], "grub2", MENU_FILE), encoding="utf-8").read()
+        except OSError as e:
+            raise Refusal(f"the boot menu could not be read ({e}); nothing was written")
+        if f'if [ "${{rime_boot_next}}" = "{name}" ]; then\n          set default=rime-generation-{current}-{name}\n' \
+                not in menu:
+            raise Refusal(f"the boot menu does not list generation {current}'s {name!r} entry (left out, most likely "
+                          f"for space in {cfg['bootDir']}); nothing was written")
     uuid = loader_partuuid(cfg)
     if uuid is None:
         raise Refusal("the boot loader did not say which partition it started from (no LoaderDevicePartUUID), so the "

@@ -160,7 +160,9 @@ ESP cannot hold its files it is left out before any generation is. Specialisatio
 tests switch to) are not listed and cost no ESP space.
 
 `rime-boot oneshot <name>` (run by `rime anticheat boot-once` through `rime-boot-good`, which can mount an ESP that is
-mounted nowhere) sets `rime_oneshot=<name>` in `EFI/rime/boot.env` on the ESP GRUB was loaded from. The menu reads it
+mounted nowhere) sets `rime_oneshot=<name>` in `EFI/rime/boot.env` on the ESP GRUB was loaded from. It refuses,
+writing nothing, when the menu it wrote has no one-shot line for that entry (left out for space), so a successful
+`boot-once` is never followed by a silent start of the default entry. The menu reads it
 after `set default=`, clears it with `save_env`, and only when that write succeeded sets `default` to the listed entry
 of that name; a name the menu does not list changes nothing. A start that fails is therefore followed by the default
 entry. `rime-boot oneshot --clear` withdraws it. Nothing writes NVRAM, and GRUB's own `next_entry` is not used: it

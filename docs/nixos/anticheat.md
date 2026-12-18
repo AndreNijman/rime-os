@@ -134,7 +134,8 @@ if any other requested module is.
 - `sudo rime anticheat boot-once` starts it at the next restart only. It sets `rime_oneshot=anticheat` in
   `EFI/rime/boot.env` on the ESP GRUB was loaded from; GRUB clears the variable and only then picks the entry, so
   the restart after that is the default entry again even if the game kernel never came up. No EFI variable is
-  written. `sudo rime anticheat cancel` withdraws it.
+  written. It refuses, writing nothing, when the menu does not list the entry (for example when `/boot` had no room
+  for it). `sudo rime anticheat cancel` withdraws it.
 - `rime anticheat check` (or `--json`) reports each requirement as PASS or FAIL. Run it with sudo for the TPM event
   log. Its MOK line matches each enrolled certificate's subject against the organisation names on Epic's list; Epic
   does not publish how its own matching works.

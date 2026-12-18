@@ -794,6 +794,18 @@ class SpecialisationTest(unittest.TestCase):
         # Generation 1's specialisation costs no ESP space.
         self.assertNotIn(b"K1-ac", [slurp(os.path.join(f.boot, "rime", "nixos", n)) for n in f.nixos_files()])
 
+    def test_left_out_before_any_generation_when_space_is_short(self):
+        f = self.f
+        f.cfg["reserveMiB"] = 1
+        f.generation(1, kernel=bytes([1]) * MiB, initrd=bytes([101]) * MiB)
+        t2 = f.generation(2, kernel=bytes([2]) * MiB, initrd=bytes([102]) * MiB)
+        f.variant(t2, "anticheat", kernel=bytes([3]) * MiB, initrd=bytes([103]) * MiB)
+        f.virtual_capacity(1 + 4.5)  # the floor + two generations' files, not three
+        self.assertEqual(f.run("install"), 0, f.stderr)
+        self.assertEqual(f.entries(), ["rime-generation-1.conf", "rime-generation-2.conf"])
+        self.assertIn("generation 2 (anticheat) left out of the menu", f.stderr)
+        self.assertNotIn("rime_boot_next", f.read("grub2/rime-nixos.cfg"))
+
     def test_a_specialisation_without_the_mark_is_not_listed(self):
         f = self.f
         t1 = f.generation(1)
@@ -879,6 +891,20 @@ class OneshotTest(unittest.TestCase):
         f.cfg.update(efivars=efivars, devDir=devdir, mountinfo=mi, espMountDir=os.path.join(f.root, "run-esp"),
                      hideMenu=True)
         self.env = os.path.join(self.esp, "EFI", "rime", "boot.env")
+        self.assertEqual(f.run("install"), 0, f.stderr)  # the menu `oneshot` checks the entry against
+
+    def test_refuses_an_entry_the_written_menu_left_out(self):
+        # The toplevel still has the specialisation, but the menu GRUB reads has no one-shot line for it (left out
+        # for space): writing the variable would make the next start the default entry, silently.
+        f = self.f
+        menu = os.path.join(f.boot, "grub2", "rime-nixos.cfg")
+        text = slurp(menu, "r")
+        start, end = text.index(HOOK.ONESHOT_HEAD), text.index(HOOK.ONESHOT_TAIL) + len(HOOK.ONESHOT_TAIL)
+        with open(menu, "w") as fh:
+            fh.write(text[:start] + text[end:])
+        self.assertEqual(f.run("oneshot", "anticheat"), HOOK.EXIT_REFUSED)
+        self.assertIn("the boot menu does not list generation 1's 'anticheat' entry", f.stderr)
+        self.assertFalse(os.path.exists(self.env))
 
     def test_sets_and_clears_keeping_the_other_variables(self):
         f = self.f
