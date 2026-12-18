@@ -215,7 +215,7 @@ The lock is held only while something can answer the key:
 
 - while a greeter window exists: with every output gone there is no window for
   the key to reach, so the lock is let go, and taken again when a screen
-  returns;
+  returns, including a screen that returns before the old holder has exited;
 - while the greeter lives: the holder is `systemd-inhibit` running a shell that
   reads a pipe only the greeter writes to, so it ends with the greeter however
   the greeter ends;
@@ -224,13 +224,22 @@ The lock is held only while something can answer the key:
   the key back to logind.
 
 The menu is built for a press brushed while typing blind. Focus starts on
-Cancel. Any printable key closes the menu and is not passed on. Enter and Space
-do nothing on Suspend, Restart or Shut Down for 400 ms after the menu opens, or
-1.5 s if text was typed in the 1.5 s before. Up/Down move down the list and
-stop at its ends; Tab/Shift+Tab cycle inside the menu; Escape or a click outside
-closes it. A screen plugged in while the menu is open shows the menu too, on
-Cancel. The choices' rules (`power.js`) are plain functions so
-`tests/greet-a11y-test.qml` tests the shipped code.
+Cancel. Any printable key closes the menu and is not passed on; the menu going
+away is the sign it was taken. Enter and Space do nothing on Suspend, Restart or
+Shut Down for 400 ms after the menu opens, or 1.5 s if text was typed in the
+1.5 s before, and a held Enter or Space (its auto-repeats) never chooses. Both
+windows are QML Timers, not wall-clock arithmetic, so a clock change cannot
+shorten them. Up/Down move down the list and stop at its ends; Tab/Shift+Tab
+cycle inside the menu; Escape or a click outside closes it. Where focus goes
+after the menu is chosen so that nothing typed blind lands in a visible field
+unless it would have with no menu: when a printable key is the first key
+pressed in the menu, focus goes back to the field it was opened from, because
+that is someone halfway through a word there. Every other close, and a
+printable key after Tab, the arrows, Enter, Space or Escape, puts focus where
+the login screen puts it on arrival: the password field once there is a
+username. A screen plugged in while the menu is open shows the menu too, on
+Cancel. The choices' rules (`power.js`) are plain
+functions so `tests/greet-a11y-test.qml` tests the shipped code.
 
 Only the power key is inhibited: the lid switch and the suspend key stay
 logind's, and a long press is the firmware's. The lock goes with the greeter,
@@ -245,8 +254,12 @@ session in front of the user.
 The NixOS greetd command sets `RIME_GREET_POWER_KEY=1`. The bootc image does
 not: its greeter runs as `xdm_t`, and that domain taking the inhibitor has not
 been measured, so there the key powers off as before.
-`nix/tests/greet-power-key.nix` checks it in a VM; `tests/mutate-greet-power.sh`
-proves the menu's QML assertions can fail.
+`nix/tests/greet-power-key.nix` checks it in a VM.
+`tests/test-rime-greet-context.sh` runs the shipped `GreetContext.qml` under
+`qmltestrunner`, with stand-ins for the Quickshell modules in
+`tests/greet-stubs`, and checks when the lock is taken, let go and taken again,
+and that a power action needs the open menu. `tests/mutate-greet-power.sh`
+proves the menu's and the context's QML assertions can fail.
 
 ### Wallpaper, accent and motion
 
