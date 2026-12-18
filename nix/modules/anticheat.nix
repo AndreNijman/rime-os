@@ -115,6 +115,10 @@ in
       # `rime anticheat check` in both entries: from the default entry it says what the game entry changes.
       environment.systemPackages = [ checker ];
       system.build.rimeAnticheatCheck = checker;
+      # Universal Blue's kernel signing certificate (SHA-256 checked when built), for the owner's own
+      # `mokutil --import` (docs/nixos/anticheat.md, "Keys"). Nothing here enrols it.
+      environment.etc."rime/anticheat/ub-kernel-signing.der".source =
+        "${ac.cert}/share/rime-anticheat/ub-kernel-signing.der";
     })
 
     (lib.mkIf (cfg.enable && !cfg.active) {
