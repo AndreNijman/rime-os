@@ -168,7 +168,8 @@ Not run: Epic's setup on NixOS, the service starting, a game connecting. See "Wh
 
 Measured 2026-12-19 at commit 51649cb61 on the laptop-shaped toplevels of `checks.size.measure` (`plain-gaming`, and
 `plain-gaming-no-anticheat`, the same system with `rime.anticheat.enable = false`), by comparing their closures. Since
-then the kernel package runs depmod, which adds 6,234,640 B of module index files to its NAR (754,321,592 B):
+then the kernel package runs depmod, whose index files measure 6,702,423 B (apparent size); the kernel's NAR is
+now 754,321,592 B (`nix path-info -s`):
 
 | | `plain-gaming-no-anticheat` | `plain-gaming` (with the entry) | the entry adds |
 |---|---|---|---|
