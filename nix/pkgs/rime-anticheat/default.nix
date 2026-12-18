@@ -12,7 +12,7 @@
 let
   pin = import ../anticheat-kernel/pin.nix;
   pinJson = builtins.toJSON {
-    inherit (pin) kernelRelease signer inTreeSigner vmlinuzSha256;
+    inherit (pin) kernelRelease signer inTreeSigner vmlinuzSha256 certSha256;
   };
 in
 stdenvNoCC.mkDerivation {

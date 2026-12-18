@@ -28,11 +28,12 @@ import sys
 # Fixed at build time (nix/pkgs/rime-anticheat/default.nix substitutes them).
 MODINFO = "@modinfo@"
 ONESHOT = "@oneshot@"  # rime-boot-good --config <hook config>, or "" when rime.boot is off
-PIN = "@pin@"  # JSON: kernelRelease, vmlinuzSha256, signer, inTreeSigner
+PIN = "@pin@"  # JSON: kernelRelease, vmlinuzSha256, signer, inTreeSigner, certSha256
 
 ENTRY = "anticheat"
 EFI_GLOBAL = "8be4df61-93ca-11d2-aa0d-00e098032b8c"
 SHIM_GUID = "605dab50-e046-4300-abb6-3dd810dd8b23"
+DB_GUID = "d719b2cb-3d3a-4596-a3bc-dad00e67656f"  # EFI_IMAGE_SECURITY_DATABASE_GUID (db)
 X509_GUID = bytes.fromhex("a159c0a5e494a74a87b5ab155c2bf072")  # EFI_CERT_X509_GUID, on-disk byte order
 
 # Epic's list of well-known keys for EAC Linux v2, as organisation names, matched case-insensitively against a
@@ -146,17 +147,32 @@ def esl_certs(data):
     return out
 
 
-def enrolled_moks():
-    """Subjects of the Machine Owner Keys shim handed to the kernel (MokListRT), or None when unreadable."""
-    for p in ("/sys/firmware/efi/mok-variables/MokListRT",):
-        try:
-            return [subject(c) for c in esl_certs(read(p, "rb"))]
-        except OSError:
-            pass
+def mok_certs():
+    """The Machine Owner Keys shim handed to the kernel (MokListRT), DER, or None when unreadable."""
+    try:
+        return esl_certs(read("/sys/firmware/efi/mok-variables/MokListRT", "rb"))
+    except OSError:
+        pass
     data = efivar("MokListRT", SHIM_GUID)
-    if data is None:
+    return None if data is None else esl_certs(data)
+
+
+def enrolled_moks():
+    """Subjects of the Machine Owner Keys, or None when unreadable."""
+    certs = mok_certs()
+    return None if certs is None else [subject(c) for c in certs]
+
+
+def game_kernel_key_enrolled():
+    """Whether shim can verify the game kernel: Universal Blue's certificate (the pinned one, by SHA-256) is in the
+    MOK list or the firmware's db. None when neither list can be read."""
+    want = pin()["certSha256"]
+    lists = [mok_certs()]
+    db = efivar("db", DB_GUID)
+    lists.append(None if db is None else esl_certs(db))
+    if all(l is None for l in lists):
         return None
-    return [subject(c) for c in esl_certs(data)]
+    return any(hashlib.sha256(c).hexdigest() == want for l in lists if l for c in l)
 
 
 def well_known(subj):
@@ -383,6 +399,17 @@ def check(as_json):
 
 
 def oneshot(args):
+    if args == [ENTRY] and check_secure_boot().ok:
+        # Under Secure Boot shim verifies the game kernel against Universal Blue's certificate. Without it the start
+        # would end in shim's refusal, not in the game entry, so nothing is written.
+        enrolled = game_kernel_key_enrolled()
+        if not enrolled:
+            why = ("neither the MOK list nor the firmware's db could be read" if enrolled is None else
+                   "Universal Blue's kernel certificate is not enrolled, so shim would refuse the game kernel")
+            print(f"rime-anticheat: Secure Boot is on and {why}. Enrol it first: sudo mokutil --import "
+                  "/etc/rime/anticheat/ub-kernel-signing.der, then confirm it in MokManager at the next start "
+                  "(docs/nixos/anticheat.md, \"Keys\"). Nothing was written", file=sys.stderr)
+            return 4
     if os.geteuid() != 0:
         print("rime-anticheat: this writes the boot menu's one-shot variable on the ESP: run it with sudo",
               file=sys.stderr)
