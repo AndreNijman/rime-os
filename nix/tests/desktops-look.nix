@@ -5,11 +5,12 @@
 #       session's own environment:
 #     - the portal (org.freedesktop.portal.Settings ReadOne, what a Flatpak app asks): org.freedesktop.appearance
 #       color-scheme is prefer-dark (1); accent-color is GNOME's blue in GNOME (look.nix gnomeAccent: GNOME offers a
-#       fixed set), Plasma's selection colour derived from Rime Blue in Plasma, Rime Blue in COSMIC;
+#       fixed set), Plasma's selection colour derived from Rime Blue in Plasma, COSMIC's own accent in COSMIC (its
+#       theme files are COSMIC's, none of Rime's);
 #     - a Qt 6 app (PyQt6, desktops-look-probe.py): the palette's window colour is dark;
 #     - a GTK 3 app: the theme's window colour is dark;
-#     - a GTK 4 app with libadwaita: AdwStyleManager is dark and its accent is blue (the member of libadwaita's
-#       fixed set it picks for Rime Blue, or GNOME's setting);
+#     - a GTK 4 app with libadwaita: AdwStyleManager is dark, and in GNOME and Plasma its accent is blue (the member
+#       of libadwaita's fixed set it picks for Rime Blue, or GNOME's setting);
 #     - the desktop's own configuration through its own reader: gsettings (GNOME: colour scheme, accent, cursor,
 #       wallpaper for the desktop, its dark variant and the lock screen); kreadconfig6 (Plasma: Rime's global theme,
 #       Breeze Dark, Rime Blue as the accent, the focus colour and the selection Plasma derives from it, the Adwaita
@@ -34,8 +35,7 @@
 #   kde     breeze     Plasma's stock global theme (Breeze, light) instead of Rime's
 #           accent     Plasma's accent default another colour
 #           qt6ct      qt6ct.conf as the repository has it (its palette at the bootc path): Qt in Hyprland afterwards
-#   cosmic  stock      COSMIC's own theme (its teal accent) instead of Rime's
-#           light      COSMIC's mode default light
+#   cosmic  light      COSMIC's mode default light
 #           cursor     another XCURSOR_THEME in the session's environment
 #   all three:
 #           numlock          each desktop's own Num Lock default (GNOME numlock-state false, Plasma NumLock=2,
@@ -155,19 +155,6 @@ let
           /home/rime/.config/cosmic/com.system76.CosmicTheme.Mode /home/rime/.config/cosmic/com.system76.CosmicTheme.Light
       '';
     };
-    # The theme package with nothing in it: COSMIC's own files only. mkAfter: after Rime's own overlay, which would
-    # otherwise define pkgs.rime again over this one (measured: without it the mutant passed).
-    stock = { lib, ... }: {
-      nixpkgs.overlays = lib.mkAfter [
-        (_final: prev: {
-          rime = prev.rime // {
-            rime-cosmic-applet = prev.rime.rime-cosmic-applet // {
-              theme = _: pkgs.runCommand "rime-cosmic-theme" { } "mkdir -p $out/share/cosmic";
-            };
-          };
-        })
-      ];
-    };
   };
 
   lookTest = { id, mutant ? null }:
@@ -220,7 +207,6 @@ let
         PROBE = "${probe}"
         GDBUS = "${pkgs.glib.bin}/bin/gdbus"
         GSETTINGS = "${pkgs.glib.bin}/bin/gsettings"
-        ACCENT = [c / 255 for c in LOOK["accentRgb"]]
         CURSOR = (LOOK["cursor"]["theme"], str(LOOK["cursor"]["size"]))
         # The user's own choice in the second half: light, and pink as the accent (Rime's rose, palette.json, where a
         # desktop takes any colour; GNOME's pink where it offers a fixed set).
@@ -411,17 +397,23 @@ let
                   "mode": machine.succeed(f"cat {SYSD}/com.system76.CosmicTheme.Mode/v1/is_dark 2>&1 || true").strip(),
                   "themes": machine.succeed(f"ls -d {SYSD}/com.system76.CosmicTheme.*/v* 2>&1 || true").split(),
                   "accent": machine.succeed(f"head -c 300 {SYSD}/com.system76.CosmicTheme.Dark/v2/accent 2>&1 || true"),
+                  "accentFrom": machine.succeed(f"readlink -f {SYSD}/com.system76.CosmicTheme.Dark/v2/accent 2>&1 || true").strip(),
               }
               print("COSMIC:", c)
               return c
 
           def check_first(first):
-              expect(near(first["accent"], ACCENT), f"the portal's accent-color is {first['accent']}, not Rime Blue")
               expect(first["xcursor"] == CURSOR, first["xcursor"])
               c = first["cosmic"]
               expect(c["mode"] == "true", f"COSMIC's mode default is_dark is {c['mode']!r}")
-              want = 'base: "' + LOOK["accent"].upper() + 'FF"'
-              expect(want in c["accent"], f"COSMIC's dark theme accent is not Rime Blue: {c['accent']!r}")
+              # The accent is COSMIC's own: its dark theme comes from COSMIC's package, not Rime's, and the portal
+              # hands apps that theme's accent.
+              expect("rime" not in c["accentFrom"], f"COSMIC's dark theme comes from {c['accentFrom']}")
+              m = re.search(r'base: "#([0-9A-Fa-f]{6})', c["accent"])
+              expect(m is not None, f"no accent in COSMIC's dark theme: {c['accent']!r}")
+              if m:
+                  own = [int(m.group(1)[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+                  expect(near(first["accent"], own), f"the portal's accent-color is {first['accent']}, not COSMIC's #{m.group(1)}")
 
           def turn_numlock_off(env):
               # What COSMIC Settings > Keyboard writes for Num Lock off at start.
@@ -616,7 +608,8 @@ let
             expect(first["qt"]["windowLuminance"] < 0.1, f"a Qt app's window is light: {first['qt']}")
             expect(first["gtk3"]["windowLuminance"] < 0.1, f"a GTK 3 app's window is light: {first['gtk3']}")
             expect(first["gtk4"]["dark"] is True, f"a libadwaita app is light: {first['gtk4']}")
-            expect(first["gtk4"]["accent"] == LOOK["gnomeAccent"], f"a libadwaita app's accent: {first['gtk4']}")
+            if ID != "cosmic":  # COSMIC: its own accent (check_first)
+                expect(first["gtk4"]["accent"] == LOOK["gnomeAccent"], f"a libadwaita app's accent: {first['gtk4']}")
             if ID != "cosmic":  # COSMIC: GTK 3's own cursor setting is unset; check_first asserts XCURSOR_*
                 expect((first["gtk3"]["cursorTheme"], str(first["gtk3"]["cursorSize"])) == CURSOR, first["gtk3"])
             check_first(first)
@@ -744,5 +737,5 @@ in
 {
   desktops-look-gnome = mk "gnome" ([ "teal" "light" "cursor" "wallpaper" "seeded" ] ++ all);
   desktops-look-kde = mk "kde" ([ "breeze" "accent" "qt6ct" ] ++ all);
-  desktops-look-cosmic = mk "cosmic" ([ "stock" "light" "cursor" ] ++ all);
+  desktops-look-cosmic = mk "cosmic" ([ "light" "cursor" ] ++ all);
 }

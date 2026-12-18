@@ -429,11 +429,6 @@ in
           # qt5ct and qt6ct, which COSMIC's own Qt export (its "apply theme to all apps" setting) writes for.
           pkgs.libsForQt5.qt5ct
           pkgs.qt6Packages.qt6ct
-          # Rime's look (look.nix, docs/nixos/desktops.md §12.17): COSMIC's dark and light themes with Rime Blue (Rime Blue
-          # Deep on the light one, the brand's accent on a light ground), built by libcosmic's own theme builder
-          # (nix/integrations/cosmic theme). COSMIC is dark by default already. hiPrio: the builder's accent replaces
-          # cosmic-settings' (None); a theme the user picks in COSMIC Settings goes to ~/.config/cosmic and wins.
-          (lib.hiPrio (pkgs.rime.rime-cosmic-applet.theme { dark = look.accent; light = look.accentLight; }))
           # Num Lock on when cosmic-comp starts (docs/nixos/desktops.md §12.18): its keyboard_config defaults to
           # BootOff (cosmic-comp-config), which starts it off whatever the keyboard's light says. COSMIC Settings >
           # Keyboard writes a user's own choice to ~/.config/cosmic, which wins. cosmic-settings ships no such file.
