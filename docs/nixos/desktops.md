@@ -1432,7 +1432,7 @@ Size (each release variant's toplevel built before and after this change, its cl
 | plain | 11,073,176,288 | 11,073,177,576 | +1,288 B | qt6ct's dark palette under `/etc/xdg` |
 | plain-gnome | 12,163,357,864 | 12,163,359,568 | +1,704 B | the palette; the dconf defaults |
 | plain-kde | 13,471,583,832 | 13,471,721,280 | +134.2 KiB | the palette; the global theme package (130.7 KiB) |
-| plain-cosmic | 13,551,553,624 | 13,551,631,704 | +76.2 KiB | the palette; COSMIC's themes (34.6 KiB, 80 files) and their links in `system-path` (+39.3 KiB); `keyboard_config` |
+| plain-cosmic | 13,551,623,304 | 13,551,626,368 | +3,064 B | the palette; `keyboard_config` (measured against main 0ae8becea, after COSMIC's themes were taken out) |
 
 ### 12.18 The keypad at the desktops' lock screens (same branch)
 
