@@ -136,6 +136,8 @@ let
           netfilterRPFilter = configHas "CONFIG_IP6_NF_MATCH_RPFILTER=m" || configHas "CONFIG_IP6_NF_MATCH_RPFILTER=y";
         }
         // features;
+        # No device trees: an x86 image (NixOS's toplevel links dtbs only when this is true).
+        buildDTBs = false;
         isZen = false;
         withRust = false;
         baseVersion = pin.version;

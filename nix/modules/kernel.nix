@@ -219,8 +219,8 @@ in
     };
   };
 
-  config = lib.mkIf cfg.enable (
-    lib.mkMerge [
+  config = lib.mkMerge [
+    (lib.mkIf cfg.enable (lib.mkMerge [
       {
         boot.kernelPackages = (pkgs.linuxPackagesFor pkgs.rime.rime-kernel).extend rimeKernelPackages.extension;
 
@@ -276,33 +276,38 @@ in
         # that laptop's surviving log). A command-line argument: the image and its signature do not change.
         boot.kernelParams = [ "log_buf_len=2M" ];
       })
+    ]))
 
-      (lib.mkIf cfg.nvidia.enable {
-        services.xserver.videoDrivers = [ "nvidia" ];
-        hardware.graphics.enable = lib.mkDefault true;
-        hardware.nvidia = {
-          package = kp.rimeNvidia;
-          open = true;
-          # nvidia-drm modeset=1 fbdev=1 (bootc 50-rime-nvidia.conf): nixpkgs adds fbdev=1 for >= 545.
-          modesetting.enable = true;
-          # bootc ships nvidia-powerd (Dynamic Boost on laptops), gated on the driver being loaded.
-          dynamicBoost.enable = lib.mkDefault true;
-        };
-        # bootc: blacklist + `install nouveau /bin/false` + rd.driver.blacklist/modprobe.blacklist kargs.
-        # nixpkgs' NVIDIA module blacklists nouveau, nova_core and nvidiafb; the karg covers both initrd and root.
-        boot.kernelParams = [ "modprobe.blacklist=nouveau" ];
-        # A blacklist only stops alias autoloading; bootc's 50-rime-nvidia.conf also refuses an explicit
-        # `modprobe nouveau` (or a softdep pulling it in), so nouveau can never race nvidia for the dGPU.
-        boot.extraModprobeConfig =
-          ''
-            install nouveau ${pkgs.coreutils}/bin/false
-          ''
-          + lib.concatMapStrings (m: ''
-            install ${m} ${nvidiaGate} ${m} $CMDLINE_OPTS
-          '') nvidiaGatedModules;
-        systemd.services.nvidia-powerd.unitConfig.ConditionPathExists = "/sys/module/nvidia";
-      })
+    # Outside `cfg.enable`: the anti-cheat game kernel (nix/modules/anticheat.nix) turns Rime's kernel off and keeps
+    # this policy, with kp.rimeNvidia from its own kernel packages. nvidia.enable defaults to cfg.enable. Kept
+    # between the blocks it sat between before, so the default entry's modprobe.conf keeps its byte order.
+    (lib.mkIf cfg.nvidia.enable {
+      services.xserver.videoDrivers = [ "nvidia" ];
+      hardware.graphics.enable = lib.mkDefault true;
+      hardware.nvidia = {
+        package = kp.rimeNvidia;
+        open = true;
+        # nvidia-drm modeset=1 fbdev=1 (bootc 50-rime-nvidia.conf): nixpkgs adds fbdev=1 for >= 545.
+        modesetting.enable = true;
+        # bootc ships nvidia-powerd (Dynamic Boost on laptops), gated on the driver being loaded.
+        dynamicBoost.enable = lib.mkDefault true;
+      };
+      # bootc: blacklist + `install nouveau /bin/false` + rd.driver.blacklist/modprobe.blacklist kargs.
+      # nixpkgs' NVIDIA module blacklists nouveau, nova_core and nvidiafb; the karg covers both initrd and root.
+      boot.kernelParams = [ "modprobe.blacklist=nouveau" ];
+      # A blacklist only stops alias autoloading; bootc's 50-rime-nvidia.conf also refuses an explicit
+      # `modprobe nouveau` (or a softdep pulling it in), so nouveau can never race nvidia for the dGPU.
+      boot.extraModprobeConfig =
+        ''
+          install nouveau ${pkgs.coreutils}/bin/false
+        ''
+        + lib.concatMapStrings (m: ''
+          install ${m} ${nvidiaGate} ${m} $CMDLINE_OPTS
+        '') nvidiaGatedModules;
+      systemd.services.nvidia-powerd.unitConfig.ConditionPathExists = "/sys/module/nvidia";
+    })
 
+    (lib.mkIf cfg.enable (lib.mkMerge [
       (lib.mkIf cfg.msi.enable {
         boot.extraModulePackages = [ kp.msi-ec ];
         boot.kernelModules = [ "msi-wmi-platform" ];
@@ -342,6 +347,6 @@ in
         # mode), so a machine that never games runs no scheduler daemon. nixpkgs sets wantedBy multi-user.
         systemd.services.scx_loader.wantedBy = lib.mkOverride 90 [ ];
       })
-    ]
-  );
+    ]))
+  ];
 }

@@ -1,0 +1,47 @@
+# rime-anticheat: the EAC Linux v2 requirement checker and the game kernel's one-shot start (docs/nixos/anticheat.md).
+# `oneshot` is the rime-boot-good command line of the machine's boot hook (nix/modules/anticheat.nix passes
+# config.system.build.rimeBootOneshot); "" when Rime's boot hook is not in use.
+{
+  lib,
+  stdenvNoCC,
+  python3,
+  kmod,
+  oneshot ? "",
+}:
+
+let
+  pin = import ../anticheat-kernel/pin.nix;
+  pinJson = builtins.toJSON {
+    inherit (pin) kernelRelease signer inTreeSigner vmlinuzSha256;
+  };
+in
+stdenvNoCC.mkDerivation {
+  pname = "rime-anticheat";
+  version = "1";
+  src = lib.fileset.toSource {
+    root = ./.;
+    fileset = ./rime-anticheat.py;
+  };
+  buildInputs = [ python3 ];
+  dontBuild = true;
+  installPhase = ''
+    runHook preInstall
+    install -Dm755 rime-anticheat.py $out/bin/rime-anticheat
+    substituteInPlace $out/bin/rime-anticheat \
+      --replace-fail '"@modinfo@"' '"${kmod}/bin/modinfo"' \
+      --replace-fail '"@oneshot@"' ${lib.escapeShellArg (builtins.toJSON oneshot)} \
+      --replace-fail '"@pin@"' ${lib.escapeShellArg (builtins.toJSON pinJson)}
+    patchShebangs $out/bin/rime-anticheat
+    runHook postInstall
+  '';
+  doInstallCheck = true;
+  installCheckPhase = ''
+    $out/bin/rime-anticheat --help >/dev/null
+    if grep -n '@modinfo@\|@oneshot@\|@pin@' $out/bin/rime-anticheat; then echo "unsubstituted" >&2; exit 1; fi
+  '';
+  meta = {
+    description = "Easy Anti-Cheat Linux v2 requirement checker for Rime's anti-cheat game kernel entry";
+    mainProgram = "rime-anticheat";
+    platforms = lib.platforms.linux;
+  };
+}

@@ -219,5 +219,8 @@ in
     # /var/lib/rime/secureboot/rime-mok.der` (the path the installer's notes give).
     environment.systemPackages = [ cli ] ++ lib.optional (cfg.mokCertificate != null) pkgs.mokutil;
     system.build.rimeBootHook = hook;
+    # `rime-boot oneshot` with this machine's hook configuration, through rime-boot-good (it can mount an ESP that is
+    # mounted nowhere): what `rime anticheat boot-once` runs (nix/modules/anticheat.nix).
+    system.build.rimeBootOneshot = "${pkgs.rime.rime-boot}/bin/rime-boot-good --config ${hookConfig}";
   };
 }
