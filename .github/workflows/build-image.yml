@@ -1538,10 +1538,11 @@ jobs:
           echo "Base digest: $DIGEST"
 
       # The tier contract, read out of the registry rather than assumed: the
-      # base that was pushed carries EVERY layer of the core it was built
-      # FROM, each under core's own compressed digest. A recompressed core
-      # layer would be a multi-gigabyte download for every machine; a missing
-      # one, a base that is not built on the core it names.
+      # base that was pushed STARTS with every layer of the core it was built
+      # FROM, in order, each under core's own compressed digest. A
+      # recompressed core layer would be a multi-gigabyte download for every
+      # machine; a missing or moved one, a base that is not built on the core
+      # it names.
       - name: Base inherits every core blob unchanged
         env:
           ALLOW_LAYER_DIGEST_CHANGE: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_layer_digest_change }}
