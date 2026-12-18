@@ -744,6 +744,17 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
     'rime-bridge-payload-release" "$RUNNER_TEMP/any.pub" "$RUNNER_TEMP/payload"'
   wmutant "the pulled-back payload not checked" \
     '"$t/tools/bin/rime-bridge-payload-release" --verify files/system/trust/nixos-bridge-payload.pub "$t/back"' 'true'
+  # a build job whose group is not a string (here a number) is a finding of the checker, not a traceback
+  OLD="      group: \''${{ format('nix-release-{0}-{1}-base', inputs.action || 'release', github.ref) }}" NEW="      group: 5" python3 -c '
+import os
+s = open("wf/nix-release.yml").read()
+assert os.environ["OLD"] in s
+open("wf-mut-nix-release.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))'
+  if python3 rel/check_workflow.py wf-mut-nix-release.yml > group.txt 2>&1; then echo "FAIL: a numeric group passed"; exit 1; fi
+  grep -F "job base: a build job must be in a cancel-in-progress group" group.txt >/dev/null \
+    || { echo "FAIL: a numeric group was not a finding:"; cat group.txt; exit 1; }
+  echo "killed (as a finding): a build job's group that is not a string"
+
   echo "== off main, a push is a dry-run proof in the checks job (the step's own script, nix and git stubbed)"
   python3 - wf/nix-release.yml > dry.sh <<'PY'
 import sys, yaml

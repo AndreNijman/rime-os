@@ -309,7 +309,7 @@ def job_concurrency_problems(jobs):
                                          f"{want}, cancel-in-progress false, queue: max (group {group!r}, cancel "
                                          f"{cancel}, queue {queue!r})")
                     elif name not in INPUT_JOBS:
-                        if group is None or not cancel:
+                        if not isinstance(group, str) or not cancel:
                             found.append(f"job {name}: a build job must be in a cancel-in-progress group of its own "
                                          "action, ref, job and matrix key")
                         elif group in (WRITER_GROUP, PAYLOAD_GROUP) or group.startswith(RUN_GROUP_PREFIXES):
