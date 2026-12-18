@@ -447,18 +447,38 @@ the run and the one that started the attempt. A re-run keeps the original
 dispatch's inputs, so a re-run with the override still on is flagged on its own
 line.
 
-**When it is legitimate:** a published blob has to be replaced on purpose. One
-case is a blob found to be defective (the 2026-12-18 layer above was missing the
-end of its tar-split). Another is adopting a new media type. The gate cannot tell
-a deliberate change from a mistake. The change has to be paid for once, and the
-override says it was meant.
+The input acts on both pushes at once. There is no way to replace only a
+`:rime` blob: with it on, base also goes up under this run's own compression of
+every core layer.
 
-**What it costs:** every layer the gate named is a new blob. Every machine
-downloads it on its next `rime update`, which for base over core is up to the
-whole ~5 GB core, the same as a `force_core` rebuild. Later releases keep the
-new blobs, because the push reuses whatever is published. Do not use the
-override to get a build out when the cause is unknown: find out why the bytes
-changed first.
+**When it is legitimate:** a published blob has to be replaced on purpose, for
+example a blob found to be defective, or a new media type. None is known to be
+defective. The layer-80 blob from 2026-12-18 that lost the end of its tar-split
+was this run's recompression (`f886df18…`), which the gate refused and which was
+never published. The published blob (`2f769040…`, 4348 bytes) is intact. A
+read-only scan of the published `:core` and `:rime` that day found 0 of 254
+layers with a truncated tar-split. The gate cannot tell a deliberate change from
+a mistake. The change has to be paid for once, and the override says it was
+meant.
+
+**What it costs, and how long it lasts:** every layer the gate named is a new
+blob, and every machine downloads it on its next `rime update`. For base over
+core that is up to the whole ~5 GB core.
+
+How long the new blobs last depends on which image the next push compares
+against:
+
+- **Core's layers: one build.** The base push always compares against core by
+  digest, so the next normal build swaps them back to core's own published
+  blobs. The gate then passes without a word, and machines download the old
+  blobs again. Replacing a core layer's blob durably needs a core rebuild
+  (`force_core`), which publishes a new core.
+- **The image's layers** (the rechunked layers published in `:rime`): they
+  stay, because the next image push compares against the new `:rime` and
+  reuses its blobs.
+
+Do not use the override to get a build out when the cause is unknown: find out
+why the bytes changed first.
 
 ## What an update really costs: the backtest (2026-11-01)
 
