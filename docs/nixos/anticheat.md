@@ -231,6 +231,9 @@ measures every command it runs into PCR 8. In the OVMF lab:
   bootupd's static configuration, `blscfg`, rime-boot's menu with its one-shot and hidden-menu blocks), 3,563 for
   PCR 9.
 - The chain lab's one-entry GRUB configuration measured 2,196 bytes into PCR 8 and fit with the full dbx.
+- Of the 16,565 PCR 8 bytes in the game entry's start, every event costs its text plus about 200 bytes of digests:
+  24 `[` tests (5,336 B) and 20 `set` commands (4,397 B) are the bulk. The 15 events that name a `rime_` variable
+  (rime-boot's one-shot and hidden-menu blocks) are 3,556 B, about the size of the overflow with the full dbx.
 
 One real laptop running Rime's default entry had a 61,643-byte log with `kernel_cmdline:` present (read 2026-12-19).
 Whether a machine's firmware has room for the game entry's events is therefore not known until it is run there; the
