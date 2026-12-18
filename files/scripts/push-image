@@ -91,7 +91,13 @@ want="$(cat "$work/local.digest")"
 t1=$(date +%s)
 echo "push-image: compressed $src into an OCI layout in $((t1 - t0))s ($(du -sh "$layout" | cut -f1)), manifest $want"
 
+: > "$work/swapped"
 if [ -n "$published" ]; then
+    # <registry-ref> must be host[:port]/repo:tag. The repository is what is
+    # left once the tag is cut off the LAST path component; a port is not a tag.
+    last="${dest##*/}"
+    [[ "$dest" == */* && "$last" == *:* && "$dest" != *@* ]] \
+        || { echo "::error::push-image: $dest is not host/repository:tag, so its repository cannot be compared with $published" >&2; exit 1; }
     repo="${dest%:*}"
     case "$published" in
         "$repo"@sha256:*) pin="${published#*@}" ;;
@@ -103,10 +109,10 @@ if [ -n "$published" ]; then
         || { echo "::error::push-image: cannot resolve $published ('$pin')" >&2; exit 1; }
     skopeo inspect --retry-times 3 --authfile "$authfile" --raw "docker://$repo@$pin" > "$work/published.m"
     skopeo inspect --retry-times 3 --authfile "$authfile" --config --raw "docker://$repo@$pin" > "$work/published.c"
-    want="$(python3 - "$layout" "$want" "$work/published.m" "$work/published.c" "$pin" <<'PY'
+    want="$(python3 - "$layout" "$want" "$work/published.m" "$work/published.c" "$pin" "$work/swapped" <<'PY'
 import hashlib, json, os, sys
 
-layout, local, pub_m, pub_c, pin = sys.argv[1:]
+layout, local, pub_m, pub_c, pin, swapped_out = sys.argv[1:]
 
 
 def sha(b):
@@ -152,19 +158,30 @@ ours = verified(open(blob(local), "rb").read(), local, "the layout's manifest")
 cfg_digest = ours["config"]["digest"]
 our_cfg = verified(open(blob(cfg_digest), "rb").read(), cfg_digest, "the layout's config")
 
+# The same content can sit at two positions, under two blobs. Where the
+# positions agree, take the blob published at THAT position, so an unchanged
+# image keeps its manifest exactly; otherwise any blob published for it.
+pub_layers = layers(pub, pub_cfg, "the published image")
 published = {}
-for diff_id, desc in layers(pub, pub_cfg, "the published image"):
+for diff_id, desc in pub_layers:
     published.setdefault((diff_id, desc.get("mediaType")), desc)
 
 swapped = 0
 for i, (diff_id, desc) in enumerate(layers(ours, our_cfg, "the layout")):
-    have = published.get((diff_id, desc.get("mediaType")))
+    key = (diff_id, desc.get("mediaType"))
+    aligned = pub_layers[i] if i < len(pub_layers) else None
+    if aligned and (aligned[0], aligned[1].get("mediaType")) == key:
+        have = aligned[1]
+    else:
+        have = published.get(key)
     if have is None or have.get("digest") == desc.get("digest"):
         continue
     print(f"push-image: layer {i} ({diff_id}) is already published as {have['digest']}; "
           f"using that blob, not this compression's {desc['digest']}", file=sys.stderr)
     ours["layers"][i] = have
     swapped += 1
+    with open(swapped_out, "a", encoding="utf-8") as fh:
+        fh.write(have["digest"] + "\n")
 
 if not swapped:
     print(local)
@@ -197,7 +214,14 @@ for attempt in 1 2 3; do
     echo "::warning::push-image: upload of $dest failed (attempt $attempt/3)"
     [ "$attempt" -lt 3 ] && sleep $(( attempt * 30 ))
 done
-[ "$ok" = 1 ] || { echo "::error::push-image: upload of $dest failed after 3 attempts" >&2; exit 1; }
+if [ "$ok" != 1 ]; then
+    echo "::error::push-image: upload of $dest failed after 3 attempts" >&2
+    # The layout does not hold the published blobs it now references: skopeo
+    # must find each in $repo and skip it. If it tried to read one from the
+    # layout instead, the failure above is a missing file under blobs/.
+    [ -s "$work/swapped" ] && echo "::error::push-image: $(wc -l < "$work/swapped") layer(s) reference a published blob the layout does not hold ($(tr '\n' ' ' < "$work/swapped")); a 'no such file' above means skopeo did not reuse it from $repo" >&2
+    exit 1
+fi
 t2=$(date +%s)
 
 got="$(cat "$work/remote.digest" 2>/dev/null || true)"
@@ -206,9 +230,16 @@ got="$(cat "$work/remote.digest" 2>/dev/null || true)"
 
 # Read it back by tag: a copy that exited zero is not yet evidence the tag
 # names these bytes.
-back="sha256:$(skopeo inspect --retry-times 3 --authfile "$authfile" --raw "docker://$dest" | sha256sum | cut -d' ' -f1)"
+skopeo inspect --retry-times 3 --authfile "$authfile" --raw "docker://$dest" > "$work/back.m"
+back="sha256:$(sha256sum < "$work/back.m" | cut -d' ' -f1)"
 [ "$back" = "$want" ] \
     || { echo "::error::push-image: $dest resolves to $back after the upload, expected $want" >&2; exit 1; }
+# And name what the swap promised: each published blob is referenced by what
+# the tag now serves.
+while read -r d; do
+    grep -qF "\"$d\"" "$work/back.m" \
+        || { echo "::error::push-image: $dest does not reference the published blob $d it was meant to keep" >&2; exit 1; }
+done < "$work/swapped"
 
 echo "push-image: uploaded $dest in $((t2 - t1))s; it resolves to $want"
 printf '%s\n' "$want" > "$digestfile"

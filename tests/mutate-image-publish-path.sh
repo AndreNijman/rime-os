@@ -283,7 +283,8 @@ run published-any-repository files/scripts/push-image \
     '        "$repo"@sha256:*) pin="${published#*@}" ;;' \
     '        *@sha256:*) pin="${published#*@}" ;;' \
     'a published image in ANOTHER repository: refused' ./tests/test-push-image.sh
-MORE=('    have = published.get((diff_id, desc.get("mediaType")))' '    have = published.get(diff_id)')
+MORE=('    key = (diff_id, desc.get("mediaType"))' '    key = diff_id'
+      '    if aligned and (aligned[0], aligned[1].get("mediaType")) == key:' '    if aligned and aligned[0] == key:')
 run published-any-media-type files/scripts/push-image \
     '    published.setdefault((diff_id, desc.get("mediaType")), desc)' \
     '    published.setdefault(diff_id, desc)' \
@@ -293,6 +294,17 @@ run base-push-without-core "$WF" \
             "$IMAGE@${{ steps.core.outputs.digest }}"' \
     '"$IMAGE:$TAG_BASE-${{ github.sha }}" /tmp/base.digest "$auth"' \
     'base pushes against the core it was built FROM, by digest' WORKFLOW= ./tests/test-push-image.sh
+run duplicates-first-occurrence files/scripts/push-image \
+    '    if aligned and (aligned[0], aligned[1].get("mediaType")) == key:' \
+    '    if False:' \
+    'content published twice keeps the blob published at its own position' ./tests/test-push-image.sh
+run destination-tag-unchecked files/scripts/push-image \
+    '    [[ "$dest" == */* && "$last" == *:* && "$dest" != *@* ]] \' \
+    '    true \' \
+    'a tagless destination: …refused as not host/repository:tag' ./tests/test-push-image.sh
+run missing-blob-unexplained files/scripts/push-image \
+    '    [ -s "$work/swapped" ] && echo' '    false && echo' \
+    '…naming the blob, not just the missing file' ./tests/test-push-image.sh
 
 echo
 echo "mutate-image-publish-path: $killed killed, $bad survived or stale"
