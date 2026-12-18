@@ -75,6 +75,28 @@ open("gate-mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]
         return lambda: require(a)' '    if False:
         return lambda: require(a)'
   gmutant "the gate listens beyond loopback" 'u.hostname not in ("127.0.0.1", "localhost")' 'False'
+  # a git command that stalls (runs 50376067131 and 50399926020: one leg each waited 300 s on a gate that printed
+  # nothing) is bounded and asked again; ensure restarts a start that died and says what became of each
+  gmutant "a git command without a time limit" \
+    'return run(git + args, capture_output=True, text=True, timeout=GIT_TIMEOUT)' \
+    'return run(git + args, capture_output=True, text=True)'
+  gmutant "a stalled git ends the listing" \
+    'raise Refused(f"{what} did not finish in {GIT_TIMEOUT:.0f} s")' 'raise'
+  gmutant "git without its low-speed abort" \
+    'GIT_LOW_SPEED = ["-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=15"]' 'GIT_LOW_SPEED = []'
+  gmutant "a timed-out git leaves its helpers running" 'os.killpg(p.pid, signal.SIGKILL)' 'p.kill()'
+  gmutant "a gate that died is not started again" \
+    'while len(starts) < ENSURE_STARTS and now < end:' 'while not starts and now < end:'
+  gmutant "starts without a bound" 'while len(starts) < ENSURE_STARTS and now < end:' 'while now < end:'
+  gmutant "a start that never answers is left running" '            child.kill()
+            starts.append(' '            starts.append('
+  gmutant "the refusal without the exit status" 'exited with status {code} after' 'exited after'
+  gmutant "the refusal without the gate's log" 'f"{log}:\n{tail}")' 'f"{log}")'
+  gmutant "a recovered start leaves no trace in the job's log" \
+    '[:12]}; its log:\n{_read_from(log, before)}"' '[:12]}"'
+  gmutant "the job's log repeats earlier starts" 'before = os.path.getsize(log)' 'before = 0'
+  gmutant "the gate's log empty until it lists" \
+    '    print(f"cache_gate: listing {a.index_repo}' '    (lambda *a, **k: None)(f"cache_gate: listing {a.index_repo}'
 
   # Each mutant runs the whole suite (about 7 s), so they run NIX_BUILD_CORES at once (at most 8): one at a time, the
   # ~110 of them were most of this check's 20 minutes in run 49596721618. Each writes its own mutants/<n>.py and its

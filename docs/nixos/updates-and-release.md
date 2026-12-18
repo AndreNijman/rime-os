@@ -479,6 +479,18 @@ not the daemon's `nix.conf`.
      44472232881 failed three times on it. Every one of the 55 narinfos that got a 503 was a path the cache does not
      hold, and every path the build took from the cache was in the index. The index decides "substitute or build",
      so it fails closed: a failed listing, or one with no `nix-cache-info` or no narinfo, stops the build.
+     In 70 of the 72 jobs of runs 50376067131 and 50399926020 that started a gate, `cache_gate.py ensure` (which
+     asks once a second) saw it answer 1.06 to 2.12 s after the step began. In the other two, one build leg each,
+     `ensure` killed the gate at its 300 s deadline, still running and with an empty log: a git command of the
+     listing's first try never returned (a failed try prints its retry), nothing bounded it, and that release failed.
+     Every git command now has a 30 s limit (its whole process group is killed, git's https helper included) and
+     git's own low-speed abort (under 1000 B/s for 15 s), so a stall is a failed try that the listing's backoff asks
+     again (four tries, at most 275 s in all, inside the 300 s). The gate prints what it lists before listing and how
+     long the listing took, and `ensure` copies what the gate printed into the job's log; a gate that exited before
+     answering is started again (three starts at most, inside the same 300 s). When it still refuses, it says what
+     became of each start (exit status, or killed while still running) and quotes the gate's log. Against a listener
+     that accepts and never answers, each try ended at 15 s on the low-speed abort, each start gave up after 96 s with
+     status 1, and `ensure` refused at 291 s after three starts with no git process left.
    - **Ask again on a busy cache, never build instead.** Every `nix build` and `nix-store --realise` in a job whose Nix
      trusts the gate runs under `cache_gate.py retry --ensure --`. Before each try it makes sure the gate answers: Nix
      skips a substituter it cannot reach and BUILDS its paths, even with `fallback = false`. A command that failed only

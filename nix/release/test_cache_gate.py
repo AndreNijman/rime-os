@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import tempfile
+import time
 import types
 import unittest
 
@@ -134,6 +135,38 @@ class FetchIndex(unittest.TestCase):
         self.assertEqual(self.fetch(run)[0], {HELD})
         self.assertEqual(state["clones"], 3)
         self.assertEqual(self.sleeps, [g.INDEX_DELAY, g.INDEX_DELAY * 2])
+
+    def test_a_stalled_git_is_a_failed_try_asked_again(self):
+        """Runs 50376067131 and 50399926020: in one leg each, a git command of the first try never returned,
+        nothing was printed, and the gate was killed at ENSURE_WAIT. Every git command now has a time limit and git's low-speed
+        abort; a stall is a failed try, asked again with the backoff."""
+        run, state = fake_git(["nix-cache-info", f"{HELD}.narinfo"])
+        hung = []
+
+        def stalls_once(cmd, **kw):
+            hung.append(kw.get("timeout"))
+            if len(hung) == 1:  # the first command, the clone
+                raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+            return run(cmd, **kw)
+        self.assertEqual(self.fetch(stalls_once)[0], {HELD})
+        self.assertEqual(self.sleeps, [g.INDEX_DELAY])
+        self.assertTrue(hung and all(t == g.GIT_TIMEOUT for t in hung))
+        for c in state["calls"]:
+            self.assertIn("http.lowSpeedLimit=1000", c)
+            self.assertIn("http.lowSpeedTime=15", c)
+
+    def test_a_git_that_always_stalls_gives_up_and_says_so(self):
+        def stalls(cmd, **kw):
+            raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+        with self.assertRaisesRegex(g.Refused, r"did not finish in 30 s"):
+            self.fetch(stalls)
+        self.assertEqual(len(self.sleeps), g.INDEX_TRIES - 1)
+
+    def test_the_listings_worst_case_fits_the_ensure_wait(self):
+        """Two network git commands per try (the clone, and the lazy nix-cache-info read), each bounded, every try and
+        its backoff: the gate gives up and exits, so ensure can report it, before ensure's own deadline."""
+        worst = g.INDEX_TRIES * 2 * g.GIT_TIMEOUT + sum(g.INDEX_DELAY * 2 ** k for k in range(g.INDEX_TRIES - 1))
+        self.assertLess(worst, g.ENSURE_WAIT)
 
     def test_gives_up_after_its_tries(self):
         run, state = fake_git(["nix-cache-info", f"{HELD}.narinfo"], fail_clone=99)
@@ -394,6 +427,32 @@ def args(**kw):
     return a
 
 
+class RunBounded(unittest.TestCase):
+    def test_a_command_past_its_time_is_killed_with_what_it_started(self):
+        """git clone runs git-remote-https, which holds the pipes: killing only git would leave subprocess waiting."""
+        t = time.monotonic()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            g.run_bounded(["sh", "-c", "sleep 12 & sleep 12"], timeout=0.5)
+        self.assertLess(time.monotonic() - t, 10)
+        r = g.run_bounded(["sh", "-c", "echo out; echo err >&2; exit 3"])
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (3, "out\n", "err\n"))
+
+
+class Serve(unittest.TestCase):
+    def test_the_gate_says_what_it_lists_before_listing(self):
+        """The log ensure reports is never empty: runs 50376067131 and 50399926020 reported nothing at all."""
+        import contextlib, io
+        saved = g.fetch_index
+        g.fetch_index = lambda *a, **k: (_ for _ in ()).throw(g.Refused("could not list"))
+        err = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(err), self.assertRaises(g.Refused):
+                g.serve(args())
+        finally:
+            g.fetch_index = saved
+        self.assertIn("cache_gate: listing https://github.com/o/c.git main", err.getvalue())
+
+
 class FakeChild:
     pid = 4242
 
@@ -460,6 +519,65 @@ class Ensure(unittest.TestCase):
         with self.assertRaises(g.Refused):
             g.ensure(args(wait=50), popen=lambda *a, **k: FakeChild(exits=1), sleep=lambda s: None,
                      clock=lambda: next(clock), ask=lambda u: None)
+
+    def spawner(self, children, said=b""):
+        spawned = []
+
+        def popen(cmd, stdout=None, **kw):
+            if said:
+                stdout.write(said)
+            spawned.append(cmd)
+            return children[len(spawned) - 1]
+        return popen, spawned
+
+    def test_a_start_that_died_is_started_again(self):
+        """A start that exits before it answers (its listing gave up, its port was taken) is started again, within
+        the same deadline, at most ENSURE_STARTS starts."""
+        answers = iter([None, None, None, {"cache": CACHE, "narinfos": 5}])
+        popen, spawned = self.spawner([FakeChild(exits=1), FakeChild()])
+        clock = iter(range(100))
+        self.assertEqual(g.ensure(args(wait=50), popen=popen, sleep=lambda s: None, clock=lambda: next(clock),
+                                  ask=lambda u: next(answers)), 0)
+        self.assertEqual(len(spawned), 2)
+
+    def test_the_starts_are_bounded_and_the_refusal_says_why(self):
+        a = args(wait=50)
+        popen, spawned = self.spawner([FakeChild(exits=1) for _ in range(9)], said=b"Traceback: OSError 98\n")
+        clock = iter(range(100))
+        with self.assertRaises(g.Refused) as e:
+            g.ensure(a, popen=popen, sleep=lambda s: None, clock=lambda: next(clock), ask=lambda u: None)
+        self.assertEqual(len(spawned), g.ENSURE_STARTS)
+        msg = str(e.exception)
+        self.assertEqual(msg.count("exited with status 1"), g.ENSURE_STARTS)
+        self.assertIn("Traceback: OSError 98", msg)
+        self.assertIn(f"--- start {g.ENSURE_STARTS} of at most {g.ENSURE_STARTS}", msg)
+
+    def test_a_start_that_answers_puts_what_the_gate_said_in_the_job_log(self):
+        """Only what this call's starts wrote: the log is appended to by every ensure of the job."""
+        import contextlib, io
+        a = args()
+        with open(os.path.join(a.state, "cache-gate.log"), "w") as f:
+            f.write("an earlier start's line\n")
+        answers = iter([None, None, {"cache": CACHE, "narinfos": 5}])
+        popen, _ = self.spawner([FakeChild()], said=b"cache_gate: listing again in 5 s\n")
+        clock = iter(range(100))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(g.ensure(a, popen=popen, sleep=lambda s: None, clock=lambda: next(clock),
+                                      ask=lambda u: next(answers)), 0)
+        self.assertIn("cache_gate: listing again in 5 s", err.getvalue())
+        self.assertNotIn("an earlier start's line", err.getvalue())
+
+    def test_a_start_that_never_answers_is_killed_and_reported(self):
+        child = FakeChild()
+        popen, spawned = self.spawner([child, FakeChild()], said=b"cache_gate: listing x main\n")
+        clock = iter(range(100))
+        with self.assertRaises(g.Refused) as e:
+            g.ensure(args(wait=5), popen=popen, sleep=lambda s: None, clock=lambda: next(clock), ask=lambda u: None)
+        self.assertTrue(child.killed)
+        self.assertEqual(len(spawned), 1)
+        self.assertIn("still running after 5 s without answering; killed", str(e.exception))
+        self.assertIn("cache_gate: listing x main", str(e.exception))
 
 
 class Require(unittest.TestCase):
