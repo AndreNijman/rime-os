@@ -1218,6 +1218,15 @@ jobs:
         if: ${{ !cancelled() }}
         run: ./tests/test-push-image.sh
 
+      # The three suites above, proved able to fail: each mutant removes one
+      # protection from a temporary copy (serial tracked tags, retries, the
+      # read-back after a failed promotion, the override's scope, the gate's
+      # place before the signature, push-image's digest checks) and a named
+      # assertion must go red. The working tree is never written.
+      - name: The publish-path tests can fail (mutants)
+        if: ${{ !cancelled() }}
+        run: ./tests/mutate-image-publish-path.sh
+
       # The names installed machines follow move only on main, so no branch
       # build runs the code that moves them. This executes build-image.yml's
       # promotion and read-back steps against a fake registry: one failed
