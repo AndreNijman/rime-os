@@ -302,10 +302,16 @@ def bootc_up(a, vm, prep=False):
     return out
 
 
+# What network() asks: the lab registry, or with --trust (no lab registry runs) GHCR's anonymous pull token for the
+# published payload, the first request the move's download makes there
+NETWORK_URL = "https://10.0.2.2:5000/v2/"
+TRUST_NETWORK_URL = "https://ghcr.io/token?scope=repository:andrenijman/rime-os-nixos-payload:pull"
+
+
 def network(vm):
-    """The lab registry answers over TLS, checked by Python's default context with the guest's own CA store (the lab
-    layer's), as the move's download checks it."""
-    py = ("python3 -c 'import urllib.request; print(\"HTTP\", urllib.request.urlopen(\"https://10.0.2.2:5000/v2/\","
+    """The registry the move downloads from answers over TLS, checked by Python's default context with the guest's own
+    CA store (the lab layer's), as the move's download checks it."""
+    py = ("python3 -c 'import urllib.request; print(\"HTTP\", urllib.request.urlopen(\"" + NETWORK_URL + "\","
           " timeout=10).status)'")
     return record(vm, f"{vm.name}-network", f"ip -br addr; for i in $(seq 30); do {py} && break; sleep 2; done; {py}",
                   timeout=200)
@@ -1495,9 +1501,13 @@ def scenario_wrong_signer(a):
 
 
 def registry(a):
-    """lab-registry.py in the background for the whole run, when sunset.sh step payload made a layout."""
+    """lab-registry.py in the background for the whole run, when sunset.sh step payload made a layout. With --trust it
+    serves the bootc image only (the disks' origin) and an empty payload layout: the payload comes from GHCR."""
     layout = os.path.join(a.lab, "registry")
-    if not os.path.exists(os.path.join(layout, "index.json")):
+    if a.trust:
+        layout = os.path.join(a.lab, "no-payload")
+        os.makedirs(os.path.join(layout, "blobs", "sha256"), exist_ok=True)
+    elif not os.path.exists(os.path.join(layout, "index.json")):
         return
     keys = os.path.join(a.lab, "keys")
     # the bootc image as well, by the tag the lab disks' origin names (sunset.sh TARGET): rime-nixos-move asks
@@ -1537,6 +1547,9 @@ def main():
     ap.add_argument("--logs", default="/art")
     ap.add_argument("--code", default="/ovmf/code-secboot.raw")
     a = ap.parse_args()
+    if a.trust:
+        global NETWORK_URL
+        NETWORK_URL = TRUST_NETWORK_URL
     if a.tpm and a.kind != "L":
         ap.error("--tpm needs --kind=L")
     if a.scenario == "console-probe" and (a.kind != "L" or a.tpm):

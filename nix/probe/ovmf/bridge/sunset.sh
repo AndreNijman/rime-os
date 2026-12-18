@@ -44,7 +44,8 @@ ART=${ART:-$SCRATCH/evidence/vm}
 BASE=${BASE:-ghcr.io/andrenijman/rime-os@sha256:7b3826a72e38ff97d3dc0ade090b66c79440268a26d9a8db11549e4e3e05044e}
 PAYLOAD=${PAYLOAD:-}   # empty: the one step payload made ($LAB/registry/ref)
 # A GHCR payload by digest: step image makes the gate-only layer over BASE (an image CI built from this branch) for
-# the real trust path. Use a LAB of its own, so the driver finds no lab registry layout and starts none.
+# the real trust path. Use a LAB of its own: the driver's lab registry then serves only the bootc image (the disks'
+# origin, which must answer "nothing newer" for the move to run), and no payload.
 TRUST_PAYLOAD=${TRUST_PAYLOAD:-}
 NIXLAB=${NIXLAB:-/var/lab/rime-nix}   # the lab's Nix store (never garbage-collected here) and the copy of HEAD it builds
 # The lab disks' origin: the lab registry (sunset-drive.py serves $LAB/oci there as rime-os:lab), so `bootc upgrade
@@ -152,13 +153,16 @@ step_image() {
   local c=$LAB/ctx l=$LAB/layer
   sudo -n rm -rf "$c" "$l"
   if [[ -n $TRUST_PAYLOAD ]]; then
-    # The real trust path: BASE is an image CI built from this branch, and the layer holds the gate and nothing else.
-    # The product payload key, the image's CA store and GHCR are the image's own; no lab key, CA or registry.
+    # The real trust path: BASE is an image CI built from this branch, and the layer holds the gate and the lab CA.
+    # The payload comes from GHCR under the product payload key, through the image's own CA store. The lab CA is there
+    # only for the disks' origin: the lab registry serving this exact image, so `bootc upgrade --check` answers
+    # "nothing newer" (a GHCR tag cannot: the gate layer makes this image's digest differ from any published one).
     [[ $TRUST_PAYLOAD == ghcr.io/*@sha256:* ]] || { echo "sunset: TRUST_PAYLOAD must be a GHCR ref by digest" >&2; exit 1; }
     mkdir -p "$l/usr/share/rime-os"
     printf '{\n  "automatic": true,\n  "payload": "%s",\n  "bootc_until": "%s",\n  "serial": 1\n}\n' "$TRUST_PAYLOAD" \
       "$UNTIL" > "$l/usr/share/rime-os/nixos-move.json"
     chmod 644 "$l/usr/share/rime-os/nixos-move.json"
+    install -Dm644 "$LAB/keys/lab-ca.pem" "$l/usr/share/pki/ca-trust-source/anchors/rime-sunset-lab.pem"
     { echo "tree: $(git -C "$TREE" rev-parse HEAD)"; echo "base: $BASE"; echo "payload: $TRUST_PAYLOAD (published)"
       cat "$l/usr/share/rime-os/nixos-move.json"; } | tee "$ART/layer.txt"
     return
