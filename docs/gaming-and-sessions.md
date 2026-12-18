@@ -846,6 +846,19 @@ report and the stop). Once it has been read attached, a later
 `disabled` is an ejection and is acted on at once. Neither budget has been
 measured on hardware.
 
+## 5i. The anti-cheat game kernel entry (NixOS, 2026-12-19)
+
+A gaming system on NixOS has a second boot entry, "game kernel, anti-cheat", built for Easy Anti-Cheat Linux v2: Universal
+Blue's signed kernel and modules, unmodified, with `lockdown=integrity`, `module.sig_enforce=1`, kexec disabled and the
+IOMMU on, on that entry only. Three commands:
+
+- `rime anticheat check` (`--json` for a machine): each EAC v2 requirement as PASS or FAIL on the running entry.
+- `sudo rime anticheat boot-once`: start the game entry at the next restart only.
+- `sudo rime anticheat cancel`: withdraw a pending `boot-once`.
+
+The design, the keys the owner has to move before the MOK line can pass, the size and what is not proven:
+`docs/nixos/anticheat.md`. No protected game has been run on it.
+
 ## 6. The rows that need katana, and the exact commands
 
 A machine with one GPU and no external monitor cannot answer any of the rows
