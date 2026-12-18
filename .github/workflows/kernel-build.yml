@@ -107,7 +107,7 @@ jobs:
       # would leave a GHCR token lying on Andre's machine after the job ended.
       # It is removed explicitly as well.
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: the build needs room — say so before spending 45 minutes
         id: preflight

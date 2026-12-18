@@ -401,6 +401,53 @@ from core, and how many are new. If a future change pushes content back down
 into core, that number climbs, and the regression shows the week it happens
 instead of the month someone next runs `rime update` on a hotel connection.
 
+### The update-size gate
+
+A machine reuses a layer only when it already holds that exact compressed blob.
+The same content stays under the same blob only because the same podman
+compresses it to the same bytes. Until 2026-12-16 nothing checked that. Since
+then `build-image.yml` reads the pushed images back out of the registry, runs
+`files/scripts/check-layer-reuse`, and refuses to sign or promote in two cases:
+
+- **base over core** (`--require-prefix`): core's layers must be the first
+  layers of base, in order (the tiers build that way: base is `FROM core@digest`
+  plus its own layers; measured on the published `:base`, whose first 125 of 126
+  layers are core's 125 in order), each under core's own blob.
+- **the image over the published `:rime`**: any layer whose uncompressed content
+  (diff_id) is already published must keep a blob published for it.
+
+On consecutive main releases this holds for 120-122 of 129 layers.
+
+The gate fails closed. The one way past it is the dispatch input
+`allow_layer_digest_change`. It defaults to false and is false on every push and
+schedule. It lets through exactly one exit code of `check-layer-reuse`, 10:
+the right content under a new blob, which is the one thing a compressor change
+produces. The verdict is decided by content first. If every core layer is in
+base's prefix, in order, the result is 10 however many blobs changed, so a
+compressor change that moved all of them is still overridable. A core layer
+absent from that prefix, or out of order, is exit 3 and is never overridable:
+that base is not built on the core it names, and no compressor change can cause
+it. Exit 2 (unusable input, or any failure of the checker itself) is never
+overridable either. The checker turns every uncaught error into 2, and 10 is a
+code Python never exits with on its own, so a crash cannot pass for a
+recompressed layer. The script's docstring is where the codes are defined. The
+run prints the override as a warning and writes it into the run summary, with
+the account that dispatched the run and the one that started the attempt. A
+re-run keeps the original dispatch's inputs, so a re-run with the override still
+on is flagged on its own line.
+
+**When it is legitimate:** the runner's podman, containers/image or zstd changed
+on purpose (a new runner image, a pinned podman upgrade), and the same content
+now compresses to different bytes. The gate cannot tell that from a mistake. The
+change has to be paid for once, and the override says it was meant.
+
+**What it costs:** every layer the gate named is a new blob. Every machine
+downloads it on its next `rime update`, which for base over core is up to the
+whole ~5 GB core, the same as a `force_core` rebuild. Releases after it reuse
+the new blobs again, as long as the new compressor is deterministic. Do not use
+the override to get a build out when the cause is unknown: find out why the
+bytes changed first.
+
 ## What an update really costs: the backtest (2026-11-01)
 
 The figures above are per build. What a machine pays depends on how often
@@ -676,8 +723,22 @@ inherited layers. It does not, and no client-side flag changes that:
     no --compression-format at all ....... 159 blobs copied,  0 skipped
 
 Compressing out of `containers-storage` only produces the blob digest *after*
-compression, so there is nothing to ask the registry about first. The remaining
-push cost is inherent: ~5 GB compressed and uploaded per image.
+compression, so there is nothing to ask the registry about first.
+
+**Since 2026-12-16 that is done in two steps** (`files/scripts/push-image`).
+podman compresses into a local OCI layout, with the same binary and the same
+`zstd:chunked`. skopeo then copies the layout with `--preserve-digests`, so it
+knows every digest before sending, and it skips the blobs the registry already
+holds. Measured on run 49681996061:
+
+| | compress | upload |
+|---|---:|---:|
+| base | 254 s | 22 s (core's 125 layers skipped) |
+| the image | 215 s | 99 s (7 new layers) |
+
+Before, the base push took 5.0-21.0 min. The compression is the part that
+remains: the runner's podman (4.9) still compresses every layer before it knows
+the layer's digest.
 
 When there were three editions, building the flavors inside the base job was
 also considered (it would have removed one 5 GB upload and three downloads) and
