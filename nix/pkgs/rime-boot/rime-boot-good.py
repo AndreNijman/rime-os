@@ -8,7 +8,7 @@ on an ESP that is mounted nowhere (a machine moved from bootc: its ESP has no mo
 the activation path never runs, mounts it with mount(2) through ctypes. The unit has PrivateMounts=yes: the mount is
 never seen outside it, and goes with it.
 
-Usage: rime-boot-good --config HOOK.json
+Usage: rime-boot-good --config HOOK.json [oneshot NAME|--clear]
 """
 import ctypes
 import importlib.machinery
@@ -42,6 +42,9 @@ def mount_fat(dev, where):
 def main(argv):
     hook = load_hook()
     hook.MOUNT_FAT = mount_fat
+    # `oneshot NAME|--clear` (rime anticheat boot-once) also writes EFI/rime/boot.env and may need the same mount.
+    if "oneshot" in argv:
+        return hook.main(argv)
     return hook.main([*argv, "mark-good"])
 
 

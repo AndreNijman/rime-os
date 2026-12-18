@@ -150,12 +150,27 @@ missing on a machine that unlocks LUKS at boot (`[[luks]]` in host.toml or an `r
 refusal by name, since the passphrase would be read with the us layout; missing without LUKS is a warning and no
 parameter. checks.keymap-luks is the VM proof (gb and ch passphrases typed as key codes at the initrd prompt).
 
+## Specialisation entries and the one-shot start
+
+A specialisation is listed only when its toplevel carries `rime-boot-entry` (one line: its menu title). Rime's one
+such specialisation is the anti-cheat game kernel (nix/modules/anticheat.nix, docs/nixos/anticheat.md). It is listed
+for the profile's current generation and for the generation running now (also when what runs is the specialisation),
+after that generation, with the id `rime-generation-N-<name>`. It is never the default, and never mandatory: when the
+ESP cannot hold its files it is left out before any generation is. Specialisations without the file (the ones Rime's
+tests switch to) are not listed and cost no ESP space.
+
+`rime-boot oneshot <name>` (run by `rime anticheat boot-once` through `rime-boot-good`, which can mount an ESP that is
+mounted nowhere) sets `rime_oneshot=<name>` in `EFI/rime/boot.env` on the ESP GRUB was loaded from. The menu reads it
+after `set default=`, clears it with `save_env`, and only when that write succeeded sets `default` to the listed entry
+of that name; a name the menu does not list changes nothing. A start that fails is therefore followed by the default
+entry. `rime-boot oneshot --clear` withdraws it. Nothing writes NVRAM, and GRUB's own `next_entry` is not used: it
+lives in the grubenv next to `grub.cfg`, which on a migrated machine is on btrfs, where GRUB cannot write.
+
 ## Not done here (handover)
 
 - Updating Fedora's signed `shimx64.efi`/`grubx64.efi` on the ESP (SBAT revocations; PLAN 4.1 "shim and GRUB
   updates", D9 "Firmware updates"). This hook writes menus only.
 - Kernel signing (worker kernsign): the hook boots whatever `<toplevel>/kernel` is.
-- Specialisations are not listed (Rime defines none).
 - Which `grub.cfg` katana's `\EFI\APEX\grubx64.efi` loads, and whether it sources `custom.cfg`, is still unverified
   (needs root on katana, D3).
 - `host.toml` itself (format and writer) belongs to the host-layer PR; this hook reads only `[boot] layout`,

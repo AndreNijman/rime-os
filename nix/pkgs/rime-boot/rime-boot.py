@@ -24,6 +24,9 @@ What it does, on every `switch-to-configuration boot|switch` (NixOS calls it wit
        custom-cfg  migrated bootc machines: every menu entry in <boot>/grub2/rime-nixos.cfg, sourced from GRUB's
                    custom.cfg. ostree's /boot/loader, loader.N and /boot/ostree are never touched;
      the profile's current generation is the default, the others are listed as "Rime (generation N, <date>)";
+     a specialisation that asks for an entry (<toplevel>/specialisation/<name>/rime-boot-entry, its title) is
+     listed after its generation, for the current and the booted generation only, as "Rime (generation N, <title>,
+     <date>)" with the id rime-generation-N-<name>;
   4. garbage-collects files in <boot>/rime/nixos/ that no entry names, and stale rime-generation-*.conf entries.
 
 Order (a power cut at any point leaves a bootable menu): kernel/initrd written to a temporary name, fsynced,
@@ -47,6 +50,11 @@ GRUB config has no counting scripts. See nix/pkgs/rime-boot/README.md.
 GRUB sets it to the partition it was loaded from, the same device as GRUB's $cmdpath), mounts it in the unit's
 private mount namespace when it is not mounted already, and writes only EFI/rime/boot.env there. It never writes
 an ESP that holds Windows Boot Manager.
+
+`rime-boot oneshot <name>` makes the NEXT start boot the current generation's specialisation <name> once: it sets
+rime_oneshot=<name> in the same EFI/rime/boot.env, and the menu's ONESHOT_BLOCK clears it BEFORE honouring it, so a
+start that does not come up is followed by the default entry with nobody doing anything. No NVRAM write, no boot
+loader change. `rime-boot oneshot --clear` withdraws it.
 
 `rime-boot check` is read-only: it prints (JSON) which generation the menu boots by default and whether that is the
 profile's current generation with every file in place (exit 0), or not (exit 1). Exit 2 = error, 3 = refused.
@@ -114,6 +122,50 @@ if [ -n "${rime_boot_esp}" ]; then
   fi
 fi
 """
+# `rime-boot oneshot <name>`: boot the default generation's specialisation <name> at the next start only. The variable
+# is cleared (save_env) BEFORE `default` is changed, and only when the clear was written: a start that fails cannot
+# repeat itself, and an ESP GRUB cannot write boots the default entry. One `if` per listed specialisation of the
+# default generation (no `set default="${...}"` from the file: only an entry this menu lists can be chosen).
+ONESHOT_HEAD = r"""# A one-shot start of another entry of the default generation (rime-boot oneshot): cleared before it is honoured.
+set rime_boot_esp=
+regexp --set=1:rime_boot_esp '^(\([^)]+\))/' "${cmdpath}"
+if [ -z "${rime_boot_esp}" ]; then
+  regexp --set=1:rime_boot_esp '^(\([^)]+\))/' "${fw_path}"
+fi
+if [ -n "${rime_boot_esp}" ]; then
+  if [ -f ${rime_boot_esp}/EFI/rime/boot.env ]; then
+    set rime_oneshot=
+    load_env --file ${rime_boot_esp}/EFI/rime/boot.env rime_oneshot
+    if [ -n "${rime_oneshot}" ]; then
+      set rime_boot_next="${rime_oneshot}"
+      set rime_oneshot=
+      if save_env --file ${rime_boot_esp}/EFI/rime/boot.env rime_oneshot; then
+"""
+ONESHOT_TAIL = """      fi
+    fi
+  fi
+fi
+"""
+ONESHOT_VAR = "rime_oneshot"
+# A specialisation is listed only when its toplevel carries this file (its menu title); Rime's own tests define
+# specialisations that are switched to, never booted, and must not cost ESP space.
+VARIANT_MARK = "rime-boot-entry"
+VARIANT_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+VARIANT_TITLE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ,.+-]{0,59}$")
+
+
+def oneshot_block(default, gens):
+    """The ONESHOT block for the default generation's listed specialisations, or "" when it has none."""
+    variants = [g for g in gens if g.variant and g.number == default.number]
+    if not variants:
+        return ""
+    body = "".join(
+        f'        if [ "${{rime_boot_next}}" = "{g.variant}" ]; then\n          set default={g.entry_id}\n        fi\n'
+        for g in variants
+    )
+    return ONESHOT_HEAD + body + ONESHOT_TAIL
+
+
 # The Secure Boot key entry (README "The way back when Secure Boot refuses the kernel"). These markers and this text
 # are the bootc helper's (rime-os files/system/libexec/rime-secureboot-key, `block`), byte for byte: a machine that
 # moved from bootc keeps exactly one block whichever of the two wrote it last. boot-hook-unit pins its sha256.
@@ -335,10 +387,13 @@ def resolve_layout(cfg, host_boot):
 # ── generations ────────────────────────────────────────────────────────────────
 
 class Generation:
-    def __init__(self, number, link, toplevel):
+    def __init__(self, number, link, toplevel, variant=None, label=None):
         self.number = number
         self.link = link
         self.toplevel = toplevel
+        # A specialisation of generation `number` (VARIANT_MARK): its name and menu title.
+        self.variant = variant
+        self.label = label
         self.date = time.strftime("%Y-%m-%d %H:%M", time.localtime(os.lstat(link).st_mtime))
         spec_path = os.path.join(toplevel, "boot.json")
         doc = {}
@@ -384,10 +439,33 @@ class Generation:
 
     @property
     def entry_id(self):
-        return f"{ENTRY_PREFIX}{self.number}"
+        return f"{ENTRY_PREFIX}{self.number}" + (f"-{self.variant}" if self.variant else "")
 
     def title(self):
+        if self.variant:
+            return f"Rime (generation {self.number}, {self.label}, {self.date})"
         return f"Rime (generation {self.number}, {self.date})"
+
+
+def variants_of(g):
+    """The specialisations of generation g that ask for a menu entry (VARIANT_MARK), by name. A name or title GRUB
+    could misread is refused by name, like an unsafe kernel parameter."""
+    d = os.path.join(g.toplevel, "specialisation")
+    out = []
+    if not os.path.isdir(d):
+        return out
+    for name in sorted(os.listdir(d)):
+        top = os.path.realpath(os.path.join(d, name))
+        mark = os.path.join(top, VARIANT_MARK)
+        if not os.path.isfile(mark):
+            continue
+        label = read_text(mark).strip()
+        if not VARIANT_NAME.match(name) or not VARIANT_TITLE.match(label):
+            raise Refusal(f"generation {g.number}: specialisation {name!r} (title {label!r}) has a name or title the "
+                          "menu cannot carry (name: a-z, 0-9, -; title: letters, digits, space , . + -)")
+        v = Generation(g.number, g.link, top, variant=name, label=label)
+        out.append(v)
+    return out
 
 
 LINK_RE = re.compile(r"^(?P<profile>.+)-(?P<n>[0-9]+)-link$")
@@ -448,14 +526,29 @@ def plan_generations(cfg, toplevel_arg):
             log(f"note: {top} is not the profile's current generation {current}; the menu defaults to generation {current}")
     must = {current} | {n for n in pinned_numbers(cfg) if n in raw}
     booted = cfg.get("bootedSystem")
+    # The generations whose specialisations are listed: the current one, and the one running now (also when what
+    # runs is one of its specialisations).
+    with_variants = {current}
     if booted and os.path.exists(booted):
         b = os.path.realpath(booted)
-        must |= {n for n, (_, t) in raw.items() if t == b}
+        mine = {n for n, (_, t) in raw.items() if t == b}
+        if not mine:
+            for n, (_, t) in raw.items():
+                d = os.path.join(t, "specialisation")
+                if os.path.isdir(d) and any(os.path.realpath(os.path.join(d, x)) == b for x in os.listdir(d)):
+                    mine.add(n)
+        must |= mine
+        with_variants |= mine
     keep = set(sorted(raw, reverse=True)[: int(cfg["configurationLimit"])]) | must
-    gens = [Generation(n, *raw[n]) for n in sorted(keep, reverse=True)]
-    for g in gens:
-        g.mandatory = g.number in must
-    default = next(g for g in gens if g.number == current)
+    gens = []
+    for n in sorted(keep, reverse=True):
+        g = Generation(n, *raw[n])
+        g.mandatory = n in must
+        gens.append(g)
+        if n in with_variants:
+            # Never mandatory: an ESP too small for a game entry leaves the entry out, it does not refuse the update.
+            gens += variants_of(g)
+    default = next(g for g in gens if g.number == current and not g.variant)
     return gens, default
 
 
@@ -640,7 +733,7 @@ def menu_file(layout, gens, default, files, grub_path, host_params, timeout, ven
                 "}",
             ]
     lines.append(f"set default={default.entry_id}")
-    return "\n".join(lines) + "\n" + (HIDE_BLOCK if hide else "")
+    return "\n".join(lines) + "\n" + oneshot_block(default, gens) + (HIDE_BLOCK if hide else "")
 
 
 def other_entries(custom):
@@ -897,11 +990,12 @@ def install(cfg, toplevel_arg):
                 "floor (rime.boot.reserveMiB). Nothing was written; unpin a generation or make the boot "
                 "filesystem bigger, and run the hook again"
             )
-        oldest = min(optional, key=lambda g: g.number)
+        # A specialisation entry goes before the oldest generation: it is the extra, not the way back.
+        oldest = min(optional, key=lambda g: (not g.variant, g.number))
         kept.remove(oldest)
-        dropped.append(oldest.number)
+        dropped.append(f"generation {oldest.number}" + (f" ({oldest.variant})" if oldest.variant else ""))
     for n in dropped:
-        log(f"generation {n} left out of the menu: {boot} cannot hold its files as well (free {mib(avail)}, "
+        log(f"{n} left out of the menu: {boot} cannot hold its files as well (free {mib(avail)}, "
             f"floor {mib(reserve)}); it stays in the profile")
 
     log(f"layout {layout} ({why}); GRUB path of {boot}: {grub_path or '/'}; microcode {'+'.join(vendors) or 'none'}")
@@ -944,7 +1038,8 @@ def install(cfg, toplevel_arg):
         atomic_copy(src, dst)
     for g in kept:
         log(
-            f"generation {g.number}{' (default)' if g is default else ''}: kernel {files[g.kernel]}"
+            f"generation {g.number}{f' ({g.variant})' if g.variant else ''}{' (default)' if g is default else ''}: "
+            f"kernel {files[g.kernel]}"
             f"{' (signed)' if pe_signed(g.kernel) else ' (no signature)'}, initrd "
             + " + ".join(files[i] for i in g.initrds(vendors))
         )
@@ -1184,6 +1279,73 @@ def mark_good(cfg):
             unmount()
 
 
+# ── oneshot: the next start boots a specialisation of the default generation, once ──
+
+def oneshot(cfg, name):
+    """Set (name) or clear (None) rime_oneshot in EFI/rime/boot.env on the ESP GRUB was loaded from. Refuses, writing
+    nothing, when the menu does not list that specialisation for the default generation, or when the ESP cannot be
+    found or written: unlike mark-good, a person asked for this and must hear why it did not happen."""
+    if name is not None:
+        raw = list_generations(cfg)
+        current = current_generation_number(cfg)
+        if current not in raw:
+            raise Refusal(f"the system profile names no generation; nothing was written")
+        names = [v.variant for v in variants_of(Generation(current, *raw[current]))]
+        if name not in names:
+            raise Refusal(f"generation {current} has no boot entry {name!r} (it has: {', '.join(names) or 'none'}); "
+                          "nothing was written")
+    uuid = loader_partuuid(cfg)
+    if uuid is None:
+        raise Refusal("the boot loader did not say which partition it started from (no LoaderDevicePartUUID), so the "
+                      "ESP GRUB reads is unknown; nothing was written. Choose the entry in the boot menu instead")
+    dev = os.path.join(cfg["devDir"], uuid)
+    if not os.path.exists(dev):
+        raise Refusal(f"{dev} does not exist; nothing was written")
+    esp = mount_of_device(cfg, dev)
+    unmount = None
+    if esp is None:
+        if MOUNT_FAT is None:
+            raise Refusal(f"the ESP {dev} is not mounted read-write and `rime-boot` does not mount (rime-boot-good "
+                          "does); nothing was written")
+        unmount = MOUNT_FAT(dev, cfg["espMountDir"])
+        esp = cfg["espMountDir"]
+    try:
+        if windows_boot_manager(esp):
+            raise Refusal(f"the ESP {dev} holds Windows Boot Manager; Rime never writes Windows' ESP")
+        write_env(esp, ONESHOT_VAR, name or "")
+    finally:
+        if unmount is not None:
+            unmount()
+    if name is None:
+        log(f"oneshot: cleared; the next start boots the default entry")
+    else:
+        log(f"oneshot: the next start boots generation {current}'s {name!r} entry, once; the one after it the default")
+    return 0
+
+
+def write_env(esp, key, value):
+    """Set key=value in the ESP's EFI/rime/boot.env, keeping its other variables, and read it back."""
+    path = os.path.join(esp, *GOOD_ENV_REL)
+    try:
+        with open(path, "rb") as f:
+            old = f.read()
+    except FileNotFoundError:
+        old = None
+    values = parse_envblock(old) if old is not None else None
+    new = envblock({**(values or {}), key: value})
+    if values is not None:
+        with open(path, "r+b") as f:
+            f.write(new)
+            f.flush()
+            os.fsync(f.fileno())
+    else:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        atomic_write(path, new)
+    with open(path, "rb") as f:
+        if f.read() != new:
+            raise OSError(errno.EIO, "read back differs", path)
+
+
 # ── check (read-only) ──────────────────────────────────────────────────────────
 
 def boot_refs(text):
@@ -1248,6 +1410,10 @@ def main(argv=None):
     pi.add_argument("toplevel", nargs="?")
     sub.add_parser("check", help="read-only: which generation the menu boots by default")
     sub.add_parser("mark-good", help="this start went well: hide the menu at the next one (rime-boot-good.service)")
+    po = sub.add_parser("oneshot", help="boot the default generation's specialisation NAME at the next start, once")
+    g = po.add_mutually_exclusive_group(required=True)
+    g.add_argument("name", nargs="?")
+    g.add_argument("--clear", action="store_true", help="withdraw a pending one-shot")
     args = ap.parse_args(argv)
     try:
         cfg = load_config(args.config)
@@ -1255,6 +1421,8 @@ def main(argv=None):
             return check(cfg)
         if args.cmd == "mark-good":
             return mark_good(cfg)
+        if args.cmd == "oneshot":
+            return oneshot(cfg, None if args.clear else args.name)
         if args.cmd in (None, "install"):
             return install(cfg, getattr(args, "toplevel", None))
     except Refusal as e:

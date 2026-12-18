@@ -136,6 +136,17 @@ class Fixture:
             self.set_current(n)
         return top
 
+    def variant(self, top, name, title="game kernel, anti-cheat", kernel=b"K-ac", initrd=b"I-ac", mark=True):
+        """A specialisation <top>/specialisation/<name>, with the rime-boot-entry mark (its title) unless mark=False."""
+        n = f"{os.path.basename(top)}-{name}"
+        vt = self.toplevel(n, kernel=kernel, initrd=initrd, params=("console=ttyS0", "lockdown=integrity"))
+        if mark:
+            with open(os.path.join(vt, "rime-boot-entry"), "w") as fh:
+                fh.write(title + "\n")
+        os.makedirs(os.path.join(top, "specialisation"), exist_ok=True)
+        os.symlink(vt, os.path.join(top, "specialisation", name))
+        return vt
+
     def set_current(self, n):
         p = os.path.join(self.profiles, "system")
         if os.path.lexists(p):
@@ -754,6 +765,157 @@ BOOTC_AWK = r'''
 # sha256 of `rime-secureboot-key block` at rime-os 5861e11f (PR #147): the block text, byte for byte.
 BOOTC_BLOCK_SHA256 = "383086ae74dbd3f849058a976e3f865476c03cd5f3af02c65835fb2cce587f89"
 FAKE_DER = b"\x30\x82\x01\x0a" + bytes(range(256))  # DER SEQUENCE header; the hook only checks the first byte
+
+
+class SpecialisationTest(unittest.TestCase):
+    """Specialisations that ask for an entry (<toplevel>/rime-boot-entry: the anti-cheat game kernel) are listed for
+    the current and the booted generation only, and `rime-boot oneshot` picks one for the next start only."""
+
+    def setUp(self):
+        self.f = Fixture(self)
+        self.addCleanup(self.f.cleanup)
+
+    def test_listed_for_the_current_generation_only(self):
+        f = self.f
+        t1 = f.generation(1, kernel=b"K1", initrd=b"I1")
+        f.variant(t1, "anticheat", kernel=b"K1-ac", initrd=b"I1-ac")
+        t2 = f.generation(2, kernel=b"K2", initrd=b"I2")
+        v2 = f.variant(t2, "anticheat", kernel=b"K2-ac", initrd=b"I2-ac")
+        self.assertEqual(f.run("install", t2), 0, f.stderr)
+        self.assertEqual(f.entries(), ["rime-generation-1.conf", "rime-generation-2-anticheat.conf",
+                                       "rime-generation-2.conf"])
+        e = f.read("loader/entries/rime-generation-2-anticheat.conf")
+        self.assertRegex(e, r"^title Rime \(generation 2, game kernel, anti-cheat, \d{4}-\d\d-\d\d \d\d:\d\d\)\n")
+        self.assertIn(f"options init={v2}/init console=ttyS0 lockdown=integrity\n", e)
+        kernel = os.path.basename(re.search(r"^linux (\S+)$", e, re.M).group(1))
+        self.assertEqual(slurp(os.path.join(f.boot, "rime", "nixos", kernel)), b"K2-ac")
+        menu = f.read("grub2/rime-nixos.cfg")
+        self.assertIn("set default=rime-generation-2\n", menu)  # the default entry is never the specialisation
+        # Generation 1's specialisation costs no ESP space.
+        self.assertNotIn(b"K1-ac", [slurp(os.path.join(f.boot, "rime", "nixos", n)) for n in f.nixos_files()])
+
+    def test_a_specialisation_without_the_mark_is_not_listed(self):
+        f = self.f
+        t1 = f.generation(1)
+        f.variant(t1, "changed", mark=False)
+        self.assertEqual(f.run("install", t1), 0, f.stderr)
+        self.assertEqual(f.entries(), ["rime-generation-1.conf"])
+        self.assertNotIn("rime_oneshot", f.read("grub2/rime-nixos.cfg"))
+
+    def test_the_booted_specialisations_generation_stays_listed_with_it(self):
+        f = self.f
+        f.cfg["configurationLimit"] = 1
+        t1 = f.generation(1, kernel=b"K1", initrd=b"I1")
+        v1 = f.variant(t1, "anticheat", kernel=b"K1-ac", initrd=b"I1-ac")
+        os.symlink(v1, f.cfg["bootedSystem"])  # this start runs generation 1's game kernel
+        t2 = f.generation(2, kernel=b"K2", initrd=b"I2")
+        f.variant(t2, "anticheat", kernel=b"K2-ac", initrd=b"I2-ac")
+        self.assertEqual(f.run("install", t2), 0, f.stderr)
+        self.assertEqual(f.entries(), ["rime-generation-1-anticheat.conf", "rime-generation-1.conf",
+                                       "rime-generation-2-anticheat.conf", "rime-generation-2.conf"])
+
+    def test_custom_cfg_lists_it_after_its_generation(self):
+        f = self.f
+        f.make_ostree_boot()
+        t1 = f.generation(1)
+        t2 = f.generation(2, kernel=b"K2", initrd=b"I2")
+        f.variant(t2, "anticheat")
+        self.assertEqual(f.run("install", t2), 0, f.stderr)
+        menu = f.read("grub2/rime-nixos.cfg")
+        ids = re.findall(r"^menuentry '[^']*' --id (\S+) \{", menu, re.M)
+        self.assertEqual(ids, ["rime-generation-2", "rime-generation-2-anticheat", "rime-generation-1"])
+        self.assertIn("menuentry 'Rime (generation 2, game kernel, anti-cheat, ", menu)
+        self.assertEqual(f.run("check"), 0, f.stdout + f.stderr)
+        self.assertEqual(json.loads(f.stdout)["default_generation"], 2)
+
+    def test_oneshot_block_clears_before_it_honours_and_names_only_listed_entries(self):
+        f = self.f
+        t1 = f.generation(1)
+        f.variant(t1, "anticheat")
+        self.assertEqual(f.run("install", t1), 0, f.stderr)
+        menu = f.read("grub2/rime-nixos.cfg")
+        blk = menu[menu.index("set default=rime-generation-1\n"):]
+        self.assertIn("load_env --file ${rime_boot_esp}/EFI/rime/boot.env rime_oneshot", blk)
+        save = blk.index("if save_env --file ${rime_boot_esp}/EFI/rime/boot.env rime_oneshot; then")
+        cleared = blk.index("      set rime_oneshot=\n")
+        honour = blk.index('if [ "${rime_boot_next}" = "anticheat" ]; then\n          set default=rime-generation-1-anticheat')
+        self.assertLess(cleared, save)
+        self.assertLess(save, honour)
+        self.assertNotIn('set default="${', blk)  # never a value read from the file
+        self.assertEqual(blk.count("if "), blk.count("fi\n"))
+
+    def test_unsafe_title_is_refused_by_name(self):
+        f = self.f
+        t1 = f.generation(1)
+        f.variant(t1, "anticheat", title="game'; reboot; '")
+        self.assertEqual(f.run("install", t1), HOOK.EXIT_REFUSED)
+        self.assertIn("specialisation 'anticheat'", f.stderr)
+        self.assertEqual(f.entries(), [])
+
+
+class OneshotTest(unittest.TestCase):
+    UUID = "1c417de2-5766-455f-9318-198610885424"
+
+    def setUp(self):
+        self.f = Fixture(self)
+        self.addCleanup(self.f.cleanup)
+        f = self.f
+        t1 = f.generation(1)
+        f.variant(t1, "anticheat")
+        self.esp = os.path.join(f.root, "esp")
+        os.makedirs(os.path.join(self.esp, "EFI", "fedora"))
+        dev = os.path.join(f.root, "dev-nvme0n1p1")
+        open(dev, "wb").close()
+        devdir = os.path.join(f.root, "by-partuuid")
+        os.makedirs(devdir)
+        os.symlink(dev, os.path.join(devdir, self.UUID))
+        efivars = os.path.join(f.root, "efivars")
+        os.makedirs(efivars)
+        with open(os.path.join(efivars, f"LoaderDevicePartUUID-{HOOK.LOADER_GUID}"), "wb") as fh:
+            fh.write(b"\x06\x00\x00\x00" + (self.UUID.upper() + "\0").encode("utf-16-le"))
+        mi = os.path.join(f.root, "mountinfo")
+        with open(mi, "w") as fh:
+            fh.write(f"24 1 0:22 / / rw - btrfs /dev/vda3 rw\n40 24 0:40 / {self.esp} rw,relatime - vfat {dev} rw\n")
+        f.cfg.update(efivars=efivars, devDir=devdir, mountinfo=mi, espMountDir=os.path.join(f.root, "run-esp"),
+                     hideMenu=True)
+        self.env = os.path.join(self.esp, "EFI", "rime", "boot.env")
+
+    def test_sets_and_clears_keeping_the_other_variables(self):
+        f = self.f
+        self.assertEqual(f.run("mark-good"), 0, f.stderr)
+        self.assertEqual(f.run("oneshot", "anticheat"), 0, f.stderr)
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), {"rime_boot_ok": "1", "rime_oneshot": "anticheat"})
+        self.assertEqual(f.run("oneshot", "--clear"), 0, f.stderr)
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), {"rime_boot_ok": "1", "rime_oneshot": ""})
+
+    def test_refuses_an_entry_the_menu_does_not_list_and_writes_nothing(self):
+        f = self.f
+        self.assertEqual(f.run("oneshot", "nosuch"), HOOK.EXIT_REFUSED)
+        self.assertIn("has no boot entry 'nosuch' (it has: anticheat)", f.stderr)
+        self.assertFalse(os.path.exists(self.env))
+
+    def test_refuses_without_the_loaders_partition(self):
+        f = self.f
+        os.unlink(os.path.join(f.cfg["efivars"], f"LoaderDevicePartUUID-{HOOK.LOADER_GUID}"))
+        self.assertEqual(f.run("oneshot", "anticheat"), HOOK.EXIT_REFUSED)
+        self.assertIn("LoaderDevicePartUUID", f.stderr)
+        self.assertFalse(os.path.exists(self.env))
+
+    def test_never_writes_a_windows_esp(self):
+        f = self.f
+        os.makedirs(os.path.join(self.esp, "EFI", "Microsoft", "Boot"))
+        open(os.path.join(self.esp, "EFI", "Microsoft", "Boot", "bootmgfw.efi"), "wb").close()
+        self.assertEqual(f.run("oneshot", "anticheat"), HOOK.EXIT_REFUSED)
+        self.assertFalse(os.path.exists(self.env))
+
+    @unittest.skipUnless(os.environ.get("GRUB_EDITENV"), "GRUB_EDITENV not set")
+    def test_grub_editenv_reads_it(self):
+        import subprocess
+        f = self.f
+        self.assertEqual(f.run("oneshot", "anticheat"), 0, f.stderr)
+        out = subprocess.run([os.environ["GRUB_EDITENV"], self.env, "list"], check=True, capture_output=True,
+                             text=True).stdout
+        self.assertEqual(out.split(), ["rime_oneshot=anticheat"])
 
 
 def bootc_custom_cfg(old):
