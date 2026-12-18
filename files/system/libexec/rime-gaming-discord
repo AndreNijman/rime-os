@@ -407,6 +407,14 @@ def link_flatpak_socket(linked):
         return linked
 
 
+def write_pidfile(me, equibop):
+    tmp = PIDFILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump({"helper": me, "helper_start": proc_start_time(me),
+                   "equibop": equibop}, f)
+    os.replace(tmp, PIDFILE)
+
+
 def cmd_run(owner):
     owner_start = proc_start_time(owner)
     if owner_start is None:
@@ -430,26 +438,14 @@ def cmd_run(owner):
     state_path = os.path.join(config_dir(app), "state.json")
     window = window_state(state_path)
     argv = launch_argv(app)
-    os.makedirs(os.path.dirname(LOGFILE), exist_ok=True)
-    out = open(LOGFILE, "w")
-    try:
-        child = subprocess.Popen(argv, env=launch_env(), stdin=subprocess.DEVNULL,
-                                 stdout=out, stderr=out, start_new_session=True,
-                                 preexec_fn=lower_priority)
-    except (OSError, subprocess.SubprocessError) as e:
-        log("could not start Equibop: %s" % e)
-        return 1
-    finally:
-        out.close()
-    me = os.getpid()
-    tmp = PIDFILE + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump({"helper": me, "helper_start": proc_start_time(me),
-                   "equibop": child.pid}, f)
-    os.replace(tmp, PIDFILE)
-    log("Equibop started for Rich Presence only (pid %d, hidden, muted): %s"
-        % (child.pid, " ".join(shlex.quote(a) for a in argv)))
 
+    # `stop` finds this helper through the pidfile and asks it with SIGTERM, so
+    # both are in place before Equibop exists. With the handlers installed after
+    # the pidfile, a TERM in between ended the helper by its default action and
+    # left Equibop running in its own session with nothing to stop it; with the
+    # pidfile written after Equibop started, a `stop` in between found nothing
+    # and returned while Equibop ran on. Either gap, widened by a sleep, fails
+    # tests/mutate-gaming-discord.sh.
     stopping = []
 
     def on_signal(signum, _frame):
@@ -458,34 +454,57 @@ def cmd_run(owner):
     for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(s, on_signal)
 
-    linked = None
-    started = time.monotonic()
+    me = os.getpid()
+    write_pidfile(me, None)
     why = "owner exited"
-    while True:
+    try:
         if stopping:
-            why = "asked to stop"
-            break
-        if not alive(owner, owner_start):
-            break
-        if child.poll() is not None:
-            why = "Equibop exited by itself (%s)" % child.returncode
-            break
-        if app["kind"] == "flatpak" and time.monotonic() - started < SOCKET_WAIT_S:
-            linked = link_flatpak_socket(linked)
-        time.sleep(POLL_S)
-
-    stop_child(child, app)
-    restore_window_state(state_path, window)
-    if linked and os.path.islink(linked):
+            log("not starting Equibop: asked to stop")
+            return 0
+        os.makedirs(os.path.dirname(LOGFILE), exist_ok=True)
+        out = open(LOGFILE, "w")
         try:
-            os.unlink(linked)
+            child = subprocess.Popen(argv, env=launch_env(), stdin=subprocess.DEVNULL,
+                                     stdout=out, stderr=out, start_new_session=True,
+                                     preexec_fn=lower_priority)
+        except (OSError, subprocess.SubprocessError) as e:
+            log("could not start Equibop: %s" % e)
+            return 1
+        finally:
+            out.close()
+        write_pidfile(me, child.pid)
+        log("Equibop started for Rich Presence only (pid %d, hidden, muted): %s"
+            % (child.pid, " ".join(shlex.quote(a) for a in argv)))
+
+        linked = None
+        started = time.monotonic()
+        while True:
+            if stopping:
+                why = "asked to stop"
+                break
+            if not alive(owner, owner_start):
+                break
+            if child.poll() is not None:
+                why = "Equibop exited by itself (%s)" % child.returncode
+                break
+            if app["kind"] == "flatpak" and time.monotonic() - started < SOCKET_WAIT_S:
+                linked = link_flatpak_socket(linked)
+            time.sleep(POLL_S)
+
+        stop_child(child, app)
+        restore_window_state(state_path, window)
+        if linked and os.path.islink(linked):
+            try:
+                os.unlink(linked)
+            except OSError:
+                pass
+    finally:
+        # Last, once Equibop is down: `stop` returns when this file is gone.
+        try:
+            if (read_json(PIDFILE) or {}).get("helper") == me:
+                os.unlink(PIDFILE)
         except OSError:
             pass
-    try:
-        if (read_json(PIDFILE) or {}).get("helper") == me:
-            os.unlink(PIDFILE)
-    except OSError:
-        pass
     log("Equibop stopped: %s" % why)
     return 0
 

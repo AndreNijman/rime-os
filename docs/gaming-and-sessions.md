@@ -751,7 +751,12 @@ So Gaming Mode starts Equibop itself, with nothing of it on screen or audible.
   and by `rime-gaming-session`'s cleanup, so the desktop's own Equibop starts
   normally afterwards. Its saved window size (`state.json` `windowBounds`,
   `maximized`, `minimized`) is put back: the hidden run would otherwise leave
-  gamescope's screen size there.
+  gamescope's screen size there. `rime-gaming-discord stop` returns once
+  Equibop is down. The helper publishes its pidfile and installs its TERM
+  handler before it starts Equibop, so a `stop` that arrives while Equibop is
+  starting stops it too; before that order, such a `stop` either found nothing
+  or ended the helper and left Equibop running
+  (`tests/mutate-gaming-discord.sh` reopens each gap).
 
 It refuses, with the reason in the session log and in Settings → Gaming, when
 Equibop is missing, arRPC is off in Equibop (`settings.json` `arRPC`), Equibop
