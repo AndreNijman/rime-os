@@ -78,6 +78,7 @@ let
   nativeBuildInputs = [
     pkgs.rpm
     pkgs.cpio
+    pkgs.kmod
   ];
 
   kernel = lib.makeOverridable (
@@ -116,6 +117,12 @@ let
         cp "$m/System.map" "$m/config" $out/
         rm "$m/vmlinuz" "$m/.vmlinuz.hmac" "$m/System.map" "$m/config"
         mv "$m" $out/lib/modules/${rel}
+        # The RPM ships no modules.dep or modules.alias (Fedora runs depmod in %posttrans). Without them a system
+        # whose only module package is this kernel (aggregateModules then links this tree as it is) can modprobe
+        # nothing: measured in nix/probe/ovmf/anticheat-nixos with the controllers off. depmod writes its index
+        # files only; no .ko changes (checks.anticheat-artifacts).
+        depmod -b $out -a ${rel}
+        test -s $out/lib/modules/${rel}/modules.dep
         # nixpkgs' module aggregator (aggregateModules) concatenates the kmodigest certificates that Nix-built kernels
         # carry (modules.cer). This kernel has none: Universal Blue signed its modules with keys its signed image
         # already trusts. An empty file lets the aggregation run; nothing reads it for this kernel (it only feeds

@@ -101,6 +101,13 @@ intree = sorted(p for p in glob.glob(f"{tree}/kernel/**/*.ko*", recursive=True) 
 bad = [p for p in intree if not same(p, intreerpm.get(mods + p[len(tree):]))]
 check(len(intree) > 0 and not bad and len(intree) == sum(1 for k in intreerpm if k.endswith((".ko", ".ko.xz"))),
       f"{len(intree)} in-tree modules, each the kernel-modules RPM's bytes ({len(bad)} differ: {bad[:3]})")
+# The kernel package alone must be loadable from: a game entry with no extra module package links this tree as it is.
+try:
+    with open(os.path.join(tree, "modules.dep")) as f:
+        deps = sum(1 for line in f if line.strip())
+except OSError:
+    deps = 0
+check(deps == len(intree), f"the kernel package's own modules.dep lists {deps} modules of {len(intree)}")
 vendor = []
 for k in A["kmods"]:
     vendor += sorted(p for p in glob.glob(f"{k}/lib/modules/{rel}/**/*.ko*", recursive=True) if is_ko(p))
