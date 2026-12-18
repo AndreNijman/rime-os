@@ -1224,6 +1224,42 @@ jobs:
         if: ${{ !cancelled() }}
         run: ./tests/check-core-rebuild-selector.sh
 
+      # build-image.yml refuses to sign or promote when a layer whose content
+      # is already published carries a new compressed blob (a download for
+      # every machine that buys nothing), and when base does not carry every
+      # core layer unchanged. This proves that gate goes red for both, runs
+      # the workflow's own gate steps (push, gate, sign in that order; the
+      # dispatch-only override recorded), and fails on unusable input.
+      - name: Published content keeps its published blobs (the gate's own test)
+        if: ${{ !cancelled() }}
+        run: ./tests/test-check-layer-reuse.sh
+
+      # The digest push-image writes is the one that gets signed and promoted.
+      # Each of its three checks (layout, upload, read-back) must refuse and
+      # leave no digest behind.
+      - name: push-image refuses a digest it cannot prove
+        if: ${{ !cancelled() }}
+        run: ./tests/test-push-image.sh
+
+      # The three suites above, proved able to fail: each mutant removes one
+      # protection from a temporary copy (serial tracked tags, retries, the
+      # read-back after a failed promotion, the override's scope, the gate's
+      # place before the signature, push-image's digest checks) and a named
+      # assertion must go red. The working tree is never written.
+      - name: The publish-path tests can fail (mutants)
+        if: ${{ !cancelled() }}
+        run: ./tests/mutate-image-publish-path.sh
+
+      # The names installed machines follow move only on main, so no branch
+      # build runs the code that moves them. This executes build-image.yml's
+      # promotion and read-back steps against a fake registry: one failed
+      # write must stop the promotion, and both read-backs must still run and
+      # name every name left behind, under both package names. In `static`
+      # because the build-image.yml path is in no other selector's scope.
+      - name: A failed promotion stops, and says which names moved
+        if: ${{ !cancelled() }}
+        run: ./tests/test-image-promotion.sh
+
       # docs/update-cost.md quotes what tools/update-cost-backtest.py prints
       # from the ledger committed in docs/update-cost/. This re-runs the report
       # offline and fails if a quoted figure moved, plus the script's fixture.
