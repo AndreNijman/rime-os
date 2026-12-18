@@ -10,6 +10,12 @@
 //! The volume then asks for its passphrase at every boot. `rime luks rebind` starts
 //! rime-luks-tpm-reenrol@<uuid>.service for every stale volume (or the ones named): it asks once for the
 //! passphrase or recovery key and re-seals the TPM slot to PCR 7, keeping every other keyslot.
+//!
+//! Not from the anti-cheat game entry (/etc/rime/boot-entry, nix/modules/anticheat.nix). Under Secure Boot shim
+//! measures into PCR 7 the certificate that verified the kernel, and the game kernel is verified by a different one
+//! (Universal Blue's) than the default entry's, so PCR 7 differs there by design: the slot does not match in the game
+//! entry and does in the default one. Re-sealing it from the game entry would make the default entry ask for the
+//! passphrase at every start, so `rebind` refuses there and `rime doctor` suggests nothing.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -20,6 +26,31 @@ use serde_json::Value;
 const STATUS_FILE: &str = "/run/rime/luks-tpm.json";
 const STATUS_BIN: &str = "/run/current-system/sw/bin/rime-luks-tpm-status";
 const SYSTEMCTL: &str = "/run/current-system/sw/bin/systemctl";
+/// Which boot entry this start runs, when not the default one (nix/modules/anticheat.nix writes it).
+const BOOT_ENTRY: &str = "/etc/rime/boot-entry";
+
+/// The non-default boot entry this start runs, or None for the default entry.
+fn boot_entry() -> Option<String> {
+    boot_entry_at(&std::env::var_os("RIME_BOOT_ENTRY").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(BOOT_ENTRY)))
+}
+
+fn boot_entry_at(p: &std::path::Path) -> Option<String> {
+    let e = std::fs::read_to_string(p).ok()?;
+    let e = e.trim();
+    (!e.is_empty()).then(|| e.to_string())
+}
+
+/// Why `rebind` refuses in this boot entry, or None in the default one.
+pub fn rebind_refusal(entry: Option<&str>) -> Option<String> {
+    entry.map(|e| {
+        format!(
+            "this start runs the {e} boot entry, whose PCR 7 is not the default entry's (shim measures the \
+             certificate that verified its kernel). A slot re-sealed here would stop unlocking in the default entry. \
+             Restart into the default entry and run `sudo rime luks rebind` there if `rime doctor` still asks for it. \
+             Nothing was changed."
+        )
+    })
+}
 
 #[derive(Subcommand, Debug)]
 pub enum LuksCmd {
@@ -91,12 +122,22 @@ fn s<'a>(v: &'a Value, k: &str) -> &'a str {
 
 /// The doctor's lines for one report: a stale slot is a WARN naming the volume and the command; a volume with no
 /// TPM slot gets no line (a passphrase-only volume is a choice, not a fault); unchecked passes with its reason.
-pub fn lines_from(report: &Value) -> Vec<(bool, String)> {
+/// `entry`: the non-default boot entry this start runs (the anti-cheat game entry), where a stale slot is expected
+/// and no re-bind is suggested.
+pub fn lines_from(report: &Value, entry: Option<&str>) -> Vec<(bool, String)> {
     let mut out = Vec::new();
     for v in volumes(report) {
         let (uuid, dev, why) = (s(v, "uuid"), s(v, "device"), s(v, "why"));
         match s(v, "state") {
             "ok" => out.push((true, format!("LUKS {uuid} ({dev}): {why}"))),
+            "stale" if entry.is_some() => out.push((
+                true,
+                format!(
+                    "LUKS {uuid} ({dev}): {why}; expected in the {} boot entry, whose PCR 7 is not the default \
+                     entry's. Do not re-bind from this entry: check again from the default one",
+                    entry.unwrap_or_default()
+                ),
+            )),
             "stale" => out.push((
                 false,
                 format!(
@@ -118,7 +159,7 @@ pub fn doctor_lines() -> Vec<(bool, String)> {
         return Vec::new();
     }
     match read_report() {
-        Ok(Some(r)) => lines_from(&r),
+        Ok(Some(r)) => lines_from(&r, boot_entry().as_deref()),
         Ok(None) => Vec::new(),
         Err(e) => vec![(true, format!("LUKS TPM slots: not read ({e})"))],
     }
@@ -163,6 +204,10 @@ fn status(json: bool) -> i32 {
 fn rebind(uuids: Vec<String>) -> i32 {
     if let Some(bad) = uuids.iter().find(|u| !valid_uuid(u)) {
         eprintln!("rime luks rebind: {bad:?} is not a LUKS UUID (cryptsetup luksUUID /dev/<part>)");
+        return 2;
+    }
+    if let Some(why) = rebind_refusal(boot_entry().as_deref()) {
+        eprintln!("rime luks rebind: {why}");
         return 2;
     }
     if !is_root() {
@@ -255,7 +300,7 @@ mod tests {
             {"uuid": "77777777-2222-3333-4444-555555555555", "device": "/dev/vdd", "state": "no-tpm-slot", "why": "x"},
             {"uuid": "88888888-2222-3333-4444-555555555555", "device": "/dev/vde", "state": "unchecked", "why": "y"}
         ]});
-        let l = lines_from(&r);
+        let l = lines_from(&r, None);
         assert_eq!(l.len(), 3, "{l:?}");
         assert!(!l[0].0);
         assert!(l[0].1.contains("11111111-2222-3333-4444-555555555555"));
@@ -267,7 +312,39 @@ mod tests {
 
     #[test]
     fn no_volumes_no_lines() {
-        assert!(lines_from(&json!({"volumes": []})).is_empty());
-        assert!(lines_from(&json!({})).is_empty());
+        assert!(lines_from(&json!({"volumes": []}), None).is_empty());
+        assert!(lines_from(&json!({}), None).is_empty());
+    }
+
+    #[test]
+    fn in_the_game_entry_a_stale_slot_is_expected_and_no_rebind_is_suggested() {
+        let r = json!({"volumes": [
+            {"uuid": "11111111-2222-3333-4444-555555555555", "device": "/dev/vdb", "state": "stale", "why": "w"}
+        ]});
+        let l = lines_from(&r, Some("anticheat"));
+        assert_eq!(l.len(), 1);
+        assert!(l[0].0, "{l:?}");
+        assert!(!l[0].1.contains("sudo rime luks rebind"), "{l:?}");
+        assert!(l[0].1.contains("expected in the anticheat boot entry"), "{l:?}");
+    }
+
+    #[test]
+    fn rebind_refuses_in_the_game_entry_only() {
+        let why = rebind_refusal(Some("anticheat")).expect("refused");
+        assert!(why.contains("anticheat boot entry") && why.contains("Nothing was changed"), "{why}");
+        assert_eq!(rebind_refusal(None), None);
+    }
+
+    #[test]
+    fn the_boot_entry_marker_is_read() {
+        let d = std::env::temp_dir().join(format!("rime-luks-entry-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("boot-entry");
+        std::fs::write(&p, "anticheat\n").unwrap();
+        assert_eq!(boot_entry_at(&p).as_deref(), Some("anticheat"));
+        std::fs::write(&p, "").unwrap();
+        assert_eq!(boot_entry_at(&p), None);
+        assert_eq!(boot_entry_at(&d.join("absent")), None);
+        std::fs::remove_dir_all(&d).ok();
     }
 }
