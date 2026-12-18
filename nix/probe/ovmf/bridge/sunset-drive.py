@@ -699,7 +699,10 @@ def after_move(a, w, resumed=False):
     # --trust: a published payload built before first-login blesses at multi-user.target, as before H3
     if ('"service": "greetd"' not in bl and not a.trust) or env.get("rime_boot_ok") != "1":
         raise Timeout(f"[nixos1] the greeter login did not bless the start: first-login {'greetd' in bl}, {env}")
-    say("[nixos1] first-login.json recorded the greeter login, and rime-boot-good blessed the start after it")
+    if a.trust:   # a published payload built before the login blessing blesses at multi-user.target, as it always did
+        say("[nixos1] rime-boot-good blessed the start (rime_boot_ok=1); first-login.json not asserted (--trust)")
+    else:
+        say("[nixos1] first-login.json recorded the greeter login, and rime-boot-good blessed the start after it")
     record(vm, "nixos-rime-update-check", "rime update --check 2>&1 | tail -n 30; echo EXIT=$?", timeout=900, ok=False)
     rc, out = record(vm, "nixos-rime-update", "rime update 2>&1 | grep -v 'Downloading…' | tail -n 80;"
                      " echo EXIT=${PIPESTATUS[0]}", timeout=5400, ok=False)
