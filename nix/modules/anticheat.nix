@@ -109,6 +109,15 @@ in
         specialisation re-evaluates every module with its own `config`, so it cannot read the parent's otherwise.
       '';
     };
+    parentInitrd = lib.mkOption {
+      type = lib.types.attrsOf (lib.types.listOf lib.types.str);
+      default = { };
+      internal = true;
+      description = ''
+        The default entry's boot.initrd.{availableKernelModules,kernelModules}, handed to the specialisation: it
+        requests the same initrd modules less absentInitrdModules (see `config` below).
+      '';
+    };
   };
 
   config = lib.mkMerge [
@@ -131,6 +140,10 @@ in
           controllers = kc.controllers.enable;
           ntsync = kc.ntsync.enable;
         };
+        rime.anticheat.parentInitrd = {
+          available = config.boot.initrd.availableKernelModules;
+          kernel = config.boot.initrd.kernelModules;
+        };
         system.nixos.tags = [ "anticheat" ];
       };
     })
@@ -148,8 +161,13 @@ in
       ];
       boot.extraModprobeConfig = lib.optionalString (parent.controllers or false) vendorModprobe;
       boot.kernelModules = lib.optional (parent.ntsync or false) "ntsync";
-      # The narrow exception for absentInitrdModules; the artifacts check is its postcondition.
-      boot.initrd.allowMissingModules = true;
+      # The initrd requests exactly the default entry's modules less absentInitrdModules. nixpkgs' default list is
+      # the only source of those two (nixos/modules/system/boot/kernel.nix, behind includeDefaultModules), so it is
+      # turned off here and the default entry's full list, which contains it, is requested instead. Nothing is
+      # allowed to be missing: a requested module the vendor kernel lacks fails the build.
+      boot.initrd.includeDefaultModules = false;
+      boot.initrd.availableKernelModules = lib.subtractLists absentInitrdModules (cfg.parentInitrd.available or [ ]);
+      boot.initrd.kernelModules = lib.subtractLists absentInitrdModules (cfg.parentInitrd.kernel or [ ]);
 
       # NixOS skips system.requiredKernelConfig for a kernel that carries `features`; check the vendor config here,
       # at evaluation time, as kernel.nix does for Rime's (the committed config is the RPM's, byte for byte).

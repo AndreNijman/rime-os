@@ -124,7 +124,9 @@ in
       default = cfg.enable;
       defaultText = lib.literalExpression "config.rime.kernel.enable";
       description = ''
-        NVIDIA 615.78.08 with the open kernel modules (Turing and newer). Eager module loading is gated on an
+        NVIDIA with the open kernel modules (Turing and newer), at the version of the kernel packages' rimeNvidia:
+        615.78.08 with Rime's kernel (nix/pkgs/kernel/packages.nix), 620.85.02 in the anti-cheat game entry, whose
+        signed kmod fixes it (nix/pkgs/anticheat-kernel/pin.nix). Eager module loading is gated on an
         NVIDIA display controller being present. Pre-Turing cards get no driver, as on bootc; the warning about
         them comes from rimed (`rime doctor`), not from this module.
       '';
