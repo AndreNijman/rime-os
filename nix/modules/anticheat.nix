@@ -54,6 +54,13 @@ let
     alias hid:b0005g*v00000B05p00001ABD hid_xpadneo
   '';
   eacBin = "/usr/local/bin/easyanticheat_eos";
+  # nixpkgs' default initrd modules that Universal Blue's kernel does not build (measured 2026-12-19 with modprobe
+  # --show-depends against the vendor tree: pcips2, a PCI PS/2 controller, CONFIG_SERIO_PCIPS2 is not set; and
+  # xhci_pci_prom21). checks.anticheat-artifacts proves every OTHER requested initrd module is in the initrd.
+  absentInitrdModules = [
+    "pcips2"
+    "xhci_pci_prom21"
+  ];
 
   # The default entry's kernel choices, as the specialisation sees them (rime.kernel.enable is forced off there).
   parent = cfg.parent;
@@ -75,6 +82,22 @@ in
       default = false;
       internal = true;
       description = "True in the anti-cheat specialisation itself (set by this module).";
+    };
+    kernelParams = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = params;
+      internal = true;
+      description = ''
+        The game entry's own command line (Easy Anti-Cheat Linux v2's lockdown, module signature, kexec and IOMMU
+        settings). An option only so checks.anticheat-entry's mutant can take one away.
+      '';
+    };
+    absentInitrdModules = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = absentInitrdModules;
+      readOnly = true;
+      internal = true;
+      description = "Requested initrd modules the vendor kernel does not have (read by checks.anticheat-artifacts).";
     };
     parent = lib.mkOption {
       type = lib.types.attrsOf lib.types.bool;
@@ -113,13 +136,15 @@ in
       rime.kernel.enable = lib.mkForce false;
       rime.kernel.nvidia.enable = lib.mkForce (parent.nvidia or false);
       boot.kernelPackages = lib.mkForce ac.kernelPackages;
-      boot.kernelParams = params;
+      boot.kernelParams = cfg.kernelParams;
       boot.extraModulePackages = lib.optionals (parent.controllers or false) [
         ac.xone
         ac.xpadneo
       ];
       boot.extraModprobeConfig = lib.optionalString (parent.controllers or false) vendorModprobe;
       boot.kernelModules = lib.optional (parent.ntsync or false) "ntsync";
+      # The narrow exception for absentInitrdModules; the artifacts check is its postcondition.
+      boot.initrd.allowMissingModules = true;
 
       # NixOS skips system.requiredKernelConfig for a kernel that carries `features`; check the vendor config here,
       # at evaluation time, as kernel.nix does for Rime's (the committed config is the RPM's, byte for byte).

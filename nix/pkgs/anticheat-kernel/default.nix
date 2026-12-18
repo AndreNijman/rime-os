@@ -121,6 +121,10 @@ let
         # already trusts. An empty file lets the aggregation run; nothing reads it for this kernel (it only feeds
         # nixpkgs' rebuildImage, which is never applied to a vendor image).
         touch $out/lib/modules/${rel}/modules.cer
+        # aggregateModules treats every modules.dep line past modules.order's length as an external module and reads
+        # its <module>.ko.cer. This tree's modules.dep is not in modules.order's order (depmod sorts it), so any
+        # module can land there: every module gets an empty one. The .ko files themselves are not touched.
+        find $out/lib/modules/${rel}/kernel -name '*.ko*' -exec sh -c 'for m; do : > "''${m%.ko*}.ko.cer"; done' sh {} +
         runHook postInstall
       '';
       passthru = {
@@ -202,6 +206,15 @@ let
   # The NVIDIA userspace that matches the vendor kmod (./nvidia.nix), with the vendor kmod as its `open` module.
   nvidia = import ./nvidia.nix { inherit pkgs pin nvidiaKmod; };
 
+  # nixpkgs' kmod is built without OpenSSL, and its `modinfo -F signer` prints nothing for a PKCS#7 module signature
+  # (measured: empty output, exit 0, on these modules). The checker and the tests read signers with this build. The
+  # system's own kmod is not replaced.
+  kmodSigner = pkgs.kmod.overrideAttrs (o: {
+    pname = "kmod-with-openssl";
+    buildInputs = o.buildInputs ++ [ pkgs.openssl ];
+    configureFlags = o.configureFlags ++ [ "--with-openssl" ];
+  });
+
   # linuxPackages for the vendor kernel. Nothing in it may be BUILT against this kernel (there are no headers, and a
   # module Rime compiled would be unsigned and refused under module.sig_enforce=1): the specialisation uses only
   # `kernel`, `rimeNvidia` and the vendor kmods above. A module that tries to build fails on the missing kernel.dev.
@@ -224,6 +237,7 @@ in
     nvidia
     rpms
     pin
+    kmodSigner
     ;
   # `nix build .#rime-anticheat-kernel-config`: the config to commit as ./config after a bump.
   config = stdenvNoCC.mkDerivation {

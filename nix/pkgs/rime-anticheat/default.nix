@@ -5,7 +5,7 @@
   lib,
   stdenvNoCC,
   python3,
-  kmod,
+  pkgs,
   oneshot ? "",
 }:
 
@@ -28,7 +28,7 @@ stdenvNoCC.mkDerivation {
     runHook preInstall
     install -Dm755 rime-anticheat.py $out/bin/rime-anticheat
     substituteInPlace $out/bin/rime-anticheat \
-      --replace-fail '"@modinfo@"' '"${kmod}/bin/modinfo"' \
+      --replace-fail '"@modinfo@"' '"${pkgs.rime.rime-anticheat.kmodSigner}/bin/modinfo"' \
       --replace-fail '"@oneshot@"' ${lib.escapeShellArg (builtins.toJSON oneshot)} \
       --replace-fail '"@pin@"' ${lib.escapeShellArg (builtins.toJSON pinJson)}
     patchShebangs $out/bin/rime-anticheat
