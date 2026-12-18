@@ -214,6 +214,20 @@ run override-admits-1-image "$WF" \
     '"$d/new.m" "$d/new.c" "$d/prev.m" "$d/prev.c" || rc=$?
           if [ "$rc" = 1 ]' \
     'image gate step: …and the override lets it through' WORKFLOW= ./tests/test-check-layer-reuse.sh
+# The override widened to admit Python's own exit 1 as well as 10: the original
+# defect, a crash before run() passing as "recompressed".
+run override-also-admits-1-base "$WF" \
+    '"$d/base.m" "$d/base.c" "$d/core.m" "$d/core.c" || rc=$?
+          if [ "$rc" = 10 ]' \
+    '"$d/base.m" "$d/base.c" "$d/core.m" "$d/core.c" || rc=$?
+          if [ "$rc" = 10 ] || [ "$rc" = 1 ]' \
+    'base gate step: a checker that exits 1 fails WITH the override (1)' WORKFLOW= ./tests/test-check-layer-reuse.sh
+run override-also-admits-1-image "$WF" \
+    '"$d/new.m" "$d/new.c" "$d/prev.m" "$d/prev.c" || rc=$?
+          if [ "$rc" = 10 ]' \
+    '"$d/new.m" "$d/new.c" "$d/prev.m" "$d/prev.c" || rc=$?
+          if [ "$rc" = 10 ] || [ "$rc" = 1 ]' \
+    'image gate step: a checker that exits 1 fails WITH the override (1)' WORKFLOW= ./tests/test-check-layer-reuse.sh
 # A login that never succeeds falls through to an unauthenticated check.
 run gate-login-falls-through "$WF" \
     'pass unchecked"; exit 1; }

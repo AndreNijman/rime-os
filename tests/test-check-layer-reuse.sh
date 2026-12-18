@@ -200,7 +200,12 @@ case "$ref" in *"$NEW_DIGEST") f="$NEW" ;; *) f="$OLD" ;; esac
 SK
 # The login retry backs off 10 s and 20 s; the stub records the wait instead.
 printf '#!/bin/sh\necho "$1" >> "$SLEEPLOG"\n' > "$W/bin/sleep"
-chmod +x "$W/bin/skopeo" "$W/bin/sleep"
+# A stand-in python3 that makes the CHECKER exit with $CHECK_RC when set, so the
+# gate steps can be shown a code the real checker never returns (Python's own
+# exit 1 for a failure before run(), such as a syntax or import error).
+REAL_PY="$(command -v python3)"
+printf '#!/bin/sh\ncase "$CHECK_RC:$*" in ?*:*check-layer-reuse*) exit "$CHECK_RC";; esac\nexec %s "$@"\n' "$REAL_PY" > "$W/bin/python3"
+chmod +x "$W/bin/skopeo" "$W/bin/sleep" "$W/bin/python3"
 NEWD="sha256:$(printf 'a%.0s' {1..64})"
 gate() {   # gate <base|image> <new fixture> <old fixture> <allow> → exit code
     local step="$1" new="$2" old="$3" allow="$4"
@@ -231,7 +236,10 @@ is "image gate step: a list manifest fails WITH the override (2)" "$(gate image 
 is "image gate step: a non-object rootfs fails WITH the override (2)" "$(gate image rootfs prev true)" 2
 # (An unwritable summary cannot reach the checker through the step: the step
 # appends its own heading to the same file first, and fails there.)
+is "image gate step: a checker that exits 1 fails WITH the override (1)" "$(CHECK_RC=1 gate image next prev true)" 1
+grep -q 'Gate overridden' "$W/summary"; is "…and records no override" "$?" 1
 is "base gate step: base over core passes" "$(gate base base core false)" 0
+is "base gate step: a checker that exits 1 fails WITH the override (1)" "$(CHECK_RC=1 gate base base core true)" 1
 is "base gate step: a recompressed core layer fails" "$(gate base base_recomp core false)" 10
 is "base gate step: …and the override lets it through, recorded" "$(gate base base_recomp core true)/$(grep -c 'Gate overridden' "$W/summary")" "0/1"
 # The override is for one cause only. A base MISSING core layers is not built on
