@@ -2,7 +2,8 @@
 
 A second boot entry, "Rime (generation N, game kernel, anti-cheat, …)", that is built to meet what Easy Anti-Cheat
 (EAC) Linux v2 requires. It is the same system as the default entry (same users, desktop, Steam, settings), started on
-a different kernel with a different command line. The default entry, its kernel and its command line do not change.
+a different kernel with a different command line. The default entry's kernel, initrd, modules and command line do not
+change; its GRUB menu gains the one-shot block ("The TPM event log").
 
 On by default when gaming is on (`rime.gaming.enable`, which `rime install steam` sets) and Rime's kernel is in use;
 `rime.anticheat.enable = false` turns it off. Code: `nix/modules/anticheat.nix`, `nix/pkgs/anticheat-kernel`,
@@ -72,8 +73,9 @@ A Rime machine today has Rime's own kernel key enrolled as a MOK (that is how th
 Secure Boot), and not Universal Blue's. So, with Secure Boot on:
 
 - **As a machine is set up today, the game entry does not start**: shim refuses Universal Blue's kernel (case ub-db
-  above). The entry is in the menu all the same, and `rime anticheat boot-once` refuses, writing nothing, until
-  Universal Blue's certificate is in the MOK list or db.
+  above). The entry is in the menu all the same; chosen by hand it ends in shim's refusal (what GRUB shows after
+  that was not observed). `rime anticheat boot-once` refuses, writing nothing, until Universal Blue's certificate is
+  in the MOK list or db.
 - After step 2 below (Universal Blue's certificate enrolled, Rime's still a MOK), the game entry starts and
   `rime anticheat check` fails the MOK line only: Rime's key is not on Epic's list (case ub-mokrime).
 - After step 3 (Rime's key moved to db), both entries start and the MOK line passes (cases test-dbub and ub-dbub).
@@ -164,8 +166,9 @@ Not run: Epic's setup on NixOS, the service starting, a game connecting. See "Wh
 
 ## Size
 
-Measured 2026-12-19 on the laptop-shaped toplevels of `checks.size.measure` (`plain-gaming`, and
-`plain-gaming-no-anticheat`, the same system with `rime.anticheat.enable = false`), by comparing their closures:
+Measured 2026-12-19 at commit 51649cb61 on the laptop-shaped toplevels of `checks.size.measure` (`plain-gaming`, and
+`plain-gaming-no-anticheat`, the same system with `rime.anticheat.enable = false`), by comparing their closures. Since
+then the kernel package runs depmod, which adds 6,234,640 B of module index files to its NAR (754,321,592 B):
 
 | | `plain-gaming-no-anticheat` | `plain-gaming` (with the entry) | the entry adds |
 |---|---|---|---|
@@ -201,8 +204,8 @@ budget does not move.
 
 - The vendor artifacts, read out of the built packages (`checks.anticheat-artifacts`, mutants `image-byte`,
   `kmod-unsigned`, `nvidia-skew`, `rime-initrd` each fail it).
-- The checker's logic against fake machines (`checks.anticheat-checker`, 15 cases; mutants `lockdown-state-only`
-  and `moks-ignored` fail it).
+- The checker's logic against fake machines (`checks.anticheat-checker`: 15 requirement cases and 6 `boot-once` key
+  gate cases; mutants `lockdown-state-only` and `moks-ignored` fail it).
 - In a VM booted directly (`checks.anticheat-entry`): the game entry runs Universal Blue's kernel with lockdown
   `[integrity]`, sig_enforce, kexec disabled, the BPF LSM and an IOMMU, refuses an unsigned module, has no failed
   unit; the default entry has none of the parameters.
@@ -236,7 +239,12 @@ measures every command it runs into PCR 8. In the OVMF lab:
   24 `[` tests (5,336 B) and 20 `set` commands (4,397 B) are the bulk. The 15 events that name a `rime_` variable
   (rime-boot's one-shot and hidden-menu blocks) are 3,556 B, about the size of the overflow with the full dbx.
 
-One real laptop running Rime's default entry had a 61,643-byte log with `kernel_cmdline:` present (read 2026-12-19).
+The one-shot block is in the default entry's menu too. On a start with nothing pending it runs 9 commands that GRUB
+measures, 2,054 B of log (lab, boot 4); 5 of them (1,142 B) repeat the hidden-menu block's search for the ESP and
+could share it.
+
+One real laptop running Rime's default entry (without this block) had a 61,643-byte log with `kernel_cmdline:` present (read 2026-12-19).
+Its ACPI TPM2 table is 52 bytes and carries no log-area length, so the room left is not known either.
 Whether a machine's firmware has room for the game entry's events is therefore not known until it is run there; the
 check reports it either way. Making GRUB's configuration measure fewer commands is the lever, and is not done here.
 
