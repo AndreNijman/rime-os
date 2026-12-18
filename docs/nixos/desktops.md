@@ -1400,6 +1400,63 @@ Size (each release variant's toplevel built before and after this change, its cl
 | plain-kde | 13,471,583,832 | 13,471,721,280 | +134.2 KiB | the palette; the global theme package (130.7 KiB) |
 | plain-cosmic | 13,551,553,624 | 13,551,631,704 | +76.2 KiB | the palette; COSMIC's themes (34.6 KiB, 80 files) and their links in `system-path` (+39.3 KiB); `keyboard_config` |
 
+### 12.18 The keypad at the desktops' lock screens (same branch)
+
+Reported: *"why don't the desktops' lock screens let me use the keypad"*, then: Num Lock was on (its light was lit)
+and the keypad still did not work. Measured in the VM checks, one desktop at a time, with the keypad keys sent as
+`kp_2` ... `kp_0` and Enter on the keypad. There are two causes, and which applies depends on the desktop.
+
+**Plasma and GNOME: the light and the compositor disagree.** Each compositor starts with Num Lock off, whatever the
+keyboard's light shows (KWin: `[Keyboard] NumLock` 2, "leave", which under Wayland is its own initial state, off;
+mutter: `numlock-state` false). Measured in Plasma before the fix: the greeter leaves the light off and the session
+starts off, so the keypad sends `KP_Down`, `KP_Begin`, `KP_Up`, `KP_Insert` for 2, 5, 8, 0, nothing is typed, and the
+keypad password fails at the lock screen. Num Lock switched on at the greeter: the light stays on into the session
+(`/sys/class/leds/input0::numlock/brightness` 1) while KWin's state is off, so the keypad still types nothing and the
+unlock fails. That is the report. One press of Num Lock in the session makes them agree and from then on the keypad
+types 2580 in an app and unlocks the lock screen, so neither lock screen filters keypad digits. GNOME with its own
+default (the check's `numlock` mutant): after the first login the light is off, the keypad sends `KP_Down`,
+`KP_Begin`, `KP_Up`, `KP_Insert`, and the keypad password fails at the lock screen.
+
+Fix: each starts with Num Lock on, as a system default a user overrides in the desktop's own settings. GNOME:
+`org.gnome.desktop.peripherals.keyboard numlock-state=true` in Rime's dconf database (mutter restores it at start
+because `remember-numlock-state` defaults to true, and saves every change to the user's database). Plasma:
+`/etc/xdg/kcminputrc` `[Keyboard] NumLock=0`. The lock screens run inside the same compositor (GNOME Shell's;
+kscreenlocker under KWin), so they share the state. Measured after the fix in both: the light is on after the first
+login and after a login with Num Lock switched on at the greeter, the keypad types 2580 in a GTK 4 field, and 2580
+typed on the keypad unlocks the lock screen; a user who turns it off keeps it off after a re-login.
+
+**COSMIC: not fixed here. The input method turns Num Lock off at the first key.** fcitx5, Rime's input method, runs
+in COSMIC as its Wayland input method and receives every key first; keys it does not use it sends back through a
+virtual keyboard. cosmic-comp 1.11.0 switches the seat's keymap each time keys alternate between the real keyboard
+and that virtual keyboard (`update_virtual_keyboard_keymap`, `src/wayland/handlers/virtual_keyboard.rs`), and the
+switch resets the keyboard state; unlike its handler for an `xkb_config` change, it does not press Num Lock again
+afterwards. Measured: Num Lock on (light on), the keypad types `2` and then `KP_Begin`, `KP_Up`, `KP_Insert`, and the
+light goes out; a letter typed first turns it off the same way; the keypad password fails at the lock screen with the
+light on. With fcitx5 stopped, one Num Lock press and the keypad types 2580, the light stays on, and the keypad
+password unlocks. Rime ships COSMIC's `keyboard_config` default `(numlock_state: BootOn)`
+(`share/cosmic/com.system76.CosmicComp/v1/keyboard_config`), so Num Lock is on when COSMIC starts, but the first key
+typed turns it off. At the first login the light also stays off while Num Lock is on (measured with the patch below:
+light off, the keypad types 2580); from the second login the light is on.
+
+A patch to cosmic-comp that puts the real modifiers' locked bits back after each keymap switch, as a modifier mask
+rather than the Num Lock key press its `xkb_config` handler sends (with an input method, a key press goes to the input
+method and comes back as a second press), was measured in the COSMIC check: the keypad typed 2580 in an app and a
+keypad password unlocked the lock screen after the first login. It is not in this change because of what it costs:
+cosmic-comp then builds from source instead of coming from cache.nixos.org, 13 min 55 s for the build and 12 min 27 s
+for its checks on 4 cores of the build machine (i7-12700H), more on a hosted runner, in every CI run that does not
+already have it cached. The other two ways, an fcitx5 change (global: it would change Rime's own sessions, and fcitx5
+would still forward keys such as Enter and Backspace) and no Wayland input method in COSMIC (removes it there), are
+not taken either. Until then, in COSMIC the keypad types one digit after each Num Lock press, so a password has to
+be typed on the number row.
+
+**Rime's own sessions and the greeter are not changed.** Nothing in Rime sets Num Lock: no `numlock_by_default` in
+Hyprland's configuration, no `numlock` in niri's or labwc's, no `xkb_numlock` in the greeter's sway configuration.
+Measured in the look checks, in Hyprland after Num Lock was switched on at the greeter: Hyprland starts with it off
+and turns the light off (its `input:numlock_by_default` is false), so the light and the keypad agree, and the keypad
+types nothing until Num Lock is pressed. After one press the keypad types 2580 and the light stays on: fcitx5 runs in
+Hyprland too, and Hyprland keeps the lock across its virtual keyboard. Hyprland starting with Num Lock off is left as
+it is here.
+
 ## 13. Settings piece: decisions taken while building
 
 Andre asked for no questions; each call below was made while building rime-shell `nix/settings-app` (ab8ca519) and

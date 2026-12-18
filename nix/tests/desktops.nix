@@ -33,7 +33,8 @@
 #                     - the accent is one colour everywhere: look.nix's (read from the brand palette) equals the
 #                       greeter's Origin mark in the built greeter (rime-ridge-files' shell.qml) and Rime Shell's
 #                       (RimeMark.qml brandAccent, in the rime-shell input this flake is locked to), and Plasma's
-#                       AccentColor is that colour; the cursor equals the one Rime's Hyprland session exports.
+#                       AccentColor is that colour; the cursor equals the one Rime's Hyprland session exports;
+#                     - Num Lock on when GNOME, Plasma and COSMIC start (desktops.md §12.18), each only with its desktop.
 { pkgs, self }:
 let
   lib = pkgs.lib;
@@ -109,6 +110,9 @@ let
       dconfInterface = lib.mapAttrs (_: x: if builtins.isAttrs x then x.value else x)
         (lib.foldl' lib.recursiveUpdate { } (map (db: db.settings."org/gnome/desktop/interface" or { }) c.programs.dconf.profiles.user.databases));
       kdeglobals = c.environment.etc."xdg/kdeglobals".text or null;
+      # Num Lock on at the desktop's start (desktops.md §12.18).
+      kcminputrc = c.environment.etc."xdg/kcminputrc".text or null;
+      cosmicKeyboard = map (p: p.text or null) (lib.filter (p: (p.name or "") == "keyboard_config") c.environment.systemPackages);
       lookPackages = lib.filter (n: lib.elem n [ "rime-plasma-look" "rime-cosmic-theme" ]) (map nameOf c.environment.systemPackages);
       otherDisplayManagers = lib.filter (x: x) [
         c.services.displayManager.gdm.enable

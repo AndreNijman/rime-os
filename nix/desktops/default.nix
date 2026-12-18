@@ -271,6 +271,12 @@ in
                 cursor-theme = look.cursor.theme;
                 cursor-size = lib.gvariant.mkInt32 look.cursor.size;
               };
+              # Num Lock on when GNOME starts (docs/nixos/desktops.md §12.18): mutter starts with it off whatever the
+              # keyboard's light says, so after a greeter that left the light on the keypad moved the cursor and a
+              # password typed on it failed at the lock screen. With remember-numlock-state (GNOME's default, true)
+              # mutter restores numlock-state at start and writes every change to the user's database, so a user who
+              # turns it off keeps it off.
+              settings."org/gnome/desktop/peripherals/keyboard".numlock-state = true;
             }
           ];
         }
@@ -296,6 +302,13 @@ in
         # user's own choice into ~/.config, which wins. Without colour groups this file changes nothing for a KDE app
         # in another session (KColorScheme reads only the colours).
         environment.systemPackages = [ (plasmaLook pkgs) ];
+        # Num Lock on when KWin starts (docs/nixos/desktops.md §12.18): KWin reads [Keyboard] NumLock once at start
+        # (0 on, 1 off, 2 leave; xkb.cpp), and with Plasma's default, 2, it starts with it off whatever the keyboard's
+        # light says. System Settings > Keyboard writes a user's own choice to ~/.config/kcminputrc, which wins.
+        environment.etc."xdg/kcminputrc".text = ''
+          [Keyboard]
+          NumLock=0
+        '';
         environment.etc."xdg/kdeglobals".text = ''
           [General]
           AccentColor=${lib.concatMapStringsSep "," toString look.accentRgb}
@@ -421,6 +434,11 @@ in
           # (nix/integrations/cosmic theme). COSMIC is dark by default already. hiPrio: the builder's accent replaces
           # cosmic-settings' (None); a theme the user picks in COSMIC Settings goes to ~/.config/cosmic and wins.
           (lib.hiPrio (pkgs.rime.rime-cosmic-applet.theme { dark = look.accent; light = look.accentLight; }))
+          # Num Lock on when cosmic-comp starts (docs/nixos/desktops.md §12.18): its keyboard_config defaults to
+          # BootOff (cosmic-comp-config), which starts it off whatever the keyboard's light says. COSMIC Settings >
+          # Keyboard writes a user's own choice to ~/.config/cosmic, which wins. cosmic-settings ships no such file.
+          # Not enough for the keypad: with fcitx5 the first key typed turns Num Lock off again (measured, §12.18).
+          (pkgs.writeTextDir "share/cosmic/com.system76.CosmicComp/v1/keyboard_config" "(numlock_state: BootOn)")
           (lib.hiPrio (pkgs.writeTextDir "share/cosmic/com.system76.CosmicBackground/v1/all" ''
             (
                 output: "all",

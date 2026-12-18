@@ -103,6 +103,13 @@ for name, v in sorted(variants.items()):
     else:
         extra = sorted(set(iface) - {"color-scheme", "gtk-theme"})
         check(extra == [], f"{name}: no GNOME look key without GNOME ({extra})")
+    # Num Lock on at the desktop's start, only where that desktop is (desktops.md §12.18).
+    numlock = v["dconfDefaults"].get("org/gnome/desktop/peripherals/keyboard", {}).get("numlock-state")
+    check(numlock == (True if "gnome" in v["desktops"] else None), f"{name}: GNOME's numlock-state default ({numlock})")
+    want_kcm = "[Keyboard]\nNumLock=0\n" if "kde" in v["desktops"] else None
+    check(v["kcminputrc"] == want_kcm, f"{name}: kcminputrc turns Num Lock on with Plasma only ({v['kcminputrc']!r})")
+    want_cosmic = ["(numlock_state: BootOn)"] if "cosmic" in v["desktops"] else []
+    check(v["cosmicKeyboard"] == want_cosmic, f"{name}: COSMIC's keyboard_config with COSMIC only ({v['cosmicKeyboard']})")
     if "kde" in v["desktops"]:
         check(v["kdeglobals"] == KDEGLOBALS, f"{name}: kdeglobals names Rime's global theme and Rime Blue ({v['kdeglobals']!r})")
     else:
