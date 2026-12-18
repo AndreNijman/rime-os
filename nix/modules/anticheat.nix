@@ -173,8 +173,11 @@ in
         ];
 
       # rime-boot lists this specialisation, with this title (nix/pkgs/rime-boot README "Specialisation entries").
+      # rime-boot-entry-keys: under Secure Boot the entry can start only when one of these certificates (SHA-256 of
+      # the DER) is in the MOK list or db, so rime-boot leaves it out of the menu until one is.
       system.systemBuilderCommands = ''
         echo ${lib.escapeShellArg title} > $out/rime-boot-entry
+        echo ${lib.escapeShellArg "x509-sha256 ${ac.pin.certSha256}"} > $out/rime-boot-entry-keys
       '';
       # `rime update` reads this to keep a live switch from replacing this system with the default entry's while
       # this kernel runs (its NVIDIA module and userspace are a different release from the default entry's).

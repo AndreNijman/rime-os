@@ -52,9 +52,16 @@ private mount namespace when it is not mounted already, and writes only EFI/rime
 an ESP that holds Windows Boot Manager.
 
 `rime-boot oneshot <name>` makes the NEXT start boot the current generation's specialisation <name> once: it sets
-rime_oneshot=<name> in the same EFI/rime/boot.env, and the menu's ONESHOT_BLOCK clears it BEFORE honouring it, so a
-start that does not come up is followed by the default entry with nobody doing anything. No NVRAM write, no boot
-loader change. `rime-boot oneshot --clear` withdraws it.
+rime_oneshot=<name> in the same EFI/rime/boot.env, and the menu's one-shot block clears it BEFORE honouring it, so a
+start that does not come up is followed by the default entry with nobody doing anything. The block also sets GRUB's
+`fallback` to the default entry, so an entry whose kernel shim refuses at that start boots the default entry
+instead of waiting at "Press any key" (measured: nix/probe/ovmf/anticheat-nixos, README). A pending one-shot the
+written menu cannot honour (its entry left out) is cleared by the hook (`install`, when the ESP is mounted) and by
+mark-good, so it never starts later when a menu lists the entry again. No NVRAM write, no boot loader change.
+`rime-boot oneshot --clear` withdraws it.
+
+A specialisation whose toplevel carries rime-boot-entry-keys is listed only when it can start: Secure Boot off, or
+one of the certificates it names in the MOK list (MokListRT) or db.
 
 `rime-boot check` is read-only: it prints (JSON) which generation the menu boots by default and whether that is the
 profile's current generation with every file in place (exit 0), or not (exit 1). Exit 2 = error, 3 = refused.
@@ -67,6 +74,7 @@ import json
 import os
 import re
 import stat
+import struct
 import sys
 import time
 
@@ -102,68 +110,101 @@ PARTUUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9
 # (upstream GRUB) or of $fw_path (Fedora's GRUB, where $cmdpath is empty: measured in OVMF); every command is guarded,
 # so a missing or unwritable flag file leaves the menu shown and prints nothing. The flag is cleared BEFORE the menu
 # is hidden: if GRUB cannot write it, the menu stays.
-HIDE_BLOCK = r"""# The last start went well (rime-boot mark-good set the flag): wait 1 s with the menu hidden; Esc shows it.
-set rime_boot_esp=
+ESP_SEARCH = r"""set rime_boot_esp=
 regexp --set=1:rime_boot_esp '^(\([^)]+\))/' "${cmdpath}"
 if [ -z "${rime_boot_esp}" ]; then
   regexp --set=1:rime_boot_esp '^(\([^)]+\))/' "${fw_path}"
 fi
-if [ -n "${rime_boot_esp}" ]; then
-  if [ -f ${rime_boot_esp}/EFI/rime/boot.env ]; then
-    set rime_boot_ok=
-    load_env --file ${rime_boot_esp}/EFI/rime/boot.env rime_boot_ok
-    if [ "${rime_boot_ok}" = "1" ]; then
+"""
+HIDE_TEST = r"""    if [ "${rime_boot_ok}" = "1" ]; then
       set rime_boot_ok=0
       if save_env --file ${rime_boot_esp}/EFI/rime/boot.env rime_boot_ok; then
         set timeout_style=hidden
         set timeout=1
       fi
     fi
-  fi
-fi
 """
+HIDE_BLOCK = (
+    "# The last start went well (rime-boot mark-good set the flag): wait 1 s with the menu hidden; Esc shows it.\n"
+    + ESP_SEARCH
+    + """if [ -n "${rime_boot_esp}" ]; then
+  if [ -f ${rime_boot_esp}/EFI/rime/boot.env ]; then
+    set rime_boot_ok=
+    load_env --file ${rime_boot_esp}/EFI/rime/boot.env rime_boot_ok
+"""
+    + HIDE_TEST
+    + "  fi\nfi\n"
+)
 # `rime-boot oneshot <name>`: boot the default generation's specialisation <name> at the next start only. The variable
 # is cleared (save_env) BEFORE `default` is changed, and only when the clear was written: a start that fails cannot
 # repeat itself, and an ESP GRUB cannot write boots the default entry. One `if` per listed specialisation of the
-# default generation (no `set default="${...}"` from the file: only an entry this menu lists can be chosen).
-ONESHOT_HEAD = r"""# A one-shot start of another entry of the default generation (rime-boot oneshot): cleared before it is honoured.
-set rime_boot_esp=
-regexp --set=1:rime_boot_esp '^(\([^)]+\))/' "${cmdpath}"
-if [ -z "${rime_boot_esp}" ]; then
-  regexp --set=1:rime_boot_esp '^(\([^)]+\))/' "${fw_path}"
-fi
-if [ -n "${rime_boot_esp}" ]; then
+# default generation (no `set default="${...}"` from the file: only an entry this menu lists can be chosen). Each also
+# sets `fallback` to the default generation's own entry: when the chosen entry fails to load (shim refuses its kernel:
+# a key removed, a dbx or SBAT revocation), GRUB boots the default entry instead of stopping at "Press any key".
+# The block shares HIDE_BLOCK's ESP search and load_env (one each, not two: every GRUB command is measured into
+# PCR 8); a menu without one-shot entries carries HIDE_BLOCK alone, byte for byte as before.
+ONESHOT_HEAD = (
+    "# A one-shot start of another entry of the default generation (rime-boot oneshot): cleared before it is honoured.\n"
+    + ESP_SEARCH
+    + """if [ -n "${rime_boot_esp}" ]; then
   if [ -f ${rime_boot_esp}/EFI/rime/boot.env ]; then
     set rime_oneshot=
-    load_env --file ${rime_boot_esp}/EFI/rime/boot.env rime_oneshot
-    if [ -n "${rime_oneshot}" ]; then
+"""
+)
+ONESHOT_LOAD = "    load_env --file ${rime_boot_esp}/EFI/rime/boot.env rime_oneshot"
+ONESHOT_TEST = """    if [ -n "${rime_oneshot}" ]; then
       set rime_boot_next="${rime_oneshot}"
       set rime_oneshot=
       if save_env --file ${rime_boot_esp}/EFI/rime/boot.env rime_oneshot; then
 """
-ONESHOT_TAIL = """      fi
+ONESHOT_TEST_END = """      fi
     fi
-  fi
-fi
 """
 ONESHOT_VAR = "rime_oneshot"
 # A specialisation is listed only when its toplevel carries this file (its menu title); Rime's own tests define
 # specialisations that are switched to, never booted, and must not cost ESP space.
 VARIANT_MARK = "rime-boot-entry"
+# ... and, when it carries this one, only when it can start: Secure Boot is off, or one of the certificates it names
+# ("x509-sha256 <hex>" per line, the SHA-256 of the DER) is in the MOK list shim hands on (MokListRT) or in db. The
+# rule of a desktop entry's TryExec, for a boot entry: one shim would refuse is not offered.
+VARIANT_KEYS = "rime-boot-entry-keys"
+EFI_GLOBAL = "8be4df61-93ca-11d2-aa0d-00e098032b8c"
+SHIM_GUID = "605dab50-e046-4300-abb6-3dd810dd8b23"
+DB_GUID = "d719b2cb-3d3a-4596-a3bc-dad00e67656f"  # EFI_IMAGE_SECURITY_DATABASE_GUID
+X509_GUID = bytes.fromhex("a159c0a5e494a74a87b5ab155c2bf072")  # EFI_CERT_X509_GUID, on-disk byte order
 VARIANT_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 VARIANT_TITLE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ,.+-]{0,59}$")
 
 
-def oneshot_block(default, gens):
-    """The ONESHOT block for the default generation's listed specialisations, or "" when it has none."""
+def oneshot_line(number, name):
+    """The lines of the one-shot block that choose generation `number`'s entry `name` (what `oneshot` looks for)."""
+    return (f'        if [ "${{rime_boot_next}}" = "{name}" ]; then\n'
+            f'          set default={ENTRY_PREFIX}{number}-{name}\n'
+            f'          set fallback={ENTRY_PREFIX}{number}\n')
+
+
+def oneshot_names(menu):
+    """The names a written menu's one-shot block can start (for its default generation), as a set."""
+    m = re.search(r"^set default=" + re.escape(ENTRY_PREFIX) + r"([0-9]+)$", menu, re.M)
+    if not m:
+        return set()
+    n = m.group(1)
+    return set(re.findall(r'^        if \[ "\$\{rime_boot_next\}" = "([a-z0-9-]+)" \]; then\n'
+                          r"          set default=" + re.escape(ENTRY_PREFIX) + n + r"-\1\n"
+                          r"          set fallback=" + re.escape(ENTRY_PREFIX) + n + r"\n", menu, re.M))
+
+
+def boot_blocks(default, gens, hide):
+    """What follows `set default=`: the one-shot block (with the hide test inside it) when the default generation has
+    listed specialisations, otherwise HIDE_BLOCK alone (when hiding) or nothing."""
     variants = [g for g in gens if g.variant and g.number == default.number]
     if not variants:
-        return ""
-    body = "".join(
-        f'        if [ "${{rime_boot_next}}" = "{g.variant}" ]; then\n          set default={g.entry_id}\n        fi\n'
-        for g in variants
-    )
-    return ONESHOT_HEAD + body + ONESHOT_TAIL
+        return HIDE_BLOCK if hide else ""
+    body = "".join(oneshot_line(default.number, g.variant) + "        fi\n" for g in variants)
+    if hide:
+        return (ONESHOT_HEAD + "    set rime_boot_ok=\n" + ONESHOT_LOAD + " rime_boot_ok\n" + ONESHOT_TEST
+                + body + ONESHOT_TEST_END + HIDE_TEST + "  fi\nfi\n")
+    return ONESHOT_HEAD + ONESHOT_LOAD + "\n" + ONESHOT_TEST + body + ONESHOT_TEST_END + "  fi\nfi\n"
 
 
 # The Secure Boot key entry (README "The way back when Secure Boot refuses the kernel"). These markers and this text
@@ -265,6 +306,8 @@ DEFAULTS = {
     # Hide the menu after a good start (see the module docstring). efivars/devDir/espMountDir: where mark-good looks.
     "hideMenu": True,
     "efivars": "/sys/firmware/efi/efivars",
+    # Where the kernel shows the MOK list shim handed on (MokListRT), read for VARIANT_KEYS.
+    "mokVariables": "/sys/firmware/efi/mok-variables",
     "devDir": "/dev/disk/by-partuuid",
     "espMountDir": "/run/rime-boot/esp",
 }
@@ -447,9 +490,99 @@ class Generation:
         return f"Rime (generation {self.number}, {self.date})"
 
 
-def variants_of(g):
-    """The specialisations of generation g that ask for a menu entry (VARIANT_MARK), by name. A name or title GRUB
-    could misread is refused by name, like an unsafe kernel parameter."""
+def efivar(cfg, name, guid):
+    """The data of an EFI variable (efivarfs puts 4 bytes of attributes first), or None."""
+    try:
+        with open(os.path.join(cfg["efivars"], f"{name}-{guid}"), "rb") as f:
+            return f.read()[4:]
+    except OSError:
+        return None
+
+
+def secure_boot_on(cfg):
+    """True when the firmware enforces Secure Boot (SecureBoot=1, not in setup mode). No variable: not UEFI, off."""
+    sb, setup = efivar(cfg, "SecureBoot", EFI_GLOBAL), efivar(cfg, "SetupMode", EFI_GLOBAL) or b"\0"
+    return sb is not None and sb[:1] == b"\x01" and setup[:1] != b"\x01"
+
+
+def esl_x509_sha256(data):
+    """The SHA-256 (hex) of every X.509 certificate in an EFI_SIGNATURE_LIST sequence."""
+    out, i = set(), 0
+    while i + 28 <= len(data):
+        stype = data[i:i + 16]
+        list_size, header_size, sig_size = struct.unpack_from("<III", data, i + 16)
+        if list_size < 28 or i + list_size > len(data):
+            raise ValueError("damaged EFI signature list")
+        j = i + 28 + header_size
+        while sig_size > 16 and j + sig_size <= i + list_size:
+            if stype == X509_GUID:
+                out.add(hashlib.sha256(data[j + 16:j + sig_size]).hexdigest())
+            j += sig_size
+        i += list_size
+    return out
+
+
+def enrolled_x509(cfg):
+    """SHA-256s of the certificates in MokListRT and db, or None when neither can be read (read once per run: the
+    result is kept in this run's cfg)."""
+    if "_enrolled" in cfg:
+        return cfg["_enrolled"]
+    lists = []
+    try:
+        with open(os.path.join(cfg["mokVariables"], "MokListRT"), "rb") as f:
+            lists.append(f.read())
+    except OSError:
+        mok = efivar(cfg, "MokListRT", SHIM_GUID)
+        if mok is not None:
+            lists.append(mok)
+    db = efivar(cfg, "db", DB_GUID)
+    if db is not None:
+        lists.append(db)
+    out = None
+    if lists:
+        out = set()
+        for data in lists:
+            try:
+                out |= esl_x509_sha256(data)
+            except (ValueError, struct.error):
+                pass
+    cfg["_enrolled"] = out
+    return out
+
+
+def entry_keys(top):
+    """The certificate SHA-256s a specialisation names in VARIANT_KEYS, or None when it names none (no file)."""
+    p = os.path.join(top, VARIANT_KEYS)
+    if not os.path.isfile(p):
+        return None
+    keys = set()
+    for line in read_text(p).splitlines():
+        if not line.strip():
+            continue
+        m = re.match(r"^x509-sha256 ([0-9a-f]{64})$", line.strip())
+        if not m:
+            raise Refusal(f"{p}: {line!r} is not 'x509-sha256 <64 hex digits>'")
+        keys.add(m.group(1))
+    return keys
+
+
+def cannot_start(cfg, top):
+    """Why shim would refuse this specialisation's kernel (a sentence), or None when it can start."""
+    keys = entry_keys(top)
+    if not keys or not secure_boot_on(cfg):
+        return None
+    have = enrolled_x509(cfg)
+    if have is None:
+        return "Secure Boot is on and neither the MOK list nor db can be read"
+    if keys & have:
+        return None
+    return "Secure Boot is on and the certificate its kernel is signed with is in neither the MOK list nor db"
+
+
+def variants_of(g, cfg=None, skipped=None):
+    """The specialisations of generation g that ask for a menu entry (VARIANT_MARK) and can start (VARIANT_KEYS), by
+    name. A name or title GRUB could misread is refused by name, like an unsafe kernel parameter. One that cannot
+    start is left out and, with `skipped`, named there as (name, why)."""
     d = os.path.join(g.toplevel, "specialisation")
     out = []
     if not os.path.isdir(d):
@@ -463,6 +596,12 @@ def variants_of(g):
         if not VARIANT_NAME.match(name) or not VARIANT_TITLE.match(label):
             raise Refusal(f"generation {g.number}: specialisation {name!r} (title {label!r}) has a name or title the "
                           "menu cannot carry (name: a-z, 0-9, -; title: letters, digits, space , . + -)")
+        why = cannot_start(cfg or DEFAULTS, top)
+        if why:
+            if skipped is not None:
+                skipped.append((name, why))
+            log(f"generation {g.number}: {name!r} left out of the menu: {why}")
+            continue
         v = Generation(g.number, g.link, top, variant=name, label=label)
         out.append(v)
     return out
@@ -547,7 +686,7 @@ def plan_generations(cfg, toplevel_arg):
         gens.append(g)
         if n in with_variants:
             # Never mandatory: an ESP too small for a game entry leaves the entry out, it does not refuse the update.
-            gens += variants_of(g)
+            gens += variants_of(g, cfg)
     default = next(g for g in gens if g.number == current and not g.variant)
     return gens, default
 
@@ -733,7 +872,7 @@ def menu_file(layout, gens, default, files, grub_path, host_params, timeout, ven
                 "}",
             ]
     lines.append(f"set default={default.entry_id}")
-    return "\n".join(lines) + "\n" + oneshot_block(default, gens) + (HIDE_BLOCK if hide else "")
+    return "\n".join(lines) + "\n" + boot_blocks(default, gens, hide)
 
 
 def other_entries(custom):
@@ -1046,6 +1185,7 @@ def install(cfg, toplevel_arg):
     if secureboot is None:
         secureboot = place_secureboot_key(cfg, boot, layout, *secureboot_entry_state(grub2))
     write_menus(cfg, boot, grub2, layout, kept, default, files, grub_path, host_params, vendors, secureboot)
+    clear_stale_oneshot(cfg, read_text(os.path.join(grub2, MENU_FILE)), mount=False)
     # Only now remove what nothing names any more.
     collect_garbage(boot, rdir, layout, kept, {files[p] for g in kept for p in [g.kernel] + g.initrds(vendors)})
     try:
@@ -1206,6 +1346,70 @@ def mount_of_device(cfg, dev):
 MOUNT_FAT = None
 
 
+def boot_env_esp(cfg, mount):
+    """(ESP GRUB was loaded from, unmount or None, why-not or None). `mount`: mount it when it is mounted nowhere
+    (rime-boot-good only: MOUNT_FAT)."""
+    uuid = loader_partuuid(cfg)
+    if uuid is None:
+        return None, None, "the boot loader did not say which partition it started from (no LoaderDevicePartUUID)"
+    dev = os.path.join(cfg["devDir"], uuid)
+    if not os.path.exists(dev):
+        return None, None, f"{dev} does not exist"
+    esp = mount_of_device(cfg, dev)
+    if esp is not None:
+        return esp, None, None
+    if not mount:
+        return None, None, f"the ESP {dev} is not mounted read-write"
+    if MOUNT_FAT is None:
+        return None, None, (f"the ESP {dev} is not mounted read-write and `rime-boot` does not mount "
+                            "(rime-boot-good does)")
+    try:
+        return cfg["espMountDir"], MOUNT_FAT(dev, cfg["espMountDir"]), None
+    except OSError as e:
+        return None, None, f"could not mount the ESP {dev}: {e}"
+
+
+def release(unmount, what):
+    """Unmount what MOUNT_FAT mounted; a failure is logged, not raised (the mount is in this process's own mount
+    namespace and goes with it: rime-boot-good)."""
+    if unmount is None:
+        return
+    try:
+        unmount()
+    except OSError as e:
+        log(f"{what}: could not unmount the ESP ({e}); it was mounted in this process's own namespace only")
+
+
+def clear_stale_oneshot(cfg, menu, mount):
+    """Clear rime_oneshot on the ESP when the written menu has no line that would honour it. A one-shot whose entry
+    was left out (no space, Secure Boot cannot start it, the feature switched off) must not wait in the file until a
+    later menu lists the entry again and start it unasked. Returns what happened, for the log, or None."""
+    esp, unmount, why = boot_env_esp(cfg, mount)
+    if esp is None:
+        return None
+    try:
+        if windows_boot_manager(esp):
+            return None
+        try:
+            with open(os.path.join(esp, *GOOD_ENV_REL), "rb") as f:
+                values = parse_envblock(f.read())
+        except OSError:
+            return None
+        name = (values or {}).get(ONESHOT_VAR, "")
+        if not name or name in oneshot_names(menu):
+            return None
+        try:
+            write_env(esp, ONESHOT_VAR, "")
+        except OSError as e:
+            log(f"a pending one-shot start of {name!r} could not be cleared: {e}")
+            return None
+        log(f"cleared the pending one-shot start of {name!r}: the menu does not list it, so it must not start later "
+            "when a menu does")
+        return name
+    finally:
+        release(unmount, "oneshot")
+
+
 def write_flag(esp):
     """Set GOOD_VAR=1 in the ESP's EFI/rime/boot.env. An existing block is rewritten in place (GRUB's save_env writes
     the same 1024 bytes in place), keeping its other variables; a missing or damaged one is replaced whole.
@@ -1240,43 +1444,30 @@ def mark_good(cfg):
     if not cfg.get("hideMenu"):
         log("mark-good: hideMenu is off; nothing to do")
         return 0
-    uuid = loader_partuuid(cfg)
-    if uuid is None:
-        log("mark-good: the boot loader did not say which partition it started from (no LoaderDevicePartUUID): "
-            "the menu stays shown")
-        return 0
-    dev = os.path.join(cfg["devDir"], uuid)
-    if not os.path.exists(dev):
-        log(f"mark-good: {dev} does not exist: the menu stays shown")
-        return 0
-    esp = mount_of_device(cfg, dev)
-    unmount = None
-    if esp is None and MOUNT_FAT is None:
-        log(f"mark-good: the ESP {dev} is not mounted read-write and `rime-boot` does not mount (rime-boot-good "
-            "does): the menu stays shown")
-        return 0
+    esp, unmount, why = boot_env_esp(cfg, mount=True)
     if esp is None:
-        try:
-            unmount = MOUNT_FAT(dev, cfg["espMountDir"])
-            esp = cfg["espMountDir"]
-        except OSError as e:
-            log(f"mark-good: could not mount the ESP {dev}: {e}: the menu stays shown")
-            return 0
+        log(f"mark-good: {why}: the menu stays shown")
+        return 0
     try:
         if windows_boot_manager(esp):
-            log(f"mark-good: the ESP {dev} holds Windows Boot Manager; Rime never writes Windows' ESP: the menu stays "
-                "shown")
+            log(f"mark-good: the ESP {esp} holds Windows Boot Manager; Rime never writes Windows' ESP: the menu "
+                "stays shown")
             return 0
         try:
             what = write_flag(esp)
         except OSError as e:
-            log(f"mark-good: could not write {'/'.join(GOOD_ENV_REL)} on {dev}: {e}: the menu stays shown")
+            log(f"mark-good: could not write {'/'.join(GOOD_ENV_REL)} on {esp}: {e}: the menu stays shown")
             return 0
-        log(f"mark-good: {'/'.join(GOOD_ENV_REL)} on {dev}: {GOOD_VAR}=1 ({what}); the next start hides the menu")
+        log(f"mark-good: {'/'.join(GOOD_ENV_REL)} on {esp}: {GOOD_VAR}=1 ({what}); the next start hides the menu")
+        # The hook cannot mount; a moved machine's ESP is mounted nowhere, so a one-shot its menu left out is
+        # cleared here, at the first good start after it.
+        try:
+            clear_stale_oneshot(cfg, read_text(os.path.join(cfg["bootDir"], "grub2", MENU_FILE)), mount=False)
+        except OSError:
+            pass
         return 0
     finally:
-        if unmount is not None:
-            unmount()
+        release(unmount, "mark-good")
 
 
 # ── oneshot: the next start boots a specialisation of the default generation, once ──
@@ -1290,8 +1481,12 @@ def oneshot(cfg, name):
         current = current_generation_number(cfg)
         if current not in raw:
             raise Refusal(f"the system profile names no generation; nothing was written")
-        names = [v.variant for v in variants_of(Generation(current, *raw[current]))]
+        skipped = []
+        names = [v.variant for v in variants_of(Generation(current, *raw[current]), cfg, skipped)]
         if name not in names:
+            why = dict(skipped).get(name)
+            if why:
+                raise Refusal(f"generation {current}'s {name!r} entry cannot start: {why}; nothing was written")
             raise Refusal(f"generation {current} has no boot entry {name!r} (it has: {', '.join(names) or 'none'}); "
                           "nothing was written")
         # The menu GRUB reads, not the toplevel, decides: an entry left out for space has no line in the one-shot
@@ -1300,32 +1495,20 @@ def oneshot(cfg, name):
             menu = open(os.path.join(cfg["bootDir"], "grub2", MENU_FILE), encoding="utf-8").read()
         except OSError as e:
             raise Refusal(f"the boot menu could not be read ({e}); nothing was written")
-        if f'if [ "${{rime_boot_next}}" = "{name}" ]; then\n          set default=rime-generation-{current}-{name}\n' \
-                not in menu:
-            raise Refusal(f"the boot menu does not list generation {current}'s {name!r} entry (left out, most likely "
-                          f"for space in {cfg['bootDir']}); nothing was written")
-    uuid = loader_partuuid(cfg)
-    if uuid is None:
-        raise Refusal("the boot loader did not say which partition it started from (no LoaderDevicePartUUID), so the "
-                      "ESP GRUB reads is unknown; nothing was written. Choose the entry in the boot menu instead")
-    dev = os.path.join(cfg["devDir"], uuid)
-    if not os.path.exists(dev):
-        raise Refusal(f"{dev} does not exist; nothing was written")
-    esp = mount_of_device(cfg, dev)
-    unmount = None
+        if oneshot_line(current, name) not in menu:
+            raise Refusal(f"the boot menu does not list generation {current}'s {name!r} entry (left out for space in "
+                          f"{cfg['bootDir']}, or written before it could start; `rime-boot install` rewrites it); "
+                          "nothing was written")
+    esp, unmount, why = boot_env_esp(cfg, mount=True)
     if esp is None:
-        if MOUNT_FAT is None:
-            raise Refusal(f"the ESP {dev} is not mounted read-write and `rime-boot` does not mount (rime-boot-good "
-                          "does); nothing was written")
-        unmount = MOUNT_FAT(dev, cfg["espMountDir"])
-        esp = cfg["espMountDir"]
+        raise Refusal(f"{why}, so the ESP GRUB reads cannot be written; nothing was written. Choose the entry in the "
+                      "boot menu instead")
     try:
         if windows_boot_manager(esp):
-            raise Refusal(f"the ESP {dev} holds Windows Boot Manager; Rime never writes Windows' ESP")
+            raise Refusal(f"the ESP {esp} holds Windows Boot Manager; Rime never writes Windows' ESP")
         write_env(esp, ONESHOT_VAR, name or "")
     finally:
-        if unmount is not None:
-            unmount()
+        release(unmount, "oneshot")
     if name is None:
         log(f"oneshot: cleared; the next start boots the default entry")
     else:

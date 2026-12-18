@@ -159,14 +159,31 @@ after that generation, with the id `rime-generation-N-<name>`. It is never the d
 ESP cannot hold its files it is left out before any generation is. Specialisations without the file (the ones Rime's
 tests switch to) are not listed and cost no ESP space.
 
+A specialisation whose toplevel also carries `rime-boot-entry-keys` (lines of `x509-sha256 <hex>`) is listed only
+when it can start: Secure Boot is off, or one of those certificates is in the MOK list shim hands on (`MokListRT`) or
+in db. The game kernel names Universal Blue's certificate, so under Secure Boot without it the menu has no game
+entry, the way a desktop entry with `TryExec` is hidden when its program is missing. The hook reads the lists from
+efivarfs and `/sys/firmware/efi/mok-variables`; `rime anticheat boot-once` re-runs the hook first, so an entry that
+became startable after an enrolment is listed before the one-shot is set.
+
 `rime-boot oneshot <name>` (run by `rime anticheat boot-once` through `rime-boot-good`, which can mount an ESP that is
 mounted nowhere) sets `rime_oneshot=<name>` in `EFI/rime/boot.env` on the ESP GRUB was loaded from. It refuses,
-writing nothing, when the menu it wrote has no one-shot line for that entry (left out for space), so a successful
-`boot-once` is never followed by a silent start of the default entry. The menu reads it
+writing nothing, when the menu it wrote has no one-shot line for that entry (left out for space, or because it cannot
+start), so a successful `boot-once` is never followed by a silent start of the default entry. The menu reads it
 after `set default=`, clears it with `save_env`, and only when that write succeeded sets `default` to the listed entry
-of that name; a name the menu does not list changes nothing. A start that fails is therefore followed by the default
-entry. `rime-boot oneshot --clear` withdraws it. Nothing writes NVRAM, and GRUB's own `next_entry` is not used: it
-lives in the grubenv next to `grub.cfg`, which on a migrated machine is on btrfs, where GRUB cannot write.
+of that name and `fallback` to its generation's default entry; a name the menu does not list changes nothing. A start
+that fails is therefore followed by the default entry, and a kernel shim refuses at that start falls back to the
+default entry without a key press (measured: nix/probe/ovmf/anticheat-nixos, README "Fallback and the stale
+one-shot"). `rime-boot oneshot --clear` withdraws it. Nothing writes NVRAM, and GRUB's own `next_entry` is not used:
+it lives in the grubenv next to `grub.cfg`, which on a migrated machine is on btrfs, where GRUB cannot write.
+
+A pending one-shot the written menu cannot honour (its entry left out, or the feature switched off) is cleared: by
+`install` when the ESP is mounted, and otherwise by `mark-good` at the next good start. It never waits for a later
+menu that lists the entry again.
+
+With an entry listed, the one-shot block and the hidden-menu block share one search for the ESP and one `load_env`
+(GRUB measures every command into PCR 8). A menu with no such entry ends with the hidden-menu block exactly as before
+(boot-hook-unit compares it with main's by SHA-256).
 
 ## Not done here (handover)
 

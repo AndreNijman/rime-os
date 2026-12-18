@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import sys
 import tempfile
 import time
@@ -765,6 +766,20 @@ BOOTC_AWK = r'''
 # sha256 of `rime-secureboot-key block` at rime-os 5861e11f (PR #147): the block text, byte for byte.
 BOOTC_BLOCK_SHA256 = "383086ae74dbd3f849058a976e3f865476c03cd5f3af02c65835fb2cce587f89"
 FAKE_DER = b"\x30\x82\x01\x0a" + bytes(range(256))  # DER SEQUENCE header; the hook only checks the first byte
+MAIN_HIDE_BLOCK_SHA256 = "ac75414b253556f9f089ac46a4fa035368855ea78e140c7407a2a805330e1c78"
+
+
+def esl(*certs):
+    """An EFI_SIGNATURE_LIST of X.509 certificates (one list per certificate), as MokListRT and db hold them."""
+    out = b""
+    for c in certs:
+        sig = bytes(16) + c  # owner GUID, then the DER
+        out += bytes.fromhex("a159c0a5e494a74a87b5ab155c2bf072") + struct.pack("<III", 28 + len(sig), 0, len(sig)) + sig
+    return out
+
+
+UB_DER = b"\x30\x82\x00\x10" + b"universal blue c"  # stands in for the vendor certificate
+OTHER_DER = b"\x30\x82\x00\x10" + b"someone else's c"
 
 
 class SpecialisationTest(unittest.TestCase):
@@ -850,11 +865,31 @@ class SpecialisationTest(unittest.TestCase):
         self.assertIn("load_env --file ${rime_boot_esp}/EFI/rime/boot.env rime_oneshot", blk)
         save = blk.index("if save_env --file ${rime_boot_esp}/EFI/rime/boot.env rime_oneshot; then")
         cleared = blk.index("      set rime_oneshot=\n")
-        honour = blk.index('if [ "${rime_boot_next}" = "anticheat" ]; then\n          set default=rime-generation-1-anticheat')
+        honour = blk.index('if [ "${rime_boot_next}" = "anticheat" ]; then\n          set default=rime-generation-1-anticheat\n'
+                           '          set fallback=rime-generation-1\n')
         self.assertLess(cleared, save)
         self.assertLess(save, honour)
+        # One ESP search and one load_env for the one-shot and the hidden menu together (each GRUB command is
+        # measured into PCR 8), and the hide test is still there.
+        self.assertEqual(blk.count("regexp --set=1:rime_boot_esp"), 2, blk)  # $cmdpath, then $fw_path
+        self.assertEqual(blk.count("load_env "), 1, blk)
+        self.assertIn("load_env --file ${rime_boot_esp}/EFI/rime/boot.env rime_oneshot rime_boot_ok\n", blk)
+        self.assertIn(HOOK.HIDE_TEST, blk)
         self.assertNotIn('set default="${', blk)  # never a value read from the file
         self.assertEqual(blk.count("if "), blk.count("fi\n"))
+
+    def test_a_menu_without_an_entry_carries_the_hide_block_alone_as_before(self):
+        # A machine that has not opted in: no one-shot block, and the hide block byte for byte as main wrote it
+        # (sha256 of main's HIDE_BLOCK at the merge base, c34748b9d).
+        f = self.f
+        t1 = f.generation(1)
+        f.variant(t1, "changed", mark=False)
+        self.assertEqual(f.run("install", t1), 0, f.stderr)
+        menu = f.read("grub2/rime-nixos.cfg")
+        self.assertTrue(menu.endswith("set default=rime-generation-1\n" + HOOK.HIDE_BLOCK), menu)
+        self.assertEqual(hashlib.sha256(HOOK.HIDE_BLOCK.encode()).hexdigest(), MAIN_HIDE_BLOCK_SHA256)
+        self.assertNotIn("rime_oneshot", menu)
+        self.assertNotIn("fallback", menu)
 
     def test_unsafe_title_is_refused_by_name(self):
         f = self.f
@@ -899,9 +934,10 @@ class OneshotTest(unittest.TestCase):
         f = self.f
         menu = os.path.join(f.boot, "grub2", "rime-nixos.cfg")
         text = slurp(menu, "r")
-        start, end = text.index(HOOK.ONESHOT_HEAD), text.index(HOOK.ONESHOT_TAIL) + len(HOOK.ONESHOT_TAIL)
+        line = HOOK.oneshot_line(1, "anticheat") + "        fi\n"
+        self.assertIn(line, text)
         with open(menu, "w") as fh:
-            fh.write(text[:start] + text[end:])
+            fh.write(text.replace(line, ""))
         self.assertEqual(f.run("oneshot", "anticheat"), HOOK.EXIT_REFUSED)
         self.assertIn("the boot menu does not list generation 1's 'anticheat' entry", f.stderr)
         self.assertFalse(os.path.exists(self.env))
@@ -933,6 +969,103 @@ class OneshotTest(unittest.TestCase):
         open(os.path.join(self.esp, "EFI", "Microsoft", "Boot", "bootmgfw.efi"), "wb").close()
         self.assertEqual(f.run("oneshot", "anticheat"), HOOK.EXIT_REFUSED)
         self.assertFalse(os.path.exists(self.env))
+
+    # ── an entry that cannot start is not offered (rime-boot-entry-keys) ──
+
+    def efivar(self, name, guid, data):
+        with open(os.path.join(self.f.cfg["efivars"], f"{name}-{guid}"), "wb") as fh:
+            fh.write(b"\x07\x00\x00\x00" + data)
+
+    def needs_key(self):
+        t1 = os.path.realpath(os.path.join(self.f.cfg["profileDir"], "system-1-link"))
+        v = os.path.realpath(os.path.join(t1, "specialisation", "anticheat"))
+        with open(os.path.join(v, HOOK.VARIANT_KEYS), "w") as fh:
+            fh.write(f"x509-sha256 {hashlib.sha256(UB_DER).hexdigest()}\n")
+
+    def secure_boot(self, on=True):
+        self.efivar("SecureBoot", HOOK.EFI_GLOBAL, b"\x01" if on else b"\x00")
+        self.efivar("SetupMode", HOOK.EFI_GLOBAL, b"\x00")
+
+    def listed(self):
+        return "rime-generation-1-anticheat.conf" in self.f.entries()
+
+    def test_an_entry_shim_would_refuse_is_left_out_under_secure_boot(self):
+        f = self.f
+        self.needs_key()
+        self.secure_boot()
+        mok = os.path.join(f.root, "mok-variables")
+        os.makedirs(mok)
+        f.cfg["mokVariables"] = mok
+        with open(os.path.join(mok, "MokListRT"), "wb") as fh:
+            fh.write(esl(OTHER_DER))
+        self.assertEqual(f.run("install"), 0, f.stderr)
+        self.assertFalse(self.listed())
+        self.assertIn("'anticheat' left out of the menu: Secure Boot is on and the certificate", f.stderr)
+        self.assertNotIn("rime_oneshot", f.read("grub2/rime-nixos.cfg"))
+        self.assertEqual(f.run("oneshot", "anticheat"), HOOK.EXIT_REFUSED)
+        self.assertIn("'anticheat' entry cannot start: Secure Boot is on", f.stderr)
+        self.assertFalse(os.path.exists(self.env))
+        # Enrolled in the MOK list: listed.
+        with open(os.path.join(mok, "MokListRT"), "wb") as fh:
+            fh.write(esl(OTHER_DER, UB_DER))
+        self.assertEqual(f.run("install"), 0, f.stderr)
+        self.assertTrue(self.listed())
+
+    def test_the_key_in_db_counts_and_secure_boot_off_needs_none(self):
+        f = self.f
+        self.needs_key()
+        f.cfg["mokVariables"] = os.path.join(f.root, "none")
+        self.secure_boot()
+        self.assertEqual(f.run("install"), 0, f.stderr)
+        self.assertFalse(self.listed())  # neither list readable: it cannot be shown to start
+        self.assertIn("neither the MOK list nor db can be read", f.stderr)
+        self.efivar("db", HOOK.DB_GUID, esl(UB_DER))
+        self.assertEqual(f.run("install"), 0, f.stderr)
+        self.assertTrue(self.listed())
+        os.unlink(os.path.join(f.cfg["efivars"], f"db-{HOOK.DB_GUID}"))
+        self.secure_boot(on=False)
+        self.assertEqual(f.run("install"), 0, f.stderr)
+        self.assertTrue(self.listed())
+
+    # ── a one-shot the written menu cannot honour is cleared ──
+
+    def test_install_clears_a_one_shot_whose_entry_it_left_out(self):
+        # boot-once, then (before the restart) the entry is left out: here Secure Boot cannot start it. The
+        # variable must not wait for a later menu that lists the entry again.
+        f = self.f
+        self.assertEqual(f.run("oneshot", "anticheat"), 0, f.stderr)
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env))["rime_oneshot"], "anticheat")
+        self.needs_key()
+        self.secure_boot()
+        f.cfg["mokVariables"] = os.path.join(f.root, "none")
+        self.efivar("db", HOOK.DB_GUID, esl(OTHER_DER))
+        self.assertEqual(f.run("install"), 0, f.stderr)
+        self.assertFalse(self.listed())
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env))["rime_oneshot"], "")
+        self.assertIn("cleared the pending one-shot start of 'anticheat'", f.stderr)
+        # ... and a later menu that lists it again does not start it.
+        self.efivar("db", HOOK.DB_GUID, esl(UB_DER))
+        self.assertEqual(f.run("install"), 0, f.stderr)
+        self.assertTrue(self.listed())
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env))["rime_oneshot"], "")
+
+    def test_install_keeps_a_one_shot_the_menu_still_honours(self):
+        f = self.f
+        self.assertEqual(f.run("oneshot", "anticheat"), 0, f.stderr)
+        self.assertEqual(f.run("install"), 0, f.stderr)
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env))["rime_oneshot"], "anticheat")
+        self.assertNotIn("cleared the pending one-shot", f.stderr)
+
+    def test_mark_good_clears_a_one_shot_the_menu_left_out(self):
+        # The hook cannot mount: on a moved machine (ESP mounted nowhere) the next good start clears it.
+        f = self.f
+        self.assertEqual(f.run("oneshot", "anticheat"), 0, f.stderr)
+        menu = os.path.join(f.boot, "grub2", "rime-nixos.cfg")
+        text = slurp(menu, "r")
+        with open(menu, "w") as fh:
+            fh.write(text.replace(HOOK.oneshot_line(1, "anticheat") + "        fi\n", ""))
+        self.assertEqual(f.run("mark-good"), 0, f.stderr)
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), {"rime_boot_ok": "1", "rime_oneshot": ""})
 
     @unittest.skipUnless(os.environ.get("GRUB_EDITENV"), "GRUB_EDITENV not set")
     def test_grub_editenv_reads_it(self):

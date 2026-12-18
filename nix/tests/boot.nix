@@ -31,7 +31,43 @@ let
   '';
 in
 {
-  boot-hook-unit = pkgs.runCommand "rime-boot-hook-unit" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+  boot-hook-unit = pkgs.runCommand "rime-boot-hook-unit"
+    {
+      nativeBuildInputs = [ pkgs.python3 ];
+      # Each mutant is the shipped hook with one line taken out; the unit tests must fail on it (the build of a
+      # mutant succeeds only when they do). `nix build .#checks.x86_64-linux.boot-hook-unit.mutants.<name>`.
+      passthru.mutants = lib.mapAttrs (name: m: pkgs.runCommand "rime-boot-hook-unit-mutant-${name}"
+        { nativeBuildInputs = [ pkgs.python3 ]; } ''
+          cp ${hook}/bin/rime-boot hook.py
+          chmod u+w hook.py
+          python3 -I - <<'PY'
+          a, b = ${builtins.toJSON m.from}, ${builtins.toJSON m.to}
+          s = open("hook.py").read()
+          assert s.count(a) == 1, "the mutant's line is not in the hook"
+          open("hook.py", "w").write(s.replace(a, b))
+          PY
+          if python3 -I ${./boot-hook-test.py} hook.py > log 2>&1; then
+            cat log; echo "mutant ${name} survived: the unit tests passed on it" >&2; exit 1
+          fi
+          grep -E '^(FAIL|ERROR):' log | tee $out
+        '') {
+        # A one-shot whose entry the menu left out stays pending (it would start unasked later).
+        keeps-stale-oneshot = {
+          from = "    clear_stale_oneshot(cfg, read_text(os.path.join(grub2, MENU_FILE)), mount=False)\n";
+          to = "";
+        };
+        # No GRUB fallback: a refused kernel stops at "Press any key".
+        no-fallback = {
+          from = "            f'          set fallback={ENTRY_PREFIX}{number}\\n')";
+          to = "            '')";
+        };
+        # An entry shim would refuse is listed under Secure Boot.
+        lists-unstartable = {
+          from = "        why = cannot_start(cfg or DEFAULTS, top)\n";
+          to = "        why = None\n";
+        };
+      };
+    } ''
     export GRUB_EDITENV=${pkgs.grub2}/bin/grub-editenv
     python3 -I -W error::ResourceWarning ${./boot-hook-test.py} ${hook}/bin/rime-boot > $out 2>&1 \
       || { cat $out; exit 1; }
