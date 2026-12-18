@@ -1,0 +1,236 @@
+# The anti-cheat boot entry's kernel stack (docs/nixos/anticheat.md): Universal Blue's signed OGC kernel, its signed
+# in-tree modules, and the NVIDIA, xone and xpadneo modules Universal Blue built and signed for that kernel, all
+# consumed UNMODIFIED from the RPMs in the pinned OCI layers (./pin.nix). Nothing here compiles, strips, patches or
+# re-signs a kernel image or a module: every derivation that touches them sets dontFixup (no strip, no patchelf, no
+# patchShebangs) and copies files byte for byte; checks.anticheat-artifacts proves each file against the sha256 the
+# vendor RPM's own header records for it.
+#
+# Not callPackage for the kernel: NixOS's boot.kernelPackages calls kernel.override { features, randstructSeed,
+# kernelPatches }, so the kernel is lib.makeOverridable itself and refuses any patch or randstruct seed (a prebuilt,
+# signed image cannot take either).
+{ pkgs }:
+
+let
+  inherit (pkgs) lib stdenvNoCC;
+  pin = import ./pin.nix;
+  fetch = pkgs.callPackage ./fetch.nix { };
+  rel = pin.kernelRelease;
+
+  rpms = {
+    akmods = fetch {
+      name = "ublue-akmods-${rel}-rpms";
+      inherit (pin.akmods) repository layer rpms;
+      outputHash = "sha256-czYILB58qn31GCbr+J7Yq6/47/Okt2CbaEjklmnPSoo=";
+    };
+    nvidia = fetch {
+      name = "ublue-akmods-nvidia-open-${rel}-rpms";
+      inherit (pin.nvidia) repository layer rpms;
+      outputHash = "sha256-rMCOAeHRqTTe8oLMMtHA8CfCxr96k3QpEhlFRR8mW1I=";
+    };
+  };
+  rpm = dir: path: "${dir}/${builtins.baseNameOf path}";
+  rpmNamed =
+    set: prefix:
+    let
+      m = lib.filter (p: lib.hasPrefix prefix (builtins.baseNameOf p)) (builtins.attrNames pin.${set}.rpms);
+    in
+    assert lib.assertMsg (builtins.length m == 1) "anticheat-kernel: ${prefix}* matches ${toString (builtins.length m)} RPMs in pin.nix";
+    rpm rpms.${set} (builtins.head m);
+
+  # The committed vendor config, read at evaluation time (no import-from-derivation); the kernel's build refuses a
+  # config that differs from the one in the RPM, so this can never describe another kernel.
+  configfile = ./config;
+  configLines = lib.splitString "\n" (builtins.readFile configfile);
+  configAttrs = lib.listToAttrs (
+    lib.concatMap (
+      line:
+      let
+        m = lib.match "(CONFIG_[^=]+)=([ym])" line;
+      in
+      lib.optional (m != null) {
+        name = lib.elemAt m 0;
+        value = lib.elemAt m 1;
+      }
+    ) configLines
+  );
+  kconfig =
+    let
+      n = a: "CONFIG_" + a;
+      self = {
+        isSet = a: configAttrs ? ${n a};
+        getValue = a: configAttrs.${n a} or null;
+        isYes = a: self.getValue a == "y";
+        isNo = a: self.getValue a == "n";
+        isModule = a: self.getValue a == "m";
+        isEnabled = a: self.isModule a || self.isYes a;
+        isDisabled = a: !(self.isSet a) || self.isNo a;
+      };
+    in
+    self // configAttrs;
+  configHas = line: lib.elem line configLines;
+
+  unpackRpms = files: ''
+    mkdir -p rpmroot
+    for r in ${lib.escapeShellArgs files}; do
+      (cd rpmroot && rpm2cpio "$r" | cpio -idm --quiet --no-absolute-filenames)
+    done
+  '';
+  nativeBuildInputs = [
+    pkgs.rpm
+    pkgs.cpio
+  ];
+
+  kernel = lib.makeOverridable (
+    {
+      kernelPatches ? [ ],
+      randstructSeed ? "",
+      features ? { },
+      ...
+    }:
+    assert lib.assertMsg (kernelPatches == [ ])
+      "The anti-cheat kernel is Universal Blue's signed image: it cannot take boot.kernelPatches (got ${toString (map (p: p.name or "?") kernelPatches)}).";
+    assert lib.assertMsg (randstructSeed == "")
+      "The anti-cheat kernel is Universal Blue's signed image: it cannot take boot.kernel.randstructSeed.";
+    stdenvNoCC.mkDerivation {
+      pname = "linux-anticheat";
+      inherit (pin) version;
+      inherit nativeBuildInputs;
+      dontUnpack = true;
+      dontConfigure = true;
+      dontBuild = true;
+      # No strip (it would drop the modules' appended signatures), no patchelf, no patchShebangs.
+      dontFixup = true;
+      installPhase = ''
+        runHook preInstall
+        ${unpackRpms [
+          (rpmNamed "akmods" "kernel-core-")
+          (rpmNamed "akmods" "kernel-modules-")
+        ]}
+        m=rpmroot/lib/modules/${rel}
+        cmp ${configfile} "$m/config" || {
+          echo "nix/pkgs/anticheat-kernel/config is not the vendor kernel's config: run nix build .#rime-anticheat-kernel-config and commit it" >&2
+          exit 1
+        }
+        mkdir -p $out/lib/modules
+        cp "$m/vmlinuz" $out/bzImage
+        cp "$m/System.map" "$m/config" $out/
+        rm "$m/vmlinuz" "$m/.vmlinuz.hmac" "$m/System.map" "$m/config"
+        mv "$m" $out/lib/modules/${rel}
+        # nixpkgs' module aggregator (aggregateModules) concatenates the kmodigest certificates that Nix-built kernels
+        # carry (modules.cer). This kernel has none: Universal Blue signed its modules with keys its signed image
+        # already trusts. An empty file lets the aggregation run; nothing reads it for this kernel (it only feeds
+        # nixpkgs' rebuildImage, which is never applied to a vendor image).
+        touch $out/lib/modules/${rel}/modules.cer
+        runHook postInstall
+      '';
+      passthru = {
+        inherit (pin) version;
+        modDirVersion = rel;
+        config = kconfig;
+        inherit configfile;
+        target = "bzImage";
+        kernelPatches = [ ];
+        features = {
+          ia32Emulation = configHas "CONFIG_IA32_EMULATION=y";
+          efiBootStub = configHas "CONFIG_EFI_STUB=y";
+          netfilterRPFilter = configHas "CONFIG_IP6_NF_MATCH_RPFILTER=m" || configHas "CONFIG_IP6_NF_MATCH_RPFILTER=y";
+        }
+        // features;
+        isZen = false;
+        withRust = false;
+        baseVersion = pin.version;
+        kernelOlder = lib.versionOlder pin.version;
+        kernelAtLeast = lib.versionAtLeast pin.version;
+        inherit rpms pin;
+      };
+      meta = {
+        description = "Universal Blue's signed OGC kernel ${rel}, unmodified (the anti-cheat boot entry)";
+        platforms = [ "x86_64-linux" ];
+        sourceProvenance = [ lib.sourceTypes.binaryNativeCode ];
+        license = lib.licenses.gpl2Only;
+      };
+    }
+  ) { };
+
+  # One package per vendor kmod RPM: lib/modules/<release>/extra/... exactly as the RPM ships it, plus the empty
+  # <module>.ko.cer each module needs for aggregateModules' certificate step (see modules.cer above).
+  kmod =
+    pname: set: prefix:
+    stdenvNoCC.mkDerivation {
+      inherit pname;
+      version = rel;
+      inherit nativeBuildInputs;
+      dontUnpack = true;
+      dontConfigure = true;
+      dontBuild = true;
+      dontFixup = true;
+      installPhase = ''
+        runHook preInstall
+        ${unpackRpms [ (rpmNamed set prefix) ]}
+        mkdir -p $out/lib/modules/${rel}
+        mv rpmroot/lib/modules/${rel}/extra $out/lib/modules/${rel}/extra
+        n=0
+        while IFS= read -r -d "" ko; do
+          : > "''${ko%.ko*}.ko.cer"; n=$((n + 1))
+        done < <(find $out -name '*.ko*' ! -name '*.cer' -print0)
+        [ "$n" -gt 0 ] || { echo "${pname}: no module in ${prefix}*" >&2; exit 1; }
+        runHook postInstall
+      '';
+      meta.platforms = [ "x86_64-linux" ];
+    };
+
+  nvidiaKmod = kmod "kmod-nvidia-open-ublue" "nvidia" "kmod-nvidia-";
+  xone = kmod "kmod-xone-ublue" "akmods" "kmod-xone-";
+  xpadneo = kmod "kmod-xpadneo-ublue" "akmods" "kmod-xpadneo-";
+
+  # Universal Blue's signing certificate, the MOK the game entry needs (docs/nixos/anticheat.md "Enrolling").
+  cert = stdenvNoCC.mkDerivation {
+    pname = "ublue-kernel-signing-cert";
+    version = "0.8";
+    inherit nativeBuildInputs;
+    dontUnpack = true;
+    dontFixup = true;
+    installPhase = ''
+      ${unpackRpms [ (rpmNamed "akmods" "ublue-os-akmods-addons-") ]}
+      install -Dm644 rpmroot/etc/pki/akmods/certs/akmods-ublue.der $out/share/rime-anticheat/ub-kernel-signing.der
+      echo "${pin.certSha256}  $out/share/rime-anticheat/ub-kernel-signing.der" | sha256sum -c
+    '';
+  };
+
+  # The NVIDIA userspace that matches the vendor kmod (./nvidia.nix), with the vendor kmod as its `open` module.
+  nvidia = import ./nvidia.nix { inherit pkgs pin nvidiaKmod; };
+
+  # linuxPackages for the vendor kernel. Nothing in it may be BUILT against this kernel (there are no headers, and a
+  # module Rime compiled would be unsigned and refused under module.sig_enforce=1): the specialisation uses only
+  # `kernel`, `rimeNvidia` and the vendor kmods above. A module that tries to build fails on the missing kernel.dev.
+  kernelPackages = (pkgs.linuxPackagesFor kernel).extend (
+    _self: _super: {
+      rimeNvidia = nvidia;
+      anticheatXone = xone;
+      anticheatXpadneo = xpadneo;
+    }
+  );
+in
+{
+  inherit
+    kernel
+    kernelPackages
+    nvidiaKmod
+    xone
+    xpadneo
+    cert
+    nvidia
+    rpms
+    pin
+    ;
+  # `nix build .#rime-anticheat-kernel-config`: the config to commit as ./config after a bump.
+  config = stdenvNoCC.mkDerivation {
+    name = "anticheat-kernel-config";
+    inherit nativeBuildInputs;
+    dontUnpack = true;
+    installPhase = ''
+      ${unpackRpms [ (rpmNamed "akmods" "kernel-core-") ]}
+      cp rpmroot/lib/modules/${rel}/config $out
+    '';
+  };
+}
