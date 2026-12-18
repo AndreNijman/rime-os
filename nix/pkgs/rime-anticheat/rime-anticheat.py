@@ -239,10 +239,13 @@ def check_modules():
     except OSError as e:
         return Result("modules", "every loaded module is signed with a well-known key", None, str(e))
     rel = read("/proc/sys/kernel/osrelease").strip()
-    base = ["-b", root()] if root() else []
+    # On a running system modinfo looks the module up under nixpkgs' kmod module directories
+    # (/run/booted-system/kernel-modules/lib/modules/<uname -r>). Passing -k would make it read /lib/modules/<rel>,
+    # which NixOS does not have, so -k goes only with a fixture root.
+    base = ["-b", root(), "-k", rel] if root() else []
     signers, unsigned = {}, []
     for n in names:
-        r = subprocess.run([MODINFO, *base, "-k", rel, "-F", "signer", n], capture_output=True, text=True)
+        r = subprocess.run([MODINFO, *base, "-F", "signer", n], capture_output=True, text=True)
         s = r.stdout.strip()
         if r.returncode != 0 or not s:
             unsigned.append(n)
