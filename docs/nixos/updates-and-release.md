@@ -705,12 +705,21 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   refuses a commit that does not descend from what the channel offers.
 - **Nothing to release.** `rime-nix-release unchanged` compares the plan with the manifest edge offers (read and
   verified with cosign): the same variant set, each variant's toplevel, the components in its closure, and the
-  catalogue. When every one matches, the release would differ from edge's only in its commit IDs (release
-  2026.12.16.4 carried 0 new paths), so on a release run the legs stop and assemble, publish and the payload are
-  skipped, with a "Nothing to release" summary. Any difference, and any error, is `unchanged=false`: the run
-  releases. The job runs beside the base job, so it adds nothing to a real release's time; a verify builds every leg
-  and prints the decision. A change only the manifest's format would show (a new field of the tool) is released with
-  the next change to a variant.
+  catalogue; and what no closure shows: the manifest's schema, its `cache` block (the workflow's `CACHE_URL`,
+  `RIME_CACHE_PUBKEY` and the upstream cache and key), and the annotation `org.rimeos.release.inputs` that publish
+  writes on the manifest's OCI object (covered by its signature; clients ignore annotations): a digest of the release
+  tool's store path (rime_nix_release.py, the delta tool and every program they run, so the manifest's format) and
+  of `.#rime-bridge-payload`'s (nix/pkgs/rime-bridge/payload.nix and the scripts it wraps). A release published
+  before that annotation existed has none, so the first run after it releases. When every one matches, the release
+  would differ from edge's only in its commit IDs (release 2026.12.16.4 carried 0 new paths), so on a release run the
+  legs stop and assemble, publish and the payload are skipped, with a "Nothing to release" summary. The legs stop ONLY
+  when the job succeeded and answered `true`: any difference and any error is `unchanged=false`, and a failed,
+  cancelled or skipped job (the Nix install, a build, its 12-minute limit) releases too
+  (`check_workflow.unchanged_gate` evaluates the legs' if: for every result, answer and action). The dispatch input
+  `force` releases whatever the check finds, to repair a broken publish, and the summary says so; it needs a new
+  commit, since the same rime-os + rime-shell pair is resumed by publish (`resume_existing`), not published again. A
+  change to the workflow's own publish or payload steps is not compared: release it with `force`. The job runs beside
+  the base job, so it adds nothing to a real release's time; a verify builds every leg and prints the decision.
 - **A re-run finishes or refuses.** When the manifest tag of the commit pair exists, `publish` does not report
   "released" on its face: it verifies the manifest's signature, checks it names this pair and carries every variant
   of the plan, and offers it on the channel if the channel offers an older release and is not halted (a run that

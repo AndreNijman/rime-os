@@ -104,6 +104,10 @@ on:
         description: "release: a deliberate rollback, offered even though its rime-os or rime-shell commit does not descend from what edge offers; first attempt only (a re-run is refused: dispatch again)"
         type: boolean
         default: false
+      force:
+        description: "release: build and publish even when nothing changed (repairs a broken publish; it needs a new commit: the same rime-os + rime-shell pair is resumed, not published again)"
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -279,7 +283,10 @@ jobs:
   # this job succeeded and said `unchanged=true`. Any other answer, a read error included, is false, and a failed,
   # cancelled or skipped job releases too: the run releases as before. So does an older run of this workflow on main
   # that has not finished: it can still publish (a revert merged while the change it reverts builds would otherwise
-  # leave edge on the change). A verify builds every leg and prints the decision.
+  # leave edge on the change). Besides the closure it compares what no closure shows: the manifest's cache block
+  # (CACHE_URL and the keys) and the release tool and the bridge payload's tools (.#rime-bridge-payload), recorded in
+  # an annotation of the manifest. The dispatch input `force` releases whatever it finds (to repair a broken publish),
+  # and the summary says so. A verify builds every leg and prints the decision.
   unchanged:
     name: is there anything to release?
     needs: [changes, variants]
@@ -317,6 +324,7 @@ jobs:
         env:
           SHELL_SHA: ${{ needs.changes.outputs.shell }}
           ACTION: ${{ needs.changes.outputs.action }}
+          FORCE: ${{ inputs.force }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -324,6 +332,9 @@ jobs:
           o=(--override-input rime-shell "github:AndreNijman/rime-shell/$SHELL_SHA")
           nix build "${o[@]}" --out-link "$t/tool" .#rime-nix-release
           nix build "${o[@]}" --out-link "$t/plan" .#rime-release-plan
+          nix eval --raw "${o[@]}" .#rime-bridge-payload.outPath > "$t/payload-tools"
+          forced=()
+          if [ "$FORCE" = true ]; then forced=(--force); fi
           # This workflow's runs on main that are not finished (an older one can still publish). A failed listing
           # leaves no runs.json, which the tool answers with unchanged=false: the run releases.
           if ! for st in requested queued pending waiting in_progress; do
@@ -336,8 +347,14 @@ jobs:
           "$t/tool/bin/rime-nix-release" unchanged --repo "$IMAGE_REPO" \
             --fulcio-root files/system/trust/fulcio-root.pem --signer "$NIX_SIGNER" \
             --plan "$t/plan" --runs "$t/runs.json" --run-id "$GITHUB_RUN_ID" \
-            --channel edge --out "$t/unchanged.txt" 2>&1 | tee "$t/unchanged.log"
+            --cache-url-hint "$CACHE_URL" --cache-pubkey "$RIME_CACHE_PUBKEY" \
+            --upstream "$UPSTREAM_CACHE" --upstream-key "$UPSTREAM_KEY" --payload-tools "$(cat "$t/payload-tools")" \
+            "${forced[@]}" --channel edge --out "$t/unchanged.txt" 2>&1 | tee "$t/unchanged.log"
           cat "$t/unchanged.txt" >> "$GITHUB_OUTPUT"
+          if [ "$FORCE" = true ]; then
+            { echo "### Forced"; echo; echo "The dispatch input force was set: this run releases whatever the check found."
+              echo; } >> "$GITHUB_STEP_SUMMARY"
+          fi
           if grep -qx 'unchanged=true' "$t/unchanged.txt"; then
             if [ "$ACTION" = release ]; then
               echo "::notice title=nothing to release::$(tail -1 "$t/unchanged.log")"
@@ -1060,6 +1077,8 @@ jobs:
           o=(--override-input rime-shell "github:AndreNijman/rime-shell/$SHELL_SHA")
           nix build "${o[@]}" --out-link "$RUNNER_TEMP/tool" .#rime-nix-release
           nix build "${o[@]}" --out-link "$RUNNER_TEMP/plan" .#rime-release-plan
+          # recorded in the manifest's annotation with the tool's own path (`unchanged` compares both)
+          nix eval --raw "${o[@]}" .#rime-bridge-payload.outPath > "$RUNNER_TEMP/payload-tools"
           nix flake metadata --json "${o[@]}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["locks"]["nodes"]["nixpkgs"]["locked"]["rev"])' > "$RUNNER_TEMP/nixpkgs-rev"
 
       - name: Log in to GHCR
@@ -1126,6 +1145,7 @@ jobs:
             --secret-key-file "$t/rime-cache.sec" \
             --upstream "$UPSTREAM_CACHE" --upstream-key "$UPSTREAM_KEY" \
             --public "$CACHE_URL" --cache-pubkey "$RIME_CACHE_PUBKEY" --cache-url-hint "$CACHE_URL" \
+            --payload-tools "$(cat "$t/payload-tools")" \
             --repo "$IMAGE_REPO" --fulcio-root files/system/trust/fulcio-root.pem --signer "$NIX_SIGNER" \
             --rime-os "$OS_SHA" --rime-shell "$SHELL_SHA" --nixpkgs "$(cat "$t/nixpkgs-rev")" \
             --today "$(TZ=Australia/Perth date +%Y.%m.%d)" \

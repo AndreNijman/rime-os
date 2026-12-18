@@ -2044,6 +2044,33 @@ def channel_manifest(reg, channel, fulcio_root, signers, issuer):
 
 # ── the manifest ───────────────────────────────────────────────────────────────────────────────────────────────────
 
+def cache_block(cache_url_hint, cache_keys, upstream=None):
+    """The manifest's `cache`: where clients substitute from, and the keys they trust (build_manifest; `unchanged`
+    compares what edge offers with this, so a new cache URL or key is a release even when no toplevel moved)."""
+    cache = {"url_hint": cache_url_hint, "keys": list(cache_keys)}
+    if upstream is not None:
+        cache["keys"] = list(dict.fromkeys(list(cache_keys) + list(upstream["keys"])))
+        cache["upstream"] = {"url_hint": upstream["url_hint"], "keys": list(upstream["keys"])}
+    return cache
+
+
+# What a release publishes that its closure does not show (`unchanged`): the release tool that wrote the manifest
+# (its store path covers rime_nix_release.py, the delta tool and every program they run) and the bridge payload's
+# tools (the store path of .#rime-bridge-payload: nix/pkgs/rime-bridge/payload.nix and the scripts it wraps). Their
+# digest is an annotation of the manifest's OCI object, which the signature covers; clients ignore annotations.
+INPUTS_ANNOTATION = "org.rimeos.release.inputs"
+
+
+def release_inputs(tool, payload_tools):
+    """The INPUTS_ANNOTATION value: sha256 of the tool's and the payload tools' store paths."""
+    return "sha256:" + sha256_hex(canonical({"tool": tool, "payload_tools": payload_tools or None}))
+
+
+def this_tool():
+    """This program's own file, resolved: in a release job, a path in the store of the built .#rime-nix-release."""
+    return os.path.realpath(os.path.abspath(__file__))
+
+
 def build_manifest(clo, plan, sizes, *, release, previous, issued, source, cache_url_hint, cache_keys,
                    previous_manifest=None, security=(), mass_rebuild=False, upstream=None, deltas=()):
     """deltas: bind_deltas/publish_deltas entries (each with `file`), listed in delta.files.
@@ -2119,10 +2146,7 @@ def build_manifest(clo, plan, sizes, *, release, previous, issued, source, cache
                                    "file_size": e["file_size"], "window_log": e["window_log"]}
                                   for e in sorted(deltas, key=lambda e: idx[e["path"]])]
                 delta["delta_size"] = sum(by[p]["file_size"] if p in by else sizes[p] for p in new)
-    cache = {"url_hint": cache_url_hint, "keys": list(cache_keys)}
-    if upstream is not None:
-        cache["keys"] = list(dict.fromkeys(list(cache_keys) + list(upstream["keys"])))
-        cache["upstream"] = {"url_hint": upstream["url_hint"], "keys": list(upstream["keys"])}
+    cache = cache_block(cache_url_hint, cache_keys, upstream)
     return {
         "schema": 1,
         "kind": "rime-nixos-release",
@@ -2885,6 +2909,7 @@ def cmd_publish(a):
         "org.opencontainers.image.revision": a.rime_os,
         "org.rimeos.rime-shell.ref": a.rime_shell,
         "org.rimeos.product": "nixos",
+        INPUTS_ANNOTATION: release_inputs(this_tool(), getattr(a, "payload_tools", None)),
     })
     # Re-read right before the push: never overwrite a manifest tag.
     if reg.tag_state(tag):
@@ -2917,19 +2942,22 @@ def push_signed(reg, src_dir, tag, digest, test_signing):
         raise Refused(f"{tag} does not name the signed {digest}")
 
 
-def live_channels(reg, a, signers):
+def live_channels(reg, a, signers, annotations=None):
     """(document, {channel: manifest}, {digest: release}) of what the channels offer now: read and VERIFIED, never
-    trusted on its face. (None, {}, {}) before the first release."""
+    trusted on its face. (None, {}, {}) before the first release. `annotations`, a dict, gets {channel: the OCI
+    annotations of its manifest} (covered by the same signature)."""
     cur_doc, offered, entry_releases = None, {}, {}
     with tempfile.TemporaryDirectory() as w:
         if reg.tag_state(CHANNELS_TAG):
             _, data, _, _ = verify_object(reg, CHANNELS_TAG, MEDIA_CHANNELS, a.fulcio_root, signers, a.issuer, w)
             cur_doc = json.loads(data)
             for e in cur_doc.get("channels", []):
-                _, mdata, _, _ = verify_object(reg, e["digest"], MEDIA_RELEASE, a.fulcio_root, signers, a.issuer,
-                                               os.path.join(w, e["channel"]))
+                _, mdata, _, notes = verify_object(reg, e["digest"], MEDIA_RELEASE, a.fulcio_root, signers, a.issuer,
+                                                   os.path.join(w, e["channel"]))
                 offered[e["channel"]] = json.loads(mdata)
                 entry_releases[e["digest"]] = offered[e["channel"]]["release"]
+                if annotations is not None:
+                    annotations[e["channel"]] = dict(notes or {})
     return cur_doc, offered, entry_releases
 
 
@@ -3081,12 +3109,22 @@ def cmd_released(a):
     return 0
 
 
-def unchanged_problem(plan, m):
+def unchanged_problem(plan, m, cache, inputs, notes):
     """None when a release built from `plan` would offer machines exactly what manifest `m` (verified) offers: the
     same variant names, each variant's toplevel the same store path, the same components listed for it, and the same
     catalogue (name, version, output, where it is built). Else the first difference found. A docs- or tests-only
     merge, or a change to a file no closure reads, has none: its release would differ from `m` only in the commit IDs
-    and the release ID. The comparison mirrors build_manifest, which derives those fields from the plan."""
+    and the release ID. The comparison mirrors build_manifest, which derives those fields from the plan.
+    What the closure does not show is compared too: the manifest schema, its `cache` block against `cache`
+    (cache_block of this workflow's CACHE_URL and keys), and `inputs` (release_inputs: this release tool and the
+    payload tools) against `notes`, the annotations of m's verified OCI object. A release published before that
+    annotation existed has none, so the first run after it is a release."""
+    if m.get("schema") != 1:
+        return f"edge's manifest is schema {m.get('schema')!r}; this tool writes 1"
+    if m.get("cache") != cache:
+        return "the cache URL or keys changed"
+    if (notes or {}).get(INPUTS_ANNOTATION) != inputs:
+        return "the release tool or the bridge payload's tools changed (or edge's release does not record them)"
     paths = [e["path"] for e in m["paths"]]
     have, want = sorted(m.get("variants") or {}), sorted(plan.get("variants") or {})
     if not want:
@@ -3125,7 +3163,9 @@ def cmd_unchanged(a):
     """Is there anything to release? `unchanged=true` ONLY when what a.channel offers (read and VERIFIED) is what a
     release of this plan would offer (unchanged_problem): then a new release would ship machines nothing new, and the
     run stops with "nothing to release". Anything else, a read error included, is `unchanged=false`: the run releases,
-    as it would have before this check existed. Writes `unchanged=true|false` to --out (GITHUB_OUTPUT)."""
+    as it would have before this check existed. Writes `unchanged=true|false` to --out (GITHUB_OUTPUT).
+    --force (the dispatch input `force`, to repair a broken publish) answers false whatever the comparison says, and
+    says so."""
     unchanged, why = False, ""
     try:
         older = older_runs_in_flight(load_json(a.runs), a.run_id)
@@ -3133,22 +3173,30 @@ def cmd_unchanged(a):
             raise Refused(f"older run(s) {', '.join(map(str, older))} of this workflow on main are not finished: one "
                           "may still publish what this commit reverts or replaces, so this run releases")
         plan = load_json(a.plan)
+        cache = cache_block(a.cache_url_hint, a.cache_pubkey,
+                            {"url_hint": a.upstream, "keys": a.upstream_key} if a.upstream else None)
+        inputs = release_inputs(this_tool(), a.payload_tools)
         reg = Registry(a.repo, tls_verify=not a.plain_http, cosign=a.cosign)
-        _, offered, _ = live_channels(reg, a, a.signer or [NIX_SIGNER])
+        notes = {}
+        _, offered, _ = live_channels(reg, a, a.signer or [NIX_SIGNER], annotations=notes)
         m = offered.get(a.channel)
         if m is None:
             why = f"{a.channel} offers no release yet"
         else:
-            problem = unchanged_problem(plan, m)
+            problem = unchanged_problem(plan, m, cache, inputs, notes.get(a.channel))
             if problem is None:
                 unchanged, why = True, (f"{a.channel} offers release {m['release']} (rime-os "
                                         f"{(m.get('source') or {}).get('rime_os')}), and every one of its "
-                                        f"{len(m['variants'])} variants' toplevels, their components and the "
-                                        "catalogue are what this commit builds: nothing to release")
+                                        f"{len(m['variants'])} variants' toplevels, their components, the "
+                                        "catalogue, the cache and the release tools are what this commit builds: "
+                                        "nothing to release")
             else:
                 why = f"{problem} (against {a.channel}'s release {m['release']})"
     except Exception as e:  # noqa: BLE001 - every failure to prove "unchanged" means release (fail toward releasing)
         why = f"cannot call it unchanged: {type(e).__name__}: {e}"
+    if getattr(a, "force", False):
+        why = f"forced by the dispatch input force, so this run releases (without it: {why})"
+        unchanged = False
     log(("unchanged: " if unchanged else "changed: ") + why)
     with open(a.out, "a") as f:
         f.write(f"unchanged={'true' if unchanged else 'false'}\n")
@@ -3425,6 +3473,8 @@ def main(argv=None):
     p.add_argument("--public", required=True, help="the cache's public, anonymous URL")
     p.add_argument("--cache-pubkey", action="append", required=True)
     p.add_argument("--cache-url-hint", default="https://cache.rimeos.com")
+    p.add_argument("--payload-tools", help="the store path of .#rime-bridge-payload, recorded (with this tool's) in "
+                                           "the manifest's annotation INPUTS_ANNOTATION for `unchanged`")
     for k in ("rime-os", "rime-shell", "nixpkgs"):
         p.add_argument("--" + k, required=True)
     p.add_argument("--channel", default="edge", choices=CHANNELS)
@@ -3464,6 +3514,12 @@ def main(argv=None):
     p.add_argument("--runs", required=True, help="JSON list: this workflow's runs on main that are not completed")
     p.add_argument("--run-id", required=True, help="this run's ID (github.run_id)")
     p.add_argument("--channel", default="edge", choices=CHANNELS)
+    p.add_argument("--cache-url-hint", required=True, help="publish's --cache-url-hint (the workflow's CACHE_URL)")
+    p.add_argument("--cache-pubkey", action="append", required=True, help="publish's --cache-pubkey")
+    p.add_argument("--upstream", help="publish's --upstream (the GitHub backend's upstream cache)")
+    p.add_argument("--upstream-key", action="append", default=[], help="publish's --upstream-key")
+    p.add_argument("--payload-tools", help="publish's --payload-tools (the store path of .#rime-bridge-payload)")
+    p.add_argument("--force", action="store_true", help="answer false whatever the comparison says (and say so)")
     p.add_argument("--cosign", default=os.environ.get("RIME_COSIGN", "cosign"))
     p.add_argument("--out", required=True)
     p.set_defaults(fn=cmd_unchanged)

@@ -5,6 +5,7 @@ deliberately broken copies and require it to fail). RIME_NEXT_RELEASE_ID points 
 """
 
 import base64
+import contextlib
 import copy
 import hashlib
 import importlib.util
@@ -1812,6 +1813,7 @@ class RegistryFake(unittest.TestCase):
                                   "plain-gaming": {"toplevel": self.top_b, "publishable": True}}, "catalogue": []}
         self.objects = {}   # ref -> (digest, bytes)
         self.signed = set()  # digests with a signature
+        self.notes = {}     # digest -> the OCI object's annotations
         self.pushed = []
         test = self
 
@@ -1834,13 +1836,14 @@ class RegistryFake(unittest.TestCase):
             o = test.objects.get(ref) or next((v for v in test.objects.values() if v[0] == ref), None)
             if o is None or o[0] not in test.signed:
                 raise r.Refused(f"cosign: no signature for {ref}")
-            return o[0], o[1], "signer", None
+            return o[0], o[1], "signer", test.notes.get(o[0], {})
 
         self.packed = {}
 
         def pack(payload, media, out, annotations):
             d = "sha256:" + hashlib.sha256(payload).hexdigest()
             self.packed[out] = (d, payload)
+            self.notes[d] = dict(annotations)
             return d
         self.saved = (r.Registry, r.verify_object, r.pack)
         r.Registry, r.verify_object, r.pack = Reg, verify_object, pack
@@ -1855,10 +1858,12 @@ class RegistryFake(unittest.TestCase):
         r.Registry, r.verify_object, r.pack = self.saved
         self.tmp.cleanup()
 
-    def put(self, ref, obj, signed=True):
+    def put(self, ref, obj, signed=True, notes=None):
         data = r.canonical(obj)
         d = "sha256:" + hashlib.sha256(data).hexdigest()
         self.objects[ref] = (d, data)
+        if notes is not None:
+            self.notes[d] = notes
         if signed:
             self.signed.add(d)
         return d
@@ -2112,20 +2117,29 @@ class NothingToRelease(RegistryFake):
         self.plan["variants"]["plain"]["components"] = {"libraries": [self.lib], "shell": [sp(9, "not-in-closure")]}
         self.plan["catalogue"] = [{"name": "app", "version": "1.0", "out": self.app}]
         self.write_plan()
+        # what publish is told in the workflow, and what `unchanged` is told the same way
+        self.a = argparse_ns(self.a, cache_url_hint="https://cache.rimeos.com", cache_pubkey=[KEY],
+                             upstream="https://cache.nixos.org", upstream_key=["cache.nixos.org-1:" + "A" * 43 + "="],
+                             payload_tools=sp(30, "rime-bridge-payload"), force=False)
+        self.cache = r.cache_block(self.a.cache_url_hint, self.a.cache_pubkey,
+                                   {"url_hint": self.a.upstream, "keys": self.a.upstream_key})
+        self.inputs = r.release_inputs(r.this_tool(), self.a.payload_tools)
 
     def write_plan(self):
         with open(self.a.plan, "w") as f:
             json.dump(self.plan, f)
 
-    def published(self, release="2026.12.14", top_b=None):
+    def published(self, release="2026.12.14", top_b=None, cache=None, inputs=None, schema=1):
         paths = sorted([self.top_a, top_b or self.top_b, self.app, self.lib])
         ix = {p: i for i, p in enumerate(paths)}
-        m = {"release": release, "source": {"rime_os": SHA_A, "rime_shell": SHA_B, "nixpkgs": SHA_N},
+        m = {"schema": schema, "release": release, "source": {"rime_os": SHA_A, "rime_shell": SHA_B, "nixpkgs": SHA_N},
+             "cache": cache or self.cache,
              "paths": [{"path": p, "references": [ix[self.lib]] if p == self.top_a else []} for p in paths],
              "variants": {"plain": {"toplevel": ix[self.top_a], "components": {"libraries": [ix[self.lib]]}},
                           "plain-gaming": {"toplevel": ix[top_b or self.top_b], "components": {}}},
              "catalogue": [{"name": "app", "version": "1.0", "out": ix[self.app], "class": 2}]}
-        self.channels(self.put("sha-edge", m), release)
+        notes = {} if inputs is False else {r.INPUTS_ANNOTATION: inputs or self.inputs}
+        self.channels(self.put("sha-edge", m, notes=notes), release)
         return m
 
     def unchanged(self, reg_error=None, runs=()):
@@ -2198,6 +2212,42 @@ class NothingToRelease(RegistryFake):
     def test_no_release_yet_is_a_release(self):
         self.assertEqual(self.unchanged(), "unchanged=false\n")
 
+    def test_a_new_cache_url_or_key_is_a_release(self):
+        """The cache block clients substitute from is not in any closure: a new CACHE_URL or key must reach them."""
+        self.published(cache=r.cache_block("https://cache.example", self.a.cache_pubkey,
+                                           {"url_hint": self.a.upstream, "keys": self.a.upstream_key}))
+        self.assertEqual(self.unchanged(), "unchanged=false\n")
+        self.published(cache=r.cache_block(self.a.cache_url_hint, ["rime-cache-2:" + "B" * 43 + "="],
+                                           {"url_hint": self.a.upstream, "keys": self.a.upstream_key}))
+        self.assertEqual(self.unchanged(), "unchanged=false\n")
+        self.published(schema=2)
+        self.assertEqual(self.unchanged(), "unchanged=false\n")
+
+    def test_a_new_release_tool_or_payload_tool_is_a_release(self):
+        """The release tool (the manifest it writes) and the bridge payload's tools (nix/pkgs/rime-bridge/payload.nix)
+        are not in any closure either; a release that does not record them (every one before this) is a release."""
+        self.published(inputs=r.release_inputs("/nix/store/" + "x" * 32 + "-rime-nix-release", self.a.payload_tools))
+        self.assertEqual(self.unchanged(), "unchanged=false\n")
+        self.published(inputs=r.release_inputs(r.this_tool(), sp(31, "rime-bridge-payload")))
+        self.assertEqual(self.unchanged(), "unchanged=false\n")
+        self.published(inputs=False)
+        self.assertEqual(self.unchanged(), "unchanged=false\n")
+        self.published()
+        self.assertEqual(self.unchanged(), "unchanged=true\n")
+
+    def test_force_releases_and_says_so(self):
+        self.published()
+        self.a = argparse_ns(self.a, force=True)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(self.unchanged(), "unchanged=false\n")
+        self.assertIn("forced by the dispatch input force", err.getvalue())
+        self.assertIn("nothing to release", err.getvalue())
+
+    def test_publish_records_what_unchanged_compares(self):
+        """The annotation publish writes is the one `unchanged` computes from the same tool and payload tools."""
+        self.assertEqual(r.release_inputs(r.this_tool(), self.a.payload_tools), self.inputs)
+        self.assertNotEqual(r.release_inputs(r.this_tool(), None), self.inputs)
+
     def test_an_unverified_or_unreadable_channel_is_a_release(self):
         m = self.published()
         d = self.put("sha-unsigned", dict(m, release="2026.12.15"), signed=False)
@@ -2206,6 +2256,47 @@ class NothingToRelease(RegistryFake):
         self.published()
         self.assertEqual(self.unchanged(reg_error=r.Refused("cannot read")), "unchanged=false\n")
         self.assertEqual(self.unchanged(reg_error=KeyError("channels")), "unchanged=false\n")
+
+
+class PublishThenUnchanged(RegistryFake):
+    """Round trip: what publish writes (the manifest's cache block, and the annotation recording the release tool and
+    the payload tools) is what `unchanged` reads back, so an unchanged commit after a release finds nothing to release,
+    and a new payload tool does not."""
+
+    def test_a_published_release_is_unchanged_until_its_tools_change(self):
+        base, leg_a, leg_b, plan, n = matrix_case()
+        clo = {"schema": 1, "variants": {**leg_a["variants"], **leg_b["variants"]}, "catalogue_outs": [],
+               "paths": {**leg_a["paths"], **leg_b["paths"]}}
+        art = write_artifact(self.tmp.name, "artifact", clo, set(clo["paths"]), [])
+        with open(self.a.plan, "w") as f:
+            json.dump(plan, f)
+        tools = sp(30, "rime-bridge-payload")
+        a = argparse_ns(self.a, allow_test_variants=False, artifact=art, cache_pubkey=[KEY], backend="s3",
+                        cache="s3://rime-test", secret_key_file=None, upstream=None, upstream_key=[], public=None,
+                        cache_url_hint="https://cache.rimeos.com", release="2026.12.18", next_release_id=None,
+                        today=None, bootc_release_id=None, bootc_revision=None, bootc_shell=None, issued=1,
+                        payload_tools=tools)
+        saved = (r.fill, r.check_public)
+        r.fill = lambda *x, **k: None
+        r.check_public = lambda clo, *x, **k: {p: 5 for p in clo["paths"]}
+        try:
+            self.assertEqual(r.cmd_publish(a), 0)
+        finally:
+            r.fill, r.check_public = saved
+        digest = self.objects[self.TAG][0]
+        self.assertEqual(self.notes[digest][r.INPUTS_ANNOTATION], r.release_inputs(r.this_tool(), tools))
+
+        def unchanged(**k):
+            out = os.path.join(self.tmp.name, "unchanged-out")
+            if os.path.exists(out):
+                os.remove(out)
+            runs = os.path.join(self.tmp.name, "runs.json")
+            json.dump([], open(runs, "w"))
+            r.cmd_unchanged(argparse_ns(a, out=out, runs=runs, run_id="500", force=False, **k))
+            return open(out).read()
+        self.assertEqual(unchanged(), "unchanged=true\n")
+        self.assertEqual(unchanged(payload_tools=sp(31, "rime-bridge-payload")), "unchanged=false\n")
+        self.assertEqual(unchanged(cache_url_hint="https://cache.example"), "unchanged=false\n")
 
 
 class CacheNarUrl(unittest.TestCase):

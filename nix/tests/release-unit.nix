@@ -323,6 +323,16 @@ open(os.environ["OUT"], "w").write(s.replace(os.environ["OLD"], os.environ["NEW"
   mutant "every delta dropped when a release was published meanwhile" \
     '    if d.get("from") != prev["release"]:' '    if d.get("from") != prev["release"]:
         return []'
+  # nothing to release also compares what no closure shows, and force releases
+  mutant "unchanged ignores the cache URL and keys" '    if m.get("cache") != cache:' '    if False:'
+  mutant "unchanged ignores the release tool and the payload tools" \
+    '    if (notes or {}).get(INPUTS_ANNOTATION) != inputs:' '    if False:'
+  mutant "unchanged ignores the manifest schema" '    if m.get("schema") != 1:' '    if False:'
+  mutant "force does not release" '    if getattr(a, "force", False):' '    if False:'
+  mutant "publish records no release inputs" \
+    '        INPUTS_ANNOTATION: release_inputs(this_tool(), getattr(a, "payload_tools", None)),' '        "x": "y",'
+  mutant "publish records the tool but not the payload tools" \
+    'release_inputs(this_tool(), getattr(a, "payload_tools", None))' 'release_inputs(this_tool(), None)'
   mutant "control: the tool unchanged (last)" 'def ' 'def ' survived
   wait
   [ "$nmut" -gt 100 ] || { echo "FAIL: only $nmut tool mutants ran"; exit 1; }
