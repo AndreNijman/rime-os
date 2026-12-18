@@ -69,10 +69,15 @@ let
     self // configAttrs;
   configHas = line: lib.elem line configLines;
 
+  # Through a file, not a pipe: the payload carries 8-9 KiB after its cpio trailer (kernel-core, kernel-modules),
+  # cpio exits at the trailer, and rpm2cpio's last write can then fail ("Error writing archive: Write error",
+  # seen on a hosted run of checks.boot-esp-budget), which pipefail turns into a failed build.
   unpackRpms = files: ''
     mkdir -p rpmroot
     for r in ${lib.escapeShellArgs files}; do
-      (cd rpmroot && rpm2cpio "$r" | cpio -idm --quiet --no-absolute-filenames)
+      rpm2cpio "$r" > payload.cpio
+      (cd rpmroot && cpio -idm --quiet --no-absolute-filenames) < payload.cpio
+      rm payload.cpio
     done
   '';
   nativeBuildInputs = [
