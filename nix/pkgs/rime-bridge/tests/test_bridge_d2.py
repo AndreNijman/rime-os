@@ -108,6 +108,7 @@ def luks_a():
         "esps": [esp("/dev/vda1", "/dev/vda", RIME_ESP, ["BOOT", "fedora"],
                      {"fedora": {"grub_cfg": BOOTUPD_STATIC, "boot_uuid": BOOT_UUID}})],
         "nvram": {"available": True, "boot_current": "0001", "boot_order": ["0001"], "secure_boot": True,
+                  "rime_key": "enrolled",
                   "entries": {"0001": {"label": "Fedora", "path": "\\EFI\\fedora\\shimx64.efi",
                                        "partuuid": RIME_ESP}}},
     }
@@ -153,6 +154,108 @@ class LuksA(unittest.TestCase):
         text = B.report(f, c, r, n, True)
         self.assertIn("/boot: partition /dev/vda2 ext4", text)
         self.assertIn("in LUKS /dev/vda3", text)
+
+
+def esl(*certs, typ=None):
+    """One EFI_SIGNATURE_LIST per certificate (owner GUID zero), as MokListRT and db hold them."""
+    out = b""
+    for c in certs:
+        entry = b"\0" * 16 + c
+        out += (typ or B.CERT_X509) + struct.pack("<III", 28 + len(entry), 0, len(entry)) + entry
+    return out
+
+
+class SecureBootKey(unittest.TestCase):
+    """2026-12-19: a machine with Secure Boot on whose MokListRT held Fedora's CA and a third-party kernel key, and
+    whose db held only Microsoft's: the Rime key was in neither, so NixOS's kernel would be refused after the commit.
+    check reads both lists and refuses such a machine before anything is written."""
+
+    RIME = b"0\x82rime-mok-certificate-der"
+    OTHER = b"0\x82fedora-ca-certificate-der"
+
+    def setUp(self):
+        self.t = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.t)
+        self.efi = os.path.join(self.t, "efivars")
+        self.tab = os.path.join(self.t, "mok-variables")
+        os.mkdir(self.efi)
+        cert = os.path.join(self.t, "rime-mok.der")
+        with open(cert, "wb") as f:
+            f.write(self.RIME)
+        saved = B.EFIVARS, B.MOK_VARIABLES, B.MOK_CERT
+        B.EFIVARS, B.MOK_VARIABLES, B.MOK_CERT = self.efi, self.tab, cert
+        self.addCleanup(lambda: setattr(B, "EFIVARS", saved[0]) or setattr(B, "MOK_VARIABLES", saved[1])
+                        or setattr(B, "MOK_CERT", saved[2]))
+
+    def var(self, name, guid, data, attrs=b"\x06\0\0\0"):
+        with open(os.path.join(self.efi, f"{name}-{guid}"), "wb") as f:
+            f.write(attrs + data)
+
+    def sb(self, on):
+        self.var("SecureBoot", B.EFI_GLOBAL, b"\x01" if on else b"\x00")
+
+    def refused(self):
+        f = luks_a()
+        f["nvram"] = B.nvram_facts()
+        return "secureboot-key-not-enrolled" in names(B.evaluate(f)[1])
+
+    def test_the_measured_machine_is_refused(self):
+        self.sb(True)
+        self.var("MokListRT", B.SHIM_GUID, esl(self.OTHER, b"0\x82third-party-kernel-key"))
+        self.var("db", B.DB_GUID, esl(b"0\x82microsoft-uefi-ca"))
+        self.assertEqual(B.rime_key_state(), "absent")
+        self.assertTrue(self.refused())
+        text = dict(B.evaluate(dict(luks_a(), nvram=B.nvram_facts()))[1])["secureboot-key-not-enrolled"]
+        self.assertIn("mokutil --import", text)
+        self.assertIn("turn Secure Boot off", text)
+
+    def test_the_key_in_moklist_or_db_is_enough(self):
+        self.sb(True)
+        self.var("MokListRT", B.SHIM_GUID, esl(self.OTHER, self.RIME))
+        self.assertEqual(B.rime_key_state(), "enrolled")
+        self.assertFalse(self.refused())
+        os.unlink(os.path.join(self.efi, f"MokListRT-{B.SHIM_GUID}"))
+        self.var("db", B.DB_GUID, esl(self.OTHER, self.RIME))
+        self.assertEqual(B.rime_key_state(), "enrolled")
+        self.assertFalse(self.refused())
+
+    def test_a_list_split_over_numbered_variables_is_read_whole(self):
+        self.sb(True)
+        self.var("MokListRT", B.SHIM_GUID, esl(self.OTHER))
+        self.var("MokListRT1", B.SHIM_GUID, esl(self.RIME))
+        self.assertEqual(B.rime_key_state(), "enrolled")
+
+    def test_the_config_table_comes_first(self):
+        self.sb(True)
+        self.var("MokListRT", B.SHIM_GUID, esl(self.OTHER))
+        os.mkdir(self.tab)
+        with open(os.path.join(self.tab, "MokListRT"), "wb") as f:
+            f.write(esl(self.OTHER, self.RIME))
+        self.assertEqual(B.rime_key_state(), "enrolled")
+
+    def test_what_cannot_be_read_is_refused(self):
+        self.sb(True)
+        self.assertEqual(B.rime_key_state(), "unreadable")     # no list at all
+        self.assertTrue(self.refused())
+        self.var("MokListRT", B.SHIM_GUID, esl(self.RIME)[:-3])   # a list that does not parse
+        self.assertEqual(B.rime_key_state(), "unreadable")
+        self.assertTrue(self.refused())
+        self.var("MokListRT", B.SHIM_GUID, esl(self.RIME))
+        os.unlink(B.MOK_CERT)                                   # the image's own certificate missing
+        self.assertEqual(B.rime_key_state(), "unreadable")
+        self.assertTrue(self.refused())
+
+    def test_a_hash_entry_is_not_the_certificate(self):
+        self.sb(True)
+        self.var("MokListRT", B.SHIM_GUID, esl(hashlib.sha256(self.RIME).digest(), typ=b"\x26\x16\xc4\xc1" + b"\0" * 12))
+        self.assertEqual(B.rime_key_state(), "absent")
+        self.assertTrue(self.refused())
+
+    def test_secure_boot_off_is_not_refused(self):
+        self.sb(False)
+        self.var("MokListRT", B.SHIM_GUID, esl(self.OTHER))
+        self.assertIsNone(B.nvram_facts()["rime_key"])
+        self.assertFalse(self.refused())
 
 
 class BootTable(unittest.TestCase):

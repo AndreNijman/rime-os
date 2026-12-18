@@ -323,6 +323,17 @@ class Refusals(Base):
             self.assertEqual(self.attempt()["result"], "refused", name)
             self.assertNotIn("sudo rime migrate check --explain", self.out, name)
 
+    def test_the_secure_boot_key_refusal_tells_the_user_what_to_run(self):
+        # 2026-12-19: refused before the download, and the user is told the two ways out, both their own
+        self.gate()
+        self.control(refusals=[{"name": "secureboot-key-not-enrolled", "text": "Secure Boot is on"}])
+        self.assertEqual(self.run_move(), self.m.EXIT_REFUSED)
+        self.assertEqual(self.attempt()["result"], "refused")
+        self.assertIn("mokutil --import /usr/share/rime-os/secureboot/rime-mok.der", self.out)
+        self.assertIn("turn Secure Boot off", self.out)
+        self.assertEqual(self.reg.calls, [])
+        self.assertNotIn("start", [c[0] for c in self.bridge_calls()])
+
     def test_a_check_refusal_downloads_nothing(self):
         self.gate()
         self.control(refusals=[{"name": "topology-B", "text": "topology B is not bridged"}],

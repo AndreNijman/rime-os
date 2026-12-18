@@ -756,6 +756,10 @@ def explain_refusal(name):
     if name == "separate-filesystem":
         return ("copy those files onto the main disk (or back them up), unmount it and take it out of /etc/fstab, then "
                 "run the update again; this computer keeps working on this system meanwhile")
+    if name == "secureboot-key-not-enrolled":
+        return ("enrol the Rime OS key yourself (`sudo mokutil --import /usr/share/rime-os/secureboot/rime-mok.der`, "
+                "restart, confirm it in the MOK screen) or turn Secure Boot off, then run the update again; this "
+                "computer keeps working on this system meanwhile")
     if name == "origin-not-published":
         return ("this computer follows a local or digest-pinned image, so the automatic move leaves it alone; move it "
                 "by hand when you are ready (`sudo rime migrate check --explain`)")

@@ -500,6 +500,79 @@ def efivar(name):
         return None
 
 
+# Secure Boot trusts a kernel when shim finds its signer in MokList (published at runtime as MokListRT: a config table
+# under /sys/firmware/efi/mok-variables on current kernels, else the MokListRT, MokListRT1, ... variables) or in the
+# firmware's db. The payload kernel is signed by the Rime MOK (verify_secureboot); a machine whose lists hold neither
+# would commit the move and then refuse to start NixOS (2026-12-19: a machine running a foreign-signed kernel with
+# Secure Boot on and the Rime key in neither list).
+SHIM_GUID = "605dab50-e046-4300-abb6-3dd810dd8b23"
+DB_GUID = "d719b2cb-3d3a-4596-a3bc-dad00e67656f"
+CERT_X509 = bytes.fromhex("a159c0a5e494a74a87b5ab155c2bf072")   # EFI_CERT_X509_GUID as stored (little-endian)
+MOK_VARIABLES = os.environ.get("RIME_MIGRATE_MOK_VARIABLES", "/sys/firmware/efi/mok-variables")
+
+
+def esl_x509(data):
+    """The DER certificates in a sequence of EFI_SIGNATURE_LISTs, or None when it does not parse."""
+    out, i = [], 0
+    while i < len(data):
+        if len(data) - i < 28:
+            return None
+        typ = data[i:i + 16]
+        lsize, hsize, ssize = struct.unpack_from("<III", data, i + 16)
+        body = lsize - 28 - hsize
+        if body < 0 or i + lsize > len(data) or (body and (ssize <= 16 or body % ssize)):
+            return None
+        if typ == CERT_X509:
+            for j in range(i + 28 + hsize, i + lsize, ssize):
+                out.append(bytes(data[j + 16:j + ssize]))
+        i += lsize
+    return out
+
+
+def efivar_of(name, guid):
+    """The variable's data (attributes dropped), None when it does not exist. Any other error raises."""
+    try:
+        with open(os.path.join(EFIVARS, f"{name}-{guid}"), "rb") as f:
+            return f.read()[4:]
+    except FileNotFoundError:
+        return None
+
+
+def mok_list():
+    p = os.path.join(MOK_VARIABLES, "MokListRT")
+    if os.path.exists(p):
+        with open(p, "rb") as f:
+            return f.read()
+    parts = []
+    while True:
+        v = efivar_of("MokListRT" + (str(len(parts)) if parts else ""), SHIM_GUID)
+        if v is None:
+            return b"".join(parts) if parts else None
+        parts.append(v)
+
+
+def rime_key_state(cert_path=None):
+    """'enrolled' (the Rime MOK certificate is in MokListRT or db), 'absent' (a list was read and it is in none), or
+    'unreadable' (no list, a list that does not parse, or the certificate itself cannot be read)."""
+    try:
+        with open(cert_path or MOK_CERT, "rb") as f:
+            cert = f.read()
+        lists = [mok_list(), efivar_of("db", DB_GUID)]
+    except OSError:
+        return "unreadable"
+    read_one = False
+    for data in lists:
+        if data is None:
+            continue
+        certs = esl_x509(data)
+        if certs is None:
+            return "unreadable"
+        read_one = True
+        if cert in certs:
+            return "enrolled"
+    return "absent" if read_one else "unreadable"
+
+
 def nvram_facts():
     if not os.path.isdir(EFIVARS):
         return {"available": False}
@@ -511,6 +584,7 @@ def nvram_facts():
     out["boot_order"] = ["%04X" % struct.unpack_from("<H", order, i)[0] for i in range(0, len(order) - 1, 2)]
     sb = efivar("SecureBoot")
     out["secure_boot"] = bool(sb[0]) if sb else None
+    out["rime_key"] = rime_key_state() if out["secure_boot"] else None
     for fn in sorted(os.listdir(EFIVARS)):
         m = re.fullmatch(r"Boot([0-9A-F]{4})-" + EFI_GLOBAL, fn)
         if m:
@@ -1427,6 +1501,13 @@ def evaluate(facts, backup=None):
     if root.get("luks") and facts.get("keymap", "us") != "us":
         refusals.append(("luks-keymap", f"LUKS with the console keymap {facts.get('keymap')}: not proven to unlock "
                          "under NixOS yet (D2)"))
+    nv = facts.get("nvram") or {}
+    if nv.get("secure_boot") is True and nv.get("rime_key") != "enrolled":
+        refusals.append(("secureboot-key-not-enrolled", "Secure Boot is on and the Rime OS signing key "
+                         f"({MOK_CERT}) is not trusted by this computer (MokListRT and db: {nv.get('rime_key')}): its "
+                         "firmware would refuse to start Rime OS on NixOS. Enrol the key yourself (`sudo mokutil "
+                         f"--import {MOK_CERT}`, restart and confirm it in the blue MOK screen) or turn Secure Boot off, "
+                         "then check again"))
     if not (facts.get("signer") or {}).get("renamed_known"):
         refusals.append(("renamed-signer", "this system never took the release that knows the renamed signer "
                          f"{RENAMED_SIGNER} ({(facts.get('signer') or {}).get('evidence')}); update bootc first"))

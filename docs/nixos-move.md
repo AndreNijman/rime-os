@@ -72,6 +72,20 @@ so `check --payload` and `start` refuse it as `payload-without-move-units`,
 naming each unit missing from the payload's `preview.tar`, before anything is
 written.
 
+With Secure Boot on, shim starts a kernel only when its signer is in MokList
+(MokListRT at runtime) or in the firmware's db, and NixOS's kernel is signed by
+the Rime key (`/usr/share/rime-os/secureboot/rime-mok.der`). `check` reads both
+lists (shim's `mok-variables` table when the kernel has one, else `MokListRT`,
+`MokListRT1`, ...; db from efivarfs) and refuses as
+`secureboot-key-not-enrolled`, before any write, when the key is in neither or
+a list cannot be read. A machine that boots Rime's own kernel under Secure Boot
+already trusts the key; the refusal is for one running a kernel signed by
+someone else (measured on 2026-12-19: MokListRT held Fedora's CA and a
+third-party kernel key, db only Microsoft's). The fix is the user's own:
+`sudo mokutil --import /usr/share/rime-os/secureboot/rime-mok.der`, restart and
+confirm in the MOK screen, or Secure Boot off in the firmware. Nothing in Rime
+enrols a key.
+
 `check` also refuses, by name and before any write, every disk layout the
 matrix does not cover: a root btrfs on LVM (`root-lvm`), md RAID
 (`root-md-raid`), bcache (`root-bcache`), a loop device (`root-loop`) or any

@@ -14,6 +14,22 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PROG = os.path.join(HERE, "..", "..", "files", "system", "libexec", "rime-migrate")
 
 MUTANTS = [
+    # 2026-12-19: Secure Boot on and the Rime key trusted by neither MokListRT nor db is refused before any write
+    ("Secure Boot key refusal removed",
+     "    if nv.get(\"secure_boot\") is True and nv.get(\"rime_key\") != \"enrolled\":\n",
+     "    if False:\n"),
+    ("an unreadable key list is trusted",
+     "nv.get(\"rime_key\") != \"enrolled\":",
+     "nv.get(\"rime_key\") == \"absent\":"),
+    ("db not read",
+     "        lists = [mok_list(), efivar_of(\"db\", DB_GUID)]\n",
+     "        lists = [mok_list(), None]\n"),
+    ("numbered MokListRT continuations ignored",
+     "        v = efivar_of(\"MokListRT\" + (str(len(parts)) if parts else \"\"), SHIM_GUID)\n",
+     "        v = None if parts else efivar_of(\"MokListRT\", SHIM_GUID)\n"),
+    ("the config table ignored",
+     "    if os.path.exists(p):\n        with open(p, \"rb\") as f:\n            return f.read()\n",
+     ""),
     ("way back from recover waits for the timers",
      "return cmd_undo(argparse.Namespace(yes=True, back=True, from_recover=True))",
      "return cmd_undo(argparse.Namespace(yes=True, back=True))"),
