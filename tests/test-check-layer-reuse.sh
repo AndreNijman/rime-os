@@ -14,7 +14,7 @@
 # ─────────────────────────────────────────────────────────────────────────────
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
-CHECK=files/scripts/check-layer-reuse
+CHECK="${CHECK:-files/scripts/check-layer-reuse}"   # CHECK=<file> runs the cases against a mutant
 
 pass=0; fail=0
 is() {   # is <name> <got> <want>
@@ -69,15 +69,15 @@ img core a:1:100 b:2:200
 img base a:1:100 b:2:200 z:6:60
 is "base = every core layer + its own: passes" "$(run --require-all base core)" 0
 img base_short a:1:100 z:6:60
-is "base missing a core layer is refused" "$(run --require-all base_short core)" 1
+is "base missing a core layer is refused, as not built on core (3)" "$(run --require-all base_short core)" 3
 grep -q "::error::the parent's layer sha256:$(printf 'b%.0s' {1..64}) is not in the new image" "$W/out"
 is "…naming the missing core layer" "$?" 0
 img base_recomp a:1:100 b:3:200 z:6:60
-is "base with a core layer recompressed is refused" "$(run --require-all base_recomp core)" 1
+is "base with a core layer recompressed is refused (1)" "$(run --require-all base_recomp core)" 1
 grep -q '::error::layer 1 has the content of a published layer' "$W/out"
 is "…naming the recompressed layer" "$?" 0
 img base_none z:6:60
-is "base sharing nothing with core is refused" "$(run --require-all base_none core)" 1
+is "base sharing nothing with core is refused, as not built on core (3)" "$(run --require-all base_none core)" 3
 # An empty overlap under --require-all always also means every core layer is
 # missing, so that rule fails too; the empty-overlap rule is asserted by its
 # own message, which only it prints.
@@ -156,7 +156,10 @@ cmd="$1"; shift; cfg=0; fmt=0; ref=""
 for a in "$@"; do
     case "$a" in --config) cfg=1 ;; --format) fmt=1 ;; docker://*) ref="$a" ;; esac
 done
-[ "$cmd" = login ] && exit 0
+if [ "$cmd" = login ]; then   # writes the auth file it is given, as skopeo does
+    while [ $# -gt 0 ]; do [ "$1" = --authfile ] && { echo '{"auths":{}}' > "$2"; }; shift; done
+    exit 0
+fi
 [ "$fmt" = 1 ] && { echo "sha256:$(printf 'f%.0s' {1..64})"; exit 0; }
 case "$ref" in *"$NEW_DIGEST") f="$NEW" ;; *) f="$OLD" ;; esac
 [ "$cfg" = 1 ] && cat "$f.c" || cat "$f.m"
@@ -172,6 +175,7 @@ gate() {   # gate <base|image> <new fixture> <old fixture> <allow> → exit code
     if grep -q '\${{' "$W/$step.sh"; then echo "unresolved-expression"; return; fi
     ( export PATH="$W/bin:$PATH" RUNNER_TEMP="$W/rt" GITHUB_STEP_SUMMARY="$W/summary" \
              IMAGE=registry.test/r REGISTRY=registry.test GHCR_USER=u GHCR_TOKEN=t GITHUB_ACTOR=someone \
+             GITHUB_RUN_ATTEMPT="${ATTEMPT:-1}" GITHUB_TRIGGERING_ACTOR="${TRIGGERING:-someone}" \
              ALLOW_LAYER_DIGEST_CHANGE="$allow" NEW="$W/$new" OLD="$W/$old" \
              NEW_DIGEST="$NEWD"
       mkdir -p "$RUNNER_TEMP"
@@ -187,6 +191,19 @@ is "image gate step: unusable input fails even with the override" "$(gate image 
 is "base gate step: base over core passes" "$(gate base base core false)" 0
 is "base gate step: a recompressed core layer fails" "$(gate base base_recomp core false)" 1
 is "base gate step: …and the override lets it through, recorded" "$(gate base base_recomp core true)/$(grep -c 'Gate overridden' "$W/summary")" "0/1"
+# The override is for one cause only. A base MISSING core layers is not built on
+# the core it names; no compressor change produces that, so nothing lets it by.
+is "base gate step: a base missing a core layer fails WITH the override (3)" "$(gate base base_short core true)" 3
+grep -q 'Gate overridden' "$W/summary"; is "…and records no override" "$?" 1
+is "base gate step: a base sharing nothing with core fails WITH the override (3)" "$(gate base base_none core true)" 3
+grep -q "attempt 1 started by someone" "$W/out"; is "the override names who dispatched and who started the attempt" "$?" 0
+ATTEMPT=2 TRIGGERING=someone-else
+is "a re-run with the override still on passes the recompressed base" "$(gate base base_recomp core true)" 0
+grep -q 'Re-run attempt 2 with `allow_layer_digest_change` still on' "$W/summary"; is "…and says so in the run summary" "$?" 0
+grep -q '::warning::RE-RUN attempt 2' "$W/out"; is "…and as its own warning" "$?" 0
+grep -q 'started by someone-else' "$W/out"; is "…naming who started the re-run" "$?" 0
+unset ATTEMPT TRIGGERING
+[ -e "$W/rt/gate-auth.json" ]; is "the gate removes its credentials file when it ends" "$?" 1
 grep -q -- '--creds' "$W/base.run" "$W/image.run"; is "the gate steps keep the token off skopeo's command line" "$?" 1
 
 echo

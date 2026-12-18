@@ -24,8 +24,17 @@ tier must inherit ALL of its parent's layers: base over core). Without it a
 NEW that shares no content with OLD only warns, because a rechunk plan reset or
 a core rebuild that touched every package legitimately does that.
 
-Exit 0 when the rule holds, 1 when it is broken, 2 on unusable input.
-tests/test-check-layer-reuse.sh.
+Exit codes, kept apart because they mean different things to the workflow:
+
+    0  the rule holds
+    1  published content under a NEW blob (recompressed), and nothing worse
+    2  unusable input
+    3  --require-all: a parent layer is missing, or nothing is shared at all;
+       the new image is not built on the parent it names
+
+Only 1 can be produced by a legitimate change of compressor, so 1 is the only
+code build-image.yml's allow_layer_digest_change override may let through. 3
+wins over 1 when both apply. tests/test-check-layer-reuse.sh.
 """
 import json
 import sys
@@ -123,10 +132,10 @@ def main(argv):
     for diff_id in missing:
         print(f"::error::the parent's layer {diff_id} is not in the new image: "
               f"a tier must inherit every layer of the tier it is built FROM")
-        rc = 1
+        rc = 3
     if require_all and not reused:
         print("::error::no layer is shared with the parent; --require-all cannot pass on an empty overlap")
-        rc = 1
+        rc = 3
     if not reused and not require_all:
         print("::warning::the new image shares no content with the reference; "
               "every layer is a download (expected only after a rechunk plan reset)")

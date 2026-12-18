@@ -418,9 +418,14 @@ On consecutive main releases this holds for 120-122 of 129 layers.
 
 The gate fails closed. The one way past it is the dispatch input
 `allow_layer_digest_change`. It defaults to false and is false on every push and
-schedule. It overrides only a broken rule (exit 1), never unusable input
-(exit 2). The run prints it as a warning and writes it into the run summary,
-together with the account that dispatched it.
+schedule. It lets through only exit 1, published content under a new blob,
+which is the one thing a compressor change produces. It never lets through
+unusable input (exit 2), or a base missing core layers (exit 3): that base is
+not built on the core it names, and no compressor change can cause it. The run
+prints the override as a warning and writes it into the run summary, with the
+account that dispatched the run and the one that started the attempt. A re-run
+keeps the original dispatch's inputs, so a re-run with the override still on
+is flagged on its own line.
 
 **When it is legitimate:** the runner's podman, containers/image or zstd changed
 on purpose (a new runner image, a pinned podman upgrade), and the same content
