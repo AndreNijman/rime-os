@@ -26,6 +26,19 @@ env:
 permissions:
   contents: read
 
+# A push to a pull request makes the run for its previous head worthless: the
+# required status is read for the new head only. On 2026-12-15 a PR was pushed
+# again while its previous run was still going (runs 49661506986 and
+# 49663419623), and both held hosted runners, which the Nix workflow's ~90 jobs
+# already queue for (jobs here waited up to 5.7 min for one). So a newer push
+# cancels the older run of
+# the SAME pull request, and nothing else: a push to the integration branch or
+# a dispatch gets a group of its own run, so every landing there is still
+# checked by a run that finishes.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('pr-validation-pr-{0}', github.event.pull_request.number) || format('pr-validation-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # ── why there are eighteen jobs and not six ──────────────────────────────
   #
@@ -86,7 +99,7 @@ jobs:
       rechunk: ${{ steps.paths.outputs.rechunk }}
     steps:
       - name: Checkout history
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
@@ -301,6 +314,14 @@ jobs:
           # (several minutes); only a change to the rechunker selects it. The
           # rules file and its unit suite ride the engine selector above.
           grep -Eq '^(rechunk/|tests/test-rechunk-e2e\.sh)' <<<"$files" && rechunk=true
+          # This file and the composite actions its jobs use can change what
+          # ANY job runs: a step moved between shards, a cache key, an install.
+          # The `.github/workflows/` rule above selects only `engine`, so a
+          # change to a job's own definition skipped that job and passed on a
+          # result nobody had produced. Either selects every job.
+          if grep -Eq '^(\.github/workflows/pr-validation\.yml|\.github/actions/)' <<<"$files"; then
+            rust=true; installer=true; engine=true; android=true; rechunk=true
+          fi
 
           # The fail-towards-running rule, applied.
           if [ -z "${base:-}" ] || [ -z "${head:-}" ]; then
@@ -318,7 +339,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Only Ubuntu's own apt sources (a third-party source's 403 fails apt-get update)
+        uses: ./.github/actions/apt-ubuntu-only
 
       # These checks are cheap enough to run over the complete tree. That avoids
       # path-filter blind spots when an included or copied file changes.
@@ -1213,7 +1236,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # windows-installer/ is Windows-targeted code in a repository that is
       # developed, built and tested entirely on Linux, so every one of its unit
@@ -1236,7 +1259,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # §14's cross-file constants. The daemon, the CLI and the unit all have to
       # agree about the socket names, the store root, the protocol version and
@@ -1284,13 +1307,27 @@ jobs:
     defaults:
       run:
         working-directory: rimed
+    # Measured on run 49644880196: restoring this cache (3.3 GB, all of it
+    # rimed/target) took 97 s, most of it debug info no assertion reads and
+    # incremental state a fresh checkout cannot reuse. Line tables keep every
+    # file:line a panic or a backtrace prints; incremental compilation only
+    # ever pays off on the machine that made it. Both jobs that share the
+    # cache set the same two, or neither could reuse the other's artifacts.
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Only Ubuntu's own apt sources (a third-party source's 403 fails apt-get update)
+        uses: ./.github/actions/apt-ubuntu-only
 
       - name: Toolchain
+        id: toolchain
         if: ${{ !cancelled() }}
-        run: rustup component add clippy
+        run: |
+          rustup component add clippy
+          echo "rustc=$(rustc -V | tr -c 'A-Za-z0-9.\n' '-')" >> "$GITHUB_OUTPUT"
 
       # bubblewrap is not on the GitHub runner, and six assertions in
       # rime/tests/mcp_sidecar_live.rs depend on it: they confine a real MCP
@@ -1326,15 +1363,20 @@ jobs:
             || { echo "FATAL: bwrap cannot create a user namespace on this runner"; exit 1; }
           echo "bwrap can create a user namespace"
 
+      # The key names the compiler as well as the lock file. It used to name
+      # only Cargo.lock, so after the runner image moved to a newer rustc every
+      # run restored an exact hit full of artifacts that rustc no longer
+      # accepts, rebuilt them all, and saved nothing (an exact hit is never
+      # saved again) until Cargo.lock happened to change.
       - name: Cache Cargo
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             rimed/target
-          key: cargo-${{ runner.os }}-${{ hashFiles('rimed/Cargo.lock') }}
-          restore-keys: cargo-${{ runner.os }}-
+          key: cargo-v2-${{ runner.os }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('rimed/Cargo.lock') }}
+          restore-keys: cargo-v2-${{ runner.os }}-${{ steps.toolchain.outputs.rustc }}-
 
       - name: Clippy
         if: ${{ !cancelled() }}
@@ -1408,6 +1450,96 @@ jobs:
               echo "::error::a_non_local_caller_is_refused_a_grant_before_polkit_is_asked did not run; has it been renamed?"
               exit 1
           }
+
+  # ── Rust validation, split in two ─────────────────────────────────────────
+  #
+  # Measured on run 49644880196, `rust` was the second-longest job (9.6 min)
+  # and the pole whenever the greeter shard was not: 3.9 min of clippy, the CLI
+  # and `cargo test`, then 3.6 min of forty-odd shell suites that drive the
+  # built `rime`, one after another. The suites read nothing `cargo test`
+  # built: the only binaries they name under target/ are `rime` and
+  # `rime-aid` (grep over every tests/ script these steps run), each built by
+  # the step that runs it or by the CLI build below, and `rimed`, which the
+  # UI boost step builds itself. None runs inside the login session the Tests
+  # step makes. So they run here, beside it, on the same cache and the same
+  # build settings, after re-establishing the two things they inherited from
+  # the top of `rust`: bubblewrap with the userns knob cleared, and a `rime`
+  # built from this commit rather than whatever the restored cache holds.
+  #
+  # This job only RESTORES the cache: `rust` is the one that saves it, so the
+  # two never race to write one key with different contents.
+  rust-suites:
+    name: Rust validation — CLI suites
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: rimed
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Only Ubuntu's own apt sources (a third-party source's 403 fails apt-get update)
+        uses: ./.github/actions/apt-ubuntu-only
+
+      - name: Toolchain
+        id: toolchain
+        if: ${{ !cancelled() }}
+        run: echo "rustc=$(rustc -V | tr -c 'A-Za-z0-9.\n' '-')" >> "$GITHUB_OUTPUT"
+
+      # bubblewrap is not on the GitHub runner, and six assertions in
+      # rime/tests/mcp_sidecar_live.rs depend on it: they confine a real MCP
+      # server and then check that the confinement actually holds — no network
+      # where none was asked for, no reach into the agent's HOME, no inherited
+      # variables, the broker socket opened only on request. Without bwrap each
+      # one fails on `rime mcp run: this MCP server cannot be confined`.
+      #
+      # Installed rather than skipped, deliberately. The alternative pattern in
+      # this repository is to skip when a tool is missing, and that is right for
+      # a suite needing a compositor or a GPU — but these six are the assertions
+      # that the sandbox IS a sandbox, and a security boundary that quietly does
+      # not get checked in CI is the one you least want quiet. This file already
+      # records four occasions where something skipped and the workflow passed.
+      - name: Sandbox tooling the confinement assertions need
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap
+          command -v bwrap
+          bwrap --version
+          # Ubuntu 24.04 ships kernel.apparmor_restrict_unprivileged_userns=1,
+          # which denies an unprivileged user namespace — so bwrap installs
+          # fine and then fails with "setting up uid map: Permission denied"
+          # and "loopback: Failed RTM_NEWADDR". The runner is ephemeral and
+          # unshared, so relaxing it here affects nothing else.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # Proven, not assumed: a sandbox that cannot start must fail HERE,
+          # naming the reason, rather than three steps later as five confusing
+          # assertion failures about MCP servers.
+          bwrap --dev-bind / / --unshare-net --unshare-user true \
+            || { echo "FATAL: bwrap cannot create a user namespace on this runner"; exit 1; }
+          echo "bwrap can create a user namespace"
+
+      - name: Restore the Cargo cache `rust` saves
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rimed/target
+          key: cargo-v2-${{ runner.os }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('rimed/Cargo.lock') }}
+          restore-keys: cargo-v2-${{ runner.os }}-${{ steps.toolchain.outputs.rustc }}-
+
+      # The restored target/ holds a `rime` from whichever commit saved the
+      # cache; the suites below that run target/debug/rime without building it
+      # must find this commit's.
+      - name: Build the rime CLI the suites drive
+        if: ${{ !cancelled() }}
+        run: cargo build --locked -p rime
 
       # §10's blueprint suite drives the COMPILED binary, so it belongs here
       # rather than in the `engine` job: this is where the toolchain and the
@@ -2307,7 +2439,7 @@ jobs:
 
       - name: Chaos diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: chaos-bundles
           path: ${{ runner.temp }}/chaos-bundles.tar.gz
@@ -2321,7 +2453,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Only Ubuntu's own apt sources (a third-party source's 403 fails apt-get update)
+        uses: ./.github/actions/apt-ubuntu-only
 
       # Every unencrypted whole-disk install partitions and formats the target
       # itself now (installer/rime-install: install_plain_disk), and the engine
@@ -2353,7 +2487,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Only Ubuntu's own apt sources (a third-party source's 403 fails apt-get update)
+        uses: ./.github/actions/apt-ubuntu-only
 
       # The keyboard/locale/timezone half. Kept as its own step so a failure
       # names which half broke rather than being buried in the big suite.
@@ -2459,7 +2595,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Only Ubuntu's own apt sources (a third-party source's 403 fails apt-get update)
+        uses: ./.github/actions/apt-ubuntu-only
 
       # The keyboard/locale/timezone half. Kept as its own step so a failure
       # names which half broke rather than being buried in the big suite.
@@ -2517,7 +2655,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Only Ubuntu's own apt sources (a third-party source's 403 fails apt-get update)
+        uses: ./.github/actions/apt-ubuntu-only
 
       # Runs the shipped /usr/libexec/rime-pkg itself: argument classification,
       # the local-.rpm validation refusals, the package-name guard that keeps an
@@ -2802,7 +2942,7 @@ jobs:
 
       - name: Keep the vmlab bundle
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: vmlab-bundles
           path: ${{ runner.temp }}/vmlab
@@ -2858,7 +2998,7 @@ jobs:
 
       - name: Keep the browserlab bundle
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: browserlab-bundles
           path: ${{ runner.temp }}/browserlab
@@ -2948,7 +3088,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # ── the knob the monolithic job used to clear once, for everything ────
       #
@@ -3327,7 +3467,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Only Ubuntu's own apt sources (a third-party source's 403 fails apt-get update)
+        uses: ./.github/actions/apt-ubuntu-only
 
       # ── the knob the monolithic job used to clear once, for everything ────
       #
@@ -3561,66 +3703,6 @@ jobs:
           grep -qE '^keyring-session-start: [0-9]+ passed, 0 failed, 0 skipped$' <<<"$out" \
             || { echo "::error::keyring-session-start (oo7) must pass with nothing skipped"; exit 1; }
 
-      # The login keyring survives apps reading it. On Fedora 45, as a normal
-      # user, a real gnome-keyring-daemon on a private bus: the packages are
-      # built by the SAME recipe Containerfile.base runs (build-rpms.sh, at the
-      # NVR and sha256 pinned there). First the mutant: Fedora's stock daemon
-      # must die under the reads (stops at the first death; locally 9 of 10
-      # died within 5,000 reads). Then the rebuilt pair is installed and 10
-      # daemons x 5,000 reads must all survive, every read answered.
-      # exit 97 = dnf could not install the test's packages: a WARNING that the
-      # race did not run, as above. Anything else that fails is red, the build
-      # of the patched packages included.
-      - name: Run keyring property-read race (Fedora 45, stock vs rebuilt)
-        if: ${{ !cancelled() }}
-        timeout-minutes: 40
-        run: |
-          rc=0
-          # build-rpms.sh follows the gnome-keyring Fedora 45 ships now, exactly
-          # as the image's builder follows core's: patched (stock must die,
-          # rebuilt must survive), or upstream (Fedora's own build must survive;
-          # a warning says the carried patch can be dropped).
-          out="$(docker run --rm -v "$PWD":/w:ro -w /w fedora:45 bash -c '
-                dnf -y install --setopt=install_weak_deps=False --setopt=retries=5 \
-                    gnome-keyring dbus-daemon systemd procps-ng util-linux shadow-utils \
-                    rpm-build git-core curl "dnf5-command(builddep)" "dnf5-command(download)" \
-                    >/dev/null 2>&1 || exit 97
-                useradd -m rimetest || exit 98
-                echo "stock: $(rpm -q gnome-keyring)"
-                files/system/src/gnome-keyring/build-rpms.sh /tmp/rime-gk || exit 94
-                MODE=; NVR=; . /tmp/rime-gk/result
-                if [ "$MODE" = upstream ]; then
-                    echo "upstream: $NVR already contains the fix"
-                    dnf -y --nogpgcheck --disable-repo="*" install /tmp/rime-gk/*.rpm >/dev/null || exit 93
-                    echo "rebuilt: none, Fedora $(rpm -q gnome-keyring gnome-keyring-pam | paste -sd " ")"
-                    exec runuser -u rimetest -- env RIME_KEYRING_RACE=1 RIME_KEYRING_RACE_EXPECT=survive \
-                        RIME_KEYRING_RACE_MARKER=0 ./tests/test-rime-keyring-property-read.sh
-                fi
-                runuser -u rimetest -- env RIME_KEYRING_RACE=1 RIME_KEYRING_RACE_EXPECT=die \
-                    ./tests/test-rime-keyring-property-read.sh > /tmp/stock.out 2>&1
-                cat /tmp/stock.out
-                grep -qE "^keyring-property-read: [0-9]+ passed, 0 failed, 0 skipped$" /tmp/stock.out || exit 95
-                dnf -y --nogpgcheck --disable-repo="*" install /tmp/rime-gk/*.rpm >/dev/null || exit 93
-                echo "rebuilt: $(rpm -q gnome-keyring gnome-keyring-pam | paste -sd " ")"
-                runuser -u rimetest -- env RIME_KEYRING_RACE=1 RIME_KEYRING_RACE_EXPECT=survive \
-                    ./tests/test-rime-keyring-property-read.sh' 2>&1)" || rc=$?
-          printf '%s\n' "$out"
-          case "$rc" in
-              97) echo "::warning::could not install the race's packages in the container; the keyring property-read race did not run"; exit 0 ;;
-              98) echo "::error::could not create the throwaway user in the container"; exit 1 ;;
-              95) echo "::error::the STOCK gnome-keyring survived the reads although the patch still applies: the race is not being measured"; exit 1 ;;
-              94) echo "::error::build-rpms.sh stopped (its FATAL line above says why: the patch no longer applies, or Fedora's source could not be verified)"; exit 1 ;;
-              93) echo "::error::could not install the gnome-keyring packages build-rpms.sh made"; exit 1 ;;
-              0) ;;
-              *) echo "::error::the keyring property-read race exited $rc"; exit 1 ;;
-          esac
-          grep -E '^upstream: ' <<<"$out" >/dev/null \
-            && echo "::warning::Fedora's gnome-keyring already contains the property-read fix: files/system/src/gnome-keyring/ can be dropped"
-          # Only the rebuilt run's summary counts: the stock run printed one too.
-          sed -n '/^rebuilt: /,$p' <<<"$out" \
-            | grep -E '^keyring-property-read: [0-9]+ passed, 0 failed, 0 skipped$' >/dev/null \
-            || { echo "::error::keyring-property-read (rebuilt) must pass with nothing skipped"; exit 1; }
-
       # rime-secrets-start's choices that one machine cannot show with real
       # daemons: the configured provider, the fallback, the systemd and direct
       # starts of oo7 (and the direct start when systemd fails), a name owned
@@ -3774,6 +3856,81 @@ jobs:
         if: ${{ !cancelled() }}
         run: ./tests/test-rime-safe-graphics.sh
 
+  # The keyring property-read race, out of `engine-greeter`, where it was 319 s
+  # of that shard's 11.1 min (run 49644880196) and made it the PR's longest
+  # job. It needs nothing the greeter shard sets up: it runs whole inside a
+  # Fedora 45 container from the checkout alone, so it moves unchanged, and
+  # the greeter shard keeps every other step in its original order.
+  engine-keyring-race:
+    name: Package engine — keyring property-read race
+    needs: changes
+    if: needs.changes.outputs.engine == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+
+      # The login keyring survives apps reading it. On Fedora 45, as a normal
+      # user, a real gnome-keyring-daemon on a private bus: the packages are
+      # built by the SAME recipe Containerfile.base runs (build-rpms.sh, at the
+      # NVR and sha256 pinned there). First the mutant: Fedora's stock daemon
+      # must die under the reads (stops at the first death; locally 9 of 10
+      # died within 5,000 reads). Then the rebuilt pair is installed and 10
+      # daemons x 5,000 reads must all survive, every read answered.
+      # exit 97 = dnf could not install the test's packages: a WARNING that the
+      # race did not run, as above. Anything else that fails is red, the build
+      # of the patched packages included.
+      - name: Run keyring property-read race (Fedora 45, stock vs rebuilt)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 40
+        run: |
+          rc=0
+          # build-rpms.sh follows the gnome-keyring Fedora 45 ships now, exactly
+          # as the image's builder follows core's: patched (stock must die,
+          # rebuilt must survive), or upstream (Fedora's own build must survive;
+          # a warning says the carried patch can be dropped).
+          out="$(docker run --rm -v "$PWD":/w:ro -w /w fedora:45 bash -c '
+                dnf -y install --setopt=install_weak_deps=False --setopt=retries=5 \
+                    gnome-keyring dbus-daemon systemd procps-ng util-linux shadow-utils \
+                    rpm-build git-core curl "dnf5-command(builddep)" "dnf5-command(download)" \
+                    >/dev/null 2>&1 || exit 97
+                useradd -m rimetest || exit 98
+                echo "stock: $(rpm -q gnome-keyring)"
+                files/system/src/gnome-keyring/build-rpms.sh /tmp/rime-gk || exit 94
+                MODE=; NVR=; . /tmp/rime-gk/result
+                if [ "$MODE" = upstream ]; then
+                    echo "upstream: $NVR already contains the fix"
+                    dnf -y --nogpgcheck --disable-repo="*" install /tmp/rime-gk/*.rpm >/dev/null || exit 93
+                    echo "rebuilt: none, Fedora $(rpm -q gnome-keyring gnome-keyring-pam | paste -sd " ")"
+                    exec runuser -u rimetest -- env RIME_KEYRING_RACE=1 RIME_KEYRING_RACE_EXPECT=survive \
+                        RIME_KEYRING_RACE_MARKER=0 ./tests/test-rime-keyring-property-read.sh
+                fi
+                runuser -u rimetest -- env RIME_KEYRING_RACE=1 RIME_KEYRING_RACE_EXPECT=die \
+                    ./tests/test-rime-keyring-property-read.sh > /tmp/stock.out 2>&1
+                cat /tmp/stock.out
+                grep -qE "^keyring-property-read: [0-9]+ passed, 0 failed, 0 skipped$" /tmp/stock.out || exit 95
+                dnf -y --nogpgcheck --disable-repo="*" install /tmp/rime-gk/*.rpm >/dev/null || exit 93
+                echo "rebuilt: $(rpm -q gnome-keyring gnome-keyring-pam | paste -sd " ")"
+                runuser -u rimetest -- env RIME_KEYRING_RACE=1 RIME_KEYRING_RACE_EXPECT=survive \
+                    ./tests/test-rime-keyring-property-read.sh' 2>&1)" || rc=$?
+          printf '%s\n' "$out"
+          case "$rc" in
+              97) echo "::warning::could not install the race's packages in the container; the keyring property-read race did not run"; exit 0 ;;
+              98) echo "::error::could not create the throwaway user in the container"; exit 1 ;;
+              95) echo "::error::the STOCK gnome-keyring survived the reads although the patch still applies: the race is not being measured"; exit 1 ;;
+              94) echo "::error::build-rpms.sh stopped (its FATAL line above says why: the patch no longer applies, or Fedora's source could not be verified)"; exit 1 ;;
+              93) echo "::error::could not install the gnome-keyring packages build-rpms.sh made"; exit 1 ;;
+              0) ;;
+              *) echo "::error::the keyring property-read race exited $rc"; exit 1 ;;
+          esac
+          grep -E '^upstream: ' <<<"$out" >/dev/null \
+            && echo "::warning::Fedora's gnome-keyring already contains the property-read fix: files/system/src/gnome-keyring/ can be dropped"
+          # Only the rebuilt run's summary counts: the stock run printed one too.
+          sed -n '/^rebuilt: /,$p' <<<"$out" \
+            | grep -E '^keyring-property-read: [0-9]+ passed, 0 failed, 0 skipped$' >/dev/null \
+            || { echo "::error::keyring-property-read (rebuilt) must pass with nothing skipped"; exit 1; }
+
   engine-greeter-a11y:
     name: Package engine — greeter accessibility
     needs: changes
@@ -3781,7 +3938,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # ── the knob the monolithic job used to clear once, for everything ────
       #
@@ -4008,7 +4165,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Only Ubuntu's own apt sources (a third-party source's 403 fails apt-get update)
+        uses: ./.github/actions/apt-ubuntu-only
 
       # ── the knob the monolithic job used to clear once, for everything ────
       #
@@ -4490,7 +4649,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Only Ubuntu's own apt sources (a third-party source's 403 fails apt-get update)
+        uses: ./.github/actions/apt-ubuntu-only
 
       # End-to-end, against a real daemon on an isolated socket: that the
       # daemon resolves the asking session from the connection's PEER
@@ -4648,7 +4809,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Only Ubuntu's own apt sources (a third-party source's 403 fails apt-get update)
+        uses: ./.github/actions/apt-ubuntu-only
 
       # ── the knob the monolithic job used to clear once, for everything ────
       #
@@ -4744,7 +4907,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Only Ubuntu's own apt sources (a third-party source's 403 fails apt-get update)
+        uses: ./.github/actions/apt-ubuntu-only
 
       # ── the knob the monolithic job used to clear once, for everything ────
       #
@@ -5029,7 +5194,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Only Ubuntu's own apt sources (a third-party source's 403 fails apt-get update)
+        uses: ./.github/actions/apt-ubuntu-only
 
       # ── the knob the monolithic job used to clear once, for everything ────
       #
@@ -5300,7 +5467,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Only Ubuntu's own apt sources (a third-party source's 403 fails apt-get update)
+        uses: ./.github/actions/apt-ubuntu-only
+
       - name: Free disk space
         uses: ./.github/actions/free-disk-space
         with:
@@ -5322,20 +5492,20 @@ jobs:
         working-directory: android
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # 21, not the runner's default and not the newest. AGP refuses anything
       # above 21, and this laptop's `/usr/bin/java` is OpenJDK 27-ea — which is
       # exactly why the local build sets JAVA_HOME explicitly and why CI pins it
       # here rather than inheriting whatever the image happens to ship.
       - name: JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: temurin
           java-version: '21'
 
       - name: Cache Gradle
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.gradle/caches
@@ -5598,12 +5768,14 @@ jobs:
       - static-windows
       - static-chaos
       - rust
+      - rust-suites
       - installer
       - installer-ui
       - installer-a11y
       - engine
       - engine-pkg
       - engine-greeter
+      - engine-keyring-race
       - engine-greeter-a11y
       - engine-desktop
       - engine-agent

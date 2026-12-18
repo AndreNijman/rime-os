@@ -170,7 +170,7 @@ classify() {
         GITHUB_OUTPUT="$out" bash "$WORK/classify.sh"
     ) > "$WORK/log" 2>&1
     crc=$?
-    for k in android engine installer rust; do
+    for k in android engine installer rechunk rust; do
         grep -qx "$k=true" "$out" && set="$set,$k"
     done
     echo "rc=$crc jobs=[${set#,}]"
@@ -223,7 +223,7 @@ ORPHAN="$WORK/orphan"
 mkfixture "$ORPHAN" 'task/selector-fixture' >/dev/null 2>&1 || { echo "FATAL: fixture build failed"; exit 1; }
 git -C "$ORPHAN" update-ref -d refs/remotes/origin/main
 expect 'no usable range selects every suite and does not exit 128' \
-    'rc=0 jobs=[android,engine,installer,rust]' \
+    'rc=0 jobs=[android,engine,installer,rechunk,rust]' \
     "$(classify "$ORPHAN" push '' '' '' 'task/selector-fixture' "$(git -C "$ORPHAN" rev-parse HEAD)")"
 
 # A file OUTSIDE installer/ that an installer suite reads must still select the
@@ -247,6 +247,37 @@ expect 'a PR touching only the keymap generator selects the installer jobs' \
     'rc=0 jobs=[engine,installer,rust]' \
     "$(classify "$KEYGEN" pull_request "$(git -C "$KEYGEN" rev-parse main)" \
         "$(git -C "$KEYGEN" rev-parse HEAD)" '' 'task/keymap-generator' "$(git -C "$KEYGEN" rev-parse HEAD)")"
+
+# A change to this workflow, or to a composite action its jobs use, can change
+# what any job runs (a step moved between shards, a cache key), so it selects
+# every job. The `.github/workflows/` rule alone selected only engine: a PR that
+# moved a step between the Rust jobs skipped both and passed them as skipped.
+# Another workflow still selects only what it did.
+onlyfile() { # onlyfile <dir> <path>: a PR whose one change is <path>
+    local d="$1"
+    {
+        git init -q -b main "$d" &&
+        git -C "$d" config user.email 'ci@rime.test' &&
+        git -C "$d" config user.name 'rime ci' &&
+        git -C "$d" config commit.gpgsign false &&
+        echo base > "$d/README-base" &&
+        git -C "$d" add -A && git -C "$d" commit -qm 'base' &&
+        git -C "$d" checkout -q -b 'task/one-file' &&
+        mkdir -p "$d/$(dirname "$2")" && echo x > "$d/$2" &&
+        git -C "$d" add -A && git -C "$d" commit -qm "only $2"
+    } >/dev/null 2>&1 || { echo "FATAL: fixture build failed"; exit 1; }
+    classify "$d" pull_request "$(git -C "$d" rev-parse main)" "$(git -C "$d" rev-parse HEAD)" \
+        '' 'task/one-file' "$(git -C "$d" rev-parse HEAD)"
+}
+expect 'a PR changing only pr-validation.yml selects every job' \
+    'rc=0 jobs=[android,engine,installer,rechunk,rust]' \
+    "$(onlyfile "$WORK/wf" .github/workflows/pr-validation.yml)"
+expect 'a PR changing only a composite action selects every job' \
+    'rc=0 jobs=[android,engine,installer,rechunk,rust]' \
+    "$(onlyfile "$WORK/act" .github/actions/apt-ubuntu-only/action.yml)"
+expect 'a PR changing only another workflow still selects only engine' \
+    'rc=0 jobs=[engine]' \
+    "$(onlyfile "$WORK/other" .github/workflows/nix.yml)"
 
 # ── the trigger and the in-step list must agree ──────────────────────────────
 if diff -q "$WORK/push-branches" "$WORK/integration-branches" >/dev/null 2>&1; then

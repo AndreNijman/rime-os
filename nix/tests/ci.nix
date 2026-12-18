@@ -71,6 +71,16 @@ in
       expect 0 "plan accepts the skip list" -- bash nix/ci/run-checks.sh plan "$NIX_BUILD_TOP/plan"
       has "SKIPPED vm-boot: needs the Rime binary cache (TODO(handover) R2)"
       has "WILL RUN rimed"
+      # The matrix order (nix/ci/check-cost.tsv): the longest measured check first, and still exactly every check
+      # that is not skipped (no results cache here, so nothing is reused).
+      first=$(grep -vE '^\s*(#|$)' nix/ci/check-cost.tsv | sort -t "$(printf '\t')" -k2,2nr -k1,1 | cut -f1 \
+        | grep -xF -f "$NIX_BUILD_TOP/plan/run.txt" | head -n1)
+      if [ -n "$first" ] && [ "$(head -n1 "$NIX_BUILD_TOP/plan/run.txt")" = "$first" ]; then ok "the matrix starts with the longest measured check ($first)"
+      else bad "the matrix starts with $(head -n1 "$NIX_BUILD_TOP/plan/run.txt"), not the longest measured check ($first)"; fi
+      cut -f1 "$NIX_BUILD_TOP/plan/skipped.tsv" > "$NIX_BUILD_TOP/skipped.names"
+      if [ "$(sort "$NIX_BUILD_TOP/plan/run.txt")" = "$(grep -vxF -f "$NIX_BUILD_TOP/skipped.names" "$NIX_BUILD_TOP/plan/checks.txt" | sort)" ]; then
+        ok "the ordered matrix is every check but the skipped ones"
+      else bad "the ordered matrix is not every check but the skipped ones"; fi
       expect 0 "every suite and flake check has a CI home" -- bash tests/check-suites-run-in-ci.sh
       has "run by .github/workflows/nix.yml"
       expect 0 "actionlint accepts nix.yml" -- actionlint .github/workflows/nix.yml
@@ -106,6 +116,18 @@ in
       expect 0 "plan" -- bash nix/ci/run-checks.sh plan "$NIX_BUILD_TOP/m3"
       has "WILL RUN kernel-gate"
       grep -F '"kernel-gate"' "$NIX_BUILD_TOP/m3/run.json" > /dev/null && ok "kernel-gate is in the matrix" || bad "kernel-gate not in run.json"
+
+      echo "== mutant: no cost table"
+      fresh; rm nix/ci/check-cost.tsv
+      expect nonzero "plan refuses to order the matrix without it" -- bash nix/ci/run-checks.sh plan "$NIX_BUILD_TOP/m-cost"
+      has "no check cost table"
+
+      echo "== a check the cost table does not name still runs, ahead of the short ones"
+      fresh; grep -v "^shell-kept$(printf '\t')" nix/ci/check-cost.tsv > "$NIX_BUILD_TOP/cost" && cp "$NIX_BUILD_TOP/cost" nix/ci/check-cost.tsv
+      expect 0 "plan" -- bash nix/ci/run-checks.sh plan "$NIX_BUILD_TOP/m-cost2"
+      grep -qx shell-kept "$NIX_BUILD_TOP/m-cost2/run.txt" && ok "shell-kept is in the matrix" || bad "shell-kept left the matrix"
+      [ "$(grep -nx shell-kept "$NIX_BUILD_TOP/m-cost2/run.txt" | cut -d: -f1)" -lt "$(wc -l < "$NIX_BUILD_TOP/m-cost2/run.txt")" ] \
+        && ok "an unmeasured check is not put last" || bad "an unmeasured check went last"
 
       echo "== mutant: nix.yml no longer runs the plan"
       fresh; sed -i 's|nix/ci/run-checks.sh plan|nix/ci/run-checks.sh list|' .github/workflows/nix.yml

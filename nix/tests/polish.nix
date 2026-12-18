@@ -219,7 +219,14 @@ pkgs.testers.runNixOSTest {
         print(f"--- {label}: {'pass' if ok else 'FAIL'} (want {'pass' if want else 'FAIL'})\n{seen}")
         assert ok == want, f"{label}: expected {'pass' if want else 'failure'}, got {'pass' if ok else 'failure'}"
 
-    start_all()
+    # One node boots at a time, each when its section starts, not start_all(). Three nodes of 4 vCPUs (hosts/vm.nix)
+    # booted together put 12 vCPUs on the CI runner's 4 while initrd's NixOS Activation ran in all three at once.
+    # Measured on CI, 2026-12-15: the activation is 9-16 s of CPU in a single-node check. In this check it was 15-16 s
+    # of CPU over 50-52 s on one run, 21-22 s over 65 s on another, and 86-99 s of CPU over 248-290 s on a third (the
+    # shell came at 292 s, 8 s inside the driver's 300 s). Three other runs failed: no node had left activation when
+    # the driver gave up at 300 s, with nothing logged since "setting up /etc" and no error, and one node finished it
+    # at 298 s. The same work cost up to six times the guest CPU time when the three ran together.
+    mutant.start()
 
     # ── mutant: every switchable check must fail without its mechanism ─────────
     mutant.wait_for_unit("multi-user.target")
@@ -232,6 +239,7 @@ pkgs.testers.runNixOSTest {
     expect("mutant: Ctrl+Alt+F2 without kmscon", kmscon_on_tty2(mutant), want=False)
 
     # ── migrated: the bootc home's old names ────────────────────────────────────
+    migrated.start()
     migrated.wait_for_unit("multi-user.target")
     seed_migrated_wants(migrated)
     migrated.succeed(
@@ -254,6 +262,7 @@ pkgs.testers.runNixOSTest {
     migrated.wait_until_succeeds(as_rime("systemctl --user is-active rime-agentd.service"), timeout=60)
 
     # ── machine: a fresh account ────────────────────────────────────────────────
+    machine.start()
     machine.wait_for_unit("multi-user.target")
     expect("machine: thermald is kept out of a VM", thermald_kept_out_of_vm(machine))
     print(machine.execute("systemctl --failed --no-legend")[1])

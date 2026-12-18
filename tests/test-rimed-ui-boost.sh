@@ -143,8 +143,16 @@ else
     echo "passed=$pass failed=$fail"; exit 1
 fi
 
-# rimed writes values without a newline; awk prints one line per file anyway.
-vals() { awk '{print}' "$CF"/policy*/"$1" | sort -u | tr '\n' ' ' | sed 's/ $//'; }
+# One fake sysfs file's value. rimed writes open(O_TRUNC), then write(): real
+# sysfs ignores the truncate, but these are regular files, so a read between
+# the two finds the file empty. That is a write in progress, never a value, and
+# it reads as <empty>. vals used to print nothing for it (awk prints no line
+# for an empty file), so three policies at X and one mid-write matched "all X",
+# and the "a refused call writes nothing" check could hash that empty file as
+# its BEFORE and fail when the write landed: CI failed it on 2026-12-15, and a
+# 100 ms delay injected into that one write reproduces it every run.
+val() { local v; v=$(<"$1"); printf '%s\n' "${v:-<empty>}"; }
+vals() { local f; for f in "$CF"/policy*/"$1"; do val "$f"; done | sort -u | tr '\n' ' ' | sed 's/ $//'; }
 epp_all() { vals energy_performance_preference; }
 wait_epp() { # want timeout_ms
     local i=0
@@ -154,7 +162,27 @@ wait_epp() { # want timeout_ms
     done
     return 1
 }
-sysfs_hash() { find "$CF" "$F/acpi" "$F/ps" -type f -print0 | sort -z | xargs -0 cat | sha256sum; }
+# Every fake sysfs file as path=value, one per line.
+sysfs_dump() {
+    local f
+    find "$CF" "$F/acpi" "$F/ps" -type f -print0 | sort -z \
+        | while IFS= read -r -d '' f; do printf '%s=%s\n' "${f#"$F"/}" "$(val "$f")"; done
+}
+# The BEFORE of a "writes nothing" check: the dump once rimed has finished
+# writing, i.e. no file mid-write and two dumps 0.3 s apart agree, so a write
+# still landing from the previous step is not blamed on the call under test.
+# The AFTER is one plain sysfs_dump: whatever the call wrote must show.
+settled_dump() {
+    local a b i=0
+    while [ "$i" -lt 20 ]; do
+        a=$(sysfs_dump); sleep 0.3; b=$(sysfs_dump)
+        if [ "$a" = "$b" ] && [[ "$a" != *"=<empty>"* ]]; then printf '%s\n' "$a"; return 0; fi
+        i=$((i+1))
+    done
+    return 1
+}
+# What differs from a dump taken earlier, for the failure message.
+changed_since() { diff <(printf '%s\n' "$1") <(sysfs_dump) | grep '^[<>]' | tr '\n' ' '; }
 
 # ── private bus, fake logind/polkit, rimed ───────────────────────────────────
 cat > "$T/bus.conf" <<EOF
@@ -261,7 +289,7 @@ else
 fi
 
 # ── the caller policy ────────────────────────────────────────────────────────
-before=$(sysfs_hash)
+before=$(settled_dump) || bad "fake sysfs settles before the refused calls" "$(sysfs_dump | tr '\n' ' ')"
 echo 4242 > "$S/uid"; sleep 2.3    # past the 2 s session cache
 out=$("$RIME_BIN" ui boost 400 2>&1); rc=$?
 if [ "$rc" != 0 ] && echo "$out" | grep "AccessDenied\|not the user of the active session" >/dev/null; then
@@ -273,7 +301,8 @@ echo 0 > "$S/uid"; echo 1 > "$S/remote"; sleep 2.3
 out=$("$RIME_BIN" ui boost 400 2>&1); rc=$?
 [ "$rc" != 0 ] && echo "$out" | grep "remote" >/dev/null \
     && ok "the right user in a REMOTE session is refused" || bad "refuse remote" "rc=$rc $out"
-[ "$(sysfs_hash)" = "$before" ] && ok "a refused call writes nothing" || bad "refused wrote" "sysfs changed"
+[ "$(sysfs_dump)" = "$before" ] && ok "a refused call writes nothing" \
+    || bad "refused wrote" "sysfs changed: $(changed_since "$before")"
 rm -f "$S/remote"; sleep 2.3
 
 # ── the Hyprland watcher ─────────────────────────────────────────────────────
@@ -346,7 +375,7 @@ else
     bad "facade names" "upower=$(owner_of org.freedesktop.UPower.PowerProfiles) rimed=$RIMED_UNIQUE"
 fi
 if [ -n "$PPD" ]; then
-    before=$(sysfs_hash)
+    before=$(settled_dump) || bad "fake sysfs settles before power-profiles-daemon runs" "$(sysfs_dump | tr '\n' ' ')"
     for args in "" "--replace"; do
         # shellcheck disable=SC2086
         "$PPD" $args >"$T/ppd.log" 2>&1 &
@@ -358,8 +387,8 @@ if [ -n "$PPD" ]; then
             && ok "power-profiles-daemon ${args:-(plain)} never gets the names" \
             || bad "ppd ${args}" "names moved: $(cat "$T/ppd.log")"
     done
-    [ "$(sysfs_hash)" = "$before" ] && ok "and wrote nothing (fake sysfs unchanged)" \
-        || bad "ppd wrote" "sysfs changed"
+    [ "$(sysfs_dump)" = "$before" ] && ok "and wrote nothing (fake sysfs unchanged)" \
+        || bad "ppd wrote" "sysfs changed: $(changed_since "$before")"
     kill -0 "$RIMED_PID" 2>/dev/null && ok "rimed is still running" || bad "rimed alive" "$(tail -3 "$T/rimed.log")"
 else
     [ "$REQUIRE" = 1 ] && bad "power-profiles-daemon" "not installed" || echo "SKIP  power-profiles-daemon not installed"
@@ -374,12 +403,12 @@ if command -v powerprofilesctl >/dev/null && python3 -c 'import gi' 2>/dev/null;
     # A write is Power.SetTier, authorised by polkit (switch-profile) against
     # the caller: refused for a user who is not the active session's...
     echo 4242 > "$S/uid"
-    before=$(sysfs_hash)
+    before=$(settled_dump) || bad "fake sysfs settles before the refused ppctl set" "$(sysfs_dump | tr '\n' ' ')"
     out=$(powerprofilesctl set performance 2>&1); rc=$?
     echo 0 > "$S/uid"
-    [ "$rc" != 0 ] && [ "$(sysfs_hash)" = "$before" ] && [ ! -e "$T/state/tier" ] \
+    [ "$rc" != 0 ] && [ "$(sysfs_dump)" = "$before" ] && [ ! -e "$T/state/tier" ] \
         && ok "powerprofilesctl set from a user who is not the active session's is refused and writes nothing" \
-        || bad "refused ppctl set" "rc=$rc epp=$(epp_all) $out"
+        || bad "refused ppctl set" "rc=$rc epp=$(epp_all) changed: $(changed_since "$before") $out"
     # ...and for the session user it is a tier pick, kept for this power source.
     out=$(powerprofilesctl set performance 2>&1); rc=$?
     if [ "$rc" = 0 ] && wait_epp performance 1500 && grep -x 'battery=performance' "$T/state/tier" >/dev/null; then
@@ -421,7 +450,15 @@ fi
 # The Shell runs `rime tier <id>` and reads back with busctl. Before this fix
 # the pick held only until the next AC event or rimed restart, when the
 # profile's default (battery: balanced) came back.
-pp() { awk '{print}' "$F/acpi/platform_profile"; }
+pp() { val "$F/acpi/platform_profile"; }
+wait_pp() { # want timeout_ms
+    local i=0
+    while [ "$i" -lt "$(( $2 / 20 ))" ]; do
+        [ "$(pp)" = "$1" ] && return 0
+        sleep 0.02; i=$((i+1))
+    done
+    return 1
+}
 tier_prop() { # what the Shell reads: busctl when present, else dbus-send
     if command -v busctl >/dev/null; then
         busctl --system get-property org.rimeos.Rimed1 /org/rimeos/Rimed1 org.rimeos.Rimed1.Power Tier 2>/dev/null \
@@ -450,16 +487,16 @@ sleep 0.3
 # A user who is not the active session's user: polkit (allow_active only, no
 # agent) refuses, `rime tier` says so and exits non-zero, nothing is written.
 echo 4242 > "$S/uid"
-before=$(sysfs_hash)
+before=$(settled_dump) || bad "fake sysfs settles before the refused SetTier" "$(sysfs_dump | tr '\n' ' ')"
 out=$("$RIME_BIN" tier power-saver 2>&1); rc=$?
 echo 0 > "$S/uid"
 # The Shell's Power panel turns this refusal into words by matching
 # "not authorized" (rime-shell PowerProfileService.explain): keep the text.
-if [ "$rc" != 0 ] && [ "$(sysfs_hash)" = "$before" ] && [ "$(tier_prop)" = balanced ] \
+if [ "$rc" != 0 ] && [ "$(sysfs_dump)" = "$before" ] && [ "$(tier_prop)" = balanced ] \
     && [[ "$out" == *"not authorized"* ]]; then
     ok "SetTier from a user who is not the active session's is refused, exits $rc, says 'not authorized', writes nothing"
 else
-    bad "refused SetTier" "rc=$rc tier=$(tier_prop) $out"
+    bad "refused SetTier" "rc=$rc tier=$(tier_prop) changed: $(changed_since "$before") $out"
 fi
 
 out=$("$RIME_BIN" tier power-saver 2>&1); rc=$?
@@ -486,8 +523,13 @@ else
 fi
 # Unplug: the battery pick comes back, not the profile's balanced. rimed waits
 # AC_UNPLUG_SETTLE (10 s) before the downward switch, then polls every 2 s.
+# That switch runs on rimed's poll loop, not inside a call the test waits on:
+# apply_tier publishes Tier first and then writes governor, EPP, platform
+# profile, boost, floor in that order, so EPP reading `power` says nothing yet
+# about the platform profile. Each value is waited for (CI 2026-12-15 read the
+# profile mid-write: "pp=").
 echo 0 > "$F/ps/AC/online"
-if wait_epp power 16000 && wait_tier power-saver 1000 && [ "$(pp)" = low-power ]; then
+if wait_epp power 16000 && wait_tier power-saver 1000 && wait_pp low-power 1000; then
     ok "unplugging brings the picked power-saver back, not the default balanced"
 else
     bad "AC unplug" "epp=$(epp_all) tier=$(tier_prop) pp=$(pp)"
