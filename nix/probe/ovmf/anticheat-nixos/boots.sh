@@ -33,8 +33,12 @@ boot() {   # boot N ACTION
   echo "$(( SECONDS - start ))" > "$OUT/boot$n.seconds"
 }
 
-boot 1 boot-once
-boot 2 none
-boot 3 boot-once-cancel
-boot 4 none
-python3 -I /rig/verdict.py "$OUT"
+case ${SEQ:-oneshot} in
+  oneshot) boot 1 boot-once; boot 2 none; boot 3 boot-once-cancel; boot 4 none ;;
+  # Universal Blue's certificate NOT enrolled: a pending one-shot meets shim's refusal (fallback), then the hook clears
+  # one its menu leaves out (stale-hook).
+  fallback) boot 1 force-oneshot; boot 2 none; boot 3 stale-hook; boot 4 none ;;
+  # The mutant: the same pending one-shot with the menu's `set fallback=` lines removed.
+  nofallback) boot 1 force-oneshot-nofallback; BOOT_TIMEOUT=${MUTANT_TIMEOUT:-300} boot 2 none ;;
+esac
+SEQ=${SEQ:-oneshot} python3 -I /rig/verdict.py "$OUT"

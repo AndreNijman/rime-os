@@ -66,6 +66,9 @@ step_prep() {
       --add-db "$g" $K/test-db.der --add-mok "$g" /lab/in/ub-cert.der >/dev/null
     # The same with dbx deleted (README.md "The event log"): only to fit OVMF'"'"'s 64 KiB TCG2 log area.
     virt-fw-vars --input /lab/vars-db-ub.fd --output /lab/vars-db-ub-nodbx.fd -d dbx >/dev/null
+    # Universal Blue NOT enrolled (TEST in db only, dbx deleted): shim refuses the game kernel (README.md "Fallback").
+    virt-fw-vars --input /lab/secboot.raw --output /lab/vars-db-only-nodbx.fd --set-shim-verbose \
+      --add-db "$g" $K/test-db.der -d dbx >/dev/null
     virt-fw-vars --input /lab/vars-db-ub.fd --print --verbose 2>&1 | grep -E "^name=|CN=" | head -40
     openssl x509 -inform DER -in /lab/in/ub-cert.der -noout -subject -fingerprint -sha256
     openssl x509 -in $K/test-db.crt -noout -subject -fingerprint -sha256
@@ -101,21 +104,34 @@ step_boots() {
   if pgrep -x Runner.Worker >/dev/null; then echo "run.sh: the self-hosted CI runner is running a job; not starting QEMU" >&2; exit 3; fi
   : > "$ART/results.tsv"
   local v rc=0
-  for v in ${VARIANTS:-full-dbx no-dbx}; do
+  for v in ${VARIANTS:-full-dbx no-dbx no-ub-mok no-ub-mok-nofallback}; do
     mkdir -p "$ART/$v"
+    local vars=vars-db-ub.fd seq=oneshot
+    case $v in
+      no-dbx) vars=vars-db-ub-nodbx.fd ;;
+      no-ub-mok) vars=vars-db-only-nodbx.fd seq=fallback ;;
+      no-ub-mok-nofallback) vars=vars-db-only-nodbx.fd seq=nofallback ;;
+    esac
     sudo -n podman run --rm --device /dev/kvm --security-opt label=disable --memory=6g \
       -v "$LAB:/lab" -v "$ART/$v:/out" -v "$HERE:/rig:ro" -e LAB=/lab -e OUT=/out \
-      -e VARS="$( [[ $v == no-dbx ]] && echo vars-db-ub-nodbx.fd || echo vars-db-ub.fd )" \
-      rime-ovmf-anticheat /rig/boots.sh || rc=1
+      -e VARS="$vars" -e SEQ="$seq" rime-ovmf-anticheat /rig/boots.sh || rc=1
     sed "s/^/$v\t/" "$ART/$v/results.tsv" >> "$ART/results.tsv"
   done
   return "$rc"
 }
 
+step_varstores() {   # only the no-ub-mok varstore, for a lab prepared before it existed
+  probe -euc '
+    g=$(cat /proc/sys/kernel/random/uuid)
+    virt-fw-vars --input /lab/secboot.raw --output /lab/vars-db-only-nodbx.fd --set-shim-verbose \
+      --add-db "$g" /lab/keys/test-db.der -d dbx >/dev/null
+    virt-fw-vars --input /lab/vars-db-only-nodbx.fd --print --verbose 2>&1 | grep -E "^name=|CN=" | head -40'
+}
+
 case "${1:-all}" in
-  prep) step_prep ;; gens) step_gens ;; disk) step_disk ;; boots) step_boots ;;
+  prep) step_prep ;; varstores) step_varstores ;; gens) step_gens ;; disk) step_disk ;; boots) step_boots ;;
   all) step_prep; step_gens; step_disk; step_boots ;;
-  *) echo "usage: run.sh prep|gens|disk|boots|all" >&2; exit 2 ;;
+  *) echo "usage: run.sh prep|varstores|gens|disk|boots|all" >&2; exit 2 ;;
 esac
 rc=$?
 sudo -n chown -R "$(id -u):$(id -g)" "$ART" "$LAB" 2>/dev/null || true

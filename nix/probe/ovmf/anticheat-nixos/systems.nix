@@ -10,7 +10,10 @@
 # entry's kernel is Universal Blue's image, untouched, so the mkIf below keeps the TEST-signed link out of it.
 #
 # A stage-2 service prints RIME-ACN markers on ttyS0 (what booted, the checker's verdict as root, the TPM event log),
-# then does what QEMU's fw_cfg opt/rime/action says (none | boot-once | boot-once-cancel) and powers off.
+# then does what QEMU's fw_cfg opt/rime/action says (none | boot-once | boot-once-cancel | force-oneshot |
+# force-oneshot-nofallback | stale-hook) and powers off. The force-* and stale-hook actions write rime_oneshot with
+# grub-editenv, past rime-anticheat's key gate: they put a pending one-shot where the key is missing, which is the
+# state blockers 2 and 3 are about (README.md "Fallback and the stale one-shot").
 { flake, signature ? null }:
 
 let
@@ -65,7 +68,7 @@ let
         description = "Rime anti-cheat NixOS lab: stage-2 markers and driver";
         wantedBy = [ "multi-user.target" ];
         after = [ "systemd-user-sessions.service" "multi-user.target" "rime-boot-good.service" ];
-        path = [ pkgs.coreutils pkgs.util-linux pkgs.kmod pkgs.gnugrep pkgs.gnused pkgs.systemd ];
+        path = [ pkgs.coreutils pkgs.util-linux pkgs.kmod pkgs.gnugrep pkgs.gnused pkgs.systemd pkgs.grub2 ];
         serviceConfig = { Type = "oneshot"; StandardOutput = "tty"; StandardError = "tty"; TTYPath = "/dev/ttyS0"; };
         script = ''
           say() { echo "RIME-ACN: $*"; }
@@ -110,9 +113,20 @@ let
               say "boot.env after boot-once: $(head -c 1024 /boot/EFI/rime/boot.env | grep -a '^rime_oneshot=' | tr '\n' ' ')"
               r=0; o=$(/run/current-system/sw/bin/rime-anticheat cancel 2>&1) || r=$?
               printf '%s\n' "$o" | sed 's/^/RIME-ACN: cancel| /'; say "cancel rc=$r" ;;
+            force-oneshot|force-oneshot-nofallback)
+              grub-editenv /boot/EFI/rime/boot.env set rime_oneshot=anticheat; say "forced rc=$?"
+              if [ "$action" = force-oneshot-nofallback ]; then
+                sed -i '/^ *set fallback=/d' /boot/grub2/rime-nixos.cfg
+                say "fallback lines left: $(grep -c 'set fallback=' /boot/grub2/rime-nixos.cfg || true)"
+              fi ;;
+            stale-hook)
+              grub-editenv /boot/EFI/rime/boot.env set rime_oneshot=anticheat; say "forced rc=$?"
+              say "boot.env before the hook: $(head -c 1024 /boot/EFI/rime/boot.env | grep -a '^rime_oneshot=' | tr '\n' ' ')"
+              r=0; o=$(/run/current-system/sw/bin/rime-boot install 2>&1) || r=$?
+              printf '%s\n' "$o" | grep -E 'left out|cleared|ERROR|refus' | sed 's/^/RIME-ACN: hook| /'; say "hook rc=$r" ;;
           esac
           say "boot.env now: $(head -c 1024 /boot/EFI/rime/boot.env 2>/dev/null | grep -a -E '^rime_(oneshot|boot_ok)=' | tr '\n' ' ')"
-          grep -E '^(menuentry|set default|set timeout|if \[|  *set default)' /boot/grub2/rime-nixos.cfg | sed 's/^/RIME-ACN: menu| /' || true
+          grep -E '^(menuentry|set default|set timeout|if \[|  *set (default|fallback))' /boot/grub2/rime-nixos.cfg | sed 's/^/RIME-ACN: menu| /' || true
           say "entries: $(ls /boot/loader/entries | tr '\n' ' ')"
           sync
           say "DONE, powering off"

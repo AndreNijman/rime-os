@@ -25,10 +25,10 @@ Evidence goes to `/var/lab/rime-nix/artifacts/anticheat/nixos/<variant>/`:
 
 | file | what |
 |---|---|
-| `systems.nix` | One NixOS system with `nixosModules.default`, `rime.boot` (bls: the FAT ESP is `/boot`) and `rime.anticheat.enable` forced on. Its default entry runs nixpkgs' kernel with a detached signature by the TEST db key attached, the way `../boothook` links its TEST-MOK image. Its game entry runs Universal Blue's kernel unmodified, plus xone and xpadneo, as on a system with Rime's kernel. A stage-2 service prints `RIME-ACN` markers: the entry, uname, lockdown, `rime-anticheat check --json` run as root, and the event log. It then does what fw_cfg `opt/rime/action` says (`none`, `boot-once`, `boot-once-cancel`) and powers off. |
+| `systems.nix` | One NixOS system with `nixosModules.default`, `rime.boot` (bls: the FAT ESP is `/boot`) and `rime.anticheat.enable` on (an opted-in machine). Its default entry runs nixpkgs' kernel with a detached signature by the TEST db key attached, the way `../boothook` links its TEST-MOK image. Its game entry runs Universal Blue's kernel unmodified, plus xone and xpadneo, as on a system with Rime's kernel. A stage-2 service prints `RIME-ACN` markers: the entry, uname, lockdown, `rime-anticheat check --json` run as root, and the event log. It then does what fw_cfg `opt/rime/action` says (`none`, `boot-once`, `boot-once-cancel`, `force-oneshot`, `force-oneshot-nofallback`, `stale-hook`) and powers off. The force and stale actions write `rime_oneshot` with `grub-editenv`, past `rime-anticheat`'s key gate. |
 | `run.sh` | `prep`: the kernel signature, the varstores (TEST key in **db**, Universal Blue's certificate the **only MOK**: `docs/nixos/anticheat.md` "Keys"), Fedora's shim and GRUB. `gens`, `disk` (`../boothook/mkdisk.sh bls`), `boots`. |
-| `boots.sh` | Four boots of one qcow2 overlay, one varstore and one TPM state, carried over from boot to boot. |
-| `verdict.py` | One PASS or FAIL per boot, from positive markers only. A timeout is a FAIL. |
+| `boots.sh` | Four boots (`SEQ=oneshot`, `fallback`) or two (`nofallback`) of one qcow2 overlay, one varstore and one TPM state, carried over from boot to boot. |
+| `verdict.py` | One PASS or FAIL per boot, from positive markers only. A timeout is a FAIL, except in `nofallback`, where the mutant is killed only when boot 2 does NOT reach stage 2. |
 
 The four boots:
 1. The default entry starts by default, and the checker is not ready. Then `rime-anticheat boot-once`.
@@ -36,12 +36,33 @@ The four boots:
 3. The one-shot is consumed, so the default entry starts again. Then `boot-once` followed by `cancel`.
 4. The default entry starts.
 
-## Result (2026-12-19, re-run after the kernel package's depmod with the same outcome; edk2-ovmf 20260812-9.fc45, qemu 11.1.2, swtpm 0.10.2, Fedora 45 shim and GRUB 2.12)
+## Result (2026-12-19, re-run on the opt-in branch's menu: shared ESP search, `set fallback=`, the checker's tightened lines; edk2-ovmf 20260812-9.fc45, qemu 11.1.2, swtpm 0.10.2, Fedora 45 shim and GRUB 2.12)
 
 | varstore | boot1 | boot2 | boot3 | boot4 |
 |---|---|---|---|---|
 | `no-dbx`: Microsoft KEK + db, TEST in db, Universal Blue as MOK, dbx deleted | PASS | **PASS, ready: true, 11/11** | PASS | PASS |
-| `full-dbx`: the same, with OVMF's 21,388-byte Microsoft dbx | PASS | FAIL: `measured-boot` only | PASS | PASS |
+| `full-dbx`: the same, with OVMF's 21,388-byte Microsoft dbx | PASS | FAIL: `measured-boot` only ("no initrd command in PCR 8") | PASS | PASS |
+| `no-ub-mok` (`SEQ=fallback`): TEST in db, **no Universal Blue MOK**, dbx deleted | PASS | **PASS: fallback, unattended** | **PASS: stale one-shot cleared** | PASS |
+| `no-ub-mok-nofallback` (`SEQ=nofallback`, the mutant) | PASS | **PASS: mutant killed**, stuck at the menu until killed at 300 s | | |
+
+`tests/lab/nvram-guard` around the disk step: the host's boot entries and efivars digests before and after are identical.
+
+## Fallback and the stale one-shot
+
+`no-ub-mok`, Universal Blue's certificate not enrolled, so shim refuses the game kernel:
+
+1. The default entry; the driver leaves `rime_oneshot=anticheat` pending with `grub-editenv` (what `boot-once` would
+   refuse to write here: the state a key removed after `boot-once` leaves).
+2. No key pressed. GRUB clears the variable, picks the game entry; shim: "bad shim signature"; GRUB: "you need to
+   load the kernel first", "Press any key to continue...", and without a key "Falling back to `Rime (generation 1,
+   …)'". The default entry comes up; the whole start took 30 s (an ordinary one 15-16 s). `rime_oneshot` is empty.
+3. The variable is left pending again and `rime-boot install` runs under Secure Boot without the key: "generation 1:
+   'anticheat' left out of the menu: Secure Boot is on and the certificate its kernel is signed with is in neither
+   the MOK list nor db", then "cleared the pending one-shot start of 'anticheat'". The menu has no game entry.
+4. The default entry; nothing pending.
+
+`no-ub-mok-nofallback`: the same pending variable with the menu's `set fallback=` lines deleted. Boot 2 shows the
+same refusal and "Press any key to continue...", then returns to the menu and stays there: no stage 2 within 300 s.
 
 The game entry's checker output in `no-dbx`, boot 2:
 - `secure-boot` enabled;
@@ -58,12 +79,18 @@ The game entry's checker output in `no-dbx`, boot 2:
 
 ## Found
 
-- **The event log fills OVMF's 64 KiB TCG2 area before GRUB measures the game kernel's command line.**
-  - With the full dbx, the log the kernel exposes is 64,336 bytes and ends at the kernel file event in PCR 9. The `kernel_cmdline:` event and the initrd events are missing (the PCRs are still extended; the log is truncated).
-  - Without dbx the complete log is 47,532 bytes. Firmware PCR 7 takes 20,049 bytes. GRUB's PCR 8 takes 16,565 bytes in 68 events: bootupd's static config, `blscfg`, `rime-nixos.cfg` with the one-shot and hidden-menu blocks, and every `grub_cmd`. PCR 9 takes 3,563 bytes.
-  - The chain lab's one-entry `grub.cfg` (`../anticheat`) took 2,196 bytes in PCR 8 and fit at 51,727 bytes with the full dbx.
-  - So on this firmware, Rime's GRUB configuration is what pushes the measured-boot requirement over.
-  - For comparison, one real laptop running Rime's default entry had a 61,643-byte log, `kernel_cmdline:` present, and 57 `grub_cmd` events, read 2026-12-19. Whether its firmware's area would also hold the game entry's events is not measured.
+- **The event log fills OVMF's 64 KiB TCG2 area before GRUB measures the game kernel's initrd** (with the full dbx).
+  - First run (2026-12-19, menu before the shared ESP search): with the full dbx the log was 64,336 bytes and ended at
+    the kernel file event in PCR 9; `kernel_cmdline:` was missing. Without dbx the whole log was 47,532 bytes, PCR 8
+    16,565 bytes in 68 events.
+  - This run: with the full dbx the log is 65,096 bytes; `kernel_cmdline:` is in it and matches `/proc/cmdline`, the
+    `initrd` command and the initrd files are not. Without dbx: 45,925 bytes, PCR 8 15,175 bytes in 62 events.
+  - The chain lab's one-entry `grub.cfg` (`../anticheat`) took 2,196 bytes in PCR 8 and fit at 51,727 bytes with the
+    full dbx. On this firmware Rime's GRUB configuration (bootupd's static config, `blscfg`, `rime-nixos.cfg`) is
+    still what pushes the measured-boot requirement over.
+  - For comparison, one real laptop running Rime's default entry had a 61,643-byte log, `kernel_cmdline:` present, and
+    57 `grub_cmd` events, read 2026-12-19. Whether its firmware's area would also hold the game entry's events is not
+    measured.
 - **The vendor kernel alone has no `modules.dep`** (evidence: `no-controllers/`).
   - With only Universal Blue's kernel in the game entry (no xone, xpadneo or NVIDIA), aggregateModules links the kernel package's own `lib/modules/<release>`. The RPM ships no `modules.dep`, `modules.alias` or the rest: depmod runs in its `%posttrans`.
   - So `modprobe` finds nothing, udev loads no module, and the checker reports "no modules loaded".
