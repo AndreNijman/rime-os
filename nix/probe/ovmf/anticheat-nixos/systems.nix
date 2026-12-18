@@ -39,9 +39,8 @@ let
       rime.boot.enable = true;
       rime.anticheat.enable = lib.mkIf (!game) true;
       # The shipped shape: Rime's kernel turns rime.kernel.controllers on, so the game entry carries Universal Blue's
-      # xone and xpadneo. It also matters for the module tree: with the vendor kernel ALONE, aggregateModules links
-      # the kernel's own lib/modules/<release>, which has no modules.dep (the RPM does not ship one; depmod runs in
-      # its %posttrans), and modprobe then finds nothing (README.md, "Found").
+      # xone and xpadneo (and the driver below loads hid_xpadneo, a module only "ublue kernel" signed). Before the
+      # kernel package ran depmod, the vendor kernel ALONE had no modules.dep and modprobe found nothing (README.md).
       rime.anticheat.parent.controllers = lib.mkIf game (lib.mkForce true);
 
       boot.kernelPackages = pkgs.linuxPackages_latest;
@@ -84,7 +83,10 @@ let
           say "boot.env: $(head -c 1024 /boot/EFI/rime/boot.env 2>/dev/null | grep -a -E '^rime_(oneshot|boot_ok)=' | tr '\n' ' ')"
           # An in-tree, vendor-signed module (CONFIG_NTSYNC=m in both kernels), so the checker has a loaded module
           # to read a signer from: this kernel builds virtio, the TPM and fw_cfg in, and loads none on its own here.
-          say "modprobe ntsync rc=$(modprobe ntsync >/dev/null 2>&1; echo $?) loaded modules: $(cut -d' ' -f1 /proc/modules | tr '\n' ' ')"
+          say "modprobe ntsync rc=$(modprobe ntsync >/dev/null 2>&1; echo $?)"
+          # Universal Blue's own module (signed "ublue kernel", trusted through the MOK list shim hands the kernel):
+          # under module.sig_enforce=1 it loads only if that chain works. Absent from the default entry's kernel.
+          say "modprobe hid_xpadneo rc=$(modprobe hid_xpadneo >/dev/null 2>&1; echo $?) loaded modules: $(cut -d' ' -f1 /proc/modules | tr '\n' ' ')"
           rc=0
           out=$(/run/current-system/sw/bin/rime-anticheat check --json 2>&1) || rc=$?
           say "check rc=$rc"

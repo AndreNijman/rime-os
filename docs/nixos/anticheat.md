@@ -213,7 +213,8 @@ budget does not move.
   the default kernel, Universal Blue's certificate as the only MOK, swtpm, the real Fedora 45 shim and GRUB. Boot 1:
   the default entry starts by default, the check is not ready, `rime-anticheat boot-once`. Boot 2, no key pressed:
   the game entry, and `rime-anticheat check --json` as root is `ready: true` with all 11 lines passing (with the
-  varstore's dbx deleted, see below). Boot 3: the default entry again; `boot-once` then `cancel`. Boot 4: the
+  varstore's dbx deleted, see below). Its modules line counts `hid_xpadneo`, loaded there under
+  `module.sig_enforce=1`: a module only Universal Blue signed, trusted through the MOK list shim hands the kernel. Boot 3: the default entry again; `boot-once` then `cancel`. Boot 4: the
   default entry.
 - `rime anticheat check` on a bootc machine running this same kernel and its modules: every line but the
   NixOS-only image check passes (2026-12-19).

@@ -76,7 +76,9 @@ row(1, "default entry by default; checker not ready; boot-once", ok,
 d = b[2]
 ok = (d["done"] and d["entry"] == GAME_TITLE and d["uname"] == GAME_REL and d["check"] is not None
       and d["check"]["ready"] is True and all(any(c["key"] == k and c["result"] == "pass" for c in d["check"]["checks"])
-                                             for k in KEYS))
+                                             for k in KEYS)
+      # a module only Universal Blue signed is loaded and counted: the MOK-trusted module path works
+      and any(c["key"] == "modules" and "by 'ublue kernel'" in c["detail"] for c in d["check"]["checks"]))
 row(2, "the one-shot starts the game entry with no key pressed; every requirement passes", ok,
     f"entry={d['entry']} uname={d['uname']} lockdown={d['lockdown']} "
     f"ready={d['check'] and d['check']['ready']} fails={fails(d['check']) if d['check'] else None}")
