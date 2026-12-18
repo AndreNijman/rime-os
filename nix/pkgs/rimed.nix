@@ -93,6 +93,8 @@ let
     RIME_SESSION_SELECT = engine "rime-session-select";
     RIME_SHELL_FIRSTRUN = engine "rime-shell-firstrun";
     RIME_TOOLS_DIR = engine "rime/tools";
+    # Installed only on systems with the anti-cheat entry (nix/modules/anticheat.nix).
+    RIME_ANTICHEAT = sys "rime-anticheat";
 
     SYSPROFILES_DIR = "${out}/share/rimeos/sysprofiles";
     AI_CATALOGUE = "${out}/share/rimeos/ai/catalogue.toml";

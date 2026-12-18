@@ -590,6 +590,19 @@ enum Cmd {
         #[arg(value_enum)]
         area: Option<DeviceArea>,
     },
+    /// The anti-cheat game kernel: a second boot entry for games whose
+    /// anti-cheat (Easy Anti-Cheat Linux v2) checks the kernel.
+    ///
+    /// NixOS, with gaming on. The entry starts the same system on Universal
+    /// Blue's signed kernel with kernel lockdown, module signature enforcement,
+    /// kexec disabled and a strict IOMMU; the default entry is unchanged.
+    /// `check` reports each requirement as pass or fail (run it with sudo for
+    /// the TPM event log); `boot-once` starts the entry at the next restart
+    /// only. See docs/nixos/anticheat.md.
+    Anticheat {
+        #[command(subcommand)]
+        cmd: AnticheatCmd,
+    },
     /// Rime Remote: pair a phone with this machine, and take it away again.
     ///
     /// The phone talks to `rime-remoted`, a per-user unprivileged service that
@@ -1582,6 +1595,40 @@ struct BatteryArgs {
     calibrate: bool,
 }
 
+#[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
+pub enum AnticheatCmd {
+    /// Each Easy Anti-Cheat Linux v2 requirement, pass or fail.
+    ///
+    /// Exit status 0 when every one passes, 1 otherwise.
+    Check {
+        /// Emit machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Start the anti-cheat game kernel at the next restart, once. Requires root.
+    ///
+    /// The restart after that one starts the default entry again, also when
+    /// the game kernel does not come up. Nothing writes firmware variables.
+    BootOnce,
+    /// Withdraw a pending `boot-once`. Requires root.
+    Cancel,
+}
+
+/// The helper's own argv for `rime anticheat …` (nix/pkgs/rime-anticheat).
+fn anticheat_argv(cmd: AnticheatCmd) -> Vec<String> {
+    match cmd {
+        AnticheatCmd::Check { json } => {
+            let mut v = vec!["check".to_string()];
+            if json {
+                v.push("--json".into());
+            }
+            v
+        }
+        AnticheatCmd::BootOnce => vec!["boot-once".into()],
+        AnticheatCmd::Cancel => vec!["cancel".into()],
+    }
+}
+
 /// Which verbs refuse to run without root, and under what name.
 ///
 /// A function rather than a `match` inside `main` so the privilege set is an
@@ -1608,6 +1655,10 @@ fn privileged_verb(cmd: &Cmd) -> Option<&'static str> {
         // Only `migrate`: it stages a bootloader on the ESP and writes
         // BootNext. `status` stays root-free (see the dispatch below).
         Cmd::Boot { cmd: boot::BootCmd::Migrate } => Some("boot migrate"),
+        // They write the boot menu's one-shot variable on the ESP. `check`
+        // stays root-free; it says which line needs root to be read.
+        Cmd::Anticheat { cmd: AnticheatCmd::BootOnce } => Some("anticheat boot-once"),
+        Cmd::Anticheat { cmd: AnticheatCmd::Cancel } => Some("anticheat cancel"),
         // `--source capsule` writes nothing the system owns: it installs into
         // a rootless per-user container. Demanding root for it would be worse
         // than pointless — root has no capsules, so `sudo rime install
@@ -1962,6 +2013,7 @@ async fn main() {
         Cmd::Env { cmd } => ops::env(&env_argv(cmd)),
         Cmd::Firewall { cmd } => ops::firewall(&firewall_argv(cmd)),
         Cmd::Devices { area } => ops::devices(&devices_argv(area)),
+        Cmd::Anticheat { cmd } => ops::anticheat(&anticheat_argv(cmd)),
         Cmd::Remote { cmd } => remote::remote(cmd),
         Cmd::Plugin { cmd } => ops::plugin(&plugin_argv(cmd)),
         Cmd::Skill { cmd } => match cmd {
@@ -4124,6 +4176,25 @@ mod tests {
             vec!["rime", "fan", "status"],
         ] {
             assert_eq!(privilege(&argv), None, "{argv:?} demanded root");
+        }
+    }
+
+    // ── rime anticheat ──────────────────────────────────────────────────────
+
+    #[test]
+    fn anticheat_verbs_reach_the_helper_and_only_the_writers_need_root() {
+        for (argv, helper, root) in [
+            (&["rime", "anticheat", "check"][..], &["check"][..], None),
+            (&["rime", "anticheat", "check", "--json"][..], &["check", "--json"][..], None),
+            (&["rime", "anticheat", "boot-once"][..], &["boot-once"][..], Some("anticheat boot-once")),
+            (&["rime", "anticheat", "cancel"][..], &["cancel"][..], Some("anticheat cancel")),
+        ] {
+            let cli = Cli::try_parse_from(argv).expect("parses");
+            assert_eq!(privileged_verb(&cli.command), root, "{argv:?}");
+            match cli.command {
+                Cmd::Anticheat { cmd } => assert_eq!(anticheat_argv(cmd), helper, "{argv:?}"),
+                _ => panic!("not an anticheat verb"),
+            }
         }
     }
 

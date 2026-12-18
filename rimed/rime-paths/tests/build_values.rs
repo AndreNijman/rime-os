@@ -45,6 +45,7 @@ const BOOTC: &[(&str, &str)] = &[
     ("RIME_SESSION_SELECT", "/usr/libexec/rime-session-select"),
     ("RIME_SHELL_FIRSTRUN", "/usr/libexec/rime-shell-firstrun"),
     ("RIME_TOOLS_DIR", "/usr/libexec/rime/tools"),
+    ("RIME_ANTICHEAT", "/usr/libexec/rime-anticheat"),
     ("SYSPROFILES_DIR", "/usr/share/rimeos/sysprofiles"),
     ("AI_CATALOGUE", "/usr/share/rimeos/ai/catalogue.toml"),
     ("TRUST_FULCIO_ROOT", "/usr/share/rime-os/trust/fulcio-root.pem"),

@@ -140,6 +140,9 @@ fixed_paths! {
     RIME_SHELL_FIRSTRUN = "/usr/libexec/rime-shell-firstrun";
     /// The directory of tool shims put on an agent session's PATH.
     RIME_TOOLS_DIR = "/usr/libexec/rime/tools";
+    /// The anti-cheat game kernel's checker and one-shot start (NixOS only: docs/nixos/anticheat.md). Absent on
+    /// the bootc image, where `rime anticheat` says so.
+    RIME_ANTICHEAT = "/usr/libexec/rime-anticheat";
 
     // ── data Rime installs ────────────────────────────────────────────────────
 

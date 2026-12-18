@@ -439,6 +439,27 @@ pub const FIREWALL_ENGINE: &str = rime_paths::RIME_FIREWALL;
 /// whatever the program does, and the rule is worth more than the exception.
 pub const DEVICES_ENGINE: &str = rime_paths::RIME_DEVICES;
 
+/// The anti-cheat game kernel's helper behind `rime anticheat` (NixOS only).
+///
+/// A constant for the same reason as [`FIREWALL_ENGINE`]: `boot-once` runs
+/// under sudo.
+pub const ANTICHEAT_ENGINE: &str = rime_paths::RIME_ANTICHEAT;
+
+/// `rime anticheat …`.
+pub fn anticheat(args: &[String]) -> i32 {
+    match Command::new(ANTICHEAT_ENGINE).args(args).status() {
+        Ok(status) => status.code().unwrap_or(-1),
+        Err(e) => {
+            eprintln!("rime: cannot run the anti-cheat helper {ANTICHEAT_ENGINE}: {e}");
+            eprintln!(
+                "rime: this system has no anti-cheat game kernel entry. It is part of Rime on NixOS with\n\
+                 \x20      gaming on (`rime install steam`); see docs/nixos/anticheat.md."
+            );
+            1
+        }
+    }
+}
+
 /// `rime devices …`.
 ///
 /// Unprivileged, and it must stay that way. Running it as root would change
