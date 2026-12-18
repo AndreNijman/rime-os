@@ -1048,7 +1048,7 @@ def scenario_cut(a, mode):
     vm.p.wait()
     vm.s.close(); vm.q.close(); vm.log.close()
     vm = VM(a, "after-cut", w)
-    vm.expect(r"Booting `", 600, fail=FAIL_BOOT)
+    vm.expect(r"Booting `[^']*'", 600, fail=FAIL_BOOT)   # the whole title (see booting)
     grub_menu(vm, "after-cut")
     if passphrase(a):
         # the moved system exactly as the move left it (no lab_console yet): Plymouth asks on the screen
@@ -1088,7 +1088,8 @@ def scenario_cut(a, mode):
 
 def booting(vm, name):
     """The entry GRUB boots at this start, with no key pressed."""
-    vm.expect(r"Booting `", 600, fail=r"Kernel panic")
+    # the whole title, closing quote included: the serial line can arrive in two reads (a KVM row read '?')
+    vm.expect(r"Booting `[^']*'", 600, fail=r"Kernel panic")
     grub_menu(vm, name)
     m = re.search(r"Booting `([^']*)'", vm.buf.decode("utf-8", "replace"))
     title = m.group(1) if m else "?"
@@ -1542,6 +1543,9 @@ def main():
         ap.error("console-probe needs --kind=L without --tpm (the passphrase disk)")
     if a.mutant and a.scenario != "first-boot-fails":
         ap.error("--mutant is first-boot-fails")
+    if a.mutant == "no-commit" and a.kind == "L":
+        # the L disk cannot time a cut during the take-back (first-boot-fails), so this mutant could only pass there
+        ap.error("--mutant no-commit needs --kind=A: only topology A cuts the power during the take-back")
     if a.scenario == "separate-fs" and a.kind != "A":
         ap.error("separate-fs runs on disk A (the refusal reads mounts, not the disk's layout)")
     a.suffix = ("-L" if a.kind == "L" else "") + ("-tpm" if a.tpm else "")

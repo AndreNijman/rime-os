@@ -200,6 +200,8 @@ step_image() {
 
 step_oci() {
   sudo -n rm -rf "$LAB/oci"
+  # step image pulls BASE when it builds a lab layer; a trust run's image step only writes the gate, so pull it here
+  sudo -n podman image exists "$BASE" || sudo -n podman pull "$BASE"
   sudo -n podman save --format oci-dir -o "$LAB/oci" "$BASE"
   sudo -n chown -R "$(id -u):$(id -g)" "$LAB/oci"
   python3 "$RIG/oci-layer.py" "$LAB/oci" "$LAB/layer" \
