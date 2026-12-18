@@ -288,6 +288,11 @@ run published-any-media-type files/scripts/push-image \
     '    published.setdefault((diff_id, desc.get("mediaType")), desc)' \
     '    published.setdefault(diff_id, desc)' \
     'another media type is not swapped (a deliberate format change stays visible to the gate)' ./tests/test-push-image.sh
+run base-push-without-core "$WF" \
+    '"$IMAGE:$TAG_BASE-${{ github.sha }}" /tmp/base.digest "$auth" \
+            "$IMAGE@${{ steps.core.outputs.digest }}"' \
+    '"$IMAGE:$TAG_BASE-${{ github.sha }}" /tmp/base.digest "$auth"' \
+    'base pushes against the core it was built FROM, by digest' WORKFLOW= ./tests/test-push-image.sh
 
 echo
 echo "mutate-image-publish-path: $killed killed, $bad survived or stale"

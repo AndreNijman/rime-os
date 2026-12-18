@@ -404,8 +404,14 @@ instead of the month someone next runs `rime update` on a hotel connection.
 ### The update-size gate
 
 A machine reuses a layer only when it already holds that exact compressed blob.
-The same content stays under the same blob only because the same podman
-compresses it to the same bytes. Until 2026-12-16 nothing checked that. Since
+Recompressing the same content does not reliably give the same bytes. On
+2026-12-18 one 4 KB core layer came out 13 bytes shorter with the same podman
+and the same input (main run 50345257571: the zstd:chunked tar-split lost its
+final padding segment). So `files/scripts/push-image` does not depend on it:
+given the image the push is measured against (core for base, the published
+`:rime` for the image), it puts every layer whose diff_id and media type that
+image already published under the published blob, and never uploads that
+layer's fresh compression. Until 2026-12-16 nothing checked any of this. Since
 then `build-image.yml` reads the pushed images back out of the registry, runs
 `files/scripts/check-layer-reuse`, and refuses to sign or promote in two cases:
 

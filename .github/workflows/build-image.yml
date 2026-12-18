@@ -1531,8 +1531,12 @@ jobs:
           # An auth file at a path this step names, for root's skopeo.
           auth="$RUNNER_TEMP/push-auth.json"
           printf '%s' "$GHCR_TOKEN" | sudo podman login --authfile "$auth" "$REGISTRY" -u "$GHCR_USER" --password-stdin
+          # Core's own blobs for core's layers, whatever this run's compression
+          # of them came out as: the same content once compressed to a blob 13
+          # bytes shorter (main run 50345257571; push-image has the details).
           sudo files/scripts/push-image "$IMAGE:$TAG_BASE-${{ github.sha }}" \
-            "$IMAGE:$TAG_BASE-${{ github.sha }}" /tmp/base.digest "$auth"
+            "$IMAGE:$TAG_BASE-${{ github.sha }}" /tmp/base.digest "$auth" \
+            "$IMAGE@${{ steps.core.outputs.digest }}"
           DIGEST="$(cat /tmp/base.digest)"
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
           echo "Base digest: $DIGEST"
@@ -1823,15 +1827,20 @@ jobs:
           # An auth file at a path this step names, for root's skopeo.
           auth="$RUNNER_TEMP/push-auth.json"
           printf '%s' "$GHCR_TOKEN" | sudo podman login --authfile "$auth" "$REGISTRY" -u "$GHCR_USER" --password-stdin
+          # The published :rime's blobs for every layer it already published,
+          # the image the gate below compares against; push-image resolves
+          # the tag once and reads that image by digest.
           sudo files/scripts/push-image "$IMAGE:rime-${{ github.sha }}" \
-            "$IMAGE:rime-${{ github.sha }}" /tmp/image.digest "$auth"
+            "$IMAGE:rime-${{ github.sha }}" /tmp/image.digest "$auth" \
+            "$IMAGE:rime"
           DIGEST="$(cat /tmp/image.digest)"
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
           echo "image digest: $DIGEST"
 
       # What every machine downloads is decided by compressed blob digests, and
-      # nothing used to check them: identical content keeps its digest only
-      # because the same podman recompresses it to the same bytes. This reads
+      # nothing used to check them: identical content keeps its digest because
+      # push-image puts it under the blob already published for it (fresh
+      # compression is not byte-stable: main run 50345257571). This reads
       # the pushed image and the release machines run now (`:rime`, the image
       # the rechunk above kept its layout stable against) out of the registry
       # and REFUSES to sign or promote if any layer with already-published

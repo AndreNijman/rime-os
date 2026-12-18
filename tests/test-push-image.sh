@@ -206,6 +206,24 @@ unset LAYOUT_M LAYOUT_C PUB_M PUB_C PUB_DIGEST PUB_TAG
 
 is "the work directory is cleaned up after failures too" "$(find "$W/work" -mindepth 1 | wc -l)" 0
 
+echo "── wired into build-image.yml ──"
+# Each push names the image its gate compares against, so the gate's
+# reference blobs are the ones the push keeps.
+WF="${WORKFLOW:-.github/workflows/build-image.yml}"   # WORKFLOW=<file> checks another revision
+python3 - "$WF" > "$W/wiring" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+calls = re.findall(r"sudo files/scripts/push-image ((?:[^\n]*\\\n)*[^\n]*)", text)
+for c in calls:
+    args = re.findall(r'"[^"]*"|\S+', c.replace("\\\n", " "))
+    args = [a for a in args if a != "\\"]
+    print(args[0], args[4] if len(args) > 4 else "NONE", sep="\t")
+PY
+is "base pushes against the core it was built FROM, by digest" \
+    "$(grep -F '"$IMAGE:$TAG_BASE-${{ github.sha }}"' "$W/wiring" | cut -f2)" '"$IMAGE@${{ steps.core.outputs.digest }}"'
+is "the image pushes against the published :rime its gate reads" \
+    "$(grep -F '"$IMAGE:rime-${{ github.sha }}"' "$W/wiring" | cut -f2)" '"$IMAGE:rime"'
+
 echo
 echo "test-push-image: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
