@@ -33,9 +33,9 @@
 #   no-heartbeat     the holder's read has no timeout: a stopped greeter keeps the lock (step 8)
 #   no-beat          the greeter never writes its heartbeat: the lock is lost while the greeter is fine (step 1 or 8)
 #   no-surface-gate  the lock ignores whether a window exists: it is held with every output gone (step 8)
-#   hidden-unpressable  GreetSurface.qml: a closed menu's buttons stop offering a press action, so the screen reader's
-#                    press never reaches Shut Down; nothing happens either way, and only the delivery check can tell
-#                    (step 4)
+#   hidden-unpressable  GreetSurface.qml: a closed menu's buttons are published as static text, so the screen
+#                    reader's press never reaches Shut Down's handler. The bus still answers DoAction -> True
+#                    (measured), and nothing happens either way: only the greeter's own log line tells (step 4)
 # The menu's own rules (focus, the blind-typing guard, no wrap, a screen plugged in while it is open, power.js) are
 # tests/greet-a11y-test.qml's, with their mutants in tests/mutate-greet-power.sh.
 { pkgs, self }:
@@ -283,7 +283,8 @@ let
           rc, out = walk_greeter("--do-action 'Shut Down'")
           print(rc, out)
           # Delivered, or "does nothing" below would pass for a press that never arrived: the bus took it, and the
-          # greeter's own handler ran and refused it.
+          # greeter's own handler ran and refused it. The log line is the part that counts: with the hidden button
+          # published as static text (mutant hidden-unpressable) the bus still answered True and the handler never ran.
           assert rc == 0 and "DoAction Shut Down[0] -> True" in out, f"the press on Shut Down was not delivered (rc {rc}): {out}"
           wait_log("rime-greet: power menu: 'Shut Down' pressed while the menu is closed, ignored")
           machine.sleep(5)
