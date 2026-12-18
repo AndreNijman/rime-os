@@ -72,7 +72,9 @@ jobs:
       bytes: ${{ steps.sum.outputs.bytes }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Only Ubuntu's own apt sources (a third-party source's 403 fails apt-get update)
+        uses: ./.github/actions/apt-ubuntu-only
 
       - name: Free disk space
         uses: ./.github/actions/free-disk-space
@@ -151,7 +153,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the production ISO
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: iso-production
           path: ${{ runner.temp }}/prod/
@@ -171,8 +173,8 @@ jobs:
           - { firmware: bios, media: usb }
           - { firmware: uefi, media: cdrom }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: iso-production
           path: iso
@@ -197,7 +199,7 @@ jobs:
             python3 installer/iso-qualify.py live --work out --name "$FIRMWARE-$MEDIA" \
               --iso "iso/$ISO" --firmware "$FIRMWARE" --media "$MEDIA" --timeout 300
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: boot-${{ matrix.firmware }}-${{ matrix.media }}
           path: |
@@ -216,7 +218,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Cross-build, pinned to the ISO
         env:
           RIME_ISO_URL: https://github.com/${{ github.repository }}/releases/download/${{ needs.build.outputs.release }}/rime-os-netinstall-x86_64.iso
@@ -231,7 +233,7 @@ jobs:
             || strings rime-windows-installer.exe | grep -F "$RIME_ISO_SHA256" >/dev/null \
             || { echo "::error::the .exe does not carry the ISO's SHA-256"; exit 1; }
       - name: Upload the Windows app
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-installer
           path: |
@@ -250,11 +252,11 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: iso-production
           path: iso
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: windows-installer
           path: iso
@@ -271,7 +273,7 @@ jobs:
           fi
           cd iso && sha256sum -c "$ISO.sha256" && sha256sum -c rime-windows-installer.exe.sha256
       - name: Build provenance for the ISO and the Windows app
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
           subject-path: |
             iso/${{ env.ISO }}

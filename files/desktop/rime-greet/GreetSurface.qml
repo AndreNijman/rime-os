@@ -35,10 +35,26 @@ Item {
     // The returning-user jump to the password field happens once, not on
     // every subsequent change to the username.
     property bool initialFocusApplied: false
+    // When text was last typed into either field (ms since the epoch). The
+    // power menu reads it to tell a deliberate press from one brushed in the
+    // middle of typing (powerMenu below).
+    property real lastTypedAt: 0
 
     focus: true
     // Any stray keystroke lands in the password field.
     Keys.forwardTo: [passwordInput]
+    // The power key reaches this window only while the greeter holds logind's
+    // handle-power-key lock (GreetContext "The power key at the login screen");
+    // no field here takes it, so it arrives here from whichever has focus.
+    // While the menu is open the menu takes every key itself (powerMenu below),
+    // so a second press can never activate the button that has focus.
+    Keys.onPressed: function(event) {
+        if (event.key === Qt.Key_PowerOff) {
+            console.info("rime-greet: power key pressed")
+            if (root.ctx.openPowerMenu) root.ctx.openPowerMenu()
+            event.accepted = true
+        }
+    }
 
     // Re-shake + clear the field whenever an attempt fails.
     Connections {
@@ -74,7 +90,9 @@ Item {
             // that line is skipped and the pill would sit visibly empty while
             // the context knows the name.
             usernameInput.text = root.ctx.username
-            passwordInput.forceActiveFocus()
+            // Not while the power menu is open: focus goes to the login fields
+            // when it closes (focusInitial, which reads the name set here).
+            if (root.ctx.powerMenuOpen !== true) passwordInput.forceActiveFocus()
         }
     }
 
@@ -253,7 +271,7 @@ Item {
                 // textEdited fires ONLY for human edits, not for programmatic
                 // assignment — which is exactly the distinction needed here, so
                 // the async last-user arrival cannot steal focus mid-type.
-                onTextEdited:  root.usernameEdited = true
+                onTextEdited:  { root.usernameEdited = true; root.lastTypedAt = Date.now() }
                 onAccepted:    passwordInput.forceActiveFocus()
                 Component.onCompleted: text = root.ctx.username
 
@@ -464,6 +482,7 @@ Item {
                     root.ctx.password = text
                     if (root.ctx.hasError && text.length > 0) root.ctx.hasError = false
                 }
+                onTextEdited: root.lastTypedAt = Date.now()
 
                 // Enter submits.
                 onAccepted: root.ctx.tryAuth()
@@ -904,6 +923,257 @@ Item {
         }
     }
 
+    // ── Power menu (the power key at the login screen) ────────────
+    // Opened by the power key (Keys.onPressed above) once the greeter holds
+    // logind's lock, on every output at once (the state is the context's).
+    // Nothing happens to the machine until a choice is made: Suspend, Restart,
+    // Shut Down, or Cancel. Escape, Cancel and a click outside the card close
+    // it and hand focus back to the login fields.
+    //
+    // A press brushed while typing `name<Tab>password<Enter>` blind must not
+    // turn the rest of that typing into a choice:
+    //  * focus starts on Cancel, so a stray Enter does nothing;
+    //  * any printable key closes the menu and is not passed on, so typing on
+    //    dismisses it rather than moving through it;
+    //  * Enter and Space do nothing on anything but Cancel for the first
+    //    powerGuardMs after it opens, or powerTypingGuardMs when text was
+    //    typed within powerTypingGuardMs before it opened;
+    //  * Up/Down move down the list and stop at its ends (no wrap from Cancel
+    //    round to Suspend); Tab/Shift+Tab cycle inside the menu. A mouse click
+    //    and a screen reader's press are deliberate and are not delayed.
+    readonly property int powerGuardMs:       400
+    readonly property int powerTypingGuardMs: 1500
+    component PowerChoice: Rectangle {
+        id: choice
+        required property string label
+        required property string glyph
+        required property string hint
+        required property var theme
+        property bool danger: false
+        signal chosen()       // a click or a screen reader's press
+        signal keyChosen()    // Enter or Space: the menu decides whether it counts
+
+        width:  280
+        height: 44
+        radius: height / 2
+        color:  Qt.rgba(choice.theme.background.r, choice.theme.background.g, choice.theme.background.b,
+                        choice.activeFocus || choiceMouse.containsMouse ? 0.85 : 0.45)
+        border.width: choice.activeFocus ? 2 : 1
+        border.color: choice.activeFocus ? (choice.danger ? choice.theme.errorColor : choice.theme.active)
+                                         : Qt.rgba(choice.theme.border.r, choice.theme.border.g, choice.theme.border.b, 0.35)
+        Behavior on border.color { ColorAnimation { duration: 140 } }
+
+        activeFocusOnTab: true
+        Accessible.role: Accessible.Button
+        Accessible.name: choice.label
+        Accessible.description: choice.hint
+        // Qt keeps a hidden item's node on the accessibility bus (measured in
+        // checks.greet-power-key), and its press action can still be called
+        // there: a closed menu's button must do nothing.
+        Accessible.onPressAction: if (choice.visible) choice.chosen()
+
+        Keys.onPressed: function(event) {
+            if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                choice.keyChosen()
+                event.accepted = true
+            }
+        }
+
+        Row {
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.left:           parent.left
+            anchors.leftMargin:     22
+            spacing: 14
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                width: 20
+                horizontalAlignment: Text.AlignHCenter
+                text:  choice.glyph
+                color: choice.activeFocus ? (choice.danger ? choice.theme.errorColor : choice.theme.active)
+                                          : choice.theme.subtext
+                font.family:    choice.theme.fontFamily
+                font.pixelSize: 17
+                // Decoration: the label beside it is the button's name.
+                Accessible.ignored: true
+            }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text:  choice.label
+                color: choice.theme.text
+                font.family:    choice.theme.fontFamily
+                font.pixelSize: 16
+                Accessible.ignored: true
+            }
+        }
+
+        MouseArea {
+            id: choiceMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape:  Qt.PointingHandCursor
+            onClicked:    choice.chosen()
+        }
+    }
+
+    Item {
+        id: powerMenu
+        objectName: "greetPowerMenu"
+        anchors.fill: parent
+        z: 100
+        visible: root.ctx.powerMenuOpen === true
+
+        // Focus goes back to the login fields only after the menu was actually
+        // shown: the first evaluation of `visible` at startup is not a close.
+        property bool shown: false
+        // Enter/Space on Suspend, Restart or Shut Down count from this time on.
+        property real armedAt: 0
+        onVisibleChanged: {
+            if (visible) {
+                powerMenu.adopt()
+            } else if (powerMenu.shown) {
+                powerMenu.shown = false
+                root.focusInitial()
+            }
+        }
+        // Shown: on Cancel, with the guard set from how recently text was typed.
+        // Also how a surface created while the menu is already open (a screen
+        // plugged in) takes it up: `visible` starts true there and never changes.
+        function adopt() {
+            var now = Date.now()
+            powerMenu.shown = true
+            powerMenu.armedAt = now + (now - root.lastTypedAt < root.powerTypingGuardMs
+                                       ? root.powerTypingGuardMs : root.powerGuardMs)
+            powerCancel.forceActiveFocus()
+        }
+        function keyChoice(choice) {
+            if (Date.now() < powerMenu.armedAt) {
+                console.info("rime-greet: power menu: " + choice + " ignored, too soon after it opened")
+                return
+            }
+            root.ctx.powerAction(choice)
+        }
+
+        // Every key ends here while the menu is open: the buttons take Enter,
+        // Space and the arrows, this takes Escape, and nothing else falls
+        // through to the root's forwarding into the password field. The power
+        // key itself is swallowed, never passed on to the button with focus.
+        // A printable key closes the menu: it is someone typing.
+        Keys.onPressed: function(event) {
+            var typed = event.text.length > 0 && event.text.trim().length > 0
+                && (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) === 0
+            if (event.key === Qt.Key_Escape || typed) root.ctx.closePowerMenu()
+            event.accepted = true
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            color: Qt.rgba(0, 0, 0, 0.65)
+        }
+        // A click outside the card is a Cancel; one on it goes to its buttons.
+        MouseArea {
+            anchors.fill: parent
+            onClicked: root.ctx.closePowerMenu()
+        }
+
+        Rectangle {
+            id: powerCard
+            objectName: "greetPowerCard"
+            anchors.centerIn: parent
+            width:  powerColumn.width + 48
+            height: powerColumn.height + 48
+            radius: 28
+            // Opaque: the clock and the login card sit right behind it.
+            color:  root.theme.background
+            border.width: 1
+            border.color: Qt.rgba(root.theme.border.r, root.theme.border.g, root.theme.border.b, 0.25)
+
+            Accessible.role: Accessible.Dialog
+            Accessible.name: "Power options"
+            Accessible.description: "Choose what this computer does. Escape cancels."
+
+            MouseArea { anchors.fill: parent }   // a click on the card's padding is not a Cancel
+
+            Column {
+                id: powerColumn
+                anchors.centerIn: parent
+                spacing: 10
+
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    bottomPadding: 6
+                    text:  "Power"
+                    color: root.theme.text
+                    font.family:    root.theme.fontFamily
+                    font.pixelSize: 20
+                    font.bold:      true
+                    Accessible.ignored: true
+                }
+
+                PowerChoice {
+                    id: powerSuspend
+                    objectName: "greetPowerSuspend"
+                    theme: root.theme
+                    label: "Suspend"; glyph: "󰤄"
+                    hint:  "Puts the computer to sleep"
+                    KeyNavigation.down:    powerRestart
+                    KeyNavigation.tab:     powerRestart
+                    KeyNavigation.backtab: powerCancel
+                    onChosen:    root.ctx.powerAction("suspend")
+                    onKeyChosen: powerMenu.keyChoice("suspend")
+                }
+                PowerChoice {
+                    id: powerRestart
+                    objectName: "greetPowerRestart"
+                    theme: root.theme
+                    label: "Restart"; glyph: "󰜉"
+                    hint:  "Restarts the computer"
+                    KeyNavigation.up:      powerSuspend
+                    KeyNavigation.down:    powerShutdown
+                    KeyNavigation.tab:     powerShutdown
+                    KeyNavigation.backtab: powerSuspend
+                    onChosen:    root.ctx.powerAction("reboot")
+                    onKeyChosen: powerMenu.keyChoice("reboot")
+                }
+                PowerChoice {
+                    id: powerShutdown
+                    objectName: "greetPowerShutdown"
+                    theme: root.theme
+                    label: "Shut Down"; glyph: "󰐥"
+                    hint:  "Turns the computer off"
+                    danger: true
+                    KeyNavigation.up:      powerRestart
+                    KeyNavigation.down:    powerCancel
+                    KeyNavigation.tab:     powerCancel
+                    KeyNavigation.backtab: powerRestart
+                    onChosen:    root.ctx.powerAction("poweroff")
+                    onKeyChosen: powerMenu.keyChoice("poweroff")
+                }
+                PowerChoice {
+                    id: powerCancel
+                    objectName: "greetPowerCancel"
+                    theme: root.theme
+                    label: "Cancel"; glyph: "󰜺"
+                    hint:  "Back to the login screen"
+                    KeyNavigation.up:      powerShutdown
+                    KeyNavigation.tab:     powerSuspend
+                    KeyNavigation.backtab: powerShutdown
+                    onChosen:    root.ctx.closePowerMenu()
+                    onKeyChosen: root.ctx.closePowerMenu()
+                }
+
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    topPadding: 4
+                    text:  "Esc to cancel"
+                    color: root.theme.subtext
+                    font.family:    root.theme.fontFamily
+                    font.pixelSize: 13
+                    Accessible.ignored: true
+                }
+            }
+        }
+    }
+
     // ── Error shake (values verbatim from the Lockscreen) ──────────
     SequentialAnimation {
         id: shakeAnim
@@ -925,6 +1195,12 @@ Item {
     // is already known by the time a surface appears (a re-show, or a second
     // output mapping late).
     function focusInitial() {
+        // A surface that appears while the menu is open (a screen plugged in)
+        // joins it, on Cancel, instead of opening on the password field.
+        if (root.ctx.powerMenuOpen === true) {
+            powerMenu.adopt()
+            return
+        }
         if (root.ctx.username.length === 0) {
             usernameInput.forceActiveFocus()
         } else {
@@ -932,6 +1208,31 @@ Item {
             passwordInput.forceActiveFocus()
         }
     }
-    Component.onCompleted: focusInitial()
+    // The context holds logind's power-key lock only while some surface can
+    // show the menu (GreetContext "The power key at the login screen"). A
+    // surface existing is not enough: with every output gone Qt hands the
+    // window a placeholder screen with no size (measured under sway: "There
+    // are no outputs - creating placeholder screen"), the compositor maps it
+    // nowhere, and the key would reach nothing. So a surface counts only while
+    // its screen has an area.
+    readonly property bool canShowMenu: Screen.width > 0 && Screen.height > 0
+    property bool countedForMenu: false
+    function countForMenu() {
+        var want = root.canShowMenu && root.completed
+        if (want === root.countedForMenu) return
+        root.countedForMenu = want
+        console.info("rime-greet: power key: a window on screen '" + Screen.name + "' (" + Screen.width + "x"
+                     + Screen.height + ") " + (want ? "can" : "can no longer") + " show the menu")
+        if (want  && root.ctx.surfaceShown) root.ctx.surfaceShown()
+        if (!want && root.ctx.surfaceGone)  root.ctx.surfaceGone()
+    }
+    property bool completed: false
+    onCanShowMenuChanged: countForMenu()
+    Component.onCompleted: {
+        root.completed = true
+        countForMenu()
+        focusInitial()
+    }
+    Component.onDestruction: if (root.countedForMenu && root.ctx.surfaceGone) root.ctx.surfaceGone()
     onVisibleChanged: if (visible) focusInitial()
 }

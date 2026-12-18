@@ -66,19 +66,51 @@ let
     grep -qx "Icon=$out/share/rime-greet/session-icons/${id}.svg" $f
   '';
 
-  # GNOME's entry as GNOME ships it, with GNOME's foot beside it: Adwaita's symbolic start-here icon, a single-colour
-  # glyph drawn in Adwaita's dark grey for light backgrounds, filled white instead (the foot's colour in GNOME's logo
-  # for dark backgrounds, gnome-control-center's gnome-logo-text-dark.svg). The build fails if the icon ever uses any
-  # other colour, or a class or style a theme would colour, so the swap cannot leave part of it dark.
+  # GNOME's entry as GNOME ships it, with its Exec wrapped, and GNOME's foot beside it: Adwaita's symbolic start-here
+  # icon, a single-colour glyph drawn in Adwaita's dark grey for light backgrounds, filled white instead (the foot's
+  # colour in GNOME's logo for dark backgrounds, gnome-control-center's gnome-logo-text-dark.svg). The build fails if
+  # the icon ever uses any other colour, or a class or style a theme would colour, so the swap cannot leave part of it
+  # dark.
+  #
+  # The wrapper waits for the user's systemd manager to own org.freedesktop.systemd1 on the session bus before GNOME
+  # starts. gnome-session 50.1's init worker (gnome-session/leader-systemd.c) asks that name to StartUnit
+  # gnome-session@gnome.target with G_DBUS_CALL_FLAGS_NO_AUTO_START, and g_error()s, aborting the session, when the
+  # call fails. The worker's message never reaches the journal, so which g_error fired is read from that source, not
+  # logged. On a first login the session's own connection is what socket-activates the user's dbus-broker, and the
+  # broker answers that queued connection as soon as it is ready, while the manager attaches to the bus only after it
+  # has processed dbus.service's readiness. When the manager was busy with the login's other user units the worker
+  # won: the session aborted (SIGABRT in .gnome-session-init-worker-wrapped) and rime-greet came back
+  # (CI 2026-12-15, checks desktop-lock-gnome and desktops-screen-reader-gnome: systemd-coredump logged the abort
+  # 2.7 ms and 0.5 ms after `dbus-broker-launch: Ready`, and the manager's "Started D-Bus User Message Bus" came
+  # 2.3 ms and 110 ms after that; in each of the 6 GNOME logins that started in those runs and their passing reruns,
+  # the manager logged it 1.2 to 5.4 ms BEFORE the broker's Ready). GDM is not in this path.
+  # gdbus wait watches the name (no race with its appearance); if it never comes, GNOME is started anyway and fails as
+  # it would have, rather than the login hanging, and the fallback is logged to the journal (tag rime-session-gnome).
+  # TryExec stays GNOME's own. checks.gnome-first-login reproduces the race and holds all of this.
   gnomeSession =
     pkgs:
     let
       foot = "${pkgs.adwaita-icon-theme}/share/icons/Adwaita/symbolic/places/start-here-symbolic.svg";
+      start = pkgs.writeShellScript "rime-session-gnome" ''
+        if ! ${pkgs.glib.bin}/bin/gdbus wait --session --timeout 30 org.freedesktop.systemd1; then
+          msg="the user's systemd manager is not on the session bus after 30 s; starting GNOME anyway"
+          echo "rime-session-gnome: $msg" >&2
+          # greetd points the session's stdout and stderr at its VT, not the journal: without this a machine that hits
+          # the fallback leaves no trace. The script has no errexit: a logger that cannot reach the journal does not
+          # stop the login.
+          ${pkgs.util-linux}/bin/logger -t rime-session-gnome -p user.warning -- "$msg"
+        fi
+        exec ${pkgs.gnome-session}/bin/gnome-session "$@"
+      '';
     in
     pkgs.runCommand "rime-gnome-session" { passthru.providedSessions = [ "gnome" ]; } (''
       mkdir -p $out/share/wayland-sessions
-      cp ${pkgs.gnome-session.sessions}/share/wayland-sessions/gnome.desktop $out/share/wayland-sessions/gnome.desktop
-      chmod u+w $out/share/wayland-sessions/gnome.desktop
+      src=${pkgs.gnome-session.sessions}/share/wayland-sessions/gnome.desktop
+      grep -qx 'Exec=${pkgs.gnome-session}/bin/gnome-session' $src
+      sed 's|^Exec=${pkgs.gnome-session}/bin/gnome-session$|Exec=${start}|' $src > $out/share/wayland-sessions/gnome.desktop
+      grep -qx 'Exec=${start}' $out/share/wayland-sessions/gnome.desktop
+      [ "$(grep -c '^Exec=' $out/share/wayland-sessions/gnome.desktop)" = 1 ]
+      grep -qx 'TryExec=${pkgs.gnome-session}/bin/gnome-session' $out/share/wayland-sessions/gnome.desktop
       grep -qx 'Name=GNOME' $out/share/wayland-sessions/gnome.desktop
       [ "$(grep -o 'fill="[^"]*"' ${foot} | sort -u)" = 'fill="#2e3436"' ]
       if grep -qE 'fill:|class=|style=|stroke' ${foot}; then echo "${foot} is no longer one flat colour" >&2; exit 1; fi
