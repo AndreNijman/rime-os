@@ -870,11 +870,11 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      # In the background (nix/release/free-disk.sh): the downloads and the merge run meanwhile; the deltas, which need
-      # ~25 GB for the delta bases, wait for it.
+      # In the background (nix/release/free-disk.sh): the downloads and the merge run meanwhile; the deltas, which
+      # fetch each delta base into --tmp ($RUNNER_TEMP) beside the merged stage, wait for it.
       - name: Free disk for the delta bases (in the background, waited for before the deltas)
         run: nix/release/free-disk.sh start
-      # Rime's cache through the gate, as the base job (see there): the delta bases are the previous release's paths.
+      # Rime's cache through the gate, as the base job (see there): the tool and the plan are built with it.
       - name: Rime's cache gate for the delta bases
         run: python3 nix/release/cache_gate.py ensure
       - name: Install Nix (pinned, hash-checked; Rime's cache trusted)
@@ -936,15 +936,17 @@ jobs:
         run: |
           set -euo pipefail
           t="$RUNNER_TEMP"
-          # The bases are the previous release's paths (a mass rebuild: ~10 GB of NAR into the store beside the new
-          # closure), so a runner without the room skips deltas instead of failing the release. --jobs 4: zstd -19
-          # is one thread per path; the mass rebuild's 8,262 CPU-s is ~35 min on 4 cores (delta.md §6). The time
-          # limit keeps a slow delta run from eating the job's minutes.
+          # Each path's NARs (its base, fetched from a cache, and the new one) are written to a directory of its own
+          # under --tmp and removed when its delta is made: --jobs 4 paths at a time, and one window over 2^29 (a NAR
+          # over 512 MiB) at a time, so a few GB at once, never the previous release's whole ~10 GB. A runner without
+          # 10 GB free in $RUNNER_TEMP skips deltas instead of failing the release. --jobs 4: zstd -19 is one thread
+          # per path; the mass rebuild's 8,262 CPU-s is ~35 min on 4 cores (delta.md §6). The time limit keeps a slow
+          # delta run from eating the job's minutes.
           # Exit 3 (STAGE_BROKEN_EXIT): a staged NAR does not read back as closure.json says. The merged stage is
           # broken and publish would refuse it, so the job fails here. Any other failure ships without deltas.
-          avail=$(df --output=avail -B1G /nix | tail -1 | tr -d ' ')
-          if [ "$avail" -lt 25 ]; then
-            echo "::warning::no deltas for this release: only ${avail} GB free for the delta bases (clients download whole paths)"
+          avail=$(df --output=avail -B1G "$t" | tail -1 | tr -d ' ')
+          if [ "$avail" -lt 10 ]; then
+            echo "::warning::no deltas for this release: only ${avail} GB free in $t for the delta NARs (clients download whole paths)"
           else
             rc=0
             timeout 150m "$t/tool/bin/rime-nix-release" deltas --artifact "$t/artifact" --repo "$IMAGE_REPO" \

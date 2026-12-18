@@ -1628,7 +1628,8 @@ read them with this list.
   full build). So what the release fetches (17.1 GiB = 18.4 GB unpacked, build inputs included) fits with more than
   60 GB to spare. Not sized (verification, 11-03): the outputs of the 762 derivations the same dry run said it would
   build (`these 762 derivations will be built`); no figure for them was printed, so "fits" rests on that margin;
-  the stage and the delta bases (skipped below 25 GB free) come out of that margin. Measured 2026-12-14 (run
+  the stage and the delta NARs (fetched one path at a time into `$RUNNER_TEMP`; skipped below 10 GB free there)
+  come out of that margin. Measured 2026-12-14 (run
   49252810996, the single build job on `main`): **114 GB available** on `/` after "Free disk for the closure"; that
   job built 586 derivations and fetched 2,186 paths (4.9 GiB download, 14.2 GiB unpacked); release 2026.12.14.5's
   manifest lists 1,636 Rime paths (0.91 GB of zstd files). Since the matrix (§7) each hosted job holds one variant's
