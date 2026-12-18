@@ -688,7 +688,9 @@ mod tests {
         Confinement { bwrap: PathBuf::from(BWRAP) }
     }
 
-    /// Serialises the tests that write a fake program and then run one.
+    /// Serialises the tests that write a fake program and then run one, and
+    /// every other test that forks: one unlocked fork is enough to open the
+    /// window described below.
     ///
     /// Without it they fail at random with ETXTBSY ("Text file busy"): while
     /// one test holds its new script open for writing, another test forks,
@@ -887,6 +889,8 @@ mod tests {
     /// make its namespaces, which is a fact about the build host and not the code.
     #[test]
     fn a_store_program_runs_inside_the_real_sandbox() {
+        // Forks twice (bwrap, then the program), so it takes the lock too.
+        let _serial = serial();
         let Some(program) = std::env::var_os("PATH").and_then(|p| {
             std::env::split_paths(&p)
                 .map(|d| d.join("true"))
