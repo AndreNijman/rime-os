@@ -271,6 +271,24 @@ run no-upload-check files/scripts/push-image \
     '[ "$got" = "$want" ] \' 'true \' \
     'the registry reports a different digest than the layout holds: refused' ./tests/test-push-image.sh
 
+# The published-blob reuse (main run 50345257571).
+run push-keeps-fresh-blob files/scripts/push-image \
+    '    if have is None or have.get("digest") == desc.get("digest"):' \
+    '    if True:' \
+    '…the recompressed layer goes up under its PUBLISHED blob; new content stays new' ./tests/test-push-image.sh
+run published-digest-unchecked files/scripts/push-image \
+    '    if sha(raw) != digest:' '    if False:' \
+    'a published manifest that does not match its digest: refused' ./tests/test-push-image.sh
+run published-any-repository files/scripts/push-image \
+    '        "$repo"@sha256:*) pin="${published#*@}" ;;' \
+    '        *@sha256:*) pin="${published#*@}" ;;' \
+    'a published image in ANOTHER repository: refused' ./tests/test-push-image.sh
+MORE=('    have = published.get((diff_id, desc.get("mediaType")))' '    have = published.get(diff_id)')
+run published-any-media-type files/scripts/push-image \
+    '    published.setdefault((diff_id, desc.get("mediaType")), desc)' \
+    '    published.setdefault(diff_id, desc)' \
+    'another media type is not swapped (a deliberate format change stays visible to the gate)' ./tests/test-push-image.sh
+
 echo
 echo "mutate-image-publish-path: $killed killed, $bad survived or stale"
 [ "$bad" -eq 0 ]
