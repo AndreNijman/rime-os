@@ -35,6 +35,13 @@ QtObject {
     }
     function write(data) { if (alive && stdinEnabled) written = written.concat([data]) }
     function fakeOutput(line) { if (alive && stdout) stdout.read(line) }
+    // Quickshell 0.3.2 Process::onErrorOccurred(FailedToStart): the process
+    // is dropped and `running` changes, and no `exited` is emitted.
+    function fakeFailStart() {
+        if (!alive) return
+        alive = false
+        running = false
+    }
     function fakeExit(code) {
         if (!alive) return
         alive = false

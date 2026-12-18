@@ -117,6 +117,21 @@ Item {
             verify(!fixture.ctx.powerKeyHeld, "held before the new holder said so")
         }
 
+        // A holder that fails to start after a stop was sent: no `exited`
+        // comes. The next stop must still be sent, or the lock would be held
+        // with no window to show the menu on.
+        function test_018_a_failed_start_does_not_swallow_the_next_stop() {
+            fixture.ctx.surfaceShown()
+            fixture.ctx.surfaceGone()
+            compare(fixture.lock.stopRequests, 1)
+            fixture.lock.fakeFailStart()
+            verify(!fixture.lock.running)
+            fixture.ctx.surfaceShown()
+            compare(fixture.lock.starts, 2, "the lock was not taken again after a failed start")
+            fixture.ctx.surfaceGone()
+            compare(fixture.lock.stopRequests, 2, "the last window went and the lock was kept")
+        }
+
         // Held and lost while wanted (the holder's heartbeat timed out): taken
         // again after a beat.
         function test_015_lost_while_held_is_taken_again() {

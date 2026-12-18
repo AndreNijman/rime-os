@@ -101,9 +101,11 @@ Item {
             // that line is skipped and the pill would sit visibly empty while
             // the context knows the name.
             usernameInput.text = root.ctx.username
-            // Not while the power menu is open: focus goes to the login fields
-            // when it closes (focusInitial, which reads the name set here).
+            // Not while the power menu is open. Closing it then goes to the
+            // password field (focusInitial, which reads the name set here),
+            // never back to the username field that now shows this name.
             if (root.ctx.powerMenuOpen !== true) passwordInput.forceActiveFocus()
+            else powerMenu.returnFocus = null
         }
     }
 
@@ -1047,20 +1049,33 @@ Item {
         // evaluation of `visible` at startup is not a close.
         property bool shown: false
         // Enter/Space on Suspend, Restart or Shut Down count once this is true
-        // (powerGuard, a Timer: the monotonic clock, as typingClock).
-        property bool armed: true
-        // The control that had focus when the menu opened, given it back on
-        // close: someone halfway through their username carries on typing it,
-        // not into the hidden password field.
+        // (powerGuard, a Timer: the monotonic clock, as typingClock). False
+        // until a menu has been shown and its guard has run out.
+        property bool armed: false
+        // Where focus goes when the menu closes. Typing blind must never land
+        // in a visible field unless it would have landed there with no menu:
+        //  - a printable key as the FIRST key since the menu opened closes it
+        //    and gives focus back to the field it was opened from (returnFocus),
+        //    because that is someone mid-word in that field;
+        //  - every other close (Cancel, Escape, a click, the lock lost) and a
+        //    printable key after any navigation key (Tab, the arrows, Enter,
+        //    Space, Escape) goes where the surface puts it on arrival
+        //    (focusInitial): the password field once there is a username.
+        //    Enter or Tab from the username field means "next field".
         property Item returnFocus: null
+        property bool untouched: false    // no navigation key since it opened
+        property bool typedClose: false   // closed by a printable first key
         onVisibleChanged: {
             if (visible) {
                 powerMenu.adopt()
             } else if (powerMenu.shown) {
                 powerMenu.shown = false
                 var f = powerMenu.returnFocus
+                var back = powerMenu.typedClose
                 powerMenu.returnFocus = null
-                if (f && f.visible && f.enabled) f.forceActiveFocus()
+                powerMenu.typedClose = false
+                powerMenu.untouched = false
+                if (back && f && f.visible && f.enabled) f.forceActiveFocus()
                 else root.focusInitial()
             }
         }
@@ -1076,7 +1091,8 @@ Item {
         // Also how a surface created while the menu is already open (a screen
         // plugged in) takes it up: `visible` starts true there and never changes.
         function adopt() {
-            if (!powerMenu.shown) {
+            var fresh = !powerMenu.shown
+            if (fresh) {
                 var f = root.Window.activeFocusItem
                 powerMenu.returnFocus = (f && f !== root && powerMenu.ownsItem(f)) ? f : null
             }
@@ -1085,8 +1101,14 @@ Item {
             powerGuard.interval = root.typedRecently ? root.powerTypingGuardMs : root.powerGuardMs
             powerGuard.restart()
             powerCancel.forceActiveFocus()
+            // After Cancel has focus: moving it there is not a navigation key.
+            if (fresh) {
+                powerMenu.untouched = true
+                powerMenu.typedClose = false
+            }
         }
         function keyChoice(choice) {
+            powerMenu.untouched = false
             if (!powerMenu.armed) {
                 console.info("rime-greet: power menu: " + choice + " ignored, too soon after it opened")
                 return
@@ -1101,10 +1123,25 @@ Item {
         // A printable key closes the menu and is not passed on: it is someone
         // typing. The menu going away is the sign the key was taken, and focus
         // goes back to the field they were typing in (returnFocus).
+        // Tab, Shift+Tab and Up reach the buttons' KeyNavigation and never get
+        // here: a button other than Cancel taking focus counts as navigation
+        // (onActiveFocusChanged on each). A modifier pressed on its own (the
+        // Shift of a capital) and the power key itself do not count.
+        // Printable means no control character: Escape's text is "\x1b" and
+        // Backspace's "\b", which trim() keeps.
         Keys.onPressed: function(event) {
             var typed = event.text.length > 0 && event.text.trim().length > 0
+                && !/[\x00-\x1f\x7f]/.test(event.text)
                 && (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) === 0
-            if (event.key === Qt.Key_Escape || typed) root.ctx.closePowerMenu()
+            var bare = [Qt.Key_Shift, Qt.Key_Control, Qt.Key_Alt, Qt.Key_AltGr, Qt.Key_Meta,
+                        Qt.Key_Super_L, Qt.Key_Super_R, Qt.Key_CapsLock, Qt.Key_PowerOff]
+            if (typed) {
+                powerMenu.typedClose = powerMenu.untouched
+                root.ctx.closePowerMenu()
+            } else if (bare.indexOf(event.key) < 0) {
+                powerMenu.untouched = false
+                if (event.key === Qt.Key_Escape) root.ctx.closePowerMenu()
+            }
             event.accepted = true
         }
 
@@ -1154,6 +1191,7 @@ Item {
 
                 PowerChoice {
                     id: powerSuspend
+                    onActiveFocusChanged: if (activeFocus) powerMenu.untouched = false
                     objectName: "greetPowerSuspend"
                     theme: root.theme
                     label: "Suspend"; glyph: "󰤄"
@@ -1166,6 +1204,7 @@ Item {
                 }
                 PowerChoice {
                     id: powerRestart
+                    onActiveFocusChanged: if (activeFocus) powerMenu.untouched = false
                     objectName: "greetPowerRestart"
                     theme: root.theme
                     label: "Restart"; glyph: "󰜉"
@@ -1179,6 +1218,7 @@ Item {
                 }
                 PowerChoice {
                     id: powerShutdown
+                    onActiveFocusChanged: if (activeFocus) powerMenu.untouched = false
                     objectName: "greetPowerShutdown"
                     theme: root.theme
                     label: "Shut Down"; glyph: "󰐥"
@@ -1201,7 +1241,7 @@ Item {
                     KeyNavigation.tab:     powerSuspend
                     KeyNavigation.backtab: powerShutdown
                     onChosen:    root.ctx.closePowerMenu()
-                    onKeyChosen: root.ctx.closePowerMenu()
+                    onKeyChosen: { powerMenu.untouched = false; root.ctx.closePowerMenu() }
                 }
 
                 Text {

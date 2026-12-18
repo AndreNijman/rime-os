@@ -100,7 +100,7 @@ n_pass="$(printf '%s' "$totals" | sed -E 's/.*Totals: ([0-9]+) passed.*/\1/')"
 n_fail="$(printf '%s' "$totals" | sed -E 's/.*, ([0-9]+) failed.*/\1/')"
 
 # Exact: initTestCase + the test functions + cleanupTestCase.
-EXPECT_TESTS=12
+EXPECT_TESTS=13
 if [ $(( n_pass + n_fail )) -eq "$EXPECT_TESTS" ]; then
     ok "all $EXPECT_TESTS fixture test functions ran"
 else

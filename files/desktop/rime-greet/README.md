@@ -230,10 +230,15 @@ Shut Down for 400 ms after the menu opens, or 1.5 s if text was typed in the
 1.5 s before, and a held Enter or Space (its auto-repeats) never chooses. Both
 windows are QML Timers, not wall-clock arithmetic, so a clock change cannot
 shorten them. Up/Down move down the list and stop at its ends; Tab/Shift+Tab
-cycle inside the menu; Escape or a click outside closes it. When the menu
-closes, focus goes back to the field that had it, so someone halfway through
-a username carries on typing it there. A screen plugged in while the menu is
-open shows the menu too, on Cancel. The choices' rules (`power.js`) are plain
+cycle inside the menu; Escape or a click outside closes it. Where focus goes
+after the menu is chosen so that nothing typed blind lands in a visible field
+unless it would have with no menu: when a printable key is the first key
+pressed in the menu, focus goes back to the field it was opened from, because
+that is someone halfway through a word there. Every other close, and a
+printable key after Tab, the arrows, Enter, Space or Escape, puts focus where
+the login screen puts it on arrival: the password field once there is a
+username. A screen plugged in while the menu is open shows the menu too, on
+Cancel. The choices' rules (`power.js`) are plain
 functions so `tests/greet-a11y-test.qml` tests the shipped code.
 
 Only the power key is inhibited: the lid switch and the suspend key stay

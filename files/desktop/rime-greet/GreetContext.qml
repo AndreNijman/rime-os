@@ -446,7 +446,11 @@ Item {
     // Set while a stop this greeter asked for is on its way: Quickshell's
     // Process keeps `running` true until the process has actually exited, so
     // a screen that comes back in that window finds the lock "running" and
-    // must be taken again from onExited, not here.
+    // must be taken again from onExited, not here. Cleared on exit and on
+    // every start: a holder that fails to start (Quickshell 0.3.2's
+    // onErrorOccurred(FailedToStart) drops `running` and emits no `exited`)
+    // must not leave it set, or the next stop would be skipped and the lock
+    // held with no window.
     property bool powerKeyStopping: false
 
     onPowerKeyWantedChanged: ctx.syncPowerKeyLock()
@@ -454,6 +458,7 @@ Item {
         if (ctx.powerKeyWanted) {
             if (powerKeyLock.running) return     // held, starting, or stopping (onExited retakes it)
             console.info("rime-greet: power key: taking logind's handle-power-key lock")
+            ctx.powerKeyStopping = false
             powerKeyLock.running = true
         } else {
             if (!powerKeyLock.running || ctx.powerKeyStopping) return
@@ -541,7 +546,10 @@ Item {
             // before the holder had gone: take it again now. Waiting for the
             // geometry to change again could leave the key with logind for
             // good (a monitor that drops off and returns during boot).
-            if (stopped) Qt.callLater(ctx.syncPowerKeyLock)
+            // Quickshell 0.3.2 has already dropped the process when it emits
+            // `exited` (Process::onFinished), so `running` reads false here
+            // and the lock can be started from this handler.
+            if (stopped) ctx.syncPowerKeyLock()
             // Held and lost (the greeter was stalled past the holder's
             // timeout): taken again after a beat. A lock that was never
             // granted is not retried: logind said no.

@@ -96,11 +96,9 @@ echo "── the mutants ──"
 
 mutate P1 "$SURFACE" \
     '            powerCancel.forceActiveFocus()
-        }
-        function keyChoice' \
+            // After Cancel has focus' \
     '            powerShutdown.forceActiveFocus()
-        }
-        function keyChoice' \
+            // After Cancel has focus' \
     test_050_power_key_opens_the_menu_on_cancel
 
 mutate P2 "$SURFACE" \
@@ -110,14 +108,17 @@ mutate P2 "$SURFACE" \
 
 # The menu lets a key through to the root, which forwards it into the password field.
 mutate P3 "$SURFACE" \
-    '            if (event.key === Qt.Key_Escape || typed) root.ctx.closePowerMenu()
+    '                if (event.key === Qt.Key_Escape) root.ctx.closePowerMenu()
+            }
             event.accepted = true' \
-    '            if (event.key === Qt.Key_Escape || typed) root.ctx.closePowerMenu()' \
+    '                if (event.key === Qt.Key_Escape) root.ctx.closePowerMenu()
+            }' \
     test_053_printable_key_closes_and_is_not_passed_on
 
 mutate P4 "$SURFACE" \
-    'if (event.key === Qt.Key_Escape || typed) root.ctx.closePowerMenu()' \
-    'if (event.key === Qt.Key_Escape) root.ctx.closePowerMenu()' \
+    '                powerMenu.typedClose = powerMenu.untouched
+                root.ctx.closePowerMenu()' \
+    '                powerMenu.typedClose = powerMenu.untouched' \
     test_053_printable_key_closes_and_is_not_passed_on
 
 mutate P5 "$SURFACE" \
@@ -170,12 +171,46 @@ mutate P13 "$POWERJS" \
     'return enabled === true' \
     test_061_power_rules_as_shipped
 
-# Focus goes back to where the surface puts it on arrival, not where it was.
+# A letter typed first no longer gives focus back to the field typed in.
 mutate P14 "$SURFACE" \
-    '                if (f && f.visible && f.enabled) f.forceActiveFocus()
-                else root.focusInitial()' \
-    '                root.focusInitial()' \
+    'powerMenu.typedClose = powerMenu.untouched' \
+    'powerMenu.typedClose = false' \
+    test_062_typing_a_username_on_through_the_menu
+
+# Every close gives focus back to the field the menu was opened from: Enter
+# meaning "next field" leaves the password to be typed in clear.
+mutate P16 "$SURFACE" \
+    'if (back && f && f.visible && f.enabled) f.forceActiveFocus()' \
+    'if (f && f.visible && f.enabled) f.forceActiveFocus()' \
+    test_064_enter_then_the_password_stays_hidden
+
+# Tab to another button stops counting as navigation.
+mutate P17 "$SURFACE" \
+    '                    id: powerSuspend
+                    onActiveFocusChanged: if (activeFocus) powerMenu.untouched = false' \
+    '                    id: powerSuspend' \
+    test_065_tab_then_the_password_stays_hidden
+
+# The remembered user arriving under the menu no longer sends the close to the
+# password field.
+mutate P18 "$SURFACE" \
+    '            else powerMenu.returnFocus = null' \
+    '' \
+    test_066_a_name_arriving_under_the_menu_still_goes_to_the_password
+
+# Escape's text ("\x1b") counts as a printable key: Escape gives focus back to
+# the username field of a known user.
+mutate P20 "$SURFACE" \
+    '                && !/[\x00-\x1f\x7f]/.test(event.text)
+' \
+    '' \
     test_052_escape_closes_and_gives_focus_back
+
+# A bare Shift (the first half of a capital) counts as navigation.
+mutate P19 "$SURFACE" \
+    'var bare = [Qt.Key_Shift, ' \
+    'var bare = [' \
+    test_062_typing_a_username_on_through_the_menu
 
 mutate P15 "$SURFACE" \
     'if (!isAutoRepeat) choice.keyChosen()' \
@@ -185,9 +220,8 @@ mutate P15 "$SURFACE" \
 # The context, under tests/greet-stubs.
 # The lock flap: a screen back before the stopped holder exited is never retaken.
 mutate C1 "$CONTEXT" \
-    '            if (stopped) Qt.callLater(ctx.syncPowerKeyLock)
-            // Held' \
-    '            // Held' \
+    'if (stopped) ctx.syncPowerKeyLock()' \
+    'if (false) ctx.syncPowerKeyLock()' \
     test_013_a_flap_before_held_takes_the_lock_again "$CTX"
 
 # The context stops asking power.js whether a choice is an action.
@@ -207,6 +241,13 @@ mutate C4 "$CONTEXT" \
     'else if (wasHeld) powerKeyRetry.restart()' \
     'else powerKeyRetry.restart()' \
     test_016_a_refused_lock_is_not_retried "$CTX"
+
+# A holder that failed to start leaves the stop flag set: the next stop is skipped.
+mutate C5 "$CONTEXT" \
+    '            ctx.powerKeyStopping = false
+            powerKeyLock.running = true' \
+    '            powerKeyLock.running = true' \
+    test_018_a_failed_start_does_not_swallow_the_next_stop "$CTX"
 
 echo
 printf 'mutants applied=%d, failed-to-apply=%d, caught=%d, SURVIVED=%d\n' \
