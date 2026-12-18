@@ -12,8 +12,9 @@
 #  decided to publish, and the bridge is free to -- and does -- publish
 #  something different from what the QML declares:
 #
-#    * it returns an EMPTY name for any item with Accessible.passwordEdit set,
-#      so the password field's carefully written label is not on the bus;
+#    * it returns an EMPTY name for the password field, so its carefully
+#      written label is not on the bus (Qt 6.12.1 empties it for echoMode
+#      Password; Accessible.passwordEdit alone does not, see below);
 #    * it maps QML roles into AT-SPI's own vocabulary, which is neither the same
 #      spelling nor the same numbering;
 #    * it drops items it judges uninteresting, so a perfectly labelled control
@@ -134,13 +135,15 @@ esac
 # bare container both flags are false, Qt publishes NOTHING, and the whole suite
 # reads as "the greeter has no accessibility tree". The flag is the switch Orca
 # throws on connecting, so the harness throws it, and says so here.
-case "$ATSPI_STATUS" in
-    *"'ScreenReaderEnabled': <true>"*)
-        ok "the accessibility status a screen reader sets is on ($ATSPI_STATUS)" ;;
-    *)  bad "the accessibility status a screen reader sets is on" \
-            "org.a11y.Status reads ${ATSPI_STATUS:-<no answer>} — Qt gates on this, so every assertion below would be about an empty tree"
-        finish; exit 1 ;;
-esac
+# at-spi2-core 2.62 has no ScreenReaderEnabled; atspi_status_on then reads
+# IsEnabled (tests/lib/atspi.sh).
+if atspi_status_on; then
+    ok "the accessibility status a screen reader sets is on ($ATSPI_STATUS)"
+else
+    bad "the accessibility status a screen reader sets is on" \
+        "org.a11y.Status reads ${ATSPI_STATUS:-<no answer>} — Qt gates on this, so every assertion below would be about an empty tree"
+    finish; exit 1
+fi
 
 STAGE="$ATSPI_W/stage"
 mkdir -p "$STAGE" || exit 2
@@ -269,8 +272,11 @@ LAYOUT_NAME="Keyboard layout: us (press Space to change)"
 has_name "the keyboard layout indicator reaches the bus"        "$LAYOUT_NAME"
 
 # The password field is the interesting one. Qt's bridge returns an EMPTY name
-# for a passwordEdit item, so the greeter deliberately carries the label in the
-# description instead. That is a claim about the BUS and it is asserted here
+# for it, so the greeter deliberately carries the label in the description
+# instead. On Qt 6.12.1 (fedora:45, measured 2026-12-18) echoMode Password is
+# what empties it: with echoMode Normal the bus reads name='Password' although
+# passwordEdit is still set, and passwordEdit false with echoMode Password
+# leaves the dump unchanged. tests/mutate-greet-atspi.sh A2 and A3. That is a claim about the BUS and it is asserted here
 # rather than inferred from the Qt header the sibling suite quotes.
 pw_line="$(grep -F 'desc=Password. Press Enter to log in' "$DUMP" | head -1)"
 if [ -n "$pw_line" ]; then
@@ -305,10 +311,10 @@ fi
 
 pw_name="$(printf '%s' "$pw_line" | sed -E 's/.*\| name=([^|]*) \| desc=.*/\1/' | sed 's/ *$//')"
 if [ -z "$pw_name" ]; then
-    ok "the bridge suppresses the password field's name, as Qt documents"
+    ok "the bridge suppresses the password field's name"
 else
-    bad "the bridge suppresses the password field's name, as Qt documents" \
-        "the bus reports name='$pw_name' — the sibling suite's premise no longer holds"
+    bad "the bridge suppresses the password field's name" \
+        "the bus reports name='$pw_name'"
 fi
 
 # ── The one that would matter most if it were false ─────────────────────────
