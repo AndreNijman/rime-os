@@ -686,16 +686,31 @@ NAR means no client ever sees a narinfo whose NAR is gone.
 - **Who waits for whom.** A run on main, or a verify, is not serialized: its run-level group is its own run ID, so a
   merge never waits for an older run to finish. The jobs are. Every job that builds or checks (base, the legs, the
   checks, `unchanged`, `assemble`, kernel-sign) is in a group of its action, ref, job and matrix key with
-  `cancel-in-progress: true`: the newest commit's job cancels an older run's same job, so the newest commit wins, and
-  an older run cancelled before `assemble` never reaches publish. Those jobs use `!cancelled()`, not `always()`, in
-  their if: GitHub does not cancel a running job whose if: is `always()`. The jobs that write (publish, refresh,
-  promote) share ONE group, `nix-release-publish`, never cancelled, with `queue: max`: they run one at a time in the
-  order they started waiting, and none replaces another while it waits (GitHub's default keeps one pending job per
-  group and cancels it for the next; under the old single run-level group this cancelled run 49656577082, a
-  schedule, while it waited behind a push). The bridge payload has a group of its own the same way, so the next
-  release's publish does not wait for an older payload. Off main, a push is a dry-run proof in a group of its ref, and
-  the next push there cancels it. `check_workflow.py` evaluates both layers for every trigger, ref, action and matrix
-  key and refuses any other arrangement.
+  `cancel-in-progress: true`, and an older run cancelled before `assemble` never reaches publish. Those jobs use
+  `!cancelled()`, not `always()`, in their if: GitHub does not cancel a running job whose if: is `always()`. The jobs
+  that write (publish, refresh, promote) share ONE group, `nix-release-publish`, never cancelled, with `queue: max`:
+  one at a time, and none replaces another while it waits (GitHub's default keeps one pending job per group and
+  cancels it for the next; under the old single run-level group this cancelled run 49656577082, a schedule, while it
+  waited behind a push). GitHub does not document in which order queued jobs start, and nothing here depends on it:
+  the older-source guard refuses a release whose commits do not descend from what edge offers, and the ordering guard
+  (below) re-reads the channel just before offering. The bridge payload has a group of its own the same way, so the
+  next release's publish does not wait for an older payload. Off main, a push is a dry-run proof in a group of its
+  ref, and the next push there cancels it. `check_workflow.py` evaluates both layers for every trigger, ref, action
+  and matrix key and refuses any other arrangement.
+- **Superseded runs.** GitHub cancels by arrival: whichever run's job enters a group LAST cancels the other's, which
+  is not always the newer commit (two merges a minute apart and runner pickup jitter; a push just after the 02:23
+  schedule, whose variants job runs one more step). So the variants job's last step, `rime-nix-release superseded`
+  (run from the checkout with the runner's python3, no Nix build), lists this workflow's runs and stops this run when
+  a NEWER one (a higher run ID; a re-run keeps its ID) that is not finished, of the same branch, and of an event that
+  builds for the same action (a push or the schedule for a release; a dispatch for a verify, since the listing does
+  not show a dispatch's action, a dispatch never supersedes a release) is on this commit or one that descends from it
+  (the compare API). Every job in a cancel-in-progress group needs the variants job and carries
+  `needs.variants.outputs.superseded != 'true'`, so a superseded run's build jobs never enter a group: the run ends
+  green with a "Superseded by run N" summary and a notice, and the newer run builds. It fails open: an API error is a
+  warning and the run builds (and may then cancel by arrival, as before). A run created after another's check has
+  run reaches every group after it, so it cancels the older run's jobs, which is the right way round. If the newer
+  run then fails, the older commit is not released by the superseded run; the next push or the schedule releases.
+  `check_workflow.superseded_gate` holds the step's place and every job's term; the decision is unit-tested.
 - **An older run never offers after a newer one.** The writer group runs publishes one at a time, but an older run
   can still reach publish after a newer one (its legs finished first). publish decides the release ID, `previous`
   and the deltas' binding against the channel document it reads when it starts; `offer` reads and verifies the live document

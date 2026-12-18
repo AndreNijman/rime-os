@@ -32,9 +32,11 @@ Refuses, for every workflow given:
     (job_concurrency_problems): every job in the nix-release environment in ONE writer group (the payload in its
     own), never cancelled, queue: max (GitHub's default queue cancels a waiting job for the next); every build job in
     a cancel-in-progress group of its own action, ref, job and matrix key, with !cancelled() and never always();
-  - for nix-release.yml, variant legs that a nothing-to-release job stops other than by its SUCCESSFUL answer 'true'
-    on a release (unchanged_gate, the legs' if: evaluated for every result, answer and action: a failed, cancelled or
-    skipped check releases);
+  - for nix-release.yml, a job in a cancel-in-progress group that may enter it before the run knows whether it is
+    superseded (superseded_gate: one fail-open `rime-nix-release superseded` step, last in an input job, and every
+    such job needing it with the top-level term needs.<job>.outputs.superseded != 'true'), and variant legs that a
+    nothing-to-release job stops other than by its SUCCESSFUL answer 'true' on a release (unchanged_gate, the legs'
+    if: evaluated for every result, answer and action: a failed, cancelled or skipped check releases);
   - for nix-release.yml, a release that leaves the class 2 catalogue out: no `closure --catalogue-out`, no build of
     .#rime-release-catalogue, or no run of checks.release-plan;
   - for nix-release.yml, a variant matrix that is not exactly the flake's variant set: a matrix other than
@@ -743,6 +745,57 @@ def unchanged_gate(job, u):
     return bad
 
 
+SUPERSEDED_RE = r'rime[-_]nix[-_]release(\.py)?"? superseded\b'
+SUPERSEDED_ARGS = ('--run-id "$GITHUB_RUN_ID"', '--branch "$GITHUB_REF_NAME"', '--action "$ACTION"',
+                   '--sha "$GITHUB_SHA"', '--out "$GITHUB_OUTPUT"')
+
+
+def superseded_gate(jobs):
+    """A build job's group cancels by arrival, not by commit (nix-release.yml's concurrency comment), so:
+      - ONE step runs `rime-nix-release superseded`: the last step of an input job (no concurrency of its own), with
+        id `superseded`, no if:, the job's output `superseded` from it, actions: read, this run's ID, branch, action
+        and commit, and failing open (`if ! ...; then` a warning; never `|| true`, never fails the job);
+      - EVERY job in a cancel-in-progress group needs that job and carries the top-level term
+        needs.<job>.outputs.superseded != 'true' (so it never enters a group once a newer run builds past this one,
+        and does on any other answer, an empty one included)."""
+    bad = []
+    gates = [(n, i) for n, j in jobs.items() for i, st in enumerate(j.get("steps") or [])
+             if any(re.search(SUPERSEDED_RE, ln) for ln in _logical_lines(str(st.get("run", ""))))]
+    if len(gates) != 1:
+        return [f"one step must run `rime-nix-release superseded`, not {len(gates)}"]
+    g, i = gates[0]
+    job, steps = jobs[g], jobs[g].get("steps") or []
+    st, run = steps[i], str(steps[i].get("run", ""))
+    if g not in INPUT_JOBS or job.get("concurrency") is not None:
+        bad.append(f"job {g}: `superseded` must run in an input job with no concurrency group of its own")
+    if i != len(steps) - 1 or st.get("id") != "superseded" or "if" in st or st.get("continue-on-error"):
+        bad.append(f"job {g}: `superseded` must be its last step, id superseded, with no if: or continue-on-error")
+    if (job.get("outputs") or {}).get("superseded") != "${{ steps.superseded.outputs.superseded }}":
+        bad.append(f"job {g}: its output superseded must be ${{{{ steps.superseded.outputs.superseded }}}}")
+    if (job.get("permissions") or {}).get("actions") != "read":
+        bad.append(f"job {g}: `superseded` lists this workflow's runs: permissions actions: read")
+    cmd = next((ln for ln in _logical_lines(run) if re.search(SUPERSEDED_RE, ln)), "")
+    if not cmd.startswith("if ! ") or "|| true" in run or not all(x in cmd for x in SUPERSEDED_ARGS):
+        bad.append(f"job {g}: `superseded` must fail open as `if ! ...; then` a warning, with "
+                   + " ".join(SUPERSEDED_ARGS))
+    term = f"needs.{g}.outputs.superseded != 'true'"
+    for n, j in jobs.items():
+        c = j.get("concurrency")
+        try:
+            cancels = isinstance(c, dict) and _truthy(gh_expr(c.get("cancel-in-progress"), {
+                "github.ref": "refs/heads/main", "github.event_name": "push", "inputs.action": None}))
+        except ValueError:
+            cancels = True
+        if not cancels:
+            continue
+        e = _bare(str(j.get("if", "")))
+        terms = [re.sub(r"\s+", " ", _bare(t)) for t in _top_level(e, "&&")] \
+            if e and _balanced(e) and len(_top_level(e, "||")) == 1 else []
+        if g not in _needs(j) or term not in terms:
+            bad.append(f"job {n}: in a cancel-in-progress group, it must need {g} and carry the top-level term {term}")
+    return bad
+
+
 def matrix_shape(text, jobs):
     """The release is every variant of the flake or nothing (docs/nixos/updates-and-release.md §7): one leg per name the
     flake lists, all of them run to the end, and publish only after a job that needs every leg merged them and ran
@@ -889,6 +942,7 @@ def check(path):
         if not any("checks.x86_64-linux.release-plan" in r for r in runs):
             bad.append("the build step must run checks.x86_64-linux.release-plan")
         bad += skip_safe(wf.get("jobs") or {}, advisory=unchanged_jobs(wf.get("jobs") or {}))
+        bad += superseded_gate(wf.get("jobs") or {})
         bad += matrix_shape(text, wf.get("jobs") or {})
         bad += release_checks(wf.get("jobs") or {})
     for name, job in (wf.get("jobs") or {}).items():

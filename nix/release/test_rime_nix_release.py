@@ -2331,6 +2331,113 @@ class CacheNarUrl(unittest.TestCase):
         self.assertEqual(fetched, [])
 
 
+class Superseded(unittest.TestCase):
+    """`superseded`: a build job's group is cancel-in-progress, and whichever run's job enters it LAST cancels the
+    other's. So before entering any, a run stops when a newer run that builds this commit or one after it is in
+    flight. Decided by run ID (creation order) and commit ancestry, never by which job arrived first."""
+
+    def run_(self, rid, event="push", sha=SHA_A, status="in_progress", branch="main"):
+        return {"id": rid, "event": event, "head_sha": sha, "status": status, "head_branch": branch}
+
+    def decide(self, runs, me=100, action="release", sha=SHA_A, branch="main", ahead=(SHA_B,)):
+        asked = []
+
+        def descends(head):
+            asked.append(head)
+            if isinstance(ahead, Exception):
+                raise ahead
+            return head in ahead
+        return r.superseding_run(runs, me, branch, action, sha, descends), asked
+
+    def test_the_older_run_stops_whichever_jobs_arrive_first(self):
+        """Two merges a minute apart: the older run (100) is superseded by the newer (101) whatever the order its
+        jobs reach their groups in; the newer is never superseded by the older."""
+        runs = [self.run_(100), self.run_(101, sha=SHA_B)]
+        self.assertEqual(self.decide(runs, me=100)[0], 101)
+        self.assertEqual(self.decide(runs, me=101, sha=SHA_B, ahead=())[0], None)
+
+    def test_schedule_and_push_either_way(self):
+        """The schedule's variants job runs one more step, so its jobs arrive later than a push's created after it."""
+        self.assertEqual(self.decide([self.run_(100, "schedule"), self.run_(101, "push", SHA_B)], me=100)[0], 101)
+        # a schedule created after a push builds main's head then: the same commit (no comparison asked) or later
+        got, asked = self.decide([self.run_(100, "push"), self.run_(101, "schedule", SHA_A)], me=100)
+        self.assertEqual((got, asked), (101, []))
+
+    def test_a_re_run_is_not_newer_than_itself(self):
+        """A re-run keeps its run ID: this run's own entry, or an older run re-run, never supersedes it."""
+        self.assertEqual(self.decide([self.run_(100), self.run_(99, sha=SHA_B)], me=100)[0], None)
+
+    def test_a_newer_run_of_an_older_or_diverged_commit_does_not_supersede(self):
+        self.assertEqual(self.decide([self.run_(101, sha=SHA_N)], ahead=())[0], None)
+
+    def test_only_unfinished_runs_of_this_branch_and_action_count(self):
+        self.assertEqual(self.decide([self.run_(101, sha=SHA_B, status="completed")])[0], None)
+        self.assertEqual(self.decide([self.run_(101, sha=SHA_B, branch="feat/x")])[0], None)
+        # the listing does not show a dispatch's action (refresh, promote, verify, release): never a release's
+        self.assertEqual(self.decide([self.run_(101, "workflow_dispatch", SHA_B)])[0], None)
+        # a verify is superseded by a newer dispatch on its branch, never by a push there (a dry run)
+        self.assertEqual(self.decide([self.run_(101, "workflow_dispatch", SHA_B, branch="feat/x")], action="verify",
+                                     branch="feat/x")[0], 101)
+        self.assertEqual(self.decide([self.run_(101, "push", SHA_B, branch="feat/x")], action="verify",
+                                     branch="feat/x")[0], None)
+        # the newest of several
+        self.assertEqual(self.decide([self.run_(101, sha=SHA_B), self.run_(103, sha=SHA_B), self.run_(102)])[0], 103)
+
+    def test_an_api_error_builds(self):
+        """Fail open: a comparison that cannot be made, or a listing that cannot be read, means build."""
+        self.assertEqual(self.decide([self.run_(101, sha=SHA_B)], ahead=r.Refused("HTTP 502"))[0], None)
+        for bad in (None, {"message": "Bad credentials"}, "x"):
+            with self.assertRaises(r.Refused):
+                r.superseding_run(bad, 100, "main", "release", SHA_A, lambda h: True)
+
+    def cmd(self, answers):
+        import types
+        calls = []
+
+        def github_json(url, token):
+            calls.append(url)
+            a = answers(url)
+            if isinstance(a, Exception):
+                raise a
+            return a
+        saved = r.github_json
+        r.github_json = github_json
+        try:
+            with tempfile.TemporaryDirectory() as t:
+                a = types.SimpleNamespace(api="https://api.github.com", repository="o/rime-os", workflow="nix-release.yml",
+                                          run_id="100", branch="main", action="release", sha=SHA_A,
+                                          out=os.path.join(t, "out"), summary=os.path.join(t, "summary"))
+                with contextlib.redirect_stdout(io.StringIO()) as so, contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(r.cmd_superseded(a), 0)
+                summary = open(a.summary).read() if os.path.exists(a.summary) else ""
+                return open(a.out).read(), summary, so.getvalue(), calls
+        finally:
+            r.github_json = saved
+
+    def test_the_command_says_by_which_run(self):
+        def answers(url):
+            if "/actions/workflows/nix-release.yml/runs?branch=main&" in url:
+                return {"workflow_runs": [self.run_(101, sha=SHA_B), self.run_(100)]}
+            if url.endswith(f"/compare/{SHA_A}...{SHA_B}"):
+                return {"status": "ahead"}
+            raise AssertionError(url)
+        out, summary, so, _ = self.cmd(answers)
+        self.assertEqual(out, "superseded=true\nsuperseded_by=101\n")
+        self.assertIn("### Superseded by run 101", summary)
+        self.assertIn("::notice title=superseded::superseded by run 101", so)
+
+    def test_the_command_fails_open(self):
+        for err in (r.Refused("HTTP 403"), ValueError("not JSON")):
+            out, summary, so, _ = self.cmd(lambda url: err)
+            self.assertEqual((out, summary), ("superseded=false\n", ""))
+            self.assertIn("::warning title=superseded::", so)
+        # a compare that fails: that run does not count
+        out, _, _, calls = self.cmd(lambda url: {"workflow_runs": [self.run_(101, sha=SHA_B)]} if "/runs?" in url
+                                    else r.Refused("HTTP 404"))
+        self.assertEqual(out, "superseded=false\n")
+        self.assertEqual(len(calls), 2)
+
+
 def argparse_ns(base, **extra):
     import types
     return types.SimpleNamespace(**{**vars(base), **extra})

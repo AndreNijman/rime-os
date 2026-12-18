@@ -3203,6 +3203,84 @@ def cmd_unchanged(a):
     return 0
 
 
+# Superseded runs. A build job's concurrency group (nix-release.yml) is of its action, ref, job and matrix key, and
+# cancel-in-progress: whichever run's job ENTERS the group last cancels the other's. Arrival is not commit order (two
+# merges a minute apart with runner pickup jitter; a push just after the schedule, whose variants job runs one more
+# step), so before any of its jobs enters a group, a run asks whether a NEWER run that builds past it is in flight,
+# and if so stops there ("superseded by run N"): only the newest run is left to cancel the others.
+SUPERSEDING_EVENTS = {"release": ("push", "schedule"), "verify": ("workflow_dispatch",)}
+
+
+def superseding_run(runs, run_id, branch, action, sha, descends):
+    """The newest run of `runs` (GitHub's workflow_runs objects) that supersedes run `run_id`, or None. It must be
+    newer (a higher ID: GitHub assigns them in creation order, and a re-run keeps its ID), not completed, of the same
+    branch, of an event that builds for the same `action` (SUPERSEDING_EVENTS: a push or the schedule for a release;
+    a dispatch for a verify, since the listing does not show a dispatch's action, a dispatch never supersedes a
+    release), and on `sha` itself or a commit that descends from it (`descends(head_sha)`: True, False, or an
+    exception). A candidate that cannot be shown to descend does not count: this run builds."""
+    if not isinstance(runs, list) or not re.fullmatch(r"[1-9][0-9]*", str(run_id)):
+        raise Refused(f"cannot read the runs ({type(runs).__name__}) or this run's ID ({run_id!r})")
+    events = SUPERSEDING_EVENTS.get(action, ())
+    for run in sorted((x for x in runs if isinstance(x, dict)), key=lambda x: -int(x.get("id", 0))):
+        if not (int(run["id"]) > int(run_id) and run.get("status") != "completed" and run.get("head_branch") == branch
+                and run.get("event") in events):
+            continue
+        head = run.get("head_sha")
+        try:
+            if head == sha or descends(head):
+                return int(run["id"])
+        except Exception as e:  # noqa: BLE001 - a run that cannot be shown to build past this one does not count
+            log(f"superseded: run {run['id']} ({head}): cannot tell whether it descends from {sha}: {e}")
+    return None
+
+
+def github_json(url, token):
+    import urllib.request
+    req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}",
+                                               "X-GitHub-Api-Version": "2022-11-28"})
+    code, body = http_request(req)
+    if code != 200:
+        raise Refused(f"{url}: HTTP {code}")
+    return json.loads(body)
+
+
+def cmd_superseded(a):
+    """Writes `superseded=true|false` (and `superseded_by=N`) to --out (GITHUB_OUTPUT), and a summary line to
+    --summary. FAILS OPEN: any error (the listing, a comparison, a bad answer) is superseded=false and a warning, and
+    the run builds as if nothing newer existed. Never exits non-zero for a reason of its own."""
+    by = None
+    try:
+        token = os.environ.get("GH_TOKEN", "")
+        api = f"{a.api.rstrip('/')}/repos/{a.repository}"
+        import urllib.parse
+        listing = github_json(f"{api}/actions/workflows/{a.workflow}/runs?branch="
+                              f"{urllib.parse.quote(a.branch, safe='')}&per_page=100", token)
+        runs = listing.get("workflow_runs") if isinstance(listing, dict) else None
+
+        def descends(head):
+            if not SHA40_RE.match(str(head or "")):
+                raise Refused(f"head_sha {head!r}")
+            status = github_json(f"{api}/compare/{a.sha}...{head}", token).get("status")
+            return status in ("ahead", "identical")
+        by = superseding_run(runs, a.run_id, a.branch, a.action, a.sha, descends)
+    except Exception as e:  # noqa: BLE001 - failing open: a run that cannot tell builds
+        print(f"::warning title=superseded::cannot tell whether a newer run supersedes this one ({type(e).__name__}: "
+              f"{e}); building", flush=True)
+    with open(a.out, "a") as f:
+        f.write(f"superseded={'true' if by else 'false'}\n" + (f"superseded_by={by}\n" if by else ""))
+    if by:
+        msg = (f"superseded by run {by}: a newer run of this workflow for {a.branch} ({a.action}) builds this commit "
+               f"or one after it, so this run stops before its build jobs (it would otherwise cancel that run's jobs "
+               f"if its own reached a job's concurrency group later)")
+        print(f"::notice title=superseded::{msg}", flush=True)
+        if a.summary:
+            with open(a.summary, "a") as f:
+                f.write(f"### Superseded by run {by}\n\n{msg}.\n")
+    else:
+        log(f"superseded: no newer run of this workflow for {a.branch} ({a.action}) builds past {a.sha}")
+    return 0
+
+
 def cmd_refresh(a):
     """The daily refresh and promote: re-sign the channel document (serial + 1, new expiry)."""
     reg = Registry(a.repo, tls_verify=not a.plain_http, cosign=a.cosign)
@@ -3523,6 +3601,18 @@ def main(argv=None):
     p.add_argument("--cosign", default=os.environ.get("RIME_COSIGN", "cosign"))
     p.add_argument("--out", required=True)
     p.set_defaults(fn=cmd_unchanged)
+
+    p = sub.add_parser("superseded", help="is a newer run of this workflow building past this one? (fails open)")
+    p.add_argument("--api", default="https://api.github.com")
+    p.add_argument("--repository", required=True, help="owner/name")
+    p.add_argument("--workflow", default="nix-release.yml")
+    p.add_argument("--run-id", required=True)
+    p.add_argument("--branch", required=True, help="this run's branch (github.ref_name)")
+    p.add_argument("--action", required=True, help="this run's action (release or verify)")
+    p.add_argument("--sha", required=True, help="this run's commit")
+    p.add_argument("--out", required=True)
+    p.add_argument("--summary")
+    p.set_defaults(fn=cmd_superseded)
 
     p = sub.add_parser("refresh")
     registry_args(p)

@@ -333,6 +333,20 @@ open(os.environ["OUT"], "w").write(s.replace(os.environ["OLD"], os.environ["NEW"
     '        INPUTS_ANNOTATION: release_inputs(this_tool(), getattr(a, "payload_tools", None)),' '        "x": "y",'
   mutant "publish records the tool but not the payload tools" \
     'release_inputs(this_tool(), getattr(a, "payload_tools", None))' 'release_inputs(this_tool(), None)'
+  # superseded: by a newer, unfinished run of this branch and action on this commit or a descendant, failing open
+  mutant "a newer run on an older commit supersedes" '            if head == sha or descends(head):' '            if True:'
+  mutant "an older run supersedes a newer one" 'int(run["id"]) > int(run_id)' 'int(run["id"]) != int(run_id)'
+  mutant "a finished run supersedes" ' and run.get("status") != "completed"' ""
+  mutant "a run of another branch supersedes" ' and run.get("head_branch") == branch' ""
+  mutant "a dispatch supersedes a release" \
+    'SUPERSEDING_EVENTS = {"release": ("push", "schedule"),' 'SUPERSEDING_EVENTS = {"release": ("push", "schedule", "workflow_dispatch"),'
+  mutant "a comparison error stops the check" \
+    '        except Exception as e:  # noqa: BLE001 - a run that cannot be shown to build past this one does not count' \
+    '        except KeyError as e:  # noqa: BLE001 - a run that cannot be shown to build past this one does not count'
+  mutant "superseded fails closed on an API error" \
+    '    except Exception as e:  # noqa: BLE001 - failing open: a run that cannot tell builds' \
+    '    except KeyError as e:  # noqa: BLE001 - failing open: a run that cannot tell builds'
+  mutant "the oldest of several newer runs named" 'key=lambda x: -int(x.get("id", 0))' 'key=lambda x: int(x.get("id", 0))'
   mutant "control: the tool unchanged (last)" 'def ' 'def ' survived
   wait
   [ "$nmut" -gt 100 ] || { echo "FAIL: only $nmut tool mutants ran"; exit 1; }
@@ -388,8 +402,10 @@ open("mut.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))' 
   wmutant "signer outside the environment" "    environment: nix-release
 " ""
   wmutant "the kernel signer called off main" \
-    "if: github.ref == 'refs/heads/main' && needs.changes.outputs.action == 'release' && vars.RIME_NIX_KERNEL_HOST != '''" \
-    "if: needs.changes.outputs.action == 'release' && vars.RIME_NIX_KERNEL_HOST != '''"
+    "!cancelled() && github.ref == 'refs/heads/main' && needs.changes.result == 'success'
+      && needs.changes.outputs.action == 'release' && vars.RIME_NIX_KERNEL_HOST" \
+    "!cancelled() && needs.changes.result == 'success'
+      && needs.changes.outputs.action == 'release' && vars.RIME_NIX_KERNEL_HOST"
   # The patterns end in the job's runs-on/environment lines: the kernel-sign job's if: starts with the same text.
   wmutant "publish not restricted to main" \
     "if: always() && github.ref == 'refs/heads/main' && needs.changes.result == 'success' && needs.changes.outputs.action == 'release' && needs.assemble.result == 'success'" \
@@ -494,6 +510,42 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
   wmutant "a verify that skips the legs" \
     "needs.unchanged.outputs.unchanged != 'true' || needs.changes.outputs.action != 'release')" \
     "needs.unchanged.outputs.unchanged != 'true')"
+  # superseded (check_workflow.superseded_gate): a build job's group cancels by arrival, so every job in one waits
+  # for the variants job's answer, and the answer comes from one fail-open step, last before any group is entered
+  wmutant "the base job enters its group before the superseded answer" \
+    "      && needs.variants.result == 'success' && needs.variants.outputs.released != 'true'
+      && needs.variants.outputs.superseded != 'true'
+" "      && needs.variants.result == 'success' && needs.variants.outputs.released != 'true'
+"
+  wmutant "a leg enters its group before the superseded answer" \
+    "      && needs.variants.outputs.superseded != 'true'
+      && (needs.unchanged.result" "      && (needs.unchanged.result"
+  wmutant "kernel-sign enters its group before the superseded answer" \
+    "      && needs.variants.result == 'success' && needs.variants.outputs.superseded != 'true'
+" "      && needs.variants.result == 'success'
+"
+  wmutant "assemble enters its group before the superseded answer" \
+    "      && needs.changes.outputs.build == 'full'
+      && needs.variants.outputs.superseded != 'true'
+    permissions:" "      && needs.changes.outputs.build == 'full'
+    permissions:"
+  wmutant "a superseded run's build taken only on an answer false" \
+    "needs.variants.outputs.superseded != 'true'" "needs.variants.outputs.superseded == 'false'"
+  wmutant "the superseded check fails the run on an API error" \
+    "if ! python3 nix/release/rime_nix_release.py superseded" "python3 nix/release/rime_nix_release.py superseded"
+  wmutant "the superseded check behind an if:" \
+    "        id: superseded
+" "        id: superseded
+        if: github.event_name == 'push'
+"
+  wmutant "the superseded check without this run's ID" '--run-id "$GITHUB_RUN_ID" --branch' '--run-id 1 --branch'
+  wmutant "the superseded check without actions: read" \
+    "      actions: read
+      contents: read
+    timeout-minutes: 30" "      contents: read
+    timeout-minutes: 30"
+  wmutant "the superseded answer not passed on" \
+    '      superseded: ''${{ steps.superseded.outputs.superseded }}' "      superseded: 'false'"
   wmutant "publish without enough disk only warns" '            echo "::error::only ''${avail} GB free in $RUNNER_TEMP; publishing the release artifact needs 8 GB"
             exit 1' '            echo "::warning::only ''${avail} GB free in $RUNNER_TEMP; publishing the release artifact needs 8 GB"'
   wmutant "the rollback override written in" '          if [ "$ROLLBACK" = true ]; then rb=(--allow-older-source); fi' '          rb=(--allow-older-source)'
