@@ -1708,13 +1708,30 @@ def http_download(url, dest):
 NAR_DECOMPRESS = {"zstd": ["zstd", "-q", "-d", "-c"], "xz": ["xz", "-q", "-d", "-c"]}
 
 
+def cache_nar_url(base, url):
+    """(the URL to download, None) for a narinfo's URL: line read from cache `base`, or (None, why not). A relative URL
+    (cache.nixos.org's nar/...) must stay under `base`; an absolute one must be https (Rime's narinfos name their
+    release asset on github.com absolutely, narinfo_with_url). Never file:, data:, ftp: or plain http elsewhere: the
+    bytes are checked against the signed hash, but a narinfo must not make this job read a local file or an address
+    of the runner's network."""
+    import urllib.parse
+    u = urllib.parse.urlparse(url)
+    if u.scheme or u.netloc:
+        if u.scheme != "https" or not u.netloc:
+            return None, f"narinfo URL {url!r} is neither relative to the cache nor https"
+        return url, None
+    joined = urllib.parse.urljoin(base + "/", url)
+    if urllib.parse.urlparse(joined).scheme not in ("http", "https") or not joined.startswith(base + "/"):
+        return None, f"narinfo URL {url!r} leaves the cache {base}"
+    return joined, None
+
+
 def nar_from_cache(path, dest, nar_hash, nar_size, caches):
     """The NAR of `path` from the first binary cache of `caches` that serves it, decompressed into dest; Refused
     unless it is exactly `nar_hash`/`nar_size`. Those come from the cosign-verified previous manifest (a base) or from
     closure.json (a new upstream path), so the bytes are checked against what was signed, and the narinfo's own
     signature adds nothing. This replaces `nix-store --realise` of the bases, which never gave the assemble job one
     (every release from 2026.12.15.7 on: no-base for all but 0 to 2 paths; run 49666778804, 615 of 621)."""
-    import urllib.parse
     why = []
     for cache in caches:
         base = cache.split("?", 1)[0].rstrip("/")
@@ -1731,9 +1748,13 @@ def nar_from_cache(path, dest, nar_hash, nar_size, caches):
         if ni.get("StorePath") != path or not ni.get("URL") or comp not in NAR_DECOMPRESS and comp != "none":
             why.append(f"{base}: narinfo for {ni.get('StorePath')}, URL {ni.get('URL')!r}, Compression {comp!r}")
             continue
+        url, bad = cache_nar_url(base, ni["URL"])
+        if bad:
+            why.append(f"{base}: {bad}")
+            continue
         raw = dest + ".download"
         try:
-            http_download(urllib.parse.urljoin(base + "/", ni["URL"]), raw)
+            http_download(url, raw)
             if comp == "none":
                 os.replace(raw, dest)
             else:

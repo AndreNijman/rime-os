@@ -314,6 +314,11 @@ open(os.environ["OUT"], "w").write(s.replace(os.environ["OLD"], os.environ["NEW"
   mutant "a re-run offers a manifest without every variant" \
     '    refuse_incomplete({"variants": {n: {"toplevel": m["paths"][v["toplevel"]]["path"]}' \
     '    ({"variants": {n: {"toplevel": m["paths"][v["toplevel"]]["path"]}'
+  # a delta base's NAR only from the cache or an https URL its narinfo names, never a local file
+  mutant "a narinfo may point at a local file" '        if u.scheme != "https" or not u.netloc:' '        if False:'
+  mutant "a relative narinfo URL may leave the cache" \
+    '    if urllib.parse.urlparse(joined).scheme not in ("http", "https") or not joined.startswith(base + "/"):' \
+    '    if urllib.parse.urlparse(joined).scheme not in ("http", "https"):'
   mutant "control: the tool unchanged (last)" 'def ' 'def ' survived
   wait
   [ "$nmut" -gt 100 ] || { echo "FAIL: only $nmut tool mutants ran"; exit 1; }

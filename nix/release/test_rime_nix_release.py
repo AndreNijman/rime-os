@@ -2196,6 +2196,38 @@ class NothingToRelease(RegistryFake):
         self.assertEqual(self.unchanged(reg_error=KeyError("channels")), "unchanged=false\n")
 
 
+class CacheNarUrl(unittest.TestCase):
+    """A delta base's NAR is fetched from where its narinfo's URL: line says: relative under the cache
+    (cache.nixos.org), or absolute https (Rime's narinfos name their github.com release asset). Nothing else."""
+
+    def test_the_url_shapes(self):
+        base = "https://cache.nixos.org"
+        self.assertEqual(r.cache_nar_url(base, "nar/abc.nar.xz"), (base + "/nar/abc.nar.xz", None))
+        asset = "https://github.com/AndreNijman/rime-cache/releases/download/2026.12.16.6/abc.nar.zst"
+        self.assertEqual(r.cache_nar_url("https://cache.rimeos.com", asset), (asset, None))
+        for b, bad in [(base, u) for u in ("file:///etc/passwd", "http://169.254.169.254/latest", "ftp://x/nar",
+                                           "data:,x", "//evil/nar", "https:///nohost")] \
+                + [("https://example.org/cache", u) for u in ("/etc/passwd", "../outside/nar")]:
+            with self.subTest(bad):
+                url, why = r.cache_nar_url(b, bad)
+                self.assertIsNone(url)
+                self.assertTrue(why)
+
+    def test_a_narinfo_pointing_at_a_local_file_is_not_followed(self):
+        nh32 = r.nar_hash_nix32(nh("x"))
+        text = f"StorePath: {sp(3, 'x')}\nURL: file:///etc/passwd\nCompression: none\nNarHash: {nh32}\nNarSize: 3\n"
+        saved = (r.http_get, r.http_download)
+        fetched = []
+        r.http_get = lambda url: text.encode()
+        r.http_download = lambda url, dest: fetched.append(url)
+        try:
+            with tempfile.TemporaryDirectory() as t, self.assertRaisesRegex(r.Refused, "neither relative"):
+                r.nar_from_cache(sp(3, "x"), os.path.join(t, "nar"), nh("x"), 3, ["https://cache.rimeos.com"])
+        finally:
+            r.http_get, r.http_download = saved
+        self.assertEqual(fetched, [])
+
+
 def argparse_ns(base, **extra):
     import types
     return types.SimpleNamespace(**{**vars(base), **extra})

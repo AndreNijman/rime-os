@@ -655,7 +655,9 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   cache.nixos.org by its narinfo (zstd, xz or none), checked against the narHash and size the cosign-verified
   previous manifest (or closure.json) names. It skips a path whose NAR it cannot get instead of failing every delta.
   It used to `nix-store --realise` the bases first; on the runner that gave none (run 49666778804: 615 of 621 new
-  paths `no-base`, and every release from 2026.12.15.7 shipped 0 to 2 deltas), and the step hid why. Before this,
+  paths `no-base`, and every release from 2026.12.15.7 shipped 0 to 2 deltas), and the step hid why. A narinfo's
+  URL is followed only relative to its cache or as https (Rime's narinfos name their github.com asset absolutely),
+  never `file:` or another scheme. Before this,
   every new path failed `nix-store --dump` on that runner, and the step's fallback would have shipped each matrix
   release without deltas. Measured on a rig of the whole assemble path in a fresh store (base stage with two paths
   sharing a NAR, two legs sharing a NAR name, a previous release as a signed cache): merge, `check-stage`, deltas
