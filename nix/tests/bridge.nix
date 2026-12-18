@@ -88,7 +88,7 @@ let
     # H3, M3, M4, M5 (2026-12-16) on the old side: the way back, a cut past the commit point, cleanup, no walk at boot.
     [ "rollback-unchecked" "rime-bridge.py" ''s/^        left = \[s for s in made if os.path.lexists(os.path.join(top, s))\]$/        left = []/'' "M4: a start records rolled back over a subvolume its rollback could not delete" ]
     [ "fallback-walks-home" "rime-bridge.py" ''s/^        if fallback or back:$/        if False:/'' "M5: the fallback at boot walks the whole of @home" ]
-    [ "fallback-ignores-login" "rime-bridge.py" ''s/^            if os.path.lexists(login):$/            if False:/'' "M5: the fallback deletes a home someone logged in to on NixOS" ]
+    [ "fallback-ignores-login" "rime-bridge.py" ''s/^                if os.path.lexists(login):$/                if False:/'' "M5: the fallback deletes a home someone logged in to on NixOS" ]
     [ "back-deletes" "rime-bridge.py" ''s/^        if back:$/        if False:/'' "H3: the way back deletes what NixOS wrote" ]
     [ "back-request-ignored" "rime-bridge.py" ''s/^        if os.path.lexists(back_request_path()):$/        if False:/'' "H3: the old system ignores NixOS's request to go back" ]
     [ "back-before-commit" "rime-bridge.py" ''s/^            if menu_gone():$/            if True:/'' "H3: a way back that stopped before its commit is taken back all the same" ]
