@@ -152,7 +152,7 @@ with tempfile.TemporaryDirectory() as t:
     bad = [p for p in found if not same(p, want.get(mods + p.split(f"/lib/modules/{rel}", 1)[1]))]
     check(len(found) > 0 and not bad,
           f"initrd: {len(found)} modules, each the RPM's bytes after nuke-refs ({len(bad)} differ: {bad[:3]})")
-    # The entry sets boot.initrd.allowMissingModules for exactly initrdAbsent: every other module it asks for must
+    # The entry requests the default entry's initrd modules less exactly initrdAbsent: every module it asks for must
     # be built in or in the initrd, and the absent ones must really be absent from the vendor tree.
     have = {os.path.basename(p) for p in found}
     missing, wrongly_absent = [], []

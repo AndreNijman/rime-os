@@ -42,7 +42,7 @@ The entry is the catalogue feature `anticheat` (`nix/catalogue/catalogue.nix`), 
    (`nix/release/floors.nix`, the same rule as `rime install steam`);
 3. refused when the boot filesystem (`/boot`) has less free space than two game entries (this system's and the next
    update's: the hook lists the entry for the current and the running generation) above the hook's 32 MiB floor. One
-   entry is the catalogue's `boot_bytes` (57,000,000 B; the built kernel + initrd measure 56,346,466 B), and
+   entry is the catalogue's `boot_bytes` (64 MiB; the built kernel + initrd measure 56,346,466 B), and
    `checks.boot-esp-budget` fails when the built entry is larger;
 4. printed what enrolling Universal Blue's certificate trusts ("Keys").
 
@@ -63,7 +63,8 @@ switched on, so nothing new fetches, verifies, roots or collects the entry: it i
 and served like every other, traceable to the same commit.
 
 Release cost, from one release run of 52 jobs and 347 runner-minutes: a gaming variant's build leg took about 6
-minutes, so the 16 extra legs add about 96 runner-minutes. Their closures share everything with their twins except
+minutes, so the 16 extra legs add about 96 runner-minutes, and at 16 legs at once the matrix runs in three waves
+instead of two, so a release takes about one leg time longer. Their closures share everything with their twins except
 the entry (below), so the cache grows by the entry's paths once, plus each variant's small top-level paths.
 
 The alternative weighed and not taken: one separately published, signed "game closure" per gaming variant, fetched
@@ -114,8 +115,10 @@ or not, EAC Linux v2 requires that they are all well-known."
 **What enrolling Universal Blue's certificate trusts.** Enrolling it as a Machine Owner Key makes everything Universal
 Blue signs with that key trusted under Secure Boot on this machine, not only this game kernel: any kernel image they
 have signed, including old ones with known vulnerabilities, will boot through shim, and any module they have signed
-will load into Rime's own kernel in the default entry too (the kernel trusts MOKs for modules through the machine
-keyring). Rime cannot revoke it. Only the person at the machine can remove it:
+will load into Rime's own kernel in the default entry too: Rime's kernel is built with
+`CONFIG_INTEGRITY_MACHINE_KEYRING=y` and `CONFIG_SECONDARY_TRUSTED_KEYRING=y` (`nix/pkgs/kernel/config`), so the
+MOKs shim hands on are trusted for module signatures when shim also sets `MokListTrustedRT`, which it did in the OVMF
+lab (a "ublue kernel" module loaded under `module.sig_enforce=1` there, in the game kernel built the same way). Rime cannot revoke it. Only the person at the machine can remove it:
 `sudo mokutil --delete /etc/rime/anticheat/ub-kernel-signing.der` (after `disable`, the copy in
 `/var/lib/rime/anticheat/`), confirmed in MokManager at the next start. `rime anticheat enable`, `rime anticheat
 status` and the refusal of `boot-once` print this before they show the import command.
@@ -349,8 +352,10 @@ one-shot block and the hidden-menu block share one search for the ESP and one `l
 | default entry, game entry listed, nothing pending | 43,633 B | 13,528 B | 56 |
 | default entry, no game entry in the menu (what a machine that has not opted in runs) | 42,950 B | 13,093 B | 54 |
 
-So on a machine that opted in, the default entry's every start logs 683 B more than on one that did not (before
-sharing the search, the block cost 2,054 B).
+So on a machine that opted in, the default entry's every start logs 683 B more than on one that did not: 435 B in
+PCR 8 (the one-shot's `set` and the wider `load_env`) and 248 B in PCR 9 (GRUB's `blscfg` reads the game entry's
+loader file). Before sharing the search the block alone cost 2,054 B. A machine that has not opted in writes the same
+menu and loader files as `main`, byte for byte (compared with main's hook on the same fixtures).
 
 - With OVMF's Microsoft dbx (21,388 B) in the varstore, the game entry's log reaches 65,096 bytes, OVMF's 64 KiB log
   area. `kernel_cmdline:` now fits (before this change it did not), but the `initrd` command and its files do not:
