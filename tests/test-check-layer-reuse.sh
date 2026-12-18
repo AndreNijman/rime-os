@@ -184,7 +184,9 @@ cmd="$1"; shift; cfg=0; fmt=0; ref=""
 for a in "$@"; do
     case "$a" in --config) cfg=1 ;; --format) fmt=1 ;; docker://*) ref="$a" ;; esac
 done
+echo "$cmd" >> "$SKLOG"
 if [ "$cmd" = login ]; then   # writes the auth file it is given, as skopeo does
+    [ "${LOGIN_FAIL:-0}" = 1 ] && { echo "skopeo: login: 401" >&2; exit 1; }
     while [ $# -gt 0 ]; do [ "$1" = --authfile ] && { echo '{"auths":{}}' > "$2"; }; shift; done
     exit 0
 fi
@@ -192,11 +194,13 @@ fi
 case "$ref" in *"$NEW_DIGEST") f="$NEW" ;; *) f="$OLD" ;; esac
 [ "$cfg" = 1 ] && cat "$f.c" || cat "$f.m"
 SK
-chmod +x "$W/bin/skopeo"
+# The login retry backs off 10 s and 20 s; the stub records the wait instead.
+printf '#!/bin/sh\necho "$1" >> "$SLEEPLOG"\n' > "$W/bin/sleep"
+chmod +x "$W/bin/skopeo" "$W/bin/sleep"
 NEWD="sha256:$(printf 'a%.0s' {1..64})"
 gate() {   # gate <base|image> <new fixture> <old fixture> <allow> → exit code
     local step="$1" new="$2" old="$3" allow="$4"
-    : > "$W/summary"
+    : > "$W/summary"; : > "$W/sklog"; : > "$W/sleeps"
     sed -e "s|\${{ steps.push.outputs.digest }}|$NEWD|g" \
         -e "s|\${{ steps.core.outputs.digest }}|sha256:$(printf 'c%.0s' {1..64})|g" \
         "$W/$step.run" > "$W/$step.sh"
@@ -205,7 +209,7 @@ gate() {   # gate <base|image> <new fixture> <old fixture> <allow> → exit code
              IMAGE=registry.test/r REGISTRY=registry.test GHCR_USER=u GHCR_TOKEN=t GITHUB_ACTOR=someone \
              GITHUB_RUN_ATTEMPT="${ATTEMPT:-1}" GITHUB_TRIGGERING_ACTOR="${TRIGGERING:-someone}" \
              ALLOW_LAYER_DIGEST_CHANGE="$allow" NEW="$W/$new" OLD="$W/$old" \
-             NEW_DIGEST="$NEWD"
+             NEW_DIGEST="$NEWD" SKLOG="$W/sklog" SLEEPLOG="$W/sleeps" LOGIN_FAIL="${LOGIN_FAIL:-0}"
       mkdir -p "$RUNNER_TEMP"
       bash --noprofile --norc -eo pipefail "$W/$step.sh" ) > "$W/out" 2>&1
     echo $?
@@ -238,6 +242,14 @@ grep -q 'started by someone-else' "$W/out"; is "…naming who started the re-run
 unset ATTEMPT TRIGGERING
 [ -e "$W/rt/gate-auth.json" ]; is "the gate removes its credentials file when it ends" "$?" 1
 grep -q -- '--creds' "$W/base.run" "$W/image.run"; is "the gate steps keep the token off skopeo's command line" "$?" 1
+# The registry refusing the login, three times: the gate must refuse before it
+# reads anything, never fall through to a check with no credentials.
+for k in base image; do
+    is "$k gate step: a login that never succeeds fails the step" "$(LOGIN_FAIL=1 gate "$k" base core true)" 1
+    is "$k gate step: after three attempts, backing off 10 s then 20 s, it read nothing" \
+        "$(grep -c '^login$' "$W/sklog")/$(tr '\n' ' ' < "$W/sleeps")/$(grep -vc '^login$' "$W/sklog")" "3/10 20 /0"
+    grep -q "::error::cannot log in to registry.test after 3 attempts" "$W/out"; is "$k gate step: …saying why" "$?" 0
+done
 
 echo
 echo "test-check-layer-reuse: $pass passed, $fail failed"

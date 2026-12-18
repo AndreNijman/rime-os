@@ -29,6 +29,8 @@
 #    * a failed old-name write fails the run, naming the old-name tag
 #    * every registry read in these steps retries (--retry-times), and the two
 #      read-backs are wired to run after a failed promotion (`always()`)
+#    * a registry login that fails three times fails each step before it
+#      reads or writes anything
 #
 #  Text extraction, not a YAML library, for the reason
 #  check-ci-selector-parity.sh gives: the runner is not contracted to carry
@@ -113,7 +115,9 @@ cat > "$W/bin/skopeo" <<'SK'
 # Tags are files under $REG; '/' and ':' in a reference become '#'.
 key() { printf '%s' "${1#docker://}" | tr '/:' '##'; }
 cmd="$1"; shift
+echo "$cmd" >> "$LOG.cmds"
 if [ "$cmd" = login ]; then   # writes the auth file it is given, as skopeo does
+    [ "${LOGIN_FAIL:-0}" = 1 ] && { echo "skopeo: login: 401" >&2; exit 1; }
     while [ $# -gt 0 ]; do [ "$1" = --authfile ] && { echo '{"auths":{}}' > "$2"; }; shift; done
     exit 0
 fi
@@ -150,10 +154,12 @@ case "$cmd" in
 esac
 SK
 printf '#!/bin/sh\nexit 0\n' > "$W/bin/cosign"
-chmod +x "$W/bin/skopeo" "$W/bin/cosign"
+# The login retry backs off 10 s and 20 s; the stub records the wait instead.
+printf '#!/bin/sh\necho "$1" >> "$LOG.sleeps"\n' > "$W/bin/sleep"
+chmod +x "$W/bin/skopeo" "$W/bin/cosign" "$W/bin/sleep"
 
 seed() {   # a registry holding the previous release under every name
-    rm -rf "$W/reg"; mkdir -p "$W/reg"; : > "$W/log"; : > "$W/summary"
+    rm -rf "$W/reg"; mkdir -p "$W/reg"; : > "$W/log"; : > "$W/log.cmds"; : > "$W/log.sleeps"; : > "$W/summary"
     local repo t
     for repo in "$IMAGE" "$OLD_IMAGE"; do
         for t in $FLAVORS edge; do printf '%s' "$PREV" > "$W/reg/$(printf '%s' "$repo:$t" | tr '/:' '##')"; done
@@ -209,7 +215,8 @@ PY
         set +a
         export PATH="$W/bin:$PATH" REG="$W/reg" LOG="$W/log" RUNNER_TEMP="$W/rt" \
                GITHUB_STEP_SUMMARY="$W/summary" IMAGE REGISTRY=ghcr.io TAG_BASE=base PUBLISH="$publish" \
-               GHCR_USER=u GHCR_TOKEN=t GITHUB_REF=refs/heads/main FAIL_COPY="${FAIL_COPY:-}"
+               GHCR_USER=u GHCR_TOKEN=t GITHUB_REF=refs/heads/main FAIL_COPY="${FAIL_COPY:-}" \
+               LOGIN_FAIL="${LOGIN_FAIL:-0}"
         mkdir -p "$RUNNER_TEMP"
         bash --noprofile --norc -eo pipefail "$W/$step.run"
     ) > "$outf" 2>&1
@@ -316,6 +323,17 @@ FAIL_COPY=""
 has "…naming the tag" "$OLD_IMAGE:daily was not moved" "$W/o.out"
 check "the fleet read-back fails" "$(run fleet "$W/f.out" OLDNAME=failure)" 1
 has "…naming it" "BEHIND $OLD_IMAGE:daily -> $PREV" "$W/f.out"
+
+echo "── the registry refuses the login ──"
+# Three refusals: each step must stop before it reads or writes anything, never
+# fall through to skopeo with no credentials.
+for s in promote assert oldname fleet; do
+    seed
+    check "$s fails when the login never succeeds" "$(LOGIN_FAIL=1 run "$s" "$W/l.out")" 1
+    check "$s: after three attempts, backing off 10 s then 20 s, it touched nothing" \
+        "$(grep -c '^login$' "$W/log.cmds")/$(tr '\n' ' ' < "$W/log.sleeps")/$(grep -vc '^login$' "$W/log.cmds")" "3/10 20 /0"
+    has "$s: …saying why" "::error::cannot log in to ghcr.io after 3 attempts" "$W/l.out"
+done
 
 echo
 echo "test-image-promotion: $passed passed, $failed failed"

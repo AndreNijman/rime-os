@@ -96,6 +96,16 @@ run edge-prefix-unnamed "$WF" \
     '            echo "::error::tag :edge was not moved to $digest. Moved before it:$moved (every tracked name). The read-back steps list every name'"'"'s digest."' \
     '            echo "::error::edge failed"' \
     'the error says every tracked name moved before it' ./tests/test-image-promotion.sh
+run assert-login-falls-through "$WF" \
+    'after 3 attempts"; exit 1; }
+            sleep $(( attempt * 10 ))
+          done
+          r="$RUNNER_TEMP/readback"' \
+    'after 3 attempts"; break; }
+            sleep $(( attempt * 10 ))
+          done
+          r="$RUNNER_TEMP/readback"' \
+    'assert: after three attempts, backing off 10 s then 20 s, it touched nothing' ./tests/test-image-promotion.sh
 run fleet-creds-on-argv "$WF" \
     "            ( skopeo inspect --retry-times 3 --authfile \"\$auth\" --format '{{.Digest}}' \"docker://\$n\" 2>/dev/null \\" \
     "            ( skopeo inspect --retry-times 3 --creds \"\$GHCR_USER:\$GHCR_TOKEN\" --format '{{.Digest}}' \"docker://\$n\" 2>/dev/null \\" \
@@ -187,6 +197,19 @@ run override-admits-1-image "$WF" \
     '"$d/new.m" "$d/new.c" "$d/prev.m" "$d/prev.c" || rc=$?
           if [ "$rc" = 1 ]' \
     'image gate step: …and the override lets it through' WORKFLOW= ./tests/test-check-layer-reuse.sh
+# A login that never succeeds falls through to an unauthenticated check.
+run gate-login-falls-through "$WF" \
+    'pass unchecked"; exit 1; }
+            sleep $(( attempt * 10 ))
+          done
+          d="$RUNNER_TEMP/reuse"; mkdir -p "$d"
+          new=' \
+    'pass unchecked"; break; }
+            sleep $(( attempt * 10 ))
+          done
+          d="$RUNNER_TEMP/reuse"; mkdir -p "$d"
+          new=' \
+    'image gate step: after three attempts, backing off 10 s then 20 s, it read nothing' WORKFLOW= ./tests/test-check-layer-reuse.sh
 run gate-keeps-credentials "$WF" \
     "          auth=\"\$RUNNER_TEMP/gate-auth.json\"
           trap 'rm -f \"\$auth\"' EXIT
