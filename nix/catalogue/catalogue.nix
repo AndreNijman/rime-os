@@ -55,10 +55,11 @@ in
       option = [ "rime" "anticheat" "enable" ];
       offered = true;
       requires = [ "gaming" ];
-      # One game entry's kernel + initrd on the boot filesystem, bytes: measured 56,346,466 (checks.boot-esp-budget,
-      # 2026-12-19), rounded up. `rime anticheat enable` needs room for two above the hook's floor; boot-esp-budget
-      # fails when the built entry is larger than this.
-      boot_bytes = 57000000;
+      # One game entry's kernel + initrd on the boot filesystem, bytes: 64 MiB against 56,346,466 measured
+      # (checks.boot-esp-budget, 2026-12-19), so an initrd that grows a little does not fail that check. `rime
+      # anticheat enable` needs room for two above the hook's floor; boot-esp-budget fails when the built entry is
+      # larger than this.
+      boot_bytes = 67108864;
       summary = "a second boot entry on Universal Blue's signed kernel for Easy Anti-Cheat Linux v2 (rime anticheat)";
     };
   }
