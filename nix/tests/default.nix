@@ -77,6 +77,8 @@
 // { fwupd-esp = import ./fwupd-esp.nix { inherit pkgs self; }; }
 # kernel-panic (VM: flood, panic, restart, pstore record, `rime crash`; + .mutants), kernel-panic-shipped
 // import ./kernel-panic.nix { inherit pkgs self; }
+# anticheat-artifacts, anticheat-checker, anticheat-entry (VM) (+ .mutants): the anti-cheat game kernel entry
+// import ./anticheat.nix { inherit pkgs self; }
 # virtualization
 // { virtualization = import ./virtualization.nix { inherit pkgs self; }; }
 # vendor-verify, vendor-fetch-refuses
