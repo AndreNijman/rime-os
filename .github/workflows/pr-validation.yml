@@ -4038,6 +4038,44 @@ jobs:
               exit 1
           }
 
+      # The mutants of the greeter's power key (tests/mutate-greet-power.sh:
+      # the menu, power.js and GreetContext's lock) and of the AT-SPI walk
+      # (tests/mutate-greet-atspi.sh). Each script edits one rule, requires a
+      # named assertion to go red, and fails if any mutant survives or no
+      # longer applies. They run on a copy of the checkout (with its .git: the
+      # restores are `git checkout --`), so the workspace is never edited.
+      # Measured in fedora:45 on 2026-12-19, packages already in: 220 s for
+      # the power mutants, 69 s for the AT-SPI ones.
+      - name: Run greeter mutants
+        if: ${{ !cancelled() }}
+        run: |
+          set +e
+          out="$(docker run --rm -v "$PWD":/w:ro \
+                fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c bash -c '
+                dnf -y install --setopt=install_weak_deps=False \
+                    qt6-qtdeclarative-devel qt6-qtwayland labwc \
+                    xorg-x11-server-Xwayland mesa-dri-drivers \
+                    at-spi2-core python3-gobject dbus-daemon glib2 git python3 \
+                    >/dev/null 2>&1 || exit 97
+                cp -a /w /tmp/w && cd /tmp/w || exit 2
+                git config --global --add safe.directory /tmp/w
+                rc=0
+                ./tests/mutate-greet-power.sh || rc=1
+                ./tests/mutate-greet-atspi.sh || rc=1
+                exit $rc' 2>&1)"
+          rc=$?
+          set -e
+          printf '%s\n' "$out"
+          if [ "$rc" -eq 97 ]; then
+              echo "::error::could not install the greeter test stack in the container; the mutants did not run"
+              exit 1
+          fi
+          [ "$rc" -eq 0 ] || exit "$rc"
+          [ "$(printf '%s\n' "$out" | grep -cE '^mutants applied=[1-9][0-9]*, failed-to-apply=0, caught=[1-9][0-9]*, SURVIVED=0$')" -eq 2 ] || {
+              echo "::error::both greeter mutation scripts must report every mutant applied and caught"
+              exit 1
+          }
+
   engine-desktop:
     name: Package engine — desktop session
     needs: changes
