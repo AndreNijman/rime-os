@@ -14,6 +14,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PROG = os.path.join(HERE, "..", "..", "files", "system", "libexec", "rime-migrate")
 
 MUTANTS = [
+    ("way back from recover waits for the timers",
+     "return cmd_undo(argparse.Namespace(yes=True, back=True, from_recover=True))",
+     "return cmd_undo(argparse.Namespace(yes=True, back=True))"),
     ("take-back ignores a login on a text console",
      'NIXOS_LOGIN_MARKERS = ("first-login.json", "any-login.json")',
      'NIXOS_LOGIN_MARKERS = ("first-login.json",)'),
@@ -30,7 +33,7 @@ MUTANTS = [
      "or (block and \"fallback\" not in rec)",
      "or bool(block)"),
     ("B1 M3 fallback undo waits for the timers",
-     "bad = start_old_timers(rec, block=not fallback)",
+     "bad = start_old_timers(rec, block=not getattr(a, \"from_recover\", False))",
      "bad = start_old_timers(rec)"),
     ("B1 M4 containment counts boot.env",
      "if k.lower() != \"efi/rime/boot.env\"",

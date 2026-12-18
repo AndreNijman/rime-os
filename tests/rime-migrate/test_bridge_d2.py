@@ -3168,6 +3168,10 @@ class Back(Fallback):
         self.assertEqual(rec["failed"], B.BACK_KEPT)
         self.assertEqual(self.deleted(), [])
         self.assertFalse(os.path.lexists(os.path.join(B.STATE, B.BACK_REQUEST)), "answered once")
+        # from the recover unit the timers are queued, never waited for: it is ordered before them, and a waiting
+        # start left it activating until its timeout (a KVM guest, 2026-12-16)
+        self.assertIn(["systemctl", "start", "--no-block", "rime-update-check.timer"], self.calls)
+        self.assertNotIn(["systemctl", "start", "rime-update-check.timer"], self.calls)
 
     def test_the_fallback_reads_no_home_at_boot(self):
         B.newest_change = lambda *a: self.fail("the fallback walked @home at boot")

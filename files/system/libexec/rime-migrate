@@ -3926,7 +3926,7 @@ def cmd_undo(a):
         # The timers start only now: one that fires at once (rime-update-check's OnBootSec passed long ago) must read
         # a record that no longer says moved, or its check is refused and the unit left failed. From recover
         # (rime-migrate-recover.service, ordered before rime-update-check.timer) the start is queued, never waited for.
-        bad = start_old_timers(rec, block=not fallback)
+        bad = start_old_timers(rec, block=not getattr(a, "from_recover", False))
         if bad:
             save()
             print(f"{PROG}: undone, but {', '.join(bad)} did not start: run `sudo systemctl start {' '.join(bad)}` "
@@ -4058,7 +4058,7 @@ def cmd_recover(a):
             if menu_gone():
                 print("recover: Rime OS on NixOS asked to go back (`rime migrate back`); taking the move back and "
                       "keeping everything written there", flush=True)
-                return cmd_undo(argparse.Namespace(yes=True, back=True))
+                return cmd_undo(argparse.Namespace(yes=True, back=True, from_recover=True))
             print("recover: a request to go back is here, but the NixOS menu is still in the boot loader (the way "
                   "back stopped before its commit): nothing is taken back; run `rime migrate back` again on NixOS, "
                   "or `sudo rime migrate back --yes` here", flush=True)
@@ -4082,7 +4082,7 @@ def cmd_recover(a):
                 return EXIT_OK
         print(f"recover: Rime OS on NixOS did not start well in {FALLBACK_TRIES} starts, so the boot loader started "
               "this system again; taking the move back (`rime migrate undo`)", flush=True)
-        return cmd_undo(argparse.Namespace(yes=True, fallback=True))
+        return cmd_undo(argparse.Namespace(yes=True, fallback=True, from_recover=True))
     lock = start_lock()  # a start that is RUNNING holds it: never roll back under a live start
     try:
         r = recover_unfinished(rec, steps, fell)
