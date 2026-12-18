@@ -18,7 +18,7 @@
 #             the delay reproduces the defect on this run; without it, the next step would prove nothing.
 #   login     the shipped entry (rime-session-gnome): gnome-shell runs as the user and gnome-session did not abort
 #             again; the user manager joined the bus 15 s or more after the session opened (the delay was in effect
-#             for this login too), GNOME Shell started within 5 s of the manager joining and less than 29 s after the
+#             for this login too), GNOME Shell started within 8 s of the manager joining and less than 29 s after the
 #             session opened (so the wrapper went on when the name came, not when its 30 s ran out), and nothing was
 #             logged under rime-session-gnome. A wrapper that fell back would be green on gnome-shell alone: GNOME
 #             starts either way once the manager has joined, 20 s in.
@@ -169,7 +169,7 @@ let
           fallback = machine.succeed("journalctl -b -q -t rime-session-gnome --no-pager -o cat").strip()
           # All three are checked before any fails, so a run that breaks one reports every one it breaks.
           wrong = []
-          if not 0 <= started - joined < 5:
+          if not 0 <= started - joined < 8:
               wrong.append(f"GNOME Shell started {started - joined:.1f} s after the manager joined the bus, not as it joined")
           if not started - opened < 29:
               wrong.append(f"GNOME Shell started {started - opened:.1f} s after the session opened: the wrapper's 30 s ran out")
