@@ -80,6 +80,14 @@ pub struct Feature {
     /// For a desktop: the wayland-session ids (logind `Desktop`) its sessions report.
     #[serde(default)]
     pub session_ids: Vec<String>,
+    /// Features this one needs switched on too (the release builds no system without them): the anti-cheat game
+    /// entry needs Gaming.
+    #[serde(default)]
+    pub requires: Vec<String>,
+    /// What one boot entry of this feature puts on the boot filesystem (kernel + initrd, measured; checked against
+    /// the built entry by checks.boot-esp-budget). Only the anti-cheat game entry has one.
+    #[serde(default)]
+    pub boot_bytes: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, Clone, PartialEq)]

@@ -593,12 +593,17 @@ enum Cmd {
     /// The anti-cheat game kernel: a second boot entry for games whose
     /// anti-cheat (Easy Anti-Cheat Linux v2) checks the kernel.
     ///
-    /// NixOS, with gaming on. The entry starts the same system on Universal
-    /// Blue's signed kernel with kernel lockdown, module signature enforcement,
-    /// kexec disabled and a strict IOMMU; the default entry is unchanged.
-    /// `check` reports each requirement as pass or fail (run it with sudo for
-    /// the TPM event log); `boot-once` starts the entry at the next restart
-    /// only. See docs/nixos/anticheat.md.
+    /// NixOS, with gaming on, and off unless `enable` is run: a machine that
+    /// has not enabled it downloads nothing of it and its boot menu is as
+    /// before. Enabled, the entry starts the same system on Universal Blue's
+    /// signed kernel with kernel lockdown, module signature enforcement, kexec
+    /// disabled and a strict IOMMU. The default entry keeps its kernel, initrd
+    /// and command line; its menu gains the game entry and a one-shot block
+    /// GRUB runs at every start (683 more bytes of TPM event log per start of
+    /// the default entry, measured in an OVMF lab). `status` says whether the entry can start here; `check` reports
+    /// each requirement as pass or fail (run it with sudo for the TPM event
+    /// log); `boot-once` starts the entry at the next restart only. See
+    /// docs/nixos/anticheat.md.
     Anticheat {
         #[command(subcommand)]
         cmd: AnticheatCmd,
@@ -1597,6 +1602,20 @@ struct BatteryArgs {
 
 #[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
 pub enum AnticheatCmd {
+    /// Add the game entry to this machine (needs Gaming). Requires root.
+    ///
+    /// Refused when the disk or the boot filesystem cannot hold it and the
+    /// next update. Prints what enrolling the vendor's certificate trusts.
+    Enable,
+    /// Remove the game entry from this machine. Requires root.
+    Disable,
+    /// Whether the game entry is enabled and can start here, what is missing,
+    /// and how old its pinned kernel is.
+    Status {
+        /// Emit machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Each Easy Anti-Cheat Linux v2 requirement, pass or fail.
     ///
     /// Exit status 0 when every one passes, 1 otherwise.
@@ -1624,8 +1643,45 @@ fn anticheat_argv(cmd: AnticheatCmd) -> Vec<String> {
             }
             v
         }
+        AnticheatCmd::Status { json } => {
+            let mut v = vec!["status".to_string()];
+            if json {
+                v.push("--json".into());
+            }
+            v
+        }
         AnticheatCmd::BootOnce => vec!["boot-once".into()],
         AnticheatCmd::Cancel => vec!["cancel".into()],
+        // Not the helper's: rimed's own (nixos::anticheat), dispatched before this.
+        AnticheatCmd::Enable => vec!["enable".into()],
+        AnticheatCmd::Disable => vec!["disable".into()],
+    }
+}
+
+/// `rime anticheat …`: enable and disable change the system (nixos::anticheat); every other verb is the helper's,
+/// which exists only on a system with the entry (`status` answers without it).
+fn anticheat(cmd: AnticheatCmd) -> i32 {
+    let fail = |e: String| {
+        eprintln!("rime: {e}");
+        1
+    };
+    match cmd {
+        AnticheatCmd::Enable | AnticheatCmd::Disable if !nixos::is_nixos() => {
+            fail("the anti-cheat game entry is part of Rime on NixOS only".into())
+        }
+        AnticheatCmd::Enable => match nixos::pkg::Catalogue::load() {
+            Ok(cat) => nixos::anticheat::enable(&cat).map_or_else(fail, |()| 0),
+            Err(e) => fail(e),
+        },
+        AnticheatCmd::Disable => match nixos::pkg::Catalogue::load() {
+            Ok(cat) => nixos::anticheat::disable(&cat).map_or_else(fail, |()| 0),
+            Err(e) => fail(e),
+        },
+        AnticheatCmd::Status { .. } if !std::path::Path::new(ops::ANTICHEAT_ENGINE).exists() => {
+            println!("{}", nixos::anticheat::status_not_enabled(nixos::pkg::Catalogue::load().ok().as_ref()));
+            0
+        }
+        cmd => ops::anticheat(&anticheat_argv(cmd)),
     }
 }
 
@@ -1658,6 +1714,8 @@ fn privileged_verb(cmd: &Cmd) -> Option<&'static str> {
         // They write the boot menu's one-shot variable on the ESP. `check`
         // stays root-free; it says which line needs root to be read.
         Cmd::Anticheat { cmd: AnticheatCmd::BootOnce } => Some("anticheat boot-once"),
+        Cmd::Anticheat { cmd: AnticheatCmd::Enable } => Some("anticheat enable"),
+        Cmd::Anticheat { cmd: AnticheatCmd::Disable } => Some("anticheat disable"),
         Cmd::Anticheat { cmd: AnticheatCmd::Cancel } => Some("anticheat cancel"),
         // `--source capsule` writes nothing the system owns: it installs into
         // a rootless per-user container. Demanding root for it would be worse
@@ -2013,7 +2071,7 @@ async fn main() {
         Cmd::Env { cmd } => ops::env(&env_argv(cmd)),
         Cmd::Firewall { cmd } => ops::firewall(&firewall_argv(cmd)),
         Cmd::Devices { area } => ops::devices(&devices_argv(area)),
-        Cmd::Anticheat { cmd } => ops::anticheat(&anticheat_argv(cmd)),
+        Cmd::Anticheat { cmd } => anticheat(cmd),
         Cmd::Remote { cmd } => remote::remote(cmd),
         Cmd::Plugin { cmd } => ops::plugin(&plugin_argv(cmd)),
         Cmd::Skill { cmd } => match cmd {
@@ -4188,6 +4246,10 @@ mod tests {
             (&["rime", "anticheat", "check", "--json"][..], &["check", "--json"][..], None),
             (&["rime", "anticheat", "boot-once"][..], &["boot-once"][..], Some("anticheat boot-once")),
             (&["rime", "anticheat", "cancel"][..], &["cancel"][..], Some("anticheat cancel")),
+            (&["rime", "anticheat", "status"][..], &["status"][..], None),
+            (&["rime", "anticheat", "status", "--json"][..], &["status", "--json"][..], None),
+            (&["rime", "anticheat", "enable"][..], &["enable"][..], Some("anticheat enable")),
+            (&["rime", "anticheat", "disable"][..], &["disable"][..], Some("anticheat disable")),
         ] {
             let cli = Cli::try_parse_from(argv).expect("parses");
             assert_eq!(privileged_verb(&cli.command), root, "{argv:?}");
