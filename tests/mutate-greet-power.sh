@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # ─────────────────────────────────────────────────────────────────────────────
-#  mutate-greet-power.sh — prove the power-menu assertions in
-#  tests/greet-a11y-test.qml (run by test-rime-greet-a11y.sh) can fail.
+#  mutate-greet-power.sh — prove the power-key assertions in
+#  tests/greet-a11y-test.qml (run by test-rime-greet-a11y.sh) and
+#  tests/greet-context-test.qml (run by test-rime-greet-context.sh) can fail.
 #
-#  Each mutant changes ONE rule of the login screen's power menu
-#  (GreetSurface.qml "Power menu", power.js) and a NAMED test function must go
-#  red. A mutant whose anchor is gone counts as a failure of this script, not a
+#  Each mutant changes ONE rule of the login screen's power key
+#  (GreetSurface.qml "Power menu", power.js, GreetContext.qml's lock and
+#  actions) and a NAMED test function must go red. A mutant whose anchor is gone counts as a failure of this script, not a
 #  pass: it would prove nothing. The VM-level mutants (the lock itself, its
 #  heartbeat, its holder, the surface gate) are passthru.mutants of
 #  checks.greet-power-key (nix/tests/greet-power-key.nix).
@@ -20,8 +21,10 @@ cd "$(dirname "$0")/.." || exit 2
 
 SURFACE="files/desktop/rime-greet/GreetSurface.qml"
 POWERJS="files/desktop/rime-greet/power.js"
-FILES="$SURFACE $POWERJS"
-SUITE="./tests/test-rime-greet-a11y.sh"
+CONTEXT="files/desktop/rime-greet/GreetContext.qml"
+FILES="$SURFACE $POWERJS $CONTEXT"
+A11Y="./tests/test-rime-greet-a11y.sh"
+CTX="./tests/test-rime-greet-context.sh"
 
 applied=0; noapply=0; caught=0; survived=0
 
@@ -38,15 +41,16 @@ restore() {
 # A clean environment, keeping only where Qt is (on NixOS the QML modules and
 # plugins are found through these, not through a system prefix).
 run_suite() {
+    local suite="$1"
     env -i HOME="$HOME" PATH="$PATH" USER="${USER:-$(id -un)}" TMPDIR="${TMPDIR:-/tmp}" \
         ${QML_IMPORT_PATH:+QML_IMPORT_PATH="$QML_IMPORT_PATH"} \
         ${QT_PLUGIN_PATH:+QT_PLUGIN_PATH="$QT_PLUGIN_PATH"} \
-        "$SUITE" 2>&1
+        "$suite" 2>&1
 }
 
-# mutate <id> <file> <from> <to> <test function that must go red>
+# mutate <id> <file> <from> <to> <test function that must go red> [suite]
 mutate() {
-    local id="$1" file="$2" from="$3" to="$4" want="$5"
+    local id="$1" file="$2" from="$3" to="$4" want="$5" suite="${6:-$A11Y}"
     if ! tree_clean; then echo "ABORT: tree dirty BEFORE $id" >&2; exit 3; fi
     if ! grep -qF -- "$from" "$file"; then
         printf '%-4s NO-APPLY  the anchor is not in %s; this mutant proves nothing\n' "$id" "$file"
@@ -64,26 +68,28 @@ PY
         noapply=$((noapply + 1)); restore; return
     fi
     applied=$((applied + 1))
-    local out; out="$(run_suite)"
+    local out; out="$(run_suite "$suite")"
     if printf '%s' "$out" | pipe_has -E "^FAIL!  : .*::${want}\("; then
         printf '%-4s CAUGHT    %s\n' "$id" "$want"
         caught=$((caught + 1))
     else
         printf '%-4s SURVIVED  %s\n' "$id" "$want"
-        printf '%s\n' "$out" | grep -E '^(FAIL|SKIP|rime-greet-a11y)' | sed 's/^/      /'
+        printf '%s\n' "$out" | grep -E '^(FAIL|SKIP|rime-greet-)' | sed 's/^/      /'
         survived=$((survived + 1))
     fi
     restore
 }
 
-echo "── baseline: the suite must be green before any mutant means anything ──"
-base="$(run_suite)"
-printf '%s\n' "$base" | grep -E '^rime-greet-a11y'
-if ! printf '%s' "$base" | pipe_has -E '^rime-greet-a11y: [0-9]+ passed, 0 failed, 0 skipped'; then
-    echo "ABORT: the suite is not green (or skipped) to begin with" >&2
-    printf '%s\n' "$base" | grep -E '^(FAIL|SKIP)' >&2
-    exit 3
-fi
+echo "── baseline: the suites must be green before any mutant means anything ──"
+for suite in "$A11Y" "$CTX"; do
+    base="$(run_suite "$suite")"
+    printf '%s\n' "$base" | grep -E '^rime-greet-'
+    if ! printf '%s' "$base" | pipe_has -E '^rime-greet-[a-z0-9]+: [0-9]+ passed, 0 failed, 0 skipped'; then
+        echo "ABORT: $suite is not green (or skipped) to begin with" >&2
+        printf '%s\n' "$base" | grep -E '^(FAIL|SKIP)' >&2
+        exit 3
+    fi
+done
 
 echo
 echo "── the mutants ──"
@@ -115,8 +121,8 @@ mutate P4 "$SURFACE" \
     test_053_printable_key_closes_and_is_not_passed_on
 
 mutate P5 "$SURFACE" \
-    'Accessible.onPressAction: if (choice.visible) choice.chosen()' \
-    'Accessible.onPressAction: choice.chosen()' \
+    'if (choice.visible) choice.chosen()' \
+    'if (true) choice.chosen()' \
     test_056_press_action_only_while_open
 
 mutate P6 "$SURFACE" \
@@ -128,13 +134,13 @@ mutate P6 "$SURFACE" \
     test_057_arrows_do_not_wrap
 
 mutate P7 "$SURFACE" \
-    'if (Date.now() < powerMenu.armedAt) {' \
+    'if (!powerMenu.armed) {' \
     'if (false) {' \
     test_058_tab_enter_inside_the_guard_does_nothing
 
 mutate P8 "$SURFACE" \
-    'now - root.lastTypedAt < root.powerTypingGuardMs' \
-    'false' \
+    'root.typedRecently ? root.powerTypingGuardMs : root.powerGuardMs' \
+    'root.powerGuardMs' \
     test_059_typing_just_before_stretches_the_guard
 
 mutate P9 "$SURFACE" \
@@ -163,6 +169,44 @@ mutate P13 "$POWERJS" \
     'return enabled === true && surfaces > 0' \
     'return enabled === true' \
     test_061_power_rules_as_shipped
+
+# Focus goes back to where the surface puts it on arrival, not where it was.
+mutate P14 "$SURFACE" \
+    '                if (f && f.visible && f.enabled) f.forceActiveFocus()
+                else root.focusInitial()' \
+    '                root.focusInitial()' \
+    test_052_escape_closes_and_gives_focus_back
+
+mutate P15 "$SURFACE" \
+    'if (!isAutoRepeat) choice.keyChosen()' \
+    'choice.keyChosen()' \
+    test_063_held_enter_is_not_a_choice
+
+# The context, under tests/greet-stubs.
+# The lock flap: a screen back before the stopped holder exited is never retaken.
+mutate C1 "$CONTEXT" \
+    '            if (stopped) Qt.callLater(ctx.syncPowerKeyLock)
+            // Held' \
+    '            // Held' \
+    test_013_a_flap_before_held_takes_the_lock_again "$CTX"
+
+# The context stops asking power.js whether a choice is an action.
+mutate C2 "$CONTEXT" \
+    'var v = Power.actionFor(ctx.powerMenuOpen, choice)' \
+    'var v = String(choice)' \
+    test_020_power_action_only_from_the_open_menu "$CTX"
+
+# The context takes the lock without a screen to show the menu on.
+mutate C3 "$CONTEXT" \
+    'Power.lockWanted(ctx.powerKeyMenu, ctx.powerSurfaces)' \
+    'ctx.powerKeyMenu' \
+    test_010_lock_waits_for_a_screen "$CTX"
+
+# A refused lock is asked for again on a loop.
+mutate C4 "$CONTEXT" \
+    'else if (wasHeld) powerKeyRetry.restart()' \
+    'else powerKeyRetry.restart()' \
+    test_016_a_refused_lock_is_not_retried "$CTX"
 
 echo
 printf 'mutants applied=%d, failed-to-apply=%d, caught=%d, SURVIVED=%d\n' \

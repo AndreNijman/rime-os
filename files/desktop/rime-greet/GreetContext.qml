@@ -443,14 +443,25 @@ Item {
     function surfaceShown() { ctx.powerSurfaces = ctx.powerSurfaces + 1 }
     function surfaceGone()  { ctx.powerSurfaces = Math.max(0, ctx.powerSurfaces - 1) }
 
+    // Set while a stop this greeter asked for is on its way: Quickshell's
+    // Process keeps `running` true until the process has actually exited, so
+    // a screen that comes back in that window finds the lock "running" and
+    // must be taken again from onExited, not here.
+    property bool powerKeyStopping: false
+
     onPowerKeyWantedChanged: ctx.syncPowerKeyLock()
     function syncPowerKeyLock() {
-        if (powerKeyLock.running === ctx.powerKeyWanted) return
-        if (ctx.powerKeyWanted)
+        if (ctx.powerKeyWanted) {
+            if (powerKeyLock.running) return     // held, starting, or stopping (onExited retakes it)
             console.info("rime-greet: power key: taking logind's handle-power-key lock")
-        else if (ctx.powerKeyMenu)
-            console.info("rime-greet: power key: no screen to show the menu on, letting the lock go")
-        powerKeyLock.running = ctx.powerKeyWanted
+            powerKeyLock.running = true
+        } else {
+            if (!powerKeyLock.running || ctx.powerKeyStopping) return
+            if (ctx.powerKeyMenu)
+                console.info("rime-greet: power key: no screen to show the menu on, letting the lock go")
+            ctx.powerKeyStopping = true
+            powerKeyLock.running = false
+        }
     }
 
     function openPowerMenu() {
@@ -519,14 +530,22 @@ Item {
         }
         onExited: function(exitCode, exitStatus) {
             var wasHeld = ctx.powerKeyHeld
+            var stopped = ctx.powerKeyStopping
+            ctx.powerKeyStopping = false
             ctx.powerKeyHeld = false
             ctx.closePowerMenu()
             console.warn("rime-greet: power key lock ended (exit " + exitCode
                          + "): logind handles the power key again")
-            // A lock that was held and lost while it is still wanted (the
-            // greeter was stalled past the holder's timeout) is taken again. A
-            // lock that was never granted is not retried: logind said no.
-            if (wasHeld && ctx.powerKeyWanted) powerKeyRetry.restart()
+            if (!ctx.powerKeyWanted) return
+            // Stopped by this greeter (no screen), and a screen came back
+            // before the holder had gone: take it again now. Waiting for the
+            // geometry to change again could leave the key with logind for
+            // good (a monitor that drops off and returns during boot).
+            if (stopped) Qt.callLater(ctx.syncPowerKeyLock)
+            // Held and lost (the greeter was stalled past the holder's
+            // timeout): taken again after a beat. A lock that was never
+            // granted is not retried: logind said no.
+            else if (wasHeld) powerKeyRetry.restart()
         }
     }
 

@@ -35,10 +35,21 @@ Item {
     // The returning-user jump to the password field happens once, not on
     // every subsequent change to the username.
     property bool initialFocusApplied: false
-    // When text was last typed into either field (ms since the epoch). The
-    // power menu reads it to tell a deliberate press from one brushed in the
-    // middle of typing (powerMenu below).
-    property real lastTypedAt: 0
+    // True while text was typed into either field within the last
+    // powerTypingGuardMs. The power menu reads it to tell a deliberate press
+    // from one brushed in the middle of typing (powerMenu below). A Timer, not
+    // a wall-clock timestamp: Qt's timers run on the monotonic clock, so a
+    // clock step (NTP, a manual change) cannot shorten or stretch the guard.
+    property bool typedRecently: false
+    function noteTyping() {
+        root.typedRecently = true
+        typingClock.restart()
+    }
+    Timer {
+        id: typingClock
+        interval: root.powerTypingGuardMs
+        onTriggered: root.typedRecently = false
+    }
 
     focus: true
     // Any stray keystroke lands in the password field.
@@ -271,7 +282,7 @@ Item {
                 // textEdited fires ONLY for human edits, not for programmatic
                 // assignment — which is exactly the distinction needed here, so
                 // the async last-user arrival cannot steal focus mid-type.
-                onTextEdited:  { root.usernameEdited = true; root.lastTypedAt = Date.now() }
+                onTextEdited:  { root.usernameEdited = true; root.noteTyping() }
                 onAccepted:    passwordInput.forceActiveFocus()
                 Component.onCompleted: text = root.ctx.username
 
@@ -482,7 +493,7 @@ Item {
                     root.ctx.password = text
                     if (root.ctx.hasError && text.length > 0) root.ctx.hasError = false
                 }
-                onTextEdited: root.lastTypedAt = Date.now()
+                onTextEdited: root.noteTyping()
 
                 // Enter submits.
                 onAccepted: root.ctx.tryAuth()
@@ -969,14 +980,24 @@ Item {
         Accessible.description: choice.hint
         // Qt keeps a hidden item's node on the accessibility bus (measured in
         // checks.greet-power-key), and its press action can still be called
-        // there: a closed menu's button must do nothing.
-        Accessible.onPressAction: if (choice.visible) choice.chosen()
+        // there: a closed menu's button must do nothing. It says so in the
+        // log, which is how that test knows the press arrived.
+        Accessible.onPressAction: {
+            if (choice.visible) choice.chosen()
+            else console.info("rime-greet: power menu: '" + choice.label + "' pressed while the menu is closed, ignored")
+        }
 
+        // Enter or Space chooses; a held key's repeats do not: Enter held down
+        // from the login field must not land on whatever has focus here. A
+        // function so a test can pass the repeat flag, which Qt Quick Test's
+        // key events cannot set. Returns whether the key was taken.
+        function chooseKey(key, isAutoRepeat) {
+            if (key !== Qt.Key_Space && key !== Qt.Key_Return && key !== Qt.Key_Enter) return false
+            if (!isAutoRepeat) choice.keyChosen()
+            return true
+        }
         Keys.onPressed: function(event) {
-            if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                choice.keyChosen()
-                event.accepted = true
-            }
+            if (choice.chooseKey(event.key, event.isAutoRepeat)) event.accepted = true
         }
 
         Row {
@@ -1022,31 +1043,51 @@ Item {
         z: 100
         visible: root.ctx.powerMenuOpen === true
 
-        // Focus goes back to the login fields only after the menu was actually
-        // shown: the first evaluation of `visible` at startup is not a close.
+        // Focus goes back only after the menu was actually shown: the first
+        // evaluation of `visible` at startup is not a close.
         property bool shown: false
-        // Enter/Space on Suspend, Restart or Shut Down count from this time on.
-        property real armedAt: 0
+        // Enter/Space on Suspend, Restart or Shut Down count once this is true
+        // (powerGuard, a Timer: the monotonic clock, as typingClock).
+        property bool armed: true
+        // The control that had focus when the menu opened, given it back on
+        // close: someone halfway through their username carries on typing it,
+        // not into the hidden password field.
+        property Item returnFocus: null
         onVisibleChanged: {
             if (visible) {
                 powerMenu.adopt()
             } else if (powerMenu.shown) {
                 powerMenu.shown = false
-                root.focusInitial()
+                var f = powerMenu.returnFocus
+                powerMenu.returnFocus = null
+                if (f && f.visible && f.enabled) f.forceActiveFocus()
+                else root.focusInitial()
             }
+        }
+        Timer {
+            id: powerGuard
+            onTriggered: powerMenu.armed = true
+        }
+        function ownsItem(item) {
+            for (var p = item; p; p = p.parent) if (p === root) return true
+            return false
         }
         // Shown: on Cancel, with the guard set from how recently text was typed.
         // Also how a surface created while the menu is already open (a screen
         // plugged in) takes it up: `visible` starts true there and never changes.
         function adopt() {
-            var now = Date.now()
+            if (!powerMenu.shown) {
+                var f = root.Window.activeFocusItem
+                powerMenu.returnFocus = (f && f !== root && powerMenu.ownsItem(f)) ? f : null
+            }
             powerMenu.shown = true
-            powerMenu.armedAt = now + (now - root.lastTypedAt < root.powerTypingGuardMs
-                                       ? root.powerTypingGuardMs : root.powerGuardMs)
+            powerMenu.armed = false
+            powerGuard.interval = root.typedRecently ? root.powerTypingGuardMs : root.powerGuardMs
+            powerGuard.restart()
             powerCancel.forceActiveFocus()
         }
         function keyChoice(choice) {
-            if (Date.now() < powerMenu.armedAt) {
+            if (!powerMenu.armed) {
                 console.info("rime-greet: power menu: " + choice + " ignored, too soon after it opened")
                 return
             }
@@ -1057,7 +1098,9 @@ Item {
         // Space and the arrows, this takes Escape, and nothing else falls
         // through to the root's forwarding into the password field. The power
         // key itself is swallowed, never passed on to the button with focus.
-        // A printable key closes the menu: it is someone typing.
+        // A printable key closes the menu and is not passed on: it is someone
+        // typing. The menu going away is the sign the key was taken, and focus
+        // goes back to the field they were typing in (returnFocus).
         Keys.onPressed: function(event) {
             var typed = event.text.length > 0 && event.text.trim().length > 0
                 && (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) === 0
