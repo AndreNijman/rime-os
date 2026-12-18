@@ -2316,6 +2316,61 @@ class CacheNarUrl(unittest.TestCase):
                 self.assertIsNone(url)
                 self.assertTrue(why)
 
+    def test_a_nar_larger_than_its_signed_size_stops_there(self):
+        """A base's NAR is never written past the NarSize the signed manifest names: a zstd or xz stream that
+        decompresses to more (a bomb, or a narinfo for another path) stops at that size, the partial file is removed,
+        and the path has no base (no delta), instead of filling the runner's disk before the size check."""
+        bomb = bytes(16 << 20)
+        for comp, tool in (("zstd", ["zstd", "-q", "-c"]), ("xz", ["xz", "-q", "-c", "-0"]), ("none", None)):
+            with self.subTest(comp), tempfile.TemporaryDirectory() as t:
+                data = subprocess.run(tool, input=bomb, stdout=subprocess.PIPE, check=True).stdout if tool else bomb
+                text = f"StorePath: {sp(3, 'x')}\nURL: nar/x.nar\nCompression: {comp}\nNarSize: 3\n"
+                limits = []
+
+                def download(url, dest, limit=None):
+                    limits.append(limit)
+                    if limit is not None and len(data) > limit:
+                        raise r.Refused(f"{url}: more than the {limit} bytes expected")
+                    open(dest, "wb").write(data)
+                saved = (r.http_get, r.http_download)
+                r.http_get, r.http_download = (lambda url: text.encode()), download
+                dest = os.path.join(t, "nar")
+                try:
+                    with self.assertRaisesRegex(r.Refused, "more than the"):
+                        r.nar_from_cache(sp(3, "x"), dest, nh("x"), 1 << 20, ["https://cache.example"])
+                finally:
+                    r.http_get, r.http_download = saved
+                self.assertFalse(os.path.exists(dest))
+                self.assertEqual(limits, [1 << 20] if comp == "none" else [(1 << 20) + (1 << 14) + (1 << 20)])
+
+    def test_a_download_over_its_limit_is_refused_once(self):
+        """http_download with a limit stops reading at it and is not asked again."""
+        import urllib.request
+        seen = []
+
+        class Resp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def urlopen(req, timeout=None):
+            seen.append(req)
+            return Resp(bytes(3 << 20))
+        saved = urllib.request.urlopen
+        urllib.request.urlopen = urlopen
+        try:
+            with tempfile.TemporaryDirectory() as t:
+                with self.assertRaisesRegex(r.Refused, "more than the 1048576 bytes"):
+                    r.http_download("https://x/y", os.path.join(t, "f"), 1 << 20)
+                self.assertLessEqual(os.path.getsize(os.path.join(t, "f")), 1 << 20)
+                r.http_download("https://x/y", os.path.join(t, "g"), 3 << 20)
+                self.assertEqual(os.path.getsize(os.path.join(t, "g")), 3 << 20)
+        finally:
+            urllib.request.urlopen = saved
+        self.assertEqual(len(seen), 2)
+
     def test_a_narinfo_pointing_at_a_local_file_is_not_followed(self):
         nh32 = r.nar_hash_nix32(nh("x"))
         text = f"StorePath: {sp(3, 'x')}\nURL: file:///etc/passwd\nCompression: none\nNarHash: {nh32}\nNarSize: 3\n"

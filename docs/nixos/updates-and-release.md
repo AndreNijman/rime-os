@@ -657,7 +657,9 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   It used to `nix-store --realise` the bases first; on the runner that gave none (run 49666778804: 615 of 621 new
   paths `no-base`, and every release from 2026.12.15.7 shipped 0 to 2 deltas), and the step hid why. A narinfo's
   URL is followed only relative to its cache or as https (Rime's narinfos name their github.com asset absolutely),
-  never `file:` or another scheme. Publish binds each delta on its own (`bind_deltas`): its path new against what
+  never `file:` or another scheme. A fetched NAR is never written past the NarSize the signed manifest names: the
+  download stops there (plus a compressed frame's overhead), and so does its decompression, so a zstd or xz bomb gives
+  that path no base instead of filling the runner's disk. Publish binds each delta on its own (`bind_deltas`): its path new against what
   edge offers when publish starts, its base one of that release's paths with the NAR hash and size it was made
   against (a client checks exactly that, delta.rs). So when an older run published while this one assembled, only
   the deltas whose base that release rebuilt are dropped, not all of them; measured on releases 2026.12.16.3 to .6,

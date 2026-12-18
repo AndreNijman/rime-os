@@ -1681,8 +1681,22 @@ def make_delta(base_nar, new_nar, new_hash, wlog, dest, level=DELTA_LEVEL):
     return os.path.getsize(dest)
 
 
-def http_download(url, dest):
-    """`url` into the file dest, streamed; asked again as http_request does (429, 5xx, a dropped connection)."""
+def copy_capped(src, dst, limit, what):
+    """Copies the file object src into dst, refusing (Refused, not retried) once more than `limit` bytes came."""
+    total = 0
+    while True:
+        chunk = src.read(1 << 20)
+        if not chunk:
+            return total
+        total += len(chunk)
+        if limit is not None and total > limit:
+            raise Refused(f"{what}: more than the {limit} bytes expected")
+        dst.write(chunk)
+
+
+def http_download(url, dest, limit=None):
+    """`url` into the file dest, streamed; asked again as http_request does (429, 5xx, a dropped connection). With
+    `limit`, a body over that many bytes is refused at once (Refused), not written out and not asked again."""
     import http.client
     import urllib.error
     import urllib.request
@@ -1690,7 +1704,7 @@ def http_download(url, dest):
         wait = HTTP_WAIT * 2 ** (n - 1)
         try:
             with urllib.request.urlopen(url, timeout=300) as r, open(dest, "wb") as f:
-                shutil.copyfileobj(r, f, 1 << 20)
+                copy_capped(r, f, limit, url)
             return
         except urllib.error.HTTPError as e:
             wait = http_retry_wait(e, n)
@@ -1754,16 +1768,30 @@ def nar_from_cache(path, dest, nar_hash, nar_size, caches):
             continue
         raw = dest + ".download"
         try:
-            http_download(url, raw)
+            # Never more than the signed NarSize written out: a NAR is not compressed to more than itself plus a
+            # frame's overhead, and a decompressed stream that runs past NarSize stops there (a zstd or xz bomb
+            # would otherwise fill the runner's disk before the size check below).
+            size = int(nar_size)
+            http_download(url, raw, size if comp == "none" else size + (size >> 6) + (1 << 20))
             if comp == "none":
                 os.replace(raw, dest)
             else:
                 with open(dest, "wb") as f:
-                    d = subprocess.run(NAR_DECOMPRESS[comp] + [raw], stdout=f, stderr=subprocess.PIPE)
+                    d = subprocess.Popen(NAR_DECOMPRESS[comp] + [raw], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                    try:
+                        copy_capped(d.stdout, f, size, f"{comp} -d of {url}")
+                    except BaseException:
+                        d.kill()
+                        raise
+                    finally:
+                        err = d.stderr.read()
+                        d.wait()
                 if d.returncode != 0:
-                    raise Refused(f"{comp} -d: {d.stderr.decode(errors='replace').strip()[-200:]}")
+                    raise Refused(f"{comp} -d: {err.decode(errors='replace').strip()[-200:]}")
         except Refused as e:
             why.append(f"{base}: {e}")
+            if os.path.exists(dest):
+                os.remove(dest)
             continue
         finally:
             if os.path.exists(raw):

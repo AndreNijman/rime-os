@@ -356,6 +356,12 @@ open(os.environ["OUT"], "w").write(s.replace(os.environ["OLD"], os.environ["NEW"
     '        if False:'
   mutant "a dispatch with force taken for a plain one" \
     '    return m.group(1) if m and not m.group(2) and not m.group(3) else None' '    return m.group(1) if m else None'
+  # a fetched NAR is never written past the signed NarSize
+  mutant "a decompressed NAR written past its signed size" \
+    'copy_capped(d.stdout, f, size, f"{comp} -d of {url}")' 'copy_capped(d.stdout, f, None, f"{comp} -d of {url}")'
+  mutant "an uncompressed NAR downloaded without a limit" 'size if comp == "none" else' 'None if comp == "none" else'
+  mutant "a download written past its limit" \
+    '            raise Refused(f"{what}: more than the {limit} bytes expected")' '            pass'
   mutant "control: the tool unchanged (last)" 'def ' 'def ' survived
   wait
   [ "$nmut" -gt 100 ] || { echo "FAIL: only $nmut tool mutants ran"; exit 1; }
