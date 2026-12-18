@@ -709,7 +709,10 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   does not show a dispatch's inputs, so the workflow's `run-name` gives every run the title "nix-release <action>",
   with " (force)" or " (rollback)" when those are set, and a promote, refresh, release dispatch or untitled run never
   supersedes a verify. A dispatch with `force` or `rollback` is never superseded at all: no newer run carries that
-  intent (a push after it would find nothing to release, or refuse the rollback). Every job in a cancel-in-progress
+  intent (a push after it would find nothing to release, or refuse the rollback). Being exempt, it races a newer push
+  in the cancel-in-progress groups by arrival: usually the push's jobs arrive later and cancel the dispatch's (visible
+  as a cancelled run; dispatch again), and occasionally the dispatch's jobs cancel the push's, and that commit waits
+  for the next push or the daily schedule. Every job in a cancel-in-progress
   group needs the variants job and carries `needs.variants.outputs.superseded != 'true'`, so a superseded run's build
   jobs never enter a group: the run ends green with a "Superseded by run N" summary and a notice, and the newer run
   builds. It fails open: an API error, or a check that takes over 2 minutes (`timeout 120`), is a warning and the run

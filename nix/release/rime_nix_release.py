@@ -1768,24 +1768,27 @@ def nar_from_cache(path, dest, nar_hash, nar_size, caches):
             continue
         raw = dest + ".download"
         try:
-            # Never more than the signed NarSize written out: a NAR is not compressed to more than itself plus a
-            # frame's overhead, and a decompressed stream that runs past NarSize stops there (a zstd or xz bomb
-            # would otherwise fill the runner's disk before the size check below).
+            # The decompressed NAR is never written past the signed NarSize: a stream that runs past it stops there
+            # (a zstd or xz bomb would otherwise fill the runner's disk before the size check below). The compressed
+            # download may reach NarSize * 65/64 + 1 MiB (a NAR is not compressed to more than itself plus a frame's
+            # overhead); an uncompressed one, NarSize.
             size = int(nar_size)
             http_download(url, raw, size if comp == "none" else size + (size >> 6) + (1 << 20))
             if comp == "none":
                 os.replace(raw, dest)
             else:
-                with open(dest, "wb") as f:
-                    d = subprocess.Popen(NAR_DECOMPRESS[comp] + [raw], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                # stderr to a file, not a pipe: read only after stdout ends, a full pipe would block the decompressor
+                with open(dest, "wb") as f, tempfile.TemporaryFile() as errf:
+                    d = subprocess.Popen(NAR_DECOMPRESS[comp] + [raw], stdout=subprocess.PIPE, stderr=errf)
                     try:
                         copy_capped(d.stdout, f, size, f"{comp} -d of {url}")
                     except BaseException:
                         d.kill()
                         raise
                     finally:
-                        err = d.stderr.read()
                         d.wait()
+                        errf.seek(0)
+                        err = errf.read()
                 if d.returncode != 0:
                     raise Refused(f"{comp} -d: {err.decode(errors='replace').strip()[-200:]}")
         except Refused as e:
