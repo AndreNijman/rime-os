@@ -2,12 +2,14 @@
 
 A second boot entry, "Rime (generation N, game kernel, anti-cheat, …)", that is built to meet what Easy Anti-Cheat
 (EAC) Linux v2 requires. It is the same system as the default entry (same users, desktop, Steam, settings), started on
-a different kernel with a different command line. The default entry's kernel, initrd, modules and command line do not
-change; its GRUB menu gains the one-shot block ("The TPM event log").
+a different kernel with a different command line.
 
-On by default when gaming is on (`rime.gaming.enable`, which `rime install steam` sets) and Rime's kernel is in use;
-`rime.anticheat.enable = false` turns it off. Code: `nix/modules/anticheat.nix`, `nix/pkgs/anticheat-kernel`,
-`nix/pkgs/rime-anticheat`, `nix/pkgs/rime-boot` (menu entry and one-shot start), `rime anticheat` in `rimed/rime`.
+**Off unless the machine opts in** (`sudo rime anticheat enable`, "Opting in" below). A machine that does not opt in
+downloads nothing of it, its boot menu has no game entry and no one-shot block, and its disk floors are unchanged.
+On a machine that opts in, the default entry's kernel, initrd, modules and command line do not change; its GRUB menu
+gains the game entry and the one-shot block ("The TPM event log"). Code: `nix/modules/anticheat.nix`,
+`nix/pkgs/anticheat-kernel`, `nix/pkgs/rime-anticheat`, `nix/pkgs/rime-boot` (menu entry and one-shot start),
+`rime anticheat` in `rimed/rime` (`src/nixos/anticheat.rs` for `enable` and `disable`).
 
 Nobody has played an EAC-protected game on this entry yet. What is measured is listed in "What is proven" below.
 
@@ -29,6 +31,46 @@ entry with the required kernel and command line, and select that entry when you 
 
 The entry also sets `module.sig_enforce=1`, so a module without a valid signature is refused (lockdown integrity
 already refuses unsigned modules; the parameter makes it explicit, as the bootc image this kernel came from does).
+
+## Opting in
+
+The entry is the catalogue feature `anticheat` (`nix/catalogue/catalogue.nix`), which `requires` Gaming. It is not a
+`rime install` name: `sudo rime anticheat enable` selects it, after it has
+
+1. refused unless Gaming is switched on for this machine;
+2. refused when the filesystem holding `/nix` is below the floor of exactly the system the switches then select
+   (`nix/release/floors.nix`, the same rule as `rime install steam`);
+3. refused when the boot filesystem (`/boot`) has less free space than two game entries (this system's and the next
+   update's: the hook lists the entry for the current and the running generation) above the hook's 32 MiB floor. One
+   entry is the catalogue's `boot_bytes` (57,000,000 B; the built kernel + initrd measure 56,346,466 B), and
+   `checks.boot-esp-budget` fails when the built entry is larger;
+4. printed what enrolling Universal Blue's certificate trusts ("Keys").
+
+Then it writes the switch file and installs the system with it from the release the machine already runs
+(`update::install_running_release`, the path `rime install <desktop>` uses: the channel is not read, the manifest is
+verified again, the previous generation stays in the menu). `sudo rime anticheat disable` removes the switch and
+installs the system without it; the next menu has no game entry, and a pending one-shot start is cleared by the hook
+("Choosing the entry"). It keeps a copy of the certificate in `/var/lib/rime/anticheat/` so a key enrolled from it can
+still be removed with `mokutil --delete`. `rime anticheat status` says whether the entry is enabled, whether it can
+start on this machine and what is missing, and how old the pinned kernel is.
+
+### How the release builds it
+
+`nix/release/variants.nix` builds every set of offered features in which each feature's `requires` are present: the
+16 sets with Gaming gain an `anticheat` twin (`plain-anticheat-gaming`, …), 48 variants in all instead of 32 (not 64:
+`anticheat` without Gaming is not built). The update client already picks the largest variant whose features are all
+switched on, so nothing new fetches, verifies, roots or collects the entry: it is an ordinary system closure, signed
+and served like every other, traceable to the same commit.
+
+Release cost, from one release run of 52 jobs and 347 runner-minutes: a gaming variant's build leg took about 6
+minutes, so the 16 extra legs add about 96 runner-minutes. Their closures share everything with their twins except
+the entry (below), so the cache grows by the entry's paths once, plus each variant's small top-level paths.
+
+The alternative weighed and not taken: one separately published, signed "game closure" per gaming variant, fetched
+and rooted by the client next to the system. It adds no build legs, but it needs a second fetch, verify, root and
+garbage-collection path in the update client, a manifest field, release tooling and a rime-boot change to find the
+closure, which is the independent update mechanism this repository's rules forbid. The decision is the owner's to
+revisit (PR "Owner decisions").
 
 ## The boot chain
 
@@ -69,13 +111,25 @@ signature database (db) instead of enrolling them as Machine Owner Keys (MOKs). 
 typically trusted for kernel module signature verification regardless of whether they were used in the boot chain
 or not, EAC Linux v2 requires that they are all well-known."
 
+**What enrolling Universal Blue's certificate trusts.** Enrolling it as a Machine Owner Key makes everything Universal
+Blue signs with that key trusted under Secure Boot on this machine, not only this game kernel: any kernel image they
+have signed, including old ones with known vulnerabilities, will boot through shim, and any module they have signed
+will load into Rime's own kernel in the default entry too (the kernel trusts MOKs for modules through the machine
+keyring). Rime cannot revoke it. Only the person at the machine can remove it:
+`sudo mokutil --delete /etc/rime/anticheat/ub-kernel-signing.der` (after `disable`, the copy in
+`/var/lib/rime/anticheat/`), confirmed in MokManager at the next start. `rime anticheat enable`, `rime anticheat
+status` and the refusal of `boot-once` print this before they show the import command.
+
 A Rime machine today has Rime's own kernel key enrolled as a MOK (that is how the default entry's kernel boots under
 Secure Boot), and not Universal Blue's. So, with Secure Boot on:
 
-- **As a machine is set up today, the game entry does not start**: shim refuses Universal Blue's kernel (case ub-db
-  above). The entry is in the menu all the same; chosen by hand it ends in shim's refusal (what GRUB shows after
-  that was not observed). `rime anticheat boot-once` refuses, writing nothing, until Universal Blue's certificate is
-  in the MOK list or db.
+- **As a machine is set up today, the game entry does not start**, and the menu does not list it: rime-boot writes the
+  entry only when Secure Boot is off or one of the certificates the entry names (`<specialisation>/rime-boot-entry-keys`)
+  is in the MOK list or db. `rime anticheat status` says what is missing, and `boot-once` refuses, writing nothing.
+  A one-shot that is pending anyway (the key removed after `boot-once`, Secure Boot turned on in between) meets
+  shim's refusal (case ub-db above); the menu's `set fallback=` then takes GRUB to the default entry with no key
+  pressed (lab: "Choosing the entry"). After an enrolment, `boot-once` rewrites the menu first, so the entry is
+  listed before the one-shot is set.
 - After step 2 below (Universal Blue's certificate enrolled, Rime's still a MOK), the game entry starts and
   `rime anticheat check` fails the MOK line only: Rime's key is not on Epic's list (case ub-mokrime).
 - After step 3 (Rime's key moved to db), both entries start and the MOK line passes (cases test-dbub and ub-dbub).
@@ -103,6 +157,9 @@ certificate that verified each boot step. Moving a key changes PCR 7, so the nex
 (`rime luks rebind` binds it again). The two entries are verified by different certificates (Rime's key and
 "ublue kernel"), so their PCR 7 values differ (inferred from the OVMF event logs, not measured on a LUKS machine): the
 TPM binding made in one entry does not unlock the disk in the other, and the game entry asks for the passphrase.
+Re-binding from the game entry would move the binding there and make the default entry ask at every start, so in the
+game entry (`/etc/rime/boot-entry`) `rime luks rebind` refuses and `rime doctor` reports a stale slot as expected
+there, without suggesting a re-bind.
 
 ## Modules and drivers
 
@@ -132,25 +189,70 @@ patchShebangs). `checks.anticheat-artifacts` reads every one of them back: the i
 `kernel-core`'s RPM header and the pin, `sbverify` against Universal Blue's certificate, every module against its
 RPM's header digest, and the same bytes in the system's module tree and in the initrd (where nixpkgs runs
 `nuke-refs` on each module; it changes nothing in these). Two of nixpkgs' default initrd modules (`pcips2`,
-`xhci_pci_prom21`) are not built by this kernel; the entry allows exactly those to be missing, and the check fails
-if any other requested module is.
+`xhci_pci_prom21`) are not built by this kernel. The game entry alone builds its initrd from the default entry's
+module lists without those two (`includeDefaultModules = false`, the parent's lists minus them); the default entry's
+initrd settings are not touched, and a missing module still fails the game entry's build.
 
 ## Choosing the entry
 
 - The boot menu lists it after its generation: "Rime (generation N, game kernel, anti-cheat, <date>)", for the
   current generation and the one running now. It is never the default.
-- `sudo rime anticheat boot-once` starts it at the next restart only. It sets `rime_oneshot=anticheat` in
-  `EFI/rime/boot.env` on the ESP GRUB was loaded from; GRUB clears the variable and only then picks the entry, so
-  the restart after that is the default entry again even if the game kernel never came up. No EFI variable is
-  written. It refuses, writing nothing, when the menu does not list the entry (for example when `/boot` had no room
-  for it), and, under Secure Boot, when Universal Blue's certificate is neither a MOK nor in db (shim would refuse
-  the kernel). `sudo rime anticheat cancel` withdraws it.
-- `rime anticheat check` (or `--json`) reports each requirement as PASS or FAIL. Run it with sudo for the TPM event
-  log. Its MOK line matches each enrolled certificate's subject against the organisation names on Epic's list; Epic
-  does not publish how its own matching works.
+- `sudo rime anticheat boot-once` starts it at the next restart only. It rewrites the menu (as every switch does),
+  then sets `rime_oneshot=anticheat` in `EFI/rime/boot.env` on the ESP GRUB was loaded from; GRUB clears the variable
+  and only then picks the entry, with `fallback` set to the default entry, so the restart after that is the default
+  entry again even if the game kernel never came up. No EFI variable is written. It refuses, writing nothing, when the
+  menu does not list the entry (no room in `/boot`, or it cannot start), and, under Secure Boot, when Universal Blue's
+  certificate is neither a MOK nor in db. `sudo rime anticheat cancel` withdraws it.
+- A pending one-shot whose entry the written menu does not list is cleared by the boot hook (when the ESP is mounted)
+  or at the next good start (`rime-boot-good`), so it cannot start the entry later, unasked, when a menu lists it
+  again.
+- `rime anticheat check` (or `--json`) reports each requirement as PASS, FAIL or unknown. Run it with sudo for the
+  TPM event log. What it reads, exactly:
+  - **kernel**: as root, the SHA-256 GRUB measured into PCR 9 for the kernel file it loaded, against the pinned
+    image; without the log, the store copy this system was built from, and the line says so.
+  - **mok**: a MOK passes only when its certificate's SHA-256 is one Rime measured for an organisation on Epic's
+    list (Fedora's CA, Universal Blue's kernel key). A subject that names such an organisation but is not a measured
+    certificate is "unknown", never passed; anything else fails. Epic does not publish how its own matching works.
+  - **measured-boot**: GRUB's `kernel_cmdline:` event must equal this start's `/proc/cmdline`, and PCR 9 must hold
+    the kernel image and every initrd file of the last `initrd` command. The log is read as written; nothing replays
+    it against the TPM's PCRs or a quote.
+  - It never runs Easy Anti-Cheat: "not ready" means a requirement on Epic's list failed or could not be read, not
+    that EAC was observed refusing.
+
+Measured in `nix/probe/ovmf/anticheat-nixos` (2026-12-19, README "Fallback and the stale one-shot"), with Universal
+Blue's certificate NOT enrolled and a one-shot left pending: shim refused the game kernel, GRUB printed "Press any key
+to continue...", did not wait for one, and fell back to the default entry. That start took 30 s against 15-16 s for an
+ordinary one. With the menu's `set fallback=` lines removed (the mutant), GRUB returned to the menu and waited there
+until the lab killed it at 300 s. In the same lab the hook, run under Secure Boot without the key, left the entry out
+of the menu and cleared the pending variable.
 
 While the game entry runs, `rime update` installs an update for the next start and does not switch to it live: the
 default entry's system has a different kernel and NVIDIA release.
+
+## Where the vendor files come from, and updates
+
+**Trust on first use.** The OCI layer digests in `pin.nix` were read from ghcr.io with `skopeo inspect` on
+2026-12-18, and every RPM's SHA-256 is pinned as read from those layers then. Nix fetches by those digests, so the bytes
+cannot change after that day. What was never checked: Universal Blue signs its images with cosign, and Rime's build
+does not verify that signature (a fixed-output fetch by digest has no step for it); the six RPMs carry no signature
+header at all (no RPM PGP/RSA tag, read from each file), so there is no GPG check to run. What is checked on every
+build is what the firmware and the kernel themselves will check: the kernel image's Authenticode signature against
+Universal Blue's certificate, whose SHA-256 is pinned, and the signer of every module (`checks.anticheat-artifacts`).
+
+**No automatic kernel security updates in the game entry.** The default entry's kernel follows Rime's releases. The
+game kernel is the pinned 7.3.8-ogc1.1.fc45 until a commit moves the pin; a kernel fix Universal Blue publishes does
+not reach the game entry until then. `rime anticheat status` warns when the pinned kernel's image is more than 45
+days old (`pin.nix` `date`, the image's build date).
+
+**Licences and redistribution.** An opted-in variant's closure goes into Rime's binary cache like every system
+closure, so the cache redistributes these files. The licence each RPM declares (its `License` header): `kernel-core`
+and `kernel-modules` "GPLv2 and Redistributable, no modifications permitted" (the latter part is firmware's wording;
+Rime modifies none of the files); `kmod-xone` "GPLv2"; `kmod-xpadneo` "GPL-2.0-only"; `ublue-os-akmods-addons` "MIT";
+`kmod-nvidia` "NVIDIA License". The game entry's NVIDIA userspace is nixpkgs' 620.85.02 build, under the same nixpkgs
+licence as the 615.78.08 userspace gaming variants already carry. Rime does not host the kernel's or the modules'
+corresponding source; Universal Blue and Fedora publish theirs. Whether pointing at those satisfies GPL-2.0 section 3
+for Rime's own redistribution, and whether "NVIDIA License" on the kmod RPM permits it, is not settled here
+(`nix/redistributable.nix` governs catalogue apps, not system closures): an owner decision.
 
 ## The Easy Anti-Cheat service
 
@@ -166,94 +268,109 @@ Not run: Epic's setup on NixOS, the service starting, a game connecting. See "Wh
 
 ## Size
 
-Measured 2026-12-19 at commit 51649cb61 on the laptop-shaped toplevels of `checks.size.measure` (`plain-gaming`, and
-`plain-gaming-no-anticheat`, the same system with `rime.anticheat.enable = false`), by comparing their closures. Since
-then the kernel package runs depmod, whose index files measure 6,702,423 B (apparent size); the kernel's NAR is
-now 754,321,592 B (`nix path-info -s`):
+Measured 2026-12-19 on the laptop-shaped toplevels of `checks.size.measure`: `plain-gaming` (a gaming machine that has
+not opted in) and `plain-anticheat-gaming` (the same with `rime.anticheat.enable`), closure NAR sizes from
+`nix path-info -S`:
 
-| | `plain-gaming-no-anticheat` | `plain-gaming` (with the entry) | the entry adds |
+| | `plain-gaming` | `plain-anticheat-gaming` | the entry adds |
 |---|---|---|---|
-| store paths | 2,243 | 2,304 | 73 new, 12 replaced |
-| closure, unpacked (NAR) | 13,251,346,928 B | 15,937,596,576 B | 2,694,682,728 B (2.51 GiB) |
-| download, the new paths at zstd -19 | | | 722,151,537 B (689 MiB) |
+| closure, unpacked (NAR) | 13,251,348,552 B | 15,943,813,616 B | 2,692,465,064 B (2.51 GiB) |
 
-Where it goes (NAR bytes / zstd -19 bytes): NVIDIA 620.85.02 userspace 1,033 MB / 297 MB, its 32-bit libraries
-689 MB / 156 MB, its firmware 104 MB / 63 MB; the vendor kernel and its 5,101 in-tree modules 748 MB / 152 MB
-(the RPM ships the modules uncompressed, and compressing them would change the files); the game initrd 36 MB / 36 MB;
-the NVIDIA kmods 9 MB / 9 MB; everything else under 21 MB each (the game entry's own system path, Steam's FHS root
-with the 620 driver, units, `/etc`).
+`nix/release/floors.nix` records that difference as `anticheatDelta` and derives the 16 opted-in variants' floors from
+their twins (`anticheatMeasured`, the way the desktop floors are derived), with their published disk and partition
+figures; `checks.release-plan` fails if any opted-in floor is not its twin's plus that delta. The floors of every
+variant without `anticheat` are the ones `main` has: `floors.nix` gains entries and changes none, and the opted-out
+`plain-gaming` closure measured here (13,251,348,552 B) is under the figure its floor was computed from
+(13,254,832,552 B). `checks.update-floors` (installs in a VM; not in hosted CI) was not run for this change.
+
+Where the 2.51 GiB goes, measured at 51649cb61 (NAR bytes / zstd -19 bytes): NVIDIA 620.85.02 userspace 1,033 MB /
+297 MB, its 32-bit libraries 689 MB / 156 MB, its firmware 104 MB / 63 MB; the vendor kernel and its 5,101 in-tree
+modules 748 MB / 152 MB (the RPM ships the modules uncompressed, and compressing them would change the files); the
+game initrd 36 MB / 36 MB; the NVIDIA kmods 9 MB / 9 MB; everything else under 21 MB each. The new paths came to
+722,151,537 B (689 MiB) at zstd -19.
 
 What a machine downloads:
 
-- **Once**, when gaming is turned on (or on the update that brings this entry to a machine that already has gaming):
-  about 689 MiB on top of what gaming already costs.
+- **Nothing**, unless it opts in.
+- **Once**, at `sudo rime anticheat enable`: about 689 MiB on top of what gaming already costs.
 - **On a later update**: the vendor kernel, the NVIDIA 620 packages and the kmods are pinned and do not change, so
   they are not downloaded again. The entry's own initrd (36 MB, already compressed) and its small system paths are
   rebuilt whenever what they contain changes, the same as the default entry's. A bump of the pins in
   `nix/pkgs/anticheat-kernel/pin.nix` downloads the kernel and NVIDIA again.
 
-In `/boot` (the ESP on a fresh install), where rime-boot copies each kernel and initrd once by content hash: the game kernel is 19,704,848 B and its initrd 36,429,568 B (the default entry's: 17,741,896 B and
-36,804,661 B). rime-boot lists the game entry for the current generation and the running one; when that file system is
-short of room it leaves game entries out of the menu before any plain generation (`nix/pkgs/rime-boot/README.md`).
-`checks.boot-esp-budget` counts two game entries at the per-generation ceiling on top of `configurationLimit + 1`
-generations: 1,757 MiB of the fresh install's 2,048 MiB ESP.
-
-`checks.size`'s budget is read off `rime-vm`, which does not use Rime's kernel, so the entry is off there and the
-budget does not move.
+In `/boot` (the ESP on a fresh install), where rime-boot copies each kernel and initrd once by content hash: the game
+kernel is 19,704,848 B and its initrd about 36 MB. rime-boot lists the game entry for the current generation and the
+running one; when that file system is short of room it leaves game entries out of the menu before any plain
+generation (`nix/pkgs/rime-boot/README.md`). `checks.boot-esp-budget` budgets an opted-in machine: two game entries at
+the per-generation ceiling on top of `configurationLimit + 1` generations, 1,757 MiB of the fresh install's 2,048 MiB
+ESP.
 
 ## What is proven
 
 - The vendor artifacts, read out of the built packages (`checks.anticheat-artifacts`, mutants `image-byte`,
   `kmod-unsigned`, `nvidia-skew`, `rime-initrd` each fail it).
-- The checker's logic against fake machines (`checks.anticheat-checker`: 15 requirement cases and 6 `boot-once` key
-  gate cases; mutants `lockdown-state-only` and `moks-ignored` fail it).
+- The checker against fake machines (`checks.anticheat-checker`: 29 cases, including the measured command line that is
+  not this start's, a missing initrd measurement, a kernel file GRUB loaded that is not the vendor's, a MOK whose
+  subject names Fedora but is not Fedora's certificate, the trust statement before the import command, and `status`).
+  Mutants `lockdown-state-only`, `moks-ignored`, `moks-by-subject` and `cmdline-not-compared` each fail it.
+- The menu and the one-shot (`checks.boot-hook-unit`, 71 cases): `fallback` is set with the one-shot; an entry shim
+  would refuse is not listed under Secure Boot and is listed with its certificate in the MOK list or db, or with
+  Secure Boot off; a pending one-shot the written menu leaves out is cleared by `install` and by `mark-good`; a menu
+  without an entry ends with the hidden-menu block byte for byte as `main` wrote it. Mutants `keeps-stale-oneshot`,
+  `no-fallback` and `lists-unstartable` each fail it.
+- `rime anticheat enable` refuses without Gaming, below the opted-in floor and on a boot filesystem that cannot hold
+  two game entries; `rime luks rebind` refuses in the game entry and `rime doctor` suggests no re-bind there
+  (`checks.rimed-cargo-test`).
 - In a VM booted directly (`checks.anticheat-entry`): the game entry runs Universal Blue's kernel with lockdown
   `[integrity]`, sig_enforce, kexec disabled, the BPF LSM and an IOMMU, refuses an unsigned module, has no failed
   unit; the default entry has none of the parameters.
 - The boot chain under Secure Boot with the real Fedora shim and GRUB (`nix/probe/ovmf/anticheat`), with a minimal
   initrd rather than the NixOS system.
-- **The NixOS game entry, booted as a machine boots it** (`nix/probe/ovmf/anticheat-nixos`, 2026-12-19): a NixOS disk
-  installed with `nixos-install` and rime-boot, OVMF with Secure Boot on and Microsoft's keys, the TEST key in db for
-  the default kernel, Universal Blue's certificate as the only MOK, swtpm, the real Fedora 45 shim and GRUB. Boot 1:
-  the default entry starts by default, the check is not ready, `rime-anticheat boot-once`. Boot 2, no key pressed:
-  the game entry, and `rime-anticheat check --json` as root is `ready: true` with all 11 lines passing (with the
-  varstore's dbx deleted, see below). Its modules line counts `hid_xpadneo`, loaded there under
-  `module.sig_enforce=1`: a module only Universal Blue signed, trusted through the MOK list shim hands the kernel. Boot 3: the default entry again; `boot-once` then `cancel`. Boot 4: the
-  default entry.
+- **The NixOS game entry, booted as a machine boots it** (`nix/probe/ovmf/anticheat-nixos`, re-run 2026-12-19 on this
+  branch's menu): a NixOS disk installed with `nixos-install` and rime-boot, OVMF with Secure Boot on and Microsoft's
+  keys, the TEST key in db for the default kernel, Universal Blue's certificate as the only MOK, swtpm, the real
+  Fedora 45 shim and GRUB. With dbx deleted: boot 1 the default entry, `boot-once`; boot 2, no key pressed, the game
+  entry with `rime-anticheat check --json` as root `ready: true`, all 11 lines passing (its modules line counts
+  `hid_xpadneo`, a module only Universal Blue signed, loaded under `module.sig_enforce=1`); boots 3 and 4 the default
+  entry. Without Universal Blue's certificate: the fallback and the cleared one-shot above.
 - `rime anticheat check` on a bootc machine running this same kernel and its modules: every line but the
-  NixOS-only image check passes (2026-12-19).
+  NixOS-only image check passed (2026-12-19, before the checker's lines were tightened).
 
 ## The TPM event log
 
 Epic requires the boot manager's measurements "to be present", and `rime anticheat check` looks for them in the
-TCG2 event log the kernel exposes: GRUB's `kernel_cmdline:` in PCR 8 and the loaded files in PCR 9. Fedora's GRUB
-measures every command it runs into PCR 8. In the OVMF lab:
+TCG2 event log the kernel exposes: GRUB's `kernel_cmdline:` in PCR 8, and the kernel and initrd files in PCR 9.
+Fedora's GRUB measures every command it runs into PCR 8. In the OVMF lab (2026-12-19, this branch's menu, where the
+one-shot block and the hidden-menu block share one search for the ESP and one `load_env`):
 
-- With OVMF's Microsoft dbx (21,388 B) in the varstore, the log reaches 64,336 bytes, OVMF's 64 KiB log area, and
-  stops at the game kernel's file event: `kernel_cmdline:` and the initrd are not in the log (the PCRs are still
-  extended). The check's measured-boot line fails, and it is the only line that fails.
-- Without dbx the whole log is 47,532 bytes: 20,049 for firmware's PCR 7, 16,565 for GRUB's PCR 8 (68 events:
-  bootupd's static configuration, `blscfg`, rime-boot's menu with its one-shot and hidden-menu blocks), 3,563 for
-  PCR 9.
+| start | whole log | PCR 8 | PCR 8 events |
+|---|---|---|---|
+| game entry, dbx deleted | 45,925 B (was 47,532) | 15,175 B (was 16,565) | 62 (was 68) |
+| default entry, game entry listed, nothing pending | 43,633 B | 13,528 B | 56 |
+| default entry, no game entry in the menu (what a machine that has not opted in runs) | 42,950 B | 13,093 B | 54 |
+
+So on a machine that opted in, the default entry's every start logs 683 B more than on one that did not (before
+sharing the search, the block cost 2,054 B).
+
+- With OVMF's Microsoft dbx (21,388 B) in the varstore, the game entry's log reaches 65,096 bytes, OVMF's 64 KiB log
+  area. `kernel_cmdline:` now fits (before this change it did not), but the `initrd` command and its files do not:
+  the log stops after the command line (the PCRs are still extended). The checker's measured-boot line fails ("no
+  initrd command in PCR 8"), the only line that fails.
 - The chain lab's one-entry GRUB configuration measured 2,196 bytes into PCR 8 and fit with the full dbx.
-- Of the 16,565 PCR 8 bytes in the game entry's start, every event costs its text plus about 200 bytes of digests:
-  24 `[` tests (5,336 B) and 20 `set` commands (4,397 B) are the bulk. The 15 events that name a `rime_` variable
-  (rime-boot's one-shot and hidden-menu blocks) are 3,556 B, about the size of the overflow with the full dbx.
 
-The one-shot block is in the default entry's menu too. On a start with nothing pending it runs 9 commands that GRUB
-measures, 2,054 B of log (lab, boot 4); 5 of them (1,142 B) repeat the hidden-menu block's search for the ESP and
-could share it.
-
-One real laptop running Rime's default entry (without this block) had a 61,643-byte log with `kernel_cmdline:` present (read 2026-12-19).
-Its ACPI TPM2 table is 52 bytes and carries no log-area length, so the room left is not known either.
-Whether a machine's firmware has room for the game entry's events is therefore not known until it is run there; the
-check reports it either way. Making GRUB's configuration measure fewer commands is the lever, and is not done here.
+One real laptop running Rime's default entry (without this block) had a 61,643-byte log with `kernel_cmdline:` present
+(read 2026-12-19). Its ACPI TPM2 table is 52 bytes and carries no log-area length, so the room left is not known
+either. Whether a machine's firmware has room for the game entry's events is therefore not known until it is run
+there; the check reports it either way. Measuring fewer GRUB commands (bootupd's static configuration and `blscfg`
+are most of PCR 8) is the remaining lever, and is not done here.
 
 ## What is not proven
 
 - That an EAC-protected game runs. Nobody has launched one on this entry.
-- That the measured-boot line passes on a real machine. See "The TPM event log" above.
+- That the measured-boot line passes on a real machine, or in OVMF with the full dbx (above).
 - Anything on real hardware: the full NixOS entry has only booted in OVMF.
+- `rime anticheat enable` and `disable` end to end (switch file, install from the running release, live switch): the
+  refusals are unit-tested; the install is the path `rime install <desktop>` uses, not run here for this feature.
 - The key move on real firmware, and the LUKS prompt after it.
 - Epic's setup and service on NixOS.
 - NVIDIA 620.85.02 on real NVIDIA hardware under this entry.
