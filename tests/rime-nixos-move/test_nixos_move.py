@@ -546,6 +546,38 @@ class OneMachineFirst(Base):
         self.assertIn("REFUSED [topology-B]", self.out)
         self.assertIn("no last day for them has been set", self.out)
 
+    def test_a_listed_machine_with_no_published_payload_reads_it_as_off(self):
+        # being listed is not enough: the move still needs the payload by digest in the gate, as the fleet does
+        mine = self.m.move_machine_id()
+        for ref in ("", None, "ghcr.io/andrenijman/rime-os-nixos-payload:edge", "ghcr.io/x/y@sha256:abc"):
+            raw = {"automatic": True, "machines": [mine], "serial": 1}
+            if ref is not None:
+                raw["payload"] = ref
+            self.gate(raw=json.dumps(raw))
+            on, _, why = self.m.read_gate()
+            self.assertFalse(on, ref)
+            self.assertIn("is not a digest reference", why, ref)
+            self.assertEqual(self.run_move(), self.m.EXIT_OFF, ref)
+        self.assertEqual(self.bridge_calls(), [])
+        self.assertEqual(self.reg.calls, [])
+
+    def test_a_listed_machine_refuses_a_payload_that_is_not_the_gates(self):
+        # the one-machine path is the fleet's own download: the manifest must hash to the gate's digest
+        self.gate(raw=json.dumps({"automatic": True, "payload": "reg.test/rime/payload@sha256:" + "1" * 64,
+                                  "machines": [self.m.move_machine_id()], "serial": 1}))
+        self.reg.digest = "sha256:" + "1" * 64          # the registry serves other bytes under that digest
+        self.assertEqual(self.run_move(), self.m.EXIT_REFUSED)
+        self.assertIn("REFUSED [payload-corrupt]", self.out)
+        self.assertNotIn("start", [c[0] for c in self.bridge_calls()])
+
+    def test_a_listed_machine_refuses_a_payload_the_bridge_cannot_verify(self):
+        self.listed([self.m.move_machine_id()])
+        self.control(payload_refusals=[{"name": "payload-signature", "text": "untrusted key"}],
+                     space={"data_avail": 100 * GB, "data_need": 20 * GB})
+        self.assertEqual(self.run_move(), self.m.EXIT_REFUSED)
+        self.assertIn("REFUSED [payload-signature]", self.out)
+        self.assertNotIn("start", [c[0] for c in self.bridge_calls()])
+
     def test_the_machine_id_verb_prints_the_id(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):

@@ -38,6 +38,13 @@ MUTANTS = [
     ("failed start retried",
      "        if att.get(\"payload\") == ref and att.get(\"result\") == \"failed\":\n            say(",
      "        if False:\n            say("),
+    # round 5 (2026-12-19): the one-machine path is the fleet's own path; being listed never skips a payload check
+    ("a listed machine skips the payload reference check",
+     "    if not isinstance(ref, str) or not REF_RE.match(ref):\n",
+     "    if \"machines\" not in data and (not isinstance(ref, str) or not REF_RE.match(ref)):\n"),
+    ("the check with the downloaded payload (its signature) ignored",
+     "        refusals, _ = bridge_check([\"--payload\", DOWNLOAD])\n        if refusals:\n",
+     "        refusals, _ = bridge_check([\"--payload\", DOWNLOAD])\n        if False:\n"),
     ("manifest digest unchecked",
      "if len(raw) > MANIFEST_MAX or \"sha256:\" + hashlib.sha256(raw).hexdigest() != self.digest:",
      "if len(raw) > MANIFEST_MAX:"),
