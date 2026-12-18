@@ -3,7 +3,8 @@ name: build-image
 # Build, sign (cosign keyless), and push the Rime OS images to GHCR.
 #
 #   core            → ghcr.io/andrenijman/rime-os:core   (heavy, slow-moving)
-#   base            → ghcr.io/andrenijman/rime-os:base   (thin, per-commit)
+#   base            → ghcr.io/andrenijman/rime-os:base   (moved by the image job's
+#                     promotion, with the image it was built into)
 #   the image       → ghcr.io/andrenijman/rime-os:apex (rime-rename: keep)
 #                     …and :rime, :daily, :gaming-mesa, :gaming-nvidia, which
 #                     are the SAME MANIFEST DIGEST under their other names.
@@ -116,6 +117,10 @@ on:
         description: "Force a full, cache-bypassing CORE rebuild (~45 min; makes the next update a full download for every user)"
         type: boolean
         default: false
+      allow_layer_digest_change:
+        description: "Let the update-size gate pass when already-published content gets new compressed blobs. Only for a deliberate change of the runner's podman/zstd; every machine re-downloads those layers. Recorded in the run summary (docs/update-cost.md)."
+        type: boolean
+        default: false
       release_id:
         description: "Release ID to publish as (YYYY.MM.DD or YYYY.MM.DD.N); blank computes it (files/scripts/next-release-id). Must match the page on rimeos.com."
         type: string
@@ -157,9 +162,12 @@ env:
   #
   # Nothing is ever reused, because compressing out of containers-storage only
   # yields the blob digest AFTER compression — there is no digest to check the
-  # registry for beforehand. Only a registry-to-registry copy knows its digests
-  # up front and can skip, which is exactly why the tag step below is fast and
-  # the main push is not.
+  # registry for beforehand. Only a copy whose source already holds compressed
+  # blobs knows its digests up front and can skip, which is exactly why the
+  # tag step below is fast. The base and image pushes now use that: podman
+  # compresses into a local OCI layout and skopeo uploads only the blobs the
+  # repository lacks (files/scripts/push-image). The core push does not; a
+  # core rebuild's layers are new anyway.
   #
   # The consolidation is kept anyway: it costs nothing, keeps every tier's tags
   # in one place, and the user-facing tags (:daily, :gaming-mesa, :gaming-nvidia)
@@ -526,8 +534,9 @@ jobs:
   # ── Job 1: Rust — fast gate on the rimed/rime workspace ───────────────────
   # rimed and rime are compiled INSIDE the base build, so a compile error used
   # to surface ~10 minutes into a container build with no test coverage at all
-  # (the workspace has 100+ tests and CI ran none of them). This job takes ~2
-  # min and blocks the base, so a broken CLI can never be published.
+  # (the workspace has 100+ tests and CI ran none of them). This job takes
+  # ~6 min and runs alongside the base build; the image job needs it, so a
+  # broken CLI can never be published.
   rust:
     runs-on: ubuntu-24.04
     if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.build_iso && !inputs.build_qcow2) }}
@@ -544,10 +553,13 @@ jobs:
       # in the second workflow that runs them. rime/tests/mcp_sidecar_live.rs
       # confines a real MCP server and checks the confinement holds; Rime ships
       # bubblewrap so they pass on any Rime machine, and the GitHub runner is
-      # Ubuntu and does not. Without this the rust job fails, and because
-      # `base` needs `rust` and `image` needs `base`, THE IMAGE NEVER BUILDS —
-      # which is how this branch went from 2026-09-07 to 2026-09-12 without a
-      # single image, behind two other defects that each looked like the cause.
+      # Ubuntu and does not. Without this the rust job fails, and because the
+      # `image` job needs `rust`, THE IMAGE NEVER BUILDS — which is how this
+      # branch went from 2026-09-07 to 2026-09-12 without a single image, behind
+      # two other defects that each looked like the cause. (Then `base` needed
+      # `rust`; it now builds alongside it. A red `rust` therefore still leaves a
+      # pushed, signed `base-<sha>` in the registry, which nothing tracks: `:base`
+      # moves only in the image job's promotion.)
       #
       # Ubuntu 24.04 also ships kernel.apparmor_restrict_unprivileged_userns=1,
       # so bwrap installs and then cannot create the namespace. Relaxed for the
@@ -590,10 +602,10 @@ jobs:
       # which is neither a login session nor a user service, so the daemon
       # cannot classify the connection at all and refuses before reaching the
       # behaviour under test. Six of `rime-agentd/tests/budget.rs`'s eight
-      # assertions fail that way, `cargo test` exits 101, and because `base`
-      # declares `needs: [changes, rust, core]` the failure SKIPS the whole
-      # image build — so this one missing wrapper is why no image can be built
-      # from any branch whose head is not already green here.
+      # assertions fail that way, `cargo test` exits 101, and because the
+      # image job needs `rust` the failure SKIPS publishing the image — so this
+      # one missing wrapper is why no image can be built from any branch whose
+      # head is not already green here.
       #
       # Measured rather than argued, on 2026-09-12, by reproducing the runner's
       # placement locally with a transient system-slice service running as the
@@ -1054,12 +1066,20 @@ jobs:
   # ── Job 3: base (thin) ────────────────────────────────────────────────────
   # Runs whenever core did not FAIL, so a base-only push (core skipped) still
   # builds, resolving the last-good core digest from GHCR.
+  #
+  # NOT gated on `rust`, which it used to be. The rust job (clippy + the
+  # workspace tests: median 5.7 min, 5.6-6.4, on main 2026-12-15) ran FIRST and base waited
+  # for it, so every build spent those minutes doing nothing. Base now builds
+  # alongside it, and the gate moved to where it protects anything: the image
+  # job needs `rust` to have succeeded, and nothing a machine or another
+  # workflow resolves (`:base` included, see "Promote") moves before that job.
+  # This job writes only base-<sha>, which nothing tracks.
   base:
-    needs: [changes, rust, core]
+    needs: [changes, core]
     if: >-
       ${{
         always() && !cancelled()
-        && needs.rust.result == 'success'
+        && needs.changes.result == 'success'
         && needs.core.result != 'failure'
         && !(github.event_name == 'workflow_dispatch' && inputs.build_iso && !inputs.build_qcow2)
       }}
@@ -1211,8 +1231,19 @@ jobs:
           #
           # This is the narrow exception AGENTS.md allows for a tolerated
           # upstream defect, with the hard postcondition it requires.
+          #
+          # ── --jobs=4: the four stages are independent until the last ──
+          # Containerfile.base has three builder stages (rime-builder: cargo,
+          # rime-i18n-catalogue, gnome-keyring-builder) and the final stage,
+          # and podman runs them ONE AFTER ANOTHER by default. Measured on run
+          # 49645402483: cargo 4m08s, then i18n 0m18s, then gnome-keyring
+          # 1m38s, then the final stage 1m13s, 7m37s in all. The final stage
+          # reads the builders only through its COPY --from lines, so with
+          # --jobs the builders run alongside it and the build takes about as
+          # long as its longest stage. What the stages produce is unchanged;
+          # only when each one runs.
           set +e
-          sudo podman build --isolation=chroot --layers=false \
+          sudo podman build --isolation=chroot --layers=false --jobs=4 \
             --build-arg CORE="$IMAGE@${{ steps.core.outputs.digest }}" \
             --build-arg RIME_REVISION="${{ github.sha }}" \
             --build-arg RIME_SHELL_REF="${{ needs.changes.outputs.shell_sha }}" \
@@ -1477,70 +1508,95 @@ jobs:
 
           echo "base image verified"
 
-      # ── Push once, then tag in-registry ──────────────────────────────────
-      # Two problems this solves, both measured on run 30775672845.
+      # ── Push the per-SHA tag only, sending only what the registry lacks ───
+      # base-<sha> is the one name this job writes. The friendly `:base` is
+      # moved by the image job's promotion step, after `rust` has passed and
+      # the image has been verified and signed: this job no longer waits for
+      # `rust`, so it must not move a floating name (see the job header).
+      # Pushes fail transiently (run 30771778274 lost a green build to `502 Bad
+      # Gateway` eight minutes into the upload), so the push retries.
       #
-      # 1. Every image was uploaded TWICE. `podman push :x-<sha>` followed by
-      #    `podman push :x` re-sent the whole thing: 166 blobs, then 166 more,
-      #    with ZERO reported as already present. ~7 minutes per image thrown
-      #    away. So the friendly tag is now made with an in-registry copy, which
-      #    finds every blob already there and writes only a manifest.
-      # 2. Pushes fail transiently. Run 30771778274 lost a green 50-minute
-      #    gaming-nvidia build to `502 Bad Gateway` eight minutes into the
-      #    upload, with nothing retrying.
-      - name: Push helper
-        run: |
-          command -v skopeo >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq skopeo; }
-          cat > /tmp/push-retry.sh <<'SH'
-          #!/usr/bin/env bash
-          # push-and-tag <repo> <sha-tag> <friendly-tag> <digestfile>
-          set -uo pipefail
-          repo="$1"; sha_tag="$2"; friendly="$3"; digestfile="$4"
-          for attempt in 1 2 3; do
-            sudo podman push --compression-format zstd:chunked \
-              "$repo:$sha_tag" --digestfile="$digestfile" && break
-            echo "::warning::push of $repo:$sha_tag failed (attempt $attempt/3)"
-            [ "$attempt" = 3 ] && { echo "::error::push failed after 3 attempts"; exit 1; }
-            sleep $(( attempt * 30 ))
-          done
-          digest="$(cat "$digestfile")"
-          # A build is not a release. The per-SHA tag above is pushed from any
-          # ref; the friendly name below is what installed machines and other
-          # workflows resolve, so only main may move it. See PUBLISH at the top.
-          if [ "${PUBLISH:-false}" != "true" ]; then
-            echo "not publishing from ${GITHUB_REF:-unknown}: pushed $repo:$sha_tag, left :$friendly where it was"
-            exit 0
-          fi
-          # skopeo, not `podman push` again: same repository, so every blob is
-          # already present and this is a manifest write. `podman push` does not
-          # take that shortcut — it re-uploads.
-          #
-          # --creds explicitly, and REGISTRY_AUTH_FILE pointed somewhere we own:
-          # `sudo podman login` leaves a root-owned auth.json in this user's
-          # runtime dir, and skopeo reads it before honouring anything else.
-          export REGISTRY_AUTH_FILE="${RUNNER_TEMP}/skopeo-auth.json"
-          [ -f "$REGISTRY_AUTH_FILE" ] || echo '{}' > "$REGISTRY_AUTH_FILE"
-          for attempt in 1 2 3; do
-            skopeo copy --retry-times 3 \
-              --src-creds "$GHCR_USER:$GHCR_TOKEN" \
-              --dest-creds "$GHCR_USER:$GHCR_TOKEN" \
-              "docker://$repo@$digest" "docker://$repo:$friendly" && exit 0
-            echo "::warning::tagging $repo:$friendly failed (attempt $attempt/3)"
-            [ "$attempt" = 3 ] && break
-            sleep $(( attempt * 15 ))
-          done
-          echo "::error::could not tag $repo:$friendly"
-          exit 1
-          SH
-          chmod +x /tmp/push-retry.sh
-
+      # files/scripts/push-image compresses once into a local OCI layout with
+      # this runner's podman, exactly as the direct `podman push` did, and
+      # uploads it with skopeo, which skips every blob the repository already
+      # holds. Base is core's 125 layers plus one of its own, and core's are
+      # always already there: the direct push re-sent all ~5 GB of them on
+      # every run (5.0-21.0 min on main, 2026-12-14..15). Retries live in the
+      # script, and repeat only the upload.
       - name: Push base + capture digest
         id: push
         run: |
-          /tmp/push-retry.sh "$IMAGE" "$TAG_BASE-${{ github.sha }}" "$TAG_BASE" /tmp/base.digest
+          set -euo pipefail
+          command -v skopeo >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq skopeo; }
+          # An auth file at a path this step names, for root's skopeo.
+          auth="$RUNNER_TEMP/push-auth.json"
+          printf '%s' "$GHCR_TOKEN" | sudo podman login --authfile "$auth" "$REGISTRY" -u "$GHCR_USER" --password-stdin
+          sudo files/scripts/push-image "$IMAGE:$TAG_BASE-${{ github.sha }}" \
+            "$IMAGE:$TAG_BASE-${{ github.sha }}" /tmp/base.digest "$auth"
           DIGEST="$(cat /tmp/base.digest)"
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
           echo "Base digest: $DIGEST"
+
+      # The tier contract, read out of the registry rather than assumed: the
+      # base that was pushed STARTS with every layer of the core it was built
+      # FROM, in order, each under core's own compressed digest. A
+      # recompressed core layer would be a multi-gigabyte download for every
+      # machine; a missing or moved one, a base that is not built on the core
+      # it names.
+      - name: Base inherits every core blob unchanged
+        env:
+          ALLOW_LAYER_DIGEST_CHANGE: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_layer_digest_change }}
+        run: |
+          set -euo pipefail
+          # Credentials in a file we own, as push-image takes them, not on
+          # skopeo's command line.
+          auth="$RUNNER_TEMP/gate-auth.json"
+          trap 'rm -f "$auth"' EXIT
+          for attempt in 1 2 3; do
+            printf '%s' "$GHCR_TOKEN" | skopeo login --authfile "$auth" -u "$GHCR_USER" --password-stdin "$REGISTRY" && break
+            [ "$attempt" = 3 ] && { echo "::error::cannot log in to $REGISTRY after 3 attempts; the gate refuses rather than pass unchecked"; exit 1; }
+            sleep $(( attempt * 10 ))
+          done
+          d="$RUNNER_TEMP/reuse"; mkdir -p "$d"
+          skopeo inspect --retry-times 3 --authfile "$auth" --raw \
+            "docker://$IMAGE@${{ steps.push.outputs.digest }}" > "$d/base.m"
+          skopeo inspect --retry-times 3 --authfile "$auth" --config --raw \
+            "docker://$IMAGE@${{ steps.push.outputs.digest }}" > "$d/base.c"
+          skopeo inspect --retry-times 3 --authfile "$auth" --raw \
+            "docker://$IMAGE@${{ steps.core.outputs.digest }}" > "$d/core.m"
+          skopeo inspect --retry-times 3 --authfile "$auth" --config --raw \
+            "docker://$IMAGE@${{ steps.core.outputs.digest }}" > "$d/core.c"
+          echo "### base over core" >> "$GITHUB_STEP_SUMMARY"
+          # A failure here is overridable only by the dispatch input
+          # allow_layer_digest_change, and only for exit 10: the right content
+          # under a new blob, the one thing a deliberate compressor change
+          # produces. Any other non-zero code always fails: 2 (unusable input,
+          # or the checker itself failed), 3 (core is not the ordered prefix
+          # of base), and a 1 that only a crash could produce. Exit codes are
+          # defined in files/scripts/check-layer-reuse; see "The update-size
+          # gate" in docs/update-cost.md for when the override is legitimate.
+          # github.actor is whoever dispatched the run; a re-run keeps its
+          # inputs, override included, and is started by the triggering actor.
+          who="dispatched by $GITHUB_ACTOR; attempt ${GITHUB_RUN_ATTEMPT:-1} started by ${GITHUB_TRIGGERING_ACTOR:-$GITHUB_ACTOR}"
+          if [ "$ALLOW_LAYER_DIGEST_CHANGE" = true ]; then
+            echo "::warning::allow_layer_digest_change is ON for this run ($who)"
+            if [ "${GITHUB_RUN_ATTEMPT:-1}" != 1 ]; then
+              echo "::warning::RE-RUN attempt $GITHUB_RUN_ATTEMPT with allow_layer_digest_change still on: the original dispatch set it, and a re-run carries it over"
+              echo "**Re-run attempt $GITHUB_RUN_ATTEMPT with \`allow_layer_digest_change\` still on** ($who)." >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+          rc=0
+          python3 files/scripts/check-layer-reuse --require-prefix --summary "$GITHUB_STEP_SUMMARY" \
+            "$d/base.m" "$d/base.c" "$d/core.m" "$d/core.c" || rc=$?
+          if [ "$rc" = 10 ] && [ "$ALLOW_LAYER_DIGEST_CHANGE" = true ]; then
+            echo "::warning::update-size gate FAILED and was overridden (allow_layer_digest_change; $who): every layer named above is a new download for every machine"
+            echo "**Gate overridden** by \`allow_layer_digest_change\` ($who): every layer named in this step's log is a new download for every machine." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$rc" != 0 ]; then
+            exit "$rc"
+          elif [ "$ALLOW_LAYER_DIGEST_CHANGE" = true ]; then
+            echo "allow_layer_digest_change was set and not needed: the gate passed on its own"
+            echo "(\`allow_layer_digest_change\` was set; not needed, the gate passed.)" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Sign base (cosign keyless)
         run: |
@@ -1553,10 +1609,15 @@ jobs:
   # digest as tags in the promotion step below.
   image:
     # changes: for the release ID (Containerfile.rime bakes it).
-    needs: [changes, base]
+    # rust: the workspace's clippy and tests. Base no longer waits for them, so
+    # this is the gate: nothing is published unless they passed. It must be
+    # spelled out in `if:` as well, because `always()` would otherwise run this
+    # job after a red `rust`.
+    needs: [changes, rust, base]
     if: >-
       ${{
         always() && !cancelled()
+        && needs.rust.result == 'success'
         && needs.base.result == 'success'
         && !(github.event_name == 'workflow_dispatch' && inputs.build_iso && !inputs.build_qcow2)
       }}
@@ -1735,45 +1796,116 @@ jobs:
           df -h / | tail -1
 
       # ── Push once, then tag in-registry ──────────────────────────────────
-      # Two problems this solves, both measured on run 30775672845.
+      # Two problems this solved, both measured on run 30775672845: every
+      # image was uploaded TWICE (`podman push :x-<sha>` then `podman push :x`,
+      # 166 blobs each, ZERO reused), so the friendly tags are in-registry
+      # copies below; and pushes fail transiently (run 30771778274 lost a green
+      # build to `502 Bad Gateway` eight minutes into the upload), so the push
+      # retries.
       #
-      # 1. Every image was uploaded TWICE. `podman push :x-<sha>` followed by
-      #    `podman push :x` re-sent the whole thing: 166 blobs, then 166 more,
-      #    with ZERO reported as already present. ~7 minutes per image thrown
-      #    away. So the friendly tag is now made with an in-registry copy, which
-      #    finds every blob already there and writes only a manifest.
-      # 2. Pushes fail transiently. Run 30771778274 lost a green 50-minute
-      #    gaming-nvidia build to `502 Bad Gateway` eight minutes into the
-      #    upload, with nothing retrying.
-      - name: Push helper
-        run: |
-          command -v skopeo >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq skopeo; }
-          cat > /tmp/push-retry.sh <<'SH'
-          #!/usr/bin/env bash
-          # push-image <repo> <sha-tag> <digestfile>
-          set -euo pipefail
-          repo="$1"; sha_tag="$2"; digestfile="$3"
-          rm -f "$digestfile"
-          for attempt in 1 2 3; do
-            sudo podman push --compression-format zstd:chunked \
-              "$repo:$sha_tag" --digestfile="$digestfile" && break
-            echo "::warning::push of $repo:$sha_tag failed (attempt $attempt/3)"
-            [ "$attempt" = 3 ] && { echo "::error::push failed after 3 attempts"; exit 1; }
-            sleep $(( attempt * 30 ))
-          done
-          test -s "$digestfile"
-          SH
-          chmod +x /tmp/push-retry.sh
-
+      # A third, measured on main 2026-12-14..15: even the single push re-sent
+      # every layer. The rechunked image shares ~120 of its 129 layers with the
+      # release already published, and hosted podman 4.9 cannot skip a
+      # zstd:chunked blob it has not compressed yet, so it uploaded all ~4 GB:
+      # 4.1-17.1 min, the 17.1 a GHCR 400 eleven minutes in whose retry began
+      # the whole upload again. files/scripts/push-image compresses once with
+      # the same podman and the same zstd:chunked, then uploads with skopeo,
+      # which knows every digest up front and sends only the missing blobs. A
+      # retry repeats the upload only.
       - name: Push the image + capture digest
         id: push
         run: |
-          # zstd:chunked — see the note on the core push. This is the one users
-          # actually pull, so it is where the download saving lands.
-          /tmp/push-retry.sh "$IMAGE" "rime-${{ github.sha }}" /tmp/image.digest
+          set -euo pipefail
+          command -v skopeo >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq skopeo; }
+          # zstd:chunked (inside push-image) — see the note on the core push.
+          # This is the one users actually pull, so it is where the download
+          # saving lands.
+          # An auth file at a path this step names, for root's skopeo.
+          auth="$RUNNER_TEMP/push-auth.json"
+          printf '%s' "$GHCR_TOKEN" | sudo podman login --authfile "$auth" "$REGISTRY" -u "$GHCR_USER" --password-stdin
+          sudo files/scripts/push-image "$IMAGE:rime-${{ github.sha }}" \
+            "$IMAGE:rime-${{ github.sha }}" /tmp/image.digest "$auth"
           DIGEST="$(cat /tmp/image.digest)"
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
           echo "image digest: $DIGEST"
+
+      # What every machine downloads is decided by compressed blob digests, and
+      # nothing used to check them: identical content keeps its digest only
+      # because the same podman recompresses it to the same bytes. This reads
+      # the pushed image and the release machines run now (`:rime`, the image
+      # the rechunk above kept its layout stable against) out of the registry
+      # and REFUSES to sign or promote if any layer with already-published
+      # content (same diff_id) carries a different blob. Consecutive releases
+      # on main shared 120 of 129 layers (2026-12-15); a toolchain or push
+      # change that recompressed them would have shipped ~3.6 GB to every
+      # machine with every check above still green.
+      #
+      # It fails closed. The one way past it is the dispatch input
+      # allow_layer_digest_change (false by default, and false on push and
+      # schedule whatever it says): for a deliberate change of the runner's
+      # podman or zstd, whose new blobs are then a full download that has to
+      # be paid once. It covers exactly that case (exit 10 of check-layer-reuse)
+      # and nothing else: unusable input, a crash of the checker and a base
+      # that does not start with core's layers fail regardless. The override is printed as a warning and written into the
+      # run summary with who dispatched the run and who started the attempt,
+      # and a re-run that inherited it is flagged as one.
+      - name: Published content keeps its published blobs
+        if: ${{ steps.push.outputs.digest != '' }}
+        env:
+          ALLOW_LAYER_DIGEST_CHANGE: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_layer_digest_change }}
+        run: |
+          set -euo pipefail
+          # Credentials in a file we own, as push-image takes them, not on
+          # skopeo's command line.
+          auth="$RUNNER_TEMP/gate-auth.json"
+          trap 'rm -f "$auth"' EXIT
+          for attempt in 1 2 3; do
+            printf '%s' "$GHCR_TOKEN" | skopeo login --authfile "$auth" -u "$GHCR_USER" --password-stdin "$REGISTRY" && break
+            [ "$attempt" = 3 ] && { echo "::error::cannot log in to $REGISTRY after 3 attempts; the gate refuses rather than pass unchecked"; exit 1; }
+            sleep $(( attempt * 10 ))
+          done
+          d="$RUNNER_TEMP/reuse"; mkdir -p "$d"
+          new="$IMAGE@${{ steps.push.outputs.digest }}"
+          prev_digest="$(skopeo inspect --retry-times 3 --authfile "$auth" --format '{{.Digest}}' "docker://$IMAGE:rime")"
+          [[ "$prev_digest" =~ ^sha256:[0-9a-f]{64}$ ]] \
+            || { echo "::error::cannot resolve the published :rime ('$prev_digest'); refusing to publish unchecked"; exit 1; }
+          prev="$IMAGE@$prev_digest"
+          echo "comparing $new against the published $prev (:rime)"
+          skopeo inspect --retry-times 3 --authfile "$auth" --raw "docker://$new" > "$d/new.m"
+          skopeo inspect --retry-times 3 --authfile "$auth" --config --raw "docker://$new" > "$d/new.c"
+          skopeo inspect --retry-times 3 --authfile "$auth" --raw "docker://$prev" > "$d/prev.m"
+          skopeo inspect --retry-times 3 --authfile "$auth" --config --raw "docker://$prev" > "$d/prev.c"
+          echo "### \`rime\` against the published \`:rime\` (\`${prev#*@}\`)" >> "$GITHUB_STEP_SUMMARY"
+          # A failure here is overridable only by the dispatch input
+          # allow_layer_digest_change, and only for exit 10: the right content
+          # under a new blob, the one thing a deliberate compressor change
+          # produces. Any other non-zero code always fails: 2 (unusable input,
+          # or the checker itself failed), 3 (core is not the ordered prefix
+          # of base), and a 1 that only a crash could produce. Exit codes are
+          # defined in files/scripts/check-layer-reuse; see "The update-size
+          # gate" in docs/update-cost.md for when the override is legitimate.
+          # github.actor is whoever dispatched the run; a re-run keeps its
+          # inputs, override included, and is started by the triggering actor.
+          who="dispatched by $GITHUB_ACTOR; attempt ${GITHUB_RUN_ATTEMPT:-1} started by ${GITHUB_TRIGGERING_ACTOR:-$GITHUB_ACTOR}"
+          if [ "$ALLOW_LAYER_DIGEST_CHANGE" = true ]; then
+            echo "::warning::allow_layer_digest_change is ON for this run ($who)"
+            if [ "${GITHUB_RUN_ATTEMPT:-1}" != 1 ]; then
+              echo "::warning::RE-RUN attempt $GITHUB_RUN_ATTEMPT with allow_layer_digest_change still on: the original dispatch set it, and a re-run carries it over"
+              echo "**Re-run attempt $GITHUB_RUN_ATTEMPT with \`allow_layer_digest_change\` still on** ($who)." >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+          rc=0
+          python3 files/scripts/check-layer-reuse --summary "$GITHUB_STEP_SUMMARY" \
+            "$d/new.m" "$d/new.c" "$d/prev.m" "$d/prev.c" || rc=$?
+          if [ "$rc" = 10 ] && [ "$ALLOW_LAYER_DIGEST_CHANGE" = true ]; then
+            echo "::warning::update-size gate FAILED and was overridden (allow_layer_digest_change; $who): every layer named above is a new download for every machine"
+            echo "**Gate overridden** by \`allow_layer_digest_change\` ($who): every layer named in this step's log is a new download for every machine." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$rc" != 0 ]; then
+            exit "$rc"
+          elif [ "$ALLOW_LAYER_DIGEST_CHANGE" = true ]; then
+            echo "allow_layer_digest_change was set and not needed: the gate passed on its own"
+            echo "(\`allow_layer_digest_change\` was set; not needed, the gate passed.)" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Sign the image (cosign keyless)
         if: ${{ steps.push.outputs.digest != '' }}
@@ -2367,17 +2499,56 @@ jobs:
       #       (release-shell.yml builds Containerfile.release FROM a platform tag,
       #       and its own dispatch still offers the three flavor names).
       #   daily-<sha>                    consumed by the qcow2 job.
+      #   base                           the base this image was built FROM.
+      #       Moved here rather than in the base job, which no longer waits
+      #       for `rust`: a floating name moves only once the whole build has
+      #       passed.
+      #
+      # ── The phases in order; the untracked ones at once ──
+      # Every copy here is a manifest write of a digest whose blobs are already
+      # in the repository, but skopeo HEADs all 129 of them first, so each one
+      # took 4-5 s and the 21 of them ran one after another (1.1-1.8 min on
+      # main, 2026-12-14..15). The per-SHA and platform phases (15 names that
+      # no installed machine follows) now run their writes together; `each`
+      # waits for every one and fails the step if any failed. The order BETWEEN
+      # phases is the one that protects the fleet and is unchanged: per-SHA
+      # names, then platform and build-tier names, then the plan, then the
+      # names installed machines track, then edge.
+      #
+      # The five names machines track are written ONE AT A TIME, and the first
+      # failure stops the step. In parallel they would save ~15 s, and a
+      # partial failure would leave an unknown subset moved; in series the
+      # subset is a prefix of FLAVORS, the error names it, and "Assert every
+      # published tag" and "Where every tracked name points" below run anyway
+      # and print, name by name, which digest each one is on.
       - name: Promote to every published tag
+        id: promote
         if: ${{ steps.push.outputs.digest != '' }}
+        env:
+          BASE_DIGEST: ${{ needs.base.outputs.digest }}
         run: |
           set -euo pipefail
-          export REGISTRY_AUTH_FILE="$RUNNER_TEMP/skopeo-auth.json"
-          echo '{}' > "$REGISTRY_AUTH_FILE"
-          creds="$GHCR_USER:$GHCR_TOKEN"
+          # Credentials in a file this step owns and removes, not on skopeo's
+          # command line.
+          auth="$RUNNER_TEMP/publish-auth.json"
+          trap 'rm -f "$auth"' EXIT
+          for attempt in 1 2 3; do
+            printf '%s' "$GHCR_TOKEN" | skopeo login --authfile "$auth" -u "$GHCR_USER" --password-stdin "$REGISTRY" && break
+            [ "$attempt" = 3 ] && { echo "::error::cannot log in to $REGISTRY after 3 attempts"; exit 1; }
+            sleep $(( attempt * 10 ))
+          done
           digest="${{ steps.push.outputs.digest }}"
           promote() {
-            skopeo copy --retry-times 3 --src-creds "$creds" --dest-creds "$creds" \
+            skopeo copy --retry-times 3 --authfile "$auth" \
               "docker://$IMAGE@$digest" "docker://$IMAGE:$1"
+          }
+          each() {   # each <function> <name>...: all at once; fails if any failed
+            local fn="$1" p rc=0 pids=()
+            shift
+            for n in "$@"; do "$fn" "$n" & pids+=("$!"); done
+            for p in "${pids[@]}"; do wait "$p" || rc=1; done
+            [ "$rc" = 0 ] || echo "::error::a write in this phase failed; later phases were not started"
+            return "$rc"
           }
           # `apex` is the tag machines installed before the rebrand track, and (rime-rename: keep)
           # `rime` an alias for the same digest. Both, always.
@@ -2385,28 +2556,38 @@ jobs:
           # Per-SHA names first. Nothing tracks these, so they are written from
           # any ref: they are what makes a non-main build a real, complete,
           # inspectable build rather than a dry run.
-          for f in $FLAVORS; do
-            promote "$f-${{ github.sha }}"
-          done
+          per_sha=()
+          for f in $FLAVORS; do per_sha+=("$f-${{ github.sha }}"); done
+          each promote "${per_sha[@]}"
           if [ "${PUBLISH:-false}" != "true" ]; then
             echo "not publishing from ${GITHUB_REF:-unknown}: per-SHA tags written;"
-            echo "  :apex :rime :daily :gaming-mesa :gaming-nvidia :platform-* :edge NOT moved."  # rime-rename: keep
+            echo "  :apex :rime :daily :gaming-mesa :gaming-nvidia :platform-* :edge :base NOT moved."  # rime-rename: keep
             echo "  This build is complete; it is simply not a release."
             exit 0
           fi
+          # Checked before the first floating write, so a missing base digest
+          # stops the promotion with nothing moved.
+          [[ "$BASE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] \
+            || { echo "::error::no base digest from the base job ('$BASE_DIGEST'); no floating name moved"; exit 1; }
           # The floating names, and the ones installed machines actually track
           # are moved LAST, so any earlier registry failure leaves the fleet on
           # the previous signed release rather than half-migrated.
-          for f in $FLAVORS; do
-            promote "platform-$f-${{ github.sha }}"
-            promote "platform-$f"
-          done
+          platform=()
+          for f in $FLAVORS; do platform+=("platform-$f-${{ github.sha }}" "platform-$f"); done
+          each promote "${platform[@]}"
+          skopeo copy --retry-times 3 --authfile "$auth" \
+            "docker://$IMAGE@$BASE_DIGEST" "docker://$IMAGE:$TAG_BASE"
           # The rechunk plan first: if a flavor move then fails, the next build
           # still finds the plan of whatever :rime resolves to by its rev.
-          skopeo copy --retry-times 3 --src-creds "$creds" --dest-creds "$creds" \
+          skopeo copy --retry-times 3 --authfile "$auth" \
             "docker://$IMAGE:rechunk-plan-${{ github.sha }}" "docker://$IMAGE:rechunk-plan"
+          moved=""
           for f in $FLAVORS; do
-            promote "$f"
+            promote "$f" || {
+              echo "::error::tag :$f was not moved to $digest. Moved before it:${moved:- none}. Not attempted after it: the rest of '$FLAVORS', and edge. The read-back steps list every name's digest."
+              exit 1
+            }
+            moved="$moved :$f"
           done
           # §26. `edge` is a NAME for what those four already are: every
           # successful build of main, as soon as it is published. It is moved
@@ -2420,20 +2601,31 @@ jobs:
           # had opted out of it. They move only through promote-channel.yml,
           # which is a dispatch a person runs, and which refuses a digest that
           # is not already on the channel above the one being moved.
-          promote edge
+          promote edge || {
+            echo "::error::tag :edge was not moved to $digest. Moved before it:$moved (every tracked name). The read-back steps list every name's digest."
+            exit 1
+          }
 
       # The migration promise, measured. Reading the digest back out of the
       # registry is the only thing that proves a machine tracking `:gaming-mesa`
       # will actually receive this build; the promotion step succeeding only
       # proves skopeo exited zero.
+      #
+      # The reads run at once (each is a 3-4 s registry round trip, and there
+      # were eleven in a row); every result is then judged in order, and any
+      # tag that is missing or elsewhere fails the step. Each read retries, so
+      # one 429 does not turn a complete promotion red.
+      #
+      # It runs whenever the promotion step ran, INCLUDING when it failed or
+      # was cancelled part way: that is exactly when a split (some names on
+      # this build, some on the last) has to be reported name by name.
       - name: Assert every published tag resolves to this digest
-        if: ${{ steps.push.outputs.digest != '' }}
+        if: ${{ always() && steps.push.outputs.digest != '' && (steps.promote.outcome == 'success' || steps.promote.outcome == 'failure' || steps.promote.outcome == 'cancelled') }}
+        env:
+          BASE_DIGEST: ${{ needs.base.outputs.digest }}
         run: |
           set -euo pipefail
           command -v skopeo >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq skopeo; }
-          export REGISTRY_AUTH_FILE="$RUNNER_TEMP/skopeo-auth.json"
-          echo '{}' > "$REGISTRY_AUTH_FILE"
-          creds="$GHCR_USER:$GHCR_TOKEN"
           want="${{ steps.push.outputs.digest }}"
           fail=0
           # A non-main run moved no floating name, so asserting they point here
@@ -2447,8 +2639,23 @@ jobs:
           else
             TAGS="apex-${{ github.sha }} rime-${{ github.sha }} daily-${{ github.sha }}"  # rime-rename: keep
           fi
+          # Credentials in a file this step owns and removes, not on skopeo's
+          # command line.
+          auth="$RUNNER_TEMP/publish-auth.json"
+          trap 'rm -f "$auth"' EXIT
+          for attempt in 1 2 3; do
+            printf '%s' "$GHCR_TOKEN" | skopeo login --authfile "$auth" -u "$GHCR_USER" --password-stdin "$REGISTRY" && break
+            [ "$attempt" = 3 ] && { echo "::error::cannot log in to $REGISTRY after 3 attempts"; exit 1; }
+            sleep $(( attempt * 10 ))
+          done
+          r="$RUNNER_TEMP/readback"; rm -rf "$r"; mkdir -p "$r"
           for t in $TAGS; do
-            got="$(skopeo inspect --creds "$creds" --format '{{.Digest}}' "docker://$IMAGE:$t" 2>/dev/null || echo MISSING)"
+            ( skopeo inspect --retry-times 3 --authfile "$auth" --format '{{.Digest}}' "docker://$IMAGE:$t" 2>/dev/null \
+                || echo MISSING ) > "$r/$t" &
+          done
+          wait
+          for t in $TAGS; do
+            got="$(cat "$r/$t" 2>/dev/null || true)"; got="${got:-MISSING}"
             if [ "$got" = "$want" ]; then
               echo "  ok   :$t -> $got"
             else
@@ -2456,6 +2663,16 @@ jobs:
               fail=1
             fi
           done
+          # :base names the base this image was built FROM, not the image.
+          if [ "${PUBLISH:-false}" = "true" ]; then
+            got="$(skopeo inspect --retry-times 3 --authfile "$auth" --format '{{.Digest}}' "docker://$IMAGE:$TAG_BASE" 2>/dev/null || echo MISSING)"
+            if [ "$got" = "$BASE_DIGEST" ]; then
+              echo "  ok   :$TAG_BASE -> $got"
+            else
+              echo "::error::tag :$TAG_BASE resolves to '$got', expected the base this image was built from, '$BASE_DIGEST'"
+              fail=1
+            fi
+          fi
           [ "$fail" = 0 ] || exit 1
 
       # The rebrand, APEX to Rime OS (2026-09-28), the second half. Release A (rime-rename: keep)
@@ -2473,25 +2690,36 @@ jobs:
       # asserted, so a failure here leaves every machine that has moved
       # updating exactly as before, and every machine that has not on its
       # previous signed release, and the run red.
+      #
+      # It does not run when an earlier step failed (a half-promoted new name
+      # is not a state to copy). "Where every tracked name points" below then
+      # names every old-name tag this run did not move.
       - name: Publish under the old name too (apex-os)  # rime-rename: keep
+        id: oldname
         if: ${{ steps.push.outputs.digest != '' && env.PUBLISH == 'true' }}
         env:
           OLD_IMAGE: ghcr.io/andrenijman/apex-os  # rime-rename: keep (machines that have not moved pull this)
         run: |
           set -euo pipefail
           command -v skopeo >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq skopeo; }
-          export REGISTRY_AUTH_FILE="$RUNNER_TEMP/skopeo-auth.json"
-          echo '{}' > "$REGISTRY_AUTH_FILE"
-          creds="$GHCR_USER:$GHCR_TOKEN"
+          # Credentials in a file this step owns and removes, not on skopeo's
+          # command line.
+          auth="$RUNNER_TEMP/publish-auth.json"
+          trap 'rm -f "$auth"' EXIT
+          for attempt in 1 2 3; do
+            printf '%s' "$GHCR_TOKEN" | skopeo login --authfile "$auth" -u "$GHCR_USER" --password-stdin "$REGISTRY" && break
+            [ "$attempt" = 3 ] && { echo "::error::cannot log in to $REGISTRY after 3 attempts"; exit 1; }
+            sleep $(( attempt * 10 ))
+          done
           digest="${{ steps.push.outputs.digest }}"
           IDENTITY="https://github.com/${{ github.repository }}/.github/workflows/build-image.yml@${{ github.ref }}"
           copy_to() {
             skopeo copy --retry-times 3 --preserve-digests \
-              --src-creds "$creds" --dest-creds "$creds" \
+              --authfile "$auth" \
               "docker://$IMAGE@$digest" "docker://$OLD_IMAGE:$1"
           }
           resolves() {
-            skopeo inspect --creds "$creds" --format '{{.Digest}}' "docker://$OLD_IMAGE:$1" 2>/dev/null || echo MISSING
+            skopeo inspect --retry-times 3 --authfile "$auth" --format '{{.Digest}}' "docker://$OLD_IMAGE:$1" 2>/dev/null || echo MISSING
           }
 
           # The bytes first, under a name nothing tracks, and proven to be the
@@ -2526,22 +2754,42 @@ jobs:
               --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
           fi
 
-          # The same names the new image carries, the tracked ones last.
+          # The same names the new image carries, the tracked ones last. The
+          # untracked copies run at once (the blobs are already in this
+          # repository after the first copy, so each is a manifest write behind
+          # 129 HEADs); the tracked names start only once every untracked copy
+          # succeeded, and go one at a time, as in the promotion step.
+          each() {   # each <function> <name>...: all at once; fails if any failed
+            local fn="$1" p rc=0 pids=()
+            shift
+            for n in "$@"; do "$fn" "$n" & pids+=("$!"); done
+            for p in "${pids[@]}"; do wait "$p" || rc=1; done
+            [ "$rc" = 0 ] || echo "::error::a copy to $OLD_IMAGE failed; later phases were not started"
+            return "$rc"
+          }
           FLAVORS="apex rime daily gaming-mesa gaming-nvidia"  # rime-rename: keep (apex is a tag machines track)
+          untracked=()
           for f in $FLAVORS; do
-            copy_to "$f-${{ github.sha }}"
-            copy_to "platform-$f-${{ github.sha }}"
-            copy_to "platform-$f"
+            untracked+=("$f-${{ github.sha }}" "platform-$f-${{ github.sha }}" "platform-$f")
           done
-          for f in $FLAVORS edge; do
-            copy_to "$f"
+          each copy_to "${untracked[@]}"
+          old_moved=""
+          for t in $FLAVORS edge; do
+            copy_to "$t" || {
+              echo "::error::$OLD_IMAGE:$t was not moved. Moved before it:${old_moved:- none}. The names after it in '$FLAVORS edge' were not attempted."
+              exit 1
+            }
+            old_moved="$old_moved :$t"
           done
 
           fail=0
           TAGS="$FLAVORS edge"
           for f in $FLAVORS; do TAGS="$TAGS platform-$f"; done
+          r="$RUNNER_TEMP/readback-old"; rm -rf "$r"; mkdir -p "$r"
+          for t in $TAGS; do resolves "$t" > "$r/$t" & done
+          wait
           for t in $TAGS; do
-            got="$(resolves "$t")"
+            got="$(cat "$r/$t" 2>/dev/null || true)"; got="${got:-MISSING}"
             if [ "$got" = "$digest" ]; then
               echo "  ok   $OLD_IMAGE:$t -> $got"
             else
@@ -2559,6 +2807,72 @@ jobs:
           else
             echo "::notice::$IMAGE is not publicly pullable yet (a new package starts private); machines keep updating from $OLD_IMAGE until it is made public"
           fi
+
+      # The last word on the fleet, and the one that cannot be skipped by an
+      # earlier failure: every name an installed machine follows, under BOTH
+      # package names, read out of the registry and written to the run summary
+      # as a table. Any name not on this build fails the run and is named, with
+      # the digest it is still on, so a partial promotion (or an old-name publish
+      # that never ran) cannot leave part of the fleet behind without saying so.
+      - name: Where every tracked name points
+        if: ${{ always() && env.PUBLISH == 'true' && steps.push.outputs.digest != '' && (steps.promote.outcome == 'success' || steps.promote.outcome == 'failure' || steps.promote.outcome == 'cancelled') }}
+        env:
+          OLD_IMAGE: ghcr.io/andrenijman/apex-os  # rime-rename: keep (machines that have not moved pull this)
+          OLD_NAME_OUTCOME: ${{ steps.oldname.outcome }}
+        run: |
+          set -euo pipefail
+          command -v skopeo >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq skopeo; }
+          # Credentials in a file this step owns and removes, not on skopeo's
+          # command line.
+          auth="$RUNNER_TEMP/publish-auth.json"
+          trap 'rm -f "$auth"' EXIT
+          for attempt in 1 2 3; do
+            printf '%s' "$GHCR_TOKEN" | skopeo login --authfile "$auth" -u "$GHCR_USER" --password-stdin "$REGISTRY" && break
+            [ "$attempt" = 3 ] && { echo "::error::cannot log in to $REGISTRY after 3 attempts"; exit 1; }
+            sleep $(( attempt * 10 ))
+          done
+          want="${{ steps.push.outputs.digest }}"
+          FLAVORS="apex rime daily gaming-mesa gaming-nvidia"  # rime-rename: keep (apex is a tag machines track)
+          names=()
+          for repo in "$IMAGE" "$OLD_IMAGE"; do
+            for t in $FLAVORS edge; do names+=("$repo:$t"); done
+          done
+          r="$RUNNER_TEMP/fleet"; rm -rf "$r"; mkdir -p "$r"
+          i=0
+          for n in "${names[@]}"; do
+            ( skopeo inspect --retry-times 3 --authfile "$auth" --format '{{.Digest}}' "docker://$n" 2>/dev/null \
+                || echo MISSING ) > "$r/$i" &
+            i=$((i + 1))
+          done
+          wait
+          behind=()
+          {
+            echo "### Where every tracked name points"
+            echo
+            echo "| name | digest | |"
+            echo "|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          i=0
+          for n in "${names[@]}"; do
+            got="$(cat "$r/$i" 2>/dev/null || true)"; got="${got:-MISSING}"
+            if [ "$got" = "$want" ]; then
+              echo "  ok   $n -> $got"
+              echo "| \`$n\` | \`$got\` | this build |" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "  BEHIND $n -> $got"
+              echo "| \`$n\` | \`$got\` | **NOT this build** |" >> "$GITHUB_STEP_SUMMARY"
+              behind+=("$n")
+            fi
+            i=$((i + 1))
+          done
+          if [ "${#behind[@]}" -gt 0 ]; then
+            echo "::error::${#behind[@]} tracked name(s) are not on this build ($want): ${behind[*]}. Machines following them stay where the table in the run summary says until a run moves them."
+            if [ "$OLD_NAME_OUTCOME" != "success" ]; then
+              echo "::error::the publish under $OLD_IMAGE did not complete (outcome: ${OLD_NAME_OUTCOME:-not run}), so machines still on the old name were not moved"
+            fi
+            exit 1
+          fi
+          echo "every tracked name, under both package names, is on $want"
 
       # How much this push actually costs the fleet. The point of the core tier
       # is that this number is small; printing it into the run summary is what

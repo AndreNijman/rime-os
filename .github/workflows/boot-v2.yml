@@ -91,7 +91,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Acceleration available?
         id: accel
@@ -276,7 +276,7 @@ jobs:
 
       - name: Upload the chaos series
         if: ${{ always() && inputs.chaos_iterations != '' && inputs.chaos_iterations != '0' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: chaos-boot-series
           # Verdicts, cursor, env records and serial logs. NOT the disk images:
@@ -293,7 +293,7 @@ jobs:
 
       - name: Upload the serial logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: boot-v2-serial-logs
           # Logs and firmware debug output only. The disk images are hundreds

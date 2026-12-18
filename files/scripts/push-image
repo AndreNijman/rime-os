@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# ─────────────────────────────────────────────────────────────────────────────
+# push-image — upload a locally built image, sending only the blobs the
+# registry does not already hold.
+#
+#   push-image <local-image> <registry-ref> <digestfile> <authfile>
+#
+# Run as root by build-image.yml (the build's podman storage is rootful).
+# <authfile> holds the registry credentials; the workflow writes it with
+# `sudo podman login --authfile`, because where a bare `sudo podman login`
+# leaves its file depends on the environment sudo passes through (on the
+# hosted runner it is the invoking user's runtime dir, not root's). Writes the
+# pushed manifest digest to <digestfile> and exits 0 only after reading that
+# digest back out of the registry.
+#
+# WHY NOT `podman push <image> docker://…` AS BEFORE
+#
+# The hosted runner's podman (4.9) never reuses a zstd:chunked blob on push:
+# it can only learn a blob's compressed digest by compressing it, and it does
+# not ask the registry first. So every base push re-sent the ~5 GB of core
+# layers the repository already held (126 blobs, 125 of them core's), and every
+# image push re-sent the ~120 of 129 rechunked layers the previous release
+# already published. Measured on main, 2026-12-14..15: base push 5.0-21.0 min,
+# image push 4.1-17.1 min; the 17.1 was a 400 from GHCR eleven minutes into
+# the upload, and the retry started the whole upload again.
+#
+# Here podman compresses ONCE, into an OCI layout on local disk, with the same
+# binary and the same --compression-format the direct push used, so every
+# blob is the byte stream the direct push would have produced. skopeo then
+# copies the layout with --preserve-digests: it knows every digest before it
+# sends anything, asks the registry for each, and uploads only the missing
+# ones. A retry repeats only the upload, never the compression.
+#
+# DISK: the layout holds the WHOLE compressed image (5.0 G for base, 4.0 G for
+# the image, run 49681996061) on PUSH_WORKDIR (default /var/tmp, the root
+# filesystem), in addition to podman's own storage. Both jobs run the
+# free-disk-space action first, which guarantees 60 GB free on / (88 GB on that
+# run) against ~13 GB of core and ~5 GB of base; mktemp or podman fails the
+# step on ENOSPC rather than writing a short layout, and the digest checks
+# below would refuse one anyway.
+#
+# What proves the bytes did not change is not this comment:
+# files/scripts/check-layer-reuse, run by the workflow after every push,
+# fails the build if any layer whose uncompressed content (diff_id) is
+# already published got a different compressed digest.
+# ─────────────────────────────────────────────────────────────────────────────
+set -euo pipefail
+
+src="${1:?local image}"
+dest="${2:?registry reference (host/repo:tag)}"
+digestfile="${3:?digest file}"
+authfile="${4:?registry credentials file}"
+
+[ -s "$authfile" ] || { echo "::error::push-image: no registry credentials at $authfile" >&2; exit 1; }
+
+work="$(mktemp -d "${PUSH_WORKDIR:-/var/tmp}/push-image.XXXXXX")"
+trap 'rm -rf "$work"' EXIT
+layout="$work/layout"
+
+t0=$(date +%s)
+podman push --compression-format zstd:chunked \
+    "$src" "oci:$layout:image" --digestfile "$work/local.digest"
+want="$(cat "$work/local.digest")"
+[[ "$want" =~ ^sha256:[0-9a-f]{64}$ ]] \
+    || { echo "::error::push-image: podman wrote no usable digest for $src ('$want')" >&2; exit 1; }
+t1=$(date +%s)
+echo "push-image: compressed $src into an OCI layout in $((t1 - t0))s ($(du -sh "$layout" | cut -f1)), manifest $want"
+
+ok=0
+for attempt in 1 2 3; do
+    rm -f "$work/remote.digest"
+    if skopeo copy --retry-times 3 --preserve-digests --authfile "$authfile" \
+         --digestfile "$work/remote.digest" \
+         "oci:$layout:image" "docker://$dest"; then
+        ok=1; break
+    fi
+    echo "::warning::push-image: upload of $dest failed (attempt $attempt/3)"
+    [ "$attempt" -lt 3 ] && sleep $(( attempt * 30 ))
+done
+[ "$ok" = 1 ] || { echo "::error::push-image: upload of $dest failed after 3 attempts" >&2; exit 1; }
+t2=$(date +%s)
+
+got="$(cat "$work/remote.digest" 2>/dev/null || true)"
+[ "$got" = "$want" ] \
+    || { echo "::error::push-image: the registry reports $dest as '$got', the layout holds $want" >&2; exit 1; }
+
+# Read it back by tag: a copy that exited zero is not yet evidence the tag
+# names these bytes.
+back="sha256:$(skopeo inspect --retry-times 3 --authfile "$authfile" --raw "docker://$dest" | sha256sum | cut -d' ' -f1)"
+[ "$back" = "$want" ] \
+    || { echo "::error::push-image: $dest resolves to $back after the upload, expected $want" >&2; exit 1; }
+
+echo "push-image: uploaded $dest in $((t2 - t1))s; it resolves to $want"
+printf '%s\n' "$want" > "$digestfile"
