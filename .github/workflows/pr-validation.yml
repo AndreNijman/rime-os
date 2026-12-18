@@ -1690,6 +1690,15 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: ./tests/test-rime-gaming-discord.sh
 
+      # The suite's stop assertion passes on a helper with a start-up gap
+      # unless the gap is wide: each mutant widens one (pidfile, then TERM
+      # handler, after the launch) and must turn it red, and the script fails
+      # unless all four mutants and controls ran. About 70 s.
+      - name: Run Gaming Mode Discord activity mutants
+        if: ${{ !cancelled() }}
+        working-directory: ${{ github.workspace }}
+        run: ./tests/mutate-gaming-discord.sh
+
       # sched-ext and the kernel: the verdict parser of the QEMU selftest that
       # build-image.yml runs before a core image is pushed (fed the real serial
       # log of a passing 7.2.9 run, then that log broken one way at a time),
