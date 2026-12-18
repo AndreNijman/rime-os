@@ -14,7 +14,9 @@
 #                        passthrough, refuses an unsigned module, has no failed unit, and the checker passes those
 #                        lines; the DEFAULT entry has none of those parameters and lockdown [none].
 #
-# Mutants (mutants.<name>, built by hand, each must FAIL):
+# Mutants (mutants.<name>, built by hand). The artifacts and checker mutants run their check on a tampered input
+# and build only if that check FAILS; the entry mutant is the VM test itself on a tampered entry, and must fail to
+# build:
 #   anticheat-artifacts.mutants
 #     image-byte       one byte of bzImage changed                 -> digest and sbverify
 #     kmod-unsigned    nvidia.ko's appended signatures cut off     -> signer and RPM bytes
@@ -175,6 +177,8 @@ let
     name: gameExtra:
     pkgs.testers.runNixOSTest {
       inherit name;
+      # Rime's modules set nixpkgs.config (unfree NVIDIA, overlays), as in kernel-panic.nix.
+      node.pkgsReadOnly = false;
       # The default entry with the anti-cheat entry defined: its own command line must not change.
       nodes.default = {
         imports = [ common ];
