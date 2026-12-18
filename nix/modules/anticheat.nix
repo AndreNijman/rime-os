@@ -30,6 +30,7 @@ let
   ac = pkgs.rime.rime-anticheat;
   checker = pkgs.rime.rime-anticheat-check.override {
     oneshot = config.system.build.rimeBootOneshot or "";
+    hook = if config.system.build ? rimeBootHook then "${config.system.build.rimeBootHook}" else "";
   };
   title = "game kernel, anti-cheat";
   params = [

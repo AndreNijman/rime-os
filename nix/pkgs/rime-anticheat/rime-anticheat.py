@@ -7,10 +7,14 @@ one-shot start of the anti-cheat game kernel (docs/nixos/anticheat.md).
   rime-anticheat boot-once        root. The next start boots the game kernel entry once; the one after it the
                                   default entry (rime-boot oneshot: EFI/rime/boot.env, cleared by GRUB first).
   rime-anticheat cancel           root. Withdraws a pending boot-once.
+  rime-anticheat status [--json]  read-only. Whether the game entry can start on this machine, what is missing, and
+                                  how old the pinned game kernel is.
 
 The requirements are Epic's published list for EAC Linux v2. Two of them name keys ("signed with a well-known key",
-"only well-known keys"); Epic publishes organisation names, not certificates, so the checker matches the subject of
-each enrolled Machine Owner Key against those names. That is the checker's reading, not Epic's algorithm.
+"only well-known keys"); Epic publishes organisation names, not certificates. The checker passes a Machine Owner Key
+only when its SHA-256 is one Rime has measured for such an organisation (WELL_KNOWN); a subject that merely names one
+proves nothing, since anyone can put any subject in a certificate. That is the checker's reading, not Epic's
+algorithm, and the checker never runs Easy Anti-Cheat: what EAC itself decides is not observed here.
 
 $RIME_ANTICHEAT_ROOT, when set, is a prefix for every file read (the fixture tests run the shipped program against a
 fake tree). It never names a program: modinfo and rime-boot-good are absolute store paths fixed at build time.
@@ -28,7 +32,8 @@ import sys
 # Fixed at build time (nix/pkgs/rime-anticheat/default.nix substitutes them).
 MODINFO = "@modinfo@"
 ONESHOT = "@oneshot@"  # rime-boot-good --config <hook config>, or "" when rime.boot is off
-PIN = "@pin@"  # JSON: kernelRelease, vmlinuzSha256, signer, inTreeSigner, certSha256
+HOOK = "@hook@"  # the boot hook (rewrites the menu), or "" when rime.boot is off
+PIN = "@pin@"  # JSON: kernelRelease, date, vmlinuzSha256, signer, inTreeSigner, certSha256
 
 ENTRY = "anticheat"
 EFI_GLOBAL = "8be4df61-93ca-11d2-aa0d-00e098032b8c"
@@ -36,18 +41,29 @@ SHIM_GUID = "605dab50-e046-4300-abb6-3dd810dd8b23"
 DB_GUID = "d719b2cb-3d3a-4596-a3bc-dad00e67656f"  # EFI_IMAGE_SECURITY_DATABASE_GUID (db)
 X509_GUID = bytes.fromhex("a159c0a5e494a74a87b5ab155c2bf072")  # EFI_CERT_X509_GUID, on-disk byte order
 
-# Epic's list of well-known keys for EAC Linux v2, as organisation names, matched case-insensitively against a
-# certificate's subject. "Fedora Secure Boot CA" is Red Hat's; Microsoft's is the UEFI CA.
-WELL_KNOWN = (
-    ("Canonical", re.compile(r"canonical", re.I)),
-    ("Fedora Secure Boot CA", re.compile(r"fedora secure boot ca", re.I)),
-    ("Universal Blue", re.compile(r"universal blue", re.I)),
-    ("Debian", re.compile(r"debian", re.I)),
-    ("openSUSE / SUSE", re.compile(r"suse", re.I)),
-    ("Rocky", re.compile(r"rocky", re.I)),
-    ("Microsoft UEFI CA", re.compile(r"microsoft", re.I)),
-    ("AlmaLinux", re.compile(r"alma", re.I)),
-)
+# Certificates Rime has measured for organisations on Epic's well-known list, by the SHA-256 of the DER. Fedora's CA
+# was read out of the MOK list shim hands on (OVMF lab, nix/probe/ovmf/anticheat-nixos); Universal Blue's is the pinned
+# kernel certificate (pin.nix certSha256, added in well_known()). A MOK not listed here is not passed, whatever its
+# subject says.
+WELL_KNOWN = {
+    "a3b384810d48f1666d5df01c0684c5f5325b57ef5dee5223d9bf66aeefef332e": "Fedora Secure Boot CA (Red Hat)",
+}
+# Organisation names on Epic's list. Used only to word a MOK Rime cannot confirm: one whose subject names such an
+# organisation may be genuine (unknown), one that names none is not well-known (fail). Never to pass one.
+WELL_KNOWN_NAMES = re.compile(r"canonical|fedora|red hat|universal blue|debian|suse|rocky|microsoft|alma", re.I)
+
+# Printed before any command that enrols the vendor certificate (docs/nixos/anticheat.md, "Keys").
+TRUST = (
+    "Enrolling Universal Blue's kernel certificate as a Machine Owner Key makes everything Universal Blue signs with "
+    "that key trusted under Secure Boot on this machine, not only this game kernel: any kernel image they have signed, "
+    "including old ones with known vulnerabilities, will boot, and any module they have signed will load into Rime's "
+    "own kernel in the default entry too. Rime cannot revoke it. Only you can remove it: sudo mokutil --delete "
+    "/etc/rime/anticheat/ub-kernel-signing.der, confirmed in MokManager at the next start.")
+IMPORT = ("sudo mokutil --import /etc/rime/anticheat/ub-kernel-signing.der, then confirm it in MokManager at the next "
+          "start (docs/nixos/anticheat.md, \"Keys\")")
+# `rime anticheat status` warns when the pinned game kernel is older than this: the entry gets no kernel security
+# updates of its own, only when Rime moves the pin (docs/nixos/anticheat.md, "Updates").
+STALE_DAYS = 45
 
 
 def root():
@@ -157,10 +173,6 @@ def mok_certs():
     return None if data is None else esl_certs(data)
 
 
-def enrolled_moks():
-    """Subjects of the Machine Owner Keys, or None when unreadable."""
-    certs = mok_certs()
-    return None if certs is None else [subject(c) for c in certs]
 
 
 def game_kernel_key_enrolled():
@@ -175,14 +187,20 @@ def game_kernel_key_enrolled():
     return any(hashlib.sha256(c).hexdigest() == want for l in lists if l for c in l)
 
 
-def well_known(subj):
-    return next((name for name, rx in WELL_KNOWN if rx.search(subj)), None)
+def well_known(cert):
+    """The organisation of a certificate Rime has measured (by SHA-256), or None."""
+    digest = hashlib.sha256(cert).hexdigest()
+    if digest == pin()["certSha256"]:
+        return "Universal Blue"
+    return WELL_KNOWN.get(digest)
 
 
 # ── the TPM event log ──
 
 def event_log(data):
-    """[(pcr, type, event bytes)] of a TCG2 crypto-agile event log (the kernel's binary_bios_measurements)."""
+    """[(pcr, type, event bytes, sha256 digest hex or None)] of a TCG2 crypto-agile event log (the kernel's
+    binary_bios_measurements). The log is what the firmware and GRUB wrote; nothing here replays it against the TPM's
+    PCRs or a quote."""
     # The first event is the SHA-1-format TCG_PCR_EVENT (pcr, type, sha1[20], size) carrying the Spec ID event.
     (size,) = struct.unpack_from("<I", data, 28)
     spec = data[32:32 + size]
@@ -197,17 +215,41 @@ def event_log(data):
     while i + 12 <= len(data):
         pcr, etype, count = struct.unpack_from("<III", data, i)
         i += 12
+        sha256 = None
         for _ in range(count):
             (alg,) = struct.unpack_from("<H", data, i)
+            if alg == 0x0B:
+                sha256 = data[i + 2:i + 2 + sizes[alg]].hex()
             i += 2 + sizes[alg]
         (esz,) = struct.unpack_from("<I", data, i)
         i += 4
-        out.append((pcr, etype, data[i:i + esz]))
+        out.append((pcr, etype, data[i:i + esz], sha256))
         i += esz
     return out
 
 
 EV_IPL = 0x0D
+
+
+def text(event):
+    return bytes(event).rstrip(b"\0").decode("utf-8", "replace")
+
+
+def read_log():
+    """The parsed event log, or raises PermissionError (needs root) / OSError / ValueError."""
+    return event_log(read("/sys/kernel/security/tpm0/binary_bios_measurements", "rb"))
+
+
+def grub_loads(log):
+    """What GRUB measured for this start: (kernel command line as measured, {path: sha256} of the files GRUB read
+    into PCR 9, [initrd paths of the last `initrd` command]). GRUB measures `kernel_cmdline: <kernel path> <params>`
+    into PCR 8 and each file it reads, with its digest, into PCR 9."""
+    cmd = [text(e)[len("kernel_cmdline: "):] for p, t, e, _ in log
+           if p == 8 and t == EV_IPL and bytes(e).startswith(b"kernel_cmdline: ")]
+    files = {text(e): d for p, t, e, d in log if p == 9 and t == EV_IPL}
+    initrd = [text(e)[len("grub_cmd: initrd "):].split() for p, t, e, _ in log
+              if p == 8 and t == EV_IPL and bytes(e).startswith(b"grub_cmd: initrd ")]
+    return (cmd[-1] if cmd else None), files, (initrd[-1] if initrd else [])
 
 
 # ── the checks ──
@@ -236,15 +278,29 @@ def check_kernel():
         return Result("kernel", "the kernel is signed with a well-known key", False,
                       f"running {rel}, not the anti-cheat game kernel {p['kernelRelease']}: start the "
                       "'game kernel, anti-cheat' entry (sudo rime anticheat boot-once)")
+    # The file GRUB loaded, by the digest GRUB measured into PCR 9, when the event log can be read (root); without
+    # it, the store copy this system was built from, and the detail says so: GRUB loaded a copy on the ESP.
+    what = None
     try:
-        with open(os.path.realpath(path("/run/booted-system/kernel")), "rb") as f:
-            digest = hashlib.sha256(f.read()).hexdigest()
-    except OSError as e:
-        return Result("kernel", "the kernel is signed with a well-known key", None, f"cannot read the booted kernel: {e}")
+        cmd, files, _ = grub_loads(read_log())
+        image = cmd.split()[0] if cmd else None
+        if image in files and files[image]:
+            digest, what = files[image], f"the image GRUB loaded ({image}, PCR 9 event)"
+    except (OSError, ValueError, KeyError, struct.error):
+        pass
+    if what is None:
+        try:
+            with open(os.path.realpath(path("/run/booted-system/kernel")), "rb") as f:
+                digest = hashlib.sha256(f.read()).hexdigest()
+        except OSError as e:
+            return Result("kernel", "the kernel is signed with a well-known key", None,
+                          f"cannot read the booted kernel: {e}")
+        what = ("the store copy this system was built from (/run/booted-system/kernel), not the ESP copy GRUB loaded: "
+                "run with sudo to check that one through the event log")
     ok = digest == p["vmlinuzSha256"]
     return Result("kernel", "the kernel is signed with a well-known key", ok,
-                  f"{rel}, Universal Blue's signed image (sha256 {digest[:16]}...)" if ok
-                  else f"{rel}, but the booted image (sha256 {digest[:16]}...) is not Universal Blue's")
+                  f"{rel}: {what} is Universal Blue's signed image (sha256 {digest[:16]}...)" if ok
+                  else f"{rel}: {what} (sha256 {digest[:16]}...) is not Universal Blue's signed image")
 
 
 def check_modules():
@@ -288,34 +344,59 @@ def check_sig_enforce():
 
 
 def check_moks():
-    moks = enrolled_moks()
-    if moks is None:
-        return Result("mok", "only well-known keys are enrolled (Machine Owner Keys)", None,
-                      "MokListRT cannot be read")
-    unknown = [m for m in moks if not well_known(m)]
-    detail = "; ".join(f"{m} ({well_known(m) or 'NOT well-known'})" for m in moks) or "none enrolled"
-    if unknown:
-        detail += ". Every enrolled MOK is trusted for modules, so Epic requires all of them to be well-known: " \
-                  "see docs/nixos/anticheat.md 'Keys'"
-    return Result("mok", "only well-known keys are enrolled (Machine Owner Keys)", not unknown, detail)
+    req = "only well-known keys are enrolled (Machine Owner Keys)"
+    certs = mok_certs()
+    if certs is None:
+        return Result("mok", req, None, "MokListRT cannot be read")
+    parts, unconfirmed, foreign = [], 0, 0
+    for c in certs:
+        subj, org = subject(c), well_known(c)
+        if org:
+            parts.append(f"{subj} ({org}, sha256 {hashlib.sha256(c).hexdigest()[:16]}...)")
+        elif WELL_KNOWN_NAMES.search(subj):
+            unconfirmed += 1
+            parts.append(f"{subj} (names a well-known organisation, but sha256 "
+                         f"{hashlib.sha256(c).hexdigest()[:16]}... is not a certificate Rime has measured: unconfirmed)")
+        else:
+            foreign += 1
+            parts.append(f"{subj} (NOT well-known)")
+    detail = "; ".join(parts) or "none enrolled"
+    if unconfirmed or foreign:
+        detail += (". Every enrolled MOK is trusted for modules, so Epic requires all of them to be well-known: see "
+                   "docs/nixos/anticheat.md 'Keys'")
+    return Result("mok", req, False if foreign else (None if unconfirmed else True), detail)
 
 
 def check_measured_boot():
+    req = "the boot loader measured the kernel, its initrd and this start's command line"
     try:
-        log = event_log(read("/sys/kernel/security/tpm0/binary_bios_measurements", "rb"))
+        cmd, files, initrd = grub_loads(read_log())
     except PermissionError:
-        return Result("measured-boot", "the boot loader measured the kernel and its command line", None,
-                      "the TPM event log needs root: run `sudo rime anticheat check`")
+        return Result("measured-boot", req, None, "the TPM event log needs root: run `sudo rime anticheat check`")
     except (OSError, ValueError, KeyError, struct.error) as e:
-        return Result("measured-boot", "the boot loader measured the kernel and its command line", False,
-                      f"no readable TPM event log: {e}")
-    cmd = [e for p, t, e in log if p == 8 and t == EV_IPL and e.startswith(b"kernel_cmdline: ")]
-    files = [e for p, t, e in log if p == 9 and t == EV_IPL]
-    ok = bool(cmd) and bool(files)
-    last = cmd[-1].rstrip(b"\0").decode("utf-8", "replace") if cmd else ""
-    return Result("measured-boot", "the boot loader measured the kernel and its command line", ok,
-                  f"PCR 8: {len(cmd)} kernel command line(s), PCR 9: {len(files)} file(s)"
-                  + (f"; last: {last[:120]}" if last else ""))
+        return Result("measured-boot", req, False, f"no readable TPM event log: {e}")
+    if cmd is None:
+        return Result("measured-boot", req, False, "no kernel command line in PCR 8")
+    # GRUB's `linux` passes the kernel `BOOT_IMAGE=<path> <params>` and measures `<path> <params>`.
+    running = read("/proc/cmdline").strip()
+    if running.startswith("BOOT_IMAGE="):
+        running = running[len("BOOT_IMAGE="):]
+    problems = []
+    if cmd.split() != running.split():
+        problems.append(f"the measured command line is not this start's (/proc/cmdline): measured {cmd[:100]!r}")
+    image = cmd.split()[0]
+    if image not in files:
+        problems.append(f"no PCR 9 event for the kernel image {image}")
+    if not initrd:
+        problems.append("no initrd command in PCR 8")
+    missing = [i for i in initrd if i not in files]
+    if missing:
+        problems.append(f"no PCR 9 event for the initrd {', '.join(missing)}")
+    if problems:
+        return Result("measured-boot", req, False, "; ".join(problems))
+    return Result("measured-boot", req, True,
+                  f"PCR 8 holds this start's command line; PCR 9 the kernel {image} and {len(initrd)} initrd file(s) "
+                  "(the log as written, not replayed against the TPM)")
 
 
 def check_iommu():
@@ -393,8 +474,10 @@ def check(as_json):
         for r in results:
             word = {True: "PASS", False: "FAIL", None: "????"}[r.ok]
             print(f"{word}  {r.requirement}: {r.detail}")
-        print("ready: every requirement of Easy Anti-Cheat Linux v2 this machine can show passes" if ok else
-              "not ready: Easy Anti-Cheat Linux v2 would refuse this start (see docs/nixos/anticheat.md)")
+        print("ready: every requirement on Epic's published list for Easy Anti-Cheat Linux v2 passes, by this "
+              "checker's reading. Whether a game's anti-cheat accepts this start was not observed" if ok else
+              "not ready: at least one requirement on Epic's published list fails or could not be read. What Easy "
+              "Anti-Cheat itself would do was not observed (see docs/nixos/anticheat.md)")
     return 0 if ok else 1
 
 
@@ -406,9 +489,8 @@ def oneshot(args):
         if not enrolled:
             why = ("neither the MOK list nor the firmware's db could be read" if enrolled is None else
                    "Universal Blue's kernel certificate is not enrolled, so shim would refuse the game kernel")
-            print(f"rime-anticheat: Secure Boot is on and {why}. Enrol it first: sudo mokutil --import "
-                  "/etc/rime/anticheat/ub-kernel-signing.der, then confirm it in MokManager at the next start "
-                  "(docs/nixos/anticheat.md, \"Keys\"). Nothing was written", file=sys.stderr)
+            print(f"rime-anticheat: Secure Boot is on and {why}. Nothing was written.\n\n{TRUST}\n\n"
+                  f"If you accept that, enrol it: {IMPORT}", file=sys.stderr)
             return 4
     if os.geteuid() != 0:
         print("rime-anticheat: this writes the boot menu's one-shot variable on the ESP: run it with sudo",
@@ -418,7 +500,62 @@ def oneshot(args):
         print("rime-anticheat: this machine's boot menu is not Rime's (rime.boot is off); choose the entry in the "
               "boot menu instead", file=sys.stderr)
         return 3
+    if args == [ENTRY] and HOOK:
+        # The menu lists the entry only once it can start (rime-boot: rime-boot-entry-keys), and it was last written
+        # at the last switch: after an enrolment it may not list it yet. Rewrite it first, as every switch does.
+        r = subprocess.run(HOOK.split(" "))
+        if r.returncode != 0:
+            print(f"rime-anticheat: rewriting the boot menu failed (exit {r.returncode}); nothing was written",
+                  file=sys.stderr)
+            return r.returncode
     return subprocess.run([*ONESHOT.split(" "), "oneshot", *args]).returncode
+
+
+def pin_age_days(today=None):
+    import datetime
+    d = datetime.date.fromisoformat(pin()["date"])
+    return ((today or datetime.date.today()) - d).days
+
+
+def status(as_json):
+    """Whether the game entry can start here and what is missing; how old the pinned game kernel is."""
+    p = pin()
+    sb = check_secure_boot()
+    enrolled = game_kernel_key_enrolled()
+    try:
+        entry = read("/etc/rime/boot-entry").strip() or "default"
+    except OSError:
+        entry = "default"
+    age = pin_age_days()
+    missing = []
+    if sb.ok and not enrolled:
+        missing.append("Secure Boot is on and Universal Blue's kernel certificate is "
+                       + ("not readable in the MOK list or db" if enrolled is None else "not enrolled")
+                       + ": the menu leaves the game entry out until it is")
+    if not ONESHOT:
+        missing.append("this machine's boot menu is not Rime's (rime.boot is off): no one-shot start")
+    stale = age > STALE_DAYS
+    doc = {"enabled": True, "running": entry, "kernel": p["kernelRelease"], "pinned": p["date"], "pin_age_days": age,
+           "stale": stale, "secure_boot": sb.ok, "certificate_enrolled": enrolled, "can_start": not missing,
+           "missing": missing}
+    if as_json:
+        print(json.dumps(doc, indent=2))
+        return 0
+    print(f"anti-cheat game entry: enabled; this start runs the {entry} entry")
+    print(f"game kernel: {p['kernelRelease']}, pinned {p['date']} ({age} days ago)")
+    if stale:
+        print(f"WARNING: the game kernel is more than {STALE_DAYS} days old. The game entry gets no kernel security "
+              "updates of its own: it moves only when Rime moves the pin. The default entry is not affected")
+    print(f"Secure Boot: {'on' if sb.ok else 'off'} ({sb.detail}); Universal Blue's certificate: "
+          + {True: "enrolled", False: "not enrolled", None: "unreadable"}[enrolled])
+    if missing:
+        for m in missing:
+            print(f"missing: {m}")
+        if sb.ok and not enrolled:
+            print(f"\n{TRUST}\n\nIf you accept that, enrol it: {IMPORT}")
+    else:
+        print("can start: sudo rime anticheat boot-once")
+    return 0
 
 
 def main(argv=None):
@@ -428,9 +565,13 @@ def main(argv=None):
     pc.add_argument("--json", action="store_true")
     sub.add_parser("boot-once", help="root: start the anti-cheat game kernel at the next start, once")
     sub.add_parser("cancel", help="root: withdraw a pending boot-once")
+    ps = sub.add_parser("status", help="read-only: can the game entry start here, what is missing, pin age")
+    ps.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     if a.cmd == "check":
         return check(a.json)
+    if a.cmd == "status":
+        return status(a.json)
     if a.cmd == "boot-once":
         return oneshot([ENTRY])
     return oneshot(["--clear"])

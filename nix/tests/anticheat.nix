@@ -25,6 +25,8 @@
 #   anticheat-checker.mutants
 #     lockdown-state-only  the checker stops requiring lockdown= on the command line
 #     moks-ignored         the checker treats every MOK as well-known
+#     moks-by-subject      the checker passes a MOK whose subject names a well-known organisation
+#     cmdline-not-compared the checker stops comparing the measured command line with /proc/cmdline
 #   anticheat-entry.mutants
 #     no-lockdown      the game entry without lockdown=integrity   -> lockdown [none]
 { pkgs, self }:
@@ -276,7 +278,15 @@ in
           "ok = mode in (\"integrity\", \"confidentiality\")")
         { expectFail = true; };
       moks-ignored = checker "mutant-moks-ignored"
-        (mutateChecker "moks" "unknown = [m for m in moks if not well_known(m)]" "unknown = []")
+        (mutateChecker "moks" "return Result(\"mok\", req, False if foreign else (None if unconfirmed else True), detail)"
+          "return Result(\"mok\", req, True, detail)")
+        { expectFail = true; };
+      moks-by-subject = checker "mutant-moks-by-subject"
+        (mutateChecker "moks-subject" "subj, org = subject(c), well_known(c)"
+          "subj, org = subject(c), (well_known(c) or (WELL_KNOWN_NAMES.search(subject(c)) and \"by name\"))")
+        { expectFail = true; };
+      cmdline-not-compared = checker "mutant-cmdline-not-compared"
+        (mutateChecker "cmdline" "if cmd.split() != running.split():" "if False:")
         { expectFail = true; };
     };
   };

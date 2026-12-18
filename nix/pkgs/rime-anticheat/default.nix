@@ -7,12 +7,14 @@
   python3,
   pkgs,
   oneshot ? "",
+  # The boot hook (`rime-boot install`, rewrites the menu), or "" when rime.boot is off.
+  hook ? "",
 }:
 
 let
   pin = import ../anticheat-kernel/pin.nix;
   pinJson = builtins.toJSON {
-    inherit (pin) kernelRelease signer inTreeSigner vmlinuzSha256 certSha256;
+    inherit (pin) kernelRelease date signer inTreeSigner vmlinuzSha256 certSha256;
   };
 in
 stdenvNoCC.mkDerivation {
@@ -30,6 +32,7 @@ stdenvNoCC.mkDerivation {
     substituteInPlace $out/bin/rime-anticheat \
       --replace-fail '"@modinfo@"' '"${pkgs.rime.rime-anticheat.kmodSigner}/bin/modinfo"' \
       --replace-fail '"@oneshot@"' ${lib.escapeShellArg (builtins.toJSON oneshot)} \
+      --replace-fail '"@hook@"' ${lib.escapeShellArg (builtins.toJSON hook)} \
       --replace-fail '"@pin@"' ${lib.escapeShellArg (builtins.toJSON pinJson)}
     patchShebangs $out/bin/rime-anticheat
     runHook postInstall
@@ -37,7 +40,7 @@ stdenvNoCC.mkDerivation {
   doInstallCheck = true;
   installCheckPhase = ''
     $out/bin/rime-anticheat --help >/dev/null
-    if grep -n '@modinfo@\|@oneshot@\|@pin@' $out/bin/rime-anticheat; then echo "unsubstituted" >&2; exit 1; fi
+    if grep -n '@modinfo@\|@oneshot@\|@hook@\|@pin@' $out/bin/rime-anticheat; then echo "unsubstituted" >&2; exit 1; fi
   '';
   meta = {
     description = "Easy Anti-Cheat Linux v2 requirement checker for Rime's anti-cheat game kernel entry";

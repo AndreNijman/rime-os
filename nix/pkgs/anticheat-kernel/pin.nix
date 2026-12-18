@@ -9,6 +9,9 @@
 # NVIDIA userspace in ./nvidia.nix must move to the version the new kmod-nvidia carries (the check fails otherwise).
 {
   kernelRelease = "7.3.8-ogc1.1.fc45.x86_64";
+  # The day the akmods image above was built (its creation date). `rime anticheat status` counts the game kernel's age
+  # from it: the entry gets kernel security fixes only when this pin moves.
+  date = "2026-12-10";
   version = "7.3.8";
 
   akmods = {

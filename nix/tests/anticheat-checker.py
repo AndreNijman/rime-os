@@ -4,9 +4,10 @@
 
 FIXTURES (nix/tests/anticheat.nix): kernel (the vendor bzImage), modules (a module tree holding /lib/modules/<rel>
 with real signed modules), rel, ub (Universal Blue's DER certificate), fedora / rime (TEST certificates with
-Fedora's and an unlisted subject). Each test builds a tree, sets RIME_ANTICHEAT_ROOT and runs the program; a passing
+Fedora's subject, which is not Fedora's certificate, and an unlisted subject). Each test builds a tree, sets RIME_ANTICHEAT_ROOT and runs the program; a passing
 machine must say ready, and every way a requirement can be missed must turn exactly that line to FAIL.
 """
+import hashlib
 import json
 import os
 import shutil
@@ -39,13 +40,16 @@ def esl(certs):
 
 
 def event_log(events):
-    """A TCG2 crypto-agile log: the Spec ID event (SHA-256 only), then (pcr, type, data) events."""
+    """A TCG2 crypto-agile log: the Spec ID event (SHA-256 only), then (pcr, type, data[, sha256 bytes]) events."""
     spec = b"Spec ID Event03\0" + struct.pack("<IBBBBI", 0, 0, 2, 0, 2, 1) + struct.pack("<HH", 0x0B, 32) + b"\0"
     out = struct.pack("<II20sI", 0, 3, b"\0" * 20, len(spec)) + spec
-    for pcr, etype, data in events:
-        out += struct.pack("<III", pcr, etype, 1) + struct.pack("<H", 0x0B) + b"\0" * 32
+    for pcr, etype, data, *digest in events:
+        out += struct.pack("<III", pcr, etype, 1) + struct.pack("<H", 0x0B) + (digest[0] if digest else b"\0" * 32)
         out += struct.pack("<I", len(data)) + data
     return out
+
+
+TAIL = "init=/nix/store/x/init quiet " + PARAMS
 
 
 class Machine:
@@ -53,7 +57,7 @@ class Machine:
 
     def __init__(self):
         self.root = tempfile.mkdtemp(prefix="rime-ac-")
-        self.cmdline = "BOOT_IMAGE=/rime/nixos/x init=/nix/store/x/init quiet " + PARAMS
+        self.cmdline = "BOOT_IMAGE=/rime/nixos/k " + TAIL
         self.files = {
             f"sys/firmware/efi/efivars/SecureBoot-{EFI_GLOBAL}": b"\x06\0\0\0\x01",
             f"sys/firmware/efi/efivars/SetupMode-{EFI_GLOBAL}": b"\x06\0\0\0\x00",
@@ -61,12 +65,7 @@ class Machine:
             "proc/sys/kernel/osrelease": FX["rel"] + "\n",
             "proc/modules": "nvidia 1 0 - Live 0x0\nntsync 1 0 - Live 0x0\n",
             "sys/module/module/parameters/sig_enforce": "Y\n",
-            "sys/firmware/efi/mok-variables/MokListRT": esl([slurp(FX["fedora"]), slurp(FX["ub"])]),
-            "sys/kernel/security/tpm0/binary_bios_measurements": event_log([
-                (8, 0x0D, b"grub_cmd: linux /rime/nixos/k " + PARAMS.encode() + b"\0"),
-                (9, 0x0D, b"/rime/nixos/k\0"),
-                (8, 0x0D, b"kernel_cmdline: /rime/nixos/k " + PARAMS.encode() + b"\0"),
-            ]),
+            "sys/firmware/efi/mok-variables/MokListRT": esl([slurp(FX["ub"])]),
             "sys/class/iommu/dmar0/.keep": "",
             "sys/kernel/iommu_groups/0/type": "DMA-FQ\n",
             "sys/kernel/iommu_groups/1/type": "identity\n",
@@ -75,10 +74,29 @@ class Machine:
             "sys/kernel/security/lsm": "lockdown,capability,landlock,yama,bpf\n",
         }
         self.kernel = FX["kernel"]
+        self.measured = None  # the command line GRUB measured; None: this start's (self.cmdline)
+        # What GRUB measures (nix/probe/ovmf/anticheat-nixos, boot2): the kernel file with its digest, the command
+        # line, the initrd files. KERNEL stands for the digest of self.kernel, filled in by run().
+        self.events = [
+            (8, 0x0D, b"grub_cmd: linux /rime/nixos/k " + TAIL.encode() + b"\0"),
+            (9, 0x0D, b"/rime/nixos/k\0", "KERNEL"),
+            (8, 0x0D, "CMDLINE"),
+            (8, 0x0D, b"grub_cmd: initrd /rime/nixos/u /rime/nixos/i\0"),
+            (9, 0x0D, b"/rime/nixos/u\0"),
+            (9, 0x0D, b"/rime/nixos/i\0"),
+        ]
 
     def run(self, *argv):
         """`check --json`'s document (plus rc), or with argv the (rc, stderr) of that command."""
-        for rel, data in {**self.files, "proc/cmdline": self.cmdline + "\n"}.items():
+        files = dict(self.files)
+        if self.events is not None:
+            kd = hashlib.sha256(slurp(self.kernel)).digest()
+            measured = self.measured or self.cmdline.removeprefix("BOOT_IMAGE=")
+            cl = b"kernel_cmdline: " + measured.encode() + b"\0"
+            files["sys/kernel/security/tpm0/binary_bios_measurements"] = event_log(
+                [(e[0], e[1], cl if e[2] == "CMDLINE" else e[2]) + ((kd,) if e[3:] == ("KERNEL",) else e[3:])
+                 for e in self.events])
+        for rel, data in {**files, "proc/cmdline": self.cmdline + "\n"}.items():
             p = os.path.join(self.root, rel)
             os.makedirs(os.path.dirname(p), exist_ok=True)
             with open(p, "wb" if isinstance(data, bytes) else "w") as f:
@@ -122,6 +140,7 @@ class CheckerTest(unittest.TestCase):
         self.assertEqual(len(doc["checks"]), 11)
         self.assertEqual(doc["by"]["modules"]["detail"],
                          "1 by 'Build time autogenerated kernel key'; 1 by 'ublue kernel'")
+        self.assertIn("the image GRUB loaded (/rime/nixos/k, PCR 9 event)", doc["by"]["kernel"]["detail"])
 
     def test_secure_boot_off(self):
         self.m.files[f"sys/firmware/efi/efivars/SecureBoot-{EFI_GLOBAL}"] = b"\x06\0\0\0\x00"
@@ -147,15 +166,53 @@ class CheckerTest(unittest.TestCase):
         self.assert_only(self.m.run(), "sig-enforce")
 
     def test_an_unlisted_mok_enrolled(self):
-        certs = [slurp(FX[k]) for k in ("fedora", "ub", "rime")]
+        certs = [slurp(FX[k]) for k in ("ub", "rime")]
         self.m.files["sys/firmware/efi/mok-variables/MokListRT"] = esl(certs)
         doc = self.m.run()
         self.assert_only(doc, "mok")
+        self.assertEqual(doc["by"]["mok"]["result"], "fail")
         self.assertIn("NOT well-known", doc["by"]["mok"]["detail"])
 
+    def test_a_subject_that_names_fedora_is_not_fedoras_certificate(self):
+        # Anyone can write "Fedora Secure Boot CA" into a certificate's subject: it is never passed by name.
+        self.m.files["sys/firmware/efi/mok-variables/MokListRT"] = esl([slurp(FX["ub"]), slurp(FX["fedora"])])
+        doc = self.m.run()
+        self.assert_only(doc, "mok")
+        self.assertEqual(doc["by"]["mok"]["result"], "unknown")
+        self.assertIn("is not a certificate Rime has measured: unconfirmed", doc["by"]["mok"]["detail"])
+
     def test_no_kernel_command_line_measured(self):
-        self.m.files["sys/kernel/security/tpm0/binary_bios_measurements"] = event_log([(9, 0x0D, b"/k\0")])
+        self.m.events = [e for e in self.m.events if e[2] != "CMDLINE"]
         self.assert_only(self.m.run(), "measured-boot")
+
+    def test_the_measured_command_line_is_not_this_starts(self):
+        # The log holds a command line, but not the one this kernel was started with.
+        self.m.measured = self.m.cmdline.removeprefix("BOOT_IMAGE=")
+        self.m.cmdline = self.m.cmdline.replace(" quiet ", " ")
+        doc = self.m.run()
+        self.assert_only(doc, "measured-boot")
+        self.assertIn("is not this start's (/proc/cmdline)", doc["by"]["measured-boot"]["detail"])
+
+    def test_no_initrd_measured(self):
+        self.m.events = [e for e in self.m.events if e[2] != b"/rime/nixos/i\0"]
+        doc = self.m.run()
+        self.assert_only(doc, "measured-boot")
+        self.assertIn("no PCR 9 event for the initrd /rime/nixos/i", doc["by"]["measured-boot"]["detail"])
+
+    def test_the_file_grub_loaded_is_not_the_vendor_image(self):
+        # The store copy is the vendor's; the file GRUB measured is not: the kernel line follows what GRUB loaded.
+        self.m.events = [e[:3] + ((b"\1" * 32,) if e[3:] == ("KERNEL",) else e[3:]) for e in self.m.events]
+        doc = self.m.run()
+        self.assert_only(doc, "kernel")
+        self.assertIn("the image GRUB loaded (/rime/nixos/k, PCR 9 event)", doc["by"]["kernel"]["detail"])
+
+    def test_without_the_event_log_the_kernel_line_says_what_it_hashed(self):
+        self.m.events = None
+        doc = self.m.run()
+        self.assertEqual(doc["by"]["kernel"]["result"], "pass")
+        self.assertIn("the store copy this system was built from (/run/booted-system/kernel), not the ESP copy",
+                      doc["by"]["kernel"]["detail"])
+        self.assertEqual(doc["by"]["measured-boot"]["result"], "fail")
 
     def test_iommu_in_passthrough(self):
         self.m.cmdline = self.m.cmdline.replace("iommu.passthrough=0", "iommu.passthrough=1")
@@ -225,10 +282,47 @@ class BootOnceTest(unittest.TestCase):
         rc, err = self.m.run("boot-once")
         self.assertEqual(rc, 3, err)
 
+    def test_the_refusal_states_what_enrolling_trusts_before_the_command(self):
+        self.m.files["sys/firmware/efi/mok-variables/MokListRT"] = esl([slurp(FX["rime"])])
+        rc, err = self.m.run("boot-once")
+        self.assertEqual(rc, 4, err)
+        trust = err.index("makes everything Universal Blue signs with that key trusted under Secure Boot")
+        self.assertIn("Rime cannot revoke it", err)
+        self.assertIn("sudo mokutil --delete /etc/rime/anticheat/ub-kernel-signing.der", err)
+        self.assertLess(trust, err.index("mokutil --import"))
+
     def test_cancel_is_never_gated(self):
         self.m.files["sys/firmware/efi/mok-variables/MokListRT"] = esl([slurp(FX["fedora"])])
         rc, err = self.m.run("cancel")
         self.assertEqual(rc, 3, err)
+
+class StatusTest(unittest.TestCase):
+    def setUp(self):
+        self.m = Machine()
+        self.addCleanup(shutil.rmtree, self.m.root, True)
+
+    def status(self):
+        rc, _ = self.m.run("status", "--json")
+        r = subprocess.run([PROG, "status", "--json"], capture_output=True, text=True,
+                           env={"RIME_ANTICHEAT_ROOT": self.m.root, "PATH": "/no-path"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def test_says_what_is_missing_under_secure_boot_without_the_certificate(self):
+        self.m.files["sys/firmware/efi/mok-variables/MokListRT"] = esl([slurp(FX["rime"])])
+        doc = self.status()
+        self.assertFalse(doc["can_start"])
+        self.assertIn("Universal Blue's kernel certificate is not enrolled", " ".join(doc["missing"]))
+        r = subprocess.run([PROG, "status"], capture_output=True, text=True,
+                           env={"RIME_ANTICHEAT_ROOT": self.m.root, "PATH": "/no-path"})
+        self.assertLess(r.stdout.index("Rime cannot revoke it"), r.stdout.index("mokutil --import"))
+
+    def test_reports_the_pin_age(self):
+        doc = self.status()
+        self.assertRegex(doc["pinned"], r"^\d{4}-\d\d-\d\d$")
+        self.assertGreaterEqual(doc["pin_age_days"], 0)
+        self.assertEqual(doc["stale"], doc["pin_age_days"] > 45)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
