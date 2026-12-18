@@ -184,6 +184,8 @@ What a machine downloads:
 In `/boot` (the ESP on a fresh install), where rime-boot copies each kernel and initrd once by content hash: the game kernel is 19,704,848 B and its initrd 36,429,568 B (the default entry's: 17,741,896 B and
 36,804,661 B). rime-boot lists the game entry for the current generation and the running one; when that file system is
 short of room it leaves game entries out of the menu before any plain generation (`nix/pkgs/rime-boot/README.md`).
+`checks.boot-esp-budget` counts two game entries at the per-generation ceiling on top of `configurationLimit + 1`
+generations: 1,757 MiB of the fresh install's 2,048 MiB ESP.
 
 `checks.size`'s budget is read off `rime-vm`, which does not use Rime's kernel, so the entry is off there and the
 budget does not move.
