@@ -927,7 +927,11 @@ jobs:
       # cosign like a client verifies it. Each base NAR (a previous release's path) is fetched from Rime's cache, or
       # cache.nixos.org, and checked against the hash that signed manifest names; this job's store never held them
       # (`nix-store --realise` of the bases gave none, run 49666778804). A failure here ships the release without
-      # deltas: clients then download whole paths, as before deltas existed.
+      # deltas: clients then download whole paths, as before deltas existed. Publish binds each delta on its own
+      # against what edge offers when it publishes (rime_nix_release.bind_deltas): when an older run published in
+      # between, only the deltas whose base that release rebuilt are dropped. They are not made again there: that
+      # job can sign as the release identity, and the zstd run would hold the writers' group (about 10 minutes for a
+      # weekly release's deltas on 4 cores, 35 for a mass rebuild, delta.md §6).
       - name: Deltas against the previous release
         run: |
           set -euo pipefail

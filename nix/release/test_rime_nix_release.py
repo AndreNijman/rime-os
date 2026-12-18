@@ -1239,9 +1239,21 @@ class Deltas(unittest.TestCase):
             self.assertEqual(len(m["delta"]["files"]), 1)
             self.assertEqual(r.validate(m), [])
 
+    def test_deltas_made_against_an_older_release_are_bound_one_by_one(self):
+        """An older run published while this one assembled: edge now offers a newer release than the one the deltas
+        were made against. Each delta whose base that release still holds (same path, NAR hash and size) is kept;
+        one whose base it rebuilt is dropped. Before, every delta was dropped."""
+        with tempfile.TemporaryDirectory() as d:
+            clo, plan, sizes, prev, entry, n = delta_case(d)
+            newer = dict(prev, release="2026.11.05")
+            self.assertEqual([e["path"] for e in r.bind_deltas(d, clo, newer, sizes)], [n["shell"]])
+            rebuilt = dict(newer, paths=[dict(e, nar_hash=nh("rebuilt")) if e["path"] == entry["base"] else e
+                                         for e in newer["paths"]])
+            self.assertEqual(r.bind_deltas(d, clo, rebuilt, sizes), [])
+            self.assertEqual(r.bind_deltas(d, clo, None, sizes), [])
+
     def test_bind_drops_what_does_not_match(self):
         cases = {
-            "made against another release": lambda prev, e, d, sizes: prev.update(release="2026.10.31"),
             "base differs": lambda prev, e, d, sizes: e.update(base_nar_hash=nh("other")),
             "base not in the previous release": lambda prev, e, d, sizes: e.update(base=sp(21, "rime-shell")),
             "file differs": lambda prev, e, d, sizes: open(os.path.join(d, "deltas", e["name"]), "ab").write(b"x"),

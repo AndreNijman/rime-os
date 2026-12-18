@@ -319,6 +319,10 @@ open(os.environ["OUT"], "w").write(s.replace(os.environ["OLD"], os.environ["NEW"
   mutant "a relative narinfo URL may leave the cache" \
     '    if urllib.parse.urlparse(joined).scheme not in ("http", "https") or not joined.startswith(base + "/"):' \
     '    if urllib.parse.urlparse(joined).scheme not in ("http", "https"):'
+  # deltas made against an older release than edge's (an older run published meanwhile) are bound one by one
+  mutant "every delta dropped when a release was published meanwhile" \
+    '    if d.get("from") != prev["release"]:' '    if d.get("from") != prev["release"]:
+        return []'
   mutant "control: the tool unchanged (last)" 'def ' 'def ' survived
   wait
   [ "$nmut" -gt 100 ] || { echo "FAIL: only $nmut tool mutants ran"; exit 1; }

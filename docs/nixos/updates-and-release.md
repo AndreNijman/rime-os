@@ -657,7 +657,13 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   It used to `nix-store --realise` the bases first; on the runner that gave none (run 49666778804: 615 of 621 new
   paths `no-base`, and every release from 2026.12.15.7 shipped 0 to 2 deltas), and the step hid why. A narinfo's
   URL is followed only relative to its cache or as https (Rime's narinfos name their github.com asset absolutely),
-  never `file:` or another scheme. Before this,
+  never `file:` or another scheme. Publish binds each delta on its own (`bind_deltas`): its path new against what
+  edge offers when publish starts, its base one of that release's paths with the NAR hash and size it was made
+  against (a client checks exactly that, delta.rs). So when an older run published while this one assembled, only
+  the deltas whose base that release rebuilt are dropped, not all of them; measured on releases 2026.12.16.3 to .6,
+  630 of 630 were kept in one case and 71 to 136 of 615 (about 4 of 524 MB of NAR) in the other, where the release
+  in between rebuilt the same packages. They are not made again in publish: that job can sign as the release
+  identity, and zstd -19 there would hold the writers' group for about 10 minutes (35 for a mass rebuild). Before this,
   every new path failed `nix-store --dump` on that runner, and the step's fallback would have shipped each matrix
   release without deltas. Measured on a rig of the whole assemble path in a fresh store (base stage with two paths
   sharing a NAR, two legs sharing a NAR name, a previous release as a signed cache): merge, `check-stage`, deltas
@@ -692,7 +698,7 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   key and refuses any other arrangement.
 - **An older run never offers after a newer one.** The writer group runs publishes one at a time, but an older run
   can still reach publish after a newer one (its legs finished first). publish decides the release ID, `previous`
-  and the deltas against the channel document it reads when it starts; `offer` reads and verifies the live document
+  and the deltas' binding against the channel document it reads when it starts; `offer` reads and verifies the live document
   again just before the push and refuses when the channel no longer offers what it offered then (another writer
   moved it) or when the live document is an older serial. A change to another channel (a promote) is carried
   forward: the new document is the live one's serial + 1. The older-source guard (`refuse_older_source`) still

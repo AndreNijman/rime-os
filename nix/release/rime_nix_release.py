@@ -1947,15 +1947,23 @@ def cmd_deltas(a):
 def bind_deltas(artifact, clo, prev, sizes, max_ratio=DELTA_MAX_RATIO):
     """The publish job's check of deltas.json: [entry] that are for THIS closure, against the VERIFIED previous
     manifest, and are the files on disk. Anything else is dropped with a log line (the path is then downloaded
-    whole), never a refused release."""
+    whole), never a refused release.
+    Each entry is bound on its own: its path is new against `prev`, and its base is a path of `prev` with the NAR
+    hash and size the delta was made against (a client dumps that base from its store and refuses any other bytes,
+    rimed delta.rs; it never reads `from`). So deltas made against an older release than `prev` (an older run
+    published while this one was assembling) keep every entry whose base `prev` still holds; the rest are dropped.
+    Measured on releases 2026.12.16.3 to .6 (deltas made against .3 and .4, bound to .4 and .5): 630 of 630, and
+    71 to 136 of 615 (about 4 of 524 MB of NAR), where the release in between rebuilt the same packages."""
     table = os.path.join(artifact, "deltas.json")
     if not os.path.exists(table):
         return []
     d = load_json(table)
-    if prev is None or d.get("from") != prev["release"]:
-        log(f"deltas: made against {d.get('from')}, but the channel offers "
-            f"{prev['release'] if prev else 'nothing'}; publishing without deltas")
+    if prev is None:
+        log(f"deltas: made against {d.get('from')}, but the channel offers nothing; publishing without deltas")
         return []
+    if d.get("from") != prev["release"]:
+        log(f"deltas: made against {d.get('from')}, but the channel offers {prev['release']} now (a release "
+            "published meanwhile): each is kept only if its base is still that release's")
     prev_by_path = {e["path"]: e for e in prev["paths"]}
     keep, seen = [], set()
     for e in d.get("files", []):
