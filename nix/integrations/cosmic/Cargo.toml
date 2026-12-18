@@ -3,13 +3,11 @@
 #   model    rime-cosmic-model: rimed's Mode, GameMode and Updates over zbus, following PropertiesChanged. No GUI, so
 #            its tests build in minutes (checks.settings-quicksettings-cosmic).
 #   applet   cosmic-applet-rime: the panel button and its popup, on libcosmic.
-#   theme    rime-cosmic-theme: run at build time only, writes COSMIC's themes with Rime's accent as system defaults
-#            (default.nix passthru.theme; docs/nixos/desktops.md §12.17).
 #
 # Cargo.lock started from cosmic-applets 1.11.0's own lock, so libcosmic, iced and zbus are the versions nixpkgs'
 # COSMIC 1.11.0 is built with (libcosmic 430f3d48).
 [workspace]
-members = ["model", "applet", "theme"]
+members = ["model", "applet"]
 resolver = "3"
 
 [workspace.dependencies]
@@ -18,9 +16,6 @@ tokio = { version = "1.49.0", features = ["full"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3.22", features = ["env-filter"] }
 zbus = { version = "5.14.0", default-features = false, features = ["tokio"] }
-# The theme generator (theme/) needs only these two crates of libcosmic, at the same commit as libcosmic itself.
-cosmic-config = { git = "https://github.com/pop-os/libcosmic", default-features = false, features = ["macro"] }
-cosmic-theme = { git = "https://github.com/pop-os/libcosmic", default-features = false }
 libcosmic = { git = "https://github.com/pop-os/libcosmic", default-features = false, features = [
     "applet",
     "applet-token",
