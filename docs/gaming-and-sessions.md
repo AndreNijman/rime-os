@@ -754,9 +754,12 @@ So Gaming Mode starts Equibop itself, with nothing of it on screen or audible.
   gamescope's screen size there. `rime-gaming-discord stop` returns once
   Equibop is down. The helper publishes its pidfile and installs its TERM
   handler before it starts Equibop, so a `stop` that arrives while Equibop is
-  starting stops it too; before that order, such a `stop` either found nothing
-  or ended the helper and left Equibop running
-  (`tests/mutate-gaming-discord.sh` reopens each gap).
+  starting stops it too (at the next poll, if Equibop had already been
+  launched); before that order, such a `stop` either found nothing or ended the
+  helper and left Equibop running (`tests/mutate-gaming-discord.sh` reopens
+  each gap). A `stop` before the helper has written its pidfile (Python
+  starting, the checks before the launch) still finds nothing and returns 0;
+  Equibop then stops with Steam.
 
 It refuses, with the reason in the session log and in Settings → Gaming, when
 Equibop is missing, arRPC is off in Equibop (`settings.json` `arRPC`), Equibop

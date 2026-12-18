@@ -407,11 +407,10 @@ def link_flatpak_socket(linked):
         return linked
 
 
-def write_pidfile(me, equibop):
+def write_pidfile(me):
     tmp = PIDFILE + ".tmp"
     with open(tmp, "w") as f:
-        json.dump({"helper": me, "helper_start": proc_start_time(me),
-                   "equibop": equibop}, f)
+        json.dump({"helper": me, "helper_start": proc_start_time(me)}, f)
     os.replace(tmp, PIDFILE)
 
 
@@ -454,8 +453,11 @@ def cmd_run(owner):
     for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(s, on_signal)
 
+    # Written once, here: a write after Equibop exists could fail, end the
+    # helper and leave Equibop running. A `stop` before this line (the
+    # interpreter starting, the checks above) still finds nothing.
     me = os.getpid()
-    write_pidfile(me, None)
+    write_pidfile(me)
     why = "owner exited"
     try:
         if stopping:
@@ -472,7 +474,6 @@ def cmd_run(owner):
             return 1
         finally:
             out.close()
-        write_pidfile(me, child.pid)
         log("Equibop started for Rich Presence only (pid %d, hidden, muted): %s"
             % (child.pid, " ".join(shlex.quote(a) for a in argv)))
 

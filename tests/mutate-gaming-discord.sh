@@ -14,7 +14,8 @@
 #                           TERM in between ends the helper by default action
 #                           and Equibop is left running.
 #  Each must turn that assertion red. The controls put the same sleep into the
-#  shipped order, right after Equibop starts, and the suite must stay green.
+#  shipped order, just before and just after Equibop starts, and the suite must
+#  stay green. All four must run, or this script fails.
 #
 #  Mutants are applied to a copy (HELPER=); the tree is never edited. A mutant
 #  whose anchor is gone counts as a failure of this script: it would prove
@@ -30,6 +31,7 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/mutate-gaming-discord-XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
 failures=0
+ran=0
 
 # make NAME FIND REPLACE: a copy of the helper with FIND (exactly once)
 # replaced by REPLACE, printed as a path; fails when the anchor is not there.
@@ -52,6 +54,7 @@ expect() {
         echo "FAIL  ${name}: anchor gone, nothing tested"; failures=$((failures + 1)); return
     fi
     out=$(HELPER="$copy" "$SUITE" 2>&1)
+    ran=$((ran + 1))
     if grep -qxF "FAIL  ${NAME}" <<<"$out"; then got=red; else got=green; fi
     if [ "$want" = green ] && ! grep -q ', 0 failed$' <<<"$out"; then got=red; fi
     if [ "$got" = "$want" ]; then
@@ -63,19 +66,20 @@ expect() {
     fi
 }
 
-LAUNCHED='        write_pidfile(me, child.pid)
+LAUNCHED='            out.close()
 '
 HANDLERS='    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(s, on_signal)
 '
-EARLY_PIDFILE='    write_pidfile(me, None)
+EARLY_PIDFILE='    write_pidfile(me)
 '
 
 # Mutant 1: no pidfile until after the launch (and a slow launch).
 copy=$(make step1 "$EARLY_PIDFILE" '') || { echo "FAIL  pidfile-after-launch: anchor gone"; failures=$((failures + 1)); copy=; }
 if [ -n "$copy" ]; then
-    SRC="$copy" expect red pidfile-after-launch "$LAUNCHED" "        time.sleep(0.5)
-${LAUNCHED}"
+    SRC="$copy" expect red pidfile-after-launch "$LAUNCHED" "${LAUNCHED}        time.sleep(0.5)
+        write_pidfile(me)
+"
 fi
 
 # Mutant 2: the TERM handler installed only after the launch.
@@ -87,11 +91,15 @@ if [ -n "$copy" ]; then
 "
 fi
 
-# Controls: the shipped order with the same sleep where each gap used to be.
-expect green slow-launch-before-pidfile-update "$LAUNCHED" "        time.sleep(0.5)
-${LAUNCHED}"
+# Controls: the shipped order with the same sleep before and after the launch.
+expect green slow-before-launch "$EARLY_PIDFILE" "${EARLY_PIDFILE}    time.sleep(0.5)
+"
 expect green slow-after-launch "$LAUNCHED" "${LAUNCHED}        time.sleep(0.5)
 "
 
+# Fail closed: every mutant and control above must have run the suite.
+if [ "$ran" != 4 ]; then
+    echo "FAIL  ${ran} of 4 mutants and controls ran"; failures=$((failures + 1))
+fi
 if [ "$failures" = 0 ]; then echo "mutate-gaming-discord: all verdicts as expected"; exit 0; fi
 echo "mutate-gaming-discord: ${failures} wrong verdict(s)"; exit 1
