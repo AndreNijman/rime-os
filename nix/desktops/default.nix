@@ -85,14 +85,20 @@ let
   # 2.3 ms and 110 ms after that; in each of the 6 GNOME logins that started in those runs and their passing reruns,
   # the manager logged it 1.2 to 5.4 ms BEFORE the broker's Ready). GDM is not in this path.
   # gdbus wait watches the name (no race with its appearance); if it never comes, GNOME is started anyway and fails as
-  # it would have, rather than the login hanging. TryExec stays GNOME's own.
+  # it would have, rather than the login hanging, and the fallback is logged to the journal (tag rime-session-gnome).
+  # TryExec stays GNOME's own. checks.gnome-first-login reproduces the race and holds all of this.
   gnomeSession =
     pkgs:
     let
       foot = "${pkgs.adwaita-icon-theme}/share/icons/Adwaita/symbolic/places/start-here-symbolic.svg";
       start = pkgs.writeShellScript "rime-session-gnome" ''
         if ! ${pkgs.glib.bin}/bin/gdbus wait --session --timeout 30 org.freedesktop.systemd1; then
-          echo "rime-session-gnome: the user's systemd manager is not on the session bus after 30 s; starting GNOME anyway" >&2
+          msg="the user's systemd manager is not on the session bus after 30 s; starting GNOME anyway"
+          echo "rime-session-gnome: $msg" >&2
+          # greetd points the session's stdout and stderr at its VT, not the journal: without this a machine that hits
+          # the fallback leaves no trace. The script has no errexit: a logger that cannot reach the journal does not
+          # stop the login.
+          ${pkgs.util-linux}/bin/logger -t rime-session-gnome -p user.warning -- "$msg"
         fi
         exec ${pkgs.gnome-session}/bin/gnome-session "$@"
       '';
