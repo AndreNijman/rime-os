@@ -1201,11 +1201,10 @@ SH
 chmod 755 /usr/local/bin/rime-recover-trace; restorecon -v /usr/local/bin/rime-recover-trace
 printf '[Service]\nExecStartPre=/usr/local/bin/rime-recover-trace\n' > /etc/systemd/system/rime-migrate-recover.service.d/trace.conf
 systemctl daemon-reload; /usr/local/bin/rime-recover-trace""", ok=True)
-    if a.kind != "L":
-        # lab only: once the serial getty owns the console systemd prints no more unit status there, so recover's
-        # Finished line never reaches the serial port when the take-back ends after the login prompt (2026-12-16).
-        # This drop-in writes a line of its own the moment the unit stops, which is when the cut below comes.
-        record(vm, "recover-marker", r"""set -e; install -d /etc/systemd/system/rime-migrate-recover.service.d
+    # lab only: once the serial getty owns the console systemd prints no more unit status there, so recover's
+    # Finished line never reaches the serial port when the take-back ends after the login prompt (2026-12-16).
+    # This drop-in writes a line of its own the moment the unit stops, which is when the cut below comes.
+    record(vm, "recover-marker", r"""set -e; install -d /etc/systemd/system/rime-migrate-recover.service.d
 printf '[Service]\nExecStopPost=/bin/sh -c "echo RIME-RECOVER-STOPPED result=$$SERVICE_RESULT > /dev/ttyS0"\n' \
   > /etc/systemd/system/rime-migrate-recover.service.d/lab-marker.conf
 systemctl daemon-reload; systemctl show -P ExecStopPost rime-migrate-recover.service""", ok=True)
@@ -1274,25 +1273,22 @@ systemctl daemon-reload; systemctl show -P ExecStart rime-migrate-recover.servic
     title = booting(vm, "fallback")
     if "ostree" not in title:
         raise Timeout(f"[fallback] the third start is not the old system: {title!r}")
-    if a.kind == "L":
-        # the L bootc disk prints no systemd status lines on the serial port (it goes from the passphrase prompt to
-        # the login prompt), so the cut in the middle of the take-back cannot be timed here: topology A covers it
-        say("[fallback] L: no cut during the take-back; recover runs to the end on this start")
-    else:
-        # The cut comes the moment the unit stops (the lab drop-in's line): the record says rolled back by then, so
-        # whatever the take-back deleted must already be on disk (`--mutant no-commit` drops the commits and must
-        # fail below)
-        m = vm.expect(r"RIME-RECOVER-STOPPED result=(\w+)", 600, fail=FAIL_BOOT)
-        cut(vm)
-        result = m.group(1).decode()
-        say(f"[fallback] rime-migrate-recover stopped (result={result}): the power was cut at once")
-        if result != "success":
-            raise Timeout(f"[fallback] rime-migrate-recover did not succeed on the fallback start: {result}")
-        # fourth start: still the old system; recover finishes the take-back
-        vm = VM(a, "after-fallback", w)
-        title = booting(vm, "after-fallback")
-        if "ostree" not in title:
-            raise Timeout(f"[after-fallback] the old system did not stay the default: {title!r}")
+    # The cut comes the moment the unit stops: the lab drop-in writes its own line to ttyS0 on every disk (the L disk
+    # prints no unit status there). The record says rolled back by then, so whatever the take-back deleted must
+    # already be on disk (`--mutant no-commit` drops the commits and must fail below). The passphrase disk stops at
+    # its LUKS prompt first: recover runs only once the volume is open.
+    unlock(a, vm)
+    m = vm.expect(r"RIME-RECOVER-STOPPED result=(\w+)", 600, fail=FAIL_BOOT)
+    cut(vm)
+    result = m.group(1).decode()
+    say(f"[fallback] rime-migrate-recover stopped (result={result}): the power was cut at once")
+    if result != "success":
+        raise Timeout(f"[fallback] rime-migrate-recover did not succeed on the fallback start: {result}")
+    # fourth start: still the old system; recover finishes the take-back
+    vm = VM(a, "after-fallback", w)
+    title = booting(vm, "after-fallback")
+    if "ostree" not in title:
+        raise Timeout(f"[after-fallback] the old system did not stay the default: {title!r}")
     bootc_up(a, vm)
     props, out = recover_unit(vm, "recover")
     if props.get("ActiveState") != "inactive" or props.get("Result") != "success":
@@ -1559,9 +1555,6 @@ def main():
         ap.error("console-probe needs --kind=L without --tpm (the passphrase disk)")
     if a.mutant and a.scenario != "first-boot-fails":
         ap.error("--mutant is first-boot-fails")
-    if a.mutant == "no-commit" and a.kind == "L":
-        # the L disk cannot time a cut during the take-back (first-boot-fails), so this mutant could only pass there
-        ap.error("--mutant no-commit needs --kind=A: only topology A cuts the power during the take-back")
     if a.scenario == "separate-fs" and a.kind != "A":
         ap.error("separate-fs runs on disk A (the refusal reads mounts, not the disk's layout)")
     a.suffix = ("-L" if a.kind == "L" else "") + ("-tpm" if a.tpm else "")
