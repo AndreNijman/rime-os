@@ -418,6 +418,54 @@ else
     echo "  SKIP  this shell tree ships no unbound action"
 fi
 
+# A default the user never set gives way when they already use its
+# combination, the rule rime-shell's KeybindService applies at load, so the two
+# agree on who owns a key. quick-toggle's default is SUPER+ALT+A; the user has
+# the launcher there (modifiers in the other order). And a combination the user
+# set twice (a hand-edited file) is written once, not left for labwc to pick.
+if python3 - "$SHELL_TREE/src/services/config_tab/KeybindService.qml" <<'PYEOF'
+import re, sys
+src = open(sys.argv[1], encoding="utf-8").read()
+m = re.search(r'"quick-toggle":\s*\{([^}]*)\}', src)
+sys.exit(0 if m and re.search(r'mods:\s*"SUPER \+ ALT"', m.group(1)) and re.search(r'key:\s*"A"', m.group(1)) else 1)
+PYEOF
+then
+    printf '{"dashboard-launcher": {"mods": "ALT + SUPER", "key": "A"}, "clipboard-toggle": {"mods": "SUPER + ALT", "key": "Z"}, "wallpaper-toggle": {"mods": "SUPER + ALT", "key": "Z"}}' > "$WORK/ov/yield.json"
+    yblock="$(g print --overrides "$WORK/ov/yield.json" 2>/dev/null)"
+    [ "$(printf '%s\n' "$yblock" | grep -c 'key="W-A-a"')" = 1 ] \
+        && printf '%s\n' "$yblock" | grep -A1 'key="W-A-a"' | pipe_has 'dashboard-launcher' \
+        && ok "the user's launcher keeps W-A-a, once" \
+        || bad "W-A-a is not the user's launcher, once"
+    printf '%s\n' "$yblock" | pipe_has 'quick-toggle"' \
+        && bad "quick-toggle's default was written over the user's W-A-a" \
+        || ok "quick-toggle's default gives way to the user's W-A-a"
+    [ "$(printf '%s\n' "$yblock" | grep -c 'key="W-A-z"')" = 1 ] \
+        && ok "a combination the user set for two actions is written once" \
+        || bad "W-A-z is written $(printf '%s\n' "$yblock" | grep -c 'key="W-A-z"') times"
+    # resolve() itself, not only the written block: the block would also come
+    # out right if the write-once rule alone dropped quick-toggle, and then
+    # `check` would report it as untranslatable rather than unbound.
+    yres="$(python3 - "$ROOT" "$SHELL_TREE" "$INSTALLED" "$WORK/ov/yield.json" <<'PYEOF'
+import importlib.util, json, sys
+from importlib.machinery import SourceFileLoader
+_l = SourceFileLoader("k", sys.argv[1] + "/files/system/libexec/rime-labwc-keybinds")
+k = importlib.util.module_from_spec(importlib.util.spec_from_loader("k", _l))
+sys.modules["k"] = k
+_l.exec_module(k)
+b = k.resolve(k.shell_defaults(sys.argv[2], sys.argv[3]), json.load(open(sys.argv[4])))
+q = b["quick-toggle"]
+print("yes" if q.get("key") == "" and q.get("yielded_to") == "dashboard-launcher" and "quick-toggle" in k.unbound(b) else "no")
+PYEOF
+)"
+    [ "$yres" = yes ] && ok "resolve() leaves quick-toggle unbound, yielded to the launcher" \
+        || bad "resolve() did not unbind quick-toggle for the user's W-A-a"
+    ydupes="$(printf '%s\n' "$yblock" | grep -oE '<keybind key="[^"]+"' | sort | uniq -d)"
+    [ -z "$ydupes" ] && ok "with those overrides, no shortcut is generated twice" \
+        || bad "duplicate shortcuts generated with overrides: $ydupes"
+else
+    echo "  SKIP  quick-toggle is not on SUPER+ALT+A in this shell tree"
+fi
+
 section "splicing into rc.xml"
 
 # No markers yet: the block goes in before </keyboard>, where labwc expects

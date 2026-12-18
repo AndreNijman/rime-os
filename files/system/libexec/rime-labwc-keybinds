@@ -312,8 +312,22 @@ def load_overrides(path):
     return data if isinstance(data, dict) else {}
 
 
+def combo_id(mods, key):
+    """One spelling per combination: modifier order, case and CONTROL do not
+    make a different one. The rule rime-shell's KeybindService._combo uses."""
+    ms = [m.strip().upper() for m in (mods or "").split("+") if m.strip()]
+    ms = sorted({"CTRL" if m == "CONTROL" else m for m in ms})
+    return "+".join(ms) + "+" + (key or "").strip().upper()
+
+
 def resolve(defaults, overrides):
-    """Apply the user's rebinds over the defaults."""
+    """Apply the user's rebinds over the defaults.
+
+    A default the user has not set gives way (is left unbound) when an action
+    they have set holds its combination, as rime-shell's KeybindService does
+    at load: a default added in a later version must not land on a key the
+    user already uses. The user's own choices are marked `explicit`.
+    """
     out = {}
     for action, entry in defaults.items():
         merged = dict(entry)
@@ -323,7 +337,20 @@ def resolve(defaults, overrides):
                 merged["mods"] = ov["mods"]
             if ov.get("key"):
                 merged["key"] = ov["key"]
+                merged["explicit"] = True
         out[action] = merged
+
+    taken = {}
+    for action, entry in out.items():
+        if entry.get("explicit") and entry.get("key"):
+            taken.setdefault(combo_id(entry.get("mods"), entry["key"]), action)
+    for action, entry in out.items():
+        if entry.get("explicit") or not entry.get("key"):
+            continue
+        owner = taken.get(combo_id(entry.get("mods"), entry["key"]))
+        if owner is not None and owner != action:
+            entry["key"] = ""
+            entry["yielded_to"] = owner
     return out
 
 
@@ -386,9 +413,23 @@ def generate(binds, indent="    "):
     lines = [BEGIN]
     skipped = []
 
+    # A labwc key is written once. Two actions on one combination (a swap the
+    # user staged by hand, a hand-edited keybinds.json) leave labwc to pick
+    # one silently; here the one the user set wins, then the first by name.
+    owner = {}
+    for explicit in (True, False):
+        for action in sorted(binds):
+            entry = binds[action]
+            if not entry.get("key") or bool(entry.get("explicit")) != explicit:
+                continue
+            owner.setdefault(combo_id(entry.get("mods"), entry["key"]), action)
+
     for action in sorted(binds):
         entry = binds[action]
         if not entry.get("key"):
+            continue
+        if owner.get(combo_id(entry.get("mods"), entry["key"])) != action:
+            skipped.append(action)
             continue
         act = action_for(action, entry)
         if act is None:
