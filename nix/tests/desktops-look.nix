@@ -32,7 +32,7 @@
 #           cursor     another cursor default (gsettings, and GTK 3's cursor)
 #           wallpaper  GNOME's own wallpaper for the desktop and the lock screen
 #           seeded     a file in the home before the first login (the empty-home precondition)
-#           logout-hang  an autostart program that ignores SIGTERM and SIGHUP: a logout that does not end
+#           logout-hang  a user service that ignores SIGTERM and SIGHUP, with no stop timeout
 #   kde     breeze     Plasma's stock global theme (Breeze, light) instead of Rime's
 #           accent     Plasma's accent default another colour
 #           qt6ct      qt6ct.conf as the repository has it (its palette at the bootc path): Qt in Hyprland afterwards
@@ -119,14 +119,14 @@ let
     seeded = {
       systemd.tmpfiles.rules = [ "d /home/rime/.config 0700 rime users -" "d /home/rime/.config/gtk-3.0 0700 rime users -" ];
     };
-    # Started at every login; outlives terminate-user until systemd's stop timeout.
+    # A user service that ignores SIGTERM and SIGHUP and has no stop timeout: the session does not end. (An XDG
+    # autostart program doing the same did not fail desktops-look-gnome: measured once, why not was not looked into.)
     logout-hang = {
-      environment.etc."xdg/autostart/rime-test-hang.desktop".text = ''
-        [Desktop Entry]
-        Type=Application
-        Name=hang
-        Exec=sh -c 'trap "" TERM HUP; exec sleep infinity'
-      '';
+      systemd.user.services.rime-test-hang = {
+        wantedBy = [ "default.target" ];
+        script = "trap '' TERM HUP; exec sleep infinity";
+        serviceConfig.TimeoutStopSec = "infinity";
+      };
     };
     numlock-forced = { lib, ... }: {
       programs.dconf.profiles.user.databases = lib.mkBefore [

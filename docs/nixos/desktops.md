@@ -1413,7 +1413,7 @@ failed and the checks in it that did not hold. Together they fail every check th
 | gnome | `cursor` | another cursor default | first login: gsettings `cursor-theme` and GTK 3's cursor `breeze_cursors` |
 | gnome | `wallpaper` | GNOME's own wallpaper for the desktop and the lock screen | first login: gsettings `picture-uri`, `picture-uri-dark` and the lock screen's `picture-uri` |
 | gnome | `seeded` | a directory in the home before the first login | the empty-home precondition (`.config/gtk-3.0` exists) |
-| gnome | `logout-hang` | an autostart program that ignores SIGTERM and SIGHUP | the first logout: the session has not ended 60 s after `terminate-user` |
+| gnome | `logout-hang` | a user service that ignores SIGTERM and SIGHUP, with no stop timeout | the first logout: the session has not ended 60 s after `terminate-user` |
 | kde | `breeze` | Plasma's own global theme (Breeze) | first login: the wallpaper, the portal's color-scheme 2, Qt, GTK 3 and libadwaita light, GTK 3's cursor, kdeglobals (global theme, scheme, accent, focus, selection), kcminputrc's cursor, the portal's accent |
 | kde | `accent` | another `AccentColor` | first login: kdeglobals and the colour scheme carry it, libadwaita's accent orange |
 | kde | `qt6ct` | qt6ct.conf as the repository has it (bootc palette path) | Hyprland afterwards: a Qt app is light |
