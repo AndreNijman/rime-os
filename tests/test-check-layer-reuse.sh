@@ -223,6 +223,10 @@ is "image gate step: unusable input fails even with the override" "$(gate image 
 is "image gate step: a crash of the checker fails WITH the override (2)" "$(gate image deep prev true)" 2
 grep -q 'Gate overridden' "$W/summary"; is "…and records no override" "$?" 1
 is "image gate step: a non-object layer entry fails WITH the override (2)" "$(gate image nonobj prev true)" 2
+is "image gate step: a list manifest fails WITH the override (2)" "$(gate image list prev true)" 2
+is "image gate step: a non-object rootfs fails WITH the override (2)" "$(gate image rootfs prev true)" 2
+# (An unwritable summary cannot reach the checker through the step: the step
+# appends its own heading to the same file first, and fails there.)
 is "base gate step: base over core passes" "$(gate base base core false)" 0
 is "base gate step: a recompressed core layer fails" "$(gate base base_recomp core false)" 10
 is "base gate step: …and the override lets it through, recorded" "$(gate base base_recomp core true)/$(grep -c 'Gate overridden' "$W/summary")" "0/1"

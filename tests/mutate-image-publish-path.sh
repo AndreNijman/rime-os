@@ -96,6 +96,18 @@ run edge-prefix-unnamed "$WF" \
     '            echo "::error::tag :edge was not moved to $digest. Moved before it:$moved (every tracked name). The read-back steps list every name'"'"'s digest."' \
     '            echo "::error::edge failed"' \
     'the error says every tracked name moved before it' ./tests/test-image-promotion.sh
+run promote-login-falls-through "$WF" \
+    'after 3 attempts"; exit 1; }
+            sleep $(( attempt * 10 ))
+          done
+          digest="${{ steps.push.outputs.digest }}"
+          promote() {' \
+    'after 3 attempts"; break; }
+            sleep $(( attempt * 10 ))
+          done
+          digest="${{ steps.push.outputs.digest }}"
+          promote() {' \
+    'promote: after three attempts, backing off 10 s then 20 s, it touched nothing' ./tests/test-image-promotion.sh
 run assert-login-falls-through "$WF" \
     'after 3 attempts"; exit 1; }
             sleep $(( attempt * 10 ))
