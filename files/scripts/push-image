@@ -3,7 +3,7 @@
 # push-image — upload a locally built image, sending only the blobs the
 # registry does not already hold.
 #
-#   push-image <local-image> <registry-ref> <digestfile> <authfile>
+#   push-image <local-image> <registry-ref> <digestfile> <authfile> [<published>]
 #
 # Run as root by build-image.yml (the build's podman storage is rootful).
 # <authfile> holds the registry credentials; the workflow writes it with
@@ -39,6 +39,30 @@
 # step on ENOSPC rather than writing a short layout, and the digest checks
 # below would refuse one anyway.
 #
+# ALREADY-PUBLISHED CONTENT KEEPS ITS PUBLISHED BLOB (<published>)
+#
+# Compressing the same content twice does not always give the same bytes.
+# Main run 50345257571 (2026-12-18) rebuilt base on the same core
+# (sha256:ebe6be8b…) with the same runner image as branch run 50336975068 an
+# hour earlier. 124 of core's 125 layers came out byte-identical. Layer 80 (a
+# 4 KB layer, diff_id sha256:b645e0fb…) came out 13 bytes shorter. Its
+# zstd:chunked TOC was identical; its tar-split lacked the final raw segment
+# (the last file's 215 bytes of padding plus the 1024-byte end-of-archive).
+# Same input, same podman, a different blob. The update-size gate refused it,
+# as it should, and the build stopped.
+#
+# So when <published> is given (an image in the SAME repository, by tag or by
+# digest), every layer whose diff_id and media type match one of that image's
+# layers is pointed at the blob already published for it, with its
+# descriptor (digest, size, annotations) copied verbatim. That layer's fresh
+# compression is not uploaded. The published image is read by digest, and its
+# manifest and config are checked against their digests before anything is
+# taken from them. skopeo never reads a blob the registry already holds
+# (measured with the runner's skopeo 1.13.3: a layout missing that blob copies
+# to the same repository and nothing is fetched), so the layout does not need
+# the published blob. If the registry did not hold it, skopeo would fail on
+# the missing file: the push fails, it does not fall back to new bytes.
+#
 # What proves the bytes did not change is not this comment:
 # files/scripts/check-layer-reuse, run by the workflow after every push,
 # fails the build if any layer whose uncompressed content (diff_id) is
@@ -50,6 +74,7 @@ src="${1:?local image}"
 dest="${2:?registry reference (host/repo:tag)}"
 digestfile="${3:?digest file}"
 authfile="${4:?registry credentials file}"
+published="${5:-}"
 
 [ -s "$authfile" ] || { echo "::error::push-image: no registry credentials at $authfile" >&2; exit 1; }
 
@@ -66,6 +91,118 @@ want="$(cat "$work/local.digest")"
 t1=$(date +%s)
 echo "push-image: compressed $src into an OCI layout in $((t1 - t0))s ($(du -sh "$layout" | cut -f1)), manifest $want"
 
+: > "$work/swapped"
+if [ -n "$published" ]; then
+    # <registry-ref> must be host[:port]/repo:tag. The repository is what is
+    # left once the tag is cut off the LAST path component; a port is not a tag.
+    last="${dest##*/}"
+    [[ "$dest" == */* && "$last" == *:* && "$dest" != *@* ]] \
+        || { echo "::error::push-image: $dest is not host/repository:tag, so its repository cannot be compared with $published" >&2; exit 1; }
+    repo="${dest%:*}"
+    case "$published" in
+        "$repo"@sha256:*) pin="${published#*@}" ;;
+        "$repo":*)
+            pin="$(skopeo inspect --retry-times 3 --authfile "$authfile" --format '{{.Digest}}' "docker://$published")" ;;
+        *) echo "::error::push-image: $published is not in $repo; a blob can only be reused from the repository it is pushed to" >&2; exit 1 ;;
+    esac
+    [[ "$pin" =~ ^sha256:[0-9a-f]{64}$ ]] \
+        || { echo "::error::push-image: cannot resolve $published ('$pin')" >&2; exit 1; }
+    skopeo inspect --retry-times 3 --authfile "$authfile" --raw "docker://$repo@$pin" > "$work/published.m"
+    skopeo inspect --retry-times 3 --authfile "$authfile" --config --raw "docker://$repo@$pin" > "$work/published.c"
+    want="$(python3 - "$layout" "$want" "$work/published.m" "$work/published.c" "$pin" "$work/swapped" <<'PY'
+import hashlib, json, os, sys
+
+layout, local, pub_m, pub_c, pin, swapped_out = sys.argv[1:]
+
+
+def sha(b):
+    return "sha256:" + hashlib.sha256(b).hexdigest()
+
+
+def die(msg):
+    print(f"::error::push-image: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def blob(d):
+    return os.path.join(layout, "blobs", *d.split(":", 1))
+
+
+def verified(raw, digest, what):
+    if sha(raw) != digest:
+        die(f"{what} does not match its digest {digest}")
+    doc = json.loads(raw)
+    if not isinstance(doc, dict):
+        die(f"{what} is not a JSON object")
+    return doc
+
+
+def layers(manifest, config, what):
+    ls = manifest.get("layers")
+    ds = (config.get("rootfs") or {}).get("diff_ids")
+    if not isinstance(ls, list) or not isinstance(ds, list) or len(ls) != len(ds) or not ls:
+        die(f"{what}: {len(ds) if isinstance(ds, list) else 'no'} diff_ids for "
+            f"{len(ls) if isinstance(ls, list) else 'no'} layers")
+    return list(zip(ds, ls))
+
+
+pub = verified(open(pub_m, "rb").read(), pin, "the published manifest")
+pub_cfg = verified(open(pub_c, "rb").read(), pub["config"]["digest"], "the published config")
+
+index_path = os.path.join(layout, "index.json")
+index = json.load(open(index_path, encoding="utf-8"))
+entries = index.get("manifests") or []
+if len(entries) != 1 or entries[0].get("digest") != local:
+    die(f"the layout's index does not name exactly the manifest podman reported ({local})")
+ours = verified(open(blob(local), "rb").read(), local, "the layout's manifest")
+cfg_digest = ours["config"]["digest"]
+our_cfg = verified(open(blob(cfg_digest), "rb").read(), cfg_digest, "the layout's config")
+
+# The same content can sit at two positions, under two blobs. Where the
+# positions agree, take the blob published at THAT position, so an unchanged
+# image keeps its manifest exactly; otherwise any blob published for it.
+pub_layers = layers(pub, pub_cfg, "the published image")
+published = {}
+for diff_id, desc in pub_layers:
+    published.setdefault((diff_id, desc.get("mediaType")), desc)
+
+swapped = 0
+for i, (diff_id, desc) in enumerate(layers(ours, our_cfg, "the layout")):
+    key = (diff_id, desc.get("mediaType"))
+    aligned = pub_layers[i] if i < len(pub_layers) else None
+    if aligned and (aligned[0], aligned[1].get("mediaType")) == key:
+        have = aligned[1]
+    else:
+        have = published.get(key)
+    if have is None or have.get("digest") == desc.get("digest"):
+        continue
+    print(f"push-image: layer {i} ({diff_id}) is already published as {have['digest']}; "
+          f"using that blob, not this compression's {desc['digest']}", file=sys.stderr)
+    ours["layers"][i] = have
+    swapped += 1
+    with open(swapped_out, "a", encoding="utf-8") as fh:
+        fh.write(have["digest"] + "\n")
+
+if not swapped:
+    print(local)
+    sys.exit(0)
+raw = json.dumps(ours, separators=(",", ":")).encode()
+digest = sha(raw)
+with open(blob(digest), "wb") as fh:
+    fh.write(raw)
+entries[0]["digest"], entries[0]["size"] = digest, len(raw)
+with open(index_path + ".new", "w", encoding="utf-8") as fh:
+    json.dump(index, fh)
+os.replace(index_path + ".new", index_path)
+print(f"push-image: {swapped} layer(s) kept their published blob; manifest is now {digest}",
+      file=sys.stderr)
+print(digest)
+PY
+)"
+    [[ "$want" =~ ^sha256:[0-9a-f]{64}$ ]] \
+        || { echo "::error::push-image: reusing published blobs from $published failed" >&2; exit 1; }
+fi
+
 ok=0
 for attempt in 1 2 3; do
     rm -f "$work/remote.digest"
@@ -77,7 +214,14 @@ for attempt in 1 2 3; do
     echo "::warning::push-image: upload of $dest failed (attempt $attempt/3)"
     [ "$attempt" -lt 3 ] && sleep $(( attempt * 30 ))
 done
-[ "$ok" = 1 ] || { echo "::error::push-image: upload of $dest failed after 3 attempts" >&2; exit 1; }
+if [ "$ok" != 1 ]; then
+    echo "::error::push-image: upload of $dest failed after 3 attempts" >&2
+    # The layout does not hold the published blobs it now references: skopeo
+    # must find each in $repo and skip it. If it tried to read one from the
+    # layout instead, the failure above is a missing file under blobs/.
+    [ -s "$work/swapped" ] && echo "::error::push-image: $(wc -l < "$work/swapped") layer(s) reference a published blob the layout does not hold ($(tr '\n' ' ' < "$work/swapped")); a 'no such file' above means skopeo did not reuse it from $repo" >&2
+    exit 1
+fi
 t2=$(date +%s)
 
 got="$(cat "$work/remote.digest" 2>/dev/null || true)"
@@ -86,9 +230,16 @@ got="$(cat "$work/remote.digest" 2>/dev/null || true)"
 
 # Read it back by tag: a copy that exited zero is not yet evidence the tag
 # names these bytes.
-back="sha256:$(skopeo inspect --retry-times 3 --authfile "$authfile" --raw "docker://$dest" | sha256sum | cut -d' ' -f1)"
+skopeo inspect --retry-times 3 --authfile "$authfile" --raw "docker://$dest" > "$work/back.m"
+back="sha256:$(sha256sum < "$work/back.m" | cut -d' ' -f1)"
 [ "$back" = "$want" ] \
     || { echo "::error::push-image: $dest resolves to $back after the upload, expected $want" >&2; exit 1; }
+# And name what the swap promised: each published blob is referenced by what
+# the tag now serves.
+while read -r d; do
+    grep -qF "\"$d\"" "$work/back.m" \
+        || { echo "::error::push-image: $dest does not reference the published blob $d it was meant to keep" >&2; exit 1; }
+done < "$work/swapped"
 
 echo "push-image: uploaded $dest in $((t2 - t1))s; it resolves to $want"
 printf '%s\n' "$want" > "$digestfile"

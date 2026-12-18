@@ -271,6 +271,58 @@ run no-upload-check files/scripts/push-image \
     '[ "$got" = "$want" ] \' 'true \' \
     'the registry reports a different digest than the layout holds: refused' ./tests/test-push-image.sh
 
+# The published-blob reuse (main run 50345257571).
+run push-keeps-fresh-blob files/scripts/push-image \
+    '    if have is None or have.get("digest") == desc.get("digest"):' \
+    '    if True:' \
+    '…the recompressed layer goes up under its PUBLISHED blob; new content stays new' ./tests/test-push-image.sh
+run published-digest-unchecked files/scripts/push-image \
+    '    if sha(raw) != digest:' '    if False:' \
+    'a published manifest that does not match its digest: refused' ./tests/test-push-image.sh
+run published-any-repository files/scripts/push-image \
+    '        "$repo"@sha256:*) pin="${published#*@}" ;;' \
+    '        *@sha256:*) pin="${published#*@}" ;;' \
+    'a published image in ANOTHER repository: refused' ./tests/test-push-image.sh
+MORE=('    key = (diff_id, desc.get("mediaType"))' '    key = diff_id'
+      '    if aligned and (aligned[0], aligned[1].get("mediaType")) == key:' '    if aligned and aligned[0] == key:')
+run published-any-media-type files/scripts/push-image \
+    '    published.setdefault((diff_id, desc.get("mediaType")), desc)' \
+    '    published.setdefault(diff_id, desc)' \
+    'another media type is not swapped (a deliberate format change stays visible to the gate)' ./tests/test-push-image.sh
+run base-push-without-core "$WF" \
+    '          published="$IMAGE@${{ steps.core.outputs.digest }}"' \
+    '          published=""' \
+    'base pushes against the core it was built FROM, by digest' WORKFLOW= ./tests/test-push-image.sh
+# allow_layer_digest_change must stop the swap, or there is no way left to
+# replace a published blob.
+run base-swaps-under-override "$WF" \
+    '            published=""
+          fi
+          sudo files/scripts/push-image "$IMAGE:$TAG_BASE' \
+    '            true
+          fi
+          sudo files/scripts/push-image "$IMAGE:$TAG_BASE' \
+    'base with allow_layer_digest_change: no published image, so nothing is swapped' WORKFLOW= ./tests/test-push-image.sh
+run image-swaps-under-override "$WF" \
+    '            published=""
+          fi
+          sudo files/scripts/push-image "$IMAGE:rime' \
+    '            true
+          fi
+          sudo files/scripts/push-image "$IMAGE:rime' \
+    'the image with allow_layer_digest_change: nothing is swapped' WORKFLOW= ./tests/test-push-image.sh
+run duplicates-first-occurrence files/scripts/push-image \
+    '    if aligned and (aligned[0], aligned[1].get("mediaType")) == key:' \
+    '    if False:' \
+    'content published twice keeps the blob published at its own position' ./tests/test-push-image.sh
+run destination-tag-unchecked files/scripts/push-image \
+    '    [[ "$dest" == */* && "$last" == *:* && "$dest" != *@* ]] \' \
+    '    true \' \
+    'a tagless destination: …refused as not host/repository:tag' ./tests/test-push-image.sh
+run missing-blob-unexplained files/scripts/push-image \
+    '    [ -s "$work/swapped" ] && echo' '    false && echo' \
+    '…naming the blob, not just the missing file' ./tests/test-push-image.sh
+
 echo
 echo "mutate-image-publish-path: $killed killed, $bad survived or stale"
 [ "$bad" -eq 0 ]

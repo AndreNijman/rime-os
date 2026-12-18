@@ -404,8 +404,14 @@ instead of the month someone next runs `rime update` on a hotel connection.
 ### The update-size gate
 
 A machine reuses a layer only when it already holds that exact compressed blob.
-The same content stays under the same blob only because the same podman
-compresses it to the same bytes. Until 2026-12-16 nothing checked that. Since
+Recompressing the same content does not reliably give the same bytes. On
+2026-12-18 one 4 KB core layer came out 13 bytes shorter with the same podman
+and the same input (main run 50345257571: the zstd:chunked tar-split lost its
+final padding segment). So `files/scripts/push-image` does not depend on it:
+given the image the push is measured against (core for base, the published
+`:rime` for the image), it puts every layer whose diff_id and media type that
+image already published under the published blob, and never uploads that
+layer's fresh compression. Until 2026-12-16 nothing checked any of this. Since
 then `build-image.yml` reads the pushed images back out of the registry, runs
 `files/scripts/check-layer-reuse`, and refuses to sign or promote in two cases:
 
@@ -418,35 +424,61 @@ then `build-image.yml` reads the pushed images back out of the registry, runs
 
 On consecutive main releases this holds for 120-122 of 129 layers.
 
-The gate fails closed. The one way past it is the dispatch input
-`allow_layer_digest_change`. It defaults to false and is false on every push and
-schedule. It lets through exactly one exit code of `check-layer-reuse`, 10:
-the right content under a new blob, which is the one thing a compressor change
-produces. The verdict is decided by content first. If every core layer is in
-base's prefix, in order, the result is 10 however many blobs changed, so a
-compressor change that moved all of them is still overridable. A core layer
-absent from that prefix, or out of order, is exit 3 and is never overridable:
-that base is not built on the core it names, and no compressor change can cause
-it. Exit 2 (unusable input, or any failure of the checker itself) is never
-overridable either. The checker turns every uncaught error into 2, and 10 is a
-code Python never exits with on its own, so a crash cannot pass for a
-recompressed layer. The script's docstring is where the codes are defined. The
-run prints the override as a warning and writes it into the run summary, with
-the account that dispatched the run and the one that started the attempt. A
-re-run keeps the original dispatch's inputs, so a re-run with the override still
-on is flagged on its own line.
+The gate fails closed. Because the push keeps every published blob, a change of
+compressor that keeps the media type (a new podman, containers/image or zstd on
+the runner) no longer reaches the gate: content that is already published keeps
+its blob, and only new content gets the new compressor's bytes. A change of media
+type (gzip to zstd, say) is not swapped, and the gate refuses it with exit 10.
 
-**When it is legitimate:** the runner's podman, containers/image or zstd changed
-on purpose (a new runner image, a pinned podman upgrade), and the same content
-now compresses to different bytes. The gate cannot tell that from a mistake. The
-change has to be paid for once, and the override says it was meant.
+The one way past the gate is the dispatch input `allow_layer_digest_change`. It
+defaults to false and is false on every push and schedule. When it is on, the
+push does not swap: every layer goes up as this run compressed it. The gate then
+lets through exactly one exit code of `check-layer-reuse`, 10, the right content
+under a new blob. The verdict is decided by content first. If every core layer
+is in base's prefix, in order, the result is 10 however many blobs changed. A
+core layer absent from that prefix, or out of order, is exit 3 and is never
+overridable: that base is not built on the core it names. Exit 2 (unusable
+input, or any failure of the checker itself) is never overridable either. The
+checker turns every uncaught error into 2, and 10 is a code Python never exits
+with on its own, so a crash cannot pass for a recompressed layer. The script's
+docstring is where the codes are defined. The run prints the override as a
+warning and writes it into the run summary, with the account that dispatched
+the run and the one that started the attempt. A re-run keeps the original
+dispatch's inputs, so a re-run with the override still on is flagged on its own
+line.
 
-**What it costs:** every layer the gate named is a new blob. Every machine
-downloads it on its next `rime update`, which for base over core is up to the
-whole ~5 GB core, the same as a `force_core` rebuild. Releases after it reuse
-the new blobs again, as long as the new compressor is deterministic. Do not use
-the override to get a build out when the cause is unknown: find out why the
-bytes changed first.
+The input acts on both pushes at once. There is no way to replace only a
+`:rime` blob: with it on, base also goes up under this run's own compression of
+every core layer.
+
+**When it is legitimate:** a published blob has to be replaced on purpose, for
+example a blob found to be defective, or a new media type. None is known to be
+defective. The layer-80 blob from 2026-12-18 that lost the end of its tar-split
+was this run's recompression (`f886df18…`), which the gate refused and which was
+never published. The published blob (`2f769040…`, 4348 bytes) is intact. A
+read-only scan of the published `:core` and `:rime` that day found 0 of 254
+layers with a truncated tar-split. The gate cannot tell a deliberate change from
+a mistake. The change has to be paid for once, and the override says it was
+meant.
+
+**What it costs, and how long it lasts:** every layer the gate named is a new
+blob, and every machine downloads it on its next `rime update`. For base over
+core that is up to the whole ~5 GB core.
+
+How long the new blobs last depends on which image the next push compares
+against:
+
+- **Core's layers: one build.** The base push always compares against core by
+  digest, so the next normal build swaps them back to core's own published
+  blobs. The gate then passes without a word, and machines download the old
+  blobs again. Replacing a core layer's blob durably needs a core rebuild
+  (`force_core`), which publishes a new core.
+- **The image's layers** (the rechunked layers published in `:rime`): they
+  stay, because the next image push compares against the new `:rime` and
+  reuses its blobs.
+
+Do not use the override to get a build out when the cause is unknown: find out
+why the bytes changed first.
 
 ## What an update really costs: the backtest (2026-11-01)
 
