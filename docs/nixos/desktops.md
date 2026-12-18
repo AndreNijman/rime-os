@@ -1390,6 +1390,38 @@ unless the cursor equals `session.lua`'s.
   `XCURSOR_THEME`, which the compositor and Xwayland use.
 - A real laptop: the screenshots and checks are from a 1920x1080 VM with software rendering.
 
+**Checks** (`nix/tests/desktops-look.nix`, `checks.desktops-look-{gnome,kde,cosmic}`): a VM with one desktop, an
+empty home, logged in through rime-greet. The first login reads the values the way apps read them: the portal's
+`org.freedesktop.appearance` `color-scheme` and `accent-color` (`Settings.ReadOne`), a Qt 6 app's palette, a GTK 3
+app's theme colours and cursor, a libadwaita app's `StyleManager` (dark, accent), and the desktop's own store
+(`gsettings`; `kreadconfig6` on kdeglobals, kcminputrc and plasmarc plus Plasma's own scripting for the wallpaper;
+COSMIC's files). It then opens the desktop's file manager and settings window for a screenshot and locks the session
+for another. Then the user picks light mode and pink in the desktop's own way (`gsettings`; `kwriteconfig6` plus
+`plasma-apply-colorscheme BreezeLight`; COSMIC's files in `~/.config/cosmic`), and the portal, libadwaita and Qt must
+follow, after a re-login, and after an update (a specialisation of the same system with one more file, switched to
+with `switch-to-configuration test`, greetd restarted).
+
+Mutants (`checks.desktops-look-<id>.mutants.<name>`). Each was run and failed; the column names the subtest that
+failed and the checks in it that did not hold. Together they fail every check the test makes.
+
+| Check | Mutant | What it changes | Failed at |
+|---|---|---|---|
+| gnome | `teal` | GNOME's accent default teal | first login: libadwaita's accent `teal`, gsettings `accent-color` teal, the portal's accent |
+| gnome | `light` | the colour-scheme default dropped | first login: the portal's color-scheme 0, libadwaita light, gsettings `default` |
+| gnome | `cursor` | another cursor default | first login: gsettings `cursor-theme` and GTK 3's cursor `breeze_cursors` |
+| gnome | `wallpaper` | GNOME's own wallpaper for the desktop and the lock screen | first login: gsettings `picture-uri`, `picture-uri-dark` and the lock screen's `picture-uri` |
+| gnome | `seeded` | a directory in the home before the first login | the empty-home precondition (`.config/gtk-3.0` exists) |
+| kde | `breeze` | Plasma's own global theme (Breeze) | first login: the wallpaper, the portal's color-scheme 2, Qt, GTK 3 and libadwaita light, GTK 3's cursor, kdeglobals (global theme, scheme, accent, focus, selection), kcminputrc's cursor, the portal's accent |
+| kde | `accent` | another `AccentColor` | first login: kdeglobals and the colour scheme carry it, libadwaita's accent orange |
+| kde | `qt6ct` | qt6ct.conf as the repository has it (bootc palette path) | Hyprland afterwards: a Qt app is light |
+| cosmic | `stock` | the theme package empty (COSMIC's own themes) | first login: the portal's accent and COSMIC's dark theme `#63D0DF` (COSMIC's teal), libadwaita's accent teal |
+| cosmic | `light` | COSMIC's mode default light | first login: the portal's color-scheme 2, a Qt app light, libadwaita light |
+| cosmic | `cursor` | another `XCURSOR_THEME` in the session | first login: `XCURSOR_THEME` `breeze_cursors` |
+| each | `numlock` | the desktop's own default (`numlock-state` false, `NumLock=2`, `BootOff`) | GNOME, Plasma: keypad after the first login (light off, nothing typed, no unlock); COSMIC: Num Lock on at the greeter (light off after the login) |
+| each | `numlock-forced` | Rime's default over the user's (GNOME: a dconf lock; Plasma, COSMIC: the user's file removed at each login) | the user's Num Lock off: the light on, the keypad typed digits |
+| each | `reset-at-login` | the user's colour choice reset at each login | a re-login: the portal's color-scheme 1 and accent, libadwaita dark; Qt (Plasma, COSMIC) and GTK 3 (Plasma) dark |
+| each | `reset-on-update` | the update's activation removes the user's colour files | the update: as `reset-at-login` |
+
 Size (each release variant's toplevel built before and after this change, its closure's NAR size from
 `nix path-info -S`; what changed from `nix store diff-closures`):
 
@@ -1456,6 +1488,15 @@ and turns the light off (its `input:numlock_by_default` is false), so the light 
 types nothing until Num Lock is pressed. After one press the keypad types 2580 and the light stays on: fcitx5 runs in
 Hyprland too, and Hyprland keeps the lock across its virtual keyboard. Hyprland starting with Num Lock off is left as
 it is here.
+
+**Checks:** `checks.desktops-look-{gnome,kde,cosmic}` (§12.17). GNOME and Plasma: after the first login and after a
+login with Num Lock switched on at the greeter, the light is on, the keypad types 2580 into a GTK 4 field, and 2580
+typed on the keypad (Enter on the keypad) unlocks the lock screen; a user who turns Num Lock off the desktop's own way
+(GNOME: the key, which mutter saves; Plasma: `NumLock=1` in their `kcminputrc`, what System Settings writes) has it
+off after a re-login. COSMIC: the light is on after a later login, a user's `BootOff` keeps it off; the keypad result
+is printed, not asserted (above). The `numlock` mutant in each restores the desktop's own default and must fail.
+`checks.desktops-eval` asserts each file only where its desktop is. COSMIC's locker sets no logind `LockedHint`
+(measured), so there "unlocked" is read as a letter reaching a window in the session.
 
 ## 13. Settings piece: decisions taken while building
 
