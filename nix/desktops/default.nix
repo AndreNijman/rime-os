@@ -29,8 +29,16 @@ let
   cosmicSession =
     pkgs:
     let
+      # Rime's cursor (look.nix) unless the user's own profile already names one: COSMIC has no cursor setting of its
+      # own and draws the theme XCURSOR_THEME names, for itself and every app it starts.
+      # Qt's xdgdesktopportal theme, which follows the portal's colour scheme (COSMIC's mode: dark by default, light
+      # when the user picks light). Not qt5ct, start-cosmic's fallback when CuteCosmic is missing (nixpkgs has none):
+      # at every login cosmic-settings-daemon resets its Qt export and, doing so, creates an empty
+      # ~/.config/qt6ct/qt6ct.conf, after which qt6ct never reads a system default and Qt apps were light (measured,
+      # docs/nixos/desktops.md §12.17).
       start = pkgs.writeShellScript "rime-session-cosmic" ''
-        export QT_QPA_PLATFORMTHEME=qt5ct
+        export QT_QPA_PLATFORMTHEME=xdgdesktopportal
+        export XCURSOR_THEME="''${XCURSOR_THEME:-${look.cursor.theme}}" XCURSOR_SIZE="''${XCURSOR_SIZE:-${toString look.cursor.size}}"
         exec ${pkgs.cosmic-session}/bin/start-cosmic "$@"
       '';
       glyph = "${pkgs.cosmic-icons}/share/icons/Cosmic/scalable/places/start-here-symbolic.svg";
@@ -144,9 +152,65 @@ let
     '' + withSessionIcon "plasma"
       "sed -e 's|color: #fcfcfc;|color: #ffffff;|' -e 's|viewBox=\"0 0 22 22\"|viewBox=\"2 2 18 18\"|' ${mark}");
 
-  # Rime's wallpaper, the one Rime Shell and the greeter show (desktop.nix installs it with rime.desktop). There is one
-  # image, so a desktop's light and dark defaults both name it.
-  wallpaper = "/run/current-system/sw/share/backgrounds/rime/default.jpg";
+  # Rime's look (look.nix: the accent, the colour scheme, the cursor and the wallpaper Rime's own sessions use). There is
+  # one wallpaper, so a desktop's light and dark defaults both name it.
+  look = import ./look.nix;
+  inherit (look) wallpaper;
+
+  # Plasma's global theme for Rime (docs/nixos/desktops.md §12.17): Breeze Dark's own defaults as this Plasma ships them,
+  # with Rime's wallpaper and cursor, and Rime's wallpaper as a Plasma wallpaper package. Plasma applies a global
+  # theme's defaults into the user's ~/.config/kdedefaults at the first login (startplasma), and that directory comes
+  # before /etc/xdg, so a colour scheme or cursor in /etc/xdg alone would lose to Breeze's. The package has only its
+  # defaults and preview; everything else (layouts, splash, lock and logout screens) falls back to Breeze, as every
+  # global theme's missing files do (plasma-workspace's look-and-feel package structure). The build fails if Breeze
+  # Dark's defaults stop saying what this replaces. The wallpaper package names the image Rime Shell shows by its
+  # runtime path (Plasma's image packages may point outside themselves), so nothing is copied.
+  plasmaLook =
+    pkgs:
+    let
+      dark = "${pkgs.kdePackages.plasma-workspace}/share/plasma/look-and-feel/org.kde.breezedark.desktop";
+      size = "3258x2160";
+    in
+    pkgs.runCommand "rime-plasma-look" { nativeBuildInputs = [ pkgs.file ]; } ''
+      p=$out/share/plasma/look-and-feel/org.rimeos.desktop
+      mkdir -p $p/contents/previews
+      grep -qx 'ColorScheme=BreezeDark' ${dark}/contents/defaults
+      [ "$(grep -c '^Image=Next$' ${dark}/contents/defaults)" = 1 ]
+      [ "$(grep -c '^cursorTheme=breeze_cursors$' ${dark}/contents/defaults)" = 1 ]
+      sed -e 's/^Image=Next$/Image=Rime/' -e 's/^cursorTheme=breeze_cursors$/cursorTheme=${look.cursor.theme}/' \
+        ${dark}/contents/defaults > $p/contents/defaults
+      [ "$(diff ${dark}/contents/defaults $p/contents/defaults | grep -c '^>')" = 2 ]
+      cp ${dark}/contents/previews/preview.png $p/contents/previews/preview.png
+      cat > $p/metadata.json <<'EOF'
+      {
+        "KPackageStructure": "Plasma/LookAndFeel",
+        "KPlugin": {
+          "Authors": [ { "Name": "Rime OS" } ],
+          "Category": "",
+          "Description": "Breeze Dark with Rime Blue, Rime's wallpaper and Rime's cursor",
+          "Id": "org.rimeos.desktop",
+          "License": "GPLv2+",
+          "Name": "Rime",
+          "Website": "https://rimeos.com"
+        }
+      }
+      EOF
+
+      w=$out/share/wallpapers/Rime
+      mkdir -p $w/contents/images
+      file ${../../files/branding/wallpapers/rime-wallpaper-default.jpg} | grep -q ', ${size},'
+      ln -s ${wallpaper} $w/contents/images/${size}.jpg
+      cat > $w/metadata.json <<'EOF'
+      {
+        "KPackageStructure": "Wallpaper/Images",
+        "KPlugin": {
+          "Authors": [ { "Name": "Rime OS" } ],
+          "Id": "Rime",
+          "Name": "Rime"
+        }
+      }
+      EOF
+    '';
 in
 {
   gnome = {
@@ -197,6 +261,16 @@ in
                 picture-uri-dark = "file://${wallpaper}";
               };
               settings."org/gnome/desktop/screensaver".picture-uri = "file://${wallpaper}";
+              # Rime's look (look.nix, docs/nixos/desktops.md §12.17): dark, as Rime's sessions already default to for every
+              # GTK app (nix/modules/desktop.nix); GNOME's accent is one of a fixed set, so the one libadwaita itself
+              # picks for Rime Blue; Rime's cursor. Each equals the value every session already reads from this
+              # profile (Rime's default or GNOME's schema), so stating it here changes nothing outside GNOME.
+              settings."org/gnome/desktop/interface" = {
+                color-scheme = look.colorScheme;
+                accent-color = look.gnomeAccent;
+                cursor-theme = look.cursor.theme;
+                cursor-size = lib.gvariant.mkInt32 look.cursor.size;
+              };
             }
           ];
         }
@@ -216,6 +290,20 @@ in
       {
         services.desktopManager.plasma6.enable = true;
         environment.plasma6.excludePackages = [ pkgs.kdePackages.discover ];
+        # Rime's look (look.nix, docs/nixos/desktops.md §12.17): Rime's global theme (plasmaLook: Breeze Dark, Rime's
+        # wallpaper and cursor) and Rime Blue as the accent, which Plasma applies to the colour scheme at the first
+        # login (startplasma: the scheme's hash is not yet in the user's kdeglobals). Defaults: System Settings writes a
+        # user's own choice into ~/.config, which wins. Without colour groups this file changes nothing for a KDE app
+        # in another session (KColorScheme reads only the colours).
+        environment.systemPackages = [ (plasmaLook pkgs) ];
+        environment.etc."xdg/kdeglobals".text = ''
+          [General]
+          AccentColor=${lib.concatMapStringsSep "," toString look.accentRgb}
+          accentColorFromWallpaper=false
+
+          [KDE]
+          LookAndFeelPackage=org.rimeos.desktop
+        '';
         # fcitx5 (Rime's i18n.inputMethod) as KWin's Wayland input method: KWin starts it, and Plasma's
         # Virtual Keyboard settings show it as chosen. A user's own ~/.config/kwinrc still wins.
         environment.etc."xdg/kwinrc".text = ''
@@ -325,9 +413,14 @@ in
         # which cosmic-bg 1.11.0 does not parse, so it falls back to the image compiled into it (the COSMIC nebula)
         # (measured: the same entry with `true` shows Rime's wallpaper, with `#true` the nebula). A wallpaper the user picks is written to ~/.config/cosmic and still wins.
         environment.systemPackages = [
-          # The Qt theme plugins COSMIC's session wrapper names (qt.platformTheme above).
+          # qt5ct and qt6ct, which COSMIC's own Qt export (its "apply theme to all apps" setting) writes for.
           pkgs.libsForQt5.qt5ct
           pkgs.qt6Packages.qt6ct
+          # Rime's look (look.nix, docs/nixos/desktops.md §12.17): COSMIC's dark and light themes with Rime Blue (Rime Blue
+          # Deep on the light one, the brand's accent on a light ground), built by libcosmic's own theme builder
+          # (nix/integrations/cosmic theme). COSMIC is dark by default already. hiPrio: the builder's accent replaces
+          # cosmic-settings' (None); a theme the user picks in COSMIC Settings goes to ~/.config/cosmic and wins.
+          (lib.hiPrio (pkgs.rime.rime-cosmic-applet.theme { dark = look.accent; light = look.accentLight; }))
           (lib.hiPrio (pkgs.writeTextDir "share/cosmic/com.system76.CosmicBackground/v1/all" ''
             (
                 output: "all",

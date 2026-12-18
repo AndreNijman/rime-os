@@ -36,6 +36,9 @@ NetworkManager-openconnect  checks.x86_64-linux.desktop.nodes.machine.networking
 # they change only with the nixpkgs pin or that source.
 cosmic-initial-setup        checks.x86_64-linux.desktop-lock-cosmic.nodes.machine.environment.systemPackages  cosmic-initial-setup
 cosmic-applet-rime          checks.x86_64-linux.desktop-lock-cosmic.nodes.machine.environment.systemPackages  cosmic-applet-rime
+# COSMIC's themes with Rime's accent (nix/desktops/default.nix, nix/integrations/cosmic passthru.theme): every leg that
+# boots COSMIC (7) would otherwise compile the generator, 45 s on 4 cores of an i7-12700H (2026-12-19).
+rime-cosmic-theme           checks.x86_64-linux.desktop-lock-cosmic.nodes.machine.environment.systemPackages  rime-cosmic-theme
 # Stock packages Rime's overlays change, so cache.nixos.org never has them. Measured in the `metrics` artifact of Nix
 # runs 49596721725, 49599644579, 49612133749, 49621447257, 49645402409 and 49650426857 (2026-12-15), every run alike:
 # - gnome-keyring (nix/modules/gnome-keyring-client-race.nix's patch): 38-44 legs compiled it, ~50 s each, 2015-2269
