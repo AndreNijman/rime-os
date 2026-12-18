@@ -1,0 +1,10 @@
+[package]
+name = "rime-cosmic-theme"
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+description = "COSMIC's dark and light themes with Rime's accent, built by libcosmic's own ThemeBuilder"
+
+[dependencies]
+cosmic-config.workspace = true
+cosmic-theme.workspace = true
