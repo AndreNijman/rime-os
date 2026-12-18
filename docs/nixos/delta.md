@@ -323,8 +323,9 @@ this section is now what the code does; each item names the recommendation it cl
    not from the store, which on the assemble runner does not hold them (updates-and-release.md §7). Each path
    without a delta has a reason in deltas.json; failures are warned about, and a staged NAR that does not match
    fails the assemble job (same section). On the hosted runner: `--jobs 4` (the mass rebuild's 8,262
-   CPU-s is ~35 min), a 150-minute limit, and only with 25 GB free for the bases; any failure warns and ships the
-   release without deltas, so clients download whole paths. The tool's S3 backend (not used by the workflow)
+   CPU-s is ~35 min), a 150-minute limit, and only with 10 GB free in `$RUNNER_TEMP` (each path's base, fetched
+   from a cache and checked against the signed manifest's hash, and its new NAR are written there and removed when its
+   delta is made); any failure warns and ships the release without deltas, so clients download whole paths. The tool's S3 backend (not used by the workflow)
    publishes none.
 2. **Client** (`rimed/rime/src/nixos/delta.rs`, wired into `rime update`). A path is rebuilt from its delta only when
    the machine holds the base with exactly the manifest's `base_nar_hash`/`base_nar_size`; the delta file is

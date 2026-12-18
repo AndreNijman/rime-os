@@ -26,11 +26,17 @@ Refuses, for every workflow given:
     or a rollback that is not refused on a re-run (github.run_attempt other than 1: a re-run keeps its inputs);
   - for nix-release.yml, a publish job with no free-disk check (df, exit 1) before its artifact download;
   - for nix-release.yml, a deltas step that does not fail the job on exit 3 (a broken merged stage);
-  - for nix-release.yml, a concurrency that, evaluated for every trigger, ref and action (concurrency_problems), does
-    not put exactly the runs that can publish or move a channel (main: push, schedule, dispatch of release, refresh or
-    promote) in group nix-release, never cancelled, and every other run (verify on any ref, anything off main) in a
-    group of its own ref outside it. GitHub keeps one PENDING run per group and replaces it with the next even when
-    cancel-in-progress is false, so a verify sharing the group could displace a queued push release;
+  - for nix-release.yml, a concurrency that, evaluated for every trigger, ref and action, serializes a whole run on
+    main or a verify (concurrency_problems: each is in a group of its own run, so a merge never waits for an older run;
+    off main a push is a dry run in a group of its ref, cancelled by the next), or that does not serialize the jobs
+    (job_concurrency_problems): every job in the nix-release environment in ONE writer group (the payload in its
+    own), never cancelled, queue: max (GitHub's default queue cancels a waiting job for the next); every build job in
+    a cancel-in-progress group of its own action, ref, job and matrix key, with !cancelled() and never always();
+  - for nix-release.yml, a job in a cancel-in-progress group that may enter it before the run knows whether it is
+    superseded (superseded_gate: one fail-open `rime-nix-release superseded` step, last in an input job, and every
+    such job needing it with the top-level term needs.<job>.outputs.superseded != 'true'), and variant legs that a
+    nothing-to-release job stops other than by its SUCCESSFUL answer 'true' on a release (unchanged_gate, the legs'
+    if: evaluated for every result, answer and action: a failed, cancelled or skipped check releases);
   - for nix-release.yml, a release that leaves the class 2 catalogue out: no `closure --catalogue-out`, no build of
     .#rime-release-catalogue, or no run of checks.release-plan;
   - for nix-release.yml, a variant matrix that is not exactly the flake's variant set: a matrix other than
@@ -64,12 +70,20 @@ PAYLOAD_PUB = "files/system/trust/nixos-bridge-payload.pub"
 PUSH_RE = re.compile(r"oras\"?\s+push\b")
 # a test key, a test configuration (rime-vm's test account), a shell hook from the environment and a stage below
 # level 19 (update-e2e's; `stage` takes no abbreviation of it, so the full name is the only spelling)
+# The listing `rime-nix-release unchanged` gets: this workflow's runs on main, per status, every status not completed.
+UNCHANGED_LISTING = 'actions/workflows/nix-release.yml/runs?branch=main&status=$st&per_page=100'
 TEST_ONLY = ("--test-signing", "--allow-test-variants", "RIME_TEST_BEFORE_PUSH", "--test-stage-level")
 FORK_GUARD = "github.event.pull_request.head.repo.full_name == github.repository"
 ROLLBACK_LINE = 'if [ "$ROLLBACK" = true ]; then rb=(--allow-older-source); fi'
 # A re-run keeps the dispatch's inputs: a rollback re-run after a newer release would move edge back again.
 ROLLBACK_ONCE = 'if [ "$ROLLBACK" = true ] && [ "$RUN_ATTEMPT" != 1 ]; then '
-SERIALIZED_GROUP = "nix-release"
+# Concurrency (concurrency_problems, job_concurrency_problems). A run-level group is of its run or of its ref, and
+# never one a job is in; the jobs that write for the release share WRITER_GROUP (the payload: PAYLOAD_GROUP).
+RUN_GROUP_PREFIXES = ("nix-release-run-", "nix-release-build-")
+WRITER_GROUP = "nix-release-publish"
+PAYLOAD_GROUP = "nix-release-payload"
+INPUT_JOBS = ("changes", "variants")
+RUN_IDS = ("101", "102")
 CONCURRENCY_REFS = ("refs/heads/main", "refs/heads/feat/nixos", "refs/heads/feat/other")
 CONCURRENCY_RUNS = (("push", None), ("schedule", None), ("workflow_dispatch", "release"),
                     ("workflow_dispatch", "verify"), ("workflow_dispatch", "refresh"),
@@ -88,14 +102,17 @@ RELEASE_CHECKS = ("release-unit", "release-plan", "rimed-cargo-test")
 
 
 MAIN_ONLY = "github.ref == 'refs/heads/main'"
+# gh_expr evaluates these job-status functions from the context ("cancelled()": False, ...).
+STATUS_FUNCTIONS = ("always", "cancelled", "success", "failure")
 
 _EXPR_TOKEN = re.compile(r"\s*(?:('(?:[^']|'')*')|(&&|\|\||==|!=|!|\(|\)|,)|([A-Za-z_][A-Za-z0-9_.-]*))")
 
 
 def gh_expr(text, ctx):
     """The value of a GitHub expression (`${{ ... }}`, or a plain value) under `ctx` ({"github.ref": ..., ...}). The
-    subset the workflow's concurrency uses: string literals, context names, == != (case-insensitive, as GitHub
-    compares strings), ! && || with GitHub's short-circuit values, parentheses and format(). Anything else raises."""
+    subset the workflow's concurrency and if: conditions use: string literals, context names, == != (case-insensitive,
+    as GitHub compares strings), ! && || with GitHub's short-circuit values, parentheses, format() and the status
+    functions (their values from ctx, e.g. ctx["cancelled()"]). Anything else raises."""
     if not isinstance(text, str):
         return text
     m = re.fullmatch(r"\s*\$\{\{(.*)\}\}\s*", text, re.S)
@@ -147,6 +164,12 @@ def gh_expr(text, ctx):
             if v in ("true", "false"):
                 return v == "true"
             if peek() == ("op", "("):
+                if v in STATUS_FUNCTIONS:
+                    take()
+                    take("op", ")")
+                    if f"{v}()" not in ctx:
+                        raise ValueError(f"unknown context {v}()")
+                    return ctx[f"{v}()"]
                 if v != "format":
                     raise ValueError(f"unsupported function {v}")
                 take()
@@ -192,37 +215,124 @@ def gh_expr(text, ctx):
     return out
 
 
+def _truthy(v):
+    return v not in (None, False, 0, "", "false")
+
+
 def concurrency_problems(c):
-    """What is wrong with nix-release.yml's concurrency block `c`, evaluated for every trigger, ref and action."""
+    """What is wrong with nix-release.yml's RUN-level concurrency block `c`, evaluated for every trigger, ref and
+    action. A run on main and a verify on any ref are never serialized as a whole: each is in a group of its own run,
+    so a merge never waits for an older run (its jobs are serialized instead: job_concurrency_problems). Off main, a
+    push is a dry-run proof in a group of its ref, cancelled by the next push there."""
     bad = []
     groups = {}
     for ref in CONCURRENCY_REFS:
         for event, action in CONCURRENCY_RUNS:
-            ctx = {"github.ref": ref, "github.event_name": event, "inputs.action": action}
-            try:
-                group = gh_expr(c.get("group"), ctx)
-                cancel = gh_expr(c.get("cancel-in-progress"), ctx)
-            except ValueError as e:
-                return [f"concurrency: {e}"]
-            cancel = cancel not in (None, False, 0, "", "false")
+            vals = []
+            for run_id in RUN_IDS:
+                ctx = {"github.ref": ref, "github.event_name": event, "inputs.action": action, "github.run_id": run_id}
+                try:
+                    vals.append((gh_expr(c.get("group"), ctx), _truthy(gh_expr(c.get("cancel-in-progress"), ctx))))
+                except ValueError as e:
+                    return [f"concurrency: {e}"]
+            (group, cancel), (group2, _) = vals
             run = f"{event}{'/' + action if action else ''} on {ref}"
-            publishes = ref == "refs/heads/main" and action != "verify"
-            if publishes and (group != SERIALIZED_GROUP or cancel):
-                bad.append(f"concurrency: {run} can publish, so it must be in group {SERIALIZED_GROUP} and never "
-                           f"cancelled (group {group!r}, cancel {cancel})")
-            if not publishes and group == SERIALIZED_GROUP:
-                bad.append(f"concurrency: {run} publishes nothing, so it must not be in group {SERIALIZED_GROUP}: "
-                           "it would displace a queued release")
-            if ref == "refs/heads/main" and cancel:
-                bad.append(f"concurrency: {run} is cancelled by the next run")
-            if ref != "refs/heads/main" and not publishes and not cancel and action != "verify":
-                bad.append(f"concurrency: {run} is a superseded dry run and must cancel")
-            if not publishes:
+            if not isinstance(group, str) or not group.startswith(RUN_GROUP_PREFIXES):
+                bad.append(f"concurrency: {run} is in group {group!r}, outside {RUN_GROUP_PREFIXES}: a run-level group "
+                           "may not be a job's (publish's, payload's or a build's)")
+            if ref == "refs/heads/main" or action == "verify":
+                if group == group2:
+                    bad.append(f"concurrency: {run} is in group {group!r} for every run: a run that can publish or a "
+                               "verify is never serialized as a whole (a merge would wait for the older run)")
+                if cancel:
+                    bad.append(f"concurrency: {run} is cancelled as a whole; only its build jobs may be")
+            else:
+                if group != group2:
+                    bad.append(f"concurrency: {run}: a dry run's group must be its ref's, not its run's")
+                if not cancel:
+                    bad.append(f"concurrency: {run} is a superseded dry run and must cancel")
                 groups.setdefault(group, set()).add(ref)
     for g, refs in groups.items():
         if len(refs) > 1:
-            bad.append(f"concurrency: group {g!r} is shared by {sorted(refs)}; a run that publishes nothing gets a "
-                       "group of its own ref")
+            bad.append(f"concurrency: group {g!r} is shared by {sorted(refs)}; a dry run gets a group of its own ref")
+    return bad
+
+
+def _job_group(job, ctx):
+    c = job.get("concurrency")
+    if c is None:
+        return None, None, None
+    if isinstance(c, str):
+        return gh_expr(c, ctx), False, None
+    return gh_expr(c.get("group"), ctx), _truthy(gh_expr(c.get("cancel-in-progress"), ctx)), c.get("queue")
+
+
+def _matrix_keys(job):
+    """The matrix contexts a job's concurrency group may name, each with two values to tell instances apart."""
+    m = (job.get("strategy") or {}).get("matrix")
+    if m is None:
+        return [{}]
+    if isinstance(m, dict) and set(m) == {"shard"}:
+        return [{"matrix.shard": 1}, {"matrix.shard": 2}]
+    return [{"matrix.variant": "plain"}, {"matrix.variant": "plain-gaming"}]
+
+
+def job_concurrency_problems(jobs):
+    """The JOB-level layer of nix-release.yml's concurrency (the run-level one is concurrency_problems):
+      - every job in the nix-release environment (it writes the cache, the channel document, a channel or the bridge
+        payload) is in WRITER_GROUP, or PAYLOAD_GROUP for the job that pushes the payload, with cancel-in-progress
+        false and queue: max. Never cancelled mid-write, and a waiting writer is never replaced by the next (GitHub's
+        default queue keeps one pending job per group and cancels it);
+      - every other job except the two that only resolve inputs (changes, variants) is a build: its group is
+        cancel-in-progress, of its own action (a verify never cancels a release's job), ref, job and matrix key, and
+        never a writer's. Its if: uses !cancelled(), never always(): a job whose if: is always() keeps running when
+        it is cancelled."""
+    bad = []
+    seen = {}
+    for name, job in jobs.items():
+        env = job.get("environment")
+        env = env.get("name") if isinstance(env, dict) else env
+        payload = any(PAYLOAD_RELEASE in str(st.get("run", "")) for st in (job.get("steps") or []))
+        found = []
+        for ref in CONCURRENCY_REFS:
+            for event, action in CONCURRENCY_RUNS:
+                for mk in _matrix_keys(job):
+                    ctx = {"github.ref": ref, "github.event_name": event, "inputs.action": action, **mk}
+                    try:
+                        group, cancel, queue = _job_group(job, ctx)
+                    except ValueError as e:
+                        return [f"job {name}: concurrency: {e}"]
+                    if env == "nix-release":
+                        want = PAYLOAD_GROUP if payload else WRITER_GROUP
+                        if group != want or cancel or queue != "max":
+                            found.append(f"job {name}: writes for the release, so its concurrency must be group "
+                                         f"{want}, cancel-in-progress false, queue: max (group {group!r}, cancel "
+                                         f"{cancel}, queue {queue!r})")
+                    elif name not in INPUT_JOBS:
+                        if not isinstance(group, str) or not cancel:
+                            found.append(f"job {name}: a build job must be in a cancel-in-progress group of its own "
+                                         "action, ref, job and matrix key")
+                        elif group in (WRITER_GROUP, PAYLOAD_GROUP) or group.startswith(RUN_GROUP_PREFIXES):
+                            found.append(f"job {name}: a build job may not be in a writer's or a run's group "
+                                         f"({group})")
+                        else:
+                            kind = "verify" if action == "verify" else "release"
+                            seen.setdefault(group, set()).add((name, tuple(sorted(mk.items())), ref, kind))
+        bad += list(dict.fromkeys(found))
+        if env != "nix-release" and name not in INPUT_JOBS:
+            terms = [_bare(t) for t in _top_level(_bare(str(job.get("if", ""))), "&&")]
+            if "always()" in terms:
+                bad.append(f"job {name}: a cancellable build job's if: must use !cancelled(), not always() (a job whose "
+                           "if: is always() is not cancelled)")
+    for g, who in seen.items():
+        if len({(n, mk) for n, mk, _, _ in who}) > 1:
+            bad.append(f"job concurrency group {g!r} is shared by {sorted({n for n, _, _, _ in who})}: a build job's "
+                       "group is of its own job and matrix key")
+        if len({ref for _, _, ref, _ in who}) > 1:
+            bad.append(f"job concurrency group {g!r} spans refs {sorted({r for _, _, r, _ in who})}")
+        if len({kind for _, _, _, kind in who}) > 1:
+            bad.append(f"job concurrency group {g!r} is shared by a verify and a release: a verify would cancel a "
+                       "release's build")
     return bad
 
 
@@ -471,13 +581,14 @@ def _result_ok(term, d):
             and any(re.fullmatch(rf"needs\.{re.escape(d)}\.result\s*==\s*'success'", a) for a in alts))
 
 
-def skip_safe(jobs):
+def skip_safe(jobs, advisory=()):
     """GitHub gives an if: without a status function an implicit success(), which is false when ANY upstream job was
     skipped, even one a job only reaches through another. kernel-sign is optional (skipped with no signing host), so
     publish and payload were skipped after a green build on the first main release (2026-11-06). A job downstream of
     a job that can be skipped must be a conjunction with a top-level always() or !cancelled() term and, for each job
     it needs, a top-level term requiring that job's result to be success (parsed terms, not substrings: a quoted
-    'always()' or a needs.<job>.outputs reference does not count)."""
+    'always()' or a needs.<job>.outputs reference does not count). Except an `advisory` job (the nothing-to-release
+    check): its failure must NOT stop the jobs that need it, and matrix_shape evaluates their condition instead."""
     def deps(j):
         n = (jobs.get(j) or {}).get("needs") or []
         return [n] if isinstance(n, str) else list(n)
@@ -497,6 +608,8 @@ def skip_safe(jobs):
             bad.append(f"job {name}: downstream of a job that can be skipped, its if: needs a top-level always() "
                        "or !cancelled() term")
         for d in deps(name):
+            if d in advisory:
+                continue
             if not any(_result_ok(t, d) for t in terms):
                 bad.append(f"job {name}: with always() its if: must require needs.{d}.result == 'success'")
     return bad
@@ -585,6 +698,135 @@ def release_checks(jobs):
     return bad
 
 
+def unchanged_jobs(jobs):
+    """The jobs that run `rime-nix-release unchanged` (nothing to release)."""
+    return [n for n, j in jobs.items()
+            if any(re.search(r'rime-nix-release"? unchanged\b', ln)
+                   for st in (j.get("steps") or []) for ln in _logical_lines(str(st.get("run", ""))))]
+
+
+UNCHANGED_RESULTS = ("success", "failure", "cancelled", "skipped")
+
+
+def unchanged_gate(job, u):
+    """Problems with a leg's if: against the nothing-to-release job `u`: evaluated (gh_expr) with every other job
+    succeeded, on main, a push, not superseded, not released, for each result of `u` x its answer x the action, the
+    leg must run unless `u` succeeded, answered 'true' and the action is release. A cancelled run is not asked."""
+    cond = str(job.get("if", "")).strip()
+    if not cond:
+        return [f"its if: must stop the legs only on {u}'s successful answer 'true' (it has no if:)"]
+    names = set(re.findall(r"[A-Za-z_][A-Za-z0-9_.-]*", re.sub(r"'(?:[^']|'')*'", "", cond)))
+    ctx = {"github.ref": "refs/heads/main", "github.event_name": "push", "github.repository": "o/r",
+           "github.event.pull_request.head.repo.full_name": "o/r", "cancelled()": False, "always()": True,
+           "success()": True, "failure()": False}
+    for n in _needs(job):
+        ctx[f"needs.{n}.result"] = "success"
+    ctx.update({"needs.changes.outputs.build": "full", "needs.variants.outputs.released": "false",
+                "needs.variants.outputs.superseded": "false"})
+    for name in names:
+        m = re.fullmatch(r"needs\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z0-9_-]+)", name)
+        if m and name not in ctx:
+            ctx[name] = ""
+    bad = []
+    for result in UNCHANGED_RESULTS:
+        for answer in ("true", "false", ""):
+            for action in ("release", "verify"):
+                c = dict(ctx, **{f"needs.{u}.result": result, f"needs.{u}.outputs.unchanged": answer,
+                                 "needs.changes.outputs.action": action})
+                try:
+                    runs = _truthy(gh_expr("${{ " + cond + " }}", c))
+                except ValueError as e:
+                    return [f"its if: cannot be evaluated ({e})"]
+                want = not (result == "success" and answer == "true" and action == "release")
+                if runs != want:
+                    bad.append(f"with {u} {result}, answer {answer!r}, action {action}, the leg "
+                               f"{'runs' if runs else 'is skipped'}; it must {'run' if want else 'be skipped'} (a "
+                               f"release stops only on {u}'s successful answer 'true')")
+    return bad
+
+
+SUPERSEDED_RE = r'rime[-_]nix[-_]release(\.py)?"? superseded\b'
+SUPERSEDED_ARGS = ('--run-id "$GITHUB_RUN_ID"', '--branch "$GITHUB_REF_NAME"', '--action "$ACTION"',
+                   '--sha "$GITHUB_SHA"', '--force "$FORCE"', '--rollback "$ROLLBACK"', '--out "$GITHUB_OUTPUT"')
+SUPERSEDED_ENV = {"FORCE": "${{ inputs.force }}", "ROLLBACK": "${{ inputs.rollback }}"}
+
+
+def run_name_problems(wf):
+    """The run's title is what `superseded` reads to tell a dispatch's action and intent (the runs listing does not
+    show inputs): run-name must give "nix-release <action>" plus " (force)" / " (rollback)" when set, for every
+    dispatch, and "nix-release release" for a push or the schedule (rime_nix_release.RUN_TITLE_RE)."""
+    text = wf.get("run-name")
+    if not isinstance(text, str):
+        return ["run-name: missing (`superseded` tells a verify dispatch from a promote by the run's title)"]
+    cases = [({"inputs.action": None, "inputs.force": None, "inputs.rollback": None}, "nix-release release")]
+    for action in ("release", "verify", "refresh", "promote"):
+        for force in (False, True):
+            for rollback in (False, True):
+                cases.append(({"inputs.action": action, "inputs.force": force, "inputs.rollback": rollback},
+                              f"nix-release {action}" + (" (force)" if force else "") + (" (rollback)" if rollback else "")))
+    bad = []
+    for ctx, want in cases:
+        try:
+            got = gh_expr(text, ctx)
+        except ValueError as e:
+            return [f"run-name: cannot be evaluated ({e})"]
+        if got != want:
+            bad.append(f"run-name: with {ctx} it gives {got!r}, not {want!r}")
+    return bad[:4]
+
+
+def superseded_gate(jobs):
+    """A build job's group cancels by arrival, not by commit (nix-release.yml's concurrency comment), so:
+      - ONE step runs `rime-nix-release superseded`: the last step of an input job (no concurrency of its own), with
+        id `superseded`, no if:, the job's output `superseded` from it, actions: read, this run's ID, branch, action
+        and commit, and failing open (`if ! ...; then` a warning; never `|| true`, never fails the job);
+      - EVERY job in a cancel-in-progress group needs that job and carries the top-level term
+        needs.<job>.outputs.superseded != 'true' (so it never enters a group once a newer run builds past this one,
+        and does on any other answer, an empty one included)."""
+    bad = []
+    gates = [(n, i) for n, j in jobs.items() for i, st in enumerate(j.get("steps") or [])
+             if any(re.search(SUPERSEDED_RE, ln) for ln in _logical_lines(str(st.get("run", ""))))]
+    if len(gates) != 1:
+        return [f"one step must run `rime-nix-release superseded`, not {len(gates)}"]
+    g, i = gates[0]
+    job, steps = jobs[g], jobs[g].get("steps") or []
+    st, run = steps[i], str(steps[i].get("run", ""))
+    if g not in INPUT_JOBS or job.get("concurrency") is not None:
+        bad.append(f"job {g}: `superseded` must run in an input job with no concurrency group of its own")
+    if i != len(steps) - 1 or st.get("id") != "superseded" or "if" in st or st.get("continue-on-error"):
+        bad.append(f"job {g}: `superseded` must be its last step, id superseded, with no if: or continue-on-error")
+    if (job.get("outputs") or {}).get("superseded") != "${{ steps.superseded.outputs.superseded }}":
+        bad.append(f"job {g}: its output superseded must be ${{{{ steps.superseded.outputs.superseded }}}}")
+    if (job.get("permissions") or {}).get("actions") != "read":
+        bad.append(f"job {g}: `superseded` lists this workflow's runs: permissions actions: read")
+    cmd = next((ln for ln in _logical_lines(run) if re.search(SUPERSEDED_RE, ln)), "")
+    if not re.match(r"if ! timeout [1-9][0-9]{0,2} ", cmd) or "|| true" in run \
+            or not all(x in cmd for x in SUPERSEDED_ARGS):
+        bad.append(f"job {g}: `superseded` must fail open as `if ! timeout <s> ...; then` a warning (a rate-limited "
+                   "API must not run the job past its limit), with " + " ".join(SUPERSEDED_ARGS))
+    env = st.get("env") or {}
+    for k, v in SUPERSEDED_ENV.items():
+        if env.get(k) != v:
+            bad.append(f"job {g}: `superseded` needs env {k}: {v} (a dispatch with force or rollback is never "
+                       "superseded)")
+    term = f"needs.{g}.outputs.superseded != 'true'"
+    for n, j in jobs.items():
+        c = j.get("concurrency")
+        try:
+            cancels = isinstance(c, dict) and _truthy(gh_expr(c.get("cancel-in-progress"), {
+                "github.ref": "refs/heads/main", "github.event_name": "push", "inputs.action": None}))
+        except ValueError:
+            cancels = True
+        if not cancels:
+            continue
+        e = _bare(str(j.get("if", "")))
+        terms = [re.sub(r"\s+", " ", _bare(t)) for t in _top_level(e, "&&")] \
+            if e and _balanced(e) and len(_top_level(e, "||")) == 1 else []
+        if g not in _needs(j) or term not in terms:
+            bad.append(f"job {n}: in a cancel-in-progress group, it must need {g} and carry the top-level term {term}")
+    return bad
+
+
 def matrix_shape(text, jobs):
     """The release is every variant of the flake or nothing (docs/nixos/updates-and-release.md §7): one leg per name the
     flake lists, all of them run to the end, and publish only after a job that needs every leg merged them and ran
@@ -621,6 +863,29 @@ def matrix_shape(text, jobs):
         if any(re.search(r'rime-nix-release"? publish\b', ln) for ln in _logical_lines(r)):
             if not any(c in _needs(jobs[n]) for c in checked):
                 bad.append(f"job {n}: publishes without needing the job that merged and checked every variant")
+    # Nothing to release (rime-nix-release unchanged): the legs stop ONLY when that job SUCCEEDED and answered `true`
+    # on a release run. Its answer is false on any error, but the job itself can fail (the Nix install, a build, its
+    # time limit, a crash before it writes the answer), be cancelled or be skipped: each of those must release. So the
+    # legs' whole if: is evaluated (unchanged_gate), for every result x answer x action, with every other term true.
+    unch = unchanged_jobs(jobs)
+    if len(unch) > 1:
+        bad.append(f"one job may run `rime-nix-release unchanged`, not {len(unch)}")
+    for u in unch[:1]:
+        for n in legs:
+            if u not in _needs(jobs[n]):
+                bad.append(f"job {n}: must need {u}")
+            bad += [f"job {n}: {b}" for b in unchanged_gate(jobs[n], u)]
+    # ... and it is told which older runs on main are still in flight, from a listing that fails as a whole.
+    for u in unch:
+        r = runs[u]
+        if not all(x in r for x in ('--runs "$t/runs.json" --run-id "$GITHUB_RUN_ID"', UNCHANGED_LISTING, "|| exit 1")):
+            bad.append(f"job {u}: `unchanged` must get --runs from {UNCHANGED_LISTING}... (each call || exit 1) "
+                       "and --run-id \"$GITHUB_RUN_ID\"")
+    for n, j in jobs.items():
+        cond = re.sub(r"\s+", " ", str(j.get("if", "")))
+        for u in unch:
+            if cond.count(f"needs.{u}.outputs.unchanged") and n not in legs:
+                bad.append(f"job {n}: needs.{u}.outputs.unchanged may only stop the legs")
     # The schedule's early exit: only a scheduled run may stop before building, and the job that builds what the
     # variants share must wait for the answer and stop on it (otherwise the daily run builds every leg again).
     early = [(n, st) for n, j in jobs.items() for st in (j.get("steps") or [])
@@ -652,6 +917,7 @@ def check(path):
             bad.append(f"{t} is for tests only; it never appears in a workflow")
     if path.endswith("nix-release.yml"):
         bad += concurrency_problems(wf.get("concurrency") or {})
+        bad += job_concurrency_problems(wf.get("jobs") or {})
         # The class 2 catalogue ships with the release (§3.1): the closure step names every app build, and the
         # build step runs checks.release-plan, which fails when a buildable catalogue app has no build.
         runs = [str(st.get("run", "")) for job in (wf.get("jobs") or {}).values() for st in (job.get("steps") or [])]
@@ -706,7 +972,9 @@ def check(path):
             bad.append("the build step must build .#rime-release-catalogue (an out-link, not a dry run)")
         if not any("checks.x86_64-linux.release-plan" in r for r in runs):
             bad.append("the build step must run checks.x86_64-linux.release-plan")
-        bad += skip_safe(wf.get("jobs") or {})
+        bad += skip_safe(wf.get("jobs") or {}, advisory=unchanged_jobs(wf.get("jobs") or {}))
+        bad += superseded_gate(wf.get("jobs") or {})
+        bad += run_name_problems(wf)
         bad += matrix_shape(text, wf.get("jobs") or {})
         bad += release_checks(wf.get("jobs") or {})
     for name, job in (wf.get("jobs") or {}).items():
