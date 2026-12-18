@@ -3208,22 +3208,45 @@ def cmd_unchanged(a):
 # merges a minute apart with runner pickup jitter; a push just after the schedule, whose variants job runs one more
 # step), so before any of its jobs enters a group, a run asks whether a NEWER run that builds past it is in flight,
 # and if so stops there ("superseded by run N"): only the newest run is left to cancel the others.
+#
+# Which runs build for the same action: a push or the schedule is always a release (its action is the default). The
+# runs listing does not show a dispatch's inputs, so a dispatch is told apart by its title, the workflow's run-name:
+# "nix-release <action>", with " (force)" or " (rollback)" after it when those inputs are set (RUN_TITLE_RE). A
+# verify is superseded only by a dispatch titled exactly "nix-release verify"; a dispatch with any other title, or
+# none (a run from before run-name), supersedes nothing: a promote or refresh waits in the writers' group and a
+# release dispatch builds in the release's groups, and neither checks what this verify checks. A release is never
+# superseded by a dispatch. And a run that carries an owner's intent the newer run does not (a dispatch with force
+# or rollback) is never superseded at all: the newer push would find nothing to release, or would refuse the
+# rollback, and the owner's request would end green having done nothing.
 SUPERSEDING_EVENTS = {"release": ("push", "schedule"), "verify": ("workflow_dispatch",)}
+RUN_TITLE_RE = re.compile(r"nix-release (release|verify|refresh|promote)( \(force\))?( \(rollback\))?")
 
 
-def superseding_run(runs, run_id, branch, action, sha, descends):
+def run_title_action(title):
+    """The action a run's title (display_title, the workflow's run-name) names when it names exactly one and no owner
+    intent (force, rollback), else None."""
+    m = RUN_TITLE_RE.fullmatch(title) if isinstance(title, str) else None
+    return m.group(1) if m and not m.group(2) and not m.group(3) else None
+
+
+def superseding_run(runs, run_id, branch, action, sha, descends, intent=False):
     """The newest run of `runs` (GitHub's workflow_runs objects) that supersedes run `run_id`, or None. It must be
     newer (a higher ID: GitHub assigns them in creation order, and a re-run keeps its ID), not completed, of the same
     branch, of an event that builds for the same `action` (SUPERSEDING_EVENTS: a push or the schedule for a release;
-    a dispatch for a verify, since the listing does not show a dispatch's action, a dispatch never supersedes a
-    release), and on `sha` itself or a commit that descends from it (`descends(head_sha)`: True, False, or an
-    exception). A candidate that cannot be shown to descend does not count: this run builds."""
+    for a verify, a dispatch whose title says verify, run_title_action), and on `sha` itself or a commit that descends
+    from it (`descends(head_sha)`: True, False, or an exception). A candidate that cannot be shown to descend does not
+    count: this run builds. `intent` (this run is a dispatch with force or rollback): never superseded."""
     if not isinstance(runs, list) or not re.fullmatch(r"[1-9][0-9]*", str(run_id)):
         raise Refused(f"cannot read the runs ({type(runs).__name__}) or this run's ID ({run_id!r})")
+    if intent:
+        log("superseded: this run was dispatched with force or rollback, which no newer run carries: never superseded")
+        return None
     events = SUPERSEDING_EVENTS.get(action, ())
     for run in sorted((x for x in runs if isinstance(x, dict)), key=lambda x: -int(x.get("id", 0))):
         if not (int(run["id"]) > int(run_id) and run.get("status") != "completed" and run.get("head_branch") == branch
                 and run.get("event") in events):
+            continue
+        if run.get("event") == "workflow_dispatch" and run_title_action(run.get("display_title")) != action:
             continue
         head = run.get("head_sha")
         try:
@@ -3262,7 +3285,8 @@ def cmd_superseded(a):
                 raise Refused(f"head_sha {head!r}")
             status = github_json(f"{api}/compare/{a.sha}...{head}", token).get("status")
             return status in ("ahead", "identical")
-        by = superseding_run(runs, a.run_id, a.branch, a.action, a.sha, descends)
+        by = superseding_run(runs, a.run_id, a.branch, a.action, a.sha, descends,
+                             intent=a.force == "true" or a.rollback == "true")
     except Exception as e:  # noqa: BLE001 - failing open: a run that cannot tell builds
         print(f"::warning title=superseded::cannot tell whether a newer run supersedes this one ({type(e).__name__}: "
               f"{e}); building", flush=True)
@@ -3604,6 +3628,8 @@ def main(argv=None):
 
     p = sub.add_parser("superseded", help="is a newer run of this workflow building past this one? (fails open)")
     p.add_argument("--api", default="https://api.github.com")
+    p.add_argument("--force", default="", help="this run's dispatch input force ('true' or empty)")
+    p.add_argument("--rollback", default="", help="this run's dispatch input rollback ('true' or empty)")
     p.add_argument("--repository", required=True, help="owner/name")
     p.add_argument("--workflow", default="nix-release.yml")
     p.add_argument("--run-id", required=True)

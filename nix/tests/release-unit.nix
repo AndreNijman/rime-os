@@ -347,6 +347,15 @@ open(os.environ["OUT"], "w").write(s.replace(os.environ["OLD"], os.environ["NEW"
     '    except Exception as e:  # noqa: BLE001 - failing open: a run that cannot tell builds' \
     '    except KeyError as e:  # noqa: BLE001 - failing open: a run that cannot tell builds'
   mutant "the oldest of several newer runs named" 'key=lambda x: -int(x.get("id", 0))' 'key=lambda x: int(x.get("id", 0))'
+  # a dispatch with force or rollback is never superseded; a verify only by a dispatch titled "nix-release verify"
+  mutant "a force or rollback dispatch may be superseded" '    if intent:' '    if False:'
+  mutant "superseded ignores this run's rollback" \
+    'intent=a.force == "true" or a.rollback == "true")' 'intent=a.force == "true")'
+  mutant "a verify superseded by any newer dispatch" \
+    '        if run.get("event") == "workflow_dispatch" and run_title_action(run.get("display_title")) != action:' \
+    '        if False:'
+  mutant "a dispatch with force taken for a plain one" \
+    '    return m.group(1) if m and not m.group(2) and not m.group(3) else None' '    return m.group(1) if m else None'
   mutant "control: the tool unchanged (last)" 'def ' 'def ' survived
   wait
   [ "$nmut" -gt 100 ] || { echo "FAIL: only $nmut tool mutants ran"; exit 1; }
@@ -532,7 +541,21 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
   wmutant "a superseded run's build taken only on an answer false" \
     "needs.variants.outputs.superseded != 'true'" "needs.variants.outputs.superseded == 'false'"
   wmutant "the superseded check fails the run on an API error" \
-    "if ! python3 nix/release/rime_nix_release.py superseded" "python3 nix/release/rime_nix_release.py superseded"
+    "if ! timeout 120 python3 nix/release/rime_nix_release.py superseded" \
+    "timeout 120 python3 nix/release/rime_nix_release.py superseded"
+  wmutant "the superseded check without a time limit" \
+    "if ! timeout 120 python3 nix/release/rime_nix_release.py superseded" \
+    "if ! python3 nix/release/rime_nix_release.py superseded"
+  wmutant "the superseded check without this run's force and rollback" \
+    '--force "$FORCE" --rollback "$ROLLBACK" \' '\'
+  wmutant "the superseded check without the dispatch's force" \
+    "          FORCE: \''${{ inputs.force }}
+          ROLLBACK:" "          ROLLBACK:"
+  # the run's title is how `superseded` tells a verify dispatch from a promote, and a dispatch with force
+  wmutant "no run-name" \
+    "run-name: >-" "x-run-name: >-"
+  wmutant "a run title that does not say force" \
+    "inputs.force && ' (force)' || ''',"  "''',"
   wmutant "the superseded check behind an if:" \
     "        id: superseded
 " "        id: superseded

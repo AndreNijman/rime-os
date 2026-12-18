@@ -747,7 +747,32 @@ def unchanged_gate(job, u):
 
 SUPERSEDED_RE = r'rime[-_]nix[-_]release(\.py)?"? superseded\b'
 SUPERSEDED_ARGS = ('--run-id "$GITHUB_RUN_ID"', '--branch "$GITHUB_REF_NAME"', '--action "$ACTION"',
-                   '--sha "$GITHUB_SHA"', '--out "$GITHUB_OUTPUT"')
+                   '--sha "$GITHUB_SHA"', '--force "$FORCE"', '--rollback "$ROLLBACK"', '--out "$GITHUB_OUTPUT"')
+SUPERSEDED_ENV = {"FORCE": "${{ inputs.force }}", "ROLLBACK": "${{ inputs.rollback }}"}
+
+
+def run_name_problems(wf):
+    """The run's title is what `superseded` reads to tell a dispatch's action and intent (the runs listing does not
+    show inputs): run-name must give "nix-release <action>" plus " (force)" / " (rollback)" when set, for every
+    dispatch, and "nix-release release" for a push or the schedule (rime_nix_release.RUN_TITLE_RE)."""
+    text = wf.get("run-name")
+    if not isinstance(text, str):
+        return ["run-name: missing (`superseded` tells a verify dispatch from a promote by the run's title)"]
+    cases = [({"inputs.action": None, "inputs.force": None, "inputs.rollback": None}, "nix-release release")]
+    for action in ("release", "verify", "refresh", "promote"):
+        for force in (False, True):
+            for rollback in (False, True):
+                cases.append(({"inputs.action": action, "inputs.force": force, "inputs.rollback": rollback},
+                              f"nix-release {action}" + (" (force)" if force else "") + (" (rollback)" if rollback else "")))
+    bad = []
+    for ctx, want in cases:
+        try:
+            got = gh_expr(text, ctx)
+        except ValueError as e:
+            return [f"run-name: cannot be evaluated ({e})"]
+        if got != want:
+            bad.append(f"run-name: with {ctx} it gives {got!r}, not {want!r}")
+    return bad[:4]
 
 
 def superseded_gate(jobs):
@@ -775,9 +800,15 @@ def superseded_gate(jobs):
     if (job.get("permissions") or {}).get("actions") != "read":
         bad.append(f"job {g}: `superseded` lists this workflow's runs: permissions actions: read")
     cmd = next((ln for ln in _logical_lines(run) if re.search(SUPERSEDED_RE, ln)), "")
-    if not cmd.startswith("if ! ") or "|| true" in run or not all(x in cmd for x in SUPERSEDED_ARGS):
-        bad.append(f"job {g}: `superseded` must fail open as `if ! ...; then` a warning, with "
-                   + " ".join(SUPERSEDED_ARGS))
+    if not re.match(r"if ! timeout [1-9][0-9]{0,2} ", cmd) or "|| true" in run \
+            or not all(x in cmd for x in SUPERSEDED_ARGS):
+        bad.append(f"job {g}: `superseded` must fail open as `if ! timeout <s> ...; then` a warning (a rate-limited "
+                   "API must not run the job past its limit), with " + " ".join(SUPERSEDED_ARGS))
+    env = st.get("env") or {}
+    for k, v in SUPERSEDED_ENV.items():
+        if env.get(k) != v:
+            bad.append(f"job {g}: `superseded` needs env {k}: {v} (a dispatch with force or rollback is never "
+                       "superseded)")
     term = f"needs.{g}.outputs.superseded != 'true'"
     for n, j in jobs.items():
         c = j.get("concurrency")
@@ -943,6 +974,7 @@ def check(path):
             bad.append("the build step must run checks.x86_64-linux.release-plan")
         bad += skip_safe(wf.get("jobs") or {}, advisory=unchanged_jobs(wf.get("jobs") or {}))
         bad += superseded_gate(wf.get("jobs") or {})
+        bad += run_name_problems(wf)
         bad += matrix_shape(text, wf.get("jobs") or {})
         bad += release_checks(wf.get("jobs") or {})
     for name, job in (wf.get("jobs") or {}).items():

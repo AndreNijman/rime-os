@@ -50,6 +50,12 @@
 # TODO(handover): when this lands on main, build-image.yml's path filter gains !nix/** and
 # !.github/workflows/nix-*.yml in the same PR (§7), so adding the Nix pipeline does not itself publish a bootc release.
 name: nix-release
+# The run's title says what it does, because the runs listing does not show a dispatch's inputs and the superseded
+# check (variants job) reads it: "nix-release <action>", and " (force)" / " (rollback)" when those are set. A push or
+# the schedule is "nix-release release". rime_nix_release.RUN_TITLE_RE parses it; check_workflow.py holds the shape.
+run-name: >-
+  ${{ format('nix-release {0}{1}{2}', inputs.action || 'release', inputs.force && ' (force)' || '',
+  inputs.rollback && ' (rollback)' || '') }}
 
 on:
   push:
@@ -290,16 +296,22 @@ jobs:
       # descends from it, means this run stops here with "superseded by run N" (its summary and a notice), and the newer
       # run builds. Otherwise an older run whose jobs reach their groups later would cancel the newer run's (two merges
       # a minute apart; a push just after the schedule). Run from this checkout with the runner's python3 (stdlib only),
-      # so no Nix build is on the way to the build jobs. FAILS OPEN: an API error is a warning and the run builds.
+      # so no Nix build is on the way to the build jobs. FAILS OPEN: an API error is a warning and the run builds, and so
+      # does a check that takes over 2 minutes (a rate-limited API can wait 300 s per request, and this job has 30).
+      # A dispatch with force or rollback is never superseded: no newer run carries that intent. A verify is superseded
+      # only by a newer dispatch titled "nix-release verify" (run-name, above), never by a promote, refresh or release.
       - name: Is a newer run building past this one? (superseded)
         id: superseded
         env:
           GH_TOKEN: ${{ github.token }}
           ACTION: ${{ needs.changes.outputs.action }}
+          FORCE: ${{ inputs.force }}
+          ROLLBACK: ${{ inputs.rollback }}
         run: |
           set -euo pipefail
-          if ! python3 nix/release/rime_nix_release.py superseded --api "$GITHUB_API_URL" --repository "$GITHUB_REPOSITORY" \
-              --run-id "$GITHUB_RUN_ID" --branch "$GITHUB_REF_NAME" --action "$ACTION" --sha "$GITHUB_SHA" \
+          if ! timeout 120 python3 nix/release/rime_nix_release.py superseded --api "$GITHUB_API_URL" \
+              --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --branch "$GITHUB_REF_NAME" --action "$ACTION" \
+              --sha "$GITHUB_SHA" --force "$FORCE" --rollback "$ROLLBACK" \
               --out "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"; then
             echo "::warning title=superseded::could not tell whether a newer run supersedes this one; building"
           fi

@@ -2336,10 +2336,13 @@ class Superseded(unittest.TestCase):
     other's. So before entering any, a run stops when a newer run that builds this commit or one after it is in
     flight. Decided by run ID (creation order) and commit ancestry, never by which job arrived first."""
 
-    def run_(self, rid, event="push", sha=SHA_A, status="in_progress", branch="main"):
-        return {"id": rid, "event": event, "head_sha": sha, "status": status, "head_branch": branch}
+    def run_(self, rid, event="push", sha=SHA_A, status="in_progress", branch="main", title=None):
+        if title is None:
+            title = "nix-release verify" if event == "workflow_dispatch" else "nix-release release"
+        return {"id": rid, "event": event, "head_sha": sha, "status": status, "head_branch": branch,
+                "display_title": title}
 
-    def decide(self, runs, me=100, action="release", sha=SHA_A, branch="main", ahead=(SHA_B,)):
+    def decide(self, runs, me=100, action="release", sha=SHA_A, branch="main", ahead=(SHA_B,), intent=False):
         asked = []
 
         def descends(head):
@@ -2347,7 +2350,7 @@ class Superseded(unittest.TestCase):
             if isinstance(ahead, Exception):
                 raise ahead
             return head in ahead
-        return r.superseding_run(runs, me, branch, action, sha, descends), asked
+        return r.superseding_run(runs, me, branch, action, sha, descends, intent=intent), asked
 
     def test_the_older_run_stops_whichever_jobs_arrive_first(self):
         """Two merges a minute apart: the older run (100) is superseded by the newer (101) whatever the order its
@@ -2373,8 +2376,10 @@ class Superseded(unittest.TestCase):
     def test_only_unfinished_runs_of_this_branch_and_action_count(self):
         self.assertEqual(self.decide([self.run_(101, sha=SHA_B, status="completed")])[0], None)
         self.assertEqual(self.decide([self.run_(101, sha=SHA_B, branch="feat/x")])[0], None)
-        # the listing does not show a dispatch's action (refresh, promote, verify, release): never a release's
-        self.assertEqual(self.decide([self.run_(101, "workflow_dispatch", SHA_B)])[0], None)
+        # a dispatch never supersedes a release, whatever its title: not even a plain release dispatch, which builds
+        # in the same groups (the owner chose to run it; the older run's commit is still released by this one)
+        for title in ("nix-release release", "nix-release verify", "nix-release promote"):
+            self.assertEqual(self.decide([self.run_(101, "workflow_dispatch", SHA_B, title=title)])[0], None)
         # a verify is superseded by a newer dispatch on its branch, never by a push there (a dry run)
         self.assertEqual(self.decide([self.run_(101, "workflow_dispatch", SHA_B, branch="feat/x")], action="verify",
                                      branch="feat/x")[0], 101)
@@ -2383,12 +2388,44 @@ class Superseded(unittest.TestCase):
         # the newest of several
         self.assertEqual(self.decide([self.run_(101, sha=SHA_B), self.run_(103, sha=SHA_B), self.run_(102)])[0], 103)
 
+    def test_a_dispatch_with_force_or_rollback_is_never_superseded(self):
+        """The owner dispatched force (repair a broken publish) or rollback; a push or the schedule lands on that commit
+        or a later one before this run's variants job finishes. The newer run carries neither: it would find nothing
+        to release, or refuse the rollback. So this run is never superseded, whatever is newer."""
+        newer = [self.run_(101, "push"), self.run_(102, "schedule", SHA_B)]
+        self.assertEqual(self.decide(newer)[0], 102)
+        self.assertEqual(self.decide(newer, intent=True), (None, []))
+        self.assertEqual(self.decide([self.run_(101, "workflow_dispatch")], action="verify", intent=True)[0], None)
+
+    def test_a_verify_is_superseded_only_by_a_newer_verify(self):
+        """The listing does not show a dispatch's inputs; its title (run-name) does. A promote or refresh waits in the
+        writers' group, and a release dispatch builds in the release's groups: neither checks what this verify checks,
+        so neither supersedes it. Nor does a dispatch whose title cannot be read (a run from before run-name), or a
+        verify with force (its title is not exactly "nix-release verify")."""
+        def by(title):
+            run = self.run_(101, "workflow_dispatch", SHA_B, title="x")
+            if title is None:
+                del run["display_title"]
+            else:
+                run["display_title"] = title
+            return self.decide([run], action="verify")[0]
+        self.assertEqual(by("nix-release verify"), 101)
+        for title in ("nix-release promote", "nix-release refresh", "nix-release release", "nix-release release (force)",
+                      "nix-release verify (force)", "nix-release", "Fix the greeter", "", None, 7):
+            with self.subTest(title):
+                self.assertIsNone(by(title))
+        self.assertEqual([r.run_title_action(t) for t in ("nix-release verify", "nix-release release (rollback)",
+                                                          "nix-release promote", "nix-release verify x")],
+                         ["verify", None, "promote", None])
+
     def test_an_api_error_builds(self):
         """Fail open: a comparison that cannot be made, or a listing that cannot be read, means build."""
         self.assertEqual(self.decide([self.run_(101, sha=SHA_B)], ahead=r.Refused("HTTP 502"))[0], None)
         for bad in (None, {"message": "Bad credentials"}, "x"):
             with self.assertRaises(r.Refused):
                 r.superseding_run(bad, 100, "main", "release", SHA_A, lambda h: True)
+
+    force = rollback = ""
 
     def cmd(self, answers):
         import types
@@ -2406,7 +2443,8 @@ class Superseded(unittest.TestCase):
             with tempfile.TemporaryDirectory() as t:
                 a = types.SimpleNamespace(api="https://api.github.com", repository="o/rime-os", workflow="nix-release.yml",
                                           run_id="100", branch="main", action="release", sha=SHA_A,
-                                          out=os.path.join(t, "out"), summary=os.path.join(t, "summary"))
+                                          out=os.path.join(t, "out"), summary=os.path.join(t, "summary"),
+                                          force=self.force, rollback=self.rollback)
                 with contextlib.redirect_stdout(io.StringIO()) as so, contextlib.redirect_stderr(io.StringIO()):
                     self.assertEqual(r.cmd_superseded(a), 0)
                 summary = open(a.summary).read() if os.path.exists(a.summary) else ""
@@ -2425,6 +2463,18 @@ class Superseded(unittest.TestCase):
         self.assertEqual(out, "superseded=true\nsuperseded_by=101\n")
         self.assertIn("### Superseded by run 101", summary)
         self.assertIn("::notice title=superseded::superseded by run 101", so)
+
+    def test_the_command_reads_this_runs_force_and_rollback(self):
+        def answers(url):
+            if "/runs?" in url:
+                return {"workflow_runs": [self.run_(101, sha=SHA_B)]}
+            return {"status": "ahead"}
+        for force, rollback, want in (("", "", "superseded=true\nsuperseded_by=101\n"),
+                                      ("true", "", "superseded=false\n"), ("", "true", "superseded=false\n"),
+                                      ("false", "false", "superseded=true\nsuperseded_by=101\n")):
+            with self.subTest(force=force, rollback=rollback):
+                self.force, self.rollback = force, rollback
+                self.assertEqual(self.cmd(answers)[0], want)
 
     def test_the_command_fails_open(self):
         for err in (r.Refused("HTTP 403"), ValueError("not JSON")):

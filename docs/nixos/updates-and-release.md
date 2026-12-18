@@ -701,16 +701,22 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   is not always the newer commit (two merges a minute apart and runner pickup jitter; a push just after the 02:23
   schedule, whose variants job runs one more step). So the variants job's last step, `rime-nix-release superseded`
   (run from the checkout with the runner's python3, no Nix build), lists this workflow's runs and stops this run when
-  a NEWER one (a higher run ID; a re-run keeps its ID) that is not finished, of the same branch, and of an event that
-  builds for the same action (a push or the schedule for a release; a dispatch for a verify, since the listing does
-  not show a dispatch's action, a dispatch never supersedes a release) is on this commit or one that descends from it
-  (the compare API). Every job in a cancel-in-progress group needs the variants job and carries
-  `needs.variants.outputs.superseded != 'true'`, so a superseded run's build jobs never enter a group: the run ends
-  green with a "Superseded by run N" summary and a notice, and the newer run builds. It fails open: an API error is a
-  warning and the run builds (and may then cancel by arrival, as before). A run created after another's check has
-  run reaches every group after it, so it cancels the older run's jobs, which is the right way round. If the newer
-  run then fails, the older commit is not released by the superseded run; the next push or the schedule releases.
-  `check_workflow.superseded_gate` holds the step's place and every job's term; the decision is unit-tested.
+  a NEWER one (a higher run ID; a re-run keeps its ID) that is not finished, of the same branch, and that builds for
+  the same action is on this commit or one that descends from it (the compare API). For a release, that is a push or
+  the schedule, never a dispatch. For a verify, it is a dispatch titled exactly "nix-release verify": the runs listing
+  does not show a dispatch's inputs, so the workflow's `run-name` gives every run the title "nix-release <action>",
+  with " (force)" or " (rollback)" when those are set, and a promote, refresh, release dispatch or untitled run never
+  supersedes a verify. A dispatch with `force` or `rollback` is never superseded at all: no newer run carries that
+  intent (a push after it would find nothing to release, or refuse the rollback). Every job in a cancel-in-progress
+  group needs the variants job and carries `needs.variants.outputs.superseded != 'true'`, so a superseded run's build
+  jobs never enter a group: the run ends green with a "Superseded by run N" summary and a notice, and the newer run
+  builds. It fails open: an API error, or a check that takes over 2 minutes (`timeout 120`), is a warning and the run
+  builds (and may then cancel by arrival, as before). A newer run created only after an older run's check is not
+  seen; the older run builds, and its jobs normally reach each group first and are cancelled by the newer run's. If
+  the newer run fails, the older commit is not released by the superseded run; the next push or the schedule
+  releases. Re-running only the failed jobs of a run keeps its variants job's answer from the first attempt.
+  `check_workflow.superseded_gate` and `run_name_problems` hold the step, every job's term and the titles; the
+  decision is unit-tested.
 - **An older run never offers after a newer one.** The writer group runs publishes one at a time, but an older run
   can still reach publish after a newer one (its legs finished first). publish decides the release ID, `previous`
   and the deltas' binding against the channel document it reads when it starts; `offer` reads and verifies the live document
