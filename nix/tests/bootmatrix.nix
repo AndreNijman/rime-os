@@ -15,7 +15,8 @@
 #                     configurationLimit + 1 generations (the peak of an update: the new one is copied before the
 #                     oldest is removed) at kernel-boot-budget's per-generation ceiling, the microcode files once,
 #                     Fedora's shim + GRUB and the hook's floor, plus the anti-cheat game entry of the current and
-#                     the booted generation when it is on (its files measured against the same ceiling). Mutant:
+#                     the booted generation, which is opt-in: the budget is an opted-in machine's (its files
+#                     measured against the same ceiling), the larger of the two. Mutant:
 #                     configurationLimit = 20 must not fit. A
 #                     smaller boot filesystem (a migrated machine's /boot) is the hook's prune-to-fit (boot-hook-unit).
 #   luks-boot         nix/modules/luks.nix: a LUKS2 root with a fixed UUID is opened in the systemd initrd from
@@ -55,8 +56,10 @@ let
   loaderMiB = 20;
   # The anti-cheat game entry (nix/modules/anticheat.nix) is listed for the current and the booted generation: at the
   # peak two more entries, each held to the same per-generation ceiling (boot-esp-budget measures its files).
-  gameEntries = if rimeCfg.rime.anticheat.enable then 2 else 0;
-  gameCfg = rimeCfg.specialisation.anticheat.configuration;
+  gameEntries = 2;
+  gameCfg = (self.nixosConfigurations.rime.extendModules {
+    modules = [ { rime.anticheat.enable = true; } ];
+  }).config.specialisation.anticheat.configuration;
   espBudget = limit: ''
     esp=$(sed -n 's/^NIXOS_ESP_MIB=\([0-9]*\)$/\1/p' ${../../installer/rime-install-nixos.sh})
     test -n "$esp"
@@ -145,11 +148,12 @@ in
     set -euo pipefail
     { ${espBudget rimeCfg.rime.boot.configurationLimit} } | tee $out
     echo "PASS: the shipped limit fits the fresh-install ESP" | tee -a $out
-    ${pkgs.lib.optionalString rimeCfg.rime.anticheat.enable ''
-      game=$(( $(stat -L -c %s ${gameCfg.boot.kernelPackages.kernel}/${gameCfg.system.boot.loader.kernelFile}) + $(stat -L -c %s ${gameCfg.system.build.initialRamdisk}/${gameCfg.system.boot.loader.initrdFile}) ))
-      echo "game entry: kernel + initrd $game bytes; ceiling ${toString perGenerationMiB} MiB" | tee -a $out
-      test "$game" -le $(( ${toString perGenerationMiB} * 1048576 ))
-    ''}
+    game=$(( $(stat -L -c %s ${gameCfg.boot.kernelPackages.kernel}/${gameCfg.system.boot.loader.kernelFile}) + $(stat -L -c %s ${gameCfg.system.build.initialRamdisk}/${gameCfg.system.boot.loader.initrdFile}) ))
+    echo "game entry (opt-in): kernel + initrd $game bytes; ceiling ${toString perGenerationMiB} MiB" | tee -a $out
+    test "$game" -le $(( ${toString perGenerationMiB} * 1048576 ))
+    # The figure `rime anticheat enable` checks the boot filesystem against must cover the built entry.
+    echo "catalogue boot_bytes ${toString (import ../catalogue/catalogue.nix).features.anticheat.boot_bytes}" | tee -a $out
+    test "$game" -le ${toString (import ../catalogue/catalogue.nix).features.anticheat.boot_bytes}
     echo "--- mutant: configurationLimit = 20" | tee -a $out
     if ( ${espBudget 20} ) >> $out 2>&1; then echo "MUTANT SURVIVED" | tee -a $out; exit 1; fi
     echo "mutant does not fit, as it must not" | tee -a $out

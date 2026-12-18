@@ -16,7 +16,13 @@
 #                /usr/local/bin/easyanticheat_eos. nix-ld gives that binary the FHS loader it was linked against.
 #
 # The entry is listed by rime-boot (it reads <toplevel>/rime-boot-entry) for the current and the booted generation,
-# and `sudo rime anticheat boot-once` starts it once. On by default with rime.gaming.enable and Rime's kernel.
+# and `sudo rime anticheat boot-once` starts it once. Under Secure Boot rime-boot lists it only once Universal Blue's
+# certificate is in the MOK list or db (<toplevel>/rime-boot-entry-keys): without it shim refuses this kernel.
+#
+# OFF unless a machine opts in. It is the catalogue feature `anticheat` (nix/catalogue/catalogue.nix, requires
+# gaming): `sudo rime anticheat enable` switches it on and installs the release's variant built with it
+# (nix/release/variants.nix: plain-anticheat-gaming and every desktop/virtualization combination of it). A machine
+# that has not opted in runs a variant without this module's specialisation, cert or checker.
 {
   config,
   lib,
@@ -70,12 +76,12 @@ in
   options.rime.anticheat = {
     enable = lib.mkOption {
       type = lib.types.bool;
-      default = config.rime.gaming.enable && kc.enable;
-      defaultText = lib.literalExpression "config.rime.gaming.enable && config.rime.kernel.enable";
+      default = false;
       description = ''
         The "game kernel, anti-cheat" boot entry (docs/nixos/anticheat.md). It adds Universal Blue's kernel stack
-        and the matching NVIDIA userspace to the system closure (measured in docs/nixos/anticheat.md "Size"), so it
-        follows rime.gaming.enable rather than shipping on every machine.
+        and a second NVIDIA userspace to the system closure (docs/nixos/anticheat.md "Size"), so it is off unless a
+        machine opts in: the release builds it as the catalogue feature `anticheat`, which needs rime.gaming.enable
+        and Rime's kernel.
       '';
     };
     active = lib.mkOption {

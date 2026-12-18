@@ -94,8 +94,14 @@ for name in rd["listed"]:
 
 # 2. The variants: one per set of offered features, named as rimed names them, carrying exactly their features.
 expected = sorted(inp["expectedVariants"])
-# Every subset of the offered features (D3 superseded 2026-12-14: any combination of desktops), so 2^n.
-check(len(expected) == 2 ** len(inp["offered"]), f"{len(expected)} variants expected for features {inp['offered']}")
+# Every subset of the offered features (D3 superseded 2026-12-14: any combination of desktops), less the subsets in which
+# a feature lacks one it requires (anticheat without gaming).
+from itertools import combinations as _comb
+_complete = [set(c) for k in range(len(inp["offered"]) + 1) for c in _comb(inp["offered"], k)
+             if all(r in c for f in c for r in inp["requires"].get(f, []))]
+check(len(expected) == len(_complete), f"{len(expected)} variants expected for features {inp['offered']} ({len(_complete)} complete sets)")
+check(not any("anticheat" in n.split("-") and "gaming" not in n.split("-") for n in expected),
+      "no variant carries anticheat without gaming")
 desktops = [f for f in inp["offered"] if inp["groups"].get(f) == "desktop"]
 check(any(all(d in name.split("-") for d in desktops) for name in expected) and len(desktops) >= 2,
       f"a variant carries every desktop together ({desktops})")
@@ -147,6 +153,15 @@ for k in range(1, len(ids) + 1):
             got = fl["measured"].get(name)
             want = {"unpacked": m["unpacked"] + delta, "onDisk": m["onDisk"] + -(-delta * fl["ratioPermille"] // 1000)}
             check(got == want, f"desktop floor {name} = {base} + {'+'.join(ds)}'s deltas ({got} == {want})")
+# An anti-cheat variant's floor is its twin without it plus the measured delta (floors.nix anticheatMeasured).
+for name in expected:
+    feats = name.split("-")[1:]
+    if "anticheat" not in feats:
+        continue
+    twin = "-".join(["plain"] + [f for f in feats if f != "anticheat"])
+    m, d = fl["measured"].get(twin), fl["anticheatDelta"]
+    want = m and {"unpacked": m["unpacked"] + d, "onDisk": m["onDisk"] + -(-d * fl["ratioPermille"] // 1000)}
+    check(fl["measured"].get(name) == want, f"anti-cheat floor {name} = {twin} + the measured delta ({fl['measured'].get(name)} == {want})")
 for name in expected:
     check(name in fl["measured"], f"variant {name} has a floor of its own (not floor_for's fallback)")
     check(name in fl["published"], f"variant {name} has a published floor")

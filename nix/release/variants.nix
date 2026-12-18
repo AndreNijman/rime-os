@@ -13,6 +13,8 @@
 #   plain-gnome, plain-gnome-kde, plain-cosmic-gaming-gnome-kde-virtualization, ...
 #                                  any combination of GNOME, KDE Plasma and COSMIC on top (D3, superseded 2026-12-14:
 #                                  every subset of the offered features, 2^5 = 32 variants)
+#   plain-anticheat-gaming, ...    the anti-cheat game kernel entry (opt-in, docs/nixos/anticheat.md). It `requires`
+#                                  gaming, so only the 16 sets with gaming get it: 48 variants in all
 #
 # checks.release-plan fails when an offered feature set has no variant here, or a variant's system does not carry
 # exactly its features. The shipped profile (nix/hosts/profile.nix) turns gaming ON for rime-vm and the test
@@ -31,8 +33,11 @@ let
   features = lib.sort (a: b: a < b) (lib.attrNames (lib.filterAttrs (_: f: f.offered) catalogue.features));
   base = "plain";
 
-  # Every subset of the offered features, each sorted: any combination of desktops beside gaming and virtualization.
-  subsets = lib.foldr (f: acc: acc ++ map (s: [ f ] ++ s) acc) [ [ ] ] features;
+  # Every subset of the offered features, each sorted: any combination of desktops beside gaming and virtualization,
+  # less the sets where a feature lacks a feature it `requires` (anticheat without gaming: 2^6 = 64 sets, 48 built).
+  requires = f: catalogue.features.${f}.requires or [ ];
+  complete = set: lib.all (f: lib.all (r: lib.elem r set) (requires f)) set;
+  subsets = lib.filter complete (lib.foldr (f: acc: acc ++ map (s: [ f ] ++ s) acc) [ [ ] ] features);
   desktops = lib.attrNames (import ../desktops);
   name = set: lib.concatStringsSep "-" ([ base ] ++ lib.sort (a: b: a < b) set);
 
@@ -42,6 +47,7 @@ let
         {
           rime.gaming.enable = lib.mkForce (lib.elem "gaming" set);
           rime.virtualization.enable = lib.mkForce (lib.elem "virtualization" set);
+          rime.anticheat.enable = lib.mkForce (lib.elem "anticheat" set);
           rime.desktops = lib.genAttrs desktops (d: { enable = lib.mkForce (lib.elem d set); });
           # The toplevel says which variant it is (nixos-system-rime-plain-gaming-...); the generic system sets no
           # host name, which would name every variant "unnamed".

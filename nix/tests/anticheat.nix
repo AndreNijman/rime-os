@@ -36,7 +36,10 @@ let
   ac = pkgs.rime.rime-anticheat;
   inherit (ac) pin;
   rel = pin.kernelRelease;
-  shipped = self.nixosConfigurations.rime.config;
+  # The generic system as a machine that opted in (`sudo rime anticheat enable`, the release's *-anticheat-* variants).
+  shipped = (self.nixosConfigurations.rime.extendModules {
+    modules = [ { rime.anticheat.enable = true; } ];
+  }).config;
   game = shipped.specialisation.anticheat.configuration;
 
   artifacts =
