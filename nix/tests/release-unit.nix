@@ -466,10 +466,15 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
     "      !cancelled() && needs.changes.result == 'success' && needs.variants.result == 'success'
       && needs.base.result" "      always() && needs.changes.result == 'success' && needs.variants.result == 'success'
       && needs.base.result"
-  # nothing to release (rime-nix-release unchanged): only a release's legs stop, and only on the answer true
+  # nothing to release (rime-nix-release unchanged): only a release's legs stop, and only on the answer true of a job
+  # that SUCCEEDED (check_workflow.unchanged_gate evaluates the legs' whole if:)
   wmutant "the legs built when there is nothing to release" \
-    "      && (needs.unchanged.outputs.unchanged != 'true' || needs.changes.outputs.action != 'release')
+    "      && (needs.unchanged.result != 'success' || needs.unchanged.outputs.unchanged != 'true' || needs.changes.outputs.action != 'release')
 " ""
+  wmutant "a failed nothing-to-release check stops the release" \
+    "&& (needs.unchanged.result != 'success' || needs.unchanged" "&& needs.unchanged.result == 'success' && (needs.unchanged"
+  wmutant "a cancelled nothing-to-release check stops the release" \
+    "(needs.unchanged.result != 'success' ||" "(needs.unchanged.result == 'failure' ||"
   wmutant "a release skipped whenever the check could not answer" \
     "needs.unchanged.outputs.unchanged != 'true' ||" "needs.unchanged.outputs.unchanged == 'false' ||"
   wmutant "nothing to release with an older run still in flight" \
@@ -477,8 +482,8 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
   wmutant "a failed listing taken as no run in flight" \
     "--jq '.workflow_runs[] | {id, status}' || exit 1" "--jq '.workflow_runs[] | {id, status}'"
   wmutant "a verify that skips the legs" \
-    "      && (needs.unchanged.outputs.unchanged != 'true' || needs.changes.outputs.action != 'release')" \
-    "      && needs.unchanged.outputs.unchanged != 'true'"
+    "needs.unchanged.outputs.unchanged != 'true' || needs.changes.outputs.action != 'release')" \
+    "needs.unchanged.outputs.unchanged != 'true')"
   wmutant "publish without enough disk only warns" '            echo "::error::only ''${avail} GB free in $RUNNER_TEMP; publishing the release artifact needs 8 GB"
             exit 1' '            echo "::warning::only ''${avail} GB free in $RUNNER_TEMP; publishing the release artifact needs 8 GB"'
   wmutant "the rollback override written in" '          if [ "$ROLLBACK" = true ]; then rb=(--allow-older-source); fi' '          rb=(--allow-older-source)'

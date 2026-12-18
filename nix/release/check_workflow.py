@@ -32,6 +32,9 @@ Refuses, for every workflow given:
     (job_concurrency_problems): every job in the nix-release environment in ONE writer group (the payload in its
     own), never cancelled, queue: max (GitHub's default queue cancels a waiting job for the next); every build job in
     a cancel-in-progress group of its own action, ref, job and matrix key, with !cancelled() and never always();
+  - for nix-release.yml, variant legs that a nothing-to-release job stops other than by its SUCCESSFUL answer 'true'
+    on a release (unchanged_gate, the legs' if: evaluated for every result, answer and action: a failed, cancelled or
+    skipped check releases);
   - for nix-release.yml, a release that leaves the class 2 catalogue out: no `closure --catalogue-out`, no build of
     .#rime-release-catalogue, or no run of checks.release-plan;
   - for nix-release.yml, a variant matrix that is not exactly the flake's variant set: a matrix other than
@@ -97,14 +100,17 @@ RELEASE_CHECKS = ("release-unit", "release-plan", "rimed-cargo-test")
 
 
 MAIN_ONLY = "github.ref == 'refs/heads/main'"
+# gh_expr evaluates these job-status functions from the context ("cancelled()": False, ...).
+STATUS_FUNCTIONS = ("always", "cancelled", "success", "failure")
 
 _EXPR_TOKEN = re.compile(r"\s*(?:('(?:[^']|'')*')|(&&|\|\||==|!=|!|\(|\)|,)|([A-Za-z_][A-Za-z0-9_.-]*))")
 
 
 def gh_expr(text, ctx):
     """The value of a GitHub expression (`${{ ... }}`, or a plain value) under `ctx` ({"github.ref": ..., ...}). The
-    subset the workflow's concurrency uses: string literals, context names, == != (case-insensitive, as GitHub
-    compares strings), ! && || with GitHub's short-circuit values, parentheses and format(). Anything else raises."""
+    subset the workflow's concurrency and if: conditions use: string literals, context names, == != (case-insensitive,
+    as GitHub compares strings), ! && || with GitHub's short-circuit values, parentheses, format() and the status
+    functions (their values from ctx, e.g. ctx["cancelled()"]). Anything else raises."""
     if not isinstance(text, str):
         return text
     m = re.fullmatch(r"\s*\$\{\{(.*)\}\}\s*", text, re.S)
@@ -156,6 +162,12 @@ def gh_expr(text, ctx):
             if v in ("true", "false"):
                 return v == "true"
             if peek() == ("op", "("):
+                if v in STATUS_FUNCTIONS:
+                    take()
+                    take("op", ")")
+                    if f"{v}()" not in ctx:
+                        raise ValueError(f"unknown context {v}()")
+                    return ctx[f"{v}()"]
                 if v != "format":
                     raise ValueError(f"unsupported function {v}")
                 take()
@@ -567,13 +579,14 @@ def _result_ok(term, d):
             and any(re.fullmatch(rf"needs\.{re.escape(d)}\.result\s*==\s*'success'", a) for a in alts))
 
 
-def skip_safe(jobs):
+def skip_safe(jobs, advisory=()):
     """GitHub gives an if: without a status function an implicit success(), which is false when ANY upstream job was
     skipped, even one a job only reaches through another. kernel-sign is optional (skipped with no signing host), so
     publish and payload were skipped after a green build on the first main release (2026-11-06). A job downstream of
     a job that can be skipped must be a conjunction with a top-level always() or !cancelled() term and, for each job
     it needs, a top-level term requiring that job's result to be success (parsed terms, not substrings: a quoted
-    'always()' or a needs.<job>.outputs reference does not count)."""
+    'always()' or a needs.<job>.outputs reference does not count). Except an `advisory` job (the nothing-to-release
+    check): its failure must NOT stop the jobs that need it, and matrix_shape evaluates their condition instead."""
     def deps(j):
         n = (jobs.get(j) or {}).get("needs") or []
         return [n] if isinstance(n, str) else list(n)
@@ -593,6 +606,8 @@ def skip_safe(jobs):
             bad.append(f"job {name}: downstream of a job that can be skipped, its if: needs a top-level always() "
                        "or !cancelled() term")
         for d in deps(name):
+            if d in advisory:
+                continue
             if not any(_result_ok(t, d) for t in terms):
                 bad.append(f"job {name}: with always() its if: must require needs.{d}.result == 'success'")
     return bad
@@ -681,6 +696,53 @@ def release_checks(jobs):
     return bad
 
 
+def unchanged_jobs(jobs):
+    """The jobs that run `rime-nix-release unchanged` (nothing to release)."""
+    return [n for n, j in jobs.items()
+            if any(re.search(r'rime-nix-release"? unchanged\b', ln)
+                   for st in (j.get("steps") or []) for ln in _logical_lines(str(st.get("run", ""))))]
+
+
+UNCHANGED_RESULTS = ("success", "failure", "cancelled", "skipped")
+
+
+def unchanged_gate(job, u):
+    """Problems with a leg's if: against the nothing-to-release job `u`: evaluated (gh_expr) with every other job
+    succeeded, on main, a push, not superseded, not released, for each result of `u` x its answer x the action, the
+    leg must run unless `u` succeeded, answered 'true' and the action is release. A cancelled run is not asked."""
+    cond = str(job.get("if", "")).strip()
+    if not cond:
+        return [f"its if: must stop the legs only on {u}'s successful answer 'true' (it has no if:)"]
+    names = set(re.findall(r"[A-Za-z_][A-Za-z0-9_.-]*", re.sub(r"'(?:[^']|'')*'", "", cond)))
+    ctx = {"github.ref": "refs/heads/main", "github.event_name": "push", "github.repository": "o/r",
+           "github.event.pull_request.head.repo.full_name": "o/r", "cancelled()": False, "always()": True,
+           "success()": True, "failure()": False}
+    for n in _needs(job):
+        ctx[f"needs.{n}.result"] = "success"
+    ctx.update({"needs.changes.outputs.build": "full", "needs.variants.outputs.released": "false",
+                "needs.variants.outputs.superseded": "false"})
+    for name in names:
+        m = re.fullmatch(r"needs\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z0-9_-]+)", name)
+        if m and name not in ctx:
+            ctx[name] = ""
+    bad = []
+    for result in UNCHANGED_RESULTS:
+        for answer in ("true", "false", ""):
+            for action in ("release", "verify"):
+                c = dict(ctx, **{f"needs.{u}.result": result, f"needs.{u}.outputs.unchanged": answer,
+                                 "needs.changes.outputs.action": action})
+                try:
+                    runs = _truthy(gh_expr("${{ " + cond + " }}", c))
+                except ValueError as e:
+                    return [f"its if: cannot be evaluated ({e})"]
+                want = not (result == "success" and answer == "true" and action == "release")
+                if runs != want:
+                    bad.append(f"with {u} {result}, answer {answer!r}, action {action}, the leg "
+                               f"{'runs' if runs else 'is skipped'}; it must {'run' if want else 'be skipped'} (a "
+                               f"release stops only on {u}'s successful answer 'true')")
+    return bad
+
+
 def matrix_shape(text, jobs):
     """The release is every variant of the flake or nothing (docs/nixos/updates-and-release.md §7): one leg per name the
     flake lists, all of them run to the end, and publish only after a job that needs every leg merged them and ran
@@ -717,19 +779,18 @@ def matrix_shape(text, jobs):
         if any(re.search(r'rime-nix-release"? publish\b', ln) for ln in _logical_lines(r)):
             if not any(c in _needs(jobs[n]) for c in checked):
                 bad.append(f"job {n}: publishes without needing the job that merged and checked every variant")
-    # Nothing to release (rime-nix-release unchanged): the legs stop only on the answer `true` of a release run. The
-    # answer is false on any error and empty when the job did not run, so the one term allowed is `!= 'true'`: a
-    # `== 'false'` would skip the release whenever the check could not answer, and a verify must build every leg.
-    unch = [n for n, r in runs.items() if any(re.search(r'rime-nix-release"? unchanged\b', ln) for ln in _logical_lines(r))]
+    # Nothing to release (rime-nix-release unchanged): the legs stop ONLY when that job SUCCEEDED and answered `true`
+    # on a release run. Its answer is false on any error, but the job itself can fail (the Nix install, a build, its
+    # time limit, a crash before it writes the answer), be cancelled or be skipped: each of those must release. So the
+    # legs' whole if: is evaluated (unchanged_gate), for every result x answer x action, with every other term true.
+    unch = unchanged_jobs(jobs)
     if len(unch) > 1:
         bad.append(f"one job may run `rime-nix-release unchanged`, not {len(unch)}")
     for u in unch[:1]:
-        term = f"(needs.{u}.outputs.unchanged != 'true' || needs.changes.outputs.action != 'release')"
         for n in legs:
-            e = _bare(jobs[n].get("if", ""))
-            terms = [_bare(t) for t in _top_level(e, "&&")] if e and _balanced(e) and len(_top_level(e, "||")) == 1 else []
-            if u not in _needs(jobs[n]) or _bare(term) not in [re.sub(r"\s+", " ", t) for t in terms]:
-                bad.append(f"job {n}: must need {u} and carry the top-level term {term}")
+            if u not in _needs(jobs[n]):
+                bad.append(f"job {n}: must need {u}")
+            bad += [f"job {n}: {b}" for b in unchanged_gate(jobs[n], u)]
     # ... and it is told which older runs on main are still in flight, from a listing that fails as a whole.
     for u in unch:
         r = runs[u]
@@ -739,10 +800,8 @@ def matrix_shape(text, jobs):
     for n, j in jobs.items():
         cond = re.sub(r"\s+", " ", str(j.get("if", "")))
         for u in unch:
-            uses = cond.count(f"needs.{u}.outputs.unchanged")
-            if uses and (n not in legs or uses != 1
-                         or f"(needs.{u}.outputs.unchanged != 'true' || needs.changes.outputs.action != 'release')" not in cond):
-                bad.append(f"job {n}: needs.{u}.outputs.unchanged may only stop the legs, as != 'true' on a release")
+            if cond.count(f"needs.{u}.outputs.unchanged") and n not in legs:
+                bad.append(f"job {n}: needs.{u}.outputs.unchanged may only stop the legs")
     # The schedule's early exit: only a scheduled run may stop before building, and the job that builds what the
     # variants share must wait for the answer and stop on it (otherwise the daily run builds every leg again).
     early = [(n, st) for n, j in jobs.items() for st in (j.get("steps") or [])
@@ -829,7 +888,7 @@ def check(path):
             bad.append("the build step must build .#rime-release-catalogue (an out-link, not a dry run)")
         if not any("checks.x86_64-linux.release-plan" in r for r in runs):
             bad.append("the build step must run checks.x86_64-linux.release-plan")
-        bad += skip_safe(wf.get("jobs") or {})
+        bad += skip_safe(wf.get("jobs") or {}, advisory=unchanged_jobs(wf.get("jobs") or {}))
         bad += matrix_shape(text, wf.get("jobs") or {})
         bad += release_checks(wf.get("jobs") or {})
     for name, job in (wf.get("jobs") or {}).items():
