@@ -69,10 +69,16 @@ typically trusted for kernel module signature verification regardless of whether
 or not, EAC Linux v2 requires that they are all well-known."
 
 A Rime machine today has Rime's own kernel key enrolled as a MOK (that is how the default entry's kernel boots under
-Secure Boot). That key is not on Epic's list, so **on a machine set up the usual way the game entry boots and passes
-every other requirement, and `rime anticheat check` fails the MOK line.** The OVMF cases above show the way out that
-keeps both entries booting: Rime's key in the firmware's db (test-dbub: the default kernel still boots), Universal
-Blue's certificate as the only non-Fedora MOK (ub-dbub: the game kernel boots).
+Secure Boot), and not Universal Blue's. So, with Secure Boot on:
+
+- **As a machine is set up today, the game entry does not start**: shim refuses Universal Blue's kernel (case ub-db
+  above). The entry is in the menu all the same, and `rime anticheat boot-once` refuses, writing nothing, until
+  Universal Blue's certificate is in the MOK list or db.
+- After step 2 below (Universal Blue's certificate enrolled, Rime's still a MOK), the game entry starts and
+  `rime anticheat check` fails the MOK line only: Rime's key is not on Epic's list (case ub-mokrime).
+- After step 3 (Rime's key moved to db), both entries start and the MOK line passes (cases test-dbub and ub-dbub).
+
+With Secure Boot off the game entry starts on any machine, and the check fails the Secure Boot line.
 
 Nothing in Rime enrols, deletes or moves a key. These are the steps, each started by the person at the machine:
 
@@ -135,7 +141,8 @@ if any other requested module is.
   `EFI/rime/boot.env` on the ESP GRUB was loaded from; GRUB clears the variable and only then picks the entry, so
   the restart after that is the default entry again even if the game kernel never came up. No EFI variable is
   written. It refuses, writing nothing, when the menu does not list the entry (for example when `/boot` had no room
-  for it). `sudo rime anticheat cancel` withdraws it.
+  for it), and, under Secure Boot, when Universal Blue's certificate is neither a MOK nor in db (shim would refuse
+  the kernel). `sudo rime anticheat cancel` withdraws it.
 - `rime anticheat check` (or `--json`) reports each requirement as PASS or FAIL. Run it with sudo for the TPM event
   log. Its MOK line matches each enrolled certificate's subject against the organisation names on Epic's list; Epic
   does not publish how its own matching works.
