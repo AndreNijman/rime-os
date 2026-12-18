@@ -8,6 +8,7 @@ import base64
 import copy
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -2211,9 +2212,11 @@ class HttpRetry(unittest.TestCase):
         class Resp:
             def __init__(self, code):
                 self.status = code
+                self.left = b"body"
 
-            def read(self):
-                return b"body"
+            def read(self, n=-1):
+                out, self.left = self.left, b""
+                return out
 
             def __enter__(self):
                 return self
@@ -2226,11 +2229,14 @@ class HttpRetry(unittest.TestCase):
             a = answers.pop(0)
             if isinstance(a, Exception):
                 raise a
+            if isinstance(a, tuple):  # (code, headers, body)
+                raise urllib.error.HTTPError("u", a[0], "x", a[1], io.BytesIO(a[2]))
             if a >= 400:
                 raise urllib.error.HTTPError("u", a, "x", {}, None)
             return Resp(a)
         saved = (urllib.request.urlopen, r.time.sleep)
-        urllib.request.urlopen, r.time.sleep = urlopen, lambda s: None
+        urllib.request.urlopen, r.time.sleep = urlopen, lambda s: self.slept.append(s)
+        self.slept = []
         try:
             return fn(), len(seen)
         finally:
@@ -2246,6 +2252,27 @@ class HttpRetry(unittest.TestCase):
     def test_an_answer_is_not_asked_again(self):
         self.assertEqual(self.run_with([404], lambda: r.http_status("https://x/y")), (404, 1))
         self.assertEqual(self.run_with([403], lambda: r.http_get("https://x/y")), (None, 1))
+
+    def test_a_github_rate_limit_403_is_waited_out_a_bounded_number_of_times(self):
+        """A NAR URL is a github.com release asset: a secondary rate limit answers 403 (Retry-After, or a body naming
+        it). That 403 is asked again after the wait it names (at most HTTP_RATE_WAIT s); a plain 403 is an answer."""
+        limited = (403, {"Retry-After": "7"}, b"")
+        self.assertEqual(self.run_with([limited, 200], lambda: r.http_status("https://x/y")), (200, 2))
+        self.assertEqual(self.slept, [7])
+        self.assertEqual(self.run_with([(403, {}, b"You have exceeded a secondary rate limit"), 200],
+                                       lambda: r.http_get("https://x/y")), (b"body", 2))
+        self.assertEqual(self.run_with([(403, {"Retry-After": "86400"}, b""), 200],
+                                       lambda: r.http_status("https://x/y")), (200, 2))
+        self.assertEqual(self.slept, [r.HTTP_RATE_WAIT])
+        self.assertEqual(self.run_with([(403, {}, b"Resource not accessible")], lambda: r.http_status("https://x/y")),
+                         (403, 1))
+        self.assertEqual(self.run_with([limited] * r.HTTP_TRIES, lambda: r.http_status("https://x/y")),
+                         (403, r.HTTP_TRIES))
+        with tempfile.TemporaryDirectory() as t:
+            dest = os.path.join(t, "nar")
+            self.assertEqual(self.run_with([limited, 200], lambda: r.http_download("https://x/y", dest))[1], 2)
+            with self.assertRaisesRegex(r.Refused, "HTTP 403"):
+                self.run_with([(403, {}, b"no")], lambda: r.http_download("https://x/y", dest))
 
     def test_the_tries_are_bounded(self):
         import urllib.error

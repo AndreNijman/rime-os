@@ -190,7 +190,15 @@ open(os.environ["OUT"], "w").write(s.replace(os.environ["OLD"], os.environ["NEW"
     'list(NIX + ["store", "verify", "--no-contents", "--store", url, "--sigs-needed", "1",'
   # transient HTTP failures of the public checks (one timed-out HEAD failed the 2026-12-14 release on main)
   mutant "a timed-out request fails the release" 'HTTP_TRIES = 5' 'HTTP_TRIES = 1'
-  mutant "a 404 is asked again" 'if (e.code == 429 or 500 <= e.code <= 599) and n < HTTP_TRIES:' 'if n < HTTP_TRIES:'
+  mutant "a 404 is asked again" '    if e.code == 429 or 500 <= e.code <= 599:' '    if True:'
+  # a 403 is asked again only when it is GitHub's rate limit, after the wait it names (capped), a bounded number of times
+  mutant "every 403 asked again" \
+    '        return None if wait is None else min(wait, HTTP_RATE_WAIT)' '        return min(wait or 1, HTTP_RATE_WAIT)'
+  mutant "a rate-limit wait without a cap" \
+    '        return None if wait is None else min(wait, HTTP_RATE_WAIT)' '        return wait'
+  mutant "a rate-limited 403 is not asked again" '    if e.code == 403:' '    if False:'
+  mutant "a rate-limited 403 fails a delta base's download at once" \
+    '            if wait is None or n == HTTP_TRIES:' '            if True:'
   mutant "the HTTP retries are unbounded" '            if n == HTTP_TRIES:
                 raise Refused(f"{url}: {why} (asked {HTTP_TRIES} times)")' '            if False:
                 pass'

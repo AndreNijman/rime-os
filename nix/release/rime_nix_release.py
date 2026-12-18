@@ -576,8 +576,26 @@ def s3_request(method, cache, key, body, content_type, now=None, env=None):
 # before the next (seconds, doubled each time). Only what says nothing about the content is asked again: a connection
 # that failed or timed out, and HTTP 429 or 5xx. Any other answer is returned as it is, for the caller to judge. The
 # 2026-12-14 release on main failed on one HEAD that timed out (run 49260004368): a publish makes one per NAR.
+# A 403 is asked again only when it is GitHub's rate limit (rate_limit_wait: Retry-After, x-ratelimit-remaining: 0,
+# or a body naming the secondary rate limit), after the wait it names, at most HTTP_RATE_WAIT seconds, within the same
+# HTTP_TRIES; any other 403 is an answer. The NAR URLs are github.com release-asset URLs, asked six at a time.
 HTTP_TRIES = 5
 HTTP_WAIT = 5
+HTTP_RATE_WAIT = 300
+
+
+def http_retry_wait(e, n):
+    """Seconds to wait before asking again after HTTPError `e` on try n (from 1), or None: an answer, not retried."""
+    if e.code == 429 or 500 <= e.code <= 599:
+        return HTTP_WAIT * 2 ** (n - 1)
+    if e.code == 403:
+        try:
+            body = e.read() or b""
+        except Exception:  # noqa: BLE001 - a body that cannot be read names no rate limit; the headers still may
+            body = b""
+        wait = rate_limit_wait(403, dict(e.headers or {}), body, n - 1)
+        return None if wait is None else min(wait, HTTP_RATE_WAIT)
+    return None
 
 
 def http_request(req, read=True, timeout=60):
@@ -587,11 +605,13 @@ def http_request(req, read=True, timeout=60):
     import urllib.error
     url = req if isinstance(req, str) else req.full_url
     for n in range(1, HTTP_TRIES + 1):
+        wait = HTTP_WAIT * 2 ** (n - 1)
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 return r.status, (r.read() if read else None)
         except urllib.error.HTTPError as e:
-            if (e.code == 429 or 500 <= e.code <= 599) and n < HTTP_TRIES:
+            wait = http_retry_wait(e, n)
+            if wait is not None and n < HTTP_TRIES:
                 why = f"HTTP {e.code}"
             else:
                 return e.code, None
@@ -599,8 +619,8 @@ def http_request(req, read=True, timeout=60):
             why = str(getattr(e, "reason", e)) or type(e).__name__
             if n == HTTP_TRIES:
                 raise Refused(f"{url}: {why} (asked {HTTP_TRIES} times)")
-        log(f"http: {url}: {why}; asking again in {HTTP_WAIT * 2 ** (n - 1)} s (try {n + 1} of {HTTP_TRIES})")
-        time.sleep(HTTP_WAIT * 2 ** (n - 1))
+        log(f"http: {url}: {why}; asking again in {wait} s (try {n + 1} of {HTTP_TRIES})")
+        time.sleep(wait)
     raise Refused(f"{url}: no answer")
 
 
@@ -1667,20 +1687,22 @@ def http_download(url, dest):
     import urllib.error
     import urllib.request
     for n in range(1, HTTP_TRIES + 1):
+        wait = HTTP_WAIT * 2 ** (n - 1)
         try:
             with urllib.request.urlopen(url, timeout=300) as r, open(dest, "wb") as f:
                 shutil.copyfileobj(r, f, 1 << 20)
             return
         except urllib.error.HTTPError as e:
-            if not (e.code == 429 or 500 <= e.code <= 599) or n == HTTP_TRIES:
+            wait = http_retry_wait(e, n)
+            if wait is None or n == HTTP_TRIES:
                 raise Refused(f"{url}: HTTP {e.code}")
             why = f"HTTP {e.code}"
         except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as e:
             why = str(getattr(e, "reason", e)) or type(e).__name__
             if n == HTTP_TRIES:
                 raise Refused(f"{url}: {why} (asked {HTTP_TRIES} times)")
-        log(f"http: {url}: {why}; asking again in {HTTP_WAIT * 2 ** (n - 1)} s (try {n + 1} of {HTTP_TRIES})")
-        time.sleep(HTTP_WAIT * 2 ** (n - 1))
+        log(f"http: {url}: {why}; asking again in {wait} s (try {n + 1} of {HTTP_TRIES})")
+        time.sleep(wait)
 
 
 NAR_DECOMPRESS = {"zstd": ["zstd", "-q", "-d", "-c"], "xz": ["xz", "-q", "-d", "-c"]}
