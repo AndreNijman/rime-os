@@ -262,22 +262,60 @@ is "…every layer goes up with core's descriptor, byte for byte (layer 80: 4348
 is "the work directory is cleaned up after failures too" "$(find "$W/work" -mindepth 1 | wc -l)" 0
 
 echo "── wired into build-image.yml ──"
-# Each push names the image its gate compares against, so the gate's
-# reference blobs are the ones the push keeps.
-WF="${WORKFLOW:-.github/workflows/build-image.yml}"   # WORKFLOW=<file> checks another revision
-python3 - "$WF" > "$W/wiring" <<'PY'
+# The two push steps, executed: `sudo` runs the command as is, and a stub
+# files/scripts/push-image (in a scratch checkout) records its arguments.
+WF="$(realpath "${WORKFLOW:-.github/workflows/build-image.yml}")"   # WORKFLOW=<file> checks another revision
+python3 - "$WF" "$W" <<'PY' || { echo "FATAL: could not extract the push steps"; exit 1; }
 import re, sys
-text = open(sys.argv[1], encoding="utf-8").read()
-calls = re.findall(r"sudo files/scripts/push-image ((?:[^\n]*\\\n)*[^\n]*)", text)
-for c in calls:
-    args = re.findall(r'"[^"]*"|\S+', c.replace("\\\n", " "))
-    args = [a for a in args if a != "\\"]
-    print(args[0], args[4] if len(args) > 4 else "NONE", sep="\t")
+wf, w = sys.argv[1:]
+lines = open(wf, encoding="utf-8").read().splitlines()
+for key, name in (("base", "Push base + capture digest"), ("image", "Push the image + capture digest")):
+    starts = [i for i, l in enumerate(lines) if l == "      - name: " + name]
+    if len(starts) != 1:
+        sys.exit(f"{name}: {len(starts)} matches")
+    i = starts[0] + 1; env = ""; body = []; mode = None
+    while i < len(lines) and not re.match(r"^      - name:|^  \S", lines[i]):
+        l = lines[i]; i += 1
+        if l.startswith("        run: |"):
+            mode = "run"; continue
+        m = re.match(r"^          ALLOW_LAYER_DIGEST_CHANGE: (.*)$", l)
+        if m and mode is None:
+            env = m.group(1)
+        if mode == "run":
+            if l.strip() and not l.startswith("          "):
+                break
+            body.append(l[10:])
+    run = "\n".join(body) + "\n"
+    run = run.replace("${{ github.sha }}", "0123abc").replace(
+        "${{ steps.core.outputs.digest }}", "sha256:" + "c" * 64).replace("/tmp/", w + "/tmp/")
+    if "${{" in run:
+        sys.exit(f"{name}: an expression this test does not resolve")
+    open(f"{w}/{key}.allow", "w").write(env)
+    open(f"{w}/{key}.step", "w").write(run)
 PY
-is "base pushes against the core it was built FROM, by digest" \
-    "$(grep -F '"$IMAGE:$TAG_BASE-${{ github.sha }}"' "$W/wiring" | cut -f2)" '"$IMAGE@${{ steps.core.outputs.digest }}"'
-is "the image pushes against the published :rime its gate reads" \
-    "$(grep -F '"$IMAGE:rime-${{ github.sha }}"' "$W/wiring" | cut -f2)" '"$IMAGE:rime"'
+mkdir -p "$W/step/files/scripts" "$W/tmp" "$W/stepbin"
+printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "$ARGS"; echo "sha256:%s" > "$3"\n' "$(printf 'd%.0s' {1..64})" > "$W/step/files/scripts/push-image"
+printf '#!/bin/sh\nexec "$@"\n' > "$W/stepbin/sudo"
+printf '#!/bin/sh\ncat >/dev/null; exit 0\n' > "$W/stepbin/podman"
+printf '#!/bin/sh\nexit 0\n' > "$W/stepbin/skopeo"
+chmod +x "$W/step/files/scripts/push-image" "$W/stepbin/"*
+step() {   # step <base|image> <allow> → the arguments push-image got, one per line
+    ( cd "$W/step" && PATH="$W/stepbin:$PATH" ARGS="$W/args" IMAGE=registry.test/r TAG_BASE=base \
+        REGISTRY=registry.test GHCR_USER=u GHCR_TOKEN=t RUNNER_TEMP="$W/tmp" GITHUB_OUTPUT="$W/tmp/out" \
+        ALLOW_LAYER_DIGEST_CHANGE="$2" bash --noprofile --norc -eo pipefail "$W/$1.step" ) > "$W/step.out" 2>&1 || echo "STEP-FAILED"
+    sed -n 5p "$W/args"; echo "args=$(wc -l < "$W/args")"
+}
+for k in base image; do
+    case "$(cat "$W/$k.allow")" in
+        *"github.event_name == 'workflow_dispatch' && inputs.allow_layer_digest_change"*) is "$k push: the opt-out is a dispatch input only" ok ok ;;
+        *) is "$k push: the opt-out is a dispatch input only" "$(cat "$W/$k.allow")" "dispatch-gated" ;;
+    esac
+done
+is "base pushes against the core it was built FROM, by digest" "$(step base false | tr '\n' ' ')" "registry.test/r@sha256:$(printf 'c%.0s' {1..64}) args=5 "
+is "the image pushes against the published :rime its gate reads" "$(step image false | tr '\n' ' ')" "registry.test/r:rime args=5 "
+is "base with allow_layer_digest_change: no published image, so nothing is swapped" "$(step base true | tr '\n' ' ')" "args=4 "
+grep -q "::warning::allow_layer_digest_change is ON: base goes up under this run's own compression" "$W/step.out"; is "…and it says so" "$?" 0
+is "the image with allow_layer_digest_change: nothing is swapped" "$(step image true | tr '\n' ' ')" "args=4 "
 
 echo
 echo "test-push-image: $pass passed, $fail failed"

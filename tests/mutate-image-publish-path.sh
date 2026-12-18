@@ -290,10 +290,27 @@ run published-any-media-type files/scripts/push-image \
     '    published.setdefault(diff_id, desc)' \
     'another media type is not swapped (a deliberate format change stays visible to the gate)' ./tests/test-push-image.sh
 run base-push-without-core "$WF" \
-    '"$IMAGE:$TAG_BASE-${{ github.sha }}" /tmp/base.digest "$auth" \
-            "$IMAGE@${{ steps.core.outputs.digest }}"' \
-    '"$IMAGE:$TAG_BASE-${{ github.sha }}" /tmp/base.digest "$auth"' \
+    '          published="$IMAGE@${{ steps.core.outputs.digest }}"' \
+    '          published=""' \
     'base pushes against the core it was built FROM, by digest' WORKFLOW= ./tests/test-push-image.sh
+# allow_layer_digest_change must stop the swap, or there is no way left to
+# replace a published blob.
+run base-swaps-under-override "$WF" \
+    '            published=""
+          fi
+          sudo files/scripts/push-image "$IMAGE:$TAG_BASE' \
+    '            true
+          fi
+          sudo files/scripts/push-image "$IMAGE:$TAG_BASE' \
+    'base with allow_layer_digest_change: no published image, so nothing is swapped' WORKFLOW= ./tests/test-push-image.sh
+run image-swaps-under-override "$WF" \
+    '            published=""
+          fi
+          sudo files/scripts/push-image "$IMAGE:rime' \
+    '            true
+          fi
+          sudo files/scripts/push-image "$IMAGE:rime' \
+    'the image with allow_layer_digest_change: nothing is swapped' WORKFLOW= ./tests/test-push-image.sh
 run duplicates-first-occurrence files/scripts/push-image \
     '    if aligned and (aligned[0], aligned[1].get("mediaType")) == key:' \
     '    if False:' \

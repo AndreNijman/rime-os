@@ -118,7 +118,7 @@ on:
         type: boolean
         default: false
       allow_layer_digest_change:
-        description: "Let the update-size gate pass when already-published content gets new compressed blobs. Only for a deliberate change of the runner's podman/zstd; every machine re-downloads those layers. Recorded in the run summary (docs/update-cost.md)."
+        description: "Upload this run's own compression of every layer instead of the blobs already published, and let the update-size gate pass the new blobs. Only to replace published blobs on purpose; every machine re-downloads those layers. Recorded in the run summary (docs/update-cost.md)."
         type: boolean
         default: false
       release_id:
@@ -1525,6 +1525,8 @@ jobs:
       # script, and repeat only the upload.
       - name: Push base + capture digest
         id: push
+        env:
+          ALLOW_LAYER_DIGEST_CHANGE: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_layer_digest_change }}
         run: |
           set -euo pipefail
           command -v skopeo >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq skopeo; }
@@ -1534,9 +1536,17 @@ jobs:
           # Core's own blobs for core's layers, whatever this run's compression
           # of them came out as: the same content once compressed to a blob 13
           # bytes shorter (main run 50345257571; push-image has the details).
+          # allow_layer_digest_change turns that off, and is the only way to
+          # replace a published blob: every layer then goes up as this run
+          # compressed it, and the gate below names each changed blob and
+          # records the override.
+          published="$IMAGE@${{ steps.core.outputs.digest }}"
+          if [ "$ALLOW_LAYER_DIGEST_CHANGE" = true ]; then
+            echo "::warning::allow_layer_digest_change is ON: base goes up under this run's own compression of every layer, not core's published blobs"
+            published=""
+          fi
           sudo files/scripts/push-image "$IMAGE:$TAG_BASE-${{ github.sha }}" \
-            "$IMAGE:$TAG_BASE-${{ github.sha }}" /tmp/base.digest "$auth" \
-            "$IMAGE@${{ steps.core.outputs.digest }}"
+            "$IMAGE:$TAG_BASE-${{ github.sha }}" /tmp/base.digest "$auth" ${published:+"$published"}
           DIGEST="$(cat /tmp/base.digest)"
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
           echo "Base digest: $DIGEST"
@@ -1573,12 +1583,15 @@ jobs:
           echo "### base over core" >> "$GITHUB_STEP_SUMMARY"
           # A failure here is overridable only by the dispatch input
           # allow_layer_digest_change, and only for exit 10: the right content
-          # under a new blob, the one thing a deliberate compressor change
-          # produces. Any other non-zero code always fails: 2 (unusable input,
-          # or the checker itself failed), 3 (core is not the ordered prefix
-          # of base), and a 1 that only a crash could produce. Exit codes are
-          # defined in files/scripts/check-layer-reuse; see "The update-size
-          # gate" in docs/update-cost.md for when the override is legitimate.
+          # under a new blob. The push above keeps published blobs, so with
+          # the same media type 10 arises only when the input is on: it also
+          # stops that swap, and every layer goes up as this run compressed
+          # it. Without the input, 10 means a media-type change, or a push
+          # that did not keep its blobs. Any other non-zero code always fails:
+          # 2 (unusable input, or the checker itself failed), 3 (core is not
+          # the ordered prefix of base), and a 1 that only a crash could
+          # produce. Exit codes are defined in files/scripts/check-layer-reuse;
+          # see "The update-size gate" in docs/update-cost.md.
           # github.actor is whoever dispatched the run; a re-run keeps its
           # inputs, override included, and is started by the triggering actor.
           who="dispatched by $GITHUB_ACTOR; attempt ${GITHUB_RUN_ATTEMPT:-1} started by ${GITHUB_TRIGGERING_ACTOR:-$GITHUB_ACTOR}"
@@ -1818,6 +1831,8 @@ jobs:
       # retry repeats the upload only.
       - name: Push the image + capture digest
         id: push
+        env:
+          ALLOW_LAYER_DIGEST_CHANGE: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_layer_digest_change }}
         run: |
           set -euo pipefail
           command -v skopeo >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq skopeo; }
@@ -1830,9 +1845,14 @@ jobs:
           # The published :rime's blobs for every layer it already published,
           # the image the gate below compares against; push-image resolves
           # the tag once and reads that image by digest.
+          # allow_layer_digest_change turns that off, as in the base push.
+          published="$IMAGE:rime"
+          if [ "$ALLOW_LAYER_DIGEST_CHANGE" = true ]; then
+            echo "::warning::allow_layer_digest_change is ON: the image goes up under this run's own compression of every layer, not :rime's published blobs"
+            published=""
+          fi
           sudo files/scripts/push-image "$IMAGE:rime-${{ github.sha }}" \
-            "$IMAGE:rime-${{ github.sha }}" /tmp/image.digest "$auth" \
-            "$IMAGE:rime"
+            "$IMAGE:rime-${{ github.sha }}" /tmp/image.digest "$auth" ${published:+"$published"}
           DIGEST="$(cat /tmp/image.digest)"
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
           echo "image digest: $DIGEST"
@@ -1851,13 +1871,17 @@ jobs:
       #
       # It fails closed. The one way past it is the dispatch input
       # allow_layer_digest_change (false by default, and false on push and
-      # schedule whatever it says): for a deliberate change of the runner's
-      # podman or zstd, whose new blobs are then a full download that has to
-      # be paid once. It covers exactly that case (exit 10 of check-layer-reuse)
-      # and nothing else: unusable input, a crash of the checker and a base
-      # that does not start with core's layers fail regardless. The override is printed as a warning and written into the
-      # run summary with who dispatched the run and who started the attempt,
-      # and a re-run that inherited it is flagged as one.
+      # schedule whatever it says). The push keeps every already-published
+      # blob, so a compressor change that keeps the media type never reaches
+      # this gate on its own. The input stops that, so the push uploads this
+      # run's own compression of every layer, and this gate then admits the
+      # new blobs (exit 10 of check-layer-reuse) and nothing else: unusable
+      # input, a crash of the checker and a base that does not start with
+      # core's layers fail regardless. Use it to replace a published blob on
+      # purpose (a defective one, or a new format). The override is printed as
+      # a warning and written into the run summary with who dispatched the run
+      # and who started the attempt, and a re-run that inherited it is
+      # flagged as one.
       - name: Published content keeps its published blobs
         if: ${{ steps.push.outputs.digest != '' }}
         env:
@@ -1887,12 +1911,15 @@ jobs:
           echo "### \`rime\` against the published \`:rime\` (\`${prev#*@}\`)" >> "$GITHUB_STEP_SUMMARY"
           # A failure here is overridable only by the dispatch input
           # allow_layer_digest_change, and only for exit 10: the right content
-          # under a new blob, the one thing a deliberate compressor change
-          # produces. Any other non-zero code always fails: 2 (unusable input,
-          # or the checker itself failed), 3 (core is not the ordered prefix
-          # of base), and a 1 that only a crash could produce. Exit codes are
-          # defined in files/scripts/check-layer-reuse; see "The update-size
-          # gate" in docs/update-cost.md for when the override is legitimate.
+          # under a new blob. The push above keeps published blobs, so with
+          # the same media type 10 arises only when the input is on: it also
+          # stops that swap, and every layer goes up as this run compressed
+          # it. Without the input, 10 means a media-type change, or a push
+          # that did not keep its blobs. Any other non-zero code always fails:
+          # 2 (unusable input, or the checker itself failed), 3 (core is not
+          # the ordered prefix of base), and a 1 that only a crash could
+          # produce. Exit codes are defined in files/scripts/check-layer-reuse;
+          # see "The update-size gate" in docs/update-cost.md.
           # github.actor is whoever dispatched the run; a re-run keeps its
           # inputs, override included, and is started by the triggering actor.
           who="dispatched by $GITHUB_ACTOR; attempt ${GITHUB_RUN_ATTEMPT:-1} started by ${GITHUB_TRIGGERING_ACTOR:-$GITHUB_ACTOR}"

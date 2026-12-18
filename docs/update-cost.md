@@ -424,35 +424,41 @@ then `build-image.yml` reads the pushed images back out of the registry, runs
 
 On consecutive main releases this holds for 120-122 of 129 layers.
 
-The gate fails closed. The one way past it is the dispatch input
-`allow_layer_digest_change`. It defaults to false and is false on every push and
-schedule. It lets through exactly one exit code of `check-layer-reuse`, 10:
-the right content under a new blob, which is the one thing a compressor change
-produces. The verdict is decided by content first. If every core layer is in
-base's prefix, in order, the result is 10 however many blobs changed, so a
-compressor change that moved all of them is still overridable. A core layer
-absent from that prefix, or out of order, is exit 3 and is never overridable:
-that base is not built on the core it names, and no compressor change can cause
-it. Exit 2 (unusable input, or any failure of the checker itself) is never
-overridable either. The checker turns every uncaught error into 2, and 10 is a
-code Python never exits with on its own, so a crash cannot pass for a
-recompressed layer. The script's docstring is where the codes are defined. The
-run prints the override as a warning and writes it into the run summary, with
-the account that dispatched the run and the one that started the attempt. A
-re-run keeps the original dispatch's inputs, so a re-run with the override still
-on is flagged on its own line.
+The gate fails closed. Because the push keeps every published blob, a change of
+compressor that keeps the media type (a new podman, containers/image or zstd on
+the runner) no longer reaches the gate: content that is already published keeps
+its blob, and only new content gets the new compressor's bytes. A change of media
+type (gzip to zstd, say) is not swapped, and the gate refuses it with exit 10.
 
-**When it is legitimate:** the runner's podman, containers/image or zstd changed
-on purpose (a new runner image, a pinned podman upgrade), and the same content
-now compresses to different bytes. The gate cannot tell that from a mistake. The
-change has to be paid for once, and the override says it was meant.
+The one way past the gate is the dispatch input `allow_layer_digest_change`. It
+defaults to false and is false on every push and schedule. When it is on, the
+push does not swap: every layer goes up as this run compressed it. The gate then
+lets through exactly one exit code of `check-layer-reuse`, 10, the right content
+under a new blob. The verdict is decided by content first. If every core layer
+is in base's prefix, in order, the result is 10 however many blobs changed. A
+core layer absent from that prefix, or out of order, is exit 3 and is never
+overridable: that base is not built on the core it names. Exit 2 (unusable
+input, or any failure of the checker itself) is never overridable either. The
+checker turns every uncaught error into 2, and 10 is a code Python never exits
+with on its own, so a crash cannot pass for a recompressed layer. The script's
+docstring is where the codes are defined. The run prints the override as a
+warning and writes it into the run summary, with the account that dispatched
+the run and the one that started the attempt. A re-run keeps the original
+dispatch's inputs, so a re-run with the override still on is flagged on its own
+line.
+
+**When it is legitimate:** a published blob has to be replaced on purpose. One
+case is a blob found to be defective (the 2026-12-18 layer above was missing the
+end of its tar-split). Another is adopting a new media type. The gate cannot tell
+a deliberate change from a mistake. The change has to be paid for once, and the
+override says it was meant.
 
 **What it costs:** every layer the gate named is a new blob. Every machine
 downloads it on its next `rime update`, which for base over core is up to the
-whole ~5 GB core, the same as a `force_core` rebuild. Releases after it reuse
-the new blobs again, as long as the new compressor is deterministic. Do not use
-the override to get a build out when the cause is unknown: find out why the
-bytes changed first.
+whole ~5 GB core, the same as a `force_core` rebuild. Later releases keep the
+new blobs, because the push reuses whatever is published. Do not use the
+override to get a build out when the cause is unknown: find out why the bytes
+changed first.
 
 ## What an update really costs: the backtest (2026-11-01)
 
