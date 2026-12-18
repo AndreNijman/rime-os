@@ -103,11 +103,28 @@ run fleet-creds-on-argv "$WF" \
 
 echo "── the update-size gate (tests/test-check-layer-reuse.sh) ──"
 run missing-layer-overridable files/scripts/check-layer-reuse \
-    '              f"a tier must inherit every layer of the tier it is built FROM")
-        rc = 3' \
-    '              f"a tier must inherit every layer of the tier it is built FROM")
-        rc = 1' \
+    '        rc = NOT_ON_PARENT' '        rc = RECOMPRESSED' \
     'base missing a core layer is refused, as not built on core (3)' CHECK= ./tests/test-check-layer-reuse.sh
+# The prefix check reverted to set membership: every core layer present,
+# anywhere in base, would pass.
+run prefix-as-set files/scripts/check-layer-reuse \
+    "if i >= len(head) or head[i] != want]" \
+    "if want not in [d for d, _, _ in new]]" \
+    "base with its own layer before core's is refused (3)" CHECK= ./tests/test-check-layer-reuse.sh
+# "Nothing shared" decided by blobs instead of content: a compressor change
+# that moved every core blob would be 3, which the override can never pass.
+run all-recompressed-is-3 files/scripts/check-layer-reuse \
+    '    if not reused and not require_prefix:' \
+    '    if not reused and require_prefix:
+        rc = NOT_ON_PARENT
+    if not reused and not require_prefix:' \
+    'base with EVERY core layer recompressed is 10, not 3 (content decides)' CHECK= ./tests/test-check-layer-reuse.sh
+# The catch-all removed: an error no shape check anticipates leaves Python's
+# own exit 1.
+run crash-handler-removed files/scripts/check-layer-reuse \
+    '    except Exception as exc:  # noqa: BLE001' \
+    '    except ZeroDivisionError as exc:  # noqa: BLE001' \
+    "an error no check anticipates is unusable (2), not Python's 1" CHECK= ./tests/test-check-layer-reuse.sh
 run override-not-dispatch-only "$WF" \
     "      - name: Base inherits every core blob unchanged
         env:
@@ -117,9 +134,8 @@ run override-not-dispatch-only "$WF" \
           ALLOW_LAYER_DIGEST_CHANGE: \${{ inputs.allow_layer_digest_change }}" \
     'base gate: the override is a dispatch input only' WORKFLOW= ./tests/test-check-layer-reuse.sh
 # The base gate's verdict, made to take the override for any failure but
-# unusable input. The base step is the only one with --require-all, which
-# makes the context unique.
-MORE=('if [ "$rc" = 1 ] && [ "$ALLOW_LAYER_DIGEST_CHANGE" = true ]; then
+# unusable input. The step that precedes "Sign base" makes the context unique.
+MORE=('if [ "$rc" = 10 ] && [ "$ALLOW_LAYER_DIGEST_CHANGE" = true ]; then
             echo "::warning::update-size gate FAILED and was overridden (allow_layer_digest_change; $who): every layer named above is a new download for every machine"
             echo "**Gate overridden** by \`allow_layer_digest_change\` ($who): every layer named in this step'"'"'s log is a new download for every machine." >> "$GITHUB_STEP_SUMMARY"
           elif [ "$rc" != 0 ]; then
@@ -156,6 +172,21 @@ run gate-after-signature "$WF" \
           cosign sign --yes "$IMAGE@${{ steps.push.outputs.digest }}"
 ' '' \
     'image: push, then the gate, then the signature' WORKFLOW= ./tests/test-check-layer-reuse.sh
+# The override's admitted code put back to 1, which is also what a Python crash
+# exits with. Once per gate step; each step's comparison line is unique by the
+# files it compares.
+run override-admits-1-base "$WF" \
+    '"$d/base.m" "$d/base.c" "$d/core.m" "$d/core.c" || rc=$?
+          if [ "$rc" = 10 ]' \
+    '"$d/base.m" "$d/base.c" "$d/core.m" "$d/core.c" || rc=$?
+          if [ "$rc" = 1 ]' \
+    'base gate step: …and the override lets it through, recorded' WORKFLOW= ./tests/test-check-layer-reuse.sh
+run override-admits-1-image "$WF" \
+    '"$d/new.m" "$d/new.c" "$d/prev.m" "$d/prev.c" || rc=$?
+          if [ "$rc" = 10 ]' \
+    '"$d/new.m" "$d/new.c" "$d/prev.m" "$d/prev.c" || rc=$?
+          if [ "$rc" = 1 ]' \
+    'image gate step: …and the override lets it through' WORKFLOW= ./tests/test-check-layer-reuse.sh
 run gate-keeps-credentials "$WF" \
     "          auth=\"\$RUNNER_TEMP/gate-auth.json\"
           trap 'rm -f \"\$auth\"' EXIT

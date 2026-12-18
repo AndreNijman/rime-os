@@ -1567,10 +1567,12 @@ jobs:
             "docker://$IMAGE@${{ steps.core.outputs.digest }}" > "$d/core.c"
           echo "### base over core" >> "$GITHUB_STEP_SUMMARY"
           # A failure here is overridable only by the dispatch input
-          # allow_layer_digest_change, and only for exit 1: published content
+          # allow_layer_digest_change, and only for exit 10: the right content
           # under a new blob, the one thing a deliberate compressor change
-          # produces. Unusable input (2) and a base missing core layers (3:
-          # not built on the core it names) always fail. See "The update-size
+          # produces. Any other non-zero code always fails: 2 (unusable input,
+          # or the checker itself failed), 3 (core is not the ordered prefix
+          # of base), and a 1 that only a crash could produce. Exit codes are
+          # defined in files/scripts/check-layer-reuse; see "The update-size
           # gate" in docs/update-cost.md for when the override is legitimate.
           # github.actor is whoever dispatched the run; a re-run keeps its
           # inputs, override included, and is started by the triggering actor.
@@ -1583,9 +1585,9 @@ jobs:
             fi
           fi
           rc=0
-          python3 files/scripts/check-layer-reuse --require-all --summary "$GITHUB_STEP_SUMMARY" \
+          python3 files/scripts/check-layer-reuse --require-prefix --summary "$GITHUB_STEP_SUMMARY" \
             "$d/base.m" "$d/base.c" "$d/core.m" "$d/core.c" || rc=$?
-          if [ "$rc" = 1 ] && [ "$ALLOW_LAYER_DIGEST_CHANGE" = true ]; then
+          if [ "$rc" = 10 ] && [ "$ALLOW_LAYER_DIGEST_CHANGE" = true ]; then
             echo "::warning::update-size gate FAILED and was overridden (allow_layer_digest_change; $who): every layer named above is a new download for every machine"
             echo "**Gate overridden** by \`allow_layer_digest_change\` ($who): every layer named in this step's log is a new download for every machine." >> "$GITHUB_STEP_SUMMARY"
           elif [ "$rc" != 0 ]; then
@@ -1841,9 +1843,9 @@ jobs:
       # allow_layer_digest_change (false by default, and false on push and
       # schedule whatever it says): for a deliberate change of the runner's
       # podman or zstd, whose new blobs are then a full download that has to
-      # be paid once. It covers exactly that case (exit 1 of check-layer-reuse)
-      # and nothing else: unusable input and a base missing core layers fail
-      # regardless. The override is printed as a warning and written into the
+      # be paid once. It covers exactly that case (exit 10 of check-layer-reuse)
+      # and nothing else: unusable input, a crash of the checker and a base
+      # that does not start with core's layers fail regardless. The override is printed as a warning and written into the
       # run summary with who dispatched the run and who started the attempt,
       # and a re-run that inherited it is flagged as one.
       - name: Published content keeps its published blobs
@@ -1874,10 +1876,12 @@ jobs:
           skopeo inspect --retry-times 3 --authfile "$auth" --config --raw "docker://$prev" > "$d/prev.c"
           echo "### \`rime\` against the published \`:rime\` (\`${prev#*@}\`)" >> "$GITHUB_STEP_SUMMARY"
           # A failure here is overridable only by the dispatch input
-          # allow_layer_digest_change, and only for exit 1: published content
+          # allow_layer_digest_change, and only for exit 10: the right content
           # under a new blob, the one thing a deliberate compressor change
-          # produces. Unusable input (2) and a base missing core layers (3:
-          # not built on the core it names) always fail. See "The update-size
+          # produces. Any other non-zero code always fails: 2 (unusable input,
+          # or the checker itself failed), 3 (core is not the ordered prefix
+          # of base), and a 1 that only a crash could produce. Exit codes are
+          # defined in files/scripts/check-layer-reuse; see "The update-size
           # gate" in docs/update-cost.md for when the override is legitimate.
           # github.actor is whoever dispatched the run; a re-run keeps its
           # inputs, override included, and is started by the triggering actor.
@@ -1892,7 +1896,7 @@ jobs:
           rc=0
           python3 files/scripts/check-layer-reuse --summary "$GITHUB_STEP_SUMMARY" \
             "$d/new.m" "$d/new.c" "$d/prev.m" "$d/prev.c" || rc=$?
-          if [ "$rc" = 1 ] && [ "$ALLOW_LAYER_DIGEST_CHANGE" = true ]; then
+          if [ "$rc" = 10 ] && [ "$ALLOW_LAYER_DIGEST_CHANGE" = true ]; then
             echo "::warning::update-size gate FAILED and was overridden (allow_layer_digest_change; $who): every layer named above is a new download for every machine"
             echo "**Gate overridden** by \`allow_layer_digest_change\` ($who): every layer named in this step's log is a new download for every machine." >> "$GITHUB_STEP_SUMMARY"
           elif [ "$rc" != 0 ]; then

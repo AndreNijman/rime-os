@@ -2,15 +2,18 @@
 # ─────────────────────────────────────────────────────────────────────────────
 # test-check-layer-reuse.sh — files/scripts/check-layer-reuse, the gate
 # build-image.yml runs after each push: content that is already published must
-# keep its published compressed blob, and base must inherit every core layer.
+# keep its published compressed blob, and core must be the ordered prefix of
+# base.
 #
 # Each case builds a manifest and config pair the way the registry returns
 # them (`skopeo inspect --raw` / `--config --raw`) and asserts the exit code,
 # and for every refusal the error that refused it (so a case cannot pass
 # because some other rule happened to fail).
-# The two that matter most are the ones that must go RED: a layer with
-# published content under a new blob (an inherited layer recompressed), and a
-# base missing one of core's layers.
+# The ones that matter most must go RED with the RIGHT code, because the
+# override admits exactly one (10): published content under a new blob (an
+# inherited layer recompressed) is 10; a base that does not start with core's
+# layers, in order, is 3; and input the checker cannot read, including a crash
+# of the checker itself, is 2, never Python's 1.
 # ─────────────────────────────────────────────────────────────────────────────
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
@@ -53,7 +56,7 @@ is "unchanged content under its published blob, plus new content: passes" "$(run
 grep -q 'same content as the reference: 2' "$W/out"; is "…and counts the two reused layers" "$?" 0
 
 img recomp a:1:100 b:9:210 d:4:400          # b's content under a NEW blob
-is "published content under a new blob (recompressed) is refused" "$(run recomp prev)" 1
+is "published content under a new blob (recompressed) is refused (10)" "$(run recomp prev)" 10
 grep -q '::error::layer 1 has the content of a published layer' "$W/out"
 is "…naming the layer" "$?" 0
 
@@ -64,25 +67,34 @@ img fresh x:7:1 y:8:2
 is "no shared content warns but passes (a rechunk plan reset)" "$(run fresh prev)" 0
 grep -q '::warning::' "$W/out"; is "…with a warning" "$?" 0
 
-echo "── base against core (--require-all) ──"
+echo "── base against core (--require-prefix) ──"
 img core a:1:100 b:2:200
 img base a:1:100 b:2:200 z:6:60
-is "base = every core layer + its own: passes" "$(run --require-all base core)" 0
+is "base = every core layer, in order, + its own: passes" "$(run --require-prefix base core)" 0
 img base_short a:1:100 z:6:60
-is "base missing a core layer is refused, as not built on core (3)" "$(run --require-all base_short core)" 3
-grep -q "::error::the parent's layer sha256:$(printf 'b%.0s' {1..64}) is not in the new image" "$W/out"
+is "base missing a core layer is refused, as not built on core (3)" "$(run --require-prefix base_short core)" 3
+grep -q "::error::the parent's layer 1 (sha256:$(printf 'b%.0s' {1..64})) is not layer 1 of the new image (sha256:$(printf 'z%.0s' {1..64}))" "$W/out"
 is "…naming the missing core layer" "$?" 0
 img base_recomp a:1:100 b:3:200 z:6:60
-is "base with a core layer recompressed is refused (1)" "$(run --require-all base_recomp core)" 1
+is "base with a core layer recompressed is refused (10)" "$(run --require-prefix base_recomp core)" 10
 grep -q '::error::layer 1 has the content of a published layer' "$W/out"
 is "…naming the recompressed layer" "$?" 0
+# A compressor change moves EVERY blob. The content is still core's, in order,
+# so this is 10 (overridable), not 3: shared blobs are not what decides it.
+img base_allrecomp a:7:100 b:8:200 z:6:60
+is "base with EVERY core layer recompressed is 10, not 3 (content decides)" "$(run --require-prefix base_allrecomp core)" 10
+grep -q "is not layer" "$W/out"; is "…and no prefix error" "$?" 1
 img base_none z:6:60
-is "base sharing nothing with core is refused, as not built on core (3)" "$(run --require-all base_none core)" 3
-# An empty overlap under --require-all always also means every core layer is
-# missing, so that rule fails too; the empty-overlap rule is asserted by its
-# own message, which only it prints.
-grep -q -- '--require-all cannot pass on an empty overlap' "$W/out"
-is "…by the empty-overlap rule" "$?" 0
+is "base sharing nothing with core is refused, as not built on core (3)" "$(run --require-prefix base_none core)" 3
+grep -q "::error::the parent's layer 0 (sha256:$(printf 'a%.0s' {1..64})) is not layer 0 of the new image" "$W/out"
+is "…by the prefix rule" "$?" 0
+# Every core layer present is not enough: core must come FIRST, in order.
+img base_ownfirst z:6:60 a:1:100 b:2:200
+is "base with its own layer before core's is refused (3)" "$(run --require-prefix base_ownfirst core)" 3
+img base_swapped b:2:200 a:1:100 z:6:60
+is "base with core's layers out of order is refused (3)" "$(run --require-prefix base_swapped core)" 3
+img base_both a:1:100 z:6:60 b:9:200
+is "a moved AND recompressed core layer is 3: 3 wins over 10" "$(run --require-prefix base_both core)" 3
 
 echo "── input it must not guess about ──"
 img bad a:1:100
@@ -92,6 +104,22 @@ printf '{}' > "$W/empty.m"; cp "$W/prev.c" "$W/empty.c"
 is "a manifest with no layers is unusable (2)" "$(run empty prev)" 2
 printf 'not json' > "$W/junk.m"; cp "$W/prev.c" "$W/junk.c"
 is "unparseable JSON is unusable (2)" "$(run junk prev)" 2
+# Shapes that crashed the checker with Python's own exit 1, the one code the
+# override used to admit. Each must be 2.
+printf '{"layers":["x"]}' > "$W/nonobj.m"; printf '{"rootfs":{"diff_ids":["sha256:%s"]}}' "$(printf 'a%.0s' {1..64})" > "$W/nonobj.c"
+is "a layer entry that is not an object is unusable (2)" "$(run nonobj prev)" 2
+printf '[]' > "$W/list.m"; cp "$W/prev.c" "$W/list.c"
+is "a manifest that is a JSON list is unusable (2)" "$(run list prev)" 2
+cp "$W/prev.m" "$W/rootfs.m"; printf '{"rootfs":"x"}' > "$W/rootfs.c"
+is "a rootfs that is not an object is unusable (2)" "$(run rootfs prev)" 2
+python3 "$CHECK" --summary "$W/no/such/dir/summary" "$W/next.m" "$W/next.c" "$W/prev.m" "$W/prev.c" >"$W/out" 2>&1
+is "a summary file it cannot write is unusable (2)" "$?" 2
+# Nesting deep enough that json.load raises RecursionError, which no shape check
+# anticipates: only the catch-all turns it into 2.
+python3 -c 'import sys; open(sys.argv[1],"w").write("["*200000)' "$W/deep.m"; cp "$W/prev.c" "$W/deep.c"
+is "an error no check anticipates is unusable (2), not Python's 1" "$(run deep prev)" 2
+grep -q 'internal error, refusing' "$W/out"; is "…reported as the checker's own failure" "$?" 0
+grep -q 'Traceback' "$W/out"; is "…without a traceback exit" "$?" 1
 
 echo "── wired into build-image.yml ──"
 WF="${WORKFLOW:-.github/workflows/build-image.yml}"   # WORKFLOW=<file> runs these against another revision
@@ -183,19 +211,24 @@ gate() {   # gate <base|image> <new fixture> <old fixture> <allow> → exit code
     echo $?
 }
 is "image gate step: clean release passes" "$(gate image next prev false)" 0
-is "image gate step: recompressed content fails" "$(gate image recomp prev false)" 1
+is "image gate step: recompressed content fails" "$(gate image recomp prev false)" 10
 is "image gate step: …and the override lets it through" "$(gate image recomp prev true)" 0
 grep -q 'Gate overridden' "$W/summary"; is "…recording it in the run summary" "$?" 0
 grep -q '::warning::update-size gate FAILED and was overridden' "$W/out"; is "…and as a warning" "$?" 0
 is "image gate step: unusable input fails even with the override" "$(gate image bad prev true)" 2
+is "image gate step: a crash of the checker fails WITH the override (2)" "$(gate image deep prev true)" 2
+grep -q 'Gate overridden' "$W/summary"; is "…and records no override" "$?" 1
+is "image gate step: a non-object layer entry fails WITH the override (2)" "$(gate image nonobj prev true)" 2
 is "base gate step: base over core passes" "$(gate base base core false)" 0
-is "base gate step: a recompressed core layer fails" "$(gate base base_recomp core false)" 1
+is "base gate step: a recompressed core layer fails" "$(gate base base_recomp core false)" 10
 is "base gate step: …and the override lets it through, recorded" "$(gate base base_recomp core true)/$(grep -c 'Gate overridden' "$W/summary")" "0/1"
 # The override is for one cause only. A base MISSING core layers is not built on
 # the core it names; no compressor change produces that, so nothing lets it by.
 is "base gate step: a base missing a core layer fails WITH the override (3)" "$(gate base base_short core true)" 3
 grep -q 'Gate overridden' "$W/summary"; is "…and records no override" "$?" 1
 is "base gate step: a base sharing nothing with core fails WITH the override (3)" "$(gate base base_none core true)" 3
+is "base gate step: core out of order fails WITH the override (3)" "$(gate base base_ownfirst core true)" 3
+is "base gate step: a compressor change (every core blob new) passes WITH the override" "$(gate base base_allrecomp core true)/$(grep -c 'Gate overridden' "$W/summary")" "0/1"
 grep -q "attempt 1 started by someone" "$W/out"; is "the override names who dispatched and who started the attempt" "$?" 0
 ATTEMPT=2 TRIGGERING=someone-else
 is "a re-run with the override still on passes the recompressed base" "$(gate base base_recomp core true)" 0
