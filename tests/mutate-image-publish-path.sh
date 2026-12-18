@@ -133,6 +133,11 @@ run prefix-as-set files/scripts/check-layer-reuse \
     "if i >= len(head) or head[i] != want]" \
     "if want not in [d for d, _, _ in new]]" \
     "base with its own layer before core's is refused (3)" CHECK= ./tests/test-check-layer-reuse.sh
+# The empty-list guard removed: a core with no layers would pass vacuously.
+run empty-core-passes files/scripts/check-layer-reuse \
+    'if not isinstance(layers, list) or not layers:' \
+    'if not isinstance(layers, list):' \
+    "a core with no layers is unusable, not a pass (2)" CHECK= ./tests/test-check-layer-reuse.sh
 # "Nothing shared" decided by blobs instead of content: a compressor change
 # that moved every core blob would be 3, which the override can never pass.
 run all-recompressed-is-3 files/scripts/check-layer-reuse \

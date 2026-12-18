@@ -114,6 +114,10 @@ cp "$W/prev.m" "$W/rootfs.m"; printf '{"rootfs":"x"}' > "$W/rootfs.c"
 is "a rootfs that is not an object is unusable (2)" "$(run rootfs prev)" 2
 python3 "$CHECK" --summary "$W/no/such/dir/summary" "$W/next.m" "$W/next.c" "$W/prev.m" "$W/prev.c" >"$W/out" 2>&1
 is "a summary file it cannot write is unusable (2)" "$?" 2
+# An empty reference would make "every core layer leads base" true of anything.
+printf '{"schemaVersion":2,"layers":[]}' > "$W/empty.m"; printf '{"rootfs":{"type":"layers","diff_ids":[]}}' > "$W/empty.c"
+is "a core with no layers is unusable, not a pass (2)" "$(run --require-prefix next empty)" 2
+is "a base with no layers is unusable (2)" "$(run --require-prefix empty prev)" 2
 # Nesting deep enough that json.load raises RecursionError, which no shape check
 # anticipates: only the catch-all turns it into 2.
 python3 -c 'import sys; open(sys.argv[1],"w").write("["*200000)' "$W/deep.m"; cp "$W/prev.c" "$W/deep.c"
