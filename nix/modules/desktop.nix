@@ -54,9 +54,14 @@ let
         kill -0 "$diag" 2>/dev/null || break
         ${pkgs.coreutils}/bin/sleep 0.5
       done
-      # Unconditional once here: the diagnostics' outcome does not decide it. Its one failure is a plymouthd that
-      # exited meanwhile, which is said and is not this hook's failure.
-      kill -KILL "$pid" 2>/dev/null || echo "<6>rime: plymouthd (pid $pid) had already exited" > /dev/kmsg
+      # The diagnostics' outcome does not decide the kill. Up to 5 s have passed since the check above, so the pid is
+      # checked again, immediately before the kill: if plymouthd exited and the pid was reused, the kill would land
+      # on some other process. A plymouthd that is gone is said, and is not this hook's failure.
+      if [ "$(cat /proc/"$pid"/comm 2>/dev/null)" = plymouthd ]; then
+        kill -KILL "$pid" 2>/dev/null || echo "<6>rime: plymouthd (pid $pid) exited before the kill" > /dev/kmsg
+      else
+        echo "<6>rime: plymouthd (pid $pid) exited during the diagnostics; nothing to kill" > /dev/kmsg
+      fi
     ''} %N";
   };
   files = ../../files;
