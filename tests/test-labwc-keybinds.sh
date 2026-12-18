@@ -174,16 +174,19 @@ _l.exec_module(k)
 defaults = k.shell_defaults(sys.argv[1], sys.argv[2])
 block, skipped = k.generate(defaults)
 generated = block.count("<keybind key=")
-print(f"{len(defaults)} {generated} {len(skipped)}")
+print(f"{len(defaults)} {generated} {len(skipped)} {len(k.unbound(defaults))}")
 PYEOF
 )"
 d_total="$(echo "$accounted" | cut -d' ' -f1)"
 d_gen="$(echo "$accounted" | cut -d' ' -f2)"
 d_skip="$(echo "$accounted" | cut -d' ' -f3)"
+d_unb="$(echo "$accounted" | cut -d' ' -f4)"
 
-[ $((d_gen + d_skip)) -eq "$d_total" ] \
-    && ok "every default is either generated or skipped ($d_gen + $d_skip = $d_total)" \
-    || bad "bindings vanished between the model and the output: $d_gen generated + $d_skip skipped != $d_total defaults"
+# An action the shell ships unbound (key "") is the third outcome: nothing to
+# write until the user binds it (the override case below).
+[ $((d_gen + d_skip + d_unb)) -eq "$d_total" ] \
+    && ok "every default is generated, skipped or unbound ($d_gen + $d_skip + $d_unb = $d_total)" \
+    || bad "bindings vanished between the model and the output: $d_gen generated + $d_skip skipped + $d_unb unbound != $d_total defaults"
 
 [ "$n" = "$d_gen" ] \
     && ok "it generates every binding it can ($n)" \
@@ -335,6 +338,31 @@ else
     echo "  SKIP  this shell tree has no src/scripts/shell-ipc.sh: the socket path is not checked"
 fi
 
+# The shell's shortcut sheet lists, on labwc, only what this region binds
+# (rime-shell CheatSheet.qml), so an action missing from VERBS is a shortcut the
+# sheet no longer shows and the key no longer does. Checked for each of the
+# untyped actions that has a default key in the model under test.
+for a in cheatsheet-toggle quick-toggle; do
+    if python3 - "$SHELL_TREE/src/services/config_tab/KeybindService.qml" "$a" <<'PYEOF'
+import re, sys
+src = open(sys.argv[1], encoding="utf-8").read()
+m = re.search(r'"%s":\s*\{([^}]*)\}' % re.escape(sys.argv[2]), src)
+sys.exit(0 if m and re.search(r'\bkey:\s*"[^"]+"', m.group(1)) else 1)
+PYEOF
+    then
+        printf '%s\n' "$block" | pipe_has -E "command=\"(rime shell ipc $a|bash [^\"]*/shell-ipc\.sh [0-9a-f]+ $a)\"" \
+            && ok "$a, bound in the shell, is bound on labwc" \
+            || bad "$a, bound in the shell, is not bound on labwc (model read from $SHELL_TREE_ID)"
+        if [ "$a" = cheatsheet-toggle ]; then
+            printf '%s\n' "$block" | grep -A1 'key="W-slash"' | pipe_has "$a" \
+                && ok "on W-slash, the keysym's own name (the shell stores SLASH)" \
+                || bad "cheatsheet-toggle is not on W-slash (model read from $SHELL_TREE_ID)"
+        fi
+    else
+        echo "  SKIP  $a has no default key in this shell tree"
+    fi
+done
+
 section "user overrides"
 
 mkdir -p "$WORK/ov"
@@ -363,6 +391,32 @@ badov="$(g print --overrides "$WORK/ov/bad.json" 2>/dev/null | grep -c '<keybind
 [ "$badov" = "$n" ] \
     && ok "an unreadable overrides file falls back to the defaults" \
     || bad "an unreadable overrides file falls back to the defaults (got $badov, want $n)"
+
+# An action the shell ships unbound, bound by the user: it was dropped with
+# the model's keyless entries, so the rebind never reached labwc.
+if [ "$d_unb" -gt 0 ]; then
+    unb="$(python3 - "$ROOT" "$SHELL_TREE" "$INSTALLED" <<'PYEOF'
+import importlib.util, sys
+from importlib.machinery import SourceFileLoader
+_l = SourceFileLoader("k", sys.argv[1] + "/files/system/libexec/rime-labwc-keybinds")
+k = importlib.util.module_from_spec(importlib.util.spec_from_loader("k", _l))
+sys.modules["k"] = k
+_l.exec_module(k)
+d = k.shell_defaults(sys.argv[2], sys.argv[3])
+print(next((a for a in k.unbound(d) if a in k.VERBS), ""))
+PYEOF
+)"
+    if [ -n "$unb" ]; then
+        printf '{"%s": {"mods": "SUPER + CTRL", "key": "F9"}}' "$unb" > "$WORK/ov/unbound.json"
+        g print --overrides "$WORK/ov/unbound.json" 2>/dev/null | grep -A1 'key="W-C-F9"' | pipe_has "$unb" \
+            && ok "a rebind of an action the shell ships unbound ($unb) reaches the generated config" \
+            || bad "a rebind of an action the shell ships unbound ($unb) does not reach the generated config"
+    else
+        echo "  SKIP  no unbound action in this shell tree has a labwc verb"
+    fi
+else
+    echo "  SKIP  this shell tree ships no unbound action"
+fi
 
 section "splicing into rc.xml"
 

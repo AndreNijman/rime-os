@@ -134,6 +134,15 @@ VERBS = {
     "bluetooth-toggle": "network bluetooth",
     "vpn-toggle": "network vpn",
     "hotspot-toggle": "network hotspot",
+    # `rime shell ipc <target>` (toggle) for the actions that have no verb of
+    # their own. Where the shell ships shell-ipc.sh these run that instead,
+    # like every other entry here; the verb is the fallback for a shell
+    # without it. An action missing from this table is never bound on labwc,
+    # so the shell's shortcut sheet lists only what rc.xml binds.
+    "cheatsheet-toggle": "ipc cheatsheet-toggle",
+    "quick-toggle": "ipc quick-toggle",
+    "dashboard-agents": "ipc dashboard-agents",
+    "dashboard-phone": "ipc dashboard-phone",
 }
 
 # Hyprland config variables, resolved to what the images actually install.
@@ -197,6 +206,9 @@ KEYNAMES = {
     # stores; labwc/xkb wants the keysym name.
     "EQUAL": "equal",
     "MINUS": "minus",
+    # The shortcut sheet's SUPER+/. The keysym is `slash`; the shell's name
+    # for it, passed through as it is for unknown keys, would be `SLASH`.
+    "SLASH": "slash",
 }
 
 
@@ -264,8 +276,11 @@ def shell_defaults(shell_dir, shell_path=None):
         cm = re.search(r'command:\s*"([^"]*)"\s*\+\s*root\._shellDir\s*\+\s*"([^"]*)"', body)
         if cm:
             entry["command"] = cm.group(1) + shell_path + cm.group(2)
-        if "key" in entry and entry["key"]:
-            out[action] = entry
+        # An action the shell ships unbound (key "") stays in the model, so a
+        # user's rebind of it in keybinds.json applies here as it does on the
+        # other compositors. generate() writes nothing for it while it has no
+        # key.
+        out[action] = entry
 
     # An untyped action is a shell IPC toggle. Where the shell ships
     # src/scripts/shell-ipc.sh, the bind runs that: it writes the toggle to the
@@ -358,13 +373,23 @@ def xml_attr(text):
                 .replace(">", "&gt;").replace('"', "&quot;"))
 
 
+def unbound(binds):
+    """The actions with no key: nothing to write, and nothing that failed."""
+    return sorted(a for a, e in binds.items() if not e.get("key"))
+
+
 def generate(binds, indent="    "):
-    """Return (block, skipped) — the <keybind> XML and what did not translate."""
+    """Return (block, skipped) — the <keybind> XML and what did not translate.
+
+    An action with no key is neither: it is in unbound(binds).
+    """
     lines = [BEGIN]
     skipped = []
 
     for action in sorted(binds):
         entry = binds[action]
+        if not entry.get("key"):
+            continue
         act = action_for(action, entry)
         if act is None:
             skipped.append(action)
@@ -494,6 +519,7 @@ def do_check(shell_dir, rc_path, shell_path=None):
     block, skipped = generate(defaults)
 
     print(f"rime-labwc-keybinds: {len(defaults)} defaults, "
+          f"{len(unbound(defaults))} unbound, "
           f"{len(skipped)} without a labwc equivalent")
     for s in sorted(skipped):
         print(f"  skipped  {s}")
