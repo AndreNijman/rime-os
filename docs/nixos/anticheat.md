@@ -201,14 +201,39 @@ budget does not move.
   unit; the default entry has none of the parameters.
 - The boot chain under Secure Boot with the real Fedora shim and GRUB (`nix/probe/ovmf/anticheat`), with a minimal
   initrd rather than the NixOS system.
+- **The NixOS game entry, booted as a machine boots it** (`nix/probe/ovmf/anticheat-nixos`, 2026-12-19): a NixOS disk
+  installed with `nixos-install` and rime-boot, OVMF with Secure Boot on and Microsoft's keys, the TEST key in db for
+  the default kernel, Universal Blue's certificate as the only MOK, swtpm, the real Fedora 45 shim and GRUB. Boot 1:
+  the default entry starts by default, the check is not ready, `rime-anticheat boot-once`. Boot 2, no key pressed:
+  the game entry, and `rime-anticheat check --json` as root is `ready: true` with all 11 lines passing (with the
+  varstore's dbx deleted, see below). Boot 3: the default entry again; `boot-once` then `cancel`. Boot 4: the
+  default entry.
 - `rime anticheat check` on a bootc machine running this same kernel and its modules: every line but the
   NixOS-only image check passes (2026-12-19).
+
+## The TPM event log
+
+Epic requires the boot manager's measurements "to be present", and `rime anticheat check` looks for them in the
+TCG2 event log the kernel exposes: GRUB's `kernel_cmdline:` in PCR 8 and the loaded files in PCR 9. Fedora's GRUB
+measures every command it runs into PCR 8. In the OVMF lab:
+
+- With OVMF's Microsoft dbx (21,388 B) in the varstore, the log reaches 64,336 bytes, OVMF's 64 KiB log area, and
+  stops at the game kernel's file event: `kernel_cmdline:` and the initrd are not in the log (the PCRs are still
+  extended). The check's measured-boot line fails, and it is the only line that fails.
+- Without dbx the whole log is 47,532 bytes: 20,049 for firmware's PCR 7, 16,565 for GRUB's PCR 8 (68 events:
+  bootupd's static configuration, `blscfg`, rime-boot's menu with its one-shot and hidden-menu blocks), 3,563 for
+  PCR 9.
+- The chain lab's one-entry GRUB configuration measured 2,196 bytes into PCR 8 and fit with the full dbx.
+
+One real laptop running Rime's default entry had a 61,643-byte log with `kernel_cmdline:` present (read 2026-12-19).
+Whether a machine's firmware has room for the game entry's events is therefore not known until it is run there; the
+check reports it either way. Making GRUB's configuration measure fewer commands is the lever, and is not done here.
 
 ## What is not proven
 
 - That an EAC-protected game runs. Nobody has launched one on this entry.
-- The full NixOS game entry booted through shim and GRUB with Secure Boot on (the OVMF lab boots the vendor kernel
-  with a test initrd, and the VM test boots the full system without firmware).
+- That the measured-boot line passes on a real machine. See "The TPM event log" above.
+- Anything on real hardware: the full NixOS entry has only booted in OVMF.
 - The key move on real firmware, and the LUKS prompt after it.
 - Epic's setup and service on NixOS.
 - NVIDIA 620.85.02 on real NVIDIA hardware under this entry.
