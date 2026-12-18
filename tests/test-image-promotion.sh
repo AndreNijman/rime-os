@@ -113,6 +113,10 @@ cat > "$W/bin/skopeo" <<'SK'
 # Tags are files under $REG; '/' and ':' in a reference become '#'.
 key() { printf '%s' "${1#docker://}" | tr '/:' '##'; }
 cmd="$1"; shift
+if [ "$cmd" = login ]; then   # writes the auth file it is given, as skopeo does
+    while [ $# -gt 0 ]; do [ "$1" = --authfile ] && { echo '{"auths":{}}' > "$2"; }; shift; done
+    exit 0
+fi
 retry=0; fmt=""; refs=()
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -204,7 +208,7 @@ PY
         . "$W/$step.env"
         set +a
         export PATH="$W/bin:$PATH" REG="$W/reg" LOG="$W/log" RUNNER_TEMP="$W/rt" \
-               GITHUB_STEP_SUMMARY="$W/summary" IMAGE TAG_BASE=base PUBLISH="$publish" \
+               GITHUB_STEP_SUMMARY="$W/summary" IMAGE REGISTRY=ghcr.io TAG_BASE=base PUBLISH="$publish" \
                GHCR_USER=u GHCR_TOKEN=t GITHUB_REF=refs/heads/main FAIL_COPY="${FAIL_COPY:-}"
         mkdir -p "$RUNNER_TEMP"
         bash --noprofile --norc -eo pipefail "$W/$step.run"
@@ -231,6 +235,9 @@ grep -n 'skopeo inspect' "$W"/{promote,assert,oldname,fleet}.sh | grep -v -- '--
     | grep -v -- '--no-creds' > "$W/noretry"
 if [ -s "$W/noretry" ]; then bad "registry reads without --retry-times: $(tr '\n' ' ' < "$W/noretry")"
 else ok "every registry read in these steps retries"; fi
+grep -n -- '--creds\|--src-creds\|--dest-creds' "$W"/{promote,assert,oldname,fleet}.sh | grep -v -- '--no-creds' > "$W/argv"
+if [ -s "$W/argv" ]; then bad "credentials on skopeo's command line: $(tr '\n' ' ' < "$W/argv")"
+else ok "no step puts the registry token on skopeo's command line"; fi
 
 echo "── a clean publish ──"
 seed
@@ -247,6 +254,7 @@ check ":base is the base this build used" "$(tag "$IMAGE:base")" "$BASE"
 check ":rechunk-plan is this build's plan" "$(tag "$IMAGE:rechunk-plan")" "$PLAN"
 has "the run summary carries the fleet table" "| \`$OLD_IMAGE:daily\` | \`$D\` | this build |" "$W/summary"
 check "no read in the run went without retries" "$(grep -c '^NORETRY' "$W/log")" 0
+check "no step left its credentials file behind" "$(find "$W/rt" -name '*auth*.json' | wc -l)" 0
 
 echo "── one tracked name fails to move ──"
 seed
@@ -257,7 +265,7 @@ check ":daily (before it) moved" "$(tag "$IMAGE:daily")" "$D"
 check ":gaming-mesa did not move" "$(tag "$IMAGE:gaming-mesa")" "$PREV"
 check ":gaming-nvidia (after it) was not attempted" "$(grep -c "copy $IMAGE:gaming-nvidia\$" "$W/log")" 0
 check ":edge was not moved" "$(tag "$IMAGE:edge")" "$PREV"
-has "the error names the name that failed and what moved before it" ":gaming-mesa was not moved to $D. Moved before it:  :apex :rime :daily." "$W/p.out"  # rime-rename: keep
+has "the error names the name that failed and what moved before it" "::error::tag :gaming-mesa was not moved to $D. Moved before it: :apex :rime :daily." "$W/p.out"  # rime-rename: keep
 check "assert still fails the job" "$(run assert "$W/a.out")" 1
 has "…naming :gaming-mesa and the digest it is on" "tag :gaming-mesa resolves to '$PREV'" "$W/a.out"
 has "…and :edge" "tag :edge resolves to '$PREV'" "$W/a.out"
@@ -267,6 +275,15 @@ check "the fleet read-back fails" "$(run fleet "$W/f.out" OLDNAME=skipped)" 1
 has "…naming the old-name tags left behind" "BEHIND $OLD_IMAGE:daily -> $PREV" "$W/f.out"
 has "…and why they were not moved" "did not complete (outcome: skipped)" "$W/f.out"
 has "…in the run summary" "| \`$IMAGE:gaming-mesa\` | \`$PREV\` | **NOT this build** |" "$W/summary"
+
+echo "── edge fails to move ──"
+seed
+FAIL_COPY="$IMAGE:edge"
+check "promote fails" "$(run promote "$W/p.out")" 1
+FAIL_COPY=""
+has "the error says every tracked name moved before it" "::error::tag :edge was not moved to $D. Moved before it: :apex :rime :daily :gaming-mesa :gaming-nvidia (every tracked name)." "$W/p.out"  # rime-rename: keep
+check "assert fails naming :edge" "$(run assert "$W/a.out")" 1
+has "…naming it" "tag :edge resolves to '$PREV'" "$W/a.out"
 
 echo "── a platform write fails ──"
 seed

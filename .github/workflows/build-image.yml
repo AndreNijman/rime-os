@@ -2523,12 +2523,18 @@ jobs:
           BASE_DIGEST: ${{ needs.base.outputs.digest }}
         run: |
           set -euo pipefail
-          export REGISTRY_AUTH_FILE="$RUNNER_TEMP/skopeo-auth.json"
-          echo '{}' > "$REGISTRY_AUTH_FILE"
-          creds="$GHCR_USER:$GHCR_TOKEN"
+          # Credentials in a file this step owns and removes, not on skopeo's
+          # command line.
+          auth="$RUNNER_TEMP/publish-auth.json"
+          trap 'rm -f "$auth"' EXIT
+          for attempt in 1 2 3; do
+            printf '%s' "$GHCR_TOKEN" | skopeo login --authfile "$auth" -u "$GHCR_USER" --password-stdin "$REGISTRY" && break
+            [ "$attempt" = 3 ] && { echo "::error::cannot log in to $REGISTRY after 3 attempts"; exit 1; }
+            sleep $(( attempt * 10 ))
+          done
           digest="${{ steps.push.outputs.digest }}"
           promote() {
-            skopeo copy --retry-times 3 --src-creds "$creds" --dest-creds "$creds" \
+            skopeo copy --retry-times 3 --authfile "$auth" \
               "docker://$IMAGE@$digest" "docker://$IMAGE:$1"
           }
           each() {   # each <function> <name>...: all at once; fails if any failed
@@ -2564,16 +2570,16 @@ jobs:
           platform=()
           for f in $FLAVORS; do platform+=("platform-$f-${{ github.sha }}" "platform-$f"); done
           each promote "${platform[@]}"
-          skopeo copy --retry-times 3 --src-creds "$creds" --dest-creds "$creds" \
+          skopeo copy --retry-times 3 --authfile "$auth" \
             "docker://$IMAGE@$BASE_DIGEST" "docker://$IMAGE:$TAG_BASE"
           # The rechunk plan first: if a flavor move then fails, the next build
           # still finds the plan of whatever :rime resolves to by its rev.
-          skopeo copy --retry-times 3 --src-creds "$creds" --dest-creds "$creds" \
+          skopeo copy --retry-times 3 --authfile "$auth" \
             "docker://$IMAGE:rechunk-plan-${{ github.sha }}" "docker://$IMAGE:rechunk-plan"
           moved=""
           for f in $FLAVORS; do
             promote "$f" || {
-              echo "::error:::$f was not moved to $digest. Moved before it: ${moved:-none}. Not attempted after it: the rest of '$FLAVORS', and edge. The read-back steps list every name's digest."
+              echo "::error::tag :$f was not moved to $digest. Moved before it:${moved:- none}. Not attempted after it: the rest of '$FLAVORS', and edge. The read-back steps list every name's digest."
               exit 1
             }
             moved="$moved :$f"
@@ -2590,7 +2596,10 @@ jobs:
           # had opted out of it. They move only through promote-channel.yml,
           # which is a dispatch a person runs, and which refuses a digest that
           # is not already on the channel above the one being moved.
-          promote edge
+          promote edge || {
+            echo "::error::tag :edge was not moved to $digest. Moved before it:$moved (every tracked name). The read-back steps list every name's digest."
+            exit 1
+          }
 
       # The migration promise, measured. Reading the digest back out of the
       # registry is the only thing that proves a machine tracking `:gaming-mesa`
@@ -2612,9 +2621,6 @@ jobs:
         run: |
           set -euo pipefail
           command -v skopeo >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq skopeo; }
-          export REGISTRY_AUTH_FILE="$RUNNER_TEMP/skopeo-auth.json"
-          echo '{}' > "$REGISTRY_AUTH_FILE"
-          creds="$GHCR_USER:$GHCR_TOKEN"
           want="${{ steps.push.outputs.digest }}"
           fail=0
           # A non-main run moved no floating name, so asserting they point here
@@ -2628,9 +2634,18 @@ jobs:
           else
             TAGS="apex-${{ github.sha }} rime-${{ github.sha }} daily-${{ github.sha }}"  # rime-rename: keep
           fi
+          # Credentials in a file this step owns and removes, not on skopeo's
+          # command line.
+          auth="$RUNNER_TEMP/publish-auth.json"
+          trap 'rm -f "$auth"' EXIT
+          for attempt in 1 2 3; do
+            printf '%s' "$GHCR_TOKEN" | skopeo login --authfile "$auth" -u "$GHCR_USER" --password-stdin "$REGISTRY" && break
+            [ "$attempt" = 3 ] && { echo "::error::cannot log in to $REGISTRY after 3 attempts"; exit 1; }
+            sleep $(( attempt * 10 ))
+          done
           r="$RUNNER_TEMP/readback"; rm -rf "$r"; mkdir -p "$r"
           for t in $TAGS; do
-            ( skopeo inspect --retry-times 3 --creds "$creds" --format '{{.Digest}}' "docker://$IMAGE:$t" 2>/dev/null \
+            ( skopeo inspect --retry-times 3 --authfile "$auth" --format '{{.Digest}}' "docker://$IMAGE:$t" 2>/dev/null \
                 || echo MISSING ) > "$r/$t" &
           done
           wait
@@ -2645,7 +2660,7 @@ jobs:
           done
           # :base names the base this image was built FROM, not the image.
           if [ "${PUBLISH:-false}" = "true" ]; then
-            got="$(skopeo inspect --retry-times 3 --creds "$creds" --format '{{.Digest}}' "docker://$IMAGE:$TAG_BASE" 2>/dev/null || echo MISSING)"
+            got="$(skopeo inspect --retry-times 3 --authfile "$auth" --format '{{.Digest}}' "docker://$IMAGE:$TAG_BASE" 2>/dev/null || echo MISSING)"
             if [ "$got" = "$BASE_DIGEST" ]; then
               echo "  ok   :$TAG_BASE -> $got"
             else
@@ -2682,18 +2697,24 @@ jobs:
         run: |
           set -euo pipefail
           command -v skopeo >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq skopeo; }
-          export REGISTRY_AUTH_FILE="$RUNNER_TEMP/skopeo-auth.json"
-          echo '{}' > "$REGISTRY_AUTH_FILE"
-          creds="$GHCR_USER:$GHCR_TOKEN"
+          # Credentials in a file this step owns and removes, not on skopeo's
+          # command line.
+          auth="$RUNNER_TEMP/publish-auth.json"
+          trap 'rm -f "$auth"' EXIT
+          for attempt in 1 2 3; do
+            printf '%s' "$GHCR_TOKEN" | skopeo login --authfile "$auth" -u "$GHCR_USER" --password-stdin "$REGISTRY" && break
+            [ "$attempt" = 3 ] && { echo "::error::cannot log in to $REGISTRY after 3 attempts"; exit 1; }
+            sleep $(( attempt * 10 ))
+          done
           digest="${{ steps.push.outputs.digest }}"
           IDENTITY="https://github.com/${{ github.repository }}/.github/workflows/build-image.yml@${{ github.ref }}"
           copy_to() {
             skopeo copy --retry-times 3 --preserve-digests \
-              --src-creds "$creds" --dest-creds "$creds" \
+              --authfile "$auth" \
               "docker://$IMAGE@$digest" "docker://$OLD_IMAGE:$1"
           }
           resolves() {
-            skopeo inspect --retry-times 3 --creds "$creds" --format '{{.Digest}}' "docker://$OLD_IMAGE:$1" 2>/dev/null || echo MISSING
+            skopeo inspect --retry-times 3 --authfile "$auth" --format '{{.Digest}}' "docker://$OLD_IMAGE:$1" 2>/dev/null || echo MISSING
           }
 
           # The bytes first, under a name nothing tracks, and proven to be the
@@ -2747,8 +2768,13 @@ jobs:
             untracked+=("$f-${{ github.sha }}" "platform-$f-${{ github.sha }}" "platform-$f")
           done
           each copy_to "${untracked[@]}"
+          old_moved=""
           for t in $FLAVORS edge; do
-            copy_to "$t" || { echo "::error::$OLD_IMAGE:$t was not moved; the names after it in '$FLAVORS edge' were not attempted"; exit 1; }
+            copy_to "$t" || {
+              echo "::error::$OLD_IMAGE:$t was not moved. Moved before it:${old_moved:- none}. The names after it in '$FLAVORS edge' were not attempted."
+              exit 1
+            }
+            old_moved="$old_moved :$t"
           done
 
           fail=0
@@ -2791,9 +2817,15 @@ jobs:
         run: |
           set -euo pipefail
           command -v skopeo >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq skopeo; }
-          export REGISTRY_AUTH_FILE="$RUNNER_TEMP/skopeo-auth.json"
-          echo '{}' > "$REGISTRY_AUTH_FILE"
-          creds="$GHCR_USER:$GHCR_TOKEN"
+          # Credentials in a file this step owns and removes, not on skopeo's
+          # command line.
+          auth="$RUNNER_TEMP/publish-auth.json"
+          trap 'rm -f "$auth"' EXIT
+          for attempt in 1 2 3; do
+            printf '%s' "$GHCR_TOKEN" | skopeo login --authfile "$auth" -u "$GHCR_USER" --password-stdin "$REGISTRY" && break
+            [ "$attempt" = 3 ] && { echo "::error::cannot log in to $REGISTRY after 3 attempts"; exit 1; }
+            sleep $(( attempt * 10 ))
+          done
           want="${{ steps.push.outputs.digest }}"
           FLAVORS="apex rime daily gaming-mesa gaming-nvidia"  # rime-rename: keep (apex is a tag machines track)
           names=()
@@ -2803,7 +2835,7 @@ jobs:
           r="$RUNNER_TEMP/fleet"; rm -rf "$r"; mkdir -p "$r"
           i=0
           for n in "${names[@]}"; do
-            ( skopeo inspect --retry-times 3 --creds "$creds" --format '{{.Digest}}' "docker://$n" 2>/dev/null \
+            ( skopeo inspect --retry-times 3 --authfile "$auth" --format '{{.Digest}}' "docker://$n" 2>/dev/null \
                 || echo MISSING ) > "$r/$i" &
             i=$((i + 1))
           done
