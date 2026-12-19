@@ -157,8 +157,8 @@ only switched on, waiting for a release that carries it) installs KDE Plasma bes
 GNOME and keeps KDE Plasma. Nothing refuses a second or third desktop, and no desktop is ever removed implicitly.
 
 **The cost of doubling, and where it stops.** Each offered feature doubles the release: a sixth feature is 64 legs.
-At 32 the release was two waves of 16 hosted legs (`max-parallel: 16`, updates-and-release.md §7); the anti-cheat
-entry's 16 gaming twins (a feature that `requires` gaming, anticheat.md) make it 48 and three waves. The variant set is
+At 32 the release is one wave of 32 hosted legs (`max-parallel: 32`, updates-and-release.md §7); the anti-cheat
+entry's 16 gaming twins (a feature that `requires` gaming, anticheat.md) make it 48 and two waves. The variant set is
 not the limit any more for evaluation (each reader evaluates one system at a time, §12.13) but for build minutes and
 cache assets: a next feature should be weighed against making desktops runtime-gated in one system instead.
 
@@ -1015,8 +1015,8 @@ Why: a machine had GNOME switched on, then `rime install kde` was refused ("GNOM
 desktop at a time"), even though GNOME was only switched on: the release it ran built no GNOME system, so neither
 desktop could be installed. D3 is replaced by any combination.
 
-**What the release builds.** Every subset of the offered features: 2^5 = 32 variants, two waves of 16 hosted legs
-(updates-and-release.md §7); since the opt-in anti-cheat entry, 48 and three waves (anticheat.md). The cost per extra desktop on one machine is its closure delta, about the sum of the
+**What the release builds.** Every subset of the offered features: 2^5 = 32 variants, one wave of 32 hosted legs
+(updates-and-release.md §7); since the opt-in anti-cheat entry, 48 and two waves (anticheat.md). The cost per extra desktop on one machine is its closure delta, about the sum of the
 single-desktop deltas (plain with all three: +5.829 GB measured against the sum's 6.055 GB, §3.3); the floors use the
 sum, an upper bound (`floors.nix`, every combination published, largest plain-cosmic-gaming-gnome-kde-virtualization
 26 / 24 GB).

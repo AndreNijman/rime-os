@@ -642,11 +642,12 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   cannot become a command.
 - **Concurrency.** Two layers, never shared with `build-image.yml`: the run, which on main and for a verify is in a
   group of its own run ID, and the jobs ("Who waits for whom" below).
-- **Legs at once.** The `variant` matrix runs at most 16 legs at once (`max-parallel: 16`; `check_workflow.py` refuses
-  none, or one at or above the account's 20 hosted jobs). The 48 variants (desktops.md D3, plus the 16 opt-in
-  anti-cheat twins of the gaming sets, anticheat.md) build in three waves of 16, the same three waves 20 would take,
-  and 4 hosted slots stay free for PR validation while they run. A release's wall time is about the base job plus
-  three leg times plus assemble and publish. A leg queued for a slot is not running, and
+- **Legs at once.** The `variant` matrix runs at most 32 legs at once (`max-parallel: 32`, `LEGS_AT_ONCE` in
+  `check_workflow.py`, which refuses any other number). The account (GitHub Pro) runs 40 hosted jobs at once, so the
+  48 variants (desktops.md D3, plus the 16 opt-in anti-cheat twins of the gaming sets, anticheat.md) build in two
+  waves, 32 and 16, and 8 slots stay free for the run's own check jobs and PR validation. A release's wall time is
+  about the base job plus two leg times plus assemble and publish. Until 2026-12-19 the cap was 16, taken from a
+  20-job account. A leg queued for a slot is not running, and
   `timeout-minutes` counts only running time, so a queue does not time a leg out.
 - **All or nothing.** A release carries every variant `nix/release/variants.nix` names. The matrix is generated from
   that file through the flake, never written in the workflow (`check_workflow.py` refuses a variant name there, a
