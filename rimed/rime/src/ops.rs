@@ -439,6 +439,56 @@ pub const FIREWALL_ENGINE: &str = rime_paths::RIME_FIREWALL;
 /// whatever the program does, and the rule is worth more than the exception.
 pub const DEVICES_ENGINE: &str = rime_paths::RIME_DEVICES;
 
+/// The anti-cheat game kernel's helper behind `rime anticheat` (NixOS only),
+/// in the system the next start boots and in the one running now.
+///
+/// Constants for the same reason as [`FIREWALL_ENGINE`]: `boot-once` runs
+/// under sudo.
+pub const ANTICHEAT_ENGINES: [&str; 2] = [rime_paths::RIME_ANTICHEAT_NEXT, rime_paths::RIME_ANTICHEAT];
+
+/// Which helper `rime anticheat` runs. `status`, `boot-once` and `cancel`
+/// are about the next start: the next start's system's helper, whose menu
+/// the hook has written (`enable` installs a new kernel, so that system
+/// waits for the next start), else the running system's (a game entry
+/// running after `disable` installed a system without it). `check` judges
+/// this start against what this start's system pinned (its kernel digest,
+/// its NVIDIA release), so it takes the running system's first: after an
+/// update staged a new pin, the next system's helper would call this start
+/// wrong. None: neither system has the entry.
+pub fn anticheat_engine(args: &[String], exists: impl Fn(&str) -> bool) -> Option<&'static str> {
+    let [next, running] = ANTICHEAT_ENGINES;
+    let order = if args.first().map(String::as_str) == Some("check") { [running, next] } else { [next, running] };
+    order.into_iter().find(|p| exists(p))
+}
+
+/// `rime anticheat …`.
+pub fn anticheat(args: &[String]) -> i32 {
+    let Some(engine) = anticheat_engine(args, |p| std::path::Path::new(p).exists()) else {
+        eprintln!("rime: {}", anticheat_missing(crate::nixos::is_nixos()));
+        return 1;
+    };
+    match Command::new(engine).args(args).status() {
+        Ok(status) => status.code().unwrap_or(-1),
+        Err(e) => {
+            eprintln!("rime: cannot run the anti-cheat helper {engine}: {e}");
+            eprintln!("rime: {}", anticheat_missing(crate::nixos::is_nixos()));
+            1
+        }
+    }
+}
+
+/// What `rime anticheat` says when this system has no helper, per edition: on bootc the entry does not exist at all,
+/// and `rime install steam` there layers nothing that would bring it.
+pub fn anticheat_missing(nixos: bool) -> &'static str {
+    if nixos {
+        "this system has no anti-cheat game entry. With Gaming on (`sudo rime install steam`), \
+         `sudo rime anticheat enable` adds it; see docs/nixos/anticheat.md."
+    } else {
+        "the anti-cheat game entry is part of Rime on NixOS only; this image-based (bootc) system has none, and \
+         nothing installs it here."
+    }
+}
+
 /// `rime devices …`.
 ///
 /// Unprivileged, and it must stay that way. Running it as root would change
@@ -1695,6 +1745,30 @@ mod rename_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_missing_helper_says_what_each_edition_can_do() {
+        let nixos = anticheat_missing(true);
+        assert!(nixos.contains("rime anticheat enable") && nixos.contains("rime install steam"), "{nixos}");
+        let bootc = anticheat_missing(false);
+        assert!(bootc.contains("NixOS only") && !bootc.contains("rime install steam"), "{bootc}");
+    }
+
+    #[test]
+    fn the_next_starts_helper_comes_first_then_the_running_one() {
+        let [next, running] = ANTICHEAT_ENGINES;
+        let argv = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for verb in [argv(&["status"]), argv(&["status", "--json"]), argv(&["boot-once"]), argv(&["cancel"])] {
+            assert_eq!(anticheat_engine(&verb, |_| true), Some(next), "{verb:?}");
+            assert_eq!(anticheat_engine(&verb, |p| p == running), Some(running), "{verb:?}");
+            assert_eq!(anticheat_engine(&verb, |_| false), None, "{verb:?}");
+        }
+        // `check` judges this start: the running system's helper first.
+        for verb in [argv(&["check"]), argv(&["check", "--json"])] {
+            assert_eq!(anticheat_engine(&verb, |p| p == running || p == next), Some(running), "{verb:?}");
+            assert_eq!(anticheat_engine(&verb, |p| p == next), Some(next), "{verb:?}");
+        }
+    }
 
     const STATUS: &str = "Name:\trime\nUmask:\t0022\nState:\tR (running)\n\
                           Uid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\n";

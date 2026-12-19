@@ -48,6 +48,14 @@ let
   hook = pkgs.writeShellScript "rime-boot-install-hook" ''
     exec ${lib.getExe pkgs.rime.rime-boot} --config ${hookConfig} install "$@"
   '';
+  # rime-boot-good.service may write where mountPoint is (ReadWritePaths): an absolute directory other than /, with no
+  # `.`, `..` or empty component and no whitespace (systemd splits the list on it), and outside /nix and /etc.
+  mountPointParts = lib.splitString "/" cfg.mountPoint;
+  mountPointOk =
+    builtins.match "(/[^/[:space:]]+)+" cfg.mountPoint != null
+    && !(lib.elem "." mountPointParts)
+    && !(lib.elem ".." mountPointParts)
+    && !(lib.elem (builtins.elemAt mountPointParts 1) [ "nix" "etc" ]);
   cli = pkgs.writeShellScriptBin "rime-boot" ''
     exec ${lib.getExe pkgs.rime.rime-boot} --config ${hookConfig} "$@"
   '';
@@ -148,6 +156,14 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = mountPointOk;
+        message = "rime.boot.mountPoint = \"${cfg.mountPoint}\": it must be an absolute directory other than /, outside "
+          + "/nix and /etc, with no `.`, `..` or empty component and no whitespace (rime-boot-good.service may write "
+          + "there: ReadWritePaths)";
+      }
+    ];
     boot.loader.external = {
       enable = true;
       installHook = hook;
@@ -200,9 +216,11 @@ in
 
     # The menu stays hidden at the next start once this one went well (hideMenu; nix/pkgs/rime-boot README "Hiding
     # the menu"). Ordered after multi-user.target and the greeter, wanted by nothing that has to wait for it: it
-    # never holds up a start, and a failure here only means the menu is shown next time.
-    systemd.services.rime-boot-good = lib.mkIf cfg.hideMenu {
-      description = "Hide the boot menu at the next start (this one went well)";
+    # never holds up a start, and a failure here only means the menu is shown next time. It runs with hideMenu off as
+    # well: it clears a one-shot start the written menu no longer lists (rime-boot mark-good), which a system without
+    # a specialisation still has to do after one was switched off with the ESP mounted nowhere.
+    systemd.services.rime-boot-good = {
+      description = "Mark this start good: clear a stale one-shot, hide the boot menu next time (hideMenu)";
       wantedBy = [ "multi-user.target" ];
       after = [ "multi-user.target" "display-manager.service" "greetd.service" ];
       unitConfig.ConditionPathExists = "/sys/firmware/efi/efivars/LoaderDevicePartUUID-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f";
@@ -212,6 +230,33 @@ in
         ExecStart = "${pkgs.rime.rime-boot}/bin/rime-boot-good --config ${hookConfig}";
         PrivateMounts = true;
         PrivateNetwork = true;
+        # It now runs on every machine and writes the ESP, so it gets exactly what that needs: mount(2) and
+        # unshare(CLONE_NEWNS) (CAP_SYS_ADMIN, mount namespaces only), the block device (no PrivateDevices), and
+        # write access to where an ESP is mounted (/boot, /efi, rime.boot.mountPoint) and to its own mount point
+        # (espMountDir, /run/rime-boot/esp, kept: `rime anticheat boot-once` uses it too). An ESP mounted anywhere
+        # else is read-only here, so the hook mounts the partition itself there (read-write when a write is certain,
+        # else read-only and remounted read-write only to write; a read-only mount refused with EBUSY is retried
+        # read-write, sharing the other mount's filesystem).
+        CapabilityBoundingSet = [ "CAP_SYS_ADMIN" ];
+        NoNewPrivileges = true;
+        ProtectSystem = "strict";
+        ReadWritePaths = lib.unique [ "-/boot" "-/efi" "-${cfg.mountPoint}" ];
+        RuntimeDirectory = "rime-boot";
+        RuntimeDirectoryPreserve = "yes";
+        ProtectHome = true;
+        PrivateTmp = true;
+        ProtectKernelTunables = true;
+        ProtectKernelModules = true;
+        ProtectKernelLogs = true;
+        ProtectControlGroups = true;
+        ProtectClock = true;
+        ProtectHostname = true;
+        RestrictAddressFamilies = [ "AF_UNIX" ];
+        RestrictNamespaces = "mnt";
+        RestrictRealtime = true;
+        RestrictSUIDSGID = true;
+        LockPersonality = true;
+        SystemCallArchitectures = "native";
       };
     };
 
@@ -219,5 +264,8 @@ in
     # /var/lib/rime/secureboot/rime-mok.der` (the path the installer's notes give).
     environment.systemPackages = [ cli ] ++ lib.optional (cfg.mokCertificate != null) pkgs.mokutil;
     system.build.rimeBootHook = hook;
+    # `rime-boot oneshot` with this machine's hook configuration, through rime-boot-good (it can mount an ESP that is
+    # mounted nowhere): what `rime anticheat boot-once` runs (nix/modules/anticheat.nix).
+    system.build.rimeBootOneshot = "${pkgs.rime.rime-boot}/bin/rime-boot-good --config ${hookConfig}";
   };
 }

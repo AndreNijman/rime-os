@@ -1,8 +1,8 @@
 # Other desktops (docs/nixos/desktops.md §8.1).
 #
-#   desktops-eval   Evaluation only (no system is built): every release variant (nix/release/variants.nix, 32 with the
-#                   three desktops: any combination of them) evaluates to a toplevel, with these facts read from its
-#                   configuration:
+#   desktops-eval   Evaluation only (no system is built): every release variant (nix/release/variants.nix, 48 with the
+#                   three desktops in any combination and the gaming sets' anti-cheat twins) evaluates to a toplevel,
+#                   with these facts read from its configuration:
 #                     - no power-profiles-daemon and no system76-power: neither enabled nor in any package list
 #                       (system.path, D-Bus, systemd), so rimed is the only owner of the PowerProfiles API (D6);
 #                     - Rime's session-only environment (qt6ct, the Electron hint) is not in /etc/set-environment (D7),
@@ -50,7 +50,7 @@ let
   nameOf = p: p.pname or (builtins.parseDrvName (p.name or "")).name;
   look = import ../desktops/look.nix;
 
-  # withSystem, not system: all 32 configurations would otherwise stay in memory at once (variants.nix). deepSeq: the
+  # withSystem, not system: all 48 configurations would otherwise stay in memory at once (variants.nix). deepSeq: the
   # facts hold nothing of the configuration once forced.
   facts = extra: name: v: v.withSystem (s0:
     let
@@ -135,6 +135,7 @@ let
 
   input = extra: pkgs.writeText "desktops-eval.json" (builtins.toJSON {
     inherit ids look;
+    anticheatOffered = (import ../catalogue/catalogue.nix).features.anticheat.offered;
     subset = extra != null;
     variants = lib.mapAttrs (facts extra)
       (if extra == null then variants else lib.filterAttrs (n: _: lib.elem n [ "plain" "plain-cosmic" ]) variants);

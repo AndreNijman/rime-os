@@ -93,8 +93,9 @@ VARIANT_NAMES = ".#legacyPackages.x86_64-linux.rime-release.names"
 MATRIX_FROM_FLAKE = "${{ fromJSON(needs.variants.outputs.matrix) }}"
 # Hosted jobs the account runs at once (GitHub Pro: 40), shared by the release matrix and every PR's checks.
 HOSTED_CONCURRENCY = 40
-# The release legs at once (the variant matrix's max-parallel): every variant in one wave (32), and slots left for the
-# run's own check jobs and PR validation (OTHER_SLOTS).
+# The release legs at once (the variant matrix's max-parallel): 32, so main's 32 desktop/feature sets build in one
+# wave (the 48 with the anti-cheat twins in two), and slots left for the run's own check jobs and PR validation
+# (OTHER_SLOTS).
 LEGS_AT_ONCE = 32
 OTHER_SLOTS = 8
 assert LEGS_AT_ONCE + OTHER_SLOTS <= HOSTED_CONCURRENCY
@@ -852,7 +853,7 @@ def matrix_shape(text, jobs):
             bad.append(f"job {n}: fail-fast must be false (every failing variant is reported)")
         mp = st.get("max-parallel")
         if not (isinstance(mp, int) and not isinstance(mp, bool) and mp == LEGS_AT_ONCE):
-            bad.append(f"job {n}: max-parallel must be {LEGS_AT_ONCE} (LEGS_AT_ONCE: one wave, and {OTHER_SLOTS} of "
+            bad.append(f"job {n}: max-parallel must be {LEGS_AT_ONCE} (LEGS_AT_ONCE, and {OTHER_SLOTS} of "
                        f"the account's {HOSTED_CONCURRENCY} hosted jobs left for the run's checks and PR "
                        f"validation), not {mp!r}")
     for i, ln in enumerate(text.splitlines(), 1):

@@ -135,6 +135,9 @@ guard "rime-vm" rimeVm
     plain-gaming = laptop true [ ];
     # 6. plain-gaming with 32-bit graphics forced off (not shipped): enable32Bit's own cost on the NVIDIA host.
     plain-gaming-no32 = laptop true [ { hardware.graphics.enable32Bit = lib.mkForce false; } ];
+    # 7. plain-gaming with the anti-cheat game entry (opt-in, the release's plain-anticheat-gaming): its own cost is
+    #    this minus plain-gaming (docs/nixos/anticheat.md "Size", nix/release/floors.nix anticheatDelta).
+    plain-anticheat-gaming = laptop true [ { rime.anticheat.enable = true; } ];
   };
 
   # Each must fail the guard (run: nix build path:.#checks.x86_64-linux.size.mutants.<name>).

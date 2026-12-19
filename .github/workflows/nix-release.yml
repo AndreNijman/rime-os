@@ -340,7 +340,8 @@ jobs:
     permissions:
       actions: read
       contents: read
-    # The legs wait for this job, so a hang must not hold a release past the base job (about 20 minutes).
+    # The legs wait for this job, so a hang must not hold a release past the base job (measured on verify runs: 17.5
+    # minutes for 32 variants, 61 minutes for 48).
     timeout-minutes: 12
     outputs:
       unchanged: ${{ steps.unchanged.outputs.unchanged }}
@@ -540,10 +541,10 @@ jobs:
   # release is all or nothing: assemble and publish run only when every leg succeeded, and check-stage refuses a
   # stage without every variant of the plan.
   # max-parallel: the account (GitHub Pro) runs 40 hosted jobs at once, shared with every PR's validation. 32 legs at
-  # once build the 32 variants in one wave, and leave 8 slots for this run's own check jobs and the PRs'. The cap was
-  # 16 when the account was taken to run 20: two waves, and two releases peaked at 16 to 17 jobs. check_workflow.py
-  # holds this number (LEGS_AT_ONCE) and refuses one that leaves under 8 slots. A leg waiting for a slot is queued,
-  # and timeout-minutes counts only the time it runs.
+  # once build the 48 variants (the 32 desktop/feature sets and the 16 anti-cheat twins) in two waves, and leave 8 slots
+  # for this run's own check jobs and the PRs'. The cap was 16 when the account was taken to run 20: two waves, and two
+  # releases peaked at 16 to 17 jobs. check_workflow.py holds this number (LEGS_AT_ONCE) and refuses one that leaves
+  # under 8 slots. A leg waiting for a slot is queued, and timeout-minutes counts only the time it runs.
   variant:
     name: build ${{ matrix.variant }}
     needs: [changes, variants, base, unchanged]

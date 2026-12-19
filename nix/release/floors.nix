@@ -74,6 +74,17 @@ let
       value = withDesktop m (sumDeltas set);
     }) desktopSets) measured)));
 
+  # The anti-cheat game kernel entry (opt-in, docs/nixos/anticheat.md "Size"), ESTIMATED like the desktops: every
+  # variant with gaming plus the measured closure NAR delta of plain-anticheat-gaming over plain-gaming (Universal
+  # Blue's kernel and modules, the NVIDIA userspace at the signed kmod's release with its 32-bit half and firmware, the
+  # game entry's initrd and toplevel), its on-disk part at the gate's ratio. A machine that has not opted in runs a
+  # variant without it, whose floor is the one above, unchanged.
+  anticheatDelta = 2692465064;
+  anticheatMeasured = builtins.listToAttrs (map (name: {
+    name = variantName (featuresOf name ++ [ "anticheat" ]);
+    value = withDesktop (measured // desktopMeasured).${name} anticheatDelta;
+  }) (builtins.filter (n: builtins.elem "gaming" (featuresOf n)) (builtins.attrNames (measured // desktopMeasured))));
+
   ratioPermille = 550;
   reserve = GB; # the gate's reserve (§11.5)
   home = GB; # home, logs, /var: the same allowance bootc's 12 GB figure carries (closure.md §6)
@@ -95,11 +106,11 @@ let
 in
 {
   inherit GB measured ratioPermille reserve home espBytes gptBytes onDiskEstimate virtualizationDelta;
-  inherit desktopDeltas desktopMeasured;
+  inherit desktopDeltas desktopMeasured anticheatDelta anticheatMeasured;
   ratio = ratioPermille / 1000.0;
   # Per release variant (nix/release/variants.nix names). A variant with no floor of its own (one not measured yet)
   # takes the largest floor of the variants whose features it contains: rimed (variant::floor_for) does that.
-  floors = builtins.mapAttrs (_: floor) (measured // desktopMeasured);
+  floors = builtins.mapAttrs (_: floor) (measured // desktopMeasured // anticheatMeasured);
   # The published figures, stated as numbers so a change to a measurement shows up as a failing check
   # (checks.release-plan recomputes them), not as a silent new floor.
   published = {
@@ -137,6 +148,23 @@ in
     plain-cosmic-gaming-gnome-virtualization = 23;
     plain-cosmic-gaming-kde-virtualization = 24;
     plain-cosmic-gaming-gnome-kde-virtualization = 26;
+    # The anti-cheat game kernel entry, opt-in (anticheatMeasured, above)
+    plain-anticheat-cosmic-gaming = 24;
+    plain-anticheat-cosmic-gaming-gnome = 25;
+    plain-anticheat-cosmic-gaming-gnome-kde = 28;
+    plain-anticheat-cosmic-gaming-gnome-kde-virtualization = 29;
+    plain-anticheat-cosmic-gaming-gnome-virtualization = 26;
+    plain-anticheat-cosmic-gaming-kde = 27;
+    plain-anticheat-cosmic-gaming-kde-virtualization = 27;
+    plain-anticheat-cosmic-gaming-virtualization = 25;
+    plain-anticheat-gaming = 21;
+    plain-anticheat-gaming-gnome = 23;
+    plain-anticheat-gaming-gnome-kde = 25;
+    plain-anticheat-gaming-gnome-kde-virtualization = 26;
+    plain-anticheat-gaming-gnome-virtualization = 23;
+    plain-anticheat-gaming-kde = 24;
+    plain-anticheat-gaming-kde-virtualization = 25;
+    plain-anticheat-gaming-virtualization = 22;
   };
   publishedPartition = {
     plain = 14;
@@ -171,5 +199,21 @@ in
     plain-cosmic-gaming-gnome-virtualization = 21;
     plain-cosmic-gaming-kde-virtualization = 22;
     plain-cosmic-gaming-gnome-kde-virtualization = 24;
+    plain-anticheat-cosmic-gaming = 22;
+    plain-anticheat-cosmic-gaming-gnome = 23;
+    plain-anticheat-cosmic-gaming-gnome-kde = 26;
+    plain-anticheat-cosmic-gaming-gnome-kde-virtualization = 26;
+    plain-anticheat-cosmic-gaming-gnome-virtualization = 24;
+    plain-anticheat-cosmic-gaming-kde = 25;
+    plain-anticheat-cosmic-gaming-kde-virtualization = 25;
+    plain-anticheat-cosmic-gaming-virtualization = 23;
+    plain-anticheat-gaming = 19;
+    plain-anticheat-gaming-gnome = 21;
+    plain-anticheat-gaming-gnome-kde = 23;
+    plain-anticheat-gaming-gnome-kde-virtualization = 24;
+    plain-anticheat-gaming-gnome-virtualization = 21;
+    plain-anticheat-gaming-kde = 22;
+    plain-anticheat-gaming-kde-virtualization = 22;
+    plain-anticheat-gaming-virtualization = 20;
   };
 }
