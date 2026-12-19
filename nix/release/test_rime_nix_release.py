@@ -2881,8 +2881,8 @@ class PublicCheckPace(unittest.TestCase):
         self.assertEqual(len(sizes), self.RIME)
         passes = len(slept)
         self.assertEqual(slept[:5], [20, 40, 80, 120, 120])
-        # first pass: every path; each later pass: one path, then (once served) the rest
-        self.assertLessEqual(len(asked), 2 * self.RIME + passes, f"{len(asked)} narinfo requests in {passes} passes")
+        # every pass, the first too: one path; once it is served, the rest, once
+        self.assertEqual(len(asked), self.RIME + passes + 1, f"{len(asked)} narinfo requests in {passes} passes")
         self.assertEqual(conns, {r.PAGES_CONNECTIONS})
         self.assertLessEqual(r.PAGES_CONNECTIONS, 8)
         self.assertEqual(len(heads), self.RIME // 2, "one HEAD per NAR file, not per path")
@@ -2903,7 +2903,7 @@ class PublicCheckPace(unittest.TestCase):
         sizes, asked, _, _, slept = self.run_check(served_at=300, partial_at=0)
         self.assertEqual(len(sizes), self.RIME)
         half = self.RIME // 2
-        self.assertLessEqual(len(asked), self.RIME + half + len(slept))
+        self.assertLessEqual(len(asked), self.RIME + half + len(slept) + 1)
 
     def test_a_deploy_never_served_ends_at_the_wait(self):
         with self.assertRaisesRegex(r.Refused, "no narinfo at"):
@@ -2911,7 +2911,11 @@ class PublicCheckPace(unittest.TestCase):
         asked, slept = self.counts
         self.assertGreaterEqual(sum(slept), 1800)
         self.assertLessEqual(sum(slept), 1800 + r.PAGES_RETRY_MAX)
-        self.assertEqual(len(asked), self.RIME + len(slept), "a pass while Pages lags asks one narinfo")
+        self.assertEqual(len(asked), len(slept) + 1, "a pass while Pages lags asks one narinfo, the first pass too")
+
+    def test_a_deploy_served_already_costs_one_probe(self):
+        sizes, asked, _, _, slept = self.run_check(served_at=0)
+        self.assertEqual((len(sizes), len(asked), slept), (self.RIME, self.RIME + 1, []))
 
 
 class SourceAncestry(unittest.TestCase):

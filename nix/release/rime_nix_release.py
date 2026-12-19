@@ -1485,9 +1485,10 @@ def http_reachable(url):
 # The pace of the GitHub-backend public check (check_public_github). Its requests at 16 variants (dry run 3: 1990
 # Rime-built paths of 8017): one narinfo GET per Rime path at Pages, one HEAD per distinct NAR URL at github.com
 # (redirected to the asset host), and one narinfo GET per upstream path at cache.nixos.org. Pages answers a burst with
-# 429 (runs 44028935235, 44046948160), so its queries use PAGES_CONNECTIONS at once, not Nix's 25, and a pass that
-# finds the deploy not served yet asks ONE missing path the next time, and the rest only once that one is served: a
-# Pages deploy that takes the whole wait costs one request per pass, not 1990. Passes wait PAGES_RETRY_FIRST seconds,
+# 429 (runs 44028935235, 44046948160), so its queries use PAGES_CONNECTIONS at once, not Nix's 25, and every pass,
+# the first too, asks ONE path before the rest, and the rest only once that one is served: a Pages deploy that takes
+# the whole wait costs one request per pass, not 1990. The first pass asked every path until release 2026.12.19.8,
+# whose first pass, against a deploy not served yet, took 5.75 of the job's minutes (08:09:19 to 08:15:04). Passes wait PAGES_RETRY_FIRST seconds,
 # doubled up to PAGES_RETRY_MAX. NAR URLs are asked once per URL, NAR_URL_CONNECTIONS at once, each through
 # http_request (429 and 5xx asked again after 5 to 40 s). One at a time, release 2026.12.16.3's 2,395 Rime paths took
 # 10.3 minutes of the publish job (run 49596721618, 18:50:53 to 19:01:11), with no 429 in the log.
@@ -1529,7 +1530,7 @@ def check_public_github(closure, split, public, keys, upstream, upstream_keys, r
             info = http_get(f"{base}/nix-cache-info")
             if info is None or info.decode(errors="replace") != GH_CACHE_INFO:
                 raise Refused(f"public check: {base}/nix-cache-info is {info!r}, not {GH_CACHE_INFO!r}")
-            if passes and len(todo) > 1:  # is the deploy served yet? One path says so.
+            if len(todo) > 1:  # is the deploy served yet? One path says so, on the first pass too.
                 bad = problems(todo[:1], nix_path_info(todo[:1], store=public, connections=PAGES_CONNECTIONS))
                 if bad:
                     raise Refused("public check: " + "; ".join(bad.values()))
