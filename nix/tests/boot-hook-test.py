@@ -1327,6 +1327,31 @@ class OneshotTest(unittest.TestCase):
         self.assertEqual(calls, ["mount", "rw", "umount"])
         self.assertEqual(HOOK.parse_envblock(slurp(self.env))["rime_boot_ok"], "1")
 
+    def test_mark_good_reads_the_menu_on_the_esp_when_the_esp_is_the_boot_directory(self):
+        # bootDir is the ESP and it is mounted nowhere: the menu is read from the ESP rime-boot-good mounted.
+        f = self.f
+        self.assertEqual(f.run("oneshot", "anticheat"), 0, f.stderr)
+        f.cfg["hideMenu"] = False
+        menu = os.path.join(f.boot, "grub2", "rime-nixos.cfg")
+        text = slurp(menu, "r").replace(HOOK.oneshot_line(1, "anticheat") + "        fi\n", "")
+        os.makedirs(os.path.join(self.esp, "grub2"), exist_ok=True)
+        with open(os.path.join(self.esp, "grub2", "rime-nixos.cfg"), "w") as fh:
+            fh.write(text)
+        os.rename(os.path.join(f.boot, "grub2"), os.path.join(f.boot, "grub2.away"))
+        calls = self.mounted_nowhere()
+        self.assertEqual(f.run("mark-good"), 0, f.stderr)
+        self.assertEqual(calls, ["mount", "rw", "umount"])
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), {"rime_oneshot": ""})
+        # Neither readable: left as it is, and said.
+        os.unlink(os.path.join(self.esp, "grub2", "rime-nixos.cfg"))
+        with open(self.env, "wb") as fh:
+            fh.write(HOOK.envblock({"rime_oneshot": "anticheat"}))
+        calls.clear()
+        self.assertEqual(f.run("mark-good"), 0, f.stderr)
+        self.assertEqual(calls, ["mount", "umount"])
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), {"rime_oneshot": "anticheat"})
+        self.assertIn("no written menu to check a pending one-shot against", f.stderr)
+
     def test_boot_once_makes_a_read_only_mount_writable_before_it_writes(self):
         f = self.f
         calls = self.mounted_nowhere()

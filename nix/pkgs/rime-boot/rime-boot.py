@@ -1451,6 +1451,17 @@ def write_flag(esp):
     return "set"
 
 
+def written_menu(cfg, esp):
+    """The menu the hook last wrote: in bootDir, or, when bootDir is the ESP and that is mounted nowhere (rime-boot-good
+    has just mounted it at `esp`), on the ESP. None when neither can be read."""
+    for d in (cfg["bootDir"], esp):
+        try:
+            return read_text(os.path.join(d, "grub2", MENU_FILE))
+        except OSError:
+            pass
+    return None
+
+
 def mark_good(cfg):
     """rime-boot-good.service: this start went well. Never fails the unit over a missing piece (exit 0 and a log
     line saying why the menu will be shown); every way out leaves the menu shown at the next start. First, whether or
@@ -1462,11 +1473,15 @@ def mark_good(cfg):
         log(f"mark-good: {why}" + (": the menu stays shown" if hide else ""))
         return 0
     try:
-        try:
-            clear_stale_oneshot(cfg, read_text(os.path.join(cfg["bootDir"], "grub2", MENU_FILE)), mount=False,
-                                at=(esp, unmount))
-        except OSError:
-            pass
+        menu = written_menu(cfg, esp)
+        if menu is None:
+            log(f"mark-good: no written menu to check a pending one-shot against ({cfg['bootDir']}/grub2/{MENU_FILE} "
+                "and the ESP's grub2/ cannot be read); it is left as it is")
+        else:
+            try:
+                clear_stale_oneshot(cfg, menu, mount=False, at=(esp, unmount))
+            except OSError as e:
+                log(f"mark-good: could not clear a stale one-shot on {esp}: {e}")
         if not hide:
             log("mark-good: hideMenu is off; the menu is not hidden")
             return 0

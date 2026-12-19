@@ -68,8 +68,8 @@ in
         # mark-good no longer clears a one-shot the menu left out (with hideMenu off, the only place that can when
         # the ESP was mounted nowhere at hook time).
         keeps-stale-oneshot-at-mark-good = {
-          from = "            clear_stale_oneshot(cfg, read_text(os.path.join(cfg[\"bootDir\"], \"grub2\", MENU_FILE)), mount=False,\n                                at=(esp, unmount))\n";
-          to = "            pass\n";
+          from = "                clear_stale_oneshot(cfg, menu, mount=False, at=(esp, unmount))\n";
+          to = "                pass\n";
         };
         # The ESP rime-boot-good mounted read-only is written without being made writable first (the clear of a
         # stale one-shot; the flag and boot-once have their own make_writable).
