@@ -1680,7 +1680,7 @@ fn anticheat(cmd: AnticheatCmd) -> i32 {
             Ok(cat) => nixos::anticheat::disable(&cat).map_or_else(fail, |()| 0),
             Err(e) => fail(e),
         },
-        AnticheatCmd::Status { .. } if !std::path::Path::new(ops::ANTICHEAT_ENGINE).exists() => {
+        AnticheatCmd::Status { .. } if ops::anticheat_engine(|p| std::path::Path::new(p).exists()).is_none() => {
             println!("{}", nixos::anticheat::status_not_enabled(nixos::pkg::Catalogue::load().ok().as_ref()));
             0
         }

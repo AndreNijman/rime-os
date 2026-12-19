@@ -288,8 +288,25 @@ class BootOnceTest(unittest.TestCase):
         self.assertEqual(rc, 4, err)
         trust = err.index("makes everything Universal Blue signs with that key trusted under Secure Boot")
         self.assertIn("Rime cannot revoke it", err)
-        self.assertIn("sudo mokutil --delete /etc/rime/anticheat/ub-kernel-signing.der", err)
+        self.assertIn("sudo mokutil --delete with the certificate file it was enrolled from", err)
         self.assertLess(trust, err.index("mokutil --import"))
+
+    def test_the_import_names_the_next_starts_certificate_until_it_is_in_etc(self):
+        # Right after `rime anticheat enable` the system with the entry waits for the next start (a new kernel).
+        self.m.files["sys/firmware/efi/mok-variables/MokListRT"] = esl([slurp(FX["rime"])])
+        nxt = "nix/var/nix/profiles/system/etc/rime/anticheat/ub-kernel-signing.der"
+        self.m.files[nxt] = slurp(FX["ub"])
+        rc, err = self.m.run("boot-once")
+        self.assertEqual(rc, 4, err)
+        self.assertIn(f"mokutil --import /{nxt},", err)
+
+    def test_the_import_names_etc_once_the_running_system_has_it(self):
+        self.m.files["sys/firmware/efi/mok-variables/MokListRT"] = esl([slurp(FX["rime"])])
+        self.m.files["nix/var/nix/profiles/system/etc/rime/anticheat/ub-kernel-signing.der"] = slurp(FX["ub"])
+        self.m.files["etc/rime/anticheat/ub-kernel-signing.der"] = slurp(FX["ub"])
+        rc, err = self.m.run("boot-once")
+        self.assertEqual(rc, 4, err)
+        self.assertIn("mokutil --import /etc/rime/anticheat/ub-kernel-signing.der,", err)
 
     def test_cancel_is_never_gated(self):
         self.m.files["sys/firmware/efi/mok-variables/MokListRT"] = esl([slurp(FX["fedora"])])

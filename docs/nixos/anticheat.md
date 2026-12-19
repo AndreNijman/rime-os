@@ -60,7 +60,12 @@ The entry is the catalogue feature `anticheat` (`nix/catalogue/catalogue.nix`), 
 
 Then it writes the switch file and installs the system with it from the release the machine already runs
 (`update::install_running_release`, the path `rime install <desktop>` uses: the channel is not read, the manifest is
-verified again, the previous generation stays in the menu). `sudo rime anticheat disable` removes the switch and
+verified again, the previous generation stays in the menu). That system adds a kernel (the entry's), so it is
+installed for the next start rather than switched to live (`checks.anticheat-update` measures this). Its menu is
+written at once, so `rime anticheat status` and `boot-once` act on it straight away: `rime` runs the helper of the
+system the next start boots (the system profile), and the running system's only when that one has none. Until the
+next start the certificate is in that system (`/nix/var/nix/profiles/system/etc/rime/anticheat/`), and the import
+command names it there. `sudo rime anticheat disable` removes the switch and
 installs the system without it; the next menu has no game entry, and a pending one-shot start is cleared by the hook
 ("Choosing the entry"). It keeps a copy of the certificate in `/var/lib/rime/anticheat/` so a key enrolled from it can
 still be removed with `mokutil --delete`. If installing fails after the switch was written or removed, `enable` and
@@ -147,8 +152,8 @@ will load into Rime's own kernel in the default entry too: Rime's kernel is buil
 `CONFIG_INTEGRITY_MACHINE_KEYRING=y` and `CONFIG_SECONDARY_TRUSTED_KEYRING=y` (`nix/pkgs/kernel/config`), so the
 MOKs shim hands on are trusted for module signatures when shim also sets `MokListTrustedRT`, which it did in the OVMF
 lab (a "ublue kernel" module loaded under `module.sig_enforce=1` there, in the game kernel built the same way). Rime cannot revoke it. Only the person at the machine can remove it:
-`sudo mokutil --delete /etc/rime/anticheat/ub-kernel-signing.der` (after `disable`, the copy in
-`/var/lib/rime/anticheat/`), confirmed in MokManager at the next start. `rime anticheat enable`, `rime anticheat
+`sudo mokutil --delete /etc/rime/anticheat/ub-kernel-signing.der` (before the first start after `enable`, the same
+file in the system profile; after `disable`, the copy in `/var/lib/rime/anticheat/`), confirmed in MokManager at the next start. `rime anticheat enable`, `rime anticheat
 status` and the refusal of `boot-once` print this before they show the import command.
 
 A Rime machine today has Rime's own kernel key enrolled as a MOK (that is how the default entry's kernel boots under
@@ -353,9 +358,10 @@ ESP.
   (`MainParityTest`). Mutants `keeps-stale-oneshot`, `keeps-stale-oneshot-at-mark-good`, `writes-read-only-mount`,
   `no-fallback`, `lists-unstartable` and `block-without-entry` each fail it.
 - `enable` and `disable` through the published-variant path (`checks.anticheat-update`, VM): a release with
-  plain-gaming and its twin; `rime install steam`, then `rime anticheat enable` prints the trust statement before it
-  installs, enrols nothing, and the update picks the twin live; the hook lists the game entry and the one-shot block;
-  `boot-once` writes the ESP systemd-boot named; `rime-boot-good.service` (hideMenu off, confined) mounts an ESP
+  plain-gaming and its twin; `rime install steam` and `rime update` go live to plain-gaming; `rime anticheat enable`
+  prints the trust statement before it installs, enrols nothing, and the update installs the twin for the next start
+  (it adds a kernel); the hook lists the game entry and the one-shot block at once, `status` answers from that system
+  and the certificate it names is there; `boot-once` writes the ESP systemd-boot named, before any restart; `rime-boot-good.service` (hideMenu off, confined) mounts an ESP
   mounted nowhere, keeps a valid one-shot and clears a stale one; `disable` goes back to plain-gaming, the menu has
   no game entry, the one-shot is cleared and the certificate copy kept; with the generations since Gaming went on
   dropped, the hook's files are byte for byte what they were before `enable`. Mutant `entry-in-every-generation`

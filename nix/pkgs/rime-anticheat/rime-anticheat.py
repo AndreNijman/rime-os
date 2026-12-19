@@ -57,10 +57,21 @@ TRUST = (
     "Enrolling Universal Blue's kernel certificate as a Machine Owner Key makes everything Universal Blue signs with "
     "that key trusted under Secure Boot on this machine, not only this game kernel: any kernel image they have signed, "
     "including old ones with known vulnerabilities, will boot, and any module they have signed will load into Rime's "
-    "own kernel in the default entry too. Rime cannot revoke it. Only you can remove it: sudo mokutil --delete "
-    "/etc/rime/anticheat/ub-kernel-signing.der, confirmed in MokManager at the next start.")
-IMPORT = ("sudo mokutil --import /etc/rime/anticheat/ub-kernel-signing.der, then confirm it in MokManager at the next "
-          "start (docs/nixos/anticheat.md, \"Keys\")")
+    "own kernel in the default entry too. Rime cannot revoke it. Only you can remove it: sudo mokutil --delete with "
+    "the certificate file it was enrolled from, confirmed in MokManager at the next start.")
+# The certificate: in the running system's /etc, or, right after `rime anticheat enable` (its system waits for the
+# next start: a new kernel), in the system the next start boots, the profile. The first that exists.
+CERT_FILES = ("/etc/rime/anticheat/ub-kernel-signing.der",
+              "/nix/var/nix/profiles/system/etc/rime/anticheat/ub-kernel-signing.der")
+
+
+def cert_file():
+    return next((c for c in CERT_FILES if os.path.exists(path(c))), CERT_FILES[0])
+
+
+def import_command():
+    return (f"sudo mokutil --import {cert_file()}, then confirm it in MokManager at the next start "
+            "(docs/nixos/anticheat.md, \"Keys\")")
 # `rime anticheat status` warns when the pinned game kernel is older than this: the entry gets no kernel security
 # updates of its own, only when Rime moves the pin (docs/nixos/anticheat.md, "Updates").
 STALE_DAYS = 45
@@ -490,7 +501,7 @@ def oneshot(args):
             why = ("neither the MOK list nor the firmware's db could be read" if enrolled is None else
                    "Universal Blue's kernel certificate is not enrolled, so shim would refuse the game kernel")
             print(f"rime-anticheat: Secure Boot is on and {why}. Nothing was written.\n\n{TRUST}\n\n"
-                  f"If you accept that, enrol it: {IMPORT}", file=sys.stderr)
+                  f"If you accept that, enrol it: {import_command()}", file=sys.stderr)
             return 4
     if os.geteuid() != 0:
         print("rime-anticheat: this writes the boot menu's one-shot variable on the ESP: run it with sudo",
@@ -552,7 +563,7 @@ def status(as_json):
         for m in missing:
             print(f"missing: {m}")
         if sb.ok and not enrolled:
-            print(f"\n{TRUST}\n\nIf you accept that, enrol it: {IMPORT}")
+            print(f"\n{TRUST}\n\nIf you accept that, enrol it: {import_command()}")
     else:
         print("can start: sudo rime anticheat boot-once")
     return 0

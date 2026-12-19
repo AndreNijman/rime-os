@@ -439,18 +439,32 @@ pub const FIREWALL_ENGINE: &str = rime_paths::RIME_FIREWALL;
 /// whatever the program does, and the rule is worth more than the exception.
 pub const DEVICES_ENGINE: &str = rime_paths::RIME_DEVICES;
 
-/// The anti-cheat game kernel's helper behind `rime anticheat` (NixOS only).
+/// The anti-cheat game kernel's helper behind `rime anticheat` (NixOS only),
+/// in the system the next start boots and in the one running now.
 ///
-/// A constant for the same reason as [`FIREWALL_ENGINE`]: `boot-once` runs
+/// Constants for the same reason as [`FIREWALL_ENGINE`]: `boot-once` runs
 /// under sudo.
-pub const ANTICHEAT_ENGINE: &str = rime_paths::RIME_ANTICHEAT;
+pub const ANTICHEAT_ENGINES: [&str; 2] = [rime_paths::RIME_ANTICHEAT_NEXT, rime_paths::RIME_ANTICHEAT];
+
+/// Which helper `rime anticheat` runs: the next start's system's, whose menu
+/// the hook has written (`enable` installs a new kernel, so that system
+/// waits for the next start), else the running system's (a game entry
+/// running after `disable` installed a system without it). None: neither
+/// system has the entry.
+pub fn anticheat_engine(exists: impl Fn(&str) -> bool) -> Option<&'static str> {
+    ANTICHEAT_ENGINES.into_iter().find(|p| exists(p))
+}
 
 /// `rime anticheat …`.
 pub fn anticheat(args: &[String]) -> i32 {
-    match Command::new(ANTICHEAT_ENGINE).args(args).status() {
+    let Some(engine) = anticheat_engine(|p| std::path::Path::new(p).exists()) else {
+        eprintln!("rime: {}", anticheat_missing(crate::nixos::is_nixos()));
+        return 1;
+    };
+    match Command::new(engine).args(args).status() {
         Ok(status) => status.code().unwrap_or(-1),
         Err(e) => {
-            eprintln!("rime: cannot run the anti-cheat helper {ANTICHEAT_ENGINE}: {e}");
+            eprintln!("rime: cannot run the anti-cheat helper {engine}: {e}");
             eprintln!("rime: {}", anticheat_missing(crate::nixos::is_nixos()));
             1
         }
@@ -1694,6 +1708,14 @@ mod tests {
         assert!(nixos.contains("rime anticheat enable") && nixos.contains("rime install steam"), "{nixos}");
         let bootc = anticheat_missing(false);
         assert!(bootc.contains("NixOS only") && !bootc.contains("rime install steam"), "{bootc}");
+    }
+
+    #[test]
+    fn the_next_starts_helper_comes_first_then_the_running_one() {
+        let [next, running] = ANTICHEAT_ENGINES;
+        assert_eq!(anticheat_engine(|_| true), Some(next));
+        assert_eq!(anticheat_engine(|p| p == running), Some(running));
+        assert_eq!(anticheat_engine(|_| false), None);
     }
 
     const STATUS: &str = "Name:\trime\nUmask:\t0022\nState:\tR (running)\n\

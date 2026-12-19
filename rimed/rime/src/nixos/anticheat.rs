@@ -30,12 +30,15 @@ pub const TRUST: &str = "Enrolling Universal Blue's kernel certificate as a Mach
 Universal Blue signs with that key trusted under Secure Boot on this machine, not only this game kernel: any kernel \
 image they have signed, including old ones with known vulnerabilities, will boot, and any module they have signed \
 will load into Rime's own kernel in the default entry too. Rime cannot revoke it. Only you can remove it: sudo \
-mokutil --delete /etc/rime/anticheat/ub-kernel-signing.der, confirmed in MokManager at the next start.";
+mokutil --delete with the certificate file it was enrolled from, confirmed in MokManager at the next start.";
 
 /// Where `disable` keeps a copy of the vendor certificate, so the user can still remove the key with mokutil after
 /// the system without the entry (and without /etc/rime/anticheat) is installed.
 const KEPT_CERT: &str = "/var/lib/rime/anticheat/ub-kernel-signing.der";
 const CERT: &str = "/etc/rime/anticheat/ub-kernel-signing.der";
+/// The same file in the system the next start boots: `enable` installs a system with a new kernel, which waits for
+/// that start, so until then the certificate is only there.
+const NEXT_CERT: &str = "/nix/var/nix/profiles/system/etc/rime/anticheat/ub-kernel-signing.der";
 
 /// The downgrade guard installs nothing older than the newest installed release, so nothing can be switched on or
 /// off on a machine behind it (desktop::newest_first, for this verb).
@@ -172,7 +175,7 @@ pub fn enable(cat: &Catalogue) -> Result<(), String> {
 /// The certificate leaves /etc with the entry; a key enrolled from it can only be removed with the file, so a copy
 /// goes to /var before the switch does. None: there is no certificate in /etc (the running system has no entry).
 pub fn keep_certificate() -> Option<bool> {
-    std::fs::read(CERT).ok().map(|der| {
+    std::fs::read(CERT).or_else(|_| std::fs::read(NEXT_CERT)).ok().map(|der| {
         let p = Path::new(KEPT_CERT);
         p.parent().map(std::fs::create_dir_all);
         std::fs::write(p, der).is_ok()
