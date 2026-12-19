@@ -170,6 +170,25 @@ pub fn enable(cat: &Catalogue) -> Result<(), String> {
     Ok(())
 }
 
+/// The certificate leaves /etc with the entry; a key enrolled from it can only be removed with the file, so a copy
+/// goes to /var before the switch does. None: there is no certificate in /etc (the running system has no entry).
+pub fn keep_certificate() -> Option<bool> {
+    std::fs::read(CERT).ok().map(|der| {
+        let p = Path::new(KEPT_CERT);
+        p.parent().map(std::fs::create_dir_all);
+        std::fs::write(p, der).is_ok()
+    })
+}
+
+pub fn warn_if_not_kept(kept: Option<bool>) {
+    if kept == Some(false) {
+        say(format!(
+            "could not keep a copy of Universal Blue's certificate in {KEPT_CERT}: if you enrolled it, copy {CERT} \
+             from an older generation before removing it with sudo mokutil --delete"
+        ));
+    }
+}
+
 pub fn disable(cat: &Catalogue) -> Result<(), String> {
     newest_first(super::update::behind_newest_here(), "disable")?;
     if crate::ops::effective_uid() != Some(0) {
@@ -181,12 +200,7 @@ pub fn disable(cat: &Catalogue) -> Result<(), String> {
         say("the anti-cheat game entry is not enabled on this machine; nothing was changed");
         return Ok(());
     }
-    // The certificate leaves /etc with the entry; a key enrolled from it can only be removed with the file.
-    let kept = std::fs::read(CERT).ok().map(|der| {
-        let p = Path::new(KEPT_CERT);
-        p.parent().map(std::fs::create_dir_all);
-        std::fs::write(p, der).is_ok()
-    });
+    let kept = keep_certificate();
     write_list(path, &[], true)?;
     let done = install_running_release(false)
         .map_err(|e| {
@@ -207,12 +221,7 @@ pub fn disable(cat: &Catalogue) -> Result<(), String> {
              without the entry"
         ),
     });
-    if kept == Some(false) {
-        say(format!(
-            "could not keep a copy of Universal Blue's certificate in {KEPT_CERT}: if you enrolled it, copy {CERT} \
-             from an older generation before removing it with sudo mokutil --delete"
-        ));
-    }
+    warn_if_not_kept(kept);
     if kept == Some(true) {
         say(format!(
             "a Machine Owner Key you enrolled for it stays enrolled, and trusted, until you remove it: sudo mokutil \
@@ -339,9 +348,19 @@ mod tests {
             f.switch = f.switch.replacen("/x", &dir.display().to_string(), 1);
         }
         let on = dir.join("rime-feature@anticheat.target.on");
+        let gaming = dir.join("rime-feature@gaming.target.on");
         std::fs::write(&on, "anticheat\n").unwrap();
+        std::fs::write(&gaming, "steam\nheroic\n").unwrap();
         assert!(super::super::pkg::clear_dependents(&c, "virtualization").unwrap().is_empty());
         assert!(on.exists(), "a feature the entry does not need leaves it alone");
+        // The path `rime remove` takes: Gaming stays on while another name holds it ...
+        super::super::pkg::deselect_feature(&c, "steam", "gaming").unwrap();
+        assert!(gaming.exists() && on.exists(), "Gaming is still on for heroic: the entry stays");
+        // ... and the last name out switches Gaming off, and the entry with it.
+        super::super::pkg::deselect_feature(&c, "heroic", "gaming").unwrap();
+        assert!(!gaming.exists(), "Gaming is switched off");
+        assert!(!on.exists(), "the entry's switch is gone with Gaming's");
+        std::fs::write(&on, "anticheat\n").unwrap();
         let cleared = super::super::pkg::clear_dependents(&c, "gaming").unwrap();
         assert_eq!(cleared, vec![("anticheat".to_string(), "Anti-cheat game kernel".to_string())]);
         assert!(!on.exists(), "the entry's switch is gone");

@@ -711,7 +711,7 @@ fn select_feature(cat: &Catalogue, name: &str, feature: &str) -> Result<(), Stri
 }
 
 /// Take `name` out of a feature's switch file; the last name out removes the switch and stops the target.
-fn deselect_feature(cat: &Catalogue, name: &str, feature: &str) -> Result<(), String> {
+pub(super) fn deselect_feature(cat: &Catalogue, name: &str, feature: &str) -> Result<(), String> {
     let f = cat
         .features
         .get(feature)
@@ -723,6 +723,14 @@ fn deselect_feature(cat: &Catalogue, name: &str, feature: &str) -> Result<(), St
         say(format!("{name}: removed; {} stays on for {}", f.title, left.join(", ")));
         return Ok(());
     }
+    // The anti-cheat entry going with it takes Universal Blue's certificate out of /etc at the next update: keep the
+    // copy `rime anticheat disable` keeps, so a key enrolled from it can still be removed.
+    let kept = match cat.features.get(super::anticheat::FEATURE) {
+        Some(d) if d.requires.iter().any(|r| r == feature) && !read_list(&switch_path(d)).is_empty() => {
+            super::anticheat::keep_certificate()
+        }
+        _ => None,
+    };
     for (id, title) in clear_dependents(cat, feature)? {
         say(format!(
             "{title} needs {} and is switched off for this machine too. To have it again, switch {} back on and \
@@ -730,6 +738,7 @@ fn deselect_feature(cat: &Catalogue, name: &str, feature: &str) -> Result<(), St
             f.title, f.title
         ));
     }
+    super::anticheat::warn_if_not_kept(kept);
     if f.in_system {
         status(rime_paths::SYSTEMCTL, &["stop", &f.unit])?;
         say(format!(
