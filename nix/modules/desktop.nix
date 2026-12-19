@@ -212,6 +212,8 @@ let
   rimeSessions = pkgs.runCommand "rime-sessions"
     {
       passthru.providedSessions = [ "hyprland" "niri" "rime-labwc" "rime-safe-graphics" ];
+      # What each Exec= runs, for checks.desktops-eval (none of them may set PATH).
+      passthru.sessionWrappers = [ hyprlandSession niriSession labwcSession safeGraphicsSession ];
     }
     ''
       d=$out/share/wayland-sessions
@@ -656,6 +658,9 @@ in
 
       # ── Sessions ────────────────────────────────────────────────────────────────────────────────────
       services.displayManager.sessionPackages = lib.mkForce ([ rimeSessions ] ++ cfg.extraSessions);
+      # The PATH Rime's Hyprland and labwc sessions set, as written into session.lua and the labwc autostart
+      # (checks.desktops-eval reads it).
+      system.build.rimeSessionPath = sessionPath;
       services.displayManager.defaultSession = "hyprland"; # niri.nix sets "niri" at mkDefault
       environment.etc."rime/wayland-sessions".source =
         "${config.services.displayManager.sessionData.desktops}/share/wayland-sessions";

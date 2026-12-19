@@ -40,6 +40,7 @@ GNOME_LOOK = {"color-scheme": look["colorScheme"], "accent-color": look["gnomeAc
 KDEGLOBALS = (f"[General]\nAccentColor={ACCENT_RGB}\naccentColorFromWallpaper=false\n\n"
               "[KDE]\nLookAndFeelPackage=org.rimeos.desktop\n")
 RIME_SESSIONS = {"hyprland", "niri", "rime-labwc", "rime-safe-graphics"}
+APPS_BIN = "/nix/var/nix/profiles/rime-apps/bin"
 plain = variants["plain"]
 # A mutant (desktops.nix) evaluates only the variants it names; the checks on the whole set are left to the real run.
 if not inp.get("subset"):
@@ -62,6 +63,26 @@ for name, v in sorted(variants.items()):
     check(not v["setEnvHasElectronHint"], f"{name}: ELECTRON_OZONE_PLATFORM_HINT is not in /etc/set-environment")
     # No desktop's Qt theme reaches another's session (D7): none is global.
     check(not v["setEnvHasQtTheme"], f"{name}: no QT_QPA_PLATFORMTHEME in /etc/set-environment ({v['qtTheme']})")
+    # An app `rime install` puts in the rime-apps profile is found by its bare name in every session, from the login
+    # on and without one after the install (the profile does not exist until the first install; PATH names it anyway).
+    bins = [p + "/bin" for p in v["profiles"]]
+    check(APPS_BIN in bins, f"{name}: the rime-apps profile is in environment.profiles ({v['profiles']})")
+    # Its PATH lines: the profiles' one, and the ones that put ~/.local/bin (localBinInPath) and the wrappers first.
+    login_path = [e for line in v["setEnvPath"] for e in line.split('"')[1].split(":")]
+    check(all(b in login_path for b in bins),
+          f"{name}: /etc/set-environment's PATH (every login shell, so GNOME, Plasma, COSMIC and niri) has every profile")
+    sys_path = v["systemdPath"].strip()
+    check(sys_path.startswith('PATH="') and all(b in sys_path.split('"')[1].split(":") for b in bins),
+          f"{name}: environment.d's PATH (the user manager before a session imports one) has every profile")
+    session_path = v["rimeSessionPath"].split(":")
+    check(session_path == [v["wrapperDir"]] + bins,
+          f"{name}: the PATH Rime's Hyprland and labwc sessions set is the wrappers then every profile, in order "
+          f"({v['rimeSessionPath']})")
+    wrappers = v["sessionWrappers"]
+    check(len(wrappers) >= 4, f"{name}: the session wrappers are read ({[w['name'] for w in wrappers]})")
+    for w in wrappers:
+        check(re.search(r"(^|[\s;])(export\s+)?PATH=", w["text"], re.MULTILINE) is None,
+              f"{name}: session wrapper {w['name']} leaves the login's PATH as it is")
     sessions = set(v["sessions"])
     check(RIME_SESSIONS <= sessions, f"{name}: Rime's sessions are offered ({sorted(sessions)})")
     for s in v["wantSessions"]:
