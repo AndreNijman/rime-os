@@ -1152,6 +1152,16 @@ class DeltaConcurrency(unittest.TestCase):
                 setattr(r, k, v)
         return table, files, logs
 
+    def test_parallel_deltas_are_byte_equal_to_serial(self):
+        """The same stage and previous release give the same deltas.json and the same delta files, byte for byte,
+        one path at a time and 4 zstd runs with 8 paths fetching at once: the pool changes the order work is done in,
+        never what is written (the table is in the paths' order)."""
+        serial = self.real_deltas(jobs=1, fetch_jobs=0)
+        parallel = self.real_deltas(jobs=4, fetch_jobs=8)
+        self.assertEqual(len(json.loads(serial[0])["files"]), 6, serial[0][:300])
+        self.assertEqual(serial[0], parallel[0])
+        self.assertEqual(serial[1], parallel[1])
+
     def test_a_base_skipped_on_a_rate_limit_is_counted(self):
         table, _, logs = self.real_deltas(jobs=2, fetch_jobs=4, fail_base=sp(203, "pkg3-1.0"))
         self.assertEqual(len(json.loads(table)["files"]), 5)
