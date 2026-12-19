@@ -1849,7 +1849,11 @@ RUN set -eux; \
 # payload BY DIGEST and "bootc_until", the last day of bootc security
 # releases, 30 days after that day) together with the assertion below and the one in
 # tests/test-rime-migrate.sh; no option, environment variable or /etc file
-# can do it (docs/nixos-move.md "The automatic move").
+# can do it (docs/nixos-move.md "The automatic move"). The assertion accepts
+# any gate that is off (automatic false, payload "", no machine listed) with
+# or without a serial: turning the move off again is the off gate with serial
+# N+1, which must build without editing it, and never a revert (a revert
+# ships no serial, and a machine rolled back to the on image reads it on).
 COPY --chmod=0755 files/system/libexec/rime-nixos-move /usr/libexec/rime-nixos-move
 COPY --chmod=0644 files/system/nixos-move/nixos-move.json /usr/share/rime-os/nixos-move.json
 # Every boot keeps the highest gate serial this machine has booted (an older gate cannot come back on).
@@ -1859,8 +1863,7 @@ RUN set -eux; \
     systemctl enable rime-nixos-move-serial.service; \
     test -L /etc/systemd/system/multi-user.target.wants/rime-nixos-move-serial.service; \
     /usr/libexec/rime-nixos-move --help >/dev/null; \
-    python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d == {"automatic": False, "payload": ""}, d' \
-        /usr/share/rime-os/nixos-move.json; \
+    /usr/libexec/rime-nixos-move gate-is-off /usr/share/rime-os/nixos-move.json; \
     rc=0; /usr/libexec/rime-nixos-move status > /tmp/nixos-move-status || rc=$?; \
     test "$rc" = 10; \
     grep -qx 'the automatic move to Rime OS on NixOS is off in this release' /tmp/nixos-move-status; \

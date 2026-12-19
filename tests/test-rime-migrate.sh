@@ -230,21 +230,37 @@ done
 
 # ── 1b. the automatic move, and its one gate ───────────────────────────────
 # `rime update` runs /usr/libexec/rime-nixos-move before the bootc update. It
-# ships OFF: the gate file says {"automatic": false, "payload": ""} and this
-# section fails the moment it says anything else. Turning the move on is the
-# owner's reviewed edit of the gate file AND of this assertion, on purpose.
+# ships OFF: the gate file says {"automatic": false, "payload": ""}, with at
+# most a serial, and this section fails the moment it says anything else.
+# Turning the move on is the owner's reviewed edit of the gate file AND of this
+# assertion, on purpose; turning it off again (serial N+1) needs neither.
 sec "rime-nixos-move, and the gate that keeps it off"
 MOVE="$REPO/files/system/libexec/rime-nixos-move"
 GATEF="$REPO/files/system/nixos-move/nixos-move.json"
 [[ -x "$MOVE" && "$(head -n1 "$MOVE")" == '#!/usr/bin/python3 -I' ]] && ok "rime-nixos-move shipped, #!/usr/bin/python3 -I" \
     || bad "rime-nixos-move" "$(head -n1 "$MOVE" 2>&1)"
-if python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(d != {"automatic": False, "payload": ""})' "$GATEF"; then
-    ok "the gate ships OFF: {\"automatic\": false, \"payload\": \"\"}"
+if "$MOVE" gate-is-off "$GATEF" >"$W/gate-off.out" 2>&1; then
+    ok "the gate ships OFF: $(cat "$W/gate-off.out")"
 else
-    bad "the gate is not off" "$(cat "$GATEF")"
+    bad "the gate is not off" "$(cat "$W/gate-off.out"; cat "$GATEF")"
 fi
+# The check itself, on the shapes that matter: the off gate that turns a move off again (a serial) passes, and
+# anything that could turn a machine on, or that is not a gate, fails.
+for g in '{"automatic": false, "payload": "", "serial": 2}' '{"automatic": false, "payload": "", "serial": 0, "machines": []}'; do
+    printf '%s\n' "$g" > "$W/gate-try.json"
+    "$MOVE" gate-is-off "$W/gate-try.json" >/dev/null 2>&1 && ok "an off gate ships: $g" || bad "an off gate refused" "$g"
+done
+for g in '{"automatic": true, "payload": "r/p@sha256:'"$(printf '0%.0s' $(seq 64))"'", "serial": 2, "bootc_until": "2027-01-01"}' \
+         '{"automatic": false, "payload": "r/p@sha256:'"$(printf '0%.0s' $(seq 64))"'"}' \
+         '{"automatic": false, "payload": "", "machines": ["0123456789abcdef0123456789abcdef"]}' \
+         '{"automatic": false, "payload": "", "serial": -1}' '{"automatic": false, "payload": "", "serial": true}' \
+         '{"automatic": "false", "payload": ""}' '{"payload": ""}' '{"automatic": false, "payload": "", "bootc_until": "2027-01-01"}' \
+         '[]' '{'; do
+    printf '%s\n' "$g" > "$W/gate-try.json"
+    "$MOVE" gate-is-off "$W/gate-try.json" >/dev/null 2>&1 && bad "a gate that is not off would ship" "$g" || ok "not shippable: $g"
+done
 pipe_has -F 'files/system/nixos-move/nixos-move.json /usr/share/rime-os/nixos-move.json' "$REPO/Containerfile.base" \
-    && pipe_has -F 'assert d == {"automatic": False, "payload": ""}' "$REPO/Containerfile.base" \
+    && pipe_has -F '/usr/libexec/rime-nixos-move gate-is-off /usr/share/rime-os/nixos-move.json; \' "$REPO/Containerfile.base" \
     && ok "Containerfile.base installs the gate and asserts it off in the image" || bad "Containerfile.base gate assertion"
 if PYTHONDONTWRITEBYTECODE=1 RIME_NIXOS_MOVE_PROG="$MOVE" python3 -I -W error::ResourceWarning \
         "$REPO/tests/rime-nixos-move/test_nixos_move.py" >"$W/move.log" 2>&1; then

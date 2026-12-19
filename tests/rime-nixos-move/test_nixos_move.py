@@ -233,8 +233,8 @@ class Base(unittest.TestCase):
 
 class Gate(Base):
     def test_the_shipped_gate_is_off(self):
-        with open(GATE_FILE) as f:
-            self.assertEqual(json.load(f), {"automatic": False, "payload": ""})
+        off, why = self.m.gate_is_off(GATE_FILE)   # off, with at most a serial (the gate that turns it off again)
+        self.assertTrue(off, why)
         self.m.GATE = GATE_FILE
         on, ref, why = self.m.read_gate()
         self.assertFalse(on)
@@ -282,6 +282,71 @@ class Gate(Base):
                 del os.environ[k]
         with open(PROG) as f:
             self.assertNotIn("os.environ", f.read())
+
+
+class ShippableOff(Base):
+    """Round 5 review 1: the gate that turns the move off again is the off gate with serial N+1, and it must build:
+    the build (Containerfile.base) and tests/test-rime-migrate.sh accept any off gate with a serial, and nothing that
+    could turn a machine on."""
+    Z = "reg.test/x@sha256:" + "0" * 64
+
+    def check(self, raw):
+        self.gate(raw=raw)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = self.m.main(["gate-is-off", self.m.GATE])
+        return rc, out.getvalue()
+
+    def test_the_shipped_gate_and_every_off_gate_with_a_serial_ship(self):
+        with open(GATE_FILE) as f:
+            self.assertTrue(self.m.gate_is_off(GATE_FILE)[0], f.read())
+        for raw in ('{"automatic": false, "payload": ""}', '{"automatic": false, "payload": "", "serial": 0}',
+                    '{"automatic": false, "payload": "", "serial": 2}',
+                    '{"automatic": false, "payload": "", "serial": 7, "machines": []}'):
+            rc, out = self.check(raw)
+            self.assertEqual(rc, 0, (raw, out))
+            self.assertFalse(self.m.read_gate()[0], raw)   # and a machine reads every one of them as off
+
+    def test_nothing_that_can_turn_a_machine_on_ships(self):
+        for raw in (f'{{"automatic": true, "payload": "{self.Z}", "serial": 2, "bootc_until": "{UNTIL}"}}',
+                    f'{{"automatic": true, "payload": "{self.Z}", "serial": 2, "machines": ["{"a" * 32}"]}}',
+                    f'{{"automatic": false, "payload": "{self.Z}"}}',
+                    f'{{"automatic": false, "payload": "", "machines": ["{"a" * 32}"]}}',
+                    '{"automatic": false, "payload": "", "serial": -1}', '{"automatic": false, "payload": "", "serial": true}',
+                    '{"automatic": false, "payload": "", "serial": "2"}', '{"automatic": false, "payload": "", "serial": 1.5}',
+                    '{"automatic": "false", "payload": ""}', '{"automatic": 0, "payload": ""}', '{"payload": ""}',
+                    '{"automatic": false}', '{"automatic": false, "payload": null}',
+                    f'{{"automatic": false, "payload": "", "bootc_until": "{UNTIL}"}}',
+                    '{"automatic": false, "payload": "", "force": true}', '[]', '{', ''):
+            rc, out = self.check(raw)
+            self.assertEqual(rc, self.m.EXIT_FAILED, (raw, out))
+        os.unlink(self.m.GATE)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.m.main(["gate-is-off", self.m.GATE]), self.m.EXIT_FAILED)
+
+    def test_turning_it_off_again_with_serial_n_plus_1_keeps_the_on_image_off_after_a_rollback(self):
+        # The on image (serial 1) moved nothing here; the off image (serial 2) boots, then the machine rolls back.
+        self.gate(serial=1)
+        self.assertEqual(self.m.main(["record-serial"]), 0)
+        self.check('{"automatic": false, "payload": "", "serial": 2}')
+        self.assertEqual(self.m.main(["record-serial"]), 0)
+        self.gate(serial=1)
+        on, _, why = self.m.read_gate()
+        self.assertFalse(on)
+        self.assertIn("older than serial 2", why)
+        # what a revert would have shipped (no serial) leaves the floor at 1, and the on image reads on again
+        self.tearDown()
+        self.setUp()
+        self.gate(serial=1)
+        self.m.main(["record-serial"])
+        self.check('{"automatic": false, "payload": ""}')
+        self.m.main(["record-serial"])
+        self.gate(serial=1)
+        self.assertTrue(self.m.read_gate()[0], "the documented reason a revert is not the way off")
+
+    def test_the_check_writes_nothing(self):
+        self.check('{"automatic": false, "payload": "", "serial": 3}')
+        self.assertFalse(os.path.exists(self.m.ATTEMPT_DIR))
 
 
 class Refusals(Base):

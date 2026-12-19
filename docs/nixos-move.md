@@ -374,7 +374,12 @@ image), and a gate with a lower serial reads as off. That is what stops an
 older image (a rollback, an old deployment picked in the boot menu) from turning
 on again a move a newer gate turned off, once the newer image has booted or run
 `rime update` once: publish the off gate as
-`{"automatic": false, "payload": "", "serial": N+1}`. An on gate without a
+`{"automatic": false, "payload": "", "serial": N+1}`, never by reverting the
+commit that turned it on. A revert ships the off gate with no serial (read as
+0), which leaves every machine's floor at N, so a machine that rolls back to
+the on image reads it as on again. The build (`rime-nixos-move gate-is-off`)
+accepts an off gate with a serial, so the N+1 gate needs no other edit. An on
+gate without a
 serial, and a serial record that cannot be read, read as off. The program then,
 in order:
 

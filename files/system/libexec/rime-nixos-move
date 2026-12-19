@@ -4,6 +4,10 @@
     rime-nixos-move status        one line: what the next `rime update` does about the move (writes nothing)
     rime-nixos-move status --json the same as one JSON object, for rime-update-check (the update notice)
     rime-nixos-move machine-id    this machine's id for the gate's "machines" list (prints, writes nothing)
+    rime-nixos-move gate-is-off [FILE]
+                                  exit 0 when FILE (default: this image's gate) is a gate that can ship: off, with no
+                                  payload and no machine listed, and at most a serial (Containerfile.base and
+                                  tests/test-rime-migrate.sh; writes nothing)
     rime-nixos-move run           what `rime update` runs before the bootc update (root)
     rime-nixos-move record-serial raises the recorded gate serial to this image's (root; rime-nixos-move-serial.service,
                                   at every bootc boot)
@@ -26,8 +30,10 @@ owner publishes): every boot of the image (rime-nixos-move-serial.service) and e
 this computer has read in /var/lib/rime/nixos-move/gate-serial.json, and a gate whose serial is lower than that is
 off. An older image that comes back (a rollback, an old deployment picked in the boot menu, once the newer one has
 booted) therefore cannot turn on a move that a newer gate turned off: publish the off gate as
-`{"automatic": false, "payload": "", "serial": N+1}`. An on gate without a serial, or a record of serials that
-cannot be read, is off.
+`{"automatic": false, "payload": "", "serial": N+1}`, never by reverting the commit that turned it on. A revert
+ships the off gate with no serial (read as 0): it reads as off, but it leaves the floor where the on gate put it,
+so the on image it replaced still reads as on when a machine rolls back to it. An on gate without a serial, or a
+record of serials that cannot be read, is off.
 
 One machine first: with `"machines": ["<id>", ...]` in the gate the move is on for those machines only, and every
 other machine reads it as off. An id is `systemd-id128 machine-id --app-specific=18021e28aa674a6c856dd735a667274a` on that
@@ -212,6 +218,36 @@ def read_gate(path=None):
         return False, None, (f"{path}: automatic is true but bootc_until {data.get('bootc_until')!r} is not the last "
                              "day of bootc security releases (YYYY-MM-DD): the automatic move is off")
     return True, ref, f"the automatic move is on, payload {ref}"
+
+
+SHIPPABLE_OFF_KEYS = {"automatic", "payload", "serial", "machines"}
+
+
+def gate_is_off(path=None):
+    """(True, why) when the gate file is one an image may ship with the move off: exactly automatic false, payload "",
+    no machine listed, and at most a serial (any valid one, so the gate that turns the move off again can raise the
+    floor). Everything else, a missing or malformed file included, is (False, why). The build and
+    tests/test-rime-migrate.sh hold the shipped gate to this; read_gate() is what a machine acts on."""
+    path = path or GATE
+    try:
+        with open(path, "rb") as f:
+            data = json.loads(f.read(1 << 16))
+    except (OSError, ValueError) as e:
+        return False, f"{path} cannot be read as JSON ({e})"
+    if not isinstance(data, dict):
+        return False, f"{path} is not a JSON object"
+    extra = set(data) - SHIPPABLE_OFF_KEYS
+    if extra:
+        return False, f"{path} has keys an off gate does not carry: {sorted(extra)}"
+    if data.get("automatic", None) is not False:
+        return False, f"{path}: automatic is {data.get('automatic')!r}, not false"
+    if data.get("payload", None) != "":
+        return False, f"{path}: payload is {data.get('payload')!r}, not \"\""
+    if "machines" in data and data["machines"] != []:
+        return False, f"{path}: machines is {data['machines']!r}, not empty"
+    if "serial" in data and not valid_serial(data["serial"]):
+        return False, f"{path}: serial {data['serial']!r} is not a non-negative integer"
+    return True, f"{path} is off (serial {data.get('serial', 0)})"
 
 
 def valid_serial(v):
@@ -1021,6 +1057,10 @@ def main(argv=None):
             return EXIT_USAGE
         record_serial()
         return 0
+    if argv[:1] == ["gate-is-off"] and len(argv) <= 2:
+        off, why = gate_is_off(argv[1] if len(argv) == 2 else None)
+        print(why)
+        return 0 if off else EXIT_FAILED
     if argv == ["machine-id"]:
         mid = move_machine_id()
         if mid is None:
@@ -1031,7 +1071,7 @@ def main(argv=None):
     if argv in (["--help"], ["-h"]):
         print(__doc__)
         return 0
-    print("usage: rime-nixos-move status [--json]|run|record-serial|machine-id", file=sys.stderr)
+    print("usage: rime-nixos-move status [--json]|run|record-serial|machine-id|gate-is-off [FILE]", file=sys.stderr)
     return EXIT_USAGE
 
 
