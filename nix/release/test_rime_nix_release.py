@@ -1099,6 +1099,76 @@ class DeltaConcurrency(unittest.TestCase):
         self.assertLessEqual(peak["fetch"], 2)
         self.assertLessEqual(peak["zstd"], 2)
 
+    def real_deltas(self, jobs, fetch_jobs, fail_base=None):
+        """cmd_deltas with the real make_delta (zstd --patch-from) on small NARs; (deltas.json bytes, {file: bytes},
+        log lines). The fetches are stubbed to write fixed bytes per path; `fail_base` refuses that base's fetch."""
+        import random
+        import types
+        rnd = random.Random(11)
+        n = 6
+        new = [sp(100 + i, f"pkg{i}-2.0") for i in range(n)]
+        old = [sp(200 + i, f"pkg{i}-1.0") for i in range(n)]
+        base_bytes = {o: bytes(rnd.getrandbits(8) for _ in range(40_000 + 5_000 * i)) for i, o in enumerate(old)}
+        new_bytes = {p: base_bytes[o][:9_000] + f"version {i}".encode() * 50 + base_bytes[o][9_000:]
+                     for i, (p, o) in enumerate(zip(new, old))}
+        sri_of = lambda b: "sha256-" + base64.b64encode(hashlib.sha256(b).digest()).decode()
+        clo = {"paths": {p: {"nar_hash": sri_of(b), "nar_size": len(b), "references": []} for p, b in new_bytes.items()}}
+        staged = {p: ("", {"FileSize": str(len(b)), "URL": f"nar/{i}.nar.zst"}) for i, (p, b) in enumerate(new_bytes.items())}
+        by_url = {staged[p][1]["URL"]: new_bytes[p] for p in new}
+        prev = {"release": "2026.11.01",
+                "paths": [{"path": o, "nar_hash": sri_of(b), "nar_size": len(b)} for o, b in base_bytes.items()]}
+        names = ("load_stage", "validate", "nar_from_stage", "nar_checked", "nix_path_info", "log")
+        saved = {k: getattr(r, k) for k in names}
+        logs = []
+
+        def from_stage(art, ni, dest, *x):
+            with open(dest, "wb") as f:
+                f.write(by_url[ni["URL"]])
+
+        def checked(path, dest, *x):
+            if path == fail_base:
+                raise r.Refused(f"https://cache.example/{path}: HTTP 429 (asked 6 times)")
+            with open(dest, "wb") as f:
+                f.write(base_bytes[path])
+        r.load_stage = lambda art: (clo, {"rime": new, "upstream": []}, staged)
+        r.validate = lambda m: []
+        r.nar_from_stage, r.nar_checked = from_stage, checked
+        r.nix_path_info = lambda *x, **k: {}
+        r.log = logs.append
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                art = os.path.join(d, "art")
+                os.makedirs(art)
+                with open(os.path.join(d, "prev.json"), "w") as f:
+                    json.dump(prev, f)
+                r.cmd_deltas(types.SimpleNamespace(
+                    artifact=art, previous_manifest=os.path.join(d, "prev.json"), level=19, max_ratio=0.8,
+                    upstream="https://up", substituter=[], trusted_key=[], tmp=d, jobs=jobs, fetch_jobs=fetch_jobs))
+                table = open(os.path.join(art, "deltas.json"), "rb").read()
+                files = {f: open(os.path.join(art, "deltas", f), "rb").read()
+                         for f in sorted(os.listdir(os.path.join(art, "deltas")))}
+        finally:
+            for k, v in saved.items():
+                setattr(r, k, v)
+        return table, files, logs
+
+    def test_parallel_deltas_are_byte_equal_to_serial(self):
+        """The same stage and previous release give the same deltas.json and the same delta files, byte for byte,
+        one path at a time and 4 zstd runs with 8 paths fetching at once: the pool changes the order work is done in,
+        never what is written (the table is in the paths' order)."""
+        serial = self.real_deltas(jobs=1, fetch_jobs=0)
+        parallel = self.real_deltas(jobs=4, fetch_jobs=8)
+        self.assertEqual(len(json.loads(serial[0])["files"]), 6, serial[0][:300])
+        self.assertEqual(serial[0], parallel[0])
+        self.assertEqual(serial[1], parallel[1])
+
+    def test_a_base_skipped_on_a_rate_limit_is_counted(self):
+        table, _, logs = self.real_deltas(jobs=2, fetch_jobs=4, fail_base=sp(203, "pkg3-1.0"))
+        self.assertEqual(len(json.loads(table)["files"]), 5)
+        self.assertTrue(any("1 bases skipped because a cache answered HTTP 429 or 5xx" in m for m in logs), logs)
+        _, _, clean = self.real_deltas(jobs=2, fetch_jobs=4)
+        self.assertFalse(any("bases skipped" in m for m in clean))
+
     def test_only_the_tried_paths_are_sized_upstream(self):
         asked = []
         saved = r.nix_path_info
@@ -2480,14 +2550,14 @@ class CacheNarUrl(unittest.TestCase):
                     if limit is not None and len(data) > limit:
                         raise r.Refused(f"{url}: more than the {limit} bytes expected")
                     open(dest, "wb").write(data)
-                saved = (r.http_get, r.http_download)
-                r.http_get, r.http_download = (lambda url: text.encode()), download
+                saved = (r.http_request, r.http_download)
+                r.http_request, r.http_download = (lambda url, **k: (200, text.encode())), download
                 dest = os.path.join(t, "nar")
                 try:
                     with self.assertRaisesRegex(r.Refused, "more than the"):
                         r.nar_from_cache(sp(3, "x"), dest, nh("x"), 1 << 20, ["https://cache.example"])
                 finally:
-                    r.http_get, r.http_download = saved
+                    r.http_request, r.http_download = saved
                 self.assertFalse(os.path.exists(dest))
                 self.assertEqual(limits, [1 << 20] if comp == "none" else [(1 << 20) + (1 << 14) + (1 << 20)])
 
@@ -2522,16 +2592,33 @@ class CacheNarUrl(unittest.TestCase):
     def test_a_narinfo_pointing_at_a_local_file_is_not_followed(self):
         nh32 = r.nar_hash_nix32(nh("x"))
         text = f"StorePath: {sp(3, 'x')}\nURL: file:///etc/passwd\nCompression: none\nNarHash: {nh32}\nNarSize: 3\n"
-        saved = (r.http_get, r.http_download)
+        saved = (r.http_request, r.http_download)
         fetched = []
-        r.http_get = lambda url: text.encode()
+        r.http_request = lambda url, **k: (200, text.encode())
         r.http_download = lambda url, dest: fetched.append(url)
         try:
             with tempfile.TemporaryDirectory() as t, self.assertRaisesRegex(r.Refused, "neither relative"):
                 r.nar_from_cache(sp(3, "x"), os.path.join(t, "nar"), nh("x"), 3, ["https://cache.rimeos.com"])
         finally:
-            r.http_get, r.http_download = saved
+            r.http_request, r.http_download = saved
         self.assertEqual(fetched, [])
+
+    def test_a_narinfo_still_rate_limited_is_said_and_logged_not_called_missing(self):
+        """A cache that still answers 429/5xx for a narinfo after the retries says nothing about the path: the refusal
+        says HTTP 503, the log shows it, and cmd_deltas counts it (TRANSIENT_HTTP_RE)."""
+        saved, logs = (r.http_request, r.log), []
+        r.http_request = lambda url, **k: (503, None) if "busy" in url else (404, None)
+        r.log = logs.append
+        try:
+            with tempfile.TemporaryDirectory() as t, self.assertRaises(r.Refused) as cm:
+                r.nar_from_cache(sp(3, "x"), os.path.join(t, "nar"), nh("x"), 3,
+                                 ["https://busy.example", "https://gone.example"])
+        finally:
+            r.http_request, r.log = saved
+        self.assertIn("https://busy.example: narinfo HTTP 503", str(cm.exception))
+        self.assertIn("https://gone.example: no narinfo", str(cm.exception))
+        self.assertTrue(r.TRANSIENT_HTTP_RE.search(str(cm.exception)))
+        self.assertEqual(len([m for m in logs if "answered HTTP 503" in m]), 1, logs)
 
 
 class Superseded(unittest.TestCase):
