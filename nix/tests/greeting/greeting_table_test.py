@@ -165,16 +165,16 @@ def cases(root, shell):
 
     # 1. recoloured logo in the cache, local Ghostty-like answer
     clean_cache()
-    put(f"{cache}/rime-mark-dark.png", "cached dark")
+    put(f"{cache}/rime-drift-dark.png", "cached dark")
     put(accent_file, "38;2;10;20;30\n")
     r = run_case(root, shell, {})
     ff = r["ff"]
     expect(f"[{sh}] image: protocol from rime-term-graphics", arg(ff, "--logo-type") == "kitty-direct", ff)
-    expect(f"[{sh}] image: the cache's recoloured logo", arg(ff, "--logo") == f"{cache}/rime-mark-dark.png", ff)
+    expect(f"[{sh}] image: the cache's recoloured logo", arg(ff, "--logo") == f"{cache}/rime-drift-dark.png", ff)
     expect(f"[{sh}] image: width AND height (no screen clear)",
            arg(ff, "--logo-width") == "22" and arg(ff, "--logo-height") == "8", ff)
     expect(f"[{sh}] image: helper asked for 8 rows of that image",
-           (r["tg"] or "").split() == ["--rows", "8", "--image", f"{cache}/rime-mark-dark.png"], r["tg"])
+           (r["tg"] or "").split() == ["--rows", "8", "--image", f"{cache}/rime-drift-dark.png"], r["tg"])
     expect(f"[{sh}] accent passed to fastfetch",
            arg(ff, "--color") == "38;2;10;20;30" and arg(ff, "--percent-color-green") == "38;2;10;20;30", ff)
     given = open(logs_conf(root)).read() if os.path.exists(logs_conf(root)) else None
@@ -194,7 +194,7 @@ def cases(root, shell):
 
     expect(f"[{sh}] no cache: no re-render (nothing to render from)", r["lr"] is None, r["lr"])
 
-    # 2b. a cache from the layered ridge (colours, rime-symbol-*.png, no rime-mark-*.png): the shipped logo now,
+    # 2b. a cache from the layered ridge (colours, rime-symbol-*.png, no rime-drift-*.png): the shipped logo now,
     #     and the mark rendered from those colours in the background for the next terminal
     put(f"{cache}/colors", "accent_dark=#112233\n")
     put(f"{cache}/rime-symbol-dark.png", "the old ridge")
@@ -209,9 +209,9 @@ def cases(root, shell):
     r = run_case(root, shell, {"STUB_SCHEME": "'prefer-light'"})
     expect(f"[{sh}] light desktop: shipped light logo",
            arg(r["ff"], "--logo") == f"{shipped}/rime-symbol-light-512.png", r["ff"])
-    put(f"{cache}/rime-mark-light.png", "cached light")
+    put(f"{cache}/rime-drift-light.png", "cached light")
     r = run_case(root, shell, {"STUB_SCHEME": "'prefer-light'"})
-    expect(f"[{sh}] light desktop: cached light logo", arg(r["ff"], "--logo") == f"{cache}/rime-mark-light.png",
+    expect(f"[{sh}] light desktop: cached light logo", arg(r["ff"], "--logo") == f"{cache}/rime-drift-light.png",
            r["ff"])
     r = run_case(root, shell, {"STUB_SCHEME": "'prefer-light'", "SSH_CONNECTION": "192.0.2.1 1 192.0.2.2 22"})
     expect(f"[{sh}] over SSH the remote desktop's scheme is ignored (dark)",

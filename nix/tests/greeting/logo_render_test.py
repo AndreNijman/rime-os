@@ -8,7 +8,7 @@ one path is swapped for LOGO_RENDER, which is the only difference from a login. 
 arguments (WallpaperService.qml), twice, on two different wallpapers.
 
 The colour is checked against a mask: TEMPLATE rendered with pure red for {{accent}} and pure blue for {{fg}}.
-The Origin mark is one colour, so the mask must be all red (no ink), and every opaque red pixel must be the
+The Drift mark is one colour, so the mask must be all red (no ink), and every opaque red pixel must be the
 wallpaper's accent in the recoloured PNG; so a swapped colour or a stale PNG fails, whatever the mark's geometry.
 """
 import os
@@ -141,19 +141,19 @@ def run(tmp):
         expect(f"[{name}] accent is the wallpaper's, not Rime Blue",
                max(abs(x - y) for x, y in zip(hexrgb(c["accent_dark"]), RIME_BLUE)) > 8, c)
         for variant in ("dark", "light"):
-            png = f"{logo}/rime-mark-{variant}.png"
-            if expect(f"[{name}] rime-mark-{variant}.png rendered by the hook", os.path.exists(png)):
+            png = f"{logo}/rime-drift-{variant}.png"
+            if expect(f"[{name}] rime-drift-{variant}.png rendered by the hook", os.path.exists(png)):
                 mark_check(f"[{name}] {variant}", png, mask, c[f"accent_{variant}"], c[f"fg_{variant}"])
-            expect(f"[{name}] rime-mark-{variant}.svg beside it",
-                   "{{" not in open(f"{logo}/rime-mark-{variant}.svg").read()
-                   if os.path.exists(f"{logo}/rime-mark-{variant}.svg") else False)
+            expect(f"[{name}] rime-drift-{variant}.svg beside it",
+                   "{{" not in open(f"{logo}/rime-drift-{variant}.svg").read()
+                   if os.path.exists(f"{logo}/rime-drift-{variant}.svg") else False)
         leftovers = [f for f in os.listdir(logo) if f.startswith(".")]
         expect(f"[{name}] no temporary files left", not leftovers, leftovers)
         seen[name] = c["accent_dark"]
     expect("a new wallpaper recolours the logo", len(seen) == 2 and seen["warm"] != seen["green"], seen)
 
     # rime-logo-render refuses a bad colours file and leaves the last good logo in place.
-    before = open(f"{logo}/rime-mark-dark.png", "rb").read() if os.path.exists(f"{logo}/rime-mark-dark.png") \
+    before = open(f"{logo}/rime-drift-dark.png", "rb").read() if os.path.exists(f"{logo}/rime-drift-dark.png") \
         else None
     for why, text in (("a sed expression", "accent_dark=#00ff00/g;s/x\nfg_dark=#000000\naccent_light=#000000\n"
                        "fg_light=#000000\n"),
@@ -162,7 +162,7 @@ def run(tmp):
                        "fg_light=#000000\n")):
         open(f"{logo}/colors", "w").write(text)
         r = subprocess.run([RENDER, logo], env=env, capture_output=True, text=True)
-        after = open(f"{logo}/rime-mark-dark.png", "rb").read() if before is not None else None
+        after = open(f"{logo}/rime-drift-dark.png", "rb").read() if before is not None else None
         expect(f"rime-logo-render refuses {why}, old logo kept", r.returncode != 0 and after == before,
                (r.returncode, r.stderr))
     leftovers = [f for f in os.listdir(logo) if f.startswith(".")]

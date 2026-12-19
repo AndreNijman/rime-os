@@ -17,8 +17,8 @@
 #     must not pin). Scripts that run as root drop the caller's PATH entirely ("closed"). The file is never renamed,
 #     so argv[0], BASH_SOURCE and `readlink -f $0` stay true (rime-tool-broker is symlinked as wrangler/terraform and
 #     reads its name from $0; rime-gamescope-steam finds its siblings through BASH_SOURCE).
-#  Identity: the bootc image keeps the chartreuse spark in files/**, so the terminal greeting comes from
-#  rime-ridge-files (the ridge version), and rime-shell-firstrun's default accent and last-resort terminal are swapped
+#  Identity: files/** carries the bootc image's chartreuse Drift mark, so the terminal greeting comes from
+#  rime-ridge-files (the NixOS version), and rime-shell-firstrun's default accent and last-resort terminal are swapped
 #  for Rime Blue and Ghostty in installPhase.
 #  4. installCheck proves it: rime-libexec-audit.py parses every shell script with shfmt and checks that each command
 #     resolves (builtin, own function, the injected store PATH, or the RUNTIME list below); python/node argv lists are
@@ -352,7 +352,7 @@ stdenvNoCC.mkDerivation {
     # the bootc image seeds chartreuse and opens Alacritty.
     substituteInPlace $out/libexec/rime-shell-firstrun \
       --replace-fail '*)       RIME_ACCENT="#D9F99D" ;;   # chartreuse' \
-                     '*)       RIME_ACCENT="#91C2DC" ;;   # Rime Blue, the Origin mark' \
+                     '*)       RIME_ACCENT="#91C2DC" ;;   # Rime Blue, the Drift mark' \
       --replace-fail 'hl.bind("SUPER + Return", hl.dsp.exec_cmd("alacritty"))' \
                      'hl.bind("SUPER + Return", hl.dsp.exec_cmd("ghostty"))'
     cp $D/shell/agent.sh $out/share/rime/shell/agent.sh

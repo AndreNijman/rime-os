@@ -80,6 +80,14 @@ pub struct Feature {
     /// For a desktop: the wayland-session ids (logind `Desktop`) its sessions report.
     #[serde(default)]
     pub session_ids: Vec<String>,
+    /// Features this one needs switched on too (the release builds no system without them): the anti-cheat game
+    /// entry needs Gaming.
+    #[serde(default)]
+    pub requires: Vec<String>,
+    /// What one boot entry of this feature puts on the boot filesystem (kernel + initrd, measured; checked against
+    /// the built entry by checks.boot-esp-budget). Only the anti-cheat game entry has one.
+    #[serde(default)]
+    pub boot_bytes: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, Clone, PartialEq)]
@@ -703,7 +711,7 @@ fn select_feature(cat: &Catalogue, name: &str, feature: &str) -> Result<(), Stri
 }
 
 /// Take `name` out of a feature's switch file; the last name out removes the switch and stops the target.
-fn deselect_feature(cat: &Catalogue, name: &str, feature: &str) -> Result<(), String> {
+pub(super) fn deselect_feature(cat: &Catalogue, name: &str, feature: &str) -> Result<(), String> {
     let f = cat
         .features
         .get(feature)
@@ -715,6 +723,22 @@ fn deselect_feature(cat: &Catalogue, name: &str, feature: &str) -> Result<(), St
         say(format!("{name}: removed; {} stays on for {}", f.title, left.join(", ")));
         return Ok(());
     }
+    // The anti-cheat entry going with it takes Universal Blue's certificate out of /etc at the next update: keep the
+    // copy `rime anticheat disable` keeps, so a key enrolled from it can still be removed.
+    let kept = match cat.features.get(super::anticheat::FEATURE) {
+        Some(d) if d.requires.iter().any(|r| r == feature) && !read_list(&switch_path(d)).is_empty() => {
+            super::anticheat::keep_certificate()
+        }
+        _ => None,
+    };
+    for (id, title) in clear_dependents(cat, feature)? {
+        say(format!(
+            "{title} needs {} and is switched off for this machine too. To have it again, switch {} back on and \
+             run `sudo rime {id} enable`, which says again what it involves before it changes anything.",
+            f.title, f.title
+        ));
+    }
+    super::anticheat::warn_if_not_kept(kept);
     if f.in_system {
         status(rime_paths::SYSTEMCTL, &["stop", &f.unit])?;
         say(format!(
@@ -725,6 +749,20 @@ fn deselect_feature(cat: &Catalogue, name: &str, feature: &str) -> Result<(), St
         say(format!("{name}: {} is switched off for this machine", f.title));
     }
     Ok(())
+}
+
+/// Switch off every feature switched on for this machine that `requires` `feature`, which has just been switched
+/// off: (id, title) of each. A dependent left on would wait silently, and come back with `feature` without asking
+/// again (the anti-cheat entry prints what enrolling Universal Blue's key trusts only at `rime anticheat enable`).
+pub fn clear_dependents(cat: &Catalogue, feature: &str) -> Result<Vec<(String, String)>, String> {
+    let mut cleared = vec![];
+    for (id, d) in &cat.features {
+        if d.requires.iter().any(|r| r == feature) && !read_list(&switch_path(d)).is_empty() {
+            write_list(&switch_path(d), &[], true)?;
+            cleared.push((id.clone(), d.title.clone()));
+        }
+    }
+    Ok(cleared)
 }
 
 /// Rewrite the rime-apps profile to exactly the class 2 apps in `requested`: fetch each one's store path from the

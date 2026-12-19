@@ -644,11 +644,12 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   group of its own run ID, and the jobs ("Who waits for whom" below).
 - **Legs at once.** The `variant` matrix runs at most 32 legs at once (`max-parallel: 32`, `LEGS_AT_ONCE` in
   `check_workflow.py`, which refuses any other number). The account (GitHub Pro) runs 40 hosted jobs at once, shared
-  with PR validation. The 32 variants (desktops.md D3) are 16 legs, so they build in one wave and leave 24 slots for
-  the run's own check jobs and the PRs; `maxLegs` (24) keeps any plan inside one wave. A release's wall time is about
-  the base job plus one leg time plus assemble and publish. Until 2026-12-19 the cap was 16, taken from a 20-job
-  account: two waves, and releases peaked at 16 to 17 concurrent jobs. The legs of release run 50470953377 (32, one
-  per variant) waited up to 6 minutes for a slot (median 3) while the account ran 40 jobs. A leg queued for a slot is not running, and
+  with PR validation. The 48 variants (desktops.md D3, plus the 16 opt-in anti-cheat twins of the gaming sets,
+  anticheat.md) are 24 legs, so they build in one wave and leave 16 slots for the run's own check jobs and the PRs;
+  `maxLegs` (24) keeps any plan inside one wave. A release's wall time is about the base job plus one leg time plus
+  assemble and publish. Until 2026-12-19 the cap was 16, taken from a 20-job account: two waves, and releases peaked
+  at 16 to 17 concurrent jobs. The legs of release run 50470953377 (32, one per variant) waited up to 6 minutes for a
+  slot (median 3) while the account ran 40 jobs. A leg queued for a slot is not running, and
   `timeout-minutes` counts only running time, so a queue does not time a leg out.
 - **Legs: twin pairs.** A leg builds two variants that differ by one feature, chosen by `nix/release/legs.nix` from the
   variant names alone (no system is evaluated): for each feature of `packBy` in order (virtualization, GNOME, gaming,

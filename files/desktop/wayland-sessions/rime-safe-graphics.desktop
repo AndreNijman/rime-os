@@ -4,7 +4,7 @@ Comment=A minimal desktop with software rendering, for when the normal one will 
 # A Rime name, not labwc's, although this session is labwc too: it is not the
 # labwc desktop but a recovery mode with its own baked config, and the name
 # says what it is for. No `Icon=`: this image's picker shows its generic
-# desktop icon beside it. The NixOS build adds Rime's Origin mark
+# desktop icon beside it. The NixOS build adds Rime's Drift mark
 # (nix/modules/desktop.nix, rimeSessions).
 #
 # Roadmap P2-018. What makes this a recovery session rather than a second

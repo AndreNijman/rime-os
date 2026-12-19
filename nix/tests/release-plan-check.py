@@ -94,12 +94,48 @@ for name in rd["listed"]:
 
 # 2. The variants: one per set of offered features, named as rimed names them, carrying exactly their features.
 expected = sorted(inp["expectedVariants"])
-# Every subset of the offered features (D3 superseded 2026-12-14: any combination of desktops), so 2^n.
-check(len(expected) == 2 ** len(inp["offered"]), f"{len(expected)} variants expected for features {inp['offered']}")
+# Every subset of the offered features (D3 superseded 2026-12-14: any combination of desktops), less the subsets in which
+# a feature lacks one it requires (anticheat without gaming).
+from itertools import combinations as _comb
+_complete = [set(c) for k in range(len(inp["offered"]) + 1) for c in _comb(inp["offered"], k)
+             if all(r in c for f in c for r in inp["requires"].get(f, []))]
+check(len(expected) == len(_complete), f"{len(expected)} variants expected for features {inp['offered']} ({len(_complete)} complete sets)")
+check(not any("anticheat" in n.split("-") and "gaming" not in n.split("-") for n in expected),
+      "no variant carries anticheat without gaming")
 desktops = [f for f in inp["offered"] if inp["groups"].get(f) == "desktop"]
 check(any(all(d in name.split("-") for d in desktops) for name in expected) and len(desktops) >= 2,
       f"a variant carries every desktop together ({desktops})")
 check(sorted(plan["variants"]) == expected, f"the plan's variants {sorted(plan['variants'])} == {expected}")
+# The anti-cheat entry is offered (experimental): the published plan is exactly the 32 variants main published before
+# it plus the 16 gaming twins (both written out here, not derived), and switching it off, a one-line change in the
+# catalogue, gives back exactly main's 32.
+MAIN_VARIANTS = [
+    "plain", "plain-cosmic", "plain-cosmic-gaming", "plain-cosmic-gaming-gnome", "plain-cosmic-gaming-gnome-kde",
+    "plain-cosmic-gaming-gnome-kde-virtualization", "plain-cosmic-gaming-gnome-virtualization",
+    "plain-cosmic-gaming-kde", "plain-cosmic-gaming-kde-virtualization", "plain-cosmic-gaming-virtualization",
+    "plain-cosmic-gnome", "plain-cosmic-gnome-kde", "plain-cosmic-gnome-kde-virtualization",
+    "plain-cosmic-gnome-virtualization", "plain-cosmic-kde", "plain-cosmic-kde-virtualization",
+    "plain-cosmic-virtualization", "plain-gaming", "plain-gaming-gnome", "plain-gaming-gnome-kde",
+    "plain-gaming-gnome-kde-virtualization", "plain-gaming-gnome-virtualization", "plain-gaming-kde",
+    "plain-gaming-kde-virtualization", "plain-gaming-virtualization", "plain-gnome", "plain-gnome-kde",
+    "plain-gnome-kde-virtualization", "plain-gnome-virtualization", "plain-kde", "plain-kde-virtualization",
+    "plain-virtualization",
+]
+TWINS = [
+    "plain-anticheat-cosmic-gaming", "plain-anticheat-cosmic-gaming-gnome", "plain-anticheat-cosmic-gaming-gnome-kde",
+    "plain-anticheat-cosmic-gaming-gnome-kde-virtualization", "plain-anticheat-cosmic-gaming-gnome-virtualization",
+    "plain-anticheat-cosmic-gaming-kde", "plain-anticheat-cosmic-gaming-kde-virtualization",
+    "plain-anticheat-cosmic-gaming-virtualization", "plain-anticheat-gaming", "plain-anticheat-gaming-gnome",
+    "plain-anticheat-gaming-gnome-kde", "plain-anticheat-gaming-gnome-kde-virtualization",
+    "plain-anticheat-gaming-gnome-virtualization", "plain-anticheat-gaming-kde",
+    "plain-anticheat-gaming-kde-virtualization", "plain-anticheat-gaming-virtualization",
+]
+check(inp["anticheatOffered"], "the anti-cheat entry is offered (the owner's decision: it lands switched on)")
+check(expected == sorted(MAIN_VARIANTS + TWINS),
+      f"as shipped the plan is main's 32 variants plus the 16 gaming twins ({len(expected)} == 48)")
+check(sorted(inp["namesWithoutAnticheat"]) == MAIN_VARIANTS,
+      f"switched off (offered = false) the plan is main's 32 ({len(inp['namesWithoutAnticheat'])} == 32)")
+
 # nix-release.yml builds one matrix leg per name the flake lists: the same set, or a variant is never built.
 check(sorted(inp["matrixNames"]) == expected, f"the release matrix {sorted(inp['matrixNames'])} == {expected}")
 for name in expected:
@@ -147,6 +183,15 @@ for k in range(1, len(ids) + 1):
             got = fl["measured"].get(name)
             want = {"unpacked": m["unpacked"] + delta, "onDisk": m["onDisk"] + -(-delta * fl["ratioPermille"] // 1000)}
             check(got == want, f"desktop floor {name} = {base} + {'+'.join(ds)}'s deltas ({got} == {want})")
+# An anti-cheat variant's floor is its twin without it plus the measured delta (floors.nix anticheatMeasured).
+for name in expected:
+    feats = name.split("-")[1:]
+    if "anticheat" not in feats:
+        continue
+    twin = "-".join(["plain"] + [f for f in feats if f != "anticheat"])
+    m, d = fl["measured"].get(twin), fl["anticheatDelta"]
+    want = m and {"unpacked": m["unpacked"] + d, "onDisk": m["onDisk"] + -(-d * fl["ratioPermille"] // 1000)}
+    check(fl["measured"].get(name) == want, f"anti-cheat floor {name} = {twin} + the measured delta ({fl['measured'].get(name)} == {want})")
 for name in expected:
     check(name in fl["measured"], f"variant {name} has a floor of its own (not floor_for's fallback)")
     check(name in fl["published"], f"variant {name} has a published floor")
@@ -163,7 +208,7 @@ check(abs(update.get("on_disk_ratio", 1.0) - fl["ratioPermille"] / 1000) < 1e-9,
 
 # 5. The legs: nix-release.yml's matrix (legs.nix), today's and the anti-cheat entry's, and a budget that must split.
 lg = inp["legs"]
-for name in ("real", "anticheat", "tight"):
+for name in ("real", "without", "tight"):
     sc = lg[name]
     legs, names = sc["legs"], sc["names"]
     held = [v for leg in legs for v in leg["variants"]]
@@ -184,7 +229,7 @@ def virt_pair(vs):
     return len(vs) == 2 and vs[1].split("-")[1:] == sorted(vs[0].split("-")[1:] + ["virtualization"])
 
 
-for name in ("real", "anticheat"):
+for name in ("real", "without"):
     check(all(virt_pair(leg["variants"]) for leg in lg[name]["legs"]),
           f"legs {name}: every leg is a variant and its virtualization twin")
 tight = lg["tight"]["legs"]

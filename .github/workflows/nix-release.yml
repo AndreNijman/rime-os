@@ -357,7 +357,8 @@ jobs:
     permissions:
       actions: read
       contents: read
-    # The legs wait for this job, so a hang must not hold a release past the base job (about 20 minutes).
+    # The legs wait for this job, so a hang must not hold a release past the base job (measured on verify runs: 17.5
+    # minutes for 32 variants, 61 minutes for 48).
     timeout-minutes: 12
     outputs:
       unchanged: ${{ steps.unchanged.outputs.unchanged }}
@@ -552,34 +553,18 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-      # The plan this job evaluated, for assemble's check-stage: evaluating it costs about 3 minutes (32 systems), and
-      # assemble is on the release's serial path. Publish evaluates its own from its checkout, so what gates the
-      # channel never rests on a file an earlier job wrote.
-      - name: The plan, as a file
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/plan-artifact"
-          cp --dereference "$RUNNER_TEMP/plan" "$RUNNER_TEMP/plan-artifact/plan.json"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: nix-release-plan-${{ needs.changes.outputs.os }}-${{ needs.changes.outputs.shell }}
-          path: ${{ runner.temp }}/plan-artifact/plan.json
-          retention-days: 3
-          if-no-files-found: error
-          overwrite: true
-
   # One job per leg (nix/release/legs.nix): a twin pair of variants, or one alone, built in one `nix build`,
   # substituting what the base job built from its stage and staging only what the base did not, once for the pair.
   # fail-fast is off and the build keeps going, so every failing variant is reported, but the release is all or
   # nothing: assemble and publish run only when every leg succeeded, and check-stage refuses a stage without every
   # variant of the plan. A rerun of a failed leg starts on a fresh runner: it substitutes everything the caches and
   # this run's base stage hold and builds only the leg's own toplevels again.
-  # max-parallel: the account (GitHub Pro) runs 40 hosted jobs at once, shared with every PR's validation. The 32
-  # variants are 16 legs (24 with the anti-cheat entry offered; legs.nix maxLegs keeps any plan under 32), so they
-  # build in one wave and leave 24 slots for this run's own check jobs and the PRs'. The cap was
-  # 16 when the account was taken to run 20: two waves, and two releases peaked at 16 to 17 jobs. check_workflow.py
-  # holds this number (LEGS_AT_ONCE) and refuses one that leaves under 8 slots. A leg waiting for a slot is queued,
-  # and timeout-minutes counts only the time it runs.
+  # max-parallel: the account (GitHub Pro) runs 40 hosted jobs at once, shared with every PR's validation. The 48
+  # variants (the 32 desktop/feature sets and the 16 anti-cheat twins) are 24 legs (16 with the anti-cheat entry
+  # switched off; legs.nix maxLegs keeps any plan at 24 or fewer), so they build in one wave and leave 16 slots for
+  # this run's own check jobs and the PRs'. The cap was 16 when the account was taken to run 20: two waves, and two
+  # releases peaked at 16 to 17 jobs. check_workflow.py holds this number (LEGS_AT_ONCE) and refuses one that leaves
+  # under 8 slots. A leg waiting for a slot is queued, and timeout-minutes counts only the time it runs.
   variant:
     name: build ${{ matrix.title }}
     needs: [changes, variants, base, unchanged]

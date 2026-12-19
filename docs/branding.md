@@ -1,40 +1,32 @@
 # Rime OS Branding
 
-## The mark: Origin
+## The mark: Drift
 
-Rime's mark is **Origin**: five circles that all touch the outer one at a single point, the origin, low on the
-left at 135 degrees. Filled even-odd, they leave three bodies, one inside the next: the **coat**, the **ring** and
-the **core**. Everything grows from one point. The wordmark is a lowercase `rime`. The whole mark is **one colour**,
-the accent (Rime Blue unless the owner's wallpaper picks another) or a single mono ink; the wordmark beside it is
-the foreground ink. This is the identity of the NixOS-based Rime. The **spark** mark and its chartreuse/gold
-colourways are **legacy**: they belong to the bootc image and are described at the end of this section ("Legacy:
-the spark").
+Rime's mark is **Drift**: one ice hexagon, pointy side up, cut along the 30 degree lattice line through its centre.
+The top plate has slid one lattice step down and to the left along the cut, with an open gap across it. Rime is ice
+that grows sideways; Drift is that movement, held still. The two plates are identical, the second turned 180
+degrees, and every corner is 90 or 120 degrees. The whole mark is **one colour**: the accent (Rime Blue unless the
+owner's wallpaper picks another), chartreuse on the bootc image, or a single mono ink. The wordmark is a lowercase
+`rime` whose i carries a small hexagon for its dot.
 
-Origin replaced an earlier NixOS mark, the layered ridge (four planes rebuilt from the raster brand pack in
-`docs/brand-pack/`). The colours below still come from that pack; the geometry does not. Directory and file names
-that say `ridge` (`files/branding/ridge/`, `nix/branding/ridge.patch`, `rime-ridge-files`) are historical and were
-kept so the build paths did not move.
+Drift replaced **Origin** (five circles tangent at one point), which had replaced the layered ridge; the bootc
+image's **spark** went at the same time. Directory and file names that say `ridge` (`files/branding/ridge/`,
+`nix/branding/ridge.patch`, `rime-ridge-files`) are historical and were kept so the build paths did not move.
 
 ### The symbol
 
-`files/branding/ridge/src/rime-origin-symbol.svg`, viewBox `0 0 84 84`, exactly five `<circle>`s, filled
-`evenodd`:
+`files/branding/ridge/src/rime-drift-symbol.svg`, viewBox `0 0 44 36.194`, exactly two `<polygon>`s:
 
-| Circle | Centre | Radius | Fill |
-|---|---|---|---|
-| `c1` | 42, 42 | 42 | ink (outer edge of the coat) |
-| `c2` | 35.636, 48.364 | 33 | open (inner edge of the coat) |
-| `c3` | 30.686, 53.314 | 26 | ink (outer edge of the ring) |
-| `c4` | 26.444, 57.556 | 20 | open (inner edge of the ring) |
-| `c5` | 22.908, 61.092 | 15 | ink (the core) |
+| Plate | Corners |
+|---|---|
+| `top` | (17.327, 0) (34.654, 10.003) (0, 30.011) (0, 10.003) |
+| `bottom` | (44, 6.183) (44, 26.191) (26.673, 36.194) (9.346, 26.191) |
 
-Every circle is tangent to `c1` at the origin (12.302, 71.698): each centre sits on the 135-degree diagonal at
-`42 - r` from the disc's centre. The bodies are widest opposite the origin (coat 18 units, ring 12, with gaps of 14 and 10 between them) and close to
-nothing at it, so the three read as one shape growing out of a point.
+The hexagon has a circumradius of 22 on a 48 grid; the cut edges are parallel on the 30 degree line and 1.365 units
+apart. Turning the top plate 180 degrees about the box's centre gives the bottom plate exactly.
 
-**Small-size master** (`rime-origin-symbol-small.svg`): radii 42 / 33 / 25 / 20 / 13, the same origin. A thinner
-ring and a smaller core keep the gap round the core open at 16 px. Every export at **24 px or smaller** uses it;
-above 24 px the regular master.
+**Small-size master** (`rime-drift-symbol-small.svg`): each plate cut back 0.85 units from the cut, so the gap is
+about 3 units and stays open at 16 px. Every export at **24 px or smaller** uses it; above 24 px the regular master.
 
 ### Colours
 
@@ -51,10 +43,10 @@ flat interiors of the brand pack's pixels.
 | **Light tile** | `#FAFAFB`, border `#E2E4E6` | app icon, light |
 | **Mono black / mono white** | `#000000` / `#FFFFFF` | one-colour print, stencil, symbolic icons |
 
-**Other desktops** (NixOS: GNOME, Plasma) take Rime Blue from this file too, through `nix/desktops/look.nix`;
-`checks.desktops-eval` fails if that accent differs from the greeter's or Rime Shell's mark (docs/nixos/desktops.md
-§12.17). GNOME offers a fixed set of accents and gets `blue`, the one libadwaita picks for Rime Blue. COSMIC keeps its
-own accent for now (same section).
+**Other desktops** (NixOS: GNOME, Plasma, COSMIC) take Rime Blue and Rime Blue Deep from this file too, through
+`nix/desktops/look.nix`; `checks.desktops-eval` fails if that accent differs from the greeter's or Rime Shell's mark
+(docs/nixos/desktops.md §12.17). GNOME offers a fixed set of accents and gets `blue`, the one libadwaita picks for
+Rime Blue.
 
 **Named accents**: Teal `#0A7661`, Emerald `#38A12B`, Amber `#D69E1A`, Violet `#A664D9`, Rose `#E4708B`, plus Rime
 Blue `#91C2DC`.
@@ -69,11 +61,11 @@ them). A pale accent on white would otherwise vanish. The 24 bootc Plymouth acce
 
 ### The adaptive rule
 
-**The mark is one colour: every body takes the accent, and nothing else does.** `templates/*.svg.in` carry exactly
-two tokens: `{{accent}}` on the three bodies (`<path id="coat|ring|core">`) and `{{fg}}` on the wordmark; no
+**The mark is one colour: both plates take the accent, and nothing else does.** `templates/*.svg.in` carry exactly
+two tokens: `{{accent}}` on the two plates (`<path id="top|bottom">`) and `{{fg}}` on the wordmark; no
 literal colour. A consumer substitutes the owner's accent (or Rime Blue) and the ink for its background (Charcoal
 on light, Off-white on dark), e.g. `sed -e 's/{{accent}}/#91C2DC/' -e 's/{{fg}}/#FAFAFA/' rime-symbol.svg.in`.
-Mono variants put the one ink on everything. Never split the bodies into different colours.
+Mono variants put the one ink on everything. Never split the plates into different colours.
 `checks.x86_64-linux.branding` fails if a template or an accent export breaks this.
 
 Variant names describe the background they are for: `light` = Rime Blue Deep mark + charcoal wordmark, `dark` =
@@ -83,32 +75,33 @@ Rime Blue mark + off-white wordmark, `mono-black`, `mono-white`.
 
 The wordmark is an outlined path: no font is needed at runtime or to regenerate anything.
 
-- `rime`: **Golos Text**, wght 600, tracking -0.025 em. SIL OFL 1.1 (nixpkgs `google-fonts`); `src/FONTS.md`
-  has the source and `src/OFL-GolosText.txt` the licence.
+- `rime`: **Archivo Expanded SemiBold** (Archivo, wdth 125, wght 600), tracking -0.012 em, the i's dot replaced by a
+  pointy-top hexagon 1.06 times the dot's width. SIL OFL 1.1; `src/FONTS.md` has the source and
+  `src/OFL-Archivo.txt` the licence.
 
 | Lockup | Rule |
 |---|---|
-| horizontal | the symbol is 0.92 em tall; wordmark x-height = 0.53 em (0.576 x the symbol); gap 0.36 em; wordmark centred on the symbol. Template viewBox `0 0 294.475 84` |
+| horizontal | wordmark x-height = 0.56 x the symbol's height, its x-height band centred on the symbol; gap 0.34 x the symbol's height. Template viewBox `0 -0.784 149.942 36.978` (the hexagon dot rises 0.784 above the symbol) |
 | stacked | symbol width = 0.62 x wordmark width, centred; gap from the symbol to the dot of the i = 0.60 x-height |
 | wordmark only | at the horizontal lockup's scale |
 
-**Clear space** = the core's radius (15/84 of the symbol's height) on every side. The `clearspace/` exports carry
-it as transparent padding.
+**Clear space** = a quarter of the symbol's height on every side. The `clearspace/` exports carry it as transparent
+padding.
 
-**Minimum sizes**: lockups 24 px high, the symbol 16 px. Don't recolour one body, outline, rotate (the origin stays
-low left), add effects or set the wordmark live in another font.
+**Minimum sizes**: lockups 24 px high, the symbol 16 px. Don't recolour one plate, close the gap, outline, rotate
+or mirror the mark, add effects or set the wordmark live in another font.
 
 ### Asset inventory: `files/branding/ridge/`
 
 | Path | What |
 |---|---|
-| `src/rime-origin-symbol.svg`, `src/rime-origin-symbol-small.svg` | the two symbol masters (five circles each) |
+| `src/rime-drift-symbol.svg`, `src/rime-drift-symbol-small.svg` | the two symbol masters (two plates each) |
 | `src/rime-wordmark.svg` | the outlined wordmark; `src/outline-wordmarks.py` made it |
-| `src/palette.json`, `src/FONTS.md`, `src/OFL-GolosText.txt` | colours, font source, licence |
+| `src/palette.json`, `src/FONTS.md`, `src/OFL-Archivo.txt` | colours, font source, licence |
 | `svg/rime-{symbol,symbol-small,wordmark,lockup-horizontal,lockup-stacked}-<variant>.svg` | tight vector exports, 4 variants each |
 | `svg/clearspace/*-clearspace.svg` | the same with clear space |
 | `svg/square/rime-symbol-square[-small]-<variant>.svg` | the symbol centred on a square canvas, 15/16 of the side (icon use) |
-| `svg/rime-app-icon-{dark,light}[-small].svg` | app icon tiles: dark tile with Rime Blue, light tile with Rime Blue Deep and a hairline border; radius 0.17 x side, mark 0.62 x side, centred |
+| `svg/rime-app-icon-{dark,light}[-small].svg` | app icon tiles: dark tile with Rime Blue, light tile with Rime Blue Deep and a hairline border; radius 0.17 x side, mark 0.62 x side wide, centred |
 | `templates/rime-*.svg.in` | adaptive templates (`{{fg}}`, `{{accent}}`) for symbol, small symbol, square symbol, wordmark and the two lockups |
 | `png/symbol/rime-symbol-<variant>-{16..1024}.png` | square, transparent; 16/24 from the small master |
 | `png/lockups[/clearspace]/rime-<lockup>-<variant>@{1,2}x.png` | 1x heights: horizontal 96, stacked 192, wordmark 96 px; transparent |
@@ -138,8 +131,9 @@ nix shell github:NixOS/nixpkgs/<rev in flake.lock>#resvg github:NixOS/nixpkgs/<r
 and commit every changed export. The generator deletes and rewrites `svg/ templates/ png/ icons/ favicon/
 accents/`, needs only resvg and the Python standard library, and is deterministic. `checks.x86_64-linux.branding`
 (`nix/tests/branding.nix`) regenerates into a scratch tree and fails on any export that differs from the committed
-one (PNGs by pixels); on a master that is not five circles c1..c5, each at least 4 units smaller than the last and
-all tangent to c1 at one point; on a template whose bodies are not `{{accent}}` or whose ink is not only the
+one (PNGs by pixels); on a master that is not two four-cornered plates, top then bottom, with every corner on the
+hexagon lattice, the cut edges parallel on the 30 degree line and an open gap between them (and, in the regular
+master, the bottom plate the top one turned 180 degrees); on a template whose plates are not `{{accent}}` or whose ink is not only the
 wordmark; on an accent export that changes anything but the mark's colour, or a light one lighter than Rime Blue
 Deep or off its hue; on wrong sizes, opaque backgrounds, an @2x that is not twice the @1x, or a favicon.ico
 without 16/32/48. It also shellchecks the wrapper and checks the package's hicolor names. To change the wordmark's
@@ -149,27 +143,28 @@ typeface or tracking, run `src/outline-wordmarks.py` first (`src/FONTS.md`).
 
 `nix/modules/branding.nix` (imported by `nix/modules/desktop.nix`, option `rime.branding.enable`, on by default)
 puts the mark on every OS surface Rime owns outside Rime Shell and the terminal greeting. Rime Shell draws it
-itself (`RimeMark.qml` in rime-shell, the same five circles as `ShapePath`s).
+itself (`RimeMark.qml` in rime-shell, the same two plates as `ShapePath`s) from rime-shell `c8426336` on; an older
+rime-shell draws Origin there. Releases build with rime-shell's main branch, so a build that uses an older
+`flake.lock` pin instead shows Origin in the bar and About.
 
 | Surface | What | Where |
 |---|---|---|
 | os-release | `NAME`/`PRETTY_NAME` `Rime OS`, `ID=nixos` + `VARIANT_ID=rime` (the bootc pattern: ID stays the base distro), `DEFAULT_HOSTNAME=rime`, `VARIANT=Rime`, `LOGO=rime-os`, `ANSI_COLOR` Rime Blue, rimeos.com / rime-os URLs | `system.nixos.*` (all `mkDefault`) |
 | icons | hicolor `rime-os` (+ `distributor-logo`, `start-here`, `rime-os-logo`) and `share/pixmaps/rime-os*.png`, `distributor-logo.png` | `pkgs.rime.rime-branding` + a pixmaps derivation |
-| boot splash | `rime-os`: the horizontal lockup centred on black, its middle at 46 % of the screen's height. Black because every screen around it is black: the firmware's logo ground, the GPU driver's takeover and the login screen's first frame, which repeats the splash's last one (`wallpapers/.splash.png`, below). "Grow": the core appears, then the ring, then the coat, 0.35 s apart, with the wordmark; from 2 s a slow wave dims each body by up to 45 % in turn, once every 2.4 s, until the boot ends. Passphrase prompt with bullets on an encrypted disk | `pkgs.rime.rime-plymouth`, built from `templates/rime-lockup-horizontal.svg.in` by `files/branding/plymouth/ridge/make-ridge-themes.py`; script `files/branding/plymouth/ridge/rime-os.script` |
-| splash accent | `rime-os-accent-00..23`: identical except the three bodies and the bullets, in `accents.json` slot NN | shutdown/reboot: `rime-plymouth-accent` rewrites `/etc/plymouth/plymouthd.conf` (a real file on NixOS); boot: the initrd unit `rime-plymouth-theme` reads `loader/credentials/rime.accent.cred` from the ESP before plymouthd starts |
-| splash frame | each theme's settled frame (every body at full colour, the wordmark, on black) as `share/rime/splash/<theme>{,-hd}.png`, a 4:3 canvas of 1200 and 2400 lines laid out as the script lays the splash out | `make-ridge-themes.py` (frames dir); `rime-plymouth-accent` links the booted theme's as `/var/lib/rime-greet/wallpapers/.splash{,-hd}.png`, which the greeter's sway host (background, "fit") and rime-greet (first frame, then fading) show |
+| boot splash | `rime-os`: the horizontal lockup centred on black, its middle at 46 % of the screen's height. Black because every screen around it is black: the firmware's logo ground, the GPU driver's takeover and the login screen's first frame, which repeats the splash's last one (`wallpapers/.splash.png`, below). "Drift": the bottom plate fades in over 0.6 s; from 0.35 s the top plate fades in 5 units back along the cut and slides into place over 0.8 s (six still images crossfaded, since plymouth cannot move a sprite smoothly); the wordmark follows at 0.9 s; from 2.2 s a slow wave dims the top plate and then the bottom by up to 45 %, once every 2.4 s, until the boot ends. Passphrase prompt with bullets on an encrypted disk | `pkgs.rime.rime-plymouth`, built from `templates/rime-lockup-horizontal.svg.in` by `files/branding/plymouth/ridge/make-ridge-themes.py`; script `files/branding/plymouth/ridge/rime-os.script` |
+| splash accent | `rime-os-accent-00..23`: identical except the plates and the bullets, in `accents.json` slot NN | shutdown/reboot: `rime-plymouth-accent` rewrites `/etc/plymouth/plymouthd.conf` (a real file on NixOS); boot: the initrd unit `rime-plymouth-theme` reads `loader/credentials/rime.accent.cred` from the ESP before plymouthd starts |
+| splash frame | each theme's settled frame (both plates at rest and full colour, the wordmark, on black) as `share/rime/splash/<theme>{,-hd}.png`, a 4:3 canvas of 1200 and 2400 lines laid out as the script lays the splash out | `make-ridge-themes.py` (frames dir); `rime-plymouth-accent` links the booted theme's as `/var/lib/rime-greet/wallpapers/.splash{,-hd}.png`, which the greeter's sway host (background, "fit") and rime-greet (first frame, then fading) show |
 | Plymouth logo | `/etc/plymouth/logo.png` (spinner/bgrt fallback) is the dark symbol, not the NixOS snowflake | `boot.plymouth.logo` |
-| greeter | the lockup above the username, the mark in the owner's published accent, else Rime Blue | `files/desktop/rime-greet` patched by `nix/branding/ridge.patch` (`assets/ridge-lockup-base.png` = the wordmark, from `make-logo-assets.sh`; the mark is a `Shape` of five `PathAngleArc`s, `OddEvenFill`) |
+| greeter | the lockup above the username, the mark in the owner's published accent, else Rime Blue | `files/desktop/rime-greet` patched by `nix/branding/ridge.patch` (`assets/ridge-lockup-base.png` = the wordmark, from `make-logo-assets.sh`; the mark is a `Shape` of the template's two plates) |
 | boot menu | entries are titled `Rime (generation N, <date>)` | the boot hook (nix/boothook), not this module |
 
-The accent themes recolour only the bodies: an accent theme's neutral images (the wordmark, the prompt) are
+The accent themes recolour only the plates: an accent theme's neutral images (the wordmark, the prompt) are
 symlinks into `rime-os`, so a stray recolour of the wordmark cannot hide in one theme.
-`checks.x86_64-linux.branding-surfaces` (`nix/tests/branding-surfaces.nix`) proves this, the greeter's circles
-against the template, os-release and the splash in a VM (screenshots).
+`checks.x86_64-linux.branding-surfaces` (`nix/tests/branding-surfaces.nix`) proves this, the greeter's plates against the template, os-release and the splash in a VM (screenshots).
 
 ## Terminal greeting
 
-Every new interactive terminal opens with fastfetch and the Origin mark (`files/desktop/shell/rime-greeting.sh`,
+Every new interactive terminal opens with fastfetch and the Drift mark (`files/desktop/shell/rime-greeting.sh`,
 installed as `share/rime/shell/greeting.sh`; NixOS module `nix/modules/greeting.nix`, option `rime.greeting.enable`,
 on with the desktop). zsh reaches it from the seeded `~/.zshrc`, bash from `/etc/bashrc`. Opt out with
 `RIME_NO_GREETING=1`.
@@ -202,12 +197,11 @@ wallpaper), from `/etc/fastfetch/config.jsonc`.
 **Recoloured from the wallpaper.** Rime Shell's matugen config (`rime-shell src/config/matugen.toml.in`,
 `[templates.rime_logo]`) writes `~/.cache/rime/logo/colors` on every wallpaper change: `primary` and
 `on_surface` for the dark and the light scheme. Its post_hook runs `libexec/rime-logo-render`, which fills the
-adaptive template (`templates/rime-symbol.svg.in`: every body = accent) and renders
-`rime-mark-{dark,light}.png` (512 px, resvg) next to it, each written under a temporary name and renamed into
+adaptive template (`templates/rime-symbol.svg.in`: both plates = accent) and renders `rime-drift-{dark,light}.png` (512 px, resvg) next to it, each written under a temporary name and renamed into
 place. The greeting shows the light or dark one by the desktop's colour scheme (dark over SSH), and the shipped
 `png/symbol/rime-symbol-{dark,light}-512.png` until the Shell has rendered one. An existing user gets the logo at
-the next Shell start: the Shell re-runs matugen when any of its outputs is missing. A cache from before Origin
-(only `rime-symbol-*.png`) is not shown: the greeting uses the shipped mark and re-renders the cache in the
+the next Shell start: the Shell re-runs matugen when any of its outputs is missing. A cache from before Drift (only `rime-mark-*.png`, Origin's renders, or `rime-symbol-*.png`, the ridge's) is not
+shown: the greeting uses the shipped mark and re-renders the cache in the
 background.
 
 Checks: `checks.x86_64-linux.greeting` (`nix/tests/greeting.nix`: the helper on a fake terminal, the greeting's
@@ -215,15 +209,16 @@ choices in bash/zsh/dash, the built Shell's matugen config on two wallpapers, th
 `checks.x86_64-linux.greeting-vm` (`nix/tests/greeting-vm.nix`: Ghostty draws the recoloured symbol, Alacritty
 the label, a new wallpaper recolours the next greeting).
 
-## Legacy: the spark (bootc image)
+## The bootc image
 
-Everything below in this section describes the bootc-based Rime OS image, which still ships the spark. Keep it
-working while that image is the product; do not use the spark, chartreuse or gold for new NixOS-side artwork.
+Everything below in this section describes the bootc-based Rime OS image. It shows the same Drift mark and `rime`
+wordmark as NixOS, in chartreuse rather than Rime Blue, and keeps its own colourways and accent themes. Keep it working
+while that image is the product; do not use chartreuse or gold for new NixOS-side artwork.
 
-### The mark: "spark"
+### The mark on bootc
 
-Rime OS uses a single logomark, the **spark**, drawn in several colorways. The
-wordmark is the letterspaced "Rime OS".
+The bootc image draws the Drift mark alone (the boot splash adds the `rime` wordmark under it), one flat colour per
+colourway. The spark it used before is gone from the tree.
 
 ### Color semantics
 
@@ -243,10 +238,10 @@ Gold survives for one reason: a machine still booting a pre-merge image reports
 `VARIANT_ID=gaming`, and rime-greet maps that to a gold accent so the machine
 keeps its identity until it updates.
 
-The NixOS build of the shared greeter shows the Origin lockup in the owner's
+The NixOS build of the shared greeter shows the Drift lockup in the owner's
 accent, else Rime Blue (see "Where the mark shows" above); the bootc image's
-greeter keeps the spark. New artwork
-should not use gold to mean anything.
+greeter shows the Drift mark alone in the edition colour, or white tinted to the
+owner's accent. New artwork should not use gold to mean anything.
 
 The mono variants exist for any context that needs a neutral, single-color mark.
 
@@ -260,11 +255,13 @@ Colorways: `gold/`, `chartreuse/`, `mono-black/`, `mono-white/`.
 
 Each colorway provides:
 
-- `rime-spark-<colorway>.svg`: vector source (512×512 viewBox)
-- `rime-spark-<colorway>.png`: 512×512 base raster
-- `rime-spark-<colorway>-{16,32,64,128,256,512,1024}.png`: icon sizes
+- `rime-drift-<colorway>.svg`: vector source (the mark centred on a square canvas, 15/16 of its side wide)
+- `rime-drift-<colorway>.png`: 512×512 base raster
+- `rime-drift-<colorway>-{16,32,64,128,256,512,1024}.png`: icon sizes; 16 px from the small-size master
 
-(Mono files use the suffix `black` / `white`, e.g. `rime-spark-black-256.png`.)
+(Mono files use the suffix `black` / `white`, e.g. `rime-drift-black-256.png`.) `make-drift-logos.py` draws them
+from `files/branding/ridge/src/` with resvg; `Containerfile.base` installs the chartreuse set as the hicolor
+`rime-os-logo`.
 
 #### Plymouth boot themes: `files/branding/plymouth/`
 
@@ -286,22 +283,24 @@ image to install it into.
 
 Each theme contains its `.plymouth` descriptor, the shared `rime-os.script`
 (identical in every theme but for its highlight colour), and the images the
-script loads: the spark as 1x and `-hd` masters (`spark.png`, `spark-hd.png`),
-two out-of-focus sparks (`spark-blur.png`, `spark-soft.png`), `halo.png`,
-the password dot (`bullet.png`, `bullet-hd.png`), the wordmark
+script loads: the bottom plate and the top plate at six points of its slide, as 1x and `-hd` masters
+(`plate-bottom.png`, `plate-top-0.png` .. `plate-top-5.png`, all on one canvas with room for the displaced plate),
+the password dot (`bullet.png`, `bullet-hd.png`), the `rime` wordmark in `#D9DEEB`
 (`wordmark.png`, `wordmark-hd.png`) and a fallback prompt (`prompt.png`,
 `prompt-hd.png`) for an initramfs without a label plugin.
-`make-splash-art.sh` draws them for a colourway; `make-accent-themes.sh`
+`make-splash-art.sh` draws them for a colourway (`drift-art.py` writes the vector sources, resvg renders the plates
+and the wordmark, ImageMagick 7 the bullet and the prompt); `make-accent-themes.sh`
 derives the 24 accent themes from chartreuse.
 
-**Animation: "Focus".** On plain black, the spark comes into focus out of a
-soft glow of its own light, a halo blooms behind it and settles, and the
-`Rime OS` wordmark fades in; the halo then breathes slowly while the machine
-boots. Nothing moves: the script scales every image once, and each frame only
+**Animation: "Drift".** On plain black, the bottom plate fades in, the top plate
+fades in a little way back along the cut and slides into place (six still images
+crossfaded), and the `rime` wordmark fades in under the mark; a slow wave then
+dims the top plate and the bottom in turn, once every 2.4 s, while the machine
+boots. The mark is 0.62 of the box the spark had (18 % of the screen's short side),
+centred at 46 % of the height. Nothing moves: the script scales every image once, and each frame only
 changes opacities along curves of real elapsed time, at 60 Hz rather than
 plymouth's default 50. Plymouth truncates sprite positions to whole pixels and
-has no vsync, and the "Convergence" comet animation this replaced was choppy
-for exactly those reasons (`rime-os.script` records the measurements). The
+has no vsync, and the "Convergence" comet animation the spark's "Focus" replaced was choppy for exactly those reasons (`rime-os.script` records the measurements). The
 splash handles a LUKS prompt: it dims, the prompt takes the wordmark's place,
 and typed characters show as dots, never as text. Shutdown, reboot and update
 modes show the settled splash.
@@ -382,7 +381,7 @@ Fixes land in one of two places:
 | 10 | `/etc/system-release`, `/etc/redhat-release`, `/etc/fedora-release` (all → `/usr/lib/fedora-release`) | `Fedora release 45 (Forty Five)` | `Rime OS release 45` (the number is `VERSION_ID`) | image | `Containerfile.core`. **Content only: the file is NOT renamed**, the symlink chain and `[ -f /etc/fedora-release ]` probes must keep working, and this is the string bootupd turns into the firmware label. The image now **re-creates** those three links itself (plus `os-release`, the CPE and `issue{,.net}`) rather than inheriting them from the base layer, and asserts the branded string *through `/etc`*: writing only `/usr/lib` and trusting an inherited hardlinked symlink is what failed every weekly `core` build from 2026-08-17 on |
 | 11 | VT login banner `/etc/issue`, `/etc/issue.net` (→ `/usr/lib/issue*`) | `\S` + `Kernel \r on \m (\l)` → printed `7.1.3-cachyos1.fc43.x86_64` | `\S` only → prints `Rime OS` | image | `Containerfile.core`. agetty expands `\S` from `PRETTY_NAME`. Writing `/usr/lib/issue` (not `/etc/issue`) keeps the symlink intact |
 | 12 | `fastfetch` kernel line | `Linux 7.1.3-cachyos1.fc43.x86_64` | `7.1.3` | image | `files/system/fastfetch/config.jsonc`: the `kernel` module replaced by a `command` module running `uname -r \| cut -d- -f1` |
-| 13 | `fastfetch` OS line + ASCII logo | Fedora `F` logo (auto-detected from `ID`) | Rime spark + `Rime OS 43` | image (pre-existing) | `config.jsonc` pins `logo.source` to `/etc/fastfetch/rime-logo.txt`; bare `fastfetch` picks up `/etc/fastfetch/config.jsonc`, verified |
+| 13 | `fastfetch` OS line + ASCII logo | Fedora `F` logo (auto-detected from `ID`) | Rime Drift mark + `Rime OS 43` | image (pre-existing) | `config.jsonc` pins `logo.source` to `/etc/fastfetch/rime-logo.txt`; bare `fastfetch` picks up `/etc/fastfetch/config.jsonc`, verified |
 | 14 | Kernel-version stamp file | `/usr/lib/rime-cachyos-kver` | `/usr/lib/rime-kver` | image | `Containerfile.core` writes it; `Containerfile.rime` and `Containerfile.release` read it |
 | 15 | Installer completion screen | *"look for \"Fedora\" / \"Rime\""* | *"pick it from the one-time boot menu (F12 on ThinkPads)"* | image | `installer/rime-install` |
 | 16 | Live-ISO GRUB menu | already `Install Rime OS` | unchanged | image (pre-existing) | `installer/build-live-iso.sh` |

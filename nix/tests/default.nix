@@ -77,6 +77,12 @@
 // { fwupd-esp = import ./fwupd-esp.nix { inherit pkgs self; }; }
 # kernel-panic (VM: flood, panic, restart, pstore record, `rime crash`; + .mutants), kernel-panic-shipped
 // import ./kernel-panic.nix { inherit pkgs self; }
+# anticheat-artifacts, anticheat-checker, anticheat-entry (VM) (+ .mutants): the anti-cheat game kernel entry
+// import ./anticheat.nix { inherit pkgs self; }
+# anticheat-update (VM, + .mutants): enable / disable through the published-variant path
+// { anticheat-update = import ./anticheat-update.nix { inherit pkgs self; }; }
+# boot-good-moved (VM, + .mutants): rime-boot-good records a good start on a machine moved from bootc
+// { boot-good-moved = import ./boot-good-moved.nix { inherit pkgs self; }; }
 # virtualization
 // { virtualization = import ./virtualization.nix { inherit pkgs self; }; }
 # vendor-verify, vendor-fetch-refuses
@@ -117,6 +123,12 @@
 # desktops-cosmic-logout (VM: ten COSMIC logouts, none lasting 60 s, the length of a hang; .diag, + .mutants;
 # docs/nixos/desktops.md §12.19)
 // import ./desktops-cosmic-logout.nix { inherit pkgs self; }
+# desktops-qt6ct-repair (rime-qt6ct-repair against a scratch home: only Rime's old qt6ct.conf and an empty one are
+# cleared; + .mutants; docs/nixos/desktops.md §12.20)
+// import ./desktops-qt6ct-repair.nix { inherit pkgs self; }
+# desktops-plasma-upgrade (VM: Plasma users from before Rime's look, after the update that brings it; + .mutants;
+# docs/nixos/desktops.md §12.20)
+// import ./desktops-plasma-upgrade.nix { inherit pkgs self; }
 # greeter-sessions, greeter-sessions-desktops (VM: the session picker's list, names and logos; + .mutants)
 // import ./greeter-sessions.nix { inherit pkgs self; }
 # greet-lock-edges{,-gnome,-kde,-cosmic} (VM: no light frame round the greeter and the lock; + .mutants), -pin

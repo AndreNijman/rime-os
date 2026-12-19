@@ -5,9 +5,10 @@
 
 * 25 themes: rime-os and rime-os-accent-00..23, each a script theme naming its images under /etc/plymouth/themes/<name>.
 * The mark is the accent, the wordmark is neutral: rime-os's lockup-base (the wordmark) has no saturated pixel, an
-  accent theme's neutral images are links into rime-os (so no theme can recolour the wordmark), each body image
-  (lockup-core, -ring, -coat) has exactly rime-os's coverage and is painted in that theme's colour, and no body sits
-  on the wordmark or on another body (the even-odd gaps stay open).
+  accent theme's neutral images are links into rime-os (so no theme can recolour the wordmark), each plate image
+  (lockup-bottom, lockup-top-0..5) has exactly rime-os's coverage and is painted in that theme's colour, no plate sits
+  on the wordmark, no top plate position sits on the bottom plate (the cut stays open all along the slide), and the
+  top plate's positions really differ (the slide is there).
 * The bullets are the theme's colour; every PNG carries transparency.
 * Every theme runs the same script; only the HI_ line differs. The refresh function does no Image work (the engine
   rule from bootc's script: scale once, then move opacity), there is no SetUpdateStatusFunction, refresh is 60 Hz.
@@ -42,7 +43,8 @@ if names != sorted(colours):
     fail(f"themes are {names}, expected rime-os + rime-os-accent-00..23")
 
 NEUTRAL = ["lockup-base", "prompt"]
-BODIES = ["lockup-core", "lockup-ring", "lockup-coat"]
+TOPS = [f"lockup-top-{k}" for k in range(6)]
+BODIES = ["lockup-bottom"] + TOPS
 COLOURED = BODIES + ["bullet"]
 SUFFIXES = ["", "-hd"]
 
@@ -82,13 +84,18 @@ for s in SUFFIXES:
             fail(f"rime-os {bd}{s}: not on the base's canvas")
         if sum(ref_cov[bd + s]) < 200:
             fail(f"rime-os/{bd}{s}.png is nearly empty ({sum(ref_cov[bd + s])} px)")
-    # no two parts share a pixel (antialiased edges only): the gaps between the bodies stay open
+    # no two parts share a pixel (antialiased edges only): the cut stays open at every point of the slide. The top
+    # plate's positions are one plate at six places, so they are only compared with the other parts.
     keys = list(masks)
     for i, k1 in enumerate(keys):
         for k2 in keys[i + 1:]:
+            if k1 in TOPS and k2 in TOPS:
+                continue
             overlap = sum(1 for x, y in zip(masks[k1], masks[k2]) if x and y)
             if overlap:
                 fail(f"rime-os lockup{s}: {k2} covers {overlap} pixels of {k1}")
+    if masks[TOPS[0]] == masks[TOPS[-1]]:
+        fail(f"rime-os lockup{s}: lockup-top-0 and lockup-top-5 are the same: the top plate does not slide")
 
 ref_script_lines = None
 for name, hexc in sorted(colours.items()):

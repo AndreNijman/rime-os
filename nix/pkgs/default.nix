@@ -6,10 +6,11 @@
   rimed = callPackage ./rimed.nix { };
   rime-shell = callPackage ./rime-shell.nix { src = rime-shell-src; };
   rime-libexec = callPackage ./rime-libexec.nix { inherit (pkgs.rime) rime-ridge-files; };
-  # The Origin identity: masters, exports, hicolor icons (files/branding/ridge).
+  # The Drift identity: masters, exports, hicolor icons (files/branding/ridge).
   rime-branding = callPackage ./rime-branding.nix { };
-  # The ridge versions of the shared files that show the identity (greeter, terminal greeting, fastfetch): files/**
-  # keeps the bootc image's spark, nix/branding/ridge.patch turns them into the ridge for NixOS.
+  # The NixOS versions of the shared files that show the identity (greeter, terminal greeting, fastfetch): files/**
+  # holds the bootc image's chartreuse Drift mark, nix/branding/ridge.patch turns them into NixOS's (Rime Blue, the
+  # greeter's lockup).
   rime-ridge-files = callPackage ./rime-ridge-files.nix { };
   # The boot splash built from it: rime-os + 24 accent themes (files/branding/plymouth/ridge).
   rime-plymouth = callPackage ./rime-plymouth.nix { inherit (pkgs.rime) rime-branding; };
@@ -32,6 +33,11 @@
   rime-kernel-config = callPackage ./kernel/config.nix { };
   # Rime's shipped sched-ext schedulers (bootc: Containerfile.core scx-builder).
   rime-scx = callPackage ./kernel/scx.nix { };
+  # The anti-cheat boot entry's kernel stack (docs/nixos/anticheat.md): Universal Blue's signed kernel, its signed
+  # modules and the NVIDIA userspace that matches them, consumed unmodified. Not callPackage, as rime-kernel.
+  rime-anticheat = import ./anticheat-kernel { inherit pkgs; };
+  # The EAC Linux v2 requirement checker and the game kernel's one-shot start (`rime anticheat`).
+  rime-anticheat-check = callPackage ./rime-anticheat { };
   rime-boot = callPackage ./rime-boot { };
   rime-hostlayer = callPackage ./rime-hostlayer { };
   rime-kbd-xkb = callPackage ./rime-kbd-xkb.nix { };

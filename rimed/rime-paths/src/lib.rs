@@ -143,6 +143,13 @@ fixed_paths! {
     RIME_SHELL_FIRSTRUN = "/usr/libexec/rime-shell-firstrun";
     /// The directory of tool shims put on an agent session's PATH.
     RIME_TOOLS_DIR = "/usr/libexec/rime/tools";
+    /// The anti-cheat game kernel's checker and one-shot start (NixOS only: docs/nixos/anticheat.md). Absent on
+    /// the bootc image, where `rime anticheat` says so.
+    RIME_ANTICHEAT = "/usr/libexec/rime-anticheat";
+    /// The same helper in the system the next start boots (NixOS: the system profile). Enabling the entry installs
+    /// a system with a new kernel, which waits for the next start, so the helper is there before it runs; its menu
+    /// is already written, so `boot-once` and `status` act on it. The bootc image has none.
+    RIME_ANTICHEAT_NEXT = "/usr/libexec/rime-anticheat";
 
     // ── data Rime installs ────────────────────────────────────────────────────
 

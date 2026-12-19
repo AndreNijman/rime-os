@@ -26,9 +26,9 @@ ACCENT_RGB = ",".join(map(str, look["accentRgb"]))
 
 # One accent: look.nix (the brand palette), the greeter's mark and Rime Shell's mark.
 greeter = re.findall(r'edition === "rime"\s*\?\s*"(#[0-9a-fA-F]{6})"', open(sources["greeter"]).read())
-check(greeter == [ACCENT], f"the greeter's Origin mark is look.nix's accent {ACCENT} ({greeter})")
+check(greeter == [ACCENT], f"the greeter's Drift mark is look.nix's accent {ACCENT} ({greeter})")
 shell = re.findall(r'brandAccent:\s*"(#[0-9a-fA-F]{6})"', open(sources["shell"]).read())
-check([x.lower() for x in shell] == [ACCENT], f"Rime Shell's Origin mark (RimeMark.qml brandAccent) is {ACCENT} ({shell})")
+check([x.lower() for x in shell] == [ACCENT], f"Rime Shell's Drift mark (RimeMark.qml brandAccent) is {ACCENT} ({shell})")
 check(ACCENT_RGB == ",".join(str(int(ACCENT[i:i + 2], 16)) for i in (1, 3, 5)), f"look.nix's accentRgb is {ACCENT} ({ACCENT_RGB})")
 # One cursor: the one Rime's Hyprland session exports.
 session = open(sources["session"]).read()
@@ -41,10 +41,22 @@ KDEGLOBALS = (f"[General]\nAccentColor={ACCENT_RGB}\naccentColorFromWallpaper=fa
               "[KDE]\nLookAndFeelPackage=org.rimeos.desktop\n")
 RIME_SESSIONS = {"hyprland", "niri", "rime-labwc", "rime-safe-graphics"}
 plain = variants["plain"]
+# The opt-in anti-cheat entry (docs/nixos/anticheat.md) `requires` gaming: only the two gaming bases get a twin, and
+# none while the catalogue does not offer it.
 # A mutant (desktops.nix) evaluates only the variants it names; the checks on the whole set are left to the real run.
 if not inp.get("subset"):
-    check(len(variants) == 4 * 2 ** len(inp["ids"]),
-          f"{len(variants)} release variants (4 bases x every combination of {len(inp['ids'])} desktops)")
+    plain_sets = {n: v for n, v in variants.items() if "anticheat" not in n.split("-")}
+    twins = sorted(n for n in variants if "anticheat" in n.split("-"))
+    check(len(plain_sets) == 4 * 2 ** len(inp["ids"]),
+          f"{len(plain_sets)} release variants without the anti-cheat entry (4 bases x every combination of "
+          f"{len(inp['ids'])} desktops)")
+    want_twins = 2 * 2 ** len(inp["ids"]) if inp["anticheatOffered"] else 0
+    check(len(twins) == want_twins,
+          f"{len(twins)} anti-cheat twins == {want_twins} (offered: {inp['anticheatOffered']}; the 2 gaming bases x "
+          f"every combination of {len(inp['ids'])} desktops when offered)")
+    check(all("gaming" in n.split("-") and "-".join(p for p in n.split("-") if p != "anticheat") in plain_sets
+              for n in twins),
+          "every anti-cheat variant carries gaming and is the twin of a variant without it")
     check(any(sorted(v["desktops"]) == sorted(inp["ids"]) for v in variants.values()), "a variant carries every desktop")
 for name, v in sorted(variants.items()):
     check(f"-nixos-system-rime-{name}-" in v["toplevel"], f"{name}: evaluates to its own toplevel")
@@ -116,9 +128,7 @@ for name, v in sorted(variants.items()):
         check(v["kdeglobals"] == KDEGLOBALS, f"{name}: kdeglobals names Rime's global theme and Rime Blue ({v['kdeglobals']!r})")
     else:
         check(v["kdeglobals"] is None, f"{name}: no kdeglobals without Plasma ({v['kdeglobals']!r})")
-    # Plasma's global theme with Plasma only. No variant ships a COSMIC theme: COSMIC keeps its own accent
-    # (docs/nixos/desktops.md §12.17, COSMIC logout).
-    want = ["rime-plasma-look"] if "kde" in v["desktops"] else []
+    want = (["rime-plasma-look"] if "kde" in v["desktops"] else []) + (["rime-cosmic-theme"] if "cosmic" in v["desktops"] else [])
     check(sorted(v["lookPackages"]) == sorted(want), f"{name}: the look packages are its desktops' ({v['lookPackages']})")
     if "cosmic" in v["desktops"]:
         texts = v["cosmicBackgrounds"]
