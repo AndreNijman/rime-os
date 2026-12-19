@@ -17,8 +17,9 @@
 #                     - the blueman autostart override (NotShowIn GNOME/KDE/COSMIC) is in every system with
 #                       blueman, the kwallet-pam override, kwalletrc (secrets API off) and no pam_kwallet in
 #                       `login` (greetd's stack) in every KDE system, and
-#                       COSMIC's system76-scheduler is off and its Initial Setup is Rime's build (it does not turn
-#                       the screen reader on, desktops.md §12.9);
+#                       COSMIC's system76-scheduler is off, its Initial Setup is Rime's build (it does not turn
+#                       the screen reader on, desktops.md §12.9), and its settings daemon is Rime's build (a logout's
+#                       SIGTERM ends it, desktops.md §12.19);
 #                     - no desktop's app store (GNOME Software, Discover, COSMIC Store) is installed (D15);
 #                     - in every KDE system Baloo's indexing default is off (/etc/xdg/baloofilerc); no system
 #                       installs Merkuro (its tray widget started Akonadi at login), and no other system carries
@@ -35,6 +36,9 @@
 #                       (RimeMark.qml brandAccent, in the rime-shell input this flake is locked to), and Plasma's
 #                       AccentColor is that colour; the cursor equals the one Rime's Hyprland session exports;
 #                     - Num Lock on when GNOME, Plasma and COSMIC start (desktops.md §12.18), each only with its desktop.
+#
+# Mutants (desktops-eval.mutants.<name>; each must FAIL), evaluated on plain and plain-cosmic only:
+#   unpatched-logout   nixpkgs' cosmic-settings-daemon, without Rime's logout patch
 { pkgs, self }:
 let
   lib = pkgs.lib;
@@ -48,7 +52,12 @@ let
 
   # withSystem, not system: all 32 configurations would otherwise stay in memory at once (variants.nix). deepSeq: the
   # facts hold nothing of the configuration once forced.
-  facts = name: v: v.withSystem (s: let f = facts' name v s; in builtins.deepSeq f f);
+  facts = extra: name: v: v.withSystem (s0:
+    let
+      s = if extra == null then s0 else s0.extendModules { modules = [ extra ]; };
+      f = facts' name v s;
+    in
+    builtins.deepSeq f f);
   facts' = name: v: s:
     let
       c = s.config;
@@ -67,6 +76,9 @@ let
       # One entry per cosmic-initial-setup in the system's packages: true when it is Rime's patched build.
       cosmicSetup = map (p: p.passthru.rimeScreenReaderPatch or false)
         (lib.filter (p: nameOf p == "cosmic-initial-setup") c.environment.systemPackages);
+      # The same for cosmic-settings-daemon: true when it carries Rime's logout patch (desktops.md §12.19).
+      cosmicSettingsDaemon = map (p: p.passthru.rimeLogoutPatch or false)
+        (lib.filter (p: nameOf p == "cosmic-settings-daemon") c.environment.systemPackages);
       forbiddenPackages = {
         systemPath = pkgsIn c.environment.systemPackages;
         dbus = pkgsIn c.services.dbus.packages;
@@ -121,11 +133,21 @@ let
       ];
     };
 
-  input = pkgs.writeText "desktops-eval.json" (builtins.toJSON {
+  input = extra: pkgs.writeText "desktops-eval.json" (builtins.toJSON {
     inherit ids look;
     anticheatOffered = (import ../catalogue/catalogue.nix).features.anticheat.offered;
-    variants = lib.mapAttrs facts variants;
+    subset = extra != null;
+    variants = lib.mapAttrs (facts extra)
+      (if extra == null then variants else lib.filterAttrs (n: _: lib.elem n [ "plain" "plain-cosmic" ]) variants);
   });
+
+  mutants = {
+    unpatched-logout = { lib, ... }: {
+      nixpkgs.overlays = lib.mkAfter [
+        (_final: prev: { cosmic-settings-daemon = prev.cosmic-settings-daemon.passthru.unpatched; })
+      ];
+    };
+  };
 
   # The places Rime's accent and cursor are written down outside look.nix: the built greeter, Rime Shell's mark, and
   # Rime's Hyprland session.
@@ -134,9 +156,11 @@ let
     shell = "${self.inputs.rime-shell}/src/components/RimeMark.qml";
     session = "${../../files/desktop/hypr/rime/session.lua}";
   });
+
+  evalCheck = extra: pkgs.runCommand "rime-desktops-eval" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+    python3 -I ${./desktops-eval-check.py} ${input extra} ${sources} | tee $out
+  '';
 in
 {
-  desktops-eval = pkgs.runCommand "rime-desktops-eval" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-    python3 -I ${./desktops-eval-check.py} ${input} ${sources} | tee $out
-  '';
+  desktops-eval = evalCheck null // { mutants = lib.mapAttrs (_: evalCheck) mutants; };
 }
