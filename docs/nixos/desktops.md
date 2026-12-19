@@ -312,7 +312,7 @@ Changes (desktops piece):
 
 | Area | Rule | Why / evidence |
 |---|---|---|
-| Several desktops (D3 superseded) | Any combination is one system. Three conflicts appear only together, and each is resolved where it arises: (1) COSMIC's module sets `qt.platformTheme = "qt5ct"` (mkDefault), which put `QT_QPA_PLATFORMTHEME=qt5ct` in `/etc/set-environment`, and every session rime-greet starts runs `sh -lc`, so Plasma and GNOME beside COSMIC were themed with qt5ct **(checked, eval of plain-cosmic-gnome-kde)**. Rime sets `qt.platformTheme = null` in COSMIC's entry and exports qt5ct from a wrapper around COSMIC's own session file (`rime-session-cosmic`), so it reaches COSMIC only; an assertion refuses any global Qt theme. (2) GNOME (seahorse) and Plasma (ksshaskpass) both define `programs.ssh.askPassword` at mkDefault, so with both on the option has no value and reading it throws **(checked)**; with both on, GNOME's wins one priority step above mkDefault, beside gnome-keyring (D12). (3) An assertion that rime-greet stays the one display manager (no GDM, SDDM or cosmic-greeter) replaces the at-most-one-desktop assertion. | `checks.desktops-eval` reads all three on every variant; `checks.desktops-together-login` logs in to each desktop on one system with all three. |
+| Several desktops (D3 superseded) | Any combination is one system. Three conflicts appear only together, and each is resolved where it arises: (1) COSMIC's module sets `qt.platformTheme = "qt5ct"` (mkDefault), which put `QT_QPA_PLATFORMTHEME=qt5ct` in `/etc/set-environment`, and every session rime-greet starts runs `sh -lc`, so Plasma and GNOME beside COSMIC were themed with qt5ct **(checked, eval of plain-cosmic-gnome-kde)**. Rime sets `qt.platformTheme = null` in COSMIC's entry and exports the Qt theme from a wrapper around COSMIC's own session file (`rime-session-cosmic`), so it reaches COSMIC only (qt5ct until §12.17, `xdgdesktopportal` since); an assertion refuses any global Qt theme. (2) GNOME (seahorse) and Plasma (ksshaskpass) both define `programs.ssh.askPassword` at mkDefault, so with both on the option has no value and reading it throws **(checked)**; with both on, GNOME's wins one priority step above mkDefault, beside gnome-keyring (D12). (3) An assertion that rime-greet stays the one display manager (no GDM, SDDM or cosmic-greeter) replaces the at-most-one-desktop assertion. | `checks.desktops-eval` reads all three on every variant; `checks.desktops-together-login` logs in to each desktop on one system with all three. |
 | Display manager | greetd + rime-greet for every desktop; GDM/SDDM off. | One login path, one PAM stack, Rime's recovery watchdog. plasma6 configures SDDM but does not enable it; gdm/sddm are false in every variant **(checked, opts.json.txt)**. |
 | Session env | rime-greet passes `XDG_SESSION_TYPE=wayland` always, and `XDG_CURRENT_DESKTOP` (DesktopNames, `;` → `:`) and `XDG_SESSION_DESKTOP` (session id) when the file has DesktopNames, through Quickshell's `Greetd.launch(command, environment)` (the overload with a `KEY=VALUE` list exists in quickshell 0.3.2 **(checked, Greetd qmltypes)**). | It launches `["sh","-lc",cmd]` with no environment today **(checked, GreetContext.qml launch())**; gnome-session and portal selection need them. The greeter files are shared with bootc, so the change is additive. Rime's own files: hyprland.desktop has no DesktopNames (gets `XDG_SESSION_TYPE` only); niri, labwc and gaming have `DesktopNames=niri`/`labwc`/`gamescope` **(checked)**, values those sessions already set themselves. The test asserts each Rime session's environment inside the session is the same with and without the change, apart from `XDG_SESSION_TYPE`. |
 | Rime-only env | `QT_QPA_PLATFORMTHEME=qt6ct` and `ELECTRON_OZONE_PLATFORM_HINT=auto` move from `environment.sessionVariables` (desktop.nix:646) into Rime's sessions (the session wrappers Hyprland, niri and labwc start from). | COSMIC does not evaluate otherwise: `environment.variables.QT_QPA_PLATFORMTHEME has conflicting definition values: shells-environment.nix "qt6ct", qt.nix "qt5ct"` **(checked)**. KDE evaluates but would export qt6ct globally and theme Plasma with it **(checked, opts.json.txt)**. `sh -lc` sources /etc/profile, so anything global reaches every desktop. |
@@ -983,7 +983,7 @@ with the variant's features, logged in through rime-greet with a typed password.
   wallpaper, with `#true` the nebula). Rime now ships that entry whole, naming Rime's wallpaper, ahead of cosmic-bg's.
 - **Plasma's wallpaper is not changed** (Plasma's own default image). Its default comes from the look-and-feel
   package (Breeze), so changing it means a Rime look-and-feel or a `plasma-org.kde.plasma.desktop-appletsrc` seeded
-  per user; not done here.
+  per user; not done here. Since §12.17 it is Rime's, through Rime's global theme.
 - **Not a keyboard fault, found on the way:** in GNOME Console in the VM, the terminal greeting's queries
   (`rime-term-graphics`: CSI 14 t and DA1) were answered after its 35 ms deadline, and the replies
   (`480;720t61;1;21;22;28c`) sat in the first prompt's input line, in front of whatever was typed first. Not fixed
@@ -1282,6 +1282,226 @@ gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled false
 | `checks.desktops-screen-reader-cosmic` | The laptop's state planted (key on, both links): COSMIC runs one orca, the same process 10 s later, orca.service skipped with no restarts. COSMIC's switch stops it, and the key is off in COSMIC's database and still on in the user's. Then a user manager that outlives the session (`UserStopDelaySec=10min`), with the key on and GNOME's wants link: Rime's switch in Hyprland, run with Hyprland's own environment, the session ends, and orca stops with it and the variable goes. The COSMIC login on the same manager runs one orca, COSMIC's own, with orca.service not running, and a start asked in the dead session's name is skipped (`Result=exec-condition`). | `no-condition`; `unbound` (the condition takes any value of the variable); `no-watcher` (no session watcher) |
 | `checks.desktops-typing-{gnome,kde,cosmic}` | The first login has no screen reader: the key read through the session's profile, `ScreenReaderEnabled` false, no orca, no links. | (the suite's own) |
 | `checks.desktops-typing-gnome-screen-reader` | The laptop's state in GNOME: orca runs, and every printable key still reaches the app and the terminal. | none: a guard |
+
+### 12.17 Rime's look in GNOME, Plasma and COSMIC (branch `feat/desktops-rime-look`)
+
+Andre: *"all the desktops like gnome, kde, whatever should still have the stylised rime appearance as in, dark mode,
+rime default accent colour etc"*. Each desktop now starts dark, with Rime's wallpaper and Rime's cursor. GNOME and
+Plasma take Rime Blue as their accent (or the nearest their settings allow). COSMIC keeps its own accent for now; see
+"COSMIC keeps its own accent" below. Every value is a system default: a choice the user makes in the desktop's own
+settings is written to their home and wins, and nothing here writes to a home or locks a key.
+
+**One source.** `nix/desktops/look.nix` holds the values, each taken from what Rime's own sessions already use:
+the accent is `rime_blue` read from `files/branding/ridge/src/palette.json` (`#91C2DC`), the cursor the one Rime's
+Hyprland session exports (`Adwaita`, 24), the wallpaper Rime Shell's. `checks.desktops-eval` fails unless that
+accent equals the greeter's Origin mark in the built greeter
+(`rime-ridge-files`' `shell.qml`) and Rime Shell's (`RimeMark.qml` `brandAccent` in the locked rime-shell input), and
+unless the cursor equals `session.lua`'s.
+
+| Desktop | Set | Where |
+|---|---|---|
+| GNOME | `color-scheme` `prefer-dark`, `accent-color` `blue`, `cursor-theme` `Adwaita`, `cursor-size` 24, the wallpaper (§12.12) | Rime's system dconf database (`programs.dconf.profiles.user`), behind the user's own |
+| Plasma | `[KDE] LookAndFeelPackage=org.rimeos.desktop`, `[General] AccentColor=145,194,220`, `accentColorFromWallpaper=false` | `/etc/xdg/kdeglobals` |
+| Plasma | the global theme `org.rimeos.desktop` ("Rime"): Breeze Dark's own `contents/defaults` with `Image=Rime` and `cursorTheme=Adwaita`, its preview; everything else falls back to Breeze | `share/plasma/look-and-feel/org.rimeos.desktop` (`rime-plasma-look`) |
+| Plasma | the wallpaper package `Rime`: one image, a link to Rime's wallpaper | `share/wallpapers/Rime` (same package) |
+| COSMIC | `XCURSOR_THEME=Adwaita`, `XCURSOR_SIZE=24` unless already set; `QT_QPA_PLATFORMTHEME=xdgdesktopportal` | Rime's COSMIC session wrapper |
+
+COSMIC was already dark by default (its own `Mode/v1/is_dark`) and already showed Rime's wallpaper (§12.12); neither
+changes here.
+
+**Why each is done that way.**
+
+- *GNOME's accent is `blue`.* GNOME 50 offers nine named accents, not a colour. libadwaita's own
+  `adw_accent_color_nearest_from_rgba` (OKLCH) picks blue for Rime Blue: its hue is 231.7 degrees, just above the 230
+  degree line between teal and blue. The same function maps the colour Plasma hands to libadwaita apps through the
+  portal, so a libadwaita app shows blue in both. Blue is also GNOME's schema default, so setting it
+  in the shared database changes nothing in Rime's own sessions (the GTK portal Hyprland and labwc use does not
+  forward an accent, and libadwaita there reads the same key).
+- *Every GNOME key equals what the shared dconf profile already answered* (Rime's `prefer-dark` for every variant,
+  GNOME's defaults for the rest). That is why they are safe to set: the same profile is read in Hyprland, niri and
+  labwc. `checks.desktops-eval` fails if a variant without GNOME gets any of them.
+- *Plasma needs a global theme, not only `/etc/xdg`.* At the first login startplasma applies the global theme named
+  by `LookAndFeelPackage` into `~/.config/kdedefaults`, which comes before `/etc/xdg`. With Breeze's that writes
+  `ColorScheme=BreezeLight`, Breeze's cursor and Breeze's wallpaper over anything `/etc/xdg` says. Rime's global theme
+  is Breeze Dark's defaults file with two lines changed; the build fails if Breeze Dark's file stops containing the
+  lines it replaces or if more than two lines differ. Plasma then reapplies the colour scheme with
+  `AccentColor`, so the scheme's selection and focus colours are Rime Blue, written by Plasma itself.
+- *Plasma's wallpaper* comes from the global theme's `[Wallpaper] Image=Rime`, which Plasma resolves to
+  `share/wallpapers/Rime`. The lock screen uses the same image plugin and default.
+- *COSMIC keeps its own accent.* This branch first shipped COSMIC's dark and light themes rebuilt with Rime Blue
+  (libcosmic's own `ThemeBuilder`, hiPrio over cosmic-settings' files). With them, `checks.desktops-together-login`
+  failed in 4 of 9 runs, each time at the COSMIC logout. On main it passed 4 of 4, and with only that theme removed 4
+  of 4. In every failure, `cosmic-settings-daemon` outlived the session until systemd's stop timeout (90 s) killed it,
+  and `user@1000.service` waited on it.
+  In both failures inspected, all of the daemon's threads had been created after the logout began, which points to
+  the daemon having re-executed itself (inferred, not observed). It re-executes on SIGHUP, takes whichever of SIGINT, SIGTERM and SIGHUP is ready first, and a
+  logind session scope sends SIGHUP along with SIGTERM. How the theme changes the odds of that race was not found.
+  The themes are taken out; Rime Blue in COSMIC returns with a fix for the logout. COSMIC's accent is its own
+  (`#63D0DF`, teal; a libadwaita app picks teal from it).
+- *GTK and Qt apps* (measured in the VM checks, first login, empty home). GTK 3 apps are dark in all three: Rime's
+  `/etc/xdg/gtk-3.0/settings.ini` (`gtk-application-prefer-dark-theme=1`) in GNOME and COSMIC, and in Plasma the GTK
+  settings kde-gtk-config writes from Breeze Dark. Qt apps were already dark in GNOME (Qt's GTK 3 theme takes the same
+  setting) and are dark in Plasma (Breeze Dark).
+- *Qt apps in COSMIC* were light (window `#efefef`), and not because of Rime's qt6ct file. COSMIC's session named the
+  qt5ct platform theme (start-cosmic's fallback when CuteCosmic is missing; nixpkgs has none), which in a Qt 6 app
+  is qt6ct. qt6ct reads only `~/.config/qt6ct/qt6ct.conf`, copying the system default there the first time if the file
+  does not exist. At every login cosmic-settings-daemon resets its own Qt export (its "apply the theme to all apps"
+  setting is off by default), and libcosmic's reset creates that file, empty, when it is missing (measured: 0-byte
+  `qt5ct.conf` and `qt6ct.conf` at login; `cosmic-theme` `get_conf_path`). So qt6ct never saw a default. Measured in
+  the COSMIC session with each platform theme: none, light; `gtk3`, dark; `xdgdesktopportal`, dark (`#323232`, Qt's
+  Fusion in its dark scheme). Rime's COSMIC session wrapper now names `xdgdesktopportal`, which follows the portal's
+  colour scheme, so Qt apps also turn light when the user picks light mode in COSMIC.
+- *Rime's own sessions' Qt.* Rime's `/etc/xdg/qt6ct/qt6ct.conf` named its dark palette by the bootc path,
+  `/usr/share/qt6ct/colors/darker.conf`, which NixOS does not have, so a Qt app in Hyprland, niri or labwc fell back to
+  Qt's light palette. The palette is now installed at `/etc/xdg/qt6ct/colors/darker.conf` and the file names that
+  path. Not a store path: qt6ct copies the file into the home at the first Qt app and reads only the copy, so a store
+  path there would break when that generation is collected. Measured in the look checks: a Qt app in Hyprland after
+  the desktop is dark (window `#222020`, darker.conf's).
+- *Plasma's accent as apps see it.* Plasma applies `AccentColor` to the colour scheme the way System Settings does
+  when a person picks it (plasma-workspace `colorsapplicator.cpp`): the focus colour is Rime Blue, the selection is
+  Rime Blue mixed 70 % over the view's background (`107,142,161` on Breeze Dark), and that selection is what the
+  portal hands apps as `accent-color`.
+
+**Not matched exactly.**
+
+- GNOME's accent is `blue` (GNOME's #3584e4), not Rime Blue: GNOME has no free accent colour.
+- libadwaita apps show blue in GNOME and Plasma, for the same reason (teal in COSMIC, from COSMIC's own accent).
+- COSMIC's accent is COSMIC's own, not Rime Blue (see "COSMIC keeps its own accent").
+- No font is set. Rime has no named UI font (Rime Shell uses the generic `sans-serif`, its terminal the generic
+  `monospace`), and the desktops' own defaults resolve through the same fontconfig.
+- Icons stay each desktop's own (Adwaita in GNOME and COSMIC, Breeze Dark in Plasma); Rime has no icon theme of its own.
+- Plasma's window decorations, splash, and Plasma style are Breeze's (Plasma's dark style follows the colour scheme).
+- Plasma's light theme, when a user picks Breeze Light, keeps whatever accent the user picked.
+- Plasma's selection colour, and so the accent apps get through the portal, is Plasma's 70 % mix of Rime Blue over
+  the background, not Rime Blue itself.
+- No `XCURSOR_*` in Plasma's environment: Plasma keeps the cursor in `kcminputrc` (Adwaita, asserted).
+
+**Not covered.**
+
+- A user who picks light mode in GNOME or COSMIC gets light GTK 4 and libadwaita apps, but GTK 3 apps stay dark, and
+  in GNOME Qt apps too (measured). GTK 3 has no colour-scheme setting, and Rime's `/etc/xdg/gtk-3.0/settings.ini` says
+  dark for every desktop; Qt's GTK 3 theme in GNOME follows that. Before this change it was the same in GNOME.
+  To make them light, a user sets `gtk-application-prefer-dark-theme=0` in `~/.config/gtk-3.0/settings.ini`.
+- Homes that already have `~/.config/qt6ct/qt6ct.conf` keep it: a copy made before this change still names the
+  `/usr/share` palette, and in a home where COSMIC has run it is empty. In both Qt apps in Rime's own sessions stay
+  light until the file is removed (qt6ct then copies the new default) or edited in qt6ct. Measured in the COSMIC
+  check: a Qt app in Hyprland after COSMIC is light. Nothing here writes to a home to repair it.
+- COSMIC's own Qt export ("apply the theme to all apps") writes qt5ct and qt6ct files, which the `xdgdesktopportal`
+  theme does not read; a user who turns it on gets dark or light Qt apps from the portal, not COSMIC's palette.
+- In COSMIC, GTK 3's own cursor setting is unset (`gtk-cursor-theme-name` none, as before); the session exports
+  `XCURSOR_THEME`, which the compositor and Xwayland use.
+- A real laptop: the screenshots and checks are from a 1920x1080 VM with software rendering.
+
+**Checks** (`nix/tests/desktops-look.nix`, `checks.desktops-look-{gnome,kde,cosmic}`): a VM with one desktop, an
+empty home, logged in through rime-greet. The first login reads the values the way apps read them: the portal's
+`org.freedesktop.appearance` `color-scheme` and `accent-color` (`Settings.ReadOne`), a Qt 6 app's palette, a GTK 3
+app's theme colours and cursor, a libadwaita app's `StyleManager` (dark, accent), and the desktop's own store
+(`gsettings`; `kreadconfig6` on kdeglobals, kcminputrc and plasmarc plus Plasma's own scripting for the wallpaper;
+COSMIC's files, and that its accent is its own). It then opens the desktop's file manager and settings window for a
+screenshot and locks the session for another. Then the user picks light mode and pink in the desktop's own way
+(`gsettings`; `kwriteconfig6` plus
+`plasma-apply-colorscheme BreezeLight`; COSMIC's files in `~/.config/cosmic`), and the portal, libadwaita and Qt must
+follow, after a re-login, and after an update (a specialisation of the same system with one more file, switched to
+with `switch-to-configuration test`, greetd restarted). Every logout must end the session within 60 s of `loginctl
+terminate-user`, or the check fails and prints what is left.
+
+Mutants (`checks.desktops-look-<id>.mutants.<name>`). Each was run and failed; the column names the subtest that
+failed and the checks in it that did not hold. Together they fail every check the test makes.
+
+| Check | Mutant | What it changes | Failed at |
+|---|---|---|---|
+| gnome | `teal` | GNOME's accent default teal | first login: libadwaita's accent `teal`, gsettings `accent-color` teal, the portal's accent |
+| gnome | `light` | the colour-scheme default dropped | first login: the portal's color-scheme 0, libadwaita light, gsettings `default` |
+| gnome | `cursor` | another cursor default | first login: gsettings `cursor-theme` and GTK 3's cursor `breeze_cursors` |
+| gnome | `wallpaper` | GNOME's own wallpaper for the desktop and the lock screen | first login: gsettings `picture-uri`, `picture-uri-dark` and the lock screen's `picture-uri` |
+| gnome | `seeded` | a directory in the home before the first login | the empty-home precondition (`.config/gtk-3.0` exists) |
+| kde | `breeze` | Plasma's own global theme (Breeze) | first login: the wallpaper, the portal's color-scheme 2, Qt, GTK 3 and libadwaita light, GTK 3's cursor, kdeglobals (global theme, scheme, accent, focus, selection), kcminputrc's cursor, the portal's accent |
+| kde | `accent` | another `AccentColor` | first login: kdeglobals and the colour scheme carry it, libadwaita's accent orange |
+| kde | `qt6ct` | qt6ct.conf as the repository has it (bootc palette path) | Hyprland afterwards: a Qt app is light |
+| cosmic | `light` | COSMIC's mode default light | first login: the portal's color-scheme 2, a Qt app light, libadwaita light |
+| cosmic | `cursor` | another `XCURSOR_THEME` in the session | first login: `XCURSOR_THEME` `breeze_cursors` |
+| cosmic | `cosmic-accent` | another accent (#E95420) in COSMIC's dark theme, from a package named `rime-*` | first login: the dark theme comes from that package, its accent is not cosmic-settings' #63D0DF, the portal's accent |
+| each | `numlock` | the desktop's own default (`numlock-state` false, `NumLock=2`, `BootOff`) | GNOME, Plasma: keypad after the first login (light off, nothing typed, no unlock); COSMIC: Num Lock on at the greeter (light off after the login) |
+| each | `numlock-forced` | Rime's default over the user's (GNOME: a dconf lock; Plasma, COSMIC: the user's file removed at each login) | the user's Num Lock off: the light on, the keypad typed digits |
+| each | `reset-at-login` | the user's colour choice reset at each login | a re-login: the portal's color-scheme 1 and accent, libadwaita dark; Qt (Plasma, COSMIC) and GTK 3 (Plasma) dark |
+| each | `reset-on-update` | the update's activation removes the user's colour files | the update: as `reset-at-login` |
+| each | `logout-hang` | a user service that ignores SIGTERM and SIGHUP, with no stop timeout | the first logout: the session has not ended 60 s after `terminate-user` |
+
+Size (each release variant's toplevel built before and after this change, its closure's NAR size from
+`nix path-info -S`; what changed from `nix store diff-closures`):
+
+| Variant | Before (B) | After (B) | Delta | What is new |
+|---|---|---|---|---|
+| plain | 11,073,176,288 | 11,073,177,576 | +1,288 B | qt6ct's dark palette under `/etc/xdg` |
+| plain-gnome | 12,163,357,864 | 12,163,359,568 | +1,704 B | the palette; the dconf defaults |
+| plain-kde | 13,471,583,832 | 13,471,721,280 | +134.2 KiB | the palette; the global theme package (130.7 KiB) |
+| plain-cosmic | 13,551,623,304 | 13,551,626,368 | +3,064 B | the palette; `keyboard_config` (measured against main 0ae8becea, after COSMIC's themes were taken out) |
+
+### 12.18 The keypad at the desktops' lock screens (same branch)
+
+Reported: *"why don't the desktops' lock screens let me use the keypad"*, then: Num Lock was on (its light was lit)
+and the keypad still did not work. Measured in the VM checks, one desktop at a time, with the keypad keys sent as
+`kp_2` ... `kp_0` and Enter on the keypad. There are two causes, and which applies depends on the desktop.
+
+**Plasma and GNOME: the light and the compositor disagree.** Each compositor starts with Num Lock off, whatever the
+keyboard's light shows (KWin: `[Keyboard] NumLock` 2, "leave", which under Wayland is its own initial state, off;
+mutter: `numlock-state` false). Measured in Plasma before the fix: the greeter leaves the light off and the session
+starts off, so the keypad sends `KP_Down`, `KP_Begin`, `KP_Up`, `KP_Insert` for 2, 5, 8, 0, nothing is typed, and the
+keypad password fails at the lock screen. Num Lock switched on at the greeter: the light stays on into the session
+(`/sys/class/leds/input0::numlock/brightness` 1) while KWin's state is off, so the keypad still types nothing and the
+unlock fails. That is the report. One press of Num Lock in the session makes them agree and from then on the keypad
+types 2580 in an app and unlocks the lock screen, so neither lock screen filters keypad digits. GNOME with its own
+default (the check's `numlock` mutant): after the first login the light is off, the keypad sends `KP_Down`,
+`KP_Begin`, `KP_Up`, `KP_Insert`, and the keypad password fails at the lock screen.
+
+Fix: each starts with Num Lock on, as a system default a user overrides in the desktop's own settings. GNOME:
+`org.gnome.desktop.peripherals.keyboard numlock-state=true` in Rime's dconf database (mutter restores it at start
+because `remember-numlock-state` defaults to true, and saves every change to the user's database). Plasma:
+`/etc/xdg/kcminputrc` `[Keyboard] NumLock=0`. The lock screens run inside the same compositor (GNOME Shell's;
+kscreenlocker under KWin), so they share the state. Measured after the fix in both: the light is on after the first
+login and after a login with Num Lock switched on at the greeter, the keypad types 2580 in a GTK 4 field, and 2580
+typed on the keypad unlocks the lock screen; a user who turns it off keeps it off after a re-login.
+
+**COSMIC: not fixed here. The input method turns Num Lock off at the first key.** fcitx5, Rime's input method, runs
+in COSMIC as its Wayland input method and receives every key first; keys it does not use it sends back through a
+virtual keyboard. cosmic-comp 1.11.0 switches the seat's keymap each time keys alternate between the real keyboard
+and that virtual keyboard (`update_virtual_keyboard_keymap`, `src/wayland/handlers/virtual_keyboard.rs`), and the
+switch resets the keyboard state; unlike its handler for an `xkb_config` change, it does not press Num Lock again
+afterwards. Measured: Num Lock on (light on), the keypad types `2` and then `KP_Begin`, `KP_Up`, `KP_Insert`, and the
+light goes out; a letter typed first turns it off the same way; the keypad password fails at the lock screen with the
+light on. With fcitx5 stopped, one Num Lock press and the keypad types 2580, the light stays on, and the keypad
+password unlocks. Rime ships COSMIC's `keyboard_config` default `(numlock_state: BootOn)`
+(`share/cosmic/com.system76.CosmicComp/v1/keyboard_config`), so Num Lock is on when COSMIC starts, but the first key
+typed turns it off. At the first login the light also stays off while Num Lock is on (measured with the patch below:
+light off, the keypad types 2580); from the second login the light is on.
+
+A patch to cosmic-comp that puts the real modifiers' locked bits back after each keymap switch, as a modifier mask
+rather than the Num Lock key press its `xkb_config` handler sends (with an input method, a key press goes to the input
+method and comes back as a second press), was measured in the COSMIC check: the keypad typed 2580 in an app and a
+keypad password unlocked the lock screen after the first login. It is not in this change because of what it costs:
+cosmic-comp then builds from source instead of coming from cache.nixos.org, 13 min 55 s for the build and 12 min 27 s
+for its checks on 4 cores of the build machine (i7-12700H), more on a hosted runner, in every CI run that does not
+already have it cached. The other two ways, an fcitx5 change (global: it would change Rime's own sessions, and fcitx5
+would still forward keys such as Enter and Backspace) and no Wayland input method in COSMIC (removes it there), are
+not taken either. Until then, in COSMIC the keypad types one digit after each Num Lock press, so a password has to
+be typed on the number row.
+
+**Rime's own sessions and the greeter are not changed.** Nothing in Rime sets Num Lock: no `numlock_by_default` in
+Hyprland's configuration, no `numlock` in niri's or labwc's, no `xkb_numlock` in the greeter's sway configuration.
+Measured in the look checks, in Hyprland after Num Lock was switched on at the greeter: Hyprland starts with it off
+and turns the light off (its `input:numlock_by_default` is false), so the light and the keypad agree, and the keypad
+types nothing until Num Lock is pressed. After one press the keypad types 2580 and the light stays on: fcitx5 runs in
+Hyprland too, and Hyprland keeps the lock across its virtual keyboard. Hyprland starting with Num Lock off is left as
+it is here.
+
+**Checks:** `checks.desktops-look-{gnome,kde,cosmic}` (§12.17). GNOME and Plasma: after the first login and after a
+login with Num Lock switched on at the greeter, the light is on, the keypad types 2580 into a GTK 4 field, and 2580
+typed on the keypad (Enter on the keypad) unlocks the lock screen; a user who turns Num Lock off the desktop's own way
+(GNOME: the key, which mutter saves; Plasma: `NumLock=1` in their `kcminputrc`, what System Settings writes) has it
+off after a re-login. COSMIC: the light is on after a later login, a user's `BootOff` keeps it off; the keypad result
+is printed, not asserted (above). The `numlock` mutant in each restores the desktop's own default and must fail.
+`checks.desktops-eval` asserts each file only where its desktop is. COSMIC's locker sets no logind `LockedHint`
+(measured), so there "unlocked" is read as a letter reaching a window in the session.
 
 ## 13. Settings piece: decisions taken while building
 

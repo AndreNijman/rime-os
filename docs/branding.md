@@ -51,6 +51,11 @@ flat interiors of the brand pack's pixels.
 | **Light tile** | `#FAFAFB`, border `#E2E4E6` | app icon, light |
 | **Mono black / mono white** | `#000000` / `#FFFFFF` | one-colour print, stencil, symbolic icons |
 
+**Other desktops** (NixOS: GNOME, Plasma) take Rime Blue from this file too, through `nix/desktops/look.nix`;
+`checks.desktops-eval` fails if that accent differs from the greeter's or Rime Shell's mark (docs/nixos/desktops.md
+§12.17). GNOME offers a fixed set of accents and gets `blue`, the one libadwaita picks for Rime Blue. COSMIC keeps its
+own accent for now (same section).
+
 **Named accents**: Teal `#0A7661`, Emerald `#38A12B`, Amber `#D69E1A`, Violet `#A664D9`, Rose `#E4708B`, plus Rime
 Blue `#91C2DC`.
 

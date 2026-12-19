@@ -1,9 +1,12 @@
-"""checks.desktops-eval: see nix/tests/desktops.nix. argv: facts.json."""
+"""checks.desktops-eval: see nix/tests/desktops.nix. argv: facts.json sources.json."""
 import json
+import re
 import sys
 
 inp = json.load(open(sys.argv[1]))
+sources = json.load(open(sys.argv[2]))
 variants = inp["variants"]
+look = inp["look"]
 failures, passed = [], 0
 
 
@@ -17,7 +20,25 @@ def check(ok, what):
         print(f"FAIL: {what}")
 
 
-WALLPAPER = "/run/current-system/sw/share/backgrounds/rime/default.jpg"
+WALLPAPER = look["wallpaper"]
+ACCENT = look["accent"].lower()
+ACCENT_RGB = ",".join(map(str, look["accentRgb"]))
+
+# One accent: look.nix (the brand palette), the greeter's mark and Rime Shell's mark.
+greeter = re.findall(r'edition === "rime"\s*\?\s*"(#[0-9a-fA-F]{6})"', open(sources["greeter"]).read())
+check(greeter == [ACCENT], f"the greeter's Origin mark is look.nix's accent {ACCENT} ({greeter})")
+shell = re.findall(r'brandAccent:\s*"(#[0-9a-fA-F]{6})"', open(sources["shell"]).read())
+check([x.lower() for x in shell] == [ACCENT], f"Rime Shell's Origin mark (RimeMark.qml brandAccent) is {ACCENT} ({shell})")
+check(ACCENT_RGB == ",".join(str(int(ACCENT[i:i + 2], 16)) for i in (1, 3, 5)), f"look.nix's accentRgb is {ACCENT} ({ACCENT_RGB})")
+# One cursor: the one Rime's Hyprland session exports.
+session = open(sources["session"]).read()
+cursor = (re.findall(r'hl\.env\("XCURSOR_THEME", "([^"]+)"\)', session), re.findall(r'hl\.env\("XCURSOR_SIZE", "([^"]+)"\)', session))
+check(cursor == ([look["cursor"]["theme"]], [str(look["cursor"]["size"])]),
+      f"look.nix's cursor is the one Rime's Hyprland session exports ({cursor})")
+GNOME_LOOK = {"color-scheme": look["colorScheme"], "accent-color": look["gnomeAccent"],
+              "cursor-theme": look["cursor"]["theme"], "cursor-size": look["cursor"]["size"]}
+KDEGLOBALS = (f"[General]\nAccentColor={ACCENT_RGB}\naccentColorFromWallpaper=false\n\n"
+              "[KDE]\nLookAndFeelPackage=org.rimeos.desktop\n")
 RIME_SESSIONS = {"hyprland", "niri", "rime-labwc", "rime-safe-graphics"}
 plain = variants["plain"]
 # The opt-in anti-cheat entry (docs/nixos/anticheat.md) `requires` gaming: only the two gaming bases get a twin, and
@@ -86,6 +107,29 @@ for name, v in sorted(variants.items()):
         lock = v["dconfDefaults"].get("org/gnome/desktop/screensaver", {})
         check({bg.get("picture-uri"), bg.get("picture-uri-dark"), lock.get("picture-uri")} == {"file://" + WALLPAPER},
               f"{name}: GNOME's desktop and lock screen default to Rime's wallpaper ({bg}, {lock})")
+    # Rime's look, only where its desktop is (desktops.md §12.17).
+    iface = v["dconfInterface"]
+    if "gnome" in v["desktops"]:
+        got = {k: iface.get(k) for k in GNOME_LOOK}
+        check(got == GNOME_LOOK, f"{name}: GNOME's dconf defaults are Rime's look ({got})")
+    else:
+        extra = sorted(set(iface) - {"color-scheme", "gtk-theme"})
+        check(extra == [], f"{name}: no GNOME look key without GNOME ({extra})")
+    # Num Lock on at the desktop's start, only where that desktop is (desktops.md §12.18).
+    numlock = v["dconfDefaults"].get("org/gnome/desktop/peripherals/keyboard", {}).get("numlock-state")
+    check(numlock == (True if "gnome" in v["desktops"] else None), f"{name}: GNOME's numlock-state default ({numlock})")
+    want_kcm = "[Keyboard]\nNumLock=0\n" if "kde" in v["desktops"] else None
+    check(v["kcminputrc"] == want_kcm, f"{name}: kcminputrc turns Num Lock on with Plasma only ({v['kcminputrc']!r})")
+    want_cosmic = ["(numlock_state: BootOn)"] if "cosmic" in v["desktops"] else []
+    check(v["cosmicKeyboard"] == want_cosmic, f"{name}: COSMIC's keyboard_config with COSMIC only ({v['cosmicKeyboard']})")
+    if "kde" in v["desktops"]:
+        check(v["kdeglobals"] == KDEGLOBALS, f"{name}: kdeglobals names Rime's global theme and Rime Blue ({v['kdeglobals']!r})")
+    else:
+        check(v["kdeglobals"] is None, f"{name}: no kdeglobals without Plasma ({v['kdeglobals']!r})")
+    # Plasma's global theme with Plasma only. No variant ships a COSMIC theme: COSMIC keeps its own accent
+    # (docs/nixos/desktops.md §12.17, COSMIC logout).
+    want = ["rime-plasma-look"] if "kde" in v["desktops"] else []
+    check(sorted(v["lookPackages"]) == sorted(want), f"{name}: the look packages are its desktops' ({v['lookPackages']})")
     if "cosmic" in v["desktops"]:
         texts = v["cosmicBackgrounds"]
         check(len(texts) == 1 and f'source: Path("{WALLPAPER}")' in texts[0] and "filter_by_theme: true," in texts[0],

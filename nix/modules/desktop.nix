@@ -973,7 +973,20 @@ in
         # GTK apps dark by default.
         "xdg/gtk-3.0/settings.ini".source = files + "/system/gtk/gtk-3.0-settings.ini";
         "xdg/gtk-4.0/settings.ini".source = files + "/system/gtk/gtk-4.0-settings.ini";
-        "xdg/qt6ct/qt6ct.conf".source = files + "/system/qt6ct/qt6ct.conf";
+        # The file names qt6ct's dark palette by its bootc path, /usr/share/qt6ct, which NixOS does not have: qt6ct
+        # then kept Qt's light default palette in Rime's sessions. Here it names the same palette at a path in /etc,
+        # because qt6ct copies this file into ~/.config/qt6ct/qt6ct.conf the first time a Qt app starts and reads only
+        # that copy afterwards: a store path there would point at a qt6ct that a later generation and a garbage
+        # collection remove. The build fails if the palette is not in the qt6ct this system installs.
+        "xdg/qt6ct/qt6ct.conf".source = pkgs.runCommand "qt6ct.conf" { } ''
+          substitute ${files + "/system/qt6ct/qt6ct.conf"} $out \
+            --replace-fail /usr/share/qt6ct/colors/darker.conf /etc/xdg/qt6ct/colors/darker.conf
+        '';
+        "xdg/qt6ct/colors/darker.conf".source = pkgs.runCommand "qt6ct-darker.conf" { } ''
+          palette=${pkgs.qt6Packages.qt6ct}/share/qt6ct/colors/darker.conf
+          grep -q '^active_colors=' "$palette"
+          cp "$palette" $out
+        '';
         "mpv/mpv.conf".source = files + "/desktop/mpv/mpv.conf";
         # Default applications in Rime's own sessions (rimeSessionMimeapps above).
         "xdg/hyprland-mimeapps.list".text = rimeSessionMimeapps;
