@@ -391,11 +391,11 @@ machine it has never been run in the game entry.
 
 One real laptop running Rime's default entry (without this block) had a 61,643-byte log with `kernel_cmdline:` present
 (read 2026-12-19). In the lab a game-entry start logs 2,975 B more than a start of a menu with no game entry (45,925
-against 42,950 B, above). Added to that laptop's 61,643 B that is about 64,618 B: 918 B under 64 KiB, by that
-arithmetic. It is not a margin to rely on: the lab's log reached 65,096 B when the next event no longer fitted, so the
-last events written before an area is full can carry it past 64 KiB, and that laptop's own events will not match
-OVMF's byte for byte. If that firmware's log area is 64 KiB, the game entry's initrd events may not fit. Its ACPI TPM2
-table is 52 bytes and carries no log-area length, so the size of its area is not known. Whether a machine's firmware has room for the game entry's events is therefore not known until it is
+against 42,950 B, above). Added to that laptop's 61,643 B that is about 64,618 B, 918 B under 64 KiB (65,536 B). In
+OVMF the log stopped at 65,096 B, 440 B short of 64 KiB, because the next event was larger than the room left. So if
+that firmware's log area is 64 KiB, the game entry's events fit there only if that laptop's game-entry events come to
+less than 918 B more than OVMF's, which is not known: its events will not match OVMF's byte for byte. Its ACPI TPM2
+table is 52 bytes and carries no log-area length, so the size of its area is not known either. Whether a machine's firmware has room for the game entry's events is therefore not known until it is
 run there; the check reports it either way. Measuring fewer GRUB commands (bootupd's static configuration and `blscfg`
 are most of PCR 8) is the remaining lever, and is not done here.
 
