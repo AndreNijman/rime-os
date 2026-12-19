@@ -211,6 +211,132 @@ class Fixture:
             f.write(self.windows)
 
 
+# A machine that has not opted in to any boot-entry specialisation must get exactly the menu and loader files main's
+# hook wrote before the anti-cheat entry existed (docs/nixos/anticheat.md: "byte for byte"). Each scenario runs on a
+# fresh Fixture; every file the hook writes under the boot filesystem is read with the fixture's temporary root
+# replaced by "ROOT" and hashed. An entry's title carries its generation link's mtime in local time, so every link is
+# dated PARITY_TIME and the runs use TZ=UTC.
+PARITY_TIME = 1766102400  # 2025-12-19 00:00 UTC
+
+
+def _parity_run(f, *args):
+    for n in os.listdir(f.profiles):
+        os.utime(os.path.join(f.profiles, n), (PARITY_TIME, PARITY_TIME), follow_symlinks=False)
+    return f.run(*args)
+
+
+def _parity_plain(f):
+    return _parity_run(f, "install", f.generation(1))
+
+
+def _parity_unmarked_specialisation(f):
+    t1 = f.generation(1)
+    f.variant(t1, "changed", mark=False)
+    return _parity_run(f, "install", t1)
+
+
+def _parity_two_generations(f):
+    f.generation(1, current=False)
+    return _parity_run(f, "install", f.generation(2))
+
+
+def _parity_custom_cfg(f):
+    f.make_ostree_boot()
+    f.cfg["grubPath"] = "/boot"
+    f.generation(1, kernel=b"K1")
+    f.generation(2, kernel=b"K2")
+    f.set_current(2)
+    return _parity_run(f, "install")
+
+
+PARITY_SCENARIOS = {
+    "plain": _parity_plain,
+    "unmarked-specialisation": _parity_unmarked_specialisation,
+    "two-generations": _parity_two_generations,
+    "custom-cfg": _parity_custom_cfg,
+}
+
+
+def written_files(f):
+    """{path under the boot filesystem: sha256} of the menu and loader files, with the fixture root normalised."""
+    out = {}
+    for d, _, names in os.walk(f.boot):
+        for n in names:
+            if n.endswith((".conf", ".cfg", ".env")):
+                p = os.path.join(d, n)
+                out[os.path.relpath(p, f.boot)] = hashlib.sha256(
+                    slurp(p).replace(f.root.encode(), b"ROOT")).hexdigest()
+    return out
+
+
+# What origin/main's nix/pkgs/rime-boot/rime-boot.py (unchanged since c34748b9d) writes for each scenario, generated
+# by running that hook on these fixtures. A change to an opted-out machine's menu has to change this table on purpose.
+MAIN_WRITES = {
+    "plain": {
+        "grub2/custom.cfg":
+            "e832a32038622553eedc1056a12bbad76687baf9b266310c9e49ae23ab57b186",
+        "grub2/rime-nixos.cfg":
+            "003dbaa5e364025ba0a0bf047b5aeba272c0704dd8c89433d299650e39efac31",
+        "loader/entries/rime-generation-1.conf":
+            "ec78a099a5873686883b7d94784c6aeaa26e3f650e8fb54d9a70e284848421b2",
+    },
+    "unmarked-specialisation": {
+        "grub2/custom.cfg":
+            "e832a32038622553eedc1056a12bbad76687baf9b266310c9e49ae23ab57b186",
+        "grub2/rime-nixos.cfg":
+            "003dbaa5e364025ba0a0bf047b5aeba272c0704dd8c89433d299650e39efac31",
+        "loader/entries/rime-generation-1.conf":
+            "ec78a099a5873686883b7d94784c6aeaa26e3f650e8fb54d9a70e284848421b2",
+    },
+    "two-generations": {
+        "grub2/custom.cfg":
+            "e832a32038622553eedc1056a12bbad76687baf9b266310c9e49ae23ab57b186",
+        "grub2/rime-nixos.cfg":
+            "fea801da4796b630ff8259019d209959a47053cf2cad44f862c35f9a6b8955c9",
+        "loader/entries/rime-generation-1.conf":
+            "ec78a099a5873686883b7d94784c6aeaa26e3f650e8fb54d9a70e284848421b2",
+        "loader/entries/rime-generation-2.conf":
+            "727c0f71cacee7d80d9897a81f53c009cb55cbec6ac13493fa4f2870d0f2b6e7",
+    },
+    "custom-cfg": {
+        "grub2/custom.cfg":
+            "07caf43983d60fdd81099e16e762f32b9623a3f77fc354e53a802e20329f14e8",
+        "grub2/rime-nixos.cfg":
+            "f21e4284ae6348ddaf72ff3c7b2fcaef6f9f6dae872a1d5e08801ed19ab0f9d2",
+        "loader.1/entries/ostree-1.conf":
+            "08bd4807a3b28d75ad4d9fb3db7dbcc1918c3414418335371c64ecb1d4c7e3f7",
+    },
+}
+
+
+def parity_tz():
+    """Run in UTC (the entry titles' dates); returns the undo."""
+    old = os.environ.get("TZ")
+    os.environ["TZ"] = "UTC"
+    time.tzset()
+
+    def undo():
+        if old is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = old
+        time.tzset()
+    return undo
+
+
+class MainParityTest(unittest.TestCase):
+    def test_an_opted_out_machine_gets_mains_menu_and_loader_files_byte_for_byte(self):
+        self.addCleanup(parity_tz())
+        for name, scenario in PARITY_SCENARIOS.items():
+            with self.subTest(name):
+                f = Fixture(self)
+                try:
+                    self.assertEqual(scenario(f), 0, f.stderr)
+                    self.assertEqual(written_files(f), MAIN_WRITES[name])
+                finally:
+                    f.cleanup()
+
+
 class HookTest(unittest.TestCase):
     def setUp(self):
         self.f = Fixture(self)

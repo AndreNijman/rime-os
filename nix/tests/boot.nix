@@ -61,6 +61,12 @@ in
           from = "            f'          set fallback={ENTRY_PREFIX}{number}\\n')";
           to = "            '')";
         };
+        # A menu with no specialisation entry still carries the one-shot block: an opted-out machine's menu is no
+        # longer main's (MainParityTest).
+        block-without-entry = {
+          from = "    if not variants:\n        return HIDE_BLOCK if hide else \"\"\n";
+          to = "    if False:\n        return HIDE_BLOCK if hide else \"\"\n";
+        };
         # An entry shim would refuse is listed under Secure Boot.
         lists-unstartable = {
           from = "        why = cannot_start(cfg or DEFAULTS, top)\n";
