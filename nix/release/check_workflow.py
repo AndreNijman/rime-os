@@ -52,7 +52,12 @@ Refuses, for every workflow given:
     attempts, the $CACHE_URL reachability check; and, in every job whose Nix trusts the gate, a nix build /
     nix-store --realise / nix-build / nix shell / nix run / nix develop not run under
     `cache_gate.py retry --ensure --` (which makes the gate answer before each try: Nix BUILDS what a substituter it
-    cannot reach holds).
+    cannot reach holds);
+  - for nix-release.yml (plan_and_payload_sources), a job that publishes without evaluating rime-release-plan itself
+    before it publishes, or that downloads the base job's nix-release-plan-* artifact; a job building the bridge
+    payload that realises $top without first checking it is plain's toplevel (`-nixos-system-rime-plain-[0-9]`).
+  - for nix-release.yml (uploads_overwrite), an upload-artifact step without overwrite: true (a rerun of a failed job
+    uploads under the name its first attempt used, and would be refused).
 Exit status 1 with one line per finding.
 """
 
@@ -528,6 +533,48 @@ def substitutes_published(steps):
                 "$RIME_CACHE_PUBKEY, fallback = false and download-attempts >= 12, then curl -fsS "
                 "\"$CACHE_URL/nix-cache-info\" checks the cache answers)"]
     return []
+
+
+PLAN_BUILD_RE = re.compile(r"\bnix build\b.*\.#rime-release-plan\b")
+PAYLOAD_TOPLEVEL_CHECK = '[[ "$top" =~ ^/nix/store/[0-9a-z]{32}-nixos-system-rime-plain-[0-9] ]]'
+
+
+def uploads_overwrite(steps):
+    """Every artifact upload in nix-release.yml replaces an artifact of the same name: a rerun of a failed job
+    (`gh run rerun --failed`) uploads again under the name its first attempt used, and upload-artifact v4 refuses an
+    existing name unless overwrite is true, so the rerun would die at its last step."""
+    return [f"upload-artifact step {st.get('with', {}).get('name', '?')!r} must set overwrite: true (a rerun of the "
+            "job uploads under the same name)"
+            for st in steps if "actions/upload-artifact@" in str(st.get("uses", ""))
+            and (st.get("with") or {}).get("overwrite") is not True]
+
+
+def plan_and_payload_sources(steps):
+    """A job that publishes evaluates the plan itself, from its checkout, before it publishes, and downloads no plan an
+    earlier job wrote (the base job's nix-release-plan-* artifact is for assemble's check-stage only): the checks that
+    gate the channel never rest on a file a job without secrets produced. A job that builds the bridge payload realises
+    a toplevel that is plain's (the store name carries the variant, then its version) and nothing else."""
+    bad = []
+    runs = [str(s.get("run", "")) for s in steps]
+    publish = [i for i, r in enumerate(runs) if re.search(r'rime-nix-release"? publish\b', r)]
+    if publish:
+        plan = [i for i, r in enumerate(runs) if any(PLAN_BUILD_RE.search(ln) for ln in _logical_lines(r))]
+        if not plan or min(plan) >= publish[0]:
+            bad.append("publishes without evaluating rime-release-plan from its own checkout first")
+        for s in steps:
+            w = s.get("with") or {}
+            if "download-artifact" in str(s.get("uses", "")) and \
+                    "nix-release-plan" in str(w.get("name", "")) + str(w.get("pattern", "")):
+                bad.append("a job that publishes downloads a plan an earlier job wrote")
+    build = [i for i, r in enumerate(runs) if "rime-bridge-payload-build" in r]
+    if build:
+        realise = [i for i, r in enumerate(runs) if 'nix-store --realise "$top"' in r]
+        text = "\n".join(runs[realise[0]].splitlines()) if realise else ""
+        if not realise or PAYLOAD_TOPLEVEL_CHECK not in text \
+                or text.index(PAYLOAD_TOPLEVEL_CHECK) > text.index('nix-store --realise "$top"'):
+            bad.append(f"builds the payload without checking, before the realise, that $top is plain's toplevel "
+                       f"({PAYLOAD_TOPLEVEL_CHECK})")
+    return bad
 
 
 def _trusts_gate(steps):
@@ -1027,6 +1074,8 @@ def check(path):
                 bad += [f"{where}: {b}" for b in userns_first(steps)]
             bad += [f"{where}: {b}" for b in substitutes_published(steps)]
             bad += [f"{where}: {b}" for b in gate_wrapped(steps)]
+            bad += [f"{where}: {b}" for b in plan_and_payload_sources(steps)]
+            bad += [f"{where}: {b}" for b in uploads_overwrite(steps)]
             if _trusts_gate(steps):
                 bad += [f"{where}: {b}" for b in gate_url(wf, job)]
     return bad

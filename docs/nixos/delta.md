@@ -319,11 +319,15 @@ this section is now what the code does; each item names the recommendation it cl
    --long=27 --patch-from`; every delta decoded again and compared with the NAR; a path whose delta is over **80 %**
    of its full download is skipped (fetched whole). `publish` binds the table into the signed manifest
    (`delta.files`: path, base, base NarHash/NarSize, file, file sha256/size, window; `delta.delta_size`) and uploads
-   the `.delta` files as release assets beside the NARs. The new Rime-built NARs are read from the merged stage,
+   the `.delta` files as release assets beside the NARs, while the public check waits for Pages to serve the new
+   narinfos (bound against the staged sizes; publish binds again against the public sizes before the manifest, and
+   uploads whatever that early pass did not). The new Rime-built NARs are read from the merged stage,
    not from the store, which on the assemble runner does not hold them (updates-and-release.md §7). Each path
    without a delta has a reason in deltas.json; failures are warned about, and a staged NAR that does not match
-   fails the assemble job (same section). On the hosted runner: `--jobs 4` (the mass rebuild's 8,262
-   CPU-s is ~35 min), a 150-minute limit, and only with 10 GB free in `$RUNNER_TEMP` (each path's base, fetched
+   fails the assemble job (same section). On the hosted runner: `--jobs 4` zstd runs at once (the mass rebuild's
+   8,262 CPU-s is ~35 min) and `--fetch-jobs 8` paths at once for paths whose NARs are all under 128 MiB, which fetch
+   outside the zstd slots (release 2026.12.19.8's 450 paths replayed on one host: 388 s with fetches and zstd in the
+   same 4 slots, 272 s with 8 fetches beside them, now bound by zstd), a 150-minute limit, and only with 10 GB free in `$RUNNER_TEMP` (each path's base, fetched
    from a cache and checked against the signed manifest's hash, and its new NAR are written there and removed when its
    delta is made); any failure warns and ships the release without deltas, so clients download whole paths. The tool's S3 backend (not used by the workflow)
    publishes none.
