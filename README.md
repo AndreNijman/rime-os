@@ -38,10 +38,10 @@ merge keep updating and their owners have nothing to do. Every build is also
 published under the pre-rebrand name, `ghcr.io/andrenijman/apex-os`, with the <!-- rime-rename: keep -->
 same tags, for machines that have not moved to the new name yet.
 
-The mark is **Origin**: five circles that all touch at one point, filled in
-turn to make a coat, a ring and a core, in the accent colour (Rime Blue,
-`#91C2DC`, unless the owner's wallpaper picks another). The bootc image still ships the older "spark" mark. See
-[docs/branding.md](docs/branding.md).
+The mark is **Drift**: an ice hexagon cut on its 30 degree line, the top plate
+slid one lattice step along the cut, in one colour: the accent (Rime Blue,
+`#91C2DC`, unless the owner's wallpaper picks another). The bootc image draws
+the same mark in chartreuse. See [docs/branding.md](docs/branding.md).
 
 ## The desktop
 
@@ -67,10 +67,11 @@ logo beside it.
   closing window shrinks away over 200 ms. SUPER + left-drag moves a window and
   SUPER + right-drag resizes it. The settings live in
   `files/desktop/hypr/rime/appearance.lua`.
-- **Boot splash.** On the NixOS-based Rime the Origin lockup grows onto a
-  charcoal screen, core first, in the owner's accent, and a slow wave runs
-  through its three parts while the system starts. On the bootc image the Rime spark comes into focus out of its own
-  glow on a black screen and the wordmark fades in. On an encrypted disk the passphrase prompt
+- **Boot splash.** On a black screen the Drift mark's bottom plate fades in,
+  the top plate slides into place along the cut and the `rime` wordmark
+  follows; a slow wave then dims the two plates in turn while the system
+  starts. The NixOS-based Rime draws it in the owner's accent beside the
+  wordmark, the bootc image in chartreuse above it. On an encrypted disk the passphrase prompt
   appears on the splash, with a dot for each character you type and the
   keyboard layout in use.
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the Origin boot splash themes from the adaptive brand templates (files/branding/ridge).
+"""Build the Drift boot splash themes from the adaptive brand templates (files/branding/ridge).
 
     make-ridge-themes.py <templates dir> <accents.json> <rime-os.script> <font file> <out dir> [image dir prefix]
                          [frames dir]
@@ -8,15 +8,18 @@ Writes <out dir>/rime-os (the default, the mark in Rime Blue) and <out dir>/rime
 24 hue slots of accents.json: slot n = hue n*15 deg at Rime Blue's lightness and saturation, the buckets
 rime-plymouth-accent picks from the owner's matugen accent).
 
-The mark is one colour, the accent; the wordmark is off-white. The lockup is rendered as four images on one canvas:
-lockup-base (the wordmark alone) and lockup-core, lockup-ring, lockup-coat (each body of the mark alone), so the
-script can grow the mark outward from its origin and run a wave through it. An accent theme owns only what carries
-the accent (the three body images, bullet, its script's HI_ line and its .plymouth); every neutral image is a
-relative symlink into rime-os, so 24 accents cost the initrd a few KB each.
+The mark is one colour, the accent; the wordmark is off-white. The lockup is rendered as eight images on one canvas:
+lockup-base (the wordmark alone), lockup-bottom (the bottom plate) and lockup-top-0 .. lockup-top-5 (the top plate
+at six points of its slide: 0 is SLIDE units back along the cut, 5 is at rest), so the script can slide the plate
+in by crossfading still images and run a wave through the mark. The canvas is the lockup with PAD units clear above
+and below it, for the displaced plate. An accent theme owns only what carries the accent (the plate images, bullet,
+its script's HI_ line and its .plymouth); every neutral image is a relative symlink into rime-os, so 24 accents cost
+the initrd a few KB each.
 
-With a frames dir, also writes <frames dir>/<theme>.png and <theme>-hd.png: the splash's settled frame (every body at
-full colour, the wordmark, on black) on a 4:3 canvas of 1200 and 2400 lines, laid out exactly as rime-os.script lays
-the lockup out on a screen of that height (centred, its middle at 46 % of the height) from the same images. Scaled
+With a frames dir, also writes <frames dir>/<theme>.png and <theme>-hd.png: the splash's settled frame (both plates
+at rest and at full colour, the wordmark, on black) on a 4:3 canvas of 1200 and 2400 lines, laid out exactly as
+rime-os.script lays the lockup out on a screen of that height (centred, its middle at 46 % of the height) from the
+same images. Scaled
 to a screen's height and centred, which is what the login screen does with it (files/desktop/rime-greet/shell.qml,
 sway-greet.conf), it is that screen's splash on any screen at least as wide as 4:3.
 
@@ -24,6 +27,7 @@ Needs resvg on PATH and the Python standard library. Used by nix/pkgs/rime-plymo
 """
 import base64
 import json
+import math
 import os
 import re
 import subprocess
@@ -36,14 +40,18 @@ FRAMES = os.path.abspath(sys.argv[7]) if len(sys.argv) > 7 else None
 
 FG = "#FAFAFA"               # off-white: the wordmark on charcoal (palette.json off_white)
 # Sizes at the 1200-line reference screen; -hd is drawn for a 2400-line screen (the script scales once).
-LOCKUP_H = 112               # px: the symbol's height (the lockup is exactly as tall as the symbol)
+LOCKUP_H = 112               # px: the symbol's height
 BULLET = 12                  # px: passphrase bullet diameter
 PROMPT_PT = 17               # px: fallback prompt text size
 PROMPT = "Enter passphrase to unlock"
 
+SYMBOL_H = 36.194           # the symbol's height in template units (files/branding/ridge/src/rime-drift-symbol.svg)
+SLIDE = 5.0                 # how far back along the cut the top plate starts, in template units
+NTOP = 6                    # lockup-top-0 .. lockup-top-5
+PAD = 2.7                   # units clear above and below the lockup: room for the displaced top plate
 NEUTRAL = ["lockup-base", "prompt"]
-BODIES = ["core", "ring", "coat"]  # the order they grow in, from the origin out
-COLOURED = [f"lockup-{b}" for b in BODIES] + ["bullet"]
+PLATES = ["lockup-bottom"] + [f"lockup-top-{k}" for k in range(NTOP)]
+COLOURED = PLATES + ["bullet"]
 
 
 def resvg(svg_text, png, height=None):
@@ -57,15 +65,39 @@ def resvg(svg_text, png, height=None):
     os.unlink(src)
 
 
-def lockup(fg, accent, body=None):
-    """The horizontal lockup with the wordmark in `fg` and `body` (or every body) of the mark in `accent`;
-    whatever is not drawn is fill="none", so every image shares one canvas."""
+def template():
     t = open(os.path.join(TEMPLATES, "rime-lockup-horizontal.svg.in")).read()
-    for b in BODIES:
-        t, n = re.subn(rf'(<path id="{b}" fill=")\{{\{{accent\}}\}}"', rf'\g<1>{accent if body in (None, b) else "none"}"', t)
-        assert n == 1, f"the template must have exactly one {b} body in the accent"
-    assert "{{accent}}" not in t, "the template has an accent fill outside the three bodies"
+    x, y, w, h = (float(v) for v in re.search(r'viewBox="([^"]+)"', t).group(1).split())
+    return t, (x, y, w, h)
+
+
+def canvas_units():
+    """The canvas height in template units, and the fraction of it left clear above (and below) the lockup."""
+    _, (_, _, _, h) = template()
+    return h + 2 * PAD, PAD / (h + 2 * PAD)
+
+
+def lockup(fg, accent, plate=None, step=NTOP - 1):
+    """The horizontal lockup, padded by PAD above and below, with the wordmark in `fg` and `plate` ("top",
+    "bottom", or both when None) in `accent`, the top plate at slide position `step`; whatever is not drawn is
+    fill="none", so every image shares one canvas."""
+    t, (x, y, w, h) = template()
+    vb = f'viewBox="{x:g} {y - PAD:g} {w:g} {h + 2 * PAD:g}"'
+    t = re.sub(r'viewBox="[^"]+"', vb, t, count=1)
+    t = re.sub(r' width="[^"]+" height="[^"]+"', "", t, count=1)
+    back = SLIDE * (1 - step / (NTOP - 1))
+    dx, dy = back * math.cos(math.radians(30)), -back * 0.5
+    for p in ("top", "bottom"):
+        fill = accent if plate in (None, p) else "none"
+        move = f' transform="translate({dx:.3f} {dy:.3f})"' if p == "top" and back else ""
+        t, n = re.subn(rf'(<path id="{p}") fill="\{{\{{accent\}}\}}"', rf'\g<1>{move} fill="{fill}"', t)
+        assert n == 1, f"the template must have exactly one {p} plate in the accent"
+    assert "{{accent}}" not in t, "the template has an accent fill outside the two plates"
     return t.replace("{{fg}}", fg)
+
+
+def canvas_px(k):
+    return round(LOCKUP_H * k * canvas_units()[0] / SYMBOL_H)
 
 
 def dot(colour, size, alpha=1.0):  # the passphrase bullet
@@ -94,8 +126,10 @@ def theme_file(name, title, desc):
 
 def coloured(d, accent):
     for suffix, k in (("", 1), ("-hd", 2)):
-        for b in BODIES:
-            resvg(lockup("none", accent, b), os.path.join(d, f"lockup-{b}{suffix}.png"), LOCKUP_H * k)
+        resvg(lockup("none", accent, "bottom"), os.path.join(d, f"lockup-bottom{suffix}.png"), canvas_px(k))
+        for step in range(NTOP):
+            resvg(lockup("none", accent, "top", step), os.path.join(d, f"lockup-top-{step}{suffix}.png"),
+                  canvas_px(k))
         resvg(dot(accent, BULLET * k), os.path.join(d, f"bullet{suffix}.png"))
 
 
@@ -111,7 +145,7 @@ def frame(theme_dir, name):
     for suffix, h in (("", 1200), ("-hd", 2400)):
         w = h * 4 // 3
         layers = []
-        for img in ["lockup-base"] + [f"lockup-{b}" for b in BODIES]:
+        for img in ["lockup-base", "lockup-bottom", f"lockup-top-{NTOP - 1}"]:
             p = os.path.realpath(os.path.join(theme_dir, f"{img}{suffix}.png"))
             lw, lh = png_size(p)
             x, y = w // 2 - lw // 2, int(h * 0.46) - lh // 2
@@ -124,6 +158,8 @@ def frame(theme_dir, name):
 
 def script_for(hexc, label):
     text = open(SCRIPT).read()
+    want = f"LOCKUP_PAD = {canvas_units()[1]:.4f};"
+    assert want in text, f"rime-os.script must say {want} (the canvas this generator draws)"
     new, n = re.subn(r"^HI_R = .*$", hi_line(hexc, label), text, count=1, flags=re.M)
     assert n == 1, "the script must have one HI_R line"
     return new
@@ -137,12 +173,12 @@ def main():
     d = os.path.join(OUT, "rime-os")
     os.makedirs(d)
     for suffix, k in (("", 1), ("-hd", 2)):
-        resvg(lockup(FG, "none"), os.path.join(d, f"lockup-base{suffix}.png"), LOCKUP_H * k)
+        resvg(lockup(FG, "none"), os.path.join(d, f"lockup-base{suffix}.png"), canvas_px(k))
         resvg(prompt(PROMPT_PT * k), os.path.join(d, f"prompt{suffix}.png"))
     coloured(d, base)
     open(os.path.join(d, "rime-os.script"), "w").write(script_for(base, "Rime Blue"))
     open(os.path.join(d, "rime-os.plymouth"), "w").write(
-        theme_file("rime-os", "Rime OS", "Rime OS boot splash: the Origin mark in Rime Blue"))
+        theme_file("rime-os", "Rime OS", "Rime OS boot splash: the Drift mark in Rime Blue"))
     if FRAMES:
         os.makedirs(FRAMES, exist_ok=True)
         frame(d, "rime-os")

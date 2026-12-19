@@ -7,7 +7,7 @@
 #
 # seamless-boot   The screen is sampled from QEMU (screendump, as fast as the monitor answers) from power-on until the
 #                 login screen is up, and every sample is put on the guest's own clock. Each is classed by its pixels:
-#                 splash (black, the Origin mark in the lockup's box at 46 % of the height, nothing else lit), black
+#                 splash (black, the Drift mark in the lockup's box at 46 % of the height, nothing else lit), black
 #                 (black, no mark), text (black ground with lit pixels outside the lockup's box: a text console),
 #                 greeter (a lit ground: the login screen's wallpaper or gradient). Asserted:
 #                   - the splash is drawn in the initrd, on the firmware framebuffer, within 3 s of plymouthd starting

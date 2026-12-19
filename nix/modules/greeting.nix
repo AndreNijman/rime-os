@@ -2,14 +2,14 @@
 # from the wallpaper (docs/branding.md "Terminal greeting").
 #
 #   rime-ridge-files greeting.sh           the greeting itself, POSIX sh: files/desktop/shell/rime-greeting.sh with
-#                                          nix/branding/ridge.patch (the bootc file keeps the spark). rime-libexec
+#                                          nix/branding/ridge.patch (the bootc one prints a text logo). rime-libexec
 #                                          installs it at share/rime/shell/greeting.sh. zsh reaches it from the
 #                                          seeded ~/.zshrc; bash from here (bootc: /etc/bashrc).
 #   rime-ridge-files config.jsonc          /etc/fastfetch/config.jsonc: files/system/fastfetch/config.jsonc with the
 #                                          same patch: Rime's modules, Rime Blue keys, and the "RIME OS" label for
 #                                          terminals with no image protocol.
 #   pkgs.rime.rime-greeting                libexec/rime-term-graphics (protocol choice) and libexec/rime-logo-render
-#                                          (Rime Shell's matugen post_hook: ~/.cache/rime/logo/rime-mark-*.png).
+#                                          (Rime Shell's matugen post_hook: ~/.cache/rime/logo/rime-drift-*.png).
 #   pkgs.rime.rime-branding                share/rime/branding/png/symbol/rime-symbol-{dark,light}-512.png, the logo
 #                                          before any wallpaper, and the adaptive template rime-logo-render fills.
 #

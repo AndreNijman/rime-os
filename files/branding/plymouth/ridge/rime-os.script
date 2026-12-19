@@ -1,13 +1,15 @@
-# Rime OS boot splash -- the Origin mark ("Grow")
+# Rime OS boot splash -- the Drift mark ("Drift")
 #
-# The Origin lockup (the mark + "rime") grows out of the black the way rime
-# ice does, from its point of contact: the core first, then the ring, then the
-# coat, 350 ms apart, with the wordmark. While the machine boots a slow wave
-# runs outward through the mark (core, ring, coat), one body dimming at a time,
-# so the screen says it is alive without anything moving. Shutdown, reboot and
-# update modes show the settled splash from the first frame.
+# The Drift lockup (the mark + "rime") comes out of the black: the bottom plate
+# fades in, the top plate fades in a little way back along the cut and slides
+# into place, then the wordmark. While the machine boots a slow wave dims the
+# two plates in turn (top, then bottom), so the screen says it is alive. The
+# slide moves nothing: the top plate is six still images along its path
+# (lockup-top-0, displaced, to lockup-top-5, at rest), all on one canvas, and
+# the script crossfades the two either side of the plate's position. Shutdown,
+# reboot and update modes show the settled splash from the first frame.
 #
-# The engine is the one the spark splash ("Focus") was rebuilt around, for the
+# The engine is the one the bootc splash was rebuilt around, for the
 # same measured reasons (files/branding/plymouth/README.md): plymouth has no
 # vsync, truncates sprite positions to whole pixels, re-samples an image on
 # every Image.Scale/Rotate and redraws a sprite only when its opacity moves by
@@ -17,7 +19,7 @@
 #
 # Per-owner accent: the mark is one colour, the owner's accent. Each
 # rime-os-accent-NN theme is this script with its own HI_ line, its own
-# lockup-core / lockup-ring / lockup-coat / bullet images, and the neutral
+# lockup-bottom / lockup-top-0..5 / bullet images, and the neutral
 # images shared with rime-os (nix/pkgs/rime-plymouth.nix builds all 25).
 #
 # The background is one flat black: equal top and bottom colours take
@@ -42,11 +44,6 @@ if (mode == "boot") { intro = 1; }
 fun clamp01 (x) {
   if (x < 0) return 0;
   if (x > 1) return 1;
-  return x;
-}
-
-fun absv (x) {
-  if (x < 0) return -x;
   return x;
 }
 
@@ -92,40 +89,58 @@ fun fit (img, ref) {
   return img.Scale(local.nw, local.nh);
 }
 
-# body 0 = core, 1 = ring, 2 = coat: the order they grow in, from the origin out
-body_img[0] = NULL;                    # declared here so it is global
+# Every lockup image is one canvas: the lockup with LOCKUP_PAD of the canvas's
+# height left clear above and below it, room for the top plate's displaced
+# positions (make-ridge-themes.py writes the images and checks this number).
+LOCKUP_PAD = 0.0637;
+NTOP = 6;                              # lockup-top-0 (displaced) .. lockup-top-5 (at rest)
+top_img[0] = NULL;                     # declared here so it is global
 if (hd) {
   base_img = fit(Image("lockup-base-hd.png"), 2400);
-  body_img[0] = fit(Image("lockup-core-hd.png"), 2400);
-  body_img[1] = fit(Image("lockup-ring-hd.png"), 2400);
-  body_img[2] = fit(Image("lockup-coat-hd.png"), 2400);
+  bottom_img = fit(Image("lockup-bottom-hd.png"), 2400);
+  top_img[0] = fit(Image("lockup-top-0-hd.png"), 2400);
+  top_img[1] = fit(Image("lockup-top-1-hd.png"), 2400);
+  top_img[2] = fit(Image("lockup-top-2-hd.png"), 2400);
+  top_img[3] = fit(Image("lockup-top-3-hd.png"), 2400);
+  top_img[4] = fit(Image("lockup-top-4-hd.png"), 2400);
+  top_img[5] = fit(Image("lockup-top-5-hd.png"), 2400);
   bullet_img = fit(Image("bullet-hd.png"), 2400);
   prompt_fallback = fit(Image("prompt-hd.png"), 2400);
 } else {
   base_img = fit(Image("lockup-base.png"), 1200);
-  body_img[0] = fit(Image("lockup-core.png"), 1200);
-  body_img[1] = fit(Image("lockup-ring.png"), 1200);
-  body_img[2] = fit(Image("lockup-coat.png"), 1200);
+  bottom_img = fit(Image("lockup-bottom.png"), 1200);
+  top_img[0] = fit(Image("lockup-top-0.png"), 1200);
+  top_img[1] = fit(Image("lockup-top-1.png"), 1200);
+  top_img[2] = fit(Image("lockup-top-2.png"), 1200);
+  top_img[3] = fit(Image("lockup-top-3.png"), 1200);
+  top_img[4] = fit(Image("lockup-top-4.png"), 1200);
+  top_img[5] = fit(Image("lockup-top-5.png"), 1200);
   bullet_img = fit(Image("bullet.png"), 1200);
   prompt_fallback = fit(Image("prompt.png"), 1200);
 }
 
 LW = base_img.GetWidth();
-LH = base_img.GetHeight();
+CH = base_img.GetHeight();             # the canvas
+LH = Math.Int(CH * (1 - 2 * LOCKUP_PAD) + 0.5);   # the lockup itself
 lx = cx - Math.Int(LW / 2);
-ly = cy - Math.Int(LH / 2);
+ly = cy - Math.Int(CH / 2);            # the canvas's top
+lock_top = cy - Math.Int(LH / 2);      # the lockup's top
 
-# ── sprites (z: wordmark < bodies < prompt) ────────────────────────────────
+# ── sprites (z: wordmark < bottom plate < top plate < prompt) ─────────────
 base = Sprite(base_img);
 base.SetPosition(lx, ly, 1);
 base.SetOpacity(0);
 
-body[0] = NULL;                        # declared here so it is global
+bottom = Sprite(bottom_img);           # the same canvas as the base: same position
+bottom.SetPosition(lx, ly, 2);
+bottom.SetOpacity(0);
+
+top_spr[0] = NULL;                     # declared here so it is global
 i = 0;
-while (i < 3) {
-  body[i] = Sprite(body_img[i]);       # the same canvas as the base: same position
-  body[i].SetPosition(lx, ly, 2 + i);
-  body[i].SetOpacity(0);
+while (i < NTOP) {
+  top_spr[i] = Sprite(top_img[i]);
+  top_spr[i].SetPosition(lx, ly, 3);
+  top_spr[i].SetOpacity(0);
   i++;
 }
 
@@ -133,7 +148,7 @@ while (i < 3) {
 # The prompt sits under the lockup, the bullets under it and any message
 # (keyboard layout, "use your recovery key") under them. Nothing the user
 # types is ever drawn: display_password() is only told how many.
-prompt_y = ly + LH + Math.Int(h * 0.06);
+prompt_y = lock_top + LH + Math.Int(h * 0.06);
 prompt_sprite = Sprite();
 prompt_sprite.SetOpacity(0);
 prompt_text = "";
@@ -204,11 +219,34 @@ fun advance_clock () {
 }
 
 T0 = 0.12;                             # a beat of black after the firmware hands over
-GROW_STEP = 0.35;                      # core, ring, coat: each starts this long after the one inside it
-GROW_FADE = 0.6;                       # how long each body takes to come in
-WAVE_START = 2.0;                      # the wave begins once the mark has settled
-WAVE_PERIOD = 2.4;                     # one pass outward, then a rest, seconds
-WAVE_DIP = 0.45;                       # how far a body dims as the wave passes (to 55 %)
+WAVE_START = 2.2;                      # the wave begins once the mark has settled
+WAVE_PERIOD = 2.4;                     # one pass, top plate then bottom, seconds
+WAVE_DIP = 0.45;                       # how far a plate dims as the wave passes (to 55 %)
+
+# a smooth pulse round the wave's cycle, 1 at d = 0; d is a phase difference,
+# taken round the cycle so the pulse is continuous where the phase wraps
+fun dip (d) {
+  local.x = d;
+  if (local.x > 0.5) local.x = local.x - 1;
+  if (local.x < -0.5) local.x = local.x + 1;
+  return expn((local.x * local.x) / (0.14 * 0.14));
+}
+
+# the slide: position 0..NTOP-1 along the path; the two images either side of
+# it share the top plate's opacity a, every other one is off
+fun set_top (slide, a) {
+  local.pos = slide * (NTOP - 1);
+  local.i = Math.Int(Math.Min(local.pos, NTOP - 2));
+  local.fr = local.pos - local.i;
+  local.k = 0;
+  while (local.k < NTOP) {
+    local.w = 0;
+    if (local.k == local.i) local.w = 1 - local.fr;
+    if (local.k == local.i + 1) local.w = local.fr;
+    top_spr[local.k].SetOpacity(local.w * a);
+    local.k++;
+  }
+}
 
 # ── the frame ─────────────────────────────────────────────────────────────
 fun refresh () {
@@ -218,8 +256,12 @@ fun refresh () {
 
   if (intro) { local.t = global.clock - T0; } else { local.t = global.clock + 10; }
 
-  # the mark grows from its origin: core, ring, coat; the wordmark with the ring
-  local.a_base = smooth((local.t - GROW_STEP) / 0.7);
+  # the bottom plate fades in; the top plate fades in at the start of its
+  # path and slides along the cut into place; then the wordmark
+  local.a_bottom = smooth(local.t / 0.6);
+  local.a_top = smooth((local.t - 0.35) / 0.5);
+  local.slide = smooth((local.t - 0.35) / 0.8);
+  local.a_base = smooth((local.t - 0.9) / 0.6);
 
   # password prompt, over 0.4 s either way: the splash dims, the wave stops
   # and the prompt comes in the second half
@@ -232,19 +274,12 @@ fun refresh () {
 
   base.SetOpacity(local.a_base * local.g);
 
-  # the wave: position p runs from inside the core (-1) to past the coat (4,
-  # a rest), and the body at p dips on a smooth pulse a little over half a body
-  # wide: one body dims at a time (a neighbour by at most 6 % on the hand-over)
-  # and the rest of the mark stays at full colour
+  # the wave: eased in, it dims the top plate at 0.3 of its cycle and the
+  # bottom plate at 0.6, each by up to WAVE_DIP; it stops for the prompt
   local.wv = smooth((local.t - WAVE_START) / 0.6) * (1 - smooth(global.pw_p / 0.5));
-  local.p = frac(Math.Max(local.t - WAVE_START, 0) / WAVE_PERIOD) * 5 - 1;
-  local.k = 0;
-  while (local.k < 3) {
-    local.grow = smooth((local.t - local.k * GROW_STEP) / GROW_FADE);
-    local.dip = WAVE_DIP * local.wv * smooth(1 - absv(local.p - local.k) * 1.6);
-    body[local.k].SetOpacity(local.grow * (1 - local.dip) * local.g);
-    local.k++;
-  }
+  local.p = frac(Math.Max(local.t - WAVE_START, 0) / WAVE_PERIOD);
+  bottom.SetOpacity(local.a_bottom * (1 - WAVE_DIP * local.wv * dip(local.p - 0.6)) * local.g);
+  set_top(local.slide, local.a_top * (1 - WAVE_DIP * local.wv * dip(local.p - 0.3)) * local.g);
 
   prompt_sprite.SetOpacity(smooth((global.pw_p - 0.4) / 0.6));
   message_sprite.SetOpacity(smooth(global.msg_p));
