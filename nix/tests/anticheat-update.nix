@@ -159,7 +159,7 @@ let
           r = nodes.client.system.build.rimeReleases;
         in
         ''
-          import base64, hashlib, re
+          import base64, re
 
           A, G, GA = "${r.A}", "${r.G}", "${r.GA}"
           MUTANT = "${mutant}"
