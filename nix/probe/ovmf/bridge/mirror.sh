@@ -13,7 +13,8 @@
 #   mirror      disk M (mkbootc.sh M): the same kernel and varstore, plus the local origin, the pinned deployment,
 #               the data disk, the runner, the extensions and a TPM. `rime update` must refuse
 #               `origin-not-published`; `rime-migrate check --json` must also name `separate-filesystem` and
-#               `secureboot-key-not-enrolled`; the machine is untouched and boots again.
+#               `secureboot-key-not-enrolled`; its landmarks (LANDMARKS in mirror-drive.py) are the same before and after,
+#               and it boots again.
 #
 # What these rows cannot reproduce: the third party's real kernel (the lab re-signs the published one), the hybrid
 # Intel + NVIDIA graphics, and the real disks (data.raw stands in for the extra partitions). Both rows run

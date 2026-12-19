@@ -10,6 +10,21 @@ boots Rime's kernel skips steps 2 to 4.
 
 ## What has to be true first, in this order
 
+0. **An off-disk backup exists, and you can boot something other than this disk.** The automatic move takes no
+   backup of its own. Its restore point, `@pre-nixos`, is a snapshot on the same disk, so it does not survive the
+   disk failing, and `rime migrate finish` deletes it. Before anything below:
+   - copy home and anything else you cannot lose to another disk, and read a few files back from the copy;
+   - export the keys that live only on this disk:
+
+         sudo rime migrate key-export --to /run/media/<you>/<backup disk>/rime-keys
+
+     It writes the LUKS2 header (read back with `luksDump`) and the Rime backup keys and recipients. It cannot
+     export the LUKS recovery key, which the installer showed once and never stored, or a TPM enrolment, which is
+     bound to this machine's TPM. Have the recovery key written down;
+   - have a recovery USB stick (the Rime OS live ISO) that this machine boots, and try it once. With Secure Boot on
+     it starts only if its loader's signer is trusted (step 2): booting it under Secure Boot on this machine was not
+     tested.
+
 1. **#226 is merged and a payload was released after it.** Until then the branch's bootc side refuses every
    published payload as `payload-without-move-units`: they predate the NixOS units the move needs. Find the
    release digest with:
@@ -75,10 +90,30 @@ boots Rime's kernel skips steps 2 to 4.
    **Kernel arguments:** ostree carries the booted deployment's arguments to the new one. Check them in
    `/proc/cmdline` after the restart. This was not measured on a real machine.
 
-   System extensions stay merged on bootc.
+   **System extensions:** this was not measured after a `bootc switch`. The images stay in
+   `/var/lib/extensions`, but systemd-sysext merges only an image whose release file matches the new image's
+   `os-release`. After the restart, run `systemd-sysext status` and check that each one is listed. If one is
+   missing, it was built for the old image: rebuild it, or leave it out until after the move. The move does not
+   carry system extensions either way (see the table at the end).
 
-5. **Space and power.** `sudo rime migrate check --explain` lists every refusal, the space plan included. It only
-   reads, and it is safe on a running machine. The move needs mains power.
+5. **Space, power, one ESP, and nothing busy.** `sudo rime migrate check --explain` lists every refusal, the space
+   plan included. It only reads, and it is safe on a running machine.
+   - The move needs mains power.
+   - Exactly one ESP may carry the partition UUID the boot loader names. A cloned disk, or a second disk with a
+     copy of this one's ESP, is refused as `esp-ambiguous`: the move could not tell which one it booted from. An
+     ESP that also holds another operating system's loader is refused as `esp-shared`. List every ESP with
+
+         lsblk -o NAME,PARTTYPE,PARTUUID,FSTYPE,SIZE,MOUNTPOINTS | grep -i c12a7328-f81f-11d2-ba4b-00a0c93ec93b
+
+     Each one must show a different PARTUUID. A second ESP on another disk is fine as long as it does.
+   - Stop and disable anything that writes to the disk on its own during the move: a self-hosted CI runner, a
+     backup job, a long download. The snapshot is taken while the system runs, and the resync copies only home and
+     the carried paths. For example:
+
+         systemctl list-units --type=service --state=running | grep -iE 'runner|backup|sync'
+         sudo systemctl disable --now <unit>
+
+     Turn it back on only after the move is finished, or after the old system took it back.
 
 6. **The per-machine gate names this machine, and only this one.** This is the one step that publishes anything,
    and only the owner does it.
@@ -92,9 +127,10 @@ boots Rime's kernel skips steps 2 to 4.
           {"automatic": true, "payload": "ghcr.io/andrenijman/rime-os-nixos-payload@sha256:<digest from step 1>",
            "serial": 1, "machines": ["<id>"]}
 
-      In the same pull request, change the two assertions that pin the shipped gate to off:
-      - `Containerfile.base` (the `assert d == {"automatic": False, "payload": ""}` line);
-      - `tests/test-rime-migrate.sh`.
+      In the same pull request, change the two checks that hold the shipped gate to off, so that each asserts
+      this exact gate instead:
+      - `Containerfile.base`: the line `/usr/libexec/rime-nixos-move gate-is-off /usr/share/rime-os/nixos-move.json`;
+      - `tests/test-rime-migrate.sh`: the "the gate ships OFF" check, and the line that looks for the one above.
 
       CI's usual signing and promotion publish it. Every successful build moves `edge`, `rime` and the legacy
       tags together, so every bootc machine receives this file, and every machine but the listed one reads it
@@ -107,9 +143,19 @@ boots Rime's kernel skips steps 2 to 4.
             --certificate-oidc-issuer https://token.actions.githubusercontent.com
           podman run --rm ghcr.io/andrenijman/rime-os@<digest> cat /usr/share/rime-os/nixos-move.json
 
-   4. **To revert:** publish `{"automatic": false, "payload": "", "serial": 2}` and restore the assertions to accept
-      it. The serial must be higher than the one the machine has read, or an older image that comes back could
-      turn the move on again.
+   4. **To turn it off again:** in a new pull request, edit the gate to
+
+          {"automatic": false, "payload": "", "serial": 2}
+
+      (one more than the serial of the gate that turned it on), and put the two checks from step 2 back to
+      `gate-is-off` as they were. `gate-is-off` accepts an off gate with a serial, so this builds with nothing else
+      changed.
+
+      **Never `git revert` the commit that turned it on.** A revert ships the off gate with no serial, which reads
+      as serial 0. Every machine reads that gate as off, but none raises its recorded serial past 1. A machine that
+      then rolls back to the image with the on gate (serial 1) reads the move as on again. With serial 2, every
+      machine that booted the off image records 2, and the serial-1 gate on the older image is older than that, so
+      it reads as off.
 
 ## The trigger
 
@@ -142,6 +188,15 @@ boots Rime's kernel skips steps 2 to 4.
 - **On NixOS:** run `sudo rime migrate back`. Without `--yes` it only says what it would do. The old system takes
   the move back at its next start.
 
+## The point of no return
+
+Everything before `sudo rime migrate finish` can be taken back: a start that stops rolls itself back, `undo` takes a
+move back before NixOS is used, and `back` takes it back from NixOS. **`sudo rime migrate finish` is the point of no
+return.** It deletes the old side (`@pre-nixos`, `ostree/` and the old home) and the old system's GRUB entries, and
+after it the only way back is the off-disk backup from step 0. It runs only after NixOS has started well three
+times; `sudo rime migrate finish --dry-run` lists what it would delete. Do not run it until NixOS has been used for a
+while.
+
 ## How long the way back stays
 
 The old system is a read-only snapshot, `@pre-nixos`, together with its home and its GRUB entries. It stays until the
@@ -170,3 +225,18 @@ is not a deadline for the way back. It is the last day of bootc security release
 | `/var/lib/flatpak`, `/var/lib/containers`, `/var/lib/libvirt` | carried (reflinked) |
 | system extensions | not carried: NixOS has no sysext |
 | the old system | kept as `@pre-nixos` and in the menu until `rime migrate finish` |
+
+## Not tested
+
+Everything above was tested in KVM guests only. These were not, and the first real machine is where they are first
+seen:
+
+- a real third-party-signed kernel under Secure Boot (the lab re-signs the published kernel with an ephemeral key);
+- hybrid graphics (an integrated GPU together with a discrete NVIDIA one);
+- real disks: the lab disks are image files, and its extra partitions stand in for real ones;
+- NetworkManager profiles carried on real hardware (Wi-Fi with real credentials, VPNs);
+- pinned deployments after the move, and `rime migrate finish` with a pinned deployment present;
+- kernel arguments surviving `bootc switch` (step 4);
+- system extensions after `bootc switch` (step 4);
+- the whole sequence end to end on one machine: switch (step 4), enrol the key (step 2), then the move;
+- booting the recovery USB under Secure Boot (step 0).
