@@ -479,6 +479,25 @@ not the daemon's `nix.conf`.
      44472232881 failed three times on it. Every one of the 55 narinfos that got a 503 was a path the cache does not
      hold, and every path the build took from the cache was in the index. The index decides "substitute or build",
      so it fails closed: a failed listing, or one with no `nix-cache-info` or no narinfo, stops the build.
+     In 70 of the 72 jobs of runs 50376067131 and 50399926020 that started a gate, `cache_gate.py ensure` (which
+     asks once a second) saw it answer 1.06 to 2.12 s after the step began. In the other two, one build leg each,
+     `ensure` killed the gate at its 300 s deadline, still running and with an empty log: a git command of the
+     listing's first try never returned (a failed try prints its retry), nothing bounded it, and that release failed.
+     Every git command (all four of a try: the clone, `ls-tree`, the lazy `nix-cache-info` read and `rev-parse`) now
+     has a 30 s limit, its whole process group killed on time-out (git's https helper included), git's own low-speed
+     abort (under 1000 B/s for 15 s) and `GIT_TERMINAL_PROMPT=0`. A stall is a failed try that the listing's backoff
+     asks again, and the listing as a whole (four tries at most) gives up within 240 s, inside `ensure`'s 300 s: a
+     command is given at most what is left of the 240 s. The gate prints what it lists before listing and how long
+     the listing took, and `ensure` copies what the gate printed into the job's log. A gate that exited before
+     answering is started again, three starts at most, and only while 40 s of the 300 s remain; a repository that is
+     not a binary cache (the gate's exit status 3) is not started again. A gate `ensure` stops (it did not answer in
+     time, or something else answers) gets SIGTERM, kills the git groups it started and exits; SIGKILL follows after
+     5 s. When `ensure` refuses, it says what became of each start (exit status, or stopped while still running), why
+     no further start was made, and quotes the gate's log. Against a listener that accepts and never answers, each try
+     ended at 15 s on the low-speed abort, each start gave up after 96 s with status 1, and `ensure` refused at 291 s
+     after three starts with no git process left (before the 240 s budget and the 40 s floor). The 30 s kill is
+     tested against real git with the limit lowered to 2 s (under the low-speed abort), and the stop of a gate's git
+     groups against a real gate process whose git is a shell and its child.
    - **Ask again on a busy cache, never build instead.** Every `nix build` and `nix-store --realise` in a job whose Nix
      trusts the gate runs under `cache_gate.py retry --ensure --`. Before each try it makes sure the gate answers: Nix
      skips a substituter it cannot reach and BUILDS its paths, even with `fallback = false`. A command that failed only

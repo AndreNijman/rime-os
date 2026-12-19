@@ -34,6 +34,7 @@ import json
 import os
 import random
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -49,7 +50,24 @@ HASH_FILE_RE = re.compile(r"^/([" + NIX32 + r"]{32})\.(narinfo|ls)$")
 NARINFO_NAME_RE = re.compile(r"^([" + NIX32 + r"]{32})\.narinfo$")
 INDEX_TRIES = 4  # the git listing
 INDEX_DELAY = 5.0  # seconds, doubled per try
-ENSURE_WAIT = 300.0  # seconds for a started gate to answer (the listing's retries included)
+ENSURE_WAIT = 300.0  # seconds for a started gate to answer (the listing's retries and the restarts included)
+ENSURE_STARTS = 3  # a gate that exits before it answers is started again, at most this many starts in all
+# One git command of the listing. In 70 of the 72 jobs of runs 50376067131 and 50399926020 that started a gate, ensure
+# (asking once a second) saw it answer 1.06 to 2.12 s after the step began, clone, listing and the nix-cache-info read
+# included; in one build leg of each a git command of the first try never returned (no timeout, nothing printed, the
+# gate killed at ENSURE_WAIT).
+GIT_TIMEOUT = 30.0
+# The whole listing: every try, all four git commands of each and the backoff. A command is given at most what is
+# left of it, and no try or backoff starts past it, so the gate gives up (and exits, for ensure to report) inside
+# ENSURE_WAIT whichever command stalls.
+LIST_BUDGET = 240.0
+# ensure starts a gate again only with this much of ENSURE_WAIT left: a healthy start answered within 2.12 s, and one
+# listing try that meets git's 15 s low-speed abort and its 5 s backoff needs 20 s before the second try can begin.
+START_MIN = 40.0
+STOP_GRACE = 5.0  # seconds a stopped gate (or a killed git group's pipes) is waited for
+EXIT_NOT_A_CACHE = 3  # the gate's exit status for NotACache: starting it again would list the same
+# git's own stall detection: under this many bytes a second for that many seconds, the transfer is aborted.
+GIT_LOW_SPEED = ["-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=15"]
 RETRY_TRIES = 4  # the whole Nix command; each try already makes Nix's own download attempts
 RETRY_BASE = 90.0  # seconds before the 2nd try; doubled per try, capped, with up to 50 % jitter added
 RETRY_CAP = 600.0
@@ -85,28 +103,100 @@ def check_cache_info(text):
     return text
 
 
-def fetch_index(repo, branch, work, run=subprocess.run, sleep=time.sleep, tries=INDEX_TRIES):
+# The process groups of the git commands running now: each runs in a session of its own, out of reach of a signal to
+# the gate's group, so the gate kills them itself when it is stopped (_stop).
+_GROUPS = set()
+
+
+def _killpg(pgid):
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+def run_bounded(cmd, timeout=GIT_TIMEOUT, env=None, **_):
+    """subprocess.run(cmd, capture_output=True, text=True) that cannot outlive `timeout`: the command runs in a
+    session of its own, and on time-out the whole session is killed (git's https helper with it, which would otherwise
+    hold the pipes open and keep subprocess.run waiting), then subprocess.TimeoutExpired is raised. A process that left
+    the session can still hold the pipes: it is waited for STOP_GRACE s at most."""
+    p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                         start_new_session=True, env=env)
+    _GROUPS.add(p.pid)
+    try:
+        try:
+            out, err = p.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired as expired:
+            _killpg(p.pid)
+            try:
+                p.communicate(timeout=STOP_GRACE)
+            except subprocess.TimeoutExpired:
+                pass
+            raise expired
+    finally:
+        _GROUPS.discard(p.pid)
+    return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+
+
+def _stop(signum, _frame):
+    """The gate's SIGTERM handler: kill the git groups it started, then exit."""
+    for pgid in list(_GROUPS):
+        _killpg(pgid)
+    raise SystemExit(128 + signum)
+
+
+def stop(child, grace=STOP_GRACE):
+    """Stop a gate ensure started, and what it started: TERM first, so the gate kills its git groups (_stop), then
+    KILL if it has not exited after `grace` s."""
+    child.terminate()
+    try:
+        child.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        child.wait()
+
+
+def fetch_index(repo, branch, work, run=run_bounded, sleep=time.sleep, tries=INDEX_TRIES, clock=time.monotonic,
+                budget=LIST_BUDGET):
     """(hashes, nix-cache-info text, commit) of `repo`'s `branch`: one blobless, shallow clone (tree objects, and the one
-    nix-cache-info blob read lazily), retried with backoff. Refuses an index Nix could not be gated by."""
+    nix-cache-info blob read lazily), retried with backoff. Every git command is bounded (GIT_TIMEOUT, git's own
+    low-speed abort, and what is left of `budget` for the whole listing): a stalled one is a failed try, asked again
+    while time is left, never a wait for ever. Refuses an index Nix could not be gated by."""
     last = ""
+    t0 = clock()
+    deadline = t0 + budget
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")  # a repository that asks for credentials fails, never waits
+    n = 0
     for n in range(1, tries + 1):
         d = os.path.join(work, f"index-{n}")
         try:
-            git = ["git", "-c", "advice.detachedHead=false"]
-            r = run(git + ["clone", "--quiet", "--depth", "1", "--filter=blob:none", "--no-checkout", "--single-branch",
-                           "--branch", branch, repo, d], capture_output=True, text=True)
+            git = ["git", "-c", "advice.detachedHead=false"] + GIT_LOW_SPEED
+
+            def git_run(args, what):
+                left = deadline - clock()
+                if left <= 0:
+                    raise Refused(f"no time left for {what}")
+                limit = min(GIT_TIMEOUT, left)
+                try:
+                    return run(git + args, capture_output=True, text=True, timeout=limit, env=env)
+                except subprocess.TimeoutExpired:
+                    raise Refused(f"{what} did not finish in {limit:.0f} s")
+            r = git_run(["clone", "--quiet", "--depth", "1", "--filter=blob:none", "--no-checkout", "--single-branch",
+                         "--branch", branch, repo, d], f"git clone {repo}")
             if r.returncode != 0:
                 raise Refused(f"git clone {repo}: {(r.stderr or '').strip()[-300:]}")
-            ls = run(git + ["-C", d, "ls-tree", "--name-only", "HEAD"], capture_output=True, text=True)
+            ls = git_run(["-C", d, "ls-tree", "--name-only", "HEAD"], "git ls-tree")
             if ls.returncode != 0:
                 raise Refused(f"git ls-tree: {(ls.stderr or '').strip()[-300:]}")
             names = ls.stdout.splitlines()
             if "nix-cache-info" not in names:
                 raise NotACache(f"{repo} {branch} holds no nix-cache-info: not a binary cache")
-            info = run(git + ["-C", d, "cat-file", "-p", "HEAD:nix-cache-info"], capture_output=True, text=True)
+            info = git_run(["-C", d, "cat-file", "-p", "HEAD:nix-cache-info"], "git cat-file nix-cache-info")
             if info.returncode != 0:
                 raise Refused(f"git cat-file nix-cache-info: {(info.stderr or '').strip()[-300:]}")
-            head = run(git + ["-C", d, "rev-parse", "HEAD"], capture_output=True, text=True)
+            head = git_run(["-C", d, "rev-parse", "HEAD"], "git rev-parse")
+            if head.returncode != 0 or not head.stdout.strip():
+                raise Refused(f"git rev-parse HEAD: {(head.stderr or '').strip()[-300:]}")
             hashes = index_from_listing(names)
             if not hashes:
                 # An empty index would make the build rebuild every Rime path (what fallback = false forbids).
@@ -116,11 +206,13 @@ def fetch_index(repo, branch, work, run=subprocess.run, sleep=time.sleep, tries=
             raise
         except Refused as e:
             last = str(e)
-            if n < tries:
-                print(f"cache_gate: listing the cache failed ({last}); again in {INDEX_DELAY * 2 ** (n - 1):.0f} s",
-                      file=sys.stderr, flush=True)
-                sleep(INDEX_DELAY * 2 ** (n - 1))
-    raise Refused(f"could not list Rime's cache after {tries} tries: {last}")
+            delay = INDEX_DELAY * 2 ** (n - 1)
+            if n == tries or clock() + delay >= deadline:
+                break
+            print(f"cache_gate: listing the cache failed ({last}); again in {delay:.0f} s", file=sys.stderr, flush=True)
+            sleep(delay)
+    raise Refused(f"could not list Rime's cache after {n} tries in {clock() - t0:.0f} s (at most {tries} tries in "
+                  f"{budget:.0f} s): {last}")
 
 
 # ── the gate ─────────────────────────────────────────────────────────────────
@@ -205,13 +297,19 @@ def health(gate_url, timeout=5.0):
 
 def serve(a):
     host, port = listen_address(a.gate)
+    # First, so the log ensure reports is never empty: which repository, and when it was asked.
+    signal.signal(signal.SIGTERM, _stop)
+    print(f"cache_gate: listing {a.index_repo} {a.branch} (each git command at most {GIT_TIMEOUT:.0f} s, at most "
+          f"{INDEX_TRIES} tries in {LIST_BUDGET:.0f} s)", file=sys.stderr, flush=True)
+    t0 = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="cache-gate-") as work:
         hashes, info, commit = fetch_index(a.index_repo, a.branch, work)
+    listed = time.monotonic() - t0
     gate = Gate(a.cache, hashes, info, a.index_repo, commit)
     srv = ThreadingHTTPServer((host, port), handler_for(gate))
     srv.daemon_threads = True
-    print(f"cache_gate: {len(hashes)} narinfos indexed from {a.index_repo} {commit[:12]}; serving {a.gate} for "
-          f"{a.cache}", file=sys.stderr, flush=True)
+    print(f"cache_gate: {len(hashes)} narinfos indexed from {a.index_repo} {commit[:12]} in {listed:.2f} s; serving "
+          f"{a.gate} for {a.cache}", file=sys.stderr, flush=True)
     srv.serve_forever()
 
 
@@ -228,28 +326,67 @@ def ensure(a, popen=subprocess.Popen, sleep=time.sleep, clock=time.monotonic, as
         raise Refused(f"something else answers on {a.gate}: {h}")
     os.makedirs(a.state, exist_ok=True)
     log = os.path.join(a.state, "cache-gate.log")
-    with open(log, "ab") as out, open(os.devnull, "rb") as nul:
-        child = popen([sys.executable, os.path.abspath(__file__), "serve", "--gate", a.gate, "--cache", a.cache,
-                       "--index-repo", a.index_repo, "--branch", a.branch],
-                      stdin=nul, stdout=out, stderr=out, start_new_session=True, close_fds=True)
-    end = clock() + a.wait
-    while clock() < end:
-        h = ask(a.gate)
-        if h and h.get("narinfos", 0) > 0:
-            print(f"cache_gate: started (pid {child.pid}), {h['narinfos']} narinfos indexed from {a.index_repo} "
-                  f"{h.get('commit', '')[:12]}", file=sys.stderr, flush=True)
-            return 0
-        if child.poll() is not None:
-            break
-        sleep(1)
     try:
-        with open(log, errors="replace") as f:
-            tail = f.read()[-2000:]
+        before = os.path.getsize(log)  # the log is appended to: what this call's starts wrote begins here
     except OSError:
-        tail = ""
-    if child.poll() is None:
-        child.kill()
-    raise Refused(f"the gate did not come up on {a.gate}:\n{tail}")
+        before = 0
+    now = t0 = clock()
+    end = t0 + a.wait
+    starts = []  # what became of each start, for the refusal
+    why = ""  # why no further start was made, when that was not the bound or the deadline
+    while len(starts) < ENSURE_STARTS and now < end:
+        with open(log, "ab") as out, open(os.devnull, "rb") as nul:
+            out.write(f"--- start {len(starts) + 1} of at most {ENSURE_STARTS}\n".encode())
+            out.flush()
+            child = popen([sys.executable, os.path.abspath(__file__), "serve", "--gate", a.gate, "--cache", a.cache,
+                           "--index-repo", a.index_repo, "--branch", a.branch],
+                          stdin=nul, stdout=out, stderr=out, start_new_session=True, close_fds=True)
+        started = now
+        while now < end:
+            h = ask(a.gate)
+            if h and h.get("cache") == a.cache.rstrip("/") and h.get("narinfos", 0) > 0:
+                # What the gate printed (the listing's time and any retry of it) goes in the job's log, not only a
+                # file on a runner that is gone after the job: a stall the listing recovered from is still seen.
+                print(f"cache_gate: started (pid {child.pid}, start {len(starts) + 1}), answering after "
+                      f"{now - t0:.1f} s, {h['narinfos']} narinfos indexed from {a.index_repo} "
+                      f"{h.get('commit', '')[:12]}; its log:\n{_read_from(log, before)}", file=sys.stderr, flush=True)
+                return 0
+            if h:
+                stop(child)
+                raise Refused(f"something else answers on {a.gate}: {h}")
+            if child.poll() is not None:
+                break
+            sleep(1)
+            now = clock()
+        code = child.poll()
+        if code is None:
+            stop(child)
+            starts.append(f"start {len(starts) + 1}: still running after {now - started:.0f} s without answering; "
+                          "stopped")
+            break
+        starts.append(f"start {len(starts) + 1}: exited with status {code} after {now - started:.0f} s")
+        if code == EXIT_NOT_A_CACHE:
+            why = "not started again: the repository is not a binary cache, and another start would list the same"
+            break
+        sleep(1)  # a port the dead start held is free again, and the next start does not spin
+        now = clock()
+        if len(starts) < ENSURE_STARTS and end - now < START_MIN:
+            why = (f"not started again: {max(end - now, 0):.0f} s of the {a.wait:.0f} s left, under the "
+                   f"{START_MIN:.0f} s a start is given")
+            break
+    tail = _read_from(log, before)
+    raise Refused(f"the gate did not come up on {a.gate} after {now - t0:.0f} s of at most {a.wait:.0f} s "
+                  f"({'; '.join(starts + ([why] if why else []))}). Its log, {log}:\n{tail}")
+
+
+def _read_from(log, offset, limit=3000):
+    """The last `limit` characters `log` gained past byte `offset`."""
+    try:
+        with open(log, "rb") as f:
+            f.seek(offset)
+            return f.read().decode(errors="replace")[-limit:]
+    except OSError as e:
+        return f"(no log: {e})"
 
 
 def require(a, ask=health):
@@ -456,6 +593,9 @@ def main(argv):
             raise Refused("retry: no URL to retry on (--url, or RIME_CACHE_GATE / CACHE_URL)")
         return retry(cmd, prefixes, tries=a.tries, base=a.backoff,
                      before=_before(a))
+    except NotACache as e:
+        print(f"{_annot('error')}cache_gate: {e}", file=sys.stderr, flush=True)
+        return EXIT_NOT_A_CACHE
     except Refused as e:
         print(f"{_annot('error')}cache_gate: {e}", file=sys.stderr, flush=True)
         return 1
