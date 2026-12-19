@@ -1333,9 +1333,10 @@ changes here.
   and `user@1000.service` waited on it.
   In both failures inspected, all of the daemon's threads had been created after the logout began, which points to
   the daemon having re-executed itself (inferred, not observed). It re-executes on SIGHUP, takes whichever of SIGINT, SIGTERM and SIGHUP is ready first, and a
-  logind session scope sends SIGHUP along with SIGTERM. How the theme changes the odds of that race was not found.
-  The themes are taken out; Rime Blue in COSMIC returns with a fix for the logout. COSMIC's accent is its own
-  (`#63D0DF`, teal; a libadwaita app picks teal from it).
+  logind session scope sends SIGHUP along with SIGTERM. Measured afterwards, the hang is not the theme's: it happens
+  on main as well, about one COSMIC logout in five, and is fixed for every COSMIC user (§12.19). Why this check
+  failed more often with the theme than without it was not found. The themes are taken out; Rime Blue in COSMIC
+  returns in a later change. COSMIC's accent is its own (`#63D0DF`, teal; a libadwaita app picks teal from it).
 - *GTK and Qt apps* (measured in the VM checks, first login, empty home). GTK 3 apps are dark in all three: Rime's
   `/etc/xdg/gtk-3.0/settings.ini` (`gtk-application-prefer-dark-theme=1`) in GNOME and COSMIC, and in Plasma the GTK
   settings kde-gtk-config writes from Breeze Dark. Qt apps were already dark in GNOME (Qt's GTK 3 theme takes the same
@@ -1500,6 +1501,49 @@ off after a re-login. COSMIC: the light is on after a later login, a user's `Boo
 is printed, not asserted (above). The `numlock` mutant in each restores the desktop's own default and must fail.
 `checks.desktops-eval` asserts each file only where its desktop is. COSMIC's locker sets no logind `LockedHint`
 (measured), so there "unlocked" is read as a letter reaching a window in the session.
+
+### 12.19 COSMIC's logout (branch `fix/cosmic-logout-hang`)
+
+About one COSMIC logout in five did not end. `cosmic-settings-daemon` outlived the session until systemd's stop
+timeout killed it, 90 s after `loginctl terminate-user` (measured 90.4 to 91.5 s), and `user@.service` waited on it.
+It was there on main and has nothing to do with Rime's look: measured in `checks.desktops-cosmic-logout` (ten logouts
+a run) with nixpkgs' daemon, 6 of 30 logouts hung on main's COSMIC (three runs: 1, 3 and 2) and 5 of 29 with the
+COSMIC accent theme §12.17 took out (1, 1 and 3). It showed up first in `checks.desktops-together-login` with that
+theme (4 of 9 runs failed, each at its one COSMIC logout), which is why §12.17 blamed the theme. After #252 made
+`desktops-look-cosmic` fail a session that has not ended 60 s after `terminate-user`, that check, which logs out of
+COSMIC six times a run, failed more often than not on main-based branches, with `cosmic-settings-daemon` left in the
+session scope.
+
+The daemon restarts itself on SIGHUP (it re-executes itself, `src/main.rs`) and takes whichever of SIGINT, SIGTERM and
+SIGHUP is ready first. A logout sends it SIGHUP (the session's terminal hangs up; strace shows `si_code` `SI_KERNEL`)
+and SIGTERM from systemd, milliseconds apart in either order (strace, `desktops-cosmic-logout.diag`). That it
+re-executed and so missed the SIGTERM is inferred: in two hung runs of `desktops-together-login` every thread of the
+surviving daemon had been created after the logout began, and no strace caught a hung round. Sending it SIGHUP 50 ms
+before `terminate-user` did not make it hang more often (1 of 5 rounds).
+
+**The fix.** Rime patches the daemon (`nix/desktops/cosmic-settings-daemon-logout.patch`, through Rime's overlay in
+`nix/desktops/default.nix`): SIGTERM and SIGINT win, and a SIGHUP restarts it only if neither follows within a second.
+With the patch none of 65 logouts in seven runs hung (25 on main's COSMIC, 40 with that theme, on an Intel and an AMD
+laptop); the slowest took 22.5 s (`systemd --user` waiting on the kernel's
+cgroup lock, on an AMD laptop). cache.nixos.org does not have the patched daemon: an uncached build takes 746 s on 4
+cores of a Ryzen laptop, so CI builds it once per run (`nix/ci/prebuild.txt`). `passthru.unpatched` keeps nixpkgs'
+daemon for the check's mutant.
+
+**The check.** `checks.desktops-cosmic-logout` (VM, `nix/tests/desktops-cosmic-logout.nix`): ten logins to COSMIC
+through rime-greet, each session kept 50 s and ended with `terminate-user`, every round waited out and timed. It fails
+if any session takes 60 s or more to end. A hang takes 90 s; a logout that ends took up to 22.5 s locally and 10.1 to
+14.3 s on hosted runners (Nix run 50385083007), so 60 s fails every hang and leaves a slow runner room. The 50 s are
+rime-session-watchdog's: a session shorter than its 45 s grace counts as a failed start, and after three the greeter
+preselected Rime Safe Graphics, which broke the check's own logins at rounds 4, 6 and 10 (measured). `.diag` adds
+strace on the daemon and inotify on the home, printed per round, never asserted.
+
+| Mutant | What it changes | Result |
+|---|---|---|
+| `unpatched` | nixpkgs' daemon (`passthru.unpatched`) | fails: each of its six runs had 1 to 3 hung rounds (90.4 to 91.5 s) |
+| `hang` | a user service that ignores SIGTERM and SIGHUP, with no stop timeout | fails: the first round's session has not ended at 60 s |
+
+**Not covered.** Why the daemon re-executes into a missed SIGTERM is inferred, not observed; the patch removes the
+race whichever signal comes first. A real laptop: every count here is from VMs.
 
 ## 13. Settings piece: decisions taken while building
 
