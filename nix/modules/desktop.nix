@@ -278,7 +278,7 @@ let
   # ── rime-greet: Rime's Quickshell greeter (files/desktop/rime-greet) ────────────────────────────
   # Read in place by the greeter, so its own files are store paths; helpers it calls use the stable
   # profile like everything else. The tree is rime-ridge-files' copy: files/desktop/rime-greet with the
-  # Origin mark in place of the bootc image's spark.
+  # Drift lockup in Rime Blue in place of the bootc image's chartreuse mark.
   rimeGreet = pkgs.runCommand "rime-greet" { } ''
     mkdir -p $out/share
     cp -r ${pkgs.rime.rime-ridge-files}/share/rime-greet $out/share/rime-greet
