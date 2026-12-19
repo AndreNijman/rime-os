@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 36.194" width="44" height="36.194">
+  <title>Rime Drift mark (master)</title>
+  <!-- Geometry master. A pointy-top hexagon cut on the 30 degree line through its centre; the top plate slid one lattice step down and left along the cut, with a gap across it. Two identical plates, the second turned 180 degrees. Every angle is 90 or 120 degrees. Used above 24 px. -->
+  <g fill="#212224">
+  <polygon id="top" points="17.327,0 34.654,10.003 0,30.011 0,10.003"/>
+  <polygon id="bottom" points="44,6.183 44,26.191 26.673,36.194 9.346,26.191"/>
+  </g>
+</svg>

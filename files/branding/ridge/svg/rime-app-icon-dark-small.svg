@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <title>Rime app icon (dark tile, small-size master)</title>
   <rect width="1024" height="1024" rx="174.08" fill="#1F2327"/>
-  <g transform="translate(194.56 194.56) scale(7.558)"><path id="coat" fill="#91C2DC" fill-rule="evenodd" d="M0 42a42 42 0 1 0 84 0a42 42 0 1 0 -84 0ZM2.636 48.364a33 33 0 1 0 66 0a33 33 0 1 0 -66 0Z"/><path id="ring" fill="#91C2DC" fill-rule="evenodd" d="M4.979 54.021a25 25 0 1 0 50 0a25 25 0 1 0 -50 0ZM6.444 57.556a20 20 0 1 0 40 0a20 20 0 1 0 -40 0Z"/><path id="core" fill="#91C2DC" fill-rule="evenodd" d="M8.494 62.506a13 13 0 1 0 26 0a13 13 0 1 0 -26 0Z"/></g>
+  <g transform="translate(194.56 250.877) scale(14.429)"><path id="top" fill="#91C2DC" d="M17.327 0L33.804 9.512L0 29.029L0 10.003Z"/><path id="bottom" fill="#91C2DC" d="M44 7.165L44 26.191L26.673 36.194L10.196 26.682Z"/></g>
 </svg>

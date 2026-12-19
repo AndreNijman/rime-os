@@ -215,10 +215,10 @@ let
       # The logos the login screen draws beside the names (files/desktop/rime-greet/session-icons/README.md): the
       # vendored ones from the greeter's own tree, labwc's from the labwc package (Fedora's ships none, so the bootc
       # image uses the greeter tree's copy). Store paths, so the file the greeter loads is the one this build
-      # checked. Safe Graphics, a Rime session rather than a desktop project's, gets Rime's own mark: the Origin
+      # checked. Safe Graphics, a Rime session rather than a desktop project's, gets Rime's own mark: the Drift
       # small-size master (files/branding/ridge/templates) in the colour the picker draws the session names in, read
       # from the greeter's palette so the two cannot drift apart. The bootc image's entry has no Icon= (that greeter
-      # keeps the spark, and the picker's generic icon).
+      # shows the picker's generic icon).
       sed -i 's|^Icon=/usr/share/rime-greet/|Icon=${rimeGreet}/share/rime-greet/|' $d/niri.desktop
       sed -i 's|^Icon=/usr/share/rime-greet/session-icons/labwc.svg$|Icon=${pkgs.labwc}/share/icons/hicolor/scalable/apps/labwc.svg|' \
         $d/rime-labwc.desktop
@@ -226,13 +226,13 @@ let
       subtext=$(sed -n 's/^ *readonly property color subtext: *"\(#[0-9a-fA-F]\{6\}\)"$/\1/p' ${rimeGreet}/share/rime-greet/shell.qml)
       [ "$(printf '%s\n' "$subtext" | grep -c '^#')" = 1 ]
       mkdir -p $out/share/rime-greet/session-icons
-      origin=$out/share/rime-greet/session-icons/rime-safe-graphics.svg
-      [ "$(grep -o '{{accent}}' ${files}/branding/ridge/templates/rime-symbol-small.svg.in | wc -l)" = 3 ]
-      sed "s/{{accent}}/$subtext/g" ${files}/branding/ridge/templates/rime-symbol-small.svg.in > $origin
-      if grep -q '{{' $origin; then exit 1; fi
-      [ "$(grep -o "fill=\"$subtext\"" $origin | wc -l)" = 3 ]
-      sed -i "/^Exec=/a Icon=$origin" $d/rime-safe-graphics.desktop
-      grep -qx "Icon=$origin" $d/rime-safe-graphics.desktop
+      mark=$out/share/rime-greet/session-icons/rime-safe-graphics.svg
+      [ "$(grep -o '{{accent}}' ${files}/branding/ridge/templates/rime-symbol-small.svg.in | wc -l)" = 2 ]
+      sed "s/{{accent}}/$subtext/g" ${files}/branding/ridge/templates/rime-symbol-small.svg.in > $mark
+      if grep -q '{{' $mark; then exit 1; fi
+      [ "$(grep -o "fill=\"$subtext\"" $mark | wc -l)" = 2 ]
+      sed -i "/^Exec=/a Icon=$mark" $d/rime-safe-graphics.desktop
+      grep -qx "Icon=$mark" $d/rime-safe-graphics.desktop
       for f in hyprland niri rime-labwc rime-safe-graphics; do
         icon=$(sed -n 's/^Icon=//p' $d/$f.desktop)
         case "$icon" in /nix/store/*.svg) ;; *) echo "$f.desktop: Icon=$icon is not a store path" >&2; exit 1 ;; esac
@@ -445,7 +445,7 @@ let
   '';
 in
 {
-  # The Origin-mark identity: os-release, icons, the boot splash artwork and its per-owner accent.
+  # The Drift-mark identity: os-release, icons, the boot splash artwork and its per-owner accent.
   imports = [ ./branding.nix ];
 
   options.rime.desktop = {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the committed brand exports (the Origin mark) against a fresh regeneration and the brand rules.
+"""Check the committed brand exports (the Drift mark) against a fresh regeneration and the brand rules.
 
   check-ridge-assets.py <committed ridge dir> <regenerated dir>
 
@@ -51,44 +51,71 @@ for rel in sorted(a & b):
     if not same:
         fail(f"out of date (differs from a regeneration): {rel}")
 
-# 2. The masters: five circles c1..c5, radii falling, every one tangent to c1 at the SAME point (the origin).
-BODIES = ("coat", "ring", "core")
-for m in ["rime-origin-symbol.svg", "rime-origin-symbol-small.svg"]:
-    text = open(os.path.join(COMMITTED, "src", m)).read()
-    found = re.findall(r'<circle id="c(\d)" cx="([^"]+)" cy="([^"]+)" r="([^"]+)"', text)
-    if [n for n, *_ in found] != ["1", "2", "3", "4", "5"] or text.count("<circle") != 5 or "<path" in text:
-        fail(f"src/{m}: must be exactly five <circle>s, c1..c5 in order (got {[n for n, *_ in found]})")
-        continue
-    if 'fill-rule="evenodd"' not in text:
-        fail(f"src/{m}: the circles must be filled even-odd")
-    cs = [tuple(float(v) for v in c) for _, *c in found]
-    (x1, y1, r1), origins = cs[0], []
-    for i, (x, y, r) in enumerate(cs[1:], 2):
-        if not cs[i - 2][2] - r >= 4:
-            fail(f"src/{m}: c{i} must be at least 4 units smaller than c{i - 1} (an open gap or body)")
-        d = math.hypot(x - x1, y - y1)
-        if abs(d - (r1 - r)) > 0.01:
-            fail(f"src/{m}: c{i} is not tangent to c1 (centre distance {d:.3f}, radii differ by {r1 - r})")
-        if d:
-            origins.append((x1 + r1 * (x - x1) / d, y1 + r1 * (y - y1) / d))
-    if origins and max(math.hypot(ox - origins[0][0], oy - origins[0][1]) for ox, oy in origins) > 0.02:
-        fail(f"src/{m}: the circles touch c1 at different points, not one origin: {origins}")
+# 2. The masters: two plates, top then bottom, of a hexagon cut on its 30 degree line. Every corner is 90 or
+#    120 degrees, the cut edges are parallel with an open gap between them, and in the regular master the bottom
+#    plate is the top one turned 180 degrees.
+BODIES = ("top", "bottom")
 
-# 3. Adaptive templates: each symbol is three bodies (coat, ring, core) in {{accent}}, the wordmark is {{fg}},
+
+def corner_angles(pts):
+    out = []
+    for i, (x, y) in enumerate(pts):
+        (ax, ay), (bx, by) = pts[i - 1], pts[(i + 1) % len(pts)]
+        u, v = (ax - x, ay - y), (bx - x, by - y)
+        c = (u[0] * v[0] + u[1] * v[1]) / (math.hypot(*u) * math.hypot(*v))
+        out.append(math.degrees(math.acos(max(-1.0, min(1.0, c)))))
+    return out
+
+
+def line_gap(p, q, r):
+    """The distance from r to the line through p and q."""
+    (x1, y1), (x2, y2), (x0, y0) = p, q, r
+    return abs((y2 - y1) * x0 - (x2 - x1) * y0 + x2 * y1 - y2 * x1) / math.hypot(x2 - x1, y2 - y1)
+
+
+for m, min_gap in (("rime-drift-symbol.svg", 1.0), ("rime-drift-symbol-small.svg", 2.5)):
+    text = open(os.path.join(COMMITTED, "src", m)).read()
+    found = re.findall(r'<polygon id="([a-z]+)" points="([^"]+)"', text)
+    if [n for n, _ in found] != list(BODIES) or text.count("<polygon") != 2 or "<path" in text or "<circle" in text:
+        fail(f"src/{m}: must be exactly two <polygon>s, top then bottom (got {[n for n, _ in found]})")
+        continue
+    top, bot = ([tuple(float(v) for v in pt.split(",")) for pt in pts.split()] for _, pts in found)
+    if len(top) != 4 or len(bot) != 4:
+        fail(f"src/{m}: each plate must have four corners")
+        continue
+    for name, pts in (("top", top), ("bottom", bot)):
+        bad = [round(a, 2) for a in corner_angles(pts) if min(abs(a - 90), abs(a - 120), abs(a - 60)) > 0.05]
+        if bad:
+            fail(f"src/{m}: {name} plate has corners off the hexagon lattice: {bad}")
+    # the cut edges: top[1]-top[2] and bot[3]-bot[0]
+    ta = math.atan2(top[2][1] - top[1][1], top[2][0] - top[1][0])
+    ba = math.atan2(bot[0][1] - bot[3][1], bot[0][0] - bot[3][0])
+    if abs(math.sin(ta - ba)) > 1e-3 or abs(abs(math.degrees(ta)) % 180 - 150) > 0.05:
+        fail(f"src/{m}: the cut edges must be parallel, on the 30 degree line")
+    gap = min(line_gap(top[1], top[2], bot[3]), line_gap(top[1], top[2], bot[0]))
+    if gap < min_gap:
+        fail(f"src/{m}: the gap across the cut is {gap:.3f} units, less than {min_gap}")
+    if m == "rime-drift-symbol.svg":
+        vb = [float(v) for v in re.search(r'viewBox="([^"]+)"', text).group(1).split()]
+        turned = sorted((round(vb[2] - x, 3), round(vb[3] - y, 3)) for x, y in top)
+        if turned != sorted((round(x, 3), round(y, 3)) for x, y in bot):
+            fail(f"src/{m}: the bottom plate is not the top plate turned 180 degrees")
+
+# 3. Adaptive templates: each symbol is two plates (top, bottom) in {{accent}}, the wordmark is {{fg}},
 #    and no literal colour.
 for t in sorted(os.listdir(os.path.join(COMMITTED, "templates"))):
     text = open(os.path.join(COMMITTED, "templates", t)).read()
-    fills = re.findall(r'<path id="(coat|ring|core)" fill="([^"]+)"', text)
-    symbols = text.count('id="core"')
+    fills = re.findall(r'<path id="(top|bottom)" fill="([^"]+)"', text)
+    symbols = text.count('id="bottom"')
     if "wordmark" not in t and symbols != 1:
         fail(f"templates/{t}: expected one symbol, found {symbols}")
     if [n for n, _ in fills] != list(BODIES) * symbols:
-        fail(f"templates/{t}: the bodies must be coat, ring, core in that order (got {[n for n, _ in fills]})")
+        fail(f"templates/{t}: the plates must be top, bottom in that order (got {[n for n, _ in fills]})")
     for n, f in fills:
         if f != "{{accent}}":
             fail(f"templates/{t}: {n} fill is {f}, must be {{{{accent}}}}")
-    if text.count("{{accent}}") != 3 * symbols:
-        fail(f"templates/{t}: {{{{accent}}}} appears {text.count('{{accent}}')} times, expected {3 * symbols}")
+    if text.count("{{accent}}") != 2 * symbols:
+        fail(f"templates/{t}: {{{{accent}}}} appears {text.count('{{accent}}')} times, expected {2 * symbols}")
     words = 1 if re.search(r"<path d=", text) else 0
     if text.count("{{fg}}") != words:
         fail(f"templates/{t}: {{{{fg}}}} appears {text.count('{{fg}}')} times, expected {words}")
@@ -99,7 +126,7 @@ for t in sorted(os.listdir(os.path.join(COMMITTED, "templates"))):
 # 4. Accent exports change the mark's colour only; on a light ground a pale accent is darkened to Rime Blue
 #    Deep's lightness, keeping its hue.
 def strip_mark(text):
-    return re.sub(r'(<path id="(?:coat|ring|core)" fill=")[^"]+"', r'\1X"', re.sub(r"<title>.*?</title>", "", text))
+    return re.sub(r'(<path id="(?:top|bottom)" fill=")[^"]+"', r'\1X"', re.sub(r"<title>.*?</title>", "", text))
 
 
 def hls(hexv):
@@ -118,7 +145,7 @@ for mode in ("light", "dark"):
             text = open(os.path.join(COMMITTED, f"accents/{kind}/{stem}-{mode}.svg")).read()
             if strip_mark(text) != ref:
                 fail(f"accents/{kind}/{stem}-{mode}.svg: differs from the {mode} symbol outside the mark's colour")
-            marks = set(re.findall(r'<path id="(?:coat|ring|core)" fill="([^"]+)"', text))
+            marks = set(re.findall(r'<path id="(?:top|bottom)" fill="([^"]+)"', text))
             want = hexv
             if mode == "light":
                 # slots: accents.json names the on-light colour; named accents: whatever single colour was drawn

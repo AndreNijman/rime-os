@@ -1,18 +1,17 @@
 #!/usr/bin/env python3
-"""Regenerate every Rime brand export (the Origin mark) from the masters in src/.
+"""Regenerate every Rime brand export (the Drift mark) from the masters in src/.
 
-(The directory is still called ridge/: it held the layered ridge, Origin's predecessor, and every package,
-module and test reads it by that path.)
+(The directory is still called ridge/: it held the layered ridge, which Origin and then Drift replaced, and every
+package, module and test reads it by that path.)
 
 Inputs (src/):
-  rime-origin-symbol.svg        geometry master: five <circle>s c1..c5, all tangent at ONE point on c1 (the origin)
-  rime-origin-symbol-small.svg  the same construction with wider gaps, for 24 px and below
+  rime-drift-symbol.svg         geometry master: two <polygon>s, top and bottom, the plates of a cut hexagon
+  rime-drift-symbol-small.svg   the same plates cut back from the cut, a wider gap for 24 px and below
   rime-wordmark.svg             "rime" as outlined paths (data-baseline, data-xheight)
   palette.json                  the brand colours and the six named accents
 
-The circles are filled even-odd: c1 ink, c2 open, c3 ink, c4 open, c5 ink, which leaves three bodies:
-coat (c1 - c2), ring (c3 - c4) and core (c5). Exports draw each body as its own <path>, so the boot splash can
-fade them in one by one.
+Exports draw each plate as its own <path> (id "top", id "bottom"), so the boot splash can fade and slide them
+separately.
 
 Outputs (under OUT, default: this directory): svg/ templates/ png/ icons/ favicon/ accents/.
 Those six directories are deleted and rebuilt, so nothing stale survives.
@@ -41,18 +40,17 @@ FAVICON_SIZES = [16, 32, 48]
 # Lockup heights at 1x, in px (2x doubles them). Clear-space exports keep the same scale.
 LOCKUP_1X = {"lockup-horizontal": 96, "lockup-stacked": 192, "wordmark": 96}
 
-# Layout ratios (docs/branding.md, "Lockups"). The wordmark is Golos Text, 1000 units per em, x-height 530.
-EM = 1000.0
-XH_PER_SYMBOL = 0.53 / 0.92  # horizontal: the symbol is 0.92 em tall, so x-height / symbol height = 0.576
-H_GAP_EM = 0.36              # horizontal: symbol to wordmark gap, in em
+# Layout ratios (docs/branding.md, "Lockups"). The wordmark is Archivo Expanded SemiBold, x-height 526 units.
+XH_PER_SYMBOL = 0.56         # horizontal: wordmark x-height / symbol height; the x-height is centred on the symbol
+H_GAP_PER_SYMBOL = 0.34      # horizontal: symbol to wordmark gap / symbol height
 S_SYMBOL_PER_WORD = 0.62     # stacked: symbol width / wordmark width
 S_GAP_PER_XH = 0.60          # stacked: symbol bottom to tittle top / x-height
-CLEAR_PER_SYMBOL = 15 / 84   # clear space = the core's radius (15 of the 84-unit disc)
+CLEAR_PER_SYMBOL = 0.25      # clear space = a quarter of the symbol's height
 TILE_RADIUS = 0.17           # app icon corner radius / side
-TILE_MARK_WIDTH = 0.62       # app icon mark diameter / side
+TILE_MARK_WIDTH = 0.62       # app icon mark width / side
 TILE_MARK_CY = 0.5           # app icon mark centre / side
 SQUARE_MARK_WIDTH = 15 / 16  # transparent square symbol: mark width / side
-BODIES = (("coat", 0, 1), ("ring", 2, 3), ("core", 4, None))  # (id, filled circle, open circle)
+BODIES = ("top", "bottom")   # the two plates, in the order the master lists them
 
 PAL = json.load(open(os.path.join(SRC, "palette.json")))
 
@@ -89,12 +87,12 @@ def read(name):
         return f.read()
 
 
-def circles(name):
+def plates(name):
     text = read(name)
-    found = re.findall(r'<circle id="c(\d)" cx="([^"]+)" cy="([^"]+)" r="([^"]+)"', text)
-    if [n for n, *_ in found] != ["1", "2", "3", "4", "5"] or text.count("<circle") != 5:
-        sys.exit(f"{name}: expected exactly five circles c1..c5 in order")
-    return [tuple(float(v) for v in c) for _, *c in found]
+    found = re.findall(r'<polygon id="([a-z]+)" points="([^"]+)"', text)
+    if [n for n, _ in found] != list(BODIES) or text.count("<polygon") != 2:
+        sys.exit(f"{name}: expected exactly two polygons, top then bottom")
+    return [[tuple(float(v) for v in pt.split(",")) for pt in pts.split()] for _, pts in found]
 
 
 def viewbox(text):
@@ -109,19 +107,14 @@ def wordmark(name, metric):
             "paths": re.findall(r'<path d="([^"]+)"', text)}
 
 
-SYMBOL = circles("rime-origin-symbol.svg")
-SYMBOL_SMALL = circles("rime-origin-symbol-small.svg")
-SW, SH = viewbox(read("rime-origin-symbol.svg"))[2:]
+SYMBOL = plates("rime-drift-symbol.svg")
+SYMBOL_SMALL = plates("rime-drift-symbol-small.svg")
+SW, SH = viewbox(read("rime-drift-symbol.svg"))[2:]
 WORD = wordmark("rime-wordmark.svg", "xheight")
 
 
-def circle_d(c):
-    x, y, r = c
-    return f"M{fmt(x - r)} {fmt(y)}a{fmt(r)} {fmt(r)} 0 1 0 {fmt(2 * r)} 0a{fmt(r)} {fmt(r)} 0 1 0 {fmt(-2 * r)} 0Z"
-
-
-def body_d(cs, filled, hole):
-    return circle_d(cs[filled]) + (circle_d(cs[hole]) if hole is not None else "")
+def plate_d(pts, dx=0.0, dy=0.0):
+    return "M" + "L".join(f"{fmt(x + dx)} {fmt(y + dy)}" for x, y in pts) + "Z"
 
 
 def g(tx, ty, s, inner, fill=None):
@@ -130,11 +123,11 @@ def g(tx, ty, s, inner, fill=None):
 
 
 def symbol_svg(colours, small=False, tx=0.0, ty=0.0, s=1.0, only=None):
-    """The three bodies, each its own even-odd path in the mark colour. `only` keeps one body (boot splash)."""
-    cs = SYMBOL_SMALL if small else SYMBOL
+    """The two plates, each its own path in the mark colour. `only` keeps one plate (boot splash)."""
+    ps = SYMBOL_SMALL if small else SYMBOL
     mark = colours[1]
-    out = [f'<path id="{n}" fill="{mark}" fill-rule="evenodd" d="{body_d(cs, a, b)}"/>'
-           for n, a, b in BODIES if only in (None, n)]
+    out = [f'<path id="{n}" fill="{mark}" d="{plate_d(pts)}"/>'
+           for n, pts in zip(BODIES, ps) if only in (None, n)]
     return g(tx, ty, s, "".join(out))
 
 
@@ -172,9 +165,9 @@ def word_part(word, tx, ty, s):
 def layouts():
     clear = CLEAR_PER_SYMBOL * SH
     out = {"symbol": Layout([sym_part()], (0, 0, SW, SH), clear)}
-    # horizontal: x-height = 0.576 symbol height (symbol = 0.92 em); tittle-top..baseline centred on the symbol
+    # horizontal: x-height = 0.56 symbol height, the x-height band centred on the symbol, gap 0.34 symbol height
     k = XH_PER_SYMBOL * SH / WORD["unit"]
-    tx, ty = SW + H_GAP_EM * EM * k, SH / 2 - WORD["baseline"] * k / 2
+    tx, ty = SW + H_GAP_PER_SYMBOL * SH, SH / 2 + WORD["unit"] * k / 2 - WORD["baseline"] * k
     out["lockup-horizontal"] = Layout([sym_part(), word_part(WORD, tx, ty, k)],
                                       (0, min(0, ty), tx + WORD["w"] * k, max(SH, ty + WORD["h"] * k)), clear)
     # stacked: symbol width = 0.62 wordmark width, centred over it
@@ -199,7 +192,7 @@ def square_symbol(colours, small, title, style=""):
 def app_icon(kind, small):
     side = 1024.0
     s = TILE_MARK_WIDTH * side / SW
-    tx, ty = (side - SW * s) / 2, TILE_MARK_CY * side - SH * s / 2
+    tx, ty = (side - SW * s) / 2, TILE_MARK_CY * side - SH * s / 2  # the plates' box, centred
     if kind == "dark":
         tile = f'<rect width="1024" height="1024" rx="{fmt(TILE_RADIUS * side)}" fill="{PAL["tile_dark"]}"/>'
         colours = VARIANTS["dark"]
