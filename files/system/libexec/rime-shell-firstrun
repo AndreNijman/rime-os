@@ -1424,24 +1424,41 @@ if command -v labwc >/dev/null 2>&1 || [ -x /usr/bin/labwc ]; then
         # (nix/modules/desktop.nix, sessionPath). That exact line, as it was
         # rendered for this home, becomes the template's current PATH line. A
         # line the user changed is not touched; nothing else in the file moves.
+        #
+        # The replacement is a rename over the file, so it would turn a symbolic
+        # link (a dotfiles checkout, stow) into a regular file and leave the
+        # link's target with the old line. A linked file, or a linked labwc
+        # directory, is left alone and the log says so. The file as it was is
+        # kept beside it as autostart.pre-session-path; a backup already there
+        # is never overwritten (a replacement that failed after making it left
+        # the file as it was, so that copy is still the original).
         _labwc_old_path="PATH=\"${HOME}/.local/bin:/run/wrappers/bin:${HOME}/.nix-profile/bin:/etc/profiles/per-user/\${USER}/bin:/nix/var/nix/profiles/default/bin:/run/current-system/sw/bin\""
         _labwc_new_path=""
         if grep -q '^PATH=' "${LABWC_TMPL_DIR}/autostart" 2>/dev/null; then
             _labwc_new_path="$(grep -m1 '^PATH=' "${LABWC_TMPL_DIR}/autostart" | sed "s|@HOME@|${HOME}|g")"
         fi
         _labwc_tmp=""
+        _labwc_bak="${LABWC_DIR}/autostart.pre-session-path"
         if [ -f "${LABWC_DIR}/autostart" ] && [ -n "${_labwc_new_path}" ] \
            && [ "${_labwc_new_path}" != "${_labwc_old_path}" ] \
            && [ "$(grep -cxF -- "${_labwc_old_path}" "${LABWC_DIR}/autostart")" = 1 ]; then
-            _labwc_tmp="$(mktemp "${LABWC_DIR}/.autostart.XXXXXX")" \
-                && OLD="${_labwc_old_path}" NEW="${_labwc_new_path}" \
-                awk '$0 == ENVIRON["OLD"] { print ENVIRON["NEW"]; n++; next } { print } END { exit n == 1 ? 0 : 3 }' \
-                "${LABWC_DIR}/autostart" > "${_labwc_tmp}" \
-                && [ "$(wc -l < "${_labwc_tmp}")" = "$(wc -l < "${LABWC_DIR}/autostart")" ] \
-                && chmod 0755 "${_labwc_tmp}" \
-                && mv -f "${_labwc_tmp}" "${LABWC_DIR}/autostart" \
-                && log "labwc autostart: replaced Rime's earlier PATH line with the current one" \
-                || { rm -f "${_labwc_tmp:-}"; log "labwc autostart: could not replace Rime's earlier PATH line; left as it was"; }
+            if [ -L "${LABWC_DIR%/}" ]; then
+                log "labwc autostart: ${LABWC_DIR} is a symbolic link, so Rime's earlier PATH line was left alone; it lacks /nix/var/nix/profiles/rime-apps/bin"
+            elif [ -L "${LABWC_DIR}/autostart" ]; then
+                log "labwc autostart: ${LABWC_DIR}/autostart is a symbolic link, so Rime's earlier PATH line was left alone; it lacks /nix/var/nix/profiles/rime-apps/bin"
+            else
+                _labwc_tmp="$(mktemp "${LABWC_DIR}/.autostart.XXXXXX")" \
+                    && { [ -e "${_labwc_bak}" ] || [ -L "${_labwc_bak}" ] \
+                         || cp -p -- "${LABWC_DIR}/autostart" "${_labwc_bak}"; } \
+                    && OLD="${_labwc_old_path}" NEW="${_labwc_new_path}" \
+                    awk '$0 == ENVIRON["OLD"] { print ENVIRON["NEW"]; n++; next } { print } END { exit n == 1 ? 0 : 3 }' \
+                    "${LABWC_DIR}/autostart" > "${_labwc_tmp}" \
+                    && [ "$(wc -l < "${_labwc_tmp}")" = "$(wc -l < "${LABWC_DIR}/autostart")" ] \
+                    && chmod 0755 "${_labwc_tmp}" \
+                    && mv -f "${_labwc_tmp}" "${LABWC_DIR}/autostart" \
+                    && log "labwc autostart: replaced Rime's earlier PATH line with the current one; the file as it was is ${_labwc_bak}" \
+                    || { rm -f "${_labwc_tmp:-}"; log "labwc autostart: could not replace Rime's earlier PATH line; left as it was"; }
+            fi
         fi
 
         # An autostart seeded before rime-session-activate existed never reaches
