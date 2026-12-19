@@ -1249,12 +1249,11 @@ jobs:
         with:
           persist-credentials: false
 
-      # The plain closure unpacked, its store.tar.zst and the pulled-back copy are on this disk at once.
-      - name: Free disk for the closure and the payload
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
-            /usr/local/.ghcup /usr/share/swift /usr/local/share/boost
-          df -h / "$RUNNER_TEMP" | tee -a "$GITHUB_STEP_SUMMARY"
+      # The plain closure unpacked, its store.tar.zst and the pulled-back copy are on this disk at once. In the
+      # background (nix/release/free-disk.sh): it took 1.6 and 1.9 min of this job in runs 50426147775 and
+      # 50456550073, and the gate, the Nix install and the evaluation run meanwhile; the realise waits for it.
+      - name: Free disk for the closure and the payload (in the background)
+        run: nix/release/free-disk.sh start
 
       # Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor; rimed's checkPhase runs its tests under
       # bubblewrap inside the Nix build sandbox (nix.yml has the same step). A throwaway hosted VM.
@@ -1282,9 +1281,12 @@ jobs:
           set -euo pipefail
           t="$RUNNER_TEMP"
           o=(--override-input rime-shell "github:AndreNijman/rime-shell/$SHELL_SHA")
-          python3 nix/release/cache_gate.py retry --ensure -- nix build "${o[@]}" --out-link "$t/plan" .#rime-release-plan
-          top="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["variants"]["plain"]["toplevel"])' "$t/plan")"
-          [[ "$top" =~ ^/nix/store/[0-9a-z]{32}-nixos-system-rime-plain- ]] || { echo "::error::no plain toplevel in the plan ($top)"; exit 1; }
+          # The plain toplevel's path, from the attribute the plan's variants.plain.toplevel is (nix/release/default.nix)
+          # and the plain leg builds: evaluating plain alone, not the plan's 32 systems (3 of this job's 10 minutes in
+          # run 50456550073).
+          top="$(python3 nix/release/cache_gate.py retry --ensure -- nix eval --raw "${o[@]}" .#legacyPackages.x86_64-linux.rime-release.toplevel.plain.outPath)"
+          [[ "$top" =~ ^/nix/store/[0-9a-z]{32}-nixos-system-rime-plain-[0-9] ]] || { echo "::error::not the plain toplevel ($top)"; exit 1; }
+          nix/release/free-disk.sh wait
           # An output path, not a derivation: realised by substitution only, so the payload is the published closure.
           python3 nix/release/cache_gate.py retry --ensure -- nix-store --realise "$top" >/dev/null
           python3 nix/release/cache_gate.py retry --ensure -- nix build "${o[@]}" --out-link "$t/closure" .#rime-bridge-payload-closure
