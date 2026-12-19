@@ -20,8 +20,17 @@ def check(ok, what):
 WALLPAPER = "/run/current-system/sw/share/backgrounds/rime/default.jpg"
 RIME_SESSIONS = {"hyprland", "niri", "rime-labwc", "rime-safe-graphics"}
 plain = variants["plain"]
-check(len(variants) == 4 * 2 ** len(inp["ids"]),
-      f"{len(variants)} release variants (4 bases x every combination of {len(inp['ids'])} desktops)")
+# The opt-in anti-cheat entry (docs/nixos/anticheat.md) `requires` gaming: only the two gaming bases get a twin.
+plain_sets = {n: v for n, v in variants.items() if "anticheat" not in n.split("-")}
+twins = sorted(n for n in variants if "anticheat" in n.split("-"))
+check(len(plain_sets) == 4 * 2 ** len(inp["ids"]),
+      f"{len(plain_sets)} release variants without the anti-cheat entry (4 bases x every combination of "
+      f"{len(inp['ids'])} desktops)")
+check(len(twins) == 2 * 2 ** len(inp["ids"]),
+      f"{len(twins)} anti-cheat twins (the 2 gaming bases x every combination of {len(inp['ids'])} desktops)")
+check(all("gaming" in n.split("-") and "-".join(p for p in n.split("-") if p != "anticheat") in plain_sets
+          for n in twins),
+      "every anti-cheat variant carries gaming and is the twin of a variant without it")
 check(any(sorted(v["desktops"]) == sorted(inp["ids"]) for v in variants.values()), "a variant carries every desktop")
 for name, v in sorted(variants.items()):
     check(f"-nixos-system-rime-{name}-" in v["toplevel"], f"{name}: evaluates to its own toplevel")

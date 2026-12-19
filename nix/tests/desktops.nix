@@ -1,8 +1,8 @@
 # Other desktops (docs/nixos/desktops.md §8.1).
 #
-#   desktops-eval   Evaluation only (no system is built): every release variant (nix/release/variants.nix, 32 with the
-#                   three desktops: any combination of them) evaluates to a toplevel, with these facts read from its
-#                   configuration:
+#   desktops-eval   Evaluation only (no system is built): every release variant (nix/release/variants.nix, 48 with the
+#                   three desktops in any combination and the gaming sets' anti-cheat twins) evaluates to a toplevel,
+#                   with these facts read from its configuration:
 #                     - no power-profiles-daemon and no system76-power: neither enabled nor in any package list
 #                       (system.path, D-Bus, systemd), so rimed is the only owner of the PowerProfiles API (D6);
 #                     - Rime's session-only environment (qt6ct, the Electron hint) is not in /etc/set-environment (D7),
@@ -36,7 +36,7 @@ let
   appStores = [ "gnome-software" "discover" "cosmic-store" ]; # D15: Rime installs apps
   nameOf = p: p.pname or (builtins.parseDrvName (p.name or "")).name;
 
-  # withSystem, not system: all 32 configurations would otherwise stay in memory at once (variants.nix). deepSeq: the
+  # withSystem, not system: all 48 configurations would otherwise stay in memory at once (variants.nix). deepSeq: the
   # facts hold nothing of the configuration once forced.
   facts = name: v: v.withSystem (s: let f = facts' name v s; in builtins.deepSeq f f);
   facts' = name: v: s:
