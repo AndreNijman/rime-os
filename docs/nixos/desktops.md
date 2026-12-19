@@ -1562,7 +1562,10 @@ first. A real laptop: every count here is from VMs.
 
 **Rime Blue in COSMIC again.** §12.17's COSMIC theme (Rime Blue dark, Rime Blue Deep light, built by libcosmic's own
 `ThemeBuilder`) was taken out when COSMIC's logout hung with it. The hang was on main as well and is fixed (§12.19),
-so the theme is back as §12.17 describes it, with its checks: `desktops-look-cosmic` asserts the system's dark theme
+so the theme is back as §12.17 describes it. One question stays open: why `desktops-together-login`, which logs out of
+COSMIC once a run, failed 4 of 9 runs with the theme and 0 of 18 without it, while `desktops-cosmic-logout` hung at
+about the same rate with and without it (§12.19), was never found. With the patch and the theme back it passed
+21 of 21 runs on this branch (15 on the L16, 6 on katana), after 12 of 12 on an earlier head. The theme's checks: `desktops-look-cosmic` asserts the system's dark theme
 comes from Rime's package, its accent is Rime Blue, the portal's accent is Rime Blue and a libadwaita app's accent is
 blue, and its `stock` mutant (the theme package emptied) fails it. `desktops-eval` asserts the theme package is in
 every variant with COSMIC and in no other. The generator build is prebuilt once per CI run (`nix/ci/prebuild.txt`).
@@ -1584,7 +1587,7 @@ Making GTK 3 follow COSMIC's mode would need a watcher of Rime's own on COSMIC's
 not add.
 
 **Stale qt6ct.conf.** qt6ct reads only `~/.config/qt6ct/qt6ct.conf`, copying the system default there once. Two kinds
-of file kept Qt apps light in Rime's own sessions (Hyprland, niri, labwc), where qt6ct themes them: a copy of the
+of file kept Qt apps light in Rime's own sessions (Hyprland, niri, labwc, Safe Graphics), where qt6ct themes them: a copy of the
 file Rime shipped before §12.17, naming the palette at `/usr/share/qt6ct/colors/darker.conf`, which NixOS does not
 have, and an empty file, which cosmic-settings-daemon leaves at every COSMIC login (it resets its Qt export,
 §12.17). Each of Rime's sessions now runs `rime-qt6ct-repair` (`nix/desktops/qt6ct-repair.nix`) before its
@@ -1593,14 +1596,21 @@ compositor:
 - a file byte-identical to either version of `files/system/qt6ct/qt6ct.conf` the repository ever had is moved to
   `qt6ct.conf.pre-rime`, or removed if that name is taken;
 - an empty file is removed;
-- anything else stays: one byte more, a file qt6ct or the user wrote, a symlink.
+- anything else stays: one byte more, a file qt6ct or the user wrote, and anything reached through a symlink (the
+  file, `~/.config/qt6ct`, or the config directory itself), so nothing outside the home's own files is moved or
+  removed.
 
-It runs at every login of Rime's sessions, not once, because COSMIC writes the empty file again. qt6ct copies the
-current default at the next Qt app. Each action is logged (`journalctl -t rime-qt6ct-repair`); it always exits 0, so
-a failure there never keeps a session from starting.
+It is not a one-time migration: it runs at every login of Rime's sessions, by design, because COSMIC writes the empty
+file again at every COSMIC login. So an empty `qt6ct.conf` a user made on purpose is removed at each of those logins,
+with no backup: it cannot be told from COSMIC's. qt6ct copies the current default at the next Qt app. The user is
+told only through the journal (`journalctl -t rime-qt6ct-repair`, one line per action) and the release note. The
+script always exits 0, so a failure there never keeps a session from starting. The matched bytes are pinned by
+sha256: an edit of `files/system/qt6ct/qt6ct.conf` stops evaluation until the new version is added as a third matched
+case or the pin is moved on purpose.
 
-**Existing Plasma users.** §12.17 changes Plasma's defaults under people who already use it. What they get after the update that brings it, measured in a VM with three users who logged in to Plasma
-before it (`checks.desktops-plasma-upgrade`):
+**Existing Plasma users.** §12.17 changes Plasma's defaults under people who already use it. What they get after the
+update that brings it, measured in a VM with three users who logged in to Plasma before it
+(`checks.desktops-plasma-upgrade`):
 
 - Someone who never picked anything gets Rime's look at the next login: Rime's global theme, Breeze Dark, Rime Blue as
   the accent, the Adwaita cursor; Qt apps dark and the portal's `color-scheme` prefer-dark. startplasma rebuilds
@@ -1618,15 +1628,17 @@ before it (`checks.desktops-plasma-upgrade`):
 **Checks.**
 
 - `checks.desktops-qt6ct-repair` (a build, no VM): the script run twice in a scratch home for each case: both shipped
-  versions (the older one checked against its sha256 in git) moved to `.pre-rime`, an empty file removed, an existing
-  backup kept; Rime's file with one line more, a file naming the same palette that qt6ct wrote, a symlink and no file
-  left alone; `XDG_CONFIG_HOME` honoured. Mutant `loose` (any file naming the `/usr/share` palette) fails it.
+  versions (each checked against its pinned sha256) moved to `.pre-rime`, an empty file removed, an existing backup
+  kept; left alone: Rime's file with one line more, a file naming the same palette that qt6ct wrote, a symlinked
+  file, an empty file in a symlinked `qt6ct` directory, a stale copy under a symlinked `~/.config`, and no file;
+  `XDG_CONFIG_HOME` honoured. Each mutant fails it: `loose` (any file naming the `/usr/share` palette), `filelink`,
+  `dirlink` and `cfglink` (each symlink guard removed), `anysize` (any file removed as if empty).
 - `desktops-look-cosmic` now asserts that a Qt app in Hyprland after COSMIC is dark (§12.17 only printed it).
-- `checks.desktops-plasma-upgrade` (VM): three users log in to Plasma's own look (no `/etc/xdg/kdeglobals`); one picks Breeze Light (then the
-  default), one Breeze Classic. A specialisation brings Rime's `kdeglobals` back, the homes kept. Asserted with
+- `checks.desktops-plasma-upgrade` (VM): three users log in to Plasma's own look (no `/etc/xdg/kdeglobals`); one
+  picks Breeze Light (then the default), one Breeze Classic. A specialisation brings Rime's `kdeglobals` back, the homes kept. Asserted with
   kreadconfig6, a Qt 6 app and the portal: the user who picked nothing has Rime's look; Breeze Classic is kept; the
-  Breeze Light user, who gets Breeze Dark (printed with that user's own `[General]` and `[KDE]` groups, not asserted), picks
-  Breeze Light again and keeps it at the next login and after a second update (another specialisation). Each user's
+  Breeze Light user, who gets Breeze Dark (printed with that user's own `[General]` and `[KDE]` groups, not
+  asserted), picks Breeze Light again and keeps it at the next login and after a second update (another specialisation). Each user's
   state before the update is asserted too, so the check proves a change. Mutant `stale` (neither update brings
   `/etc/xdg/kdeglobals`) fails it. It logs in through rime-greet, which remembers the last user and puts the cursor
   in the password field: the check writes `/var/lib/rime-greet/last-user` and types only the password.
