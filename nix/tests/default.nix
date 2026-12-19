@@ -87,7 +87,7 @@
 // import ./vm-harness.nix { inherit pkgs self; }
 # luks-tpm-rebind (rime-luks-tpm-status, rime luks, rime doctor)
 // import ./luks-tpm.nix { inherit pkgs self; }
-# desktops-eval (docs/nixos/desktops.md §8.1)
+# desktops-eval (+ .mutants; docs/nixos/desktops.md §8.1, §12.19)
 // import ./desktops.nix { inherit pkgs self; }
 # desktops-install-{gnome,kde,cosmic} (+ .mutants; docs/nixos/desktops.md §8.1)
 // import ./desktops-install.nix { inherit pkgs self; }
@@ -114,6 +114,9 @@
 # user's own light mode and accent survive a re-login and an update; the keypad types digits at the lock screen;
 # + .mutants; docs/nixos/desktops.md §12.17, §12.18)
 // import ./desktops-look.nix { inherit pkgs self; }
+# desktops-cosmic-logout (VM: ten COSMIC logouts, none lasting 60 s, the length of a hang; .diag, + .mutants;
+# docs/nixos/desktops.md §12.19)
+// import ./desktops-cosmic-logout.nix { inherit pkgs self; }
 # greeter-sessions, greeter-sessions-desktops (VM: the session picker's list, names and logos; + .mutants)
 // import ./greeter-sessions.nix { inherit pkgs self; }
 # greet-lock-edges{,-gnome,-kde,-cosmic} (VM: no light frame round the greeter and the lock; + .mutants), -pin

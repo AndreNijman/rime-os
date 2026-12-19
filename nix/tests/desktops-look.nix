@@ -255,9 +255,9 @@ let
             try:
                 machine.wait_until_fails("pgrep -u rime", timeout=60)
             except Exception:
-                # A session that has not ended a minute after terminate-user fails the check. Seen with Rime's COSMIC
-                # accent theme, since taken out (docs/nixos/desktops.md §12.17, COSMIC's accent): cosmic-settings-daemon
-                # outlived the session until systemd's stop timeout (90 s) killed it. Print what is left and why.
+                # A session that has not ended a minute after terminate-user fails the check. Seen in COSMIC before
+                # Rime patched cosmic-settings-daemon (docs/nixos/desktops.md §12.19): it outlived the session until
+                # systemd's stop timeout (90 s) killed it. Print what is left and why.
                 print("still running 60 s after terminate-user:", machine.succeed(
                     "ps -u rime -o pid=,stat=,wchan:32=,cgroup:60=,comm= || true; loginctl list-sessions || true;"
                     " systemctl list-jobs || true; systemctl status user@$(id -u rime).service --no-pager || true"))
