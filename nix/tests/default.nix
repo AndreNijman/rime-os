@@ -79,6 +79,8 @@
 // import ./kernel-panic.nix { inherit pkgs self; }
 # anticheat-artifacts, anticheat-checker, anticheat-entry (VM) (+ .mutants): the anti-cheat game kernel entry
 // import ./anticheat.nix { inherit pkgs self; }
+# anticheat-update (VM, + .mutants): enable / disable through the published-variant path
+// { anticheat-update = import ./anticheat-update.nix { inherit pkgs self; }; }
 # virtualization
 // { virtualization = import ./virtualization.nix { inherit pkgs self; }; }
 # vendor-verify, vendor-fetch-refuses
