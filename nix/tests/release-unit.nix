@@ -287,6 +287,7 @@ open(os.environ["OUT"], "w").write(s.replace(os.environ["OLD"], os.environ["NEW"
   mutant "a lagging Pages deploy asked for every narinfo each pass" '            if passes and len(todo) > 1:' '            if False:'
   mutant "small paths fetch inside a zstd slot" '            < small_limit' '            < 0'
   mutant "the upstream cache asked every path's size" 'only=pairs)' 'only=None)'
+  mutant "the early delta upload left running past the public check" 'early.join()  # never two' 'None  # never two'
   mutant "a served narinfo asked about again" '            todo = [p for p in todo if p in bad]' '            todo = list(rime)'
   mutant "Pages passes without backoff" '            pause = min(PAGES_RETRY_MAX, pause * 2)' '            pause = PAGES_RETRY_FIRST'
   mutant "Pages queried at Nix's 25 connections" '            got = nix_path_info(todo, store=public, connections=PAGES_CONNECTIONS)' '            got = nix_path_info(todo, store=public)'
@@ -322,11 +323,11 @@ open(os.environ["OUT"], "w").write(s.replace(os.environ["OLD"], os.environ["NEW"
   mutant "a malformed narinfo in merge is a traceback" 'except ValueError as e:
                 raise Refused(f"{art} stage {f}: {e}")' 'except KeyError as e:
                 raise Refused(f"{art} stage {f}: {e}")'
-  mutant "an unreachable delta's error rebinds the entry" "
+  mutant "an unreachable delta's error ends publish" "
         except Refused as err:
-            code = str(err)" "
-        except Refused as e:
-            code = str(e)"
+            return str(err)" "
+        except KeyError as err:
+            return str(err)"
   mutant "the live tag moves before the signature" \
     'got = reg.push(src_dir, PENDING_PREFIX + tag)' 'got = reg.push(src_dir, tag)'
   # nothing to release: unchanged only when every toplevel, component and catalogue entry is what edge offers

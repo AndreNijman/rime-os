@@ -975,6 +975,42 @@ class GitHubAssets(unittest.TestCase):
             r.GitHub("not a repo", "t")
         self.assertEqual(r.http_reachable(f"{self.dl}/o/n/releases/download/2026.11.01/{NAR}"), 404)
 
+    def deltas_dir(self, n=3):
+        d = self.tmp.name
+        os.makedirs(os.path.join(d, "deltas"), exist_ok=True)
+        entries = []
+        for i in range(n):
+            name = "abc"[i] * 52 + ".delta"
+            open(os.path.join(d, "deltas", name), "wb").write(b"delta %d" % i)
+            entries.append({"path": sp(i + 1, f"p{i}"), "name": name})
+        return d, entries
+
+    def test_deltas_uploaded_while_pages_deploys_are_not_sent_again(self):
+        d, entries = self.deltas_dir()
+        early = r.EarlyDeltaUpload(self.gh(), "2026.11.01", d, entries)
+        early.join()
+        self.assertIsNone(early.error)
+        before = len(self.state.data["releases"][0]["assets"])
+        logs = []
+        saved = r.log
+        r.log = logs.append
+        try:
+            out = r.publish_deltas(self.gh(), "2026.11.01", d, entries)
+        finally:
+            r.log = saved
+        self.assertEqual(before, 3)
+        self.assertEqual(len(self.state.data["releases"][0]["assets"]), 3, "an early delta was uploaded twice")
+        self.assertIn("deltas: 3 published (0 uploaded now)", logs)
+        self.assertEqual([e["file"] for e in out], [f"2026.11.01/{e['name']}" for e in entries])
+
+    def test_a_failed_early_upload_is_made_up_by_publish(self):
+        d, entries = self.deltas_dir()
+        early = r.EarlyDeltaUpload(self.gh(token="WRONG"), "2026.11.01", d, entries)
+        early.join()
+        self.assertIsInstance(early.error, r.Refused)  # reported, not raised
+        out = r.publish_deltas(self.gh(), "2026.11.01", d, entries)
+        self.assertEqual(len(out), 3)
+
     def test_a_nar_over_the_asset_limit_is_refused_before_any_upload(self):
         old = r.GH_MAX_ASSET
         r.GH_MAX_ASSET = 4  # "three" is 5 bytes: over the (scaled-down) 2 GiB limit
@@ -3037,6 +3073,64 @@ class SourceAncestry(unittest.TestCase):
             for k, v in saved.items():
                 setattr(r, k, v)
         self.assertEqual(calls, [])
+
+    def test_deltas_upload_during_the_public_check_and_finish_before_publish_deltas(self):
+        """The early upload starts after the fill and before the public check, and is joined before publish_deltas:
+        never two put_assets on the release at once."""
+        calls = []
+        a = self.ns(self.c2, self.c2, os_history=None, shell_history=None, nixpkgs="0" * 40,
+                    repo="localhost:5000/rime", plain_http=True, cosign="cosign", out=os.path.join(self.tmp.name, "o"),
+                    plan=os.path.join(self.tmp.name, "plan.json"), allow_test_variants=False, artifact="art",
+                    cache_pubkey=[KEY], signer=None, release=None, backend="github", bootc_release_id="",
+                    bootc_revision="", bootc_shell="", gh_repo="o/n", gh_api="http://x", gh_uploads="http://x",
+                    gh_download="http://x", gh_max_assets=1000, gh_remote="r", secret_key_file="k", public="https://c",
+                    upstream=None, upstream_key=[], public_wait=0, today="2026.12.16", next_release_id="x")
+        json.dump({"variants": {}}, open(a.plan, "w"))
+
+        class Reg:
+            def __init__(self, *x, **k):
+                pass
+
+            def tag_state(self, tag):
+                return None
+
+        class Early:
+            def __init__(self, gh, release, artifact, entries):
+                calls.append(("early", release, entries))
+
+            def join(self):
+                calls.append("join")
+
+        class Stop(Exception):
+            pass
+
+        def deltas(gh, release, artifact, entries):
+            calls.append(("publish_deltas", entries))
+            raise Stop()
+        names = ("Registry", "load_artifact", "refuse_unpublishable", "refuse_non_redistributable", "refuse_incomplete",
+                 "live_channels", "next_release_id", "gh_fill", "check_public_github", "EarlyDeltaUpload",
+                 "staged_sizes", "bind_deltas", "publish_deltas", "before_push_hook")
+        saved = {k: getattr(r, k) for k in names}
+        r.Registry = Reg
+        r.load_artifact = lambda art: ({"paths": {}}, {"upstream": [], "rime": []})
+        r.refuse_unpublishable = r.refuse_non_redistributable = r.refuse_incomplete = lambda *x: None
+        r.live_channels = lambda reg, a, signers: (None, {}, {})
+        r.next_release_id = lambda *x: "2026.12.16"
+        r.before_push_hook = lambda a: None
+        r.gh_fill = lambda *x, **k: calls.append("fill")
+        r.check_public_github = lambda *x, **k: calls.append("public check") or {"p": 9}
+        r.EarlyDeltaUpload = Early
+        r.staged_sizes = lambda art: {"p": 7}
+        r.bind_deltas = lambda art, clo, prev, sizes, **k: [("bound", sizes)]
+        r.publish_deltas = deltas
+        try:
+            with self.assertRaises(Stop):
+                r.cmd_publish(a)
+        finally:
+            for k, v in saved.items():
+                setattr(r, k, v)
+        self.assertEqual(calls, ["fill", ("early", "2026.12.16", [("bound", {"p": 7})]), "public check", "join",
+                                 ("publish_deltas", [("bound", {"p": 9})])])
 
     def test_a_resumed_release_of_older_source_is_not_offered(self):
         res = PublishResume("test_a_released_pair_is_left_alone")

@@ -319,7 +319,9 @@ this section is now what the code does; each item names the recommendation it cl
    --long=27 --patch-from`; every delta decoded again and compared with the NAR; a path whose delta is over **80 %**
    of its full download is skipped (fetched whole). `publish` binds the table into the signed manifest
    (`delta.files`: path, base, base NarHash/NarSize, file, file sha256/size, window; `delta.delta_size`) and uploads
-   the `.delta` files as release assets beside the NARs. The new Rime-built NARs are read from the merged stage,
+   the `.delta` files as release assets beside the NARs, while the public check waits for Pages to serve the new
+   narinfos (bound against the staged sizes; publish binds again against the public sizes before the manifest, and
+   uploads whatever that early pass did not). The new Rime-built NARs are read from the merged stage,
    not from the store, which on the assemble runner does not hold them (updates-and-release.md §7). Each path
    without a delta has a reason in deltas.json; failures are warned about, and a staged NAR that does not match
    fails the assemble job (same section). On the hosted runner: `--jobs 4` zstd runs at once (the mass rebuild's

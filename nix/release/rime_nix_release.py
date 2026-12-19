@@ -1996,7 +1996,7 @@ def cmd_deltas(a):
     return 0
 
 
-def bind_deltas(artifact, clo, prev, sizes, max_ratio=DELTA_MAX_RATIO):
+def bind_deltas(artifact, clo, prev, sizes, max_ratio=DELTA_MAX_RATIO, say=None):
     """The publish job's check of deltas.json: [entry] that are for THIS closure, against the VERIFIED previous
     manifest, and are the files on disk. Anything else is dropped with a log line (the path is then downloaded
     whole), never a refused release.
@@ -2006,15 +2006,16 @@ def bind_deltas(artifact, clo, prev, sizes, max_ratio=DELTA_MAX_RATIO):
     published while this one was assembling) keep every entry whose base `prev` still holds; the rest are dropped.
     Measured on releases 2026.12.16.3 to .6 (deltas made against .3 and .4, bound to .4 and .5): 630 of 630, and
     71 to 136 of 615 (about 4 of 524 MB of NAR), where the release in between rebuilt the same packages."""
+    say = say or log
     table = os.path.join(artifact, "deltas.json")
     if not os.path.exists(table):
         return []
     d = load_json(table)
     if prev is None:
-        log(f"deltas: made against {d.get('from')}, but the channel offers nothing; publishing without deltas")
+        say(f"deltas: made against {d.get('from')}, but the channel offers nothing; publishing without deltas")
         return []
     if d.get("from") != prev["release"]:
-        log(f"deltas: made against {d.get('from')}, but the channel offers {prev['release']} now (a release "
+        say(f"deltas: made against {d.get('from')}, but the channel offers {prev['release']} now (a release "
             "published meanwhile): each is kept only if its base is still that release's")
     prev_by_path = {e["path"]: e for e in prev["paths"]}
     keep, seen = [], set()
@@ -2048,11 +2049,46 @@ def bind_deltas(artifact, clo, prev, sizes, max_ratio=DELTA_MAX_RATIO):
         except (KeyError, TypeError, ValueError) as x:
             why = f"malformed ({x})"
         if why:
-            log(f"deltas: {p}: dropped: {why}")
+            say(f"deltas: {p}: dropped: {why}")
             continue
         seen.add(p)
         keep.append(e)
     return keep
+
+
+def staged_sizes(artifact):
+    """{path: FileSize} of the staged (Rime-built) paths: what the narinfos publish pushes say, so what the public
+    check reads back for them (it refuses a served narinfo that differs from closure.json)."""
+    _, _, staged = load_stage(artifact)
+    return {p: int(ni["FileSize"]) for p, (_, ni) in staged.items() if ni.get("FileSize")}
+
+
+class EarlyDeltaUpload:
+    """The bound deltas' release assets, uploaded on a thread while the public check waits for Pages to serve the
+    narinfos (6 to 10 minutes after the push in releases 2026.12.19.7 and .8, where the deltas' uploads then took 5
+    and 6 more). Bound against the staged sizes; a delta of an upstream path (no staged size) waits for the
+    authoritative pass. Only a head start: publish_deltas still binds against the PUBLIC sizes and puts every bound
+    delta, and put_assets skips an asset already uploaded at its size, so a failure here costs the time it saved and
+    nothing else. Runs only after gh_fill returned: two put_assets on one release at once could both open a part."""
+
+    def __init__(self, gh, release, artifact, entries):
+        import threading
+        self.error = None
+        self.files = {e["name"]: os.path.join(artifact, "deltas", e["name"]) for e in entries}
+
+        def run():
+            try:
+                if self.files:
+                    _, n = gh.put_assets(release, self.files)
+                    log(f"deltas: {n} uploaded while Pages deploys")
+            except Exception as e:  # reported; the authoritative pass uploads what is missing
+                self.error = e
+                log(f"deltas: the early upload stopped ({e}); publish uploads what is missing after the public check")
+        self.thread = threading.Thread(target=run, name="early-delta-upload", daemon=True)
+        self.thread.start()
+
+    def join(self):
+        self.thread.join()
 
 
 def publish_deltas(gh, release, artifact, entries):
@@ -2061,17 +2097,23 @@ def publish_deltas(gh, release, artifact, entries):
         return []
     files = {e["name"]: os.path.join(artifact, "deltas", e["name"]) for e in entries}
     urls, uploaded = gh.put_assets(release, files)
+
+    def reachable(url):
+        try:
+            return http_reachable(url)
+        # still unreachable after its tries: the path ships without its delta, as on a 404
+        except Refused as err:
+            return str(err)
+    # NAR_URL_CONNECTIONS at once, as the public check asks the NARs' URLs: one at a time, the 450 deltas of release
+    # 2026.12.19.8 were most of the 6 minutes between the public check and the manifest.
+    import concurrent.futures
+    with concurrent.futures.ThreadPoolExecutor(NAR_URL_CONNECTIONS) as pool:
+        codes = dict(zip([urls[e["name"]] for e in entries], pool.map(reachable, [urls[e["name"]] for e in entries])))
     out = []
     for e in entries:
         url = urls[e["name"]]
         tag = url.rsplit("/", 2)[-2]
-        try:
-            code = http_reachable(url)
-        # still unreachable after its tries: the path ships without its delta, as on a 404. Not `as e`: that would
-        # rebind the loop's entry and Python unbinds it after the block, so the log line below raised
-        # UnboundLocalError and ended publish after the NARs were on the cache and before the manifest.
-        except Refused as err:
-            code = str(err)
+        code = codes[url]
         if code != 200:
             log(f"deltas: {url} answered {code}; {e['path']} is published without its delta")
             continue
@@ -2929,8 +2971,13 @@ def cmd_publish(a):
             gh_fill(a.artifact, gh, a.gh_remote, a.secret_key_file, release, w,
                     report=os.path.join(out, "fill.json"), before_push=before_push_hook(a))
         clo, split = load_artifact(a.artifact)
-        sizes = check_public_github(clo, split, a.public, keys, a.upstream, a.upstream_key,
-                                    report=os.path.join(out, "public.json"), wait=a.public_wait)
+        early = EarlyDeltaUpload(gh, release, a.artifact, bind_deltas(
+            a.artifact, clo, prev_manifest, staged_sizes(a.artifact), say=lambda m: None))
+        try:
+            sizes = check_public_github(clo, split, a.public, keys, a.upstream, a.upstream_key,
+                                        report=os.path.join(out, "public.json"), wait=a.public_wait)
+        finally:
+            early.join()  # never two put_assets on the release at once, and never one left running
         upstream = {"url_hint": a.upstream, "keys": a.upstream_key, "paths": set(split["upstream"])}
         deltas = publish_deltas(gh, release, a.artifact, bind_deltas(a.artifact, clo, prev_manifest, sizes))
     else:
