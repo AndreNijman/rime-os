@@ -1531,11 +1531,11 @@ daemon for the check's mutant.
 
 **The check.** `checks.desktops-cosmic-logout` (VM, `nix/tests/desktops-cosmic-logout.nix`): ten logins to COSMIC
 through rime-greet, each session kept 50 s and ended with `terminate-user`, every round waited out and timed. It fails
-if any session takes 60 s or more to end. A hang takes 90 s; a logout that ends took up to 22.5 s locally and 10.1 to
-14.3 s on hosted runners (Nix run 50385083007), so 60 s fails every hang and leaves a slow runner room. The 50 s are
-rime-session-watchdog's: a session shorter than its 45 s grace counts as a failed start, and after three the greeter
-preselected Rime Safe Graphics, which broke the check's own logins at rounds 4, 6 and 10 (measured). `.diag` adds
-strace on the daemon and inotify on the home, printed per round, never asserted.
+if any session takes 60 s or more to end. A hang takes 90 s; a logout that ends took up to 22.5 s locally and 5.8 to
+18.4 s on hosted runners (Nix runs 50385083007 and 50432468891), so 60 s fails every hang and leaves a slow runner
+room. The 50 s are rime-session-watchdog's: a session shorter than its 45 s grace counts as a failed start, and after
+three the greeter preselected Rime Safe Graphics, which broke the check's own logins at rounds 4, 6 and 10
+(measured). `.diag` adds strace on the daemon and inotify on the home, printed per round, never asserted.
 
 | Mutant | What it changes | Result |
 |---|---|---|
