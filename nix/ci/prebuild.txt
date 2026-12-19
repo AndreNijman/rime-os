@@ -36,6 +36,9 @@ NetworkManager-openconnect  checks.x86_64-linux.desktop.nodes.machine.networking
 # they change only with the nixpkgs pin or that source.
 cosmic-initial-setup        checks.x86_64-linux.desktop-lock-cosmic.nodes.machine.environment.systemPackages  cosmic-initial-setup
 cosmic-applet-rime          checks.x86_64-linux.desktop-lock-cosmic.nodes.machine.environment.systemPackages  cosmic-applet-rime
+# COSMIC's themes with Rime's accent (nix/desktops/default.nix, nix/integrations/cosmic passthru.theme): every leg that
+# boots COSMIC (7) would otherwise compile the generator, 45 s on 4 cores of an i7-12700H (2026-12-19).
+rime-cosmic-theme           checks.x86_64-linux.desktop-lock-cosmic.nodes.machine.environment.systemPackages  rime-cosmic-theme
 # cosmic-settings-daemon with Rime's logout patch (nix/desktops/default.nix, docs/nixos/desktops.md §12.19): every leg
 # that boots COSMIC would otherwise compile it, 746 s on 4 cores of a Ryzen laptop (2026-12-19).
 cosmic-settings-daemon      checks.x86_64-linux.desktop-lock-cosmic.nodes.machine.environment.systemPackages  cosmic-settings-daemon

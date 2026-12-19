@@ -29,8 +29,8 @@
 #                       (desktops.md §12.12), with any other desktops on beside them;
 #                     - Rime's look (desktops.md §12.17, nix/desktops/look.nix) only where its desktop is: GNOME's dconf
 #                       defaults (dark, the accent, the cursor), Plasma's kdeglobals (Rime's global theme, Rime Blue)
-#                       and global theme package; none of them in a variant without that desktop, and no COSMIC
-#                       theme package in any variant (COSMIC keeps its own accent);
+#                       and global theme package, COSMIC's Rime-accented theme package; none of them in a variant
+#                       without that desktop;
 #                     - the accent is one colour everywhere: look.nix's (read from the brand palette) equals the
 #                       greeter's Origin mark in the built greeter (rime-ridge-files' shell.qml) and Rime Shell's
 #                       (RimeMark.qml brandAccent, in the rime-shell input this flake is locked to), and Plasma's

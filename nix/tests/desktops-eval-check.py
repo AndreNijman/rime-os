@@ -116,9 +116,7 @@ for name, v in sorted(variants.items()):
         check(v["kdeglobals"] == KDEGLOBALS, f"{name}: kdeglobals names Rime's global theme and Rime Blue ({v['kdeglobals']!r})")
     else:
         check(v["kdeglobals"] is None, f"{name}: no kdeglobals without Plasma ({v['kdeglobals']!r})")
-    # Plasma's global theme with Plasma only. No variant ships a COSMIC theme: COSMIC keeps its own accent
-    # (docs/nixos/desktops.md §12.17, COSMIC logout).
-    want = ["rime-plasma-look"] if "kde" in v["desktops"] else []
+    want = (["rime-plasma-look"] if "kde" in v["desktops"] else []) + (["rime-cosmic-theme"] if "cosmic" in v["desktops"] else [])
     check(sorted(v["lookPackages"]) == sorted(want), f"{name}: the look packages are its desktops' ({v['lookPackages']})")
     if "cosmic" in v["desktops"]:
         texts = v["cosmicBackgrounds"]
