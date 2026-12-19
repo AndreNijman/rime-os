@@ -12,7 +12,7 @@
 #         and systemd-boot's LoaderDevicePartUUID names it. No Secure Boot in this VM, so an entry is startable
 #         whenever the hook can list it.
 #
-# The steps, each with the real verb: `rime install steam` (Gaming on: G, live) -> `rime anticheat enable` (the trust
+# The steps, each with the real verb: `rime install steam` and `rime update` (Gaming on: G, live) -> `rime anticheat enable` (the trust
 # statement first, no key enrolled; the update picks GA; the hook lists the game entry) -> `rime anticheat boot-once`
 # (EFI/rime/boot.env on the ESP) -> rime-boot-good.service with hideMenu off and the ESP mounted nowhere (a valid
 # one-shot kept) -> `rime anticheat disable` (G again; no game entry; the hook clears the one-shot; the certificate
@@ -111,13 +111,17 @@ let
         { config, lib, pkgs, extendModules, ... }:
         let
           ext = ms: (extendModules { modules = ms; }).config.system.build.toplevel;
-          # Rime's boot hook in place of systemd-boot: what every published variant carries. hideMenu off, so
-          # rime-boot-good.service runs the path that only clears a stale one-shot.
-          rimeBoot = {
-            boot.loader.systemd-boot.enable = lib.mkForce false;
-            rime.boot.enable = true;
-            rime.boot.hideMenu = false;
-          };
+          # systemd-boot's installer for this same system: it keeps OVMF starting systemd-boot, which sets
+          # LoaderDevicePartUUID (the hook finds the ESP by it). No shim or GRUB in a test VM.
+          sdboot =
+            (extendModules {
+              modules = [
+                {
+                  rime.boot.enable = lib.mkForce false;
+                  boot.loader.systemd-boot.enable = true;
+                }
+              ];
+            }).config.system.build.installBootLoader;
           gaming = { environment.etc."rime-test-variant".text = "gaming\n"; };
         in
         {
@@ -125,14 +129,28 @@ let
 
           system.build.rimeReleases = {
             A = config.system.build.toplevel;
-            G = ext [ rimeBoot gaming (hookModule mutant) ];
-            GA = ext [ rimeBoot gaming (hookModule mutant) { rime.anticheat.enable = true; } ];
+            G = ext [ gaming (hookModule mutant) ];
+            GA = ext [ gaming (hookModule mutant) { rime.anticheat.enable = true; } ];
           };
 
+          # Rime's boot hook, as every published system has it, with hideMenu off, so rime-boot-good.service runs
+          # the path that only clears a stale one-shot. systemd-boot's installer runs first, at the disk image's
+          # install only (it starts the VM once; nothing restarts it), and its kernel copies are deleted after that
+          # start: the image's 256 MiB ESP holds two game entries above the hook's floor only without them. The
+          # three systems carry the same bootloader paths, so going between them is not a bootloader change.
+          rime.boot.enable = true;
+          rime.boot.hideMenu = false;
+          boot.loader.external.installHook = lib.mkForce (
+            pkgs.writeShellScript "rime-test-install-both" ''
+              if [ ! -e ${config.boot.loader.efi.efiSysMountPoint}/loader/loader.conf ]; then ${sdboot} "$@"; fi
+              # The hook refuses a boot filesystem without GRUB's directory, which a Rime install has.
+              mkdir -p ${config.rime.boot.mountPoint}/grub2
+              exec ${config.system.build.rimeBootHook} "$@"
+            ''
+          );
           virtualisation.useBootLoader = true;
           boot.growPartition = true;
           virtualisation.useEFIBoot = true;
-          boot.loader.systemd-boot.enable = true;
           boot.loader.efi.canTouchEfiVariables = true;
           system.switch.enable = true;
           nix.enable = true;
@@ -215,6 +233,8 @@ let
           client.wait_for_unit("multi-user.target")
           client.wait_for_unit("growpart.service")
           client.succeed("resize2fs /dev/disk/by-label/nixos")
+          print(client.succeed("find /boot -type f | sort; df -B1 /boot"))
+          client.succeed("rm -r /boot/EFI/nixos; find /boot/loader/entries -name 'nixos-*' -delete")
           assert link("/run/current-system") == A
           booted = link("/run/booted-system")
 
@@ -228,8 +248,6 @@ let
               out = client.succeed("rime update --skip-firmware 2>&1")
               print(out)
               assert "up to date" in out, out
-              # The hook refuses a boot filesystem without GRUB's directory (a fresh install has it).
-              client.succeed("mkdir -p /boot/grub2")
 
           with subtest("enable is refused before Gaming is on, and changes nothing"):
               code, out = client.execute("rime anticheat enable 2>&1")
@@ -237,8 +255,12 @@ let
               assert code != 0 and "needs Gaming" in out and "Nothing was changed" in out, out
               assert link("/run/current-system") == A
 
-          with subtest("rime install steam: Gaming on, the release's plain-gaming, live"):
+          with subtest("rime install steam, then rime update: Gaming on, the release's plain-gaming, live"):
+              # Gaming is a system feature: install selects it and `rime update` installs the release's system with it.
               out = client.succeed("rime install steam 2>&1")
+              print(out)
+              assert "sudo rime update" in out, out
+              out = client.succeed("rime update --skip-firmware 2>&1")
               print(out)
               assert link("/run/current-system") == G, f"running {link('/run/current-system')}, not plain-gaming"
               gaming_gen = generation()
@@ -258,7 +280,10 @@ let
               installing = out.find("installing it from the release this machine runs")
               assert 0 <= trust < installing, out
               assert "the anti-cheat game entry is installed" in out, out
-              assert link("/run/current-system") == GA, f"running {link('/run/current-system')}, not the twin"
+              # The twin adds a kernel (its entry's), so the switch may wait for the next start; what the menu
+              # offers is the profile's system either way.
+              assert link(P) == GA, f"the profile is {link(P)}, not the twin"
+              print("twin live:", link("/run/current-system") == GA)
               assert link("/run/booted-system") == booted, "the machine restarted"
               # Nothing asked the firmware to enrol a key: no MokNew request, and no mokutil in the system.
               client.fail("ls /sys/firmware/efi/efivars/ | grep -q '^MokNew-'")
@@ -268,8 +293,12 @@ let
               assert "anti-cheat" in text, "the game entry is not in the menu"
               assert "rime_oneshot" in text, "the menu has no one-shot block"
               print(client.succeed("df -B1 /boot"))
+              # Before the next start too: the helper of the system that start boots answers, and the certificate the
+              # import command names is there.
               out = client.succeed("rime anticheat status 2>&1")
               print(out)
+              assert "not enabled" not in out and "not installed" not in out, out
+              client.succeed("test -s /nix/var/nix/profiles/system/etc/rime/anticheat/ub-kernel-signing.der")
 
           with subtest("rime anticheat boot-once: the next start only, on the ESP systemd-boot named"):
               out = client.succeed("rime anticheat boot-once 2>&1")
@@ -286,7 +315,7 @@ let
           with subtest("rime anticheat disable: plain-gaming again, no game entry, the one-shot cleared"):
               out = client.succeed("rime anticheat disable 2>&1")
               print(out)
-              assert link("/run/current-system") == G, f"running {link('/run/current-system')}, not plain-gaming"
+              assert link(P) == G, f"the profile is {link(P)}, not plain-gaming"
               text = menu_text()
               assert "anti-cheat" not in text and "rime_oneshot" not in text, text
               assert "rime_oneshot=\n" in boot_env(), boot_env()
