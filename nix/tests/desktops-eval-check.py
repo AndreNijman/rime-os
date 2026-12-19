@@ -26,9 +26,9 @@ ACCENT_RGB = ",".join(map(str, look["accentRgb"]))
 
 # One accent: look.nix (the brand palette), the greeter's mark and Rime Shell's mark.
 greeter = re.findall(r'edition === "rime"\s*\?\s*"(#[0-9a-fA-F]{6})"', open(sources["greeter"]).read())
-check(greeter == [ACCENT], f"the greeter's Origin mark is look.nix's accent {ACCENT} ({greeter})")
+check(greeter == [ACCENT], f"the greeter's Drift mark is look.nix's accent {ACCENT} ({greeter})")
 shell = re.findall(r'brandAccent:\s*"(#[0-9a-fA-F]{6})"', open(sources["shell"]).read())
-check([x.lower() for x in shell] == [ACCENT], f"Rime Shell's Origin mark (RimeMark.qml brandAccent) is {ACCENT} ({shell})")
+check([x.lower() for x in shell] == [ACCENT], f"Rime Shell's Drift mark (RimeMark.qml brandAccent) is {ACCENT} ({shell})")
 check(ACCENT_RGB == ",".join(str(int(ACCENT[i:i + 2], 16)) for i in (1, 3, 5)), f"look.nix's accentRgb is {ACCENT} ({ACCENT_RGB})")
 # One cursor: the one Rime's Hyprland session exports.
 session = open(sources["session"]).read()
@@ -40,11 +40,24 @@ GNOME_LOOK = {"color-scheme": look["colorScheme"], "accent-color": look["gnomeAc
 KDEGLOBALS = (f"[General]\nAccentColor={ACCENT_RGB}\naccentColorFromWallpaper=false\n\n"
               "[KDE]\nLookAndFeelPackage=org.rimeos.desktop\n")
 RIME_SESSIONS = {"hyprland", "niri", "rime-labwc", "rime-safe-graphics"}
+APPS_BIN = "/nix/var/nix/profiles/rime-apps/bin"
 plain = variants["plain"]
+# The opt-in anti-cheat entry (docs/nixos/anticheat.md) `requires` gaming: only the two gaming bases get a twin, and
+# none while the catalogue does not offer it.
 # A mutant (desktops.nix) evaluates only the variants it names; the checks on the whole set are left to the real run.
 if not inp.get("subset"):
-    check(len(variants) == 4 * 2 ** len(inp["ids"]),
-          f"{len(variants)} release variants (4 bases x every combination of {len(inp['ids'])} desktops)")
+    plain_sets = {n: v for n, v in variants.items() if "anticheat" not in n.split("-")}
+    twins = sorted(n for n in variants if "anticheat" in n.split("-"))
+    check(len(plain_sets) == 4 * 2 ** len(inp["ids"]),
+          f"{len(plain_sets)} release variants without the anti-cheat entry (4 bases x every combination of "
+          f"{len(inp['ids'])} desktops)")
+    want_twins = 2 * 2 ** len(inp["ids"]) if inp["anticheatOffered"] else 0
+    check(len(twins) == want_twins,
+          f"{len(twins)} anti-cheat twins == {want_twins} (offered: {inp['anticheatOffered']}; the 2 gaming bases x "
+          f"every combination of {len(inp['ids'])} desktops when offered)")
+    check(all("gaming" in n.split("-") and "-".join(p for p in n.split("-") if p != "anticheat") in plain_sets
+              for n in twins),
+          "every anti-cheat variant carries gaming and is the twin of a variant without it")
     check(any(sorted(v["desktops"]) == sorted(inp["ids"]) for v in variants.values()), "a variant carries every desktop")
 for name, v in sorted(variants.items()):
     check(f"-nixos-system-rime-{name}-" in v["toplevel"], f"{name}: evaluates to its own toplevel")
@@ -62,6 +75,26 @@ for name, v in sorted(variants.items()):
     check(not v["setEnvHasElectronHint"], f"{name}: ELECTRON_OZONE_PLATFORM_HINT is not in /etc/set-environment")
     # No desktop's Qt theme reaches another's session (D7): none is global.
     check(not v["setEnvHasQtTheme"], f"{name}: no QT_QPA_PLATFORMTHEME in /etc/set-environment ({v['qtTheme']})")
+    # An app `rime install` puts in the rime-apps profile is found by its bare name in every session, from the login
+    # on and without one after the install (the profile does not exist until the first install; PATH names it anyway).
+    bins = [p + "/bin" for p in v["profiles"]]
+    check(APPS_BIN in bins, f"{name}: the rime-apps profile is in environment.profiles ({v['profiles']})")
+    # Its PATH lines: the profiles' one, and the ones that put ~/.local/bin (localBinInPath) and the wrappers first.
+    login_path = [e for line in v["setEnvPath"] for e in line.split('"')[1].split(":")]
+    check(all(b in login_path for b in bins),
+          f"{name}: /etc/set-environment's PATH (every login shell, so GNOME, Plasma, COSMIC and niri) has every profile")
+    sys_path = v["systemdPath"].strip()
+    check(sys_path.startswith('PATH="') and all(b in sys_path.split('"')[1].split(":") for b in bins),
+          f"{name}: environment.d's PATH (the user manager before a session imports one) has every profile")
+    session_path = v["rimeSessionPath"].split(":")
+    check(session_path == [v["wrapperDir"]] + bins,
+          f"{name}: the PATH Rime's Hyprland and labwc sessions set is the wrappers then every profile, in order "
+          f"({v['rimeSessionPath']})")
+    wrappers = v["sessionWrappers"]
+    check(len(wrappers) >= 4, f"{name}: the session wrappers are read ({[w['name'] for w in wrappers]})")
+    for w in wrappers:
+        check(re.search(r"(^|[\s;])(export\s+)?PATH=", w["text"], re.MULTILINE) is None,
+              f"{name}: session wrapper {w['name']} leaves the login's PATH as it is")
     sessions = set(v["sessions"])
     check(RIME_SESSIONS <= sessions, f"{name}: Rime's sessions are offered ({sorted(sessions)})")
     for s in v["wantSessions"]:
@@ -116,9 +149,7 @@ for name, v in sorted(variants.items()):
         check(v["kdeglobals"] == KDEGLOBALS, f"{name}: kdeglobals names Rime's global theme and Rime Blue ({v['kdeglobals']!r})")
     else:
         check(v["kdeglobals"] is None, f"{name}: no kdeglobals without Plasma ({v['kdeglobals']!r})")
-    # Plasma's global theme with Plasma only. No variant ships a COSMIC theme: COSMIC keeps its own accent
-    # (docs/nixos/desktops.md §12.17, COSMIC logout).
-    want = ["rime-plasma-look"] if "kde" in v["desktops"] else []
+    want = (["rime-plasma-look"] if "kde" in v["desktops"] else []) + (["rime-cosmic-theme"] if "cosmic" in v["desktops"] else [])
     check(sorted(v["lookPackages"]) == sorted(want), f"{name}: the look packages are its desktops' ({v['lookPackages']})")
     if "cosmic" in v["desktops"]:
         texts = v["cosmicBackgrounds"]

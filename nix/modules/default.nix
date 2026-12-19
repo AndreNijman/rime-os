@@ -29,6 +29,7 @@
     ./avahi-resolvconf.nix
     ./gnome-keyring-client-race.nix
     ./crash.nix
+    ./anticheat.nix
   ];
 
   nixpkgs.overlays = [ overlay ];

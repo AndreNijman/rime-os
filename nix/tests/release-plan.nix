@@ -46,13 +46,18 @@ let
     let rest = powerset (lib.tail xs); in rest ++ map (s: [ (lib.head xs) ] ++ s) rest;
   # Every one (desktops.md D3, superseded 2026-12-14: any combination of desktops). `groups` names the desktops.
   groups = lib.mapAttrs (_: f: f.group or null) catalogue.features;
-  expectedVariants = map (s: lib.concatStringsSep "-" ([ "plain" ] ++ lib.sort (a: b: a < b) s)) (powerset offered);
+  # A feature's `requires` (anticheat needs gaming): the release builds no set that lacks one.
+  requires = lib.mapAttrs (_: f: f.requires or [ ]) catalogue.features;
+  complete = s: lib.all (f: lib.all (r: lib.elem r s) requires.${f}) s;
+  expectedVariants = map (s: lib.concatStringsSep "-" ([ "plain" ] ++ lib.sort (a: b: a < b) s))
+    (lib.filter complete (powerset offered));
   desktopIds = lib.attrNames (import ../desktops);
 
   # withSystem: one configuration in memory at a time (variants.nix); deepSeq leaves nothing of it in the result.
   carried = lib.mapAttrs (_: v: v.withSystem (s: let c = s.config; r = {
     gaming = c.rime.gaming.enable;
     virtualization = c.rime.virtualization.enable;
+    anticheat = c.rime.anticheat.enable;
   } // lib.genAttrs desktopIds (d: c.rime.desktops.${d}.enable) // {
     # A published system carries no account with a password in its configuration (rime-vm's rime/rime test
     # account is why rime-vm was never publishable).
@@ -62,14 +67,24 @@ let
 
   plainEtc = release.variants.plain.system.config.environment.etc;
 
+  # The release with the anti-cheat entry switched off (`offered = false`, the one-line switch-off), read for its
+  # variant names only (no system is evaluated).
+  withoutAnticheat = catalogue // {
+    features = catalogue.features // { anticheat = catalogue.features.anticheat // { offered = false; }; };
+  };
+  namesWithoutAnticheat = lib.attrNames (import ../release/variants.nix { inherit self lib; catalogue = withoutAnticheat; });
+
   input = pkgs.writeText "release-plan-input.json" (builtins.toJSON {
-    inherit offered expectedVariants carried redist groups;
+    inherit offered expectedVariants carried redist groups requires namesWithoutAnticheat;
+    anticheatOffered = catalogue.features.anticheat.offered;
     # nix-release.yml's matrix is this list (the flake's legacyPackages.x86_64-linux.rime-release.names).
     matrixNames = release.matrix.names;
     entries = catalogue.entries;
     floors = {
       inherit (floors) ratioPermille reserve home espBytes gptBytes GB published publishedPartition;
-      measured = lib.mapAttrs (_: m: { inherit (m) unpacked onDisk; }) (floors.measured // floors.desktopMeasured);
+      measured = lib.mapAttrs (_: m: { inherit (m) unpacked onDisk; })
+        (floors.measured // floors.desktopMeasured // floors.anticheatMeasured);
+      inherit (floors) anticheatDelta;
       base = lib.mapAttrs (_: m: { inherit (m) unpacked onDisk; }) floors.measured;
       inherit (floors) desktopDeltas;
       computed = lib.mapAttrs (_: f: { inherit (f) storeBytes diskGB partitionGB; }) floors.floors;

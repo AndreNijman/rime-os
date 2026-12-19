@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import sys
 import tempfile
 import time
@@ -136,6 +137,17 @@ class Fixture:
             self.set_current(n)
         return top
 
+    def variant(self, top, name, title="game kernel, anti-cheat", kernel=b"K-ac", initrd=b"I-ac", mark=True):
+        """A specialisation <top>/specialisation/<name>, with the rime-boot-entry mark (its title) unless mark=False."""
+        n = f"{os.path.basename(top)}-{name}"
+        vt = self.toplevel(n, kernel=kernel, initrd=initrd, params=("console=ttyS0", "lockdown=integrity"))
+        if mark:
+            with open(os.path.join(vt, "rime-boot-entry"), "w") as fh:
+                fh.write(title + "\n")
+        os.makedirs(os.path.join(top, "specialisation"), exist_ok=True)
+        os.symlink(vt, os.path.join(top, "specialisation", name))
+        return vt
+
     def set_current(self, n):
         p = os.path.join(self.profiles, "system")
         if os.path.lexists(p):
@@ -197,6 +209,189 @@ class Fixture:
         self.windows = "menuentry 'Windows' --id rime-windows {\n  chainloader /EFI/Microsoft/Boot/bootmgfw.efi\n}\n"
         with open(os.path.join(self.boot, "grub2", "custom.cfg"), "w") as f:
             f.write(self.windows)
+
+
+# A machine that has not opted in to any boot-entry specialisation must get exactly the menu and loader files main's
+# hook wrote before the anti-cheat entry existed (docs/nixos/anticheat.md: "byte for byte"). Each scenario runs on a
+# fresh Fixture; every file the hook writes under the boot filesystem is read with the fixture's temporary root
+# replaced by "ROOT" and hashed. An entry's title carries its generation link's mtime in local time, so every link is
+# dated PARITY_TIME and the runs use TZ=UTC.
+PARITY_TIME = 1766102400  # 2025-12-19 00:00 UTC
+
+
+def _parity_run(f, *args):
+    for n in os.listdir(f.profiles):
+        os.utime(os.path.join(f.profiles, n), (PARITY_TIME, PARITY_TIME), follow_symlinks=False)
+    return f.run(*args)
+
+
+def _parity_plain(f):
+    return _parity_run(f, "install", f.generation(1))
+
+
+def _parity_unmarked_specialisation(f):
+    t1 = f.generation(1)
+    f.variant(t1, "changed", mark=False)
+    return _parity_run(f, "install", t1)
+
+
+def _parity_two_generations(f):
+    f.generation(1, current=False)
+    return _parity_run(f, "install", f.generation(2))
+
+
+def _parity_custom_cfg(f):
+    f.make_ostree_boot()
+    f.cfg["grubPath"] = "/boot"
+    f.generation(1, kernel=b"K1")
+    f.generation(2, kernel=b"K2")
+    f.set_current(2)
+    return _parity_run(f, "install")
+
+
+def _parity_luks_params(f):
+    # A LUKS machine's host.toml kernel parameters (the installer writes rd.luks.uuid and the console keymap).
+    f.host_toml('[boot]\nkernel_params = ["rd.luks.uuid=0b1c", "rd.vconsole.keymap=gb"]\n')
+    return _parity_run(f, "install", f.generation(1))
+
+
+def _parity_mok_cert(f):
+    # The Rime MOK certificate placed on the ESP, with the "Enrol the Rime OS Secure Boot key" block.
+    cert = os.path.join(f.root, "rime-mok.der")
+    with open(cert, "wb") as fh:
+        fh.write(FAKE_DER)
+    f.cfg["mokCert"] = cert
+    mm = os.path.join(f.boot, "EFI", "fedora", "mmx64.efi")
+    os.makedirs(os.path.dirname(mm), exist_ok=True)
+    with open(mm, "wb") as fh:
+        fh.write(b"MZ mokmanager")
+    return _parity_run(f, "install", f.generation(1))
+
+
+def _parity_microcode(f):
+    # Early microcode as separate initrd lines (org.rimeos.microcode.v1), two generations sharing it.
+    uc = {"intel": b"INTEL-UCODE", "amd": b"AMD-UCODE"}
+    f.generation(1, current=False, kernel=b"K1", initrd=b"I1", ucode=uc)
+    return _parity_run(f, "install", f.generation(2, kernel=b"K2", initrd=b"I2", ucode=uc))
+
+
+PARITY_SCENARIOS = {
+    "plain": _parity_plain,
+    "unmarked-specialisation": _parity_unmarked_specialisation,
+    "two-generations": _parity_two_generations,
+    "custom-cfg": _parity_custom_cfg,
+    "luks-params": _parity_luks_params,
+    "mok-cert": _parity_mok_cert,
+    "microcode": _parity_microcode,
+}
+
+
+def written_files(f):
+    """{path under the boot filesystem: sha256} of the menu and loader files, with the fixture root normalised."""
+    out = {}
+    for d, _, names in os.walk(f.boot):
+        for n in names:
+            if n.endswith((".conf", ".cfg", ".env", ".der")):
+                p = os.path.join(d, n)
+                out[os.path.relpath(p, f.boot)] = hashlib.sha256(
+                    slurp(p).replace(f.root.encode(), b"ROOT")).hexdigest()
+    return out
+
+
+# What main's nix/pkgs/rime-boot/rime-boot.py (as of d28c08d60) writes for each scenario, generated
+# by running that hook on these fixtures. A change to an opted-out machine's menu has to change this table on purpose.
+MAIN_WRITES = {
+    "plain": {
+        "grub2/custom.cfg":
+            "e832a32038622553eedc1056a12bbad76687baf9b266310c9e49ae23ab57b186",
+        "grub2/rime-nixos.cfg":
+            "003dbaa5e364025ba0a0bf047b5aeba272c0704dd8c89433d299650e39efac31",
+        "loader/entries/rime-generation-1.conf":
+            "ec78a099a5873686883b7d94784c6aeaa26e3f650e8fb54d9a70e284848421b2",
+    },
+    "unmarked-specialisation": {
+        "grub2/custom.cfg":
+            "e832a32038622553eedc1056a12bbad76687baf9b266310c9e49ae23ab57b186",
+        "grub2/rime-nixos.cfg":
+            "003dbaa5e364025ba0a0bf047b5aeba272c0704dd8c89433d299650e39efac31",
+        "loader/entries/rime-generation-1.conf":
+            "ec78a099a5873686883b7d94784c6aeaa26e3f650e8fb54d9a70e284848421b2",
+    },
+    "two-generations": {
+        "grub2/custom.cfg":
+            "e832a32038622553eedc1056a12bbad76687baf9b266310c9e49ae23ab57b186",
+        "grub2/rime-nixos.cfg":
+            "fea801da4796b630ff8259019d209959a47053cf2cad44f862c35f9a6b8955c9",
+        "loader/entries/rime-generation-1.conf":
+            "ec78a099a5873686883b7d94784c6aeaa26e3f650e8fb54d9a70e284848421b2",
+        "loader/entries/rime-generation-2.conf":
+            "727c0f71cacee7d80d9897a81f53c009cb55cbec6ac13493fa4f2870d0f2b6e7",
+    },
+    "custom-cfg": {
+        "grub2/custom.cfg":
+            "07caf43983d60fdd81099e16e762f32b9623a3f77fc354e53a802e20329f14e8",
+        "grub2/rime-nixos.cfg":
+            "f21e4284ae6348ddaf72ff3c7b2fcaef6f9f6dae872a1d5e08801ed19ab0f9d2",
+        "loader.1/entries/ostree-1.conf":
+            "08bd4807a3b28d75ad4d9fb3db7dbcc1918c3414418335371c64ecb1d4c7e3f7",
+    },
+    "luks-params": {
+        "grub2/custom.cfg":
+            "e832a32038622553eedc1056a12bbad76687baf9b266310c9e49ae23ab57b186",
+        "grub2/rime-nixos.cfg":
+            "003dbaa5e364025ba0a0bf047b5aeba272c0704dd8c89433d299650e39efac31",
+        "loader/entries/rime-generation-1.conf":
+            "8b423b5c435d9cdd0afd9667228b4cce55bb67d792b00c513334871d18481a7d",
+    },
+    "mok-cert": {
+        "EFI/rime/rime-mok.der":
+            "30418c478829cc005f22f1de5d8d6529292c4319b2e38118e944bd0fd3b1059f",
+        "grub2/custom.cfg":
+            "cf422431d24fb7894c773c2bdfb37868b5a6c14a0447a0708e3c35c409e21a0d",
+        "grub2/rime-nixos.cfg":
+            "003dbaa5e364025ba0a0bf047b5aeba272c0704dd8c89433d299650e39efac31",
+        "loader/entries/rime-generation-1.conf":
+            "ec78a099a5873686883b7d94784c6aeaa26e3f650e8fb54d9a70e284848421b2",
+    },
+    "microcode": {
+        "grub2/custom.cfg":
+            "e832a32038622553eedc1056a12bbad76687baf9b266310c9e49ae23ab57b186",
+        "grub2/rime-nixos.cfg":
+            "fea801da4796b630ff8259019d209959a47053cf2cad44f862c35f9a6b8955c9",
+        "loader/entries/rime-generation-1.conf":
+            "97ed9c1d6d4d231e2d614bff38c2951cc2e805b558567dc1b308336a5fadff6e",
+        "loader/entries/rime-generation-2.conf":
+            "eabe53b6398fef237cfb1357bc1bda0a1c9abc9341d0821b72ee800d92239f97",
+    },
+}
+
+
+def parity_tz():
+    """Run in UTC (the entry titles' dates); returns the undo."""
+    old = os.environ.get("TZ")
+    os.environ["TZ"] = "UTC"
+    time.tzset()
+
+    def undo():
+        if old is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = old
+        time.tzset()
+    return undo
+
+
+class MainParityTest(unittest.TestCase):
+    def test_an_opted_out_machine_gets_mains_menu_and_loader_files_byte_for_byte(self):
+        self.addCleanup(parity_tz())
+        for name, scenario in PARITY_SCENARIOS.items():
+            with self.subTest(name):
+                f = Fixture(self)
+                try:
+                    self.assertEqual(scenario(f), 0, f.stderr)
+                    self.assertEqual(written_files(f), MAIN_WRITES[name])
+                finally:
+                    f.cleanup()
 
 
 class HookTest(unittest.TestCase):
@@ -754,6 +949,458 @@ BOOTC_AWK = r'''
 # sha256 of `rime-secureboot-key block` at rime-os 5861e11f (PR #147): the block text, byte for byte.
 BOOTC_BLOCK_SHA256 = "383086ae74dbd3f849058a976e3f865476c03cd5f3af02c65835fb2cce587f89"
 FAKE_DER = b"\x30\x82\x01\x0a" + bytes(range(256))  # DER SEQUENCE header; the hook only checks the first byte
+MAIN_HIDE_BLOCK_SHA256 = "ac75414b253556f9f089ac46a4fa035368855ea78e140c7407a2a805330e1c78"
+
+
+def esl(*certs):
+    """An EFI_SIGNATURE_LIST of X.509 certificates (one list per certificate), as MokListRT and db hold them."""
+    out = b""
+    for c in certs:
+        sig = bytes(16) + c  # owner GUID, then the DER
+        out += bytes.fromhex("a159c0a5e494a74a87b5ab155c2bf072") + struct.pack("<III", 28 + len(sig), 0, len(sig)) + sig
+    return out
+
+
+UB_DER = b"\x30\x82\x00\x10" + b"universal blue c"  # stands in for the vendor certificate
+OTHER_DER = b"\x30\x82\x00\x10" + b"someone else's c"
+
+
+class SpecialisationTest(unittest.TestCase):
+    """Specialisations that ask for an entry (<toplevel>/rime-boot-entry: the anti-cheat game kernel) are listed for
+    the current and the booted generation only, and `rime-boot oneshot` picks one for the next start only."""
+
+    def setUp(self):
+        self.f = Fixture(self)
+        self.addCleanup(self.f.cleanup)
+
+    def test_listed_for_the_current_generation_only(self):
+        f = self.f
+        t1 = f.generation(1, kernel=b"K1", initrd=b"I1")
+        f.variant(t1, "anticheat", kernel=b"K1-ac", initrd=b"I1-ac")
+        t2 = f.generation(2, kernel=b"K2", initrd=b"I2")
+        v2 = f.variant(t2, "anticheat", kernel=b"K2-ac", initrd=b"I2-ac")
+        self.assertEqual(f.run("install", t2), 0, f.stderr)
+        self.assertEqual(f.entries(), ["rime-generation-1.conf", "rime-generation-2-anticheat.conf",
+                                       "rime-generation-2.conf"])
+        e = f.read("loader/entries/rime-generation-2-anticheat.conf")
+        self.assertRegex(e, r"^title Rime \(generation 2, game kernel, anti-cheat, \d{4}-\d\d-\d\d \d\d:\d\d\)\n")
+        self.assertIn(f"options init={v2}/init console=ttyS0 lockdown=integrity\n", e)
+        kernel = os.path.basename(re.search(r"^linux (\S+)$", e, re.M).group(1))
+        self.assertEqual(slurp(os.path.join(f.boot, "rime", "nixos", kernel)), b"K2-ac")
+        menu = f.read("grub2/rime-nixos.cfg")
+        self.assertIn("set default=rime-generation-2\n", menu)  # the default entry is never the specialisation
+        # Generation 1's specialisation costs no ESP space.
+        self.assertNotIn(b"K1-ac", [slurp(os.path.join(f.boot, "rime", "nixos", n)) for n in f.nixos_files()])
+
+    def test_left_out_before_any_generation_when_space_is_short(self):
+        f = self.f
+        f.cfg["reserveMiB"] = 1
+        f.generation(1, kernel=bytes([1]) * MiB, initrd=bytes([101]) * MiB)
+        t2 = f.generation(2, kernel=bytes([2]) * MiB, initrd=bytes([102]) * MiB)
+        f.variant(t2, "anticheat", kernel=bytes([3]) * MiB, initrd=bytes([103]) * MiB)
+        f.virtual_capacity(1 + 4.5)  # the floor + two generations' files, not three
+        self.assertEqual(f.run("install"), 0, f.stderr)
+        self.assertEqual(f.entries(), ["rime-generation-1.conf", "rime-generation-2.conf"])
+        self.assertIn("generation 2 (anticheat) left out of the menu", f.stderr)
+        self.assertNotIn("rime_boot_next", f.read("grub2/rime-nixos.cfg"))
+
+    def test_a_specialisation_without_the_mark_is_not_listed(self):
+        f = self.f
+        t1 = f.generation(1)
+        f.variant(t1, "changed", mark=False)
+        self.assertEqual(f.run("install", t1), 0, f.stderr)
+        self.assertEqual(f.entries(), ["rime-generation-1.conf"])
+        self.assertNotIn("rime_oneshot", f.read("grub2/rime-nixos.cfg"))
+
+    def test_the_booted_specialisations_generation_stays_listed_with_it(self):
+        f = self.f
+        f.cfg["configurationLimit"] = 1
+        t1 = f.generation(1, kernel=b"K1", initrd=b"I1")
+        v1 = f.variant(t1, "anticheat", kernel=b"K1-ac", initrd=b"I1-ac")
+        os.symlink(v1, f.cfg["bootedSystem"])  # this start runs generation 1's game kernel
+        t2 = f.generation(2, kernel=b"K2", initrd=b"I2")
+        f.variant(t2, "anticheat", kernel=b"K2-ac", initrd=b"I2-ac")
+        self.assertEqual(f.run("install", t2), 0, f.stderr)
+        self.assertEqual(f.entries(), ["rime-generation-1-anticheat.conf", "rime-generation-1.conf",
+                                       "rime-generation-2-anticheat.conf", "rime-generation-2.conf"])
+
+    def test_custom_cfg_lists_it_after_its_generation(self):
+        f = self.f
+        f.make_ostree_boot()
+        t1 = f.generation(1)
+        t2 = f.generation(2, kernel=b"K2", initrd=b"I2")
+        f.variant(t2, "anticheat")
+        self.assertEqual(f.run("install", t2), 0, f.stderr)
+        menu = f.read("grub2/rime-nixos.cfg")
+        ids = re.findall(r"^menuentry '[^']*' --id (\S+) \{", menu, re.M)
+        self.assertEqual(ids, ["rime-generation-2", "rime-generation-2-anticheat", "rime-generation-1"])
+        self.assertIn("menuentry 'Rime (generation 2, game kernel, anti-cheat, ", menu)
+        self.assertEqual(f.run("check"), 0, f.stdout + f.stderr)
+        self.assertEqual(json.loads(f.stdout)["default_generation"], 2)
+
+    def test_oneshot_block_clears_before_it_honours_and_names_only_listed_entries(self):
+        f = self.f
+        t1 = f.generation(1)
+        f.variant(t1, "anticheat")
+        self.assertEqual(f.run("install", t1), 0, f.stderr)
+        menu = f.read("grub2/rime-nixos.cfg")
+        blk = menu[menu.index("set default=rime-generation-1\n"):]
+        self.assertIn("load_env --file ${rime_boot_esp}/EFI/rime/boot.env rime_oneshot", blk)
+        save = blk.index("if save_env --file ${rime_boot_esp}/EFI/rime/boot.env rime_oneshot; then")
+        cleared = blk.index("      set rime_oneshot=\n")
+        honour = blk.index('if [ "${rime_boot_next}" = "anticheat" ]; then\n          set default=rime-generation-1-anticheat\n'
+                           '          set fallback=rime-generation-1\n')
+        self.assertLess(cleared, save)
+        self.assertLess(save, honour)
+        # One ESP search and one load_env for the one-shot and the hidden menu together (each GRUB command is
+        # measured into PCR 8), and the hide test is still there.
+        self.assertEqual(blk.count("regexp --set=1:rime_boot_esp"), 2, blk)  # $cmdpath, then $fw_path
+        self.assertEqual(blk.count("load_env "), 1, blk)
+        self.assertIn("load_env --file ${rime_boot_esp}/EFI/rime/boot.env rime_oneshot rime_boot_ok\n", blk)
+        self.assertIn(HOOK.HIDE_TEST, blk)
+        self.assertNotIn('set default="${', blk)  # never a value read from the file
+        self.assertEqual(blk.count("if "), blk.count("fi\n"))
+
+    def test_a_menu_without_an_entry_carries_the_hide_block_alone_as_before(self):
+        # A machine that has not opted in: no one-shot block, and the hide block byte for byte as main wrote it
+        # (sha256 of main's HIDE_BLOCK at the merge base, c34748b9d).
+        f = self.f
+        t1 = f.generation(1)
+        f.variant(t1, "changed", mark=False)
+        self.assertEqual(f.run("install", t1), 0, f.stderr)
+        menu = f.read("grub2/rime-nixos.cfg")
+        self.assertTrue(menu.endswith("set default=rime-generation-1\n" + HOOK.HIDE_BLOCK), menu)
+        self.assertEqual(hashlib.sha256(HOOK.HIDE_BLOCK.encode()).hexdigest(), MAIN_HIDE_BLOCK_SHA256)
+        self.assertNotIn("rime_oneshot", menu)
+        self.assertNotIn("fallback", menu)
+
+    def test_unsafe_title_is_refused_by_name(self):
+        f = self.f
+        t1 = f.generation(1)
+        f.variant(t1, "anticheat", title="game'; reboot; '")
+        self.assertEqual(f.run("install", t1), HOOK.EXIT_REFUSED)
+        self.assertIn("specialisation 'anticheat'", f.stderr)
+        self.assertEqual(f.entries(), [])
+
+
+class OneshotTest(unittest.TestCase):
+    UUID = "1c417de2-5766-455f-9318-198610885424"
+    BOOT = "0b6f1c9e-4d2a-4b8e-9f3c-2a7d5e1b8c40"   # this start's boot id (cfg bootId)
+
+    def setUp(self):
+        self.f = Fixture(self)
+        self.addCleanup(self.f.cleanup)
+        f = self.f
+        t1 = f.generation(1)
+        f.variant(t1, "anticheat")
+        self.esp = os.path.join(f.root, "esp")
+        os.makedirs(os.path.join(self.esp, "EFI", "fedora"))
+        dev = os.path.join(f.root, "dev-nvme0n1p1")
+        open(dev, "wb").close()
+        devdir = os.path.join(f.root, "by-partuuid")
+        os.makedirs(devdir)
+        os.symlink(dev, os.path.join(devdir, self.UUID))
+        efivars = os.path.join(f.root, "efivars")
+        os.makedirs(efivars)
+        with open(os.path.join(efivars, f"LoaderDevicePartUUID-{HOOK.LOADER_GUID}"), "wb") as fh:
+            fh.write(b"\x06\x00\x00\x00" + (self.UUID.upper() + "\0").encode("utf-16-le"))
+        mi = os.path.join(f.root, "mountinfo")
+        with open(mi, "w") as fh:
+            fh.write(f"24 1 0:22 / / rw - btrfs /dev/vda3 rw\n40 24 0:40 / {self.esp} rw,relatime - vfat {dev} rw\n")
+        self.boot_id = os.path.join(f.root, "boot_id")
+        self.new_start(self.BOOT)
+        f.cfg.update(efivars=efivars, devDir=devdir, mountinfo=mi, espMountDir=os.path.join(f.root, "run-esp"),
+                     hideMenu=True, bootId=self.boot_id)
+        self.env = os.path.join(self.esp, "EFI", "rime", "boot.env")
+        self.ONE = {"rime_oneshot": "anticheat", "rime_oneshot_boot": self.BOOT}
+        self.assertEqual(f.run("install"), 0, f.stderr)  # the menu `oneshot` checks the entry against
+
+    def new_start(self, boot_id):
+        with open(self.boot_id, "w") as fh:
+            fh.write(boot_id + "\n")
+
+    def test_refuses_an_entry_the_written_menu_left_out(self):
+        # The toplevel still has the specialisation, but the menu GRUB reads has no one-shot line for it (left out
+        # for space): writing the variable would make the next start the default entry, silently.
+        f = self.f
+        menu = os.path.join(f.boot, "grub2", "rime-nixos.cfg")
+        text = slurp(menu, "r")
+        line = HOOK.oneshot_line(1, "anticheat") + "        fi\n"
+        self.assertIn(line, text)
+        with open(menu, "w") as fh:
+            fh.write(text.replace(line, ""))
+        self.assertEqual(f.run("oneshot", "anticheat"), HOOK.EXIT_REFUSED)
+        self.assertIn("the boot menu does not list generation 1's 'anticheat' entry", f.stderr)
+        self.assertFalse(os.path.exists(self.env))
+
+    def test_sets_and_clears_keeping_the_other_variables(self):
+        f = self.f
+        self.assertEqual(f.run("mark-good"), 0, f.stderr)
+        self.assertEqual(f.run("oneshot", "anticheat"), 0, f.stderr)
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), {"rime_boot_ok": "1", **self.ONE})
+        self.assertEqual(f.run("oneshot", "--clear"), 0, f.stderr)
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), {"rime_boot_ok": "1", **self.ONE, "rime_oneshot": ""})
+
+    def test_refuses_an_entry_the_menu_does_not_list_and_writes_nothing(self):
+        f = self.f
+        self.assertEqual(f.run("oneshot", "nosuch"), HOOK.EXIT_REFUSED)
+        self.assertIn("has no boot entry 'nosuch' (it has: anticheat)", f.stderr)
+        self.assertFalse(os.path.exists(self.env))
+
+    def test_refuses_without_the_loaders_partition(self):
+        f = self.f
+        os.unlink(os.path.join(f.cfg["efivars"], f"LoaderDevicePartUUID-{HOOK.LOADER_GUID}"))
+        self.assertEqual(f.run("oneshot", "anticheat"), HOOK.EXIT_REFUSED)
+        self.assertIn("LoaderDevicePartUUID", f.stderr)
+        self.assertFalse(os.path.exists(self.env))
+
+    def test_never_writes_a_windows_esp(self):
+        f = self.f
+        os.makedirs(os.path.join(self.esp, "EFI", "Microsoft", "Boot"))
+        open(os.path.join(self.esp, "EFI", "Microsoft", "Boot", "bootmgfw.efi"), "wb").close()
+        self.assertEqual(f.run("oneshot", "anticheat"), HOOK.EXIT_REFUSED)
+        self.assertFalse(os.path.exists(self.env))
+
+    # ── an entry that cannot start is not offered (rime-boot-entry-keys) ──
+
+    def efivar(self, name, guid, data):
+        with open(os.path.join(self.f.cfg["efivars"], f"{name}-{guid}"), "wb") as fh:
+            fh.write(b"\x07\x00\x00\x00" + data)
+
+    def needs_key(self):
+        t1 = os.path.realpath(os.path.join(self.f.cfg["profileDir"], "system-1-link"))
+        v = os.path.realpath(os.path.join(t1, "specialisation", "anticheat"))
+        with open(os.path.join(v, HOOK.VARIANT_KEYS), "w") as fh:
+            fh.write(f"x509-sha256 {hashlib.sha256(UB_DER).hexdigest()}\n")
+
+    def secure_boot(self, on=True):
+        self.efivar("SecureBoot", HOOK.EFI_GLOBAL, b"\x01" if on else b"\x00")
+        self.efivar("SetupMode", HOOK.EFI_GLOBAL, b"\x00")
+
+    def listed(self):
+        return "rime-generation-1-anticheat.conf" in self.f.entries()
+
+    def test_an_entry_shim_would_refuse_is_left_out_under_secure_boot(self):
+        f = self.f
+        self.needs_key()
+        self.secure_boot()
+        mok = os.path.join(f.root, "mok-variables")
+        os.makedirs(mok)
+        f.cfg["mokVariables"] = mok
+        with open(os.path.join(mok, "MokListRT"), "wb") as fh:
+            fh.write(esl(OTHER_DER))
+        self.assertEqual(f.run("install"), 0, f.stderr)
+        self.assertFalse(self.listed())
+        self.assertIn("'anticheat' left out of the menu: Secure Boot is on and the certificate", f.stderr)
+        self.assertNotIn("rime_oneshot", f.read("grub2/rime-nixos.cfg"))
+        self.assertEqual(f.run("oneshot", "anticheat"), HOOK.EXIT_REFUSED)
+        self.assertIn("'anticheat' entry cannot start: Secure Boot is on", f.stderr)
+        self.assertFalse(os.path.exists(self.env))
+        # Enrolled in the MOK list: listed.
+        with open(os.path.join(mok, "MokListRT"), "wb") as fh:
+            fh.write(esl(OTHER_DER, UB_DER))
+        self.assertEqual(f.run("install"), 0, f.stderr)
+        self.assertTrue(self.listed())
+
+    def test_the_key_in_db_counts_and_secure_boot_off_needs_none(self):
+        f = self.f
+        self.needs_key()
+        f.cfg["mokVariables"] = os.path.join(f.root, "none")
+        self.secure_boot()
+        self.assertEqual(f.run("install"), 0, f.stderr)
+        self.assertFalse(self.listed())  # neither list readable: it cannot be shown to start
+        self.assertIn("neither the MOK list nor db can be read", f.stderr)
+        self.efivar("db", HOOK.DB_GUID, esl(UB_DER))
+        self.assertEqual(f.run("install"), 0, f.stderr)
+        self.assertTrue(self.listed())
+        os.unlink(os.path.join(f.cfg["efivars"], f"db-{HOOK.DB_GUID}"))
+        self.secure_boot(on=False)
+        self.assertEqual(f.run("install"), 0, f.stderr)
+        self.assertTrue(self.listed())
+
+    # ── a one-shot the written menu cannot honour is cleared ──
+
+    def test_install_clears_a_one_shot_whose_entry_it_left_out(self):
+        # boot-once, then (before the restart) the entry is left out: here Secure Boot cannot start it. The
+        # variable must not wait for a later menu that lists the entry again.
+        f = self.f
+        self.assertEqual(f.run("oneshot", "anticheat"), 0, f.stderr)
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env))["rime_oneshot"], "anticheat")
+        self.needs_key()
+        self.secure_boot()
+        f.cfg["mokVariables"] = os.path.join(f.root, "none")
+        self.efivar("db", HOOK.DB_GUID, esl(OTHER_DER))
+        self.assertEqual(f.run("install"), 0, f.stderr)
+        self.assertFalse(self.listed())
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env))["rime_oneshot"], "")
+        self.assertIn("cleared the pending one-shot start of 'anticheat'", f.stderr)
+        # ... and a later menu that lists it again does not start it.
+        self.efivar("db", HOOK.DB_GUID, esl(UB_DER))
+        self.assertEqual(f.run("install"), 0, f.stderr)
+        self.assertTrue(self.listed())
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env))["rime_oneshot"], "")
+
+    def test_install_keeps_a_one_shot_the_menu_still_honours(self):
+        f = self.f
+        self.assertEqual(f.run("oneshot", "anticheat"), 0, f.stderr)
+        self.assertEqual(f.run("install"), 0, f.stderr)
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env))["rime_oneshot"], "anticheat")
+        self.assertNotIn("cleared the pending one-shot", f.stderr)
+
+    def test_mark_good_clears_a_one_shot_the_menu_left_out(self):
+        # The hook cannot mount: on a moved machine (ESP mounted nowhere) the next good start clears it.
+        f = self.f
+        self.assertEqual(f.run("oneshot", "anticheat"), 0, f.stderr)
+        menu = os.path.join(f.boot, "grub2", "rime-nixos.cfg")
+        text = slurp(menu, "r")
+        with open(menu, "w") as fh:
+            fh.write(text.replace(HOOK.oneshot_line(1, "anticheat") + "        fi\n", ""))
+        self.assertEqual(f.run("mark-good"), 0, f.stderr)
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), {"rime_boot_ok": "1", **self.ONE, "rime_oneshot": ""})
+
+    def test_mark_good_clears_a_stale_one_shot_with_the_menu_not_hidden(self):
+        # hideMenu off: no flag is written, but a one-shot the menu left out is still cleared at the good start.
+        f = self.f
+        self.assertEqual(f.run("oneshot", "anticheat"), 0, f.stderr)
+        menu = os.path.join(f.boot, "grub2", "rime-nixos.cfg")
+        text = slurp(menu, "r")
+        with open(menu, "w") as fh:
+            fh.write(text.replace(HOOK.oneshot_line(1, "anticheat") + "        fi\n", ""))
+        f.cfg["hideMenu"] = False
+        self.assertEqual(f.run("mark-good"), 0, f.stderr)
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), {**self.ONE, "rime_oneshot": ""})
+        self.assertIn("hideMenu is off", f.stderr)
+
+    def mounted_nowhere(self):
+        """The ESP mounted nowhere, and a MOUNT_FAT that mounts it read-only (its EFI/rime made unwritable) and makes
+        it writable only through `.writable()`, as rime-boot-good does. Returns the calls made."""
+        f = self.f
+        with open(f.cfg["mountinfo"], "w") as fh:
+            fh.write("24 1 0:22 / / rw - btrfs /dev/vda3 rw\n")
+        calls = []
+        rime = os.path.join(self.esp, "EFI", "rime")
+        os.makedirs(rime, exist_ok=True)
+
+        def perms(mode):
+            os.chmod(rime, mode | 0o111)
+            for n in os.listdir(rime):
+                os.chmod(os.path.join(rime, n), mode)
+
+        def fake_mount(dev, where, write=False):
+            calls.append("mount-rw" if write else "mount")
+            os.symlink(self.esp, where)
+            state = {"rw": write}
+            perms(0o644 if write else 0o444)
+
+            def unmount():
+                calls.append("umount")
+                perms(0o644)
+                os.unlink(where)
+
+            def writable():
+                if not state["rw"]:
+                    calls.append("rw")
+                    perms(0o644)
+                    state["rw"] = True
+
+            unmount.writable = writable
+            return unmount
+
+        real = HOOK.MOUNT_FAT
+        HOOK.MOUNT_FAT = fake_mount
+        self.addCleanup(setattr, HOOK, "MOUNT_FAT", real)
+        self.addCleanup(perms, 0o644)
+        return calls
+
+    def test_mark_good_mounts_read_only_and_writes_only_what_it_has_to(self):
+        # A read-write vfat mount marks the ESP dirty even when nothing is written: with hideMenu off and nothing
+        # stale, the ESP is never made writable.
+        f = self.f
+        self.assertEqual(f.run("oneshot", "anticheat"), 0, f.stderr)
+        f.cfg["hideMenu"] = False
+        calls = self.mounted_nowhere()
+        self.assertEqual(f.run("mark-good"), 0, f.stderr)
+        self.assertEqual(calls, ["mount", "umount"])
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), self.ONE, "a valid one is kept")
+        # The entry gone from the menu: the stale one-shot is cleared, and only then is the ESP made writable.
+        menu = os.path.join(f.boot, "grub2", "rime-nixos.cfg")
+        text = slurp(menu, "r")
+        with open(menu, "w") as fh:
+            fh.write(text.replace(HOOK.oneshot_line(1, "anticheat") + "        fi\n", ""))
+        calls.clear()
+        self.assertEqual(f.run("mark-good"), 0, f.stderr)
+        self.assertEqual(calls, ["mount", "rw", "umount"])
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), {**self.ONE, "rime_oneshot": ""})
+        # hideMenu on: the flag is a write at every good start, so the ESP is mounted read-write at once.
+        f.cfg["hideMenu"] = True
+        calls.clear()
+        self.assertEqual(f.run("mark-good"), 0, f.stderr)
+        self.assertEqual(calls, ["mount-rw", "umount"])
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env))["rime_boot_ok"], "1")
+
+    def test_mark_good_reads_the_menu_on_the_esp_when_the_esp_is_the_boot_directory(self):
+        # bootDir is the ESP and it is mounted nowhere: the menu is read from the ESP rime-boot-good mounted.
+        f = self.f
+        self.assertEqual(f.run("oneshot", "anticheat"), 0, f.stderr)
+        f.cfg["hideMenu"] = False
+        menu = os.path.join(f.boot, "grub2", "rime-nixos.cfg")
+        text = slurp(menu, "r").replace(HOOK.oneshot_line(1, "anticheat") + "        fi\n", "")
+        os.makedirs(os.path.join(self.esp, "grub2"), exist_ok=True)
+        with open(os.path.join(self.esp, "grub2", "rime-nixos.cfg"), "w") as fh:
+            fh.write(text)
+        os.rename(os.path.join(f.boot, "grub2"), os.path.join(f.boot, "grub2.away"))
+        calls = self.mounted_nowhere()
+        self.assertEqual(f.run("mark-good"), 0, f.stderr)
+        self.assertEqual(calls, ["mount", "rw", "umount"])
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), {**self.ONE, "rime_oneshot": ""})
+        # Neither readable: a one-shot set during this start is left as it is, and said.
+        os.unlink(os.path.join(self.esp, "grub2", "rime-nixos.cfg"))
+        with open(self.env, "wb") as fh:
+            fh.write(HOOK.envblock(self.ONE))
+        calls.clear()
+        self.assertEqual(f.run("mark-good"), 0, f.stderr)
+        self.assertEqual(calls, ["mount", "umount"])
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), self.ONE)
+        self.assertIn("no written menu to check a pending one-shot against", f.stderr)
+
+    def test_boot_once_mounts_read_write_at_once(self):
+        # A write is certain: no read-only mount that the kernel would refuse (EBUSY) while /efi holds it read-write.
+        f = self.f
+        calls = self.mounted_nowhere()
+        self.assertEqual(f.run("oneshot", "anticheat"), 0, f.stderr)
+        self.assertEqual(calls, ["mount-rw", "umount"])
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), self.ONE)
+
+    def test_a_one_shot_grub_could_not_clear_never_outlives_the_start_after_it(self):
+        # GRUB loaded it but its save_env failed, so it started the default entry and the variable stayed. The menu
+        # still lists the entry, so the stale-entry rule keeps it; the boot id says it was set before this start.
+        f = self.f
+        self.assertEqual(f.run("oneshot", "anticheat"), 0, f.stderr)
+        self.assertEqual(f.run("mark-good"), 0, f.stderr)
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env))["rime_oneshot"], "anticheat", "this start's is kept")
+        self.assertTrue(self.listed())
+        self.new_start("5d1e7a3c-8b2f-4e6d-a9c0-1f4b7e2d6a85")
+        self.assertEqual(f.run("mark-good"), 0, f.stderr)
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env)),
+                         {**self.ONE, "rime_oneshot": "", "rime_boot_ok": "1"})
+        self.assertIn("cleared the one-shot start of 'anticheat' set before this start", f.stderr)
+        # From the ESP mounted nowhere too (made writable first), and one with no boot id is from an earlier start.
+        with open(self.env, "wb") as fh:
+            fh.write(HOOK.envblock({"rime_oneshot": "anticheat"}))
+        f.cfg["hideMenu"] = False
+        calls = self.mounted_nowhere()
+        self.assertEqual(f.run("mark-good"), 0, f.stderr)
+        self.assertEqual(calls, ["mount", "rw", "umount"])
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), {"rime_oneshot": ""})
+
+    @unittest.skipUnless(os.environ.get("GRUB_EDITENV"), "GRUB_EDITENV not set")
+    def test_grub_editenv_reads_it(self):
+        import subprocess
+        f = self.f
+        self.assertEqual(f.run("oneshot", "anticheat"), 0, f.stderr)
+        out = subprocess.run([os.environ["GRUB_EDITENV"], self.env, "list"], check=True, capture_output=True,
+                             text=True).stdout
+        self.assertEqual(out.split(), ["rime_oneshot=anticheat", f"rime_oneshot_boot={self.BOOT}"])
 
 
 def bootc_custom_cfg(old):
@@ -1176,6 +1823,18 @@ class HideMenuTest(unittest.TestCase):
         self.assertEqual(f.run("mark-good"), 0, f.stderr)
         self.assertEqual(HOOK.parse_envblock(self.flag()), {"rime_boot_ok": "1"})
 
+    def test_mark_good_with_a_full_block_logs_and_exits_zero(self):
+        # GRUB's block is 1024 bytes; one with no room left for the flag is left as it is, the unit does not fail.
+        f = self.f
+        p = os.path.join(self.esp, "EFI", "rime", "boot.env")
+        os.makedirs(os.path.dirname(p))
+        full = HOOK.envblock({"other": "x" * (1024 - len(HOOK.ENVBLK_HEADER) - len("other=\n"))})
+        with open(p, "wb") as fh:
+            fh.write(full)
+        self.assertEqual(f.run("mark-good"), 0, f.stderr)
+        self.assertIn("environment block too large", f.stderr)
+        self.assertEqual(self.flag(), full)
+
     def test_mark_good_never_guesses(self):
         f = self.f
         self.loader_uuid(None)  # not started by a boot loader that says where from
@@ -1203,10 +1862,15 @@ class HideMenuTest(unittest.TestCase):
         calls = []
         real = HOOK.MOUNT_FAT
 
-        def fake_mount(dev, where):
-            calls.append(("mount", dev, where))
+        def fake_mount(dev, where, write=False):
+            calls.append(("mount", dev, where, write))
             os.makedirs(where, exist_ok=True)
-            return lambda: calls.append(("umount", where))
+
+            def unmount():
+                calls.append(("umount", where))
+
+            unmount.writable = lambda: None if write else calls.append(("rw", where))
+            return unmount
 
         HOOK.MOUNT_FAT = fake_mount
         self.addCleanup(setattr, HOOK, "MOUNT_FAT", real)
@@ -1216,12 +1880,24 @@ class HideMenuTest(unittest.TestCase):
         self.assertEqual(f.run("mark-good"), 0, f.stderr)
         run_esp = f.cfg["espMountDir"]
         dev = os.path.join(f.cfg["devDir"], self.UUID)
-        self.assertEqual(calls, [("mount", dev, run_esp), ("umount", run_esp)])
+        # hideMenu on: the flag is certain, so read-write at once.
+        self.assertEqual(calls, [("mount", dev, run_esp, True), ("umount", run_esp)])
         self.assertEqual(HOOK.parse_envblock(self.flag(run_esp)), {"rime_boot_ok": "1"})
         self.assertIsNone(self.flag())
+        # Mounted read-write where this process cannot write (outside the unit's ReadWritePaths): passed over for a
+        # mount of its own.
+        real_access = os.access
+        os.access = lambda path, mode, *a, **k: path != self.esp and real_access(path, mode, *a, **k)
+        self.addCleanup(setattr, os, "access", real_access)
+        self.mounts(f"40 24 0:40 / {self.esp} rw,relatime - vfat {self.devfile} rw\n")
+        os.unlink(os.path.join(run_esp, "EFI", "rime", "boot.env"))
+        calls.clear()
+        self.assertEqual(f.run("mark-good"), 0, f.stderr)
+        self.assertEqual(calls, [("mount", dev, run_esp, True), ("umount", run_esp)])
+        self.assertEqual(HOOK.parse_envblock(self.flag(run_esp)), {"rime_boot_ok": "1"})
         # The mount fails (a write-protected ESP): exit 0, the menu stays shown.
 
-        def failing(dev, where):
+        def failing(dev, where, write=False):
             raise OSError(errno.EROFS, "Read-only file system", dev)
 
         HOOK.MOUNT_FAT = failing

@@ -1,0 +1,14 @@
+# The anti-cheat boot entry lab (README.md here): the MOK lab's image (Fedora 45 Secure Boot OVMF, QEMU, virt-firmware,
+# sbsigntools, swtpm, tpm2-tools, busybox, mokutil) plus the tools that read a vendor kernel RPM's modules.
+#
+# Build:  sudo podman build -t rime-ovmf-anticheat nix/probe/ovmf/anticheat   (after rime-ovmf-mok exists)
+FROM localhost/rime-ovmf-mok:latest
+
+RUN dnf -y install --setopt=install_weak_deps=False kmod xz zstd \
+    && dnf clean all
+
+RUN set -eux; \
+    command -v swtpm tpm2_eventlog mokutil busybox virt-fw-vars sbverify sbattach sbsign modinfo xz
+
+WORKDIR /work
+ENTRYPOINT ["/bin/bash"]

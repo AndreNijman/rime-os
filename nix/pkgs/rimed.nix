@@ -94,6 +94,11 @@ let
     RIME_SESSION_SELECT = engine "rime-session-select";
     RIME_SHELL_FIRSTRUN = engine "rime-shell-firstrun";
     RIME_TOOLS_DIR = engine "rime/tools";
+    # Installed only on systems with the anti-cheat entry (nix/modules/anticheat.nix).
+    RIME_ANTICHEAT = sys "rime-anticheat";
+    # The system profile: the system the next start boots, which `rime anticheat enable` installed (its new kernel
+    # makes the switch wait for that start). Its menu is written already.
+    RIME_ANTICHEAT_NEXT = "/nix/var/nix/profiles/system/sw/bin/rime-anticheat";
 
     SYSPROFILES_DIR = "${out}/share/rimeos/sysprofiles";
     AI_CATALOGUE = "${out}/share/rimeos/ai/catalogue.toml";
@@ -125,13 +130,17 @@ let
   };
 
   # The PATH rime-agentd hands every agent session: the user's own directories first (as the bootc unit has them),
-  # then the Nix profile locations a NixOS login shell has, then the system.
+  # then the Nix profile locations a NixOS login shell has, in its order, then the system. rime-apps is the profile
+  # `rime install` writes (nix/modules/packages-catalogue.nix). Like default/bin it is under /nix, which a confined
+  # session already sees read-only through `--ro-bind / /` (rime-agent-core sandbox.rs), so the entry changes which
+  # program a bare name finds, not which files a session can reach.
   agentdPath = lib.concatStringsSep ":" [
     "%h/.local/bin"
     "%h/bin"
     "%h/.cargo/bin"
     "%h/.nix-profile/bin"
     "/etc/profiles/per-user/%u/bin"
+    "/nix/var/nix/profiles/rime-apps/bin"
     "/nix/var/nix/profiles/default/bin"
     "/run/wrappers/bin"
     "${systemBinDir}"

@@ -1,14 +1,19 @@
 # Other desktops (docs/nixos/desktops.md §8.1).
 #
-#   desktops-eval   Evaluation only (no system is built): every release variant (nix/release/variants.nix, 32 with the
-#                   three desktops: any combination of them) evaluates to a toplevel, with these facts read from its
-#                   configuration:
+#   desktops-eval   Evaluation only (no system is built): every release variant (nix/release/variants.nix, 48 with the
+#                   three desktops in any combination and the gaming sets' anti-cheat twins) evaluates to a toplevel,
+#                   with these facts read from its configuration:
 #                     - no power-profiles-daemon and no system76-power: neither enabled nor in any package list
 #                       (system.path, D-Bus, systemd), so rimed is the only owner of the PowerProfiles API (D6);
 #                     - Rime's session-only environment (qt6ct, the Electron hint) is not in /etc/set-environment (D7),
 #                       and no variant has a QT_QPA_PLATFORMTHEME there at all: COSMIC's qt5ct is set by COSMIC's
 #                       session (nix/desktops), so Plasma and GNOME beside it are not themed with it;
 #                     - programs.ssh.askPassword has a value (GNOME and Plasma together both define it at mkDefault);
+#                     - the rime-apps profile `rime install` writes is in environment.profiles, and every profile's bin
+#                       directory is on /etc/set-environment's PATH (the login shell every session starts from) and on
+#                       environment.d's (the user manager's); the PATH Rime's Hyprland and labwc sessions set is the
+#                       wrappers then every profile, in order; no session's wrapper (Rime's four, GNOME's, COSMIC's)
+#                       sets a PATH of its own (Plasma's session file runs startplasma-wayland directly);
 #                     - each enabled desktop's sessionIds are in the display manager's session set, and Rime's
 #                       own sessions are still there;
 #                     - each carries exactly the desktops its name says;
@@ -29,10 +34,10 @@
 #                       (desktops.md §12.12), with any other desktops on beside them;
 #                     - Rime's look (desktops.md §12.17, nix/desktops/look.nix) only where its desktop is: GNOME's dconf
 #                       defaults (dark, the accent, the cursor), Plasma's kdeglobals (Rime's global theme, Rime Blue)
-#                       and global theme package; none of them in a variant without that desktop, and no COSMIC
-#                       theme package in any variant (COSMIC keeps its own accent);
+#                       and global theme package, COSMIC's Rime-accented theme package; none of them in a variant
+#                       without that desktop;
 #                     - the accent is one colour everywhere: look.nix's (read from the brand palette) equals the
-#                       greeter's Origin mark in the built greeter (rime-ridge-files' shell.qml) and Rime Shell's
+#                       greeter's Drift mark in the built greeter (rime-ridge-files' shell.qml) and Rime Shell's
 #                       (RimeMark.qml brandAccent, in the rime-shell input this flake is locked to), and Plasma's
 #                       AccentColor is that colour; the cursor equals the one Rime's Hyprland session exports;
 #                     - Num Lock on when GNOME, Plasma and COSMIC start (desktops.md §12.18), each only with its desktop.
@@ -50,7 +55,7 @@ let
   nameOf = p: p.pname or (builtins.parseDrvName (p.name or "")).name;
   look = import ../desktops/look.nix;
 
-  # withSystem, not system: all 32 configurations would otherwise stay in memory at once (variants.nix). deepSeq: the
+  # withSystem, not system: all 48 configurations would otherwise stay in memory at once (variants.nix). deepSeq: the
   # facts hold nothing of the configuration once forced.
   facts = extra: name: v: v.withSystem (s0:
     let
@@ -89,6 +94,15 @@ let
       setEnvHasQt6ct = lib.hasInfix "qt6ct" setEnv;
       setEnvHasQtTheme = lib.hasInfix "QT_QPA_PLATFORMTHEME" setEnv;
       setEnvHasElectronHint = lib.hasInfix "ELECTRON_OZONE_PLATFORM_HINT" setEnv;
+      # Where an app `rime install` put in the rime-apps profile is found (packages-catalogue.nix): every login's PATH,
+      # the user manager's, and the PATH Rime's Hyprland and labwc sessions set; no session's wrapper sets one.
+      profiles = c.environment.profiles;
+      wrapperDir = c.security.wrapperDir;
+      setEnvPath = lib.filter (l: lib.hasPrefix "export PATH=" l) (lib.splitString "\n" setEnv);
+      systemdPath = c.environment.etc."environment.d/50-systemd-path.conf".text;
+      rimeSessionPath = c.system.build.rimeSessionPath;
+      sessionWrappers = lib.concatMap (p: map (w: { name = d w.name; text = w.text; }) (p.passthru.sessionWrappers or [ ]))
+        c.services.displayManager.sessionPackages;
       askPassword = let r = builtins.tryEval (builtins.seq c.programs.ssh.askPassword c.programs.ssh.askPassword);
         in if r.success then d r.value else null;
       sessionPackages = map nameOf c.services.displayManager.sessionPackages;
@@ -135,6 +149,7 @@ let
 
   input = extra: pkgs.writeText "desktops-eval.json" (builtins.toJSON {
     inherit ids look;
+    anticheatOffered = (import ../catalogue/catalogue.nix).features.anticheat.offered;
     subset = extra != null;
     variants = lib.mapAttrs (facts extra)
       (if extra == null then variants else lib.filterAttrs (n: _: lib.elem n [ "plain" "plain-cosmic" ]) variants);

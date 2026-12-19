@@ -28,8 +28,8 @@ set -u
 GREET="${RIME_GREET_VAR:-/var/lib/rime-greet}"
 CONF="${RIME_PLYMOUTH_CONF:-/etc/plymouth/plymouthd.conf}"
 THEMES="${RIME_PLYMOUTH_THEMES:-/usr/share/plymouth/themes}"
-# The default splash: the Origin mark (rime-os, the mark in Rime Blue) where it is installed (Rime on NixOS),
-# else the spark in chartreuse (the bootc image). The accent themes are rime-os-accent-NN in both.
+# The default splash: rime-os (the Drift mark in Rime Blue) where it is installed (Rime on NixOS),
+# else rime-os-chartreuse (the Drift mark in chartreuse, the bootc image). The accent themes are rime-os-accent-NN in both.
 DEFAULT_THEME=rime-os-chartreuse
 [ -f "$THEMES/rime-os/rime-os.plymouth" ] && DEFAULT_THEME=rime-os
 
@@ -73,7 +73,7 @@ fi
 # machine boots with: wallpapers/.splash.png and .splash-hd.png link to the
 # theme's frames (rime-plymouth's share/rime/splash; a name with a leading dot
 # is never a user's wallpaper). wallpapers/ is root's, which the greeter only
-# reads. Where the theme has no frame (the bootc spark) the links are removed
+# reads. Where the theme has no frame (the bootc themes) the links are removed
 # and the login screen starts from black.
 FRAMES="${RIME_SPLASH_FRAMES:-/usr/share/rime/splash}"
 WALL="$GREET/wallpapers"

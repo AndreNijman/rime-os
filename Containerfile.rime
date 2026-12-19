@@ -362,7 +362,7 @@ RUN set -eux; \
     for want in usr/bin/rime-plymouth-theme \
                 sysinit.target.wants/rime-plymouth-theme.service \
                 themes/rime-os-accent-00/rime-os-accent-00.plymouth \
-                themes/rime-os-accent-01/spark.png \
+                themes/rime-os-accent-01/plate-top-5.png \
                 themes/rime-os-accent-23/rime-os.script \
                 usr/lib64/plymouth/label-freetype.so \
                 usr/share/fonts/Plymouth.ttf \

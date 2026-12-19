@@ -21,6 +21,25 @@
 let
   inherit (pkgs) lib;
   hook = pkgs.rime.rime-boot;
+  # A system with hideMenu off and no specialisation (the anti-cheat entry switched off again): rime-boot-good must
+  # still be in it, or a one-shot the hook could not clear (ESP mounted nowhere) is never cleared.
+  hideMenuOff = (pkgs.nixos {
+    imports = [ self.nixosModules.default ];
+    rime.boot.enable = true;
+    rime.boot.hideMenu = false;
+  }).config;
+  # rime.boot.mountPoint goes into rime-boot-good's ReadWritePaths: each of these must fail the module's assertion,
+  # and the default and a plain other directory must not.
+  mountPointRefused = mp: lib.any (a: !a.assertion && lib.hasPrefix "rime.boot.mountPoint" a.message)
+    (pkgs.nixos {
+      imports = [ self.nixosModules.default ];
+      rime.boot.enable = true;
+      rime.boot.mountPoint = mp;
+    }).config.assertions;
+  mountPointFacts = lib.genAttrs [ "/" "boot" "/nix/store" "/etc/x" "/boot/../etc" "/my boot" "/boot" "/nixos-boot" ]
+    mountPointRefused;
+  mountPointWant = mp: !(lib.elem mp [ "/boot" "/nixos-boot" ]);
+  mountPointWrong = lib.filterAttrs (mp: refused: refused != mountPointWant mp) mountPointFacts;
   # A throwaway TEST certificate (its key is discarded here) standing in for the Rime MOK in boot-hook-vm: PEM for
   # rime.boot.mokCertificate, and the DER openssl makes of it, which the hook must put on the ESP byte for byte.
   testMok = pkgs.runCommand "rime-boot-test-mok" { nativeBuildInputs = [ pkgs.openssl ]; } ''
@@ -31,7 +50,86 @@ let
   '';
 in
 {
-  boot-hook-unit = pkgs.runCommand "rime-boot-hook-unit" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+  boot-hook-unit = pkgs.runCommand "rime-boot-hook-unit"
+    {
+      nativeBuildInputs = [ pkgs.python3 ];
+      goodUnitWithoutHideMenu = builtins.toJSON (hideMenuOff.specialisation == { }
+        && hideMenuOff.systemd.services ? rime-boot-good);
+      mountPointWrong = builtins.toJSON mountPointWrong;
+      # Each mutant is the shipped hook with one line taken out; the unit tests must fail on it (the build of a
+      # mutant succeeds only when they do). `nix build .#checks.x86_64-linux.boot-hook-unit.mutants.<name>`.
+      passthru.mutants = lib.mapAttrs (name: m: pkgs.runCommand "rime-boot-hook-unit-mutant-${name}"
+        { nativeBuildInputs = [ pkgs.python3 ]; } ''
+          cp ${hook}/bin/rime-boot hook.py
+          chmod u+w hook.py
+          python3 -I - <<'PY'
+          a, b = ${builtins.toJSON m.from}, ${builtins.toJSON m.to}
+          s = open("hook.py").read()
+          assert s.count(a) == 1, "the mutant's line is not in the hook"
+          open("hook.py", "w").write(s.replace(a, b))
+          PY
+          if python3 -I ${./boot-hook-test.py} hook.py > log 2>&1; then
+            cat log; echo "mutant ${name} survived: the unit tests passed on it" >&2; exit 1
+          fi
+          grep -E '^(FAIL|ERROR):' log | tee $out
+        '') {
+        # A one-shot whose entry the menu left out stays pending (it would start unasked later).
+        keeps-stale-oneshot = {
+          from = "    clear_stale_oneshot(cfg, read_text(os.path.join(grub2, MENU_FILE)), mount=False)\n";
+          to = "";
+        };
+        # mark-good no longer clears a one-shot the menu left out (with hideMenu off, the only place that can when
+        # the ESP was mounted nowhere at hook time).
+        keeps-stale-oneshot-at-mark-good = {
+          from = "                clear_stale_oneshot(cfg, menu, mount=False, at=(esp, unmount))\n";
+          to = "                pass\n";
+        };
+        # The ESP rime-boot-good mounted read-only is written without being made writable first (the clear of a
+        # stale one-shot; the flag and boot-once have their own make_writable).
+        writes-read-only-mount = {
+          from = "            make_writable(unmount)\n            write_env(esp, {ONESHOT_VAR: \"\"})\n";
+          to = "            write_env(esp, {ONESHOT_VAR: \"\"})\n";
+        };
+        # A one-shot GRUB loaded but could not clear (save_env failed: the default entry started) is kept at the good
+        # start after it, because the menu still lists its entry: it would start unasked at a later start.
+        keeps-unconsumed-oneshot = {
+          from = "    if not name or (now and values.get(ONESHOT_BOOT_VAR, \"\") == now):\n";
+          to = "    if True:\n";
+        };
+        # A read-write mount of the ESP this process cannot write (outside the unit's ReadWritePaths) is used, and the
+        # write fails, instead of a mount of its own.
+        uses-unwritable-mount = {
+          from = "    if esp is not None and os.access(esp, os.W_OK):\n";
+          to = "    if esp is not None:\n";
+        };
+        # A block with no room for the flag (HookError) fails the unit instead of leaving the menu shown.
+        overflow-fails-unit = {
+          from = "            what = write_flag(esp)\n        except (OSError, HookError) as e:\n";
+          to = "            what = write_flag(esp)\n        except OSError as e:\n";
+        };
+        # No GRUB fallback: a refused kernel stops at "Press any key".
+        no-fallback = {
+          from = "            f'          set fallback={ENTRY_PREFIX}{number}\\n')";
+          to = "            '')";
+        };
+        # A menu with no specialisation entry still carries the one-shot block: an opted-out machine's menu is no
+        # longer main's (MainParityTest).
+        block-without-entry = {
+          from = "    if not variants:\n        return HIDE_BLOCK if hide else \"\"\n";
+          to = "    if False:\n        return HIDE_BLOCK if hide else \"\"\n";
+        };
+        # An entry shim would refuse is listed under Secure Boot.
+        lists-unstartable = {
+          from = "        why = cannot_start(cfg or DEFAULTS, top)\n";
+          to = "        why = None\n";
+        };
+      };
+    } ''
+    [ "$goodUnitWithoutHideMenu" = true ] \
+      || { echo "FAIL: rime-boot-good.service is missing from a system with hideMenu off and no specialisation" >&2; exit 1; }
+    [ "$mountPointWrong" = '{}' ] \
+      || { echo "FAIL: rime.boot.mountPoint assertion wrong for (true = refused): $mountPointWrong" >&2; exit 1; }
+    echo "rime.boot.mountPoint: ${lib.concatStringsSep ", " (lib.mapAttrsToList (mp: r: "'${mp}' ${if r then "refused" else "accepted"}") mountPointFacts)}"
     export GRUB_EDITENV=${pkgs.grub2}/bin/grub-editenv
     python3 -I -W error::ResourceWarning ${./boot-hook-test.py} ${hook}/bin/rime-boot > $out 2>&1 \
       || { cat $out; exit 1; }

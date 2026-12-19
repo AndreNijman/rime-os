@@ -8,6 +8,7 @@
 //! Every program is run by the absolute path the NixOS module wrote into `/etc/rime/update.toml` (store paths), or
 //! from a generation's own `bin/switch-to-configuration`; never by a PATH lookup.
 
+pub mod anticheat;
 pub mod delta;
 pub mod desktop;
 pub mod fetch;

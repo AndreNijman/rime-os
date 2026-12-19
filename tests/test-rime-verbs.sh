@@ -62,6 +62,7 @@ task recover disposable boot migrate
 trust storage qualify firmware luks channel schema
 lid permissions user vm browser crash
 ui
+anticheat
 "
 
 for v in $VERBS; do

@@ -18,6 +18,8 @@ let
   inherit (pkgs) lib;
   keys = import (pkgs.path + "/nixos/tests/ssh-keys.nix") pkgs;
   password = "correct horse battery staple";
+  # A program in the rime-apps profile (the one `rime install` writes), found by the PATH check below.
+  appsProbe = pkgs.writeShellScriptBin "rime-apps-probe" "echo apps-probe-ran";
 
   # G4 + G7 + PATH mutant: rimed with /nix writable in sessions, no system trees bound back into the masked /run,
   # and rime-agentd behind a wrapper (so /proc/<pid>/exe is .rime-agentd-wrapped). The unit rename that completes
@@ -93,7 +95,10 @@ let
     systemd.tmpfiles.rules = [
       "d /nix/var/nix/profiles/per-user/alice 0755 alice users - -"
       "d /home/alice/proj 0755 alice users - -"
+      # The rime-apps profile as `rime install` leaves it: a root-owned link into the store.
+      "L+ /nix/var/nix/profiles/rime-apps - - - - ${appsProbe}"
     ];
+    virtualisation.additionalPaths = [ appsProbe ];
 
     # Something to reach through the firewall (G8): a web server on port 80, the catalogue's `http`.
     systemd.services.web = {
@@ -245,6 +250,30 @@ pkgs.testers.runNixOSTest {
         out = system_path(weak)
         assert "socat-ran" not in out and "/run/current-system/sw/bin/socat" not in out, \
             "PATH mutant: without the system trees bound back a session must NOT find socat: %s" % out
+
+    # An app `rime install` put in the rime-apps profile runs by its bare name in a confined session. The profile is
+    # under /nix, which the session sees read-only through `--ro-bind / /`, so its full path ran before the PATH
+    # named it: the entry changes name lookup only. Mutant: the same session with that one entry taken out of its
+    # PATH does not find it by name, and still runs it by its full path.
+    apps_probe = (
+        "{ command -v rime-apps-probe; rime-apps-probe;"
+        " /nix/var/nix/profiles/rime-apps/bin/rime-apps-probe && echo full-path-ran;"
+        " old=$(printf %s \"$PATH\" | sed 's|:/nix/var/nix/profiles/rime-apps/bin||');"
+        " [ \"$old\" != \"$PATH\" ] && echo entry-on-path;"
+        " PATH=$old command -v rime-apps-probe || echo old-path-misses; } > ./apps.out 2>&1")
+
+    with subtest("PATH: a confined session finds a rime-apps program by name, and could already run it by full path"):
+        rime.succeed("rm -f /home/alice/proj/apps.out")
+        session(rime, "apps", apps_probe)
+        out = wait_file(rime, "/home/alice/proj/apps.out").split()
+        print("rime session rime-apps probe: " + " ".join(out))
+        assert out[0] == "/nix/var/nix/profiles/rime-apps/bin/rime-apps-probe", \
+            "a confined session does not find a rime-apps program by its bare name: %s" % out
+        assert out[1] == "apps-probe-ran", "found the rime-apps program but could not run it: %s" % out
+        assert "full-path-ran" in out, "the rime-apps program was not reachable by its full path: %s" % out
+        assert "entry-on-path" in out, "the session's PATH does not name the rime-apps profile: %s" % out
+        assert "old-path-misses" in out, \
+            "PATH mutant: without the rime-apps entry the bare name must NOT be found: %s" % out
 
     # ── G4 ──────────────────────────────────────────────────────────────────────────────────
     nixdir = "/nix/var/nix/profiles/per-user/alice"

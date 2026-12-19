@@ -31,7 +31,7 @@ ShellRoot {
     // Values lifted verbatim from Brain_Shell's colours.json fallbacks
     // (src/theme/ColorLoader.qml) — the same defaults the Lockscreen
     // paints with before any live theme is loaded. `active` and the
-    // spark logo are edition-derived so gaming / daily / dev each get
+    // Drift logo are edition-derived so gaming / daily / dev each get
     // their own accent.
     QtObject {
         id: greetTheme
@@ -57,16 +57,16 @@ ShellRoot {
 
         // Assets ship alongside this file, so Qt.resolvedUrl works both
         // in-tree (dev) and installed at /usr/share/rime-greet/.
-        // With a published accent the WHITE spark is used and tinted to it in
+        // With a published accent the WHITE mark is used and tinted to it in
         // GreetSurface — white keeps full luminance, so the tint is the accent
         // itself rather than a darkened version of it.
         readonly property bool tintLogo: greetCtx.accent !== ""
         readonly property url logoSource:
-            greetCtx.accent !== ""        ? Qt.resolvedUrl("assets/spark-white.png")
-          : greetCtx.edition === "gaming" ? Qt.resolvedUrl("assets/spark-gold.png")
-          : greetCtx.edition === "rime"   ? Qt.resolvedUrl("assets/spark-chartreuse.png")
-          : greetCtx.edition === "daily"  ? Qt.resolvedUrl("assets/spark-chartreuse.png")
-          : Qt.resolvedUrl("assets/spark-white.png")
+            greetCtx.accent !== ""        ? Qt.resolvedUrl("assets/drift-white.png")
+          : greetCtx.edition === "gaming" ? Qt.resolvedUrl("assets/drift-gold.png")
+          : greetCtx.edition === "rime"   ? Qt.resolvedUrl("assets/drift-chartreuse.png")
+          : greetCtx.edition === "daily"  ? Qt.resolvedUrl("assets/drift-chartreuse.png")
+          : Qt.resolvedUrl("assets/drift-white.png")
     }
 
     // ── Shared greeter state + auth backend ───────────────────────

@@ -83,7 +83,9 @@ grep -q '/.extra/global_credentials/rime.accent.cred' "$READER" \
 # Every bucket the writer can name is a complete theme: every image
 # rime-os.script loads (make-splash-art.sh draws them, make-accent-themes.sh
 # derives the 24).
-SPLASH_FILES="spark.png spark-hd.png spark-blur.png spark-soft.png halo.png bullet.png
+SPLASH_FILES="plate-bottom.png plate-bottom-hd.png plate-top-0.png plate-top-0-hd.png plate-top-1.png
+              plate-top-1-hd.png plate-top-2.png plate-top-2-hd.png plate-top-3.png plate-top-3-hd.png
+              plate-top-4.png plate-top-4-hd.png plate-top-5.png plate-top-5-hd.png bullet.png
               bullet-hd.png wordmark.png wordmark-hd.png prompt.png prompt-hd.png"
 missing=0
 for n in $(seq 0 23); do
@@ -205,9 +207,9 @@ m="$(write ABSENT)"
     || bad "...and follow the theme back to the default (got '$(splash "$m" ABSENT "$OT")')"
 [ "$(stat -c %U "$m/greet/wallpapers/.splash.png" 2>/dev/null)" = "$(id -un)" ] && [ ! -e "$m/greet/wallpapers/.splash.png.tmp" ] \
     && ok "...replaced atomically, no temporary left" || bad "a temporary link was left behind"
-# The bootc image ships the spark themes and no frames: the links go, and the login screen starts from black.
+# The bootc image ships its Drift themes and no frames: the links go, and the login screen starts from black.
 [ "$(splash "$m" '#fab898' "$THEMES" "$WORK/no-frames")" = " " ] && [ ! -e "$m/greet/wallpapers/.splash.png" ] \
-    && ok "a theme without a frame (the bootc spark) removes the links" \
+    && ok "a theme without a frame (the bootc themes) removes the links" \
     || bad "a theme without a frame left a link: '$(splash "$m" '#fab898' "$THEMES" "$WORK/no-frames")'"
 
 printf '\nrime plymouth-accent: %d passed, %d failed\n' "$pass" "$fail"

@@ -17,7 +17,7 @@
 #   /usr/bin/<x>                   -> /run/current-system/sw/bin/<x>
 #   /usr/share/wayland-sessions    -> /etc/rime/wayland-sessions           (= the display manager's session set)
 #   PATH=...:/usr/local/bin:/usr/bin:/usr/local/sbin
-#                                  -> the NixOS PATH (wrappers, per-user profile, system profile)
+#                                  -> the NixOS PATH (the wrappers, then every environment.profiles bin dir)
 #
 # Files read in place by a running system service (the greetd config, PAM) use store paths.
 { config, lib, pkgs, ... }:
@@ -117,10 +117,23 @@ let
   orcaCondition = pkgs.writeShellScript "rime-orca-condition" screenReader.condition;
   screenReaderSession = pkgs.writeShellScript "rime-screen-reader-session" screenReader.watcher;
 
-  # The NixOS PATH, written so it can replace bootc's "/usr/local/bin:/usr/bin:/usr/local/sbin".
-  nixosPathFor = home: user:
-    "/run/wrappers/bin:${home}/.nix-profile/bin:/etc/profiles/per-user/${user}/bin"
-    + ":/nix/var/nix/profiles/default/bin:${sw}/bin";
+  # The NixOS PATH, written so it can replace bootc's "/usr/local/bin:/usr/bin:/usr/local/sbin": the setuid wrappers,
+  # then the bin directory of every entry of environment.profiles, in that order. It is the list nixpkgs builds
+  # /etc/set-environment, /etc/pam/environment and /etc/environment.d/50-systemd-path.conf from
+  # (nixos/modules/config/shells-environment.nix, system-environment.nix), so a profile another module adds is on it
+  # too. It was a hand-written copy of five of those entries, and the rime-apps profile `rime install` writes
+  # (packages-catalogue.nix) was not one of them: every app installed with it was missing from the Hyprland and labwc
+  # sessions' PATH, and from the user manager's, which is imported from the compositor when it starts.
+  # The entries name $HOME, $USER and ${XDG_STATE_HOME} as nixpkgs writes them; each place this goes expands them at
+  # run time, as a login shell does (an unset variable expands to nothing there too).
+  sessionPath = lib.concatStringsSep ":"
+    ([ config.security.wrapperDir ] ++ map (p: "${p}/bin") config.environment.profiles);
+  # The same, as a Lua expression for session.lua: $NAME and ${NAME} replaced from os.getenv. The parentheses keep only
+  # gsub's first result.
+  sessionPathLua =
+    assert lib.assertMsg (builtins.match ''.*["\\[:cntrl:]].*'' sessionPath == null)
+      "rime.desktop: a profile path holds a character a Lua string literal would need escaped: ${sessionPath}";
+    ''(("${sessionPath}"):gsub("%''${?([%w_]+)}?", function(v) return os.getenv(v) or "" end))'';
 
   # sed program applied to every text file Rime ships for the desktop: the generic FHS -> NixOS rule.
   fhsToNixos = pkgs.writeText "rime-fhs-to-nixos.sed" ''
@@ -149,10 +162,17 @@ let
     # would leave a session with no programs at all. Fails the build if the line ever changes.
     substituteInPlace $out/share/rime/hypr/rime/session.lua --replace-fail \
       'home .. "/.local/bin:/usr/local/bin:/usr/bin:/usr/local/sbin"' \
-      'home .. "/.local/bin:${nixosPathFor ''" .. home .. "'' ''" .. (os.getenv("USER") or "") .. "''}"'
+      'home .. "/.local/bin:" .. ${sessionPathLua}'
     substituteInPlace $out/share/rime/labwc/autostart --replace-fail \
       'PATH="@HOME@/.local/bin:/usr/local/bin:/usr/bin:/usr/local/sbin"' \
-      'PATH="@HOME@/.local/bin:${nixosPathFor "@HOME@" "\${USER}"}"'
+      'PATH="@HOME@/.local/bin:${sessionPath}"'
+    # Every profile's bin directory is in both, spelled as environment.profiles spells it.
+    [ "$(grep -c '^hl.env("PATH", ' $out/share/rime/hypr/rime/session.lua)" = 1 ]
+    [ "$(grep -c '^PATH=' $out/share/rime/labwc/autostart)" = 1 ]
+    for d in ${lib.escapeShellArgs (map (p: "${p}/bin") config.environment.profiles)}; do
+      grep '^hl.env("PATH", ' $out/share/rime/hypr/rime/session.lua | grep -qF ":$d"
+      grep '^PATH=' $out/share/rime/labwc/autostart | grep -qF ":$d"
+    done
 
     find $out/share/rime -type f \( -name '*.lua' -o -name '*.xml' -o -name autostart \
       -o -name environment -o -name themerc-override \) -exec sed -i -f ${fhsToNixos} {} +
@@ -175,8 +195,13 @@ let
   # rime-greet hands it `sh -lc <Exec>`, so `sh -lc` takes the first word of a longer Exec as its script and the rest
   # become $0, $1 (an `env VAR=x compositor` Exec ran a bare `env`: no session; checks.desktop). So each session's
   # Exec is a wrapper that sets the environment and execs the real command with its arguments.
+  # Before it, a qt6ct.conf in the home that keeps Qt apps light is cleared, in the two exact cases
+  # nix/desktops/qt6ct-repair.nix names (a copy of Rime's earlier file, or an empty one). It always exits 0, and the
+  # wrapper has no `set -e`: a failure there never keeps a session from starting.
+  qt6ctRepair = import ../desktops/qt6ct-repair.nix { inherit pkgs; };
   rimeSessionWrapper = id: cmd: pkgs.writeShellScript "rime-session-${id}" ''
     export QT_QPA_PLATFORMTHEME=qt6ct ELECTRON_OZONE_PLATFORM_HINT=auto
+    ${qt6ctRepair}
     exec ${cmd} "$@"
   '';
   hyprlandSession = rimeSessionWrapper "hyprland" "${hyprland}/bin/start-hyprland";
@@ -187,6 +212,8 @@ let
   rimeSessions = pkgs.runCommand "rime-sessions"
     {
       passthru.providedSessions = [ "hyprland" "niri" "rime-labwc" "rime-safe-graphics" ];
+      # What each Exec= runs, for checks.desktops-eval (none of them may set PATH).
+      passthru.sessionWrappers = [ hyprlandSession niriSession labwcSession safeGraphicsSession ];
     }
     ''
       d=$out/share/wayland-sessions
@@ -215,10 +242,10 @@ let
       # The logos the login screen draws beside the names (files/desktop/rime-greet/session-icons/README.md): the
       # vendored ones from the greeter's own tree, labwc's from the labwc package (Fedora's ships none, so the bootc
       # image uses the greeter tree's copy). Store paths, so the file the greeter loads is the one this build
-      # checked. Safe Graphics, a Rime session rather than a desktop project's, gets Rime's own mark: the Origin
+      # checked. Safe Graphics, a Rime session rather than a desktop project's, gets Rime's own mark: the Drift
       # small-size master (files/branding/ridge/templates) in the colour the picker draws the session names in, read
       # from the greeter's palette so the two cannot drift apart. The bootc image's entry has no Icon= (that greeter
-      # keeps the spark, and the picker's generic icon).
+      # shows the picker's generic icon).
       sed -i 's|^Icon=/usr/share/rime-greet/|Icon=${rimeGreet}/share/rime-greet/|' $d/niri.desktop
       sed -i 's|^Icon=/usr/share/rime-greet/session-icons/labwc.svg$|Icon=${pkgs.labwc}/share/icons/hicolor/scalable/apps/labwc.svg|' \
         $d/rime-labwc.desktop
@@ -226,13 +253,13 @@ let
       subtext=$(sed -n 's/^ *readonly property color subtext: *"\(#[0-9a-fA-F]\{6\}\)"$/\1/p' ${rimeGreet}/share/rime-greet/shell.qml)
       [ "$(printf '%s\n' "$subtext" | grep -c '^#')" = 1 ]
       mkdir -p $out/share/rime-greet/session-icons
-      origin=$out/share/rime-greet/session-icons/rime-safe-graphics.svg
-      [ "$(grep -o '{{accent}}' ${files}/branding/ridge/templates/rime-symbol-small.svg.in | wc -l)" = 3 ]
-      sed "s/{{accent}}/$subtext/g" ${files}/branding/ridge/templates/rime-symbol-small.svg.in > $origin
-      if grep -q '{{' $origin; then exit 1; fi
-      [ "$(grep -o "fill=\"$subtext\"" $origin | wc -l)" = 3 ]
-      sed -i "/^Exec=/a Icon=$origin" $d/rime-safe-graphics.desktop
-      grep -qx "Icon=$origin" $d/rime-safe-graphics.desktop
+      mark=$out/share/rime-greet/session-icons/rime-safe-graphics.svg
+      [ "$(grep -o '{{accent}}' ${files}/branding/ridge/templates/rime-symbol-small.svg.in | wc -l)" = 2 ]
+      sed "s/{{accent}}/$subtext/g" ${files}/branding/ridge/templates/rime-symbol-small.svg.in > $mark
+      if grep -q '{{' $mark; then exit 1; fi
+      [ "$(grep -o "fill=\"$subtext\"" $mark | wc -l)" = 2 ]
+      sed -i "/^Exec=/a Icon=$mark" $d/rime-safe-graphics.desktop
+      grep -qx "Icon=$mark" $d/rime-safe-graphics.desktop
       for f in hyprland niri rime-labwc rime-safe-graphics; do
         icon=$(sed -n 's/^Icon=//p' $d/$f.desktop)
         case "$icon" in /nix/store/*.svg) ;; *) echo "$f.desktop: Icon=$icon is not a store path" >&2; exit 1 ;; esac
@@ -278,7 +305,7 @@ let
   # ── rime-greet: Rime's Quickshell greeter (files/desktop/rime-greet) ────────────────────────────
   # Read in place by the greeter, so its own files are store paths; helpers it calls use the stable
   # profile like everything else. The tree is rime-ridge-files' copy: files/desktop/rime-greet with the
-  # Origin mark in place of the bootc image's spark.
+  # Drift lockup in Rime Blue in place of the bootc image's chartreuse mark.
   rimeGreet = pkgs.runCommand "rime-greet" { } ''
     mkdir -p $out/share
     cp -r ${pkgs.rime.rime-ridge-files}/share/rime-greet $out/share/rime-greet
@@ -445,7 +472,7 @@ let
   '';
 in
 {
-  # The Origin-mark identity: os-release, icons, the boot splash artwork and its per-owner accent.
+  # The Drift-mark identity: os-release, icons, the boot splash artwork and its per-owner accent.
   imports = [ ./branding.nix ];
 
   options.rime.desktop = {
@@ -631,6 +658,9 @@ in
 
       # ── Sessions ────────────────────────────────────────────────────────────────────────────────────
       services.displayManager.sessionPackages = lib.mkForce ([ rimeSessions ] ++ cfg.extraSessions);
+      # The PATH Rime's Hyprland and labwc sessions set, as written into session.lua and the labwc autostart
+      # (checks.desktops-eval reads it).
+      system.build.rimeSessionPath = sessionPath;
       services.displayManager.defaultSession = "hyprland"; # niri.nix sets "niri" at mkDefault
       environment.etc."rime/wayland-sessions".source =
         "${config.services.displayManager.sessionData.desktops}/share/wayland-sessions";
@@ -863,7 +893,7 @@ in
       systemd.services.greetd.conflicts = lib.mkIf config.services.greetd.enable [ "kmsconvt@tty1.service" ];
 
       # ── Boot splash (Containerfile.rime:265-312; bootc kargs.d `quiet splash`) ────────────────────
-      # The theme (the Origin mark and its accents) is chosen in branding.nix.
+      # The theme (the Drift mark and its accents) is chosen in branding.nix.
       boot.plymouth.enable = true;
       # A splash that stops answering must not hold the boot. plymouth-read-write (Before=sysinit.target) has no
       # timeout of its own, plymouth-quit-wait has none at all (TimeoutSec=0) and greetd starts after it: a plymouthd

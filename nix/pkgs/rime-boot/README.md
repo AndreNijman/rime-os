@@ -99,8 +99,10 @@ there the first time one does not.
   `multi-user.target` and required by nothing, so it never holds up a start) sets `rime_boot_ok=1`. It finds the ESP
   by the `LoaderDevicePartUUID` EFI variable (the Boot Loader Interface; Fedora's GRUB sets it to the partition it
   was loaded from, the device `$fw_path` names), uses a read-write vfat mount of it if there is one and otherwise
-  mounts it in the unit's private mount namespace (a moved machine's ESP is mounted nowhere). The unit runs
-  `rime-boot-good`, which is `mark-good` plus that `mount(2)` (through ctypes): the hook program `rime-boot` itself
+  mounts it in a mount namespace of its own (a moved machine's ESP is mounted nowhere). The unit runs
+  `rime-boot-good`, which is `mark-good` plus that `mount(2)` (through ctypes), made after `unshare(CLONE_NEWNS)` and
+  with every mount private, so it is never seen outside the process also when `rime anticheat boot-once` runs it
+  from a user's sudo; the unmount's result is checked and a failure logged: the hook program `rime-boot` itself
   must not be able to run a program, so it imports no ctypes (boot-loader-scan) and alone never mounts. A
   block GRUB wrote is rewritten in place, keeping any other variable; nothing is written when it already says 1. It
   never writes an ESP that holds Windows Boot Manager, and every failure exits 0 with a log line: the next start
@@ -156,12 +158,62 @@ missing on a machine that unlocks LUKS at boot (`[[luks]]` in host.toml or an `r
 refusal by name, since the passphrase would be read with the us layout; missing without LUKS is a warning and no
 parameter. checks.keymap-luks is the VM proof (gb and ch passphrases typed as key codes at the initrd prompt).
 
+## Specialisation entries and the one-shot start
+
+A specialisation is listed only when its toplevel carries `rime-boot-entry` (one line: its menu title). Rime's one
+such specialisation is the anti-cheat game kernel (nix/modules/anticheat.nix, docs/nixos/anticheat.md). It is listed
+for the profile's current generation and for the generation running now (also when what runs is the specialisation),
+after that generation, with the id `rime-generation-N-<name>`. It is never the default, and never mandatory: when the
+ESP cannot hold its files it is left out before any generation is. Specialisations without the file (the ones Rime's
+tests switch to) are not listed and cost no ESP space.
+
+A specialisation whose toplevel also carries `rime-boot-entry-keys` (lines of `x509-sha256 <hex>`) is listed only
+when it can start: Secure Boot is off, or one of those certificates is in the MOK list shim hands on (`MokListRT`) or
+in db. The game kernel names Universal Blue's certificate, so under Secure Boot without it the menu has no game
+entry, the way a desktop entry with `TryExec` is hidden when its program is missing. The hook reads the lists from
+efivarfs and `/sys/firmware/efi/mok-variables`; `rime anticheat boot-once` re-runs the hook first, so an entry that
+became startable after an enrolment is listed before the one-shot is set.
+
+`rime-boot oneshot <name>` (run by `rime anticheat boot-once` through `rime-boot-good`, which can mount an ESP that is
+mounted nowhere) sets `rime_oneshot=<name>` in `EFI/rime/boot.env` on the ESP GRUB was loaded from. It refuses,
+writing nothing, when the menu it wrote has no one-shot line for that entry (left out for space, or because it cannot
+start), so a successful `boot-once` is never followed by a silent start of the default entry. The menu reads it
+after `set default=`, clears it with `save_env`, and only when that write succeeded sets `default` to the listed entry
+of that name and `fallback` to its generation's default entry; a name the menu does not list changes nothing. A start
+that fails is therefore followed by the default entry, and a kernel shim refuses at that start falls back to the
+default entry without a key press (measured: nix/probe/ovmf/anticheat-nixos, README "Fallback and the stale
+one-shot"). `rime-boot oneshot --clear` withdraws it. Nothing writes NVRAM, and GRUB's own `next_entry` is not used:
+it lives in the grubenv next to `grub.cfg`, which on a migrated machine is on btrfs, where GRUB cannot write.
+
+A pending one-shot the written menu cannot honour (its entry left out, or the feature switched off) is cleared: by
+`install` when the ESP is mounted, and otherwise by `mark-good` at the next good start, which mounts the ESP itself
+when it is not mounted where it can write it (read-write at once when a write is certain, with hideMenu on and for
+`oneshot`; otherwise read-only, remounted read-write only to write, because a read-write vfat mount sets the dirty bit
+even when nothing is written; a read-only mount the kernel refuses because the partition is mounted read-write
+elsewhere, EBUSY, as systemd-gpt-auto-generator's `/efi` automount does once triggered, is retried read-write) and
+compares it with the menu in `bootDir`, or, when `bootDir` is that ESP and so is not
+mounted either, with the menu on the ESP it mounted (with neither readable it leaves the one-shot and says so) and clears the variable whether or not `hideMenu` is on (`rime-boot-good.service` is in
+every system with `rime.boot` on, hideMenu or not; `checks.boot-hook-unit` asserts it for hideMenu off with no
+specialisation). It never waits for a later menu that lists the entry
+again.
+
+`oneshot` also writes `rime_oneshot_boot`, the boot id of the start that set it (GRUB does not read it). When GRUB
+can load the file but not write it, the `save_env` fails, the default entry starts, and `rime_oneshot` stays set
+although the menu still lists its entry. `mark-good` therefore clears a one-shot whose boot id is not this start's,
+whatever the menu says, and keeps one set during this start (it is the next start's) (`checks.boot-hook-unit`, mutant
+`keeps-unconsumed-oneshot`). It is cleared at the next start that runs `mark-good`: a start that never gets there
+(or, on a machine moved from bootc, a start before the first login, when `rime-boot-good.service` is skipped) leaves
+it, and a later start at which GRUB can write the file would still honour it.
+
+With an entry listed, the one-shot block and the hidden-menu block share one search for the ESP and one `load_env`
+(GRUB measures every command into PCR 8). A menu with no such entry ends with the hidden-menu block exactly as before
+(boot-hook-unit compares it with main's by SHA-256).
+
 ## Not done here (handover)
 
 - Updating Fedora's signed `shimx64.efi`/`grubx64.efi` on the ESP (SBAT revocations; PLAN 4.1 "shim and GRUB
   updates", D9 "Firmware updates"). This hook writes menus only.
 - Kernel signing (worker kernsign): the hook boots whatever `<toplevel>/kernel` is.
-- Specialisations are not listed (Rime defines none).
 - Which `grub.cfg` katana's `\EFI\APEX\grubx64.efi` loads, and whether it sources `custom.cfg`, is still unverified
   (needs root on katana, D3).
 - `host.toml` itself (format and writer) belongs to the host-layer PR; this hook reads only `[boot] layout`,

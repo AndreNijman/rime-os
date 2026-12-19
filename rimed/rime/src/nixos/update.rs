@@ -405,6 +405,20 @@ fn check_says(waiting: &[String], release: &str, wanted: &str, up_to_date: Optio
         .collect()
 }
 
+/// Written by the anti-cheat game kernel's specialisation (nix/modules/anticheat.nix): which boot entry this start
+/// runs, when it is not the default one.
+const BOOT_ENTRY: &str = "/etc/rime/boot-entry";
+
+/// Why nothing is switched to live while a non-default boot entry runs. `target` is always a default entry, and the
+/// anti-cheat entry runs a different kernel and NVIDIA release from it: activating the default entry's system on top
+/// of that kernel would start a userspace that does not match the loaded modules. The update is installed for the
+/// next start instead, as for a kernel change.
+fn entry_holds_back(marker: &Path) -> Option<String> {
+    let entry = std::fs::read_to_string(marker).ok()?;
+    let entry = entry.trim();
+    (!entry.is_empty()).then(|| format!("this start runs the {entry} boot entry (its own kernel and driver release)"))
+}
+
 /// Why the update to `target` (a toplevel in the store) is not switched to now: it changes the desktops the running
 /// system carries while a GNOME, Plasma or COSMIC session is open (desktop::update_waits). Each system's desktops
 /// are its own catalogue's; a catalogue that cannot be read counts as a change.
@@ -769,6 +783,15 @@ fn os_step_from(
         }
         return Ok(0);
     }
+    if let Some(why) = entry_holds_back(Path::new(BOOT_ENTRY)) {
+        println!("rime: {why}, so the update is not switched to now");
+        if let Some(line) = boot_class_line(same_release, opts.live.live_only) {
+            println!("{line}");
+        }
+        status("active", !opts.live.live_only, components_json(&plan, false, &[]), "reboot", "restart when convenient",
+               format!("{} applies at the next restart.", m.release));
+        return Ok(0);
+    }
     if let Some(why) = desktops_hold_back(&target) {
         println!("rime: {why}, so it is not switched to now (the session keeps the system it runs on)");
         if let Some(line) = boot_class_line(same_release, opts.live.live_only) {
@@ -916,6 +939,21 @@ pub fn catalogue_outs(m: &Manifest) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_non_default_boot_entry_holds_the_live_switch_back() {
+        let d = std::env::temp_dir().join(format!("rime-entry-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let m = d.join("boot-entry");
+        assert_eq!(entry_holds_back(&m), None, "no marker: the default entry");
+        std::fs::write(&m, "anticheat\n").unwrap();
+        let why = entry_holds_back(&m).expect("held back");
+        assert!(why.contains("anticheat boot entry"), "{why}");
+        std::fs::write(&m, "\n").unwrap();
+        assert_eq!(entry_holds_back(&m), None, "an empty marker names no entry");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     use super::*;
 
     #[test]
