@@ -1166,6 +1166,7 @@ pub fn update(opts: UpdateOptions) -> i32 {
             if let Some(t) = rename_target() {
                 println!("apex: APEX is now Rime OS: the next update moves this machine to {t}");  // rime-rename: keep
             }
+            crate::nixos_bridge::automatic_move_status();
         }
         if !opts.skip_firmware {
             match run("fwupdmgr", &["get-updates"]) {
@@ -1220,6 +1221,43 @@ pub fn update(opts: UpdateOptions) -> i32 {
         if let Some(why) = crate::channel::rollout_hold() {
             print!("{why}");
             return finish_update(started, worst, &opts);
+        }
+    }
+
+    // The bootc sunset: the automatic move to Rime OS on NixOS. Off unless the
+    // image's one gate file turns it on (`nixos_bridge::automatic_move`).
+    //
+    // Here, and nowhere earlier, on purpose: after §26's stop and §27's
+    // signature gate, so a published halt or a refused signature also stops the
+    // move, and after the rollout ramp, so the publisher's ramp paces the move
+    // as it paces images (`--force` skips the stop and the ramp for the move as
+    // it does for the image). Not during the APEX rename: that machine first
+    // takes its new name. The program itself defers when bootc has a newer
+    // image or a staged one, so every machine moves from the newest image,
+    // and publishing an image with the gate off again stops the move.
+    //
+    // Only an installed move stops the bootc update. Every way it does not
+    // happen (off, refused, deferred, failed) falls through to the ordinary
+    // update below, so a machine that cannot move keeps updating.
+    // A run that failed AFTER its start wrote a record (exit non-zero, record done or unfinished) also stops here:
+    // the record decides, not the exit code (`auto_move_outcome`), as the verb guard would for the next update.
+    if !opts.firmware_only && !opts.live.plan_only && !opts.live.live_only && target.is_none() {
+        match crate::nixos_bridge::automatic_move() {
+            crate::nixos_bridge::AutoMove::Installed => {
+                println!(
+                    "rime: update finished in {:.1}s: restart the computer to start Rime OS on NixOS",
+                    started.elapsed().as_secs_f64()
+                );
+                return 0;
+            }
+            crate::nixos_bridge::AutoMove::Started => {
+                eprintln!(
+                    "rime: the move to Rime OS on NixOS did not report success, but its start record says it began; \
+                     the bootc update does not run on top of it"
+                );
+                return 1;
+            }
+            crate::nixos_bridge::AutoMove::BootcUpdate => {}
         }
     }
 

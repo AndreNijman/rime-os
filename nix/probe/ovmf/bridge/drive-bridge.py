@@ -89,10 +89,11 @@ class VM:
         drives = [("rime-disk", f"file={self.w}/disk.qcow2,format=qcow2")]
         if a.kind == "E":
             drives.append(("win-disk", f"file={self.w}/win.qcow2,format=qcow2"))
-        drives.append(("rime-payload", f"file={a.payload},format=raw,readonly=on"))
+        if a.payload:
+            drives.append(("rime-payload", f"file={a.payload},format=raw,readonly=on"))
         if not a.no_backup:  # --no-backup: the guest has no second disk to lean on
             drives.append(("rime-backup", f"file={self.w}/backup.qcow2,format=qcow2"))
-        cmd = ["qemu-system-x86_64", "-machine", "q35,smm=on,accel=kvm", "-cpu", "host", "-m", "6144", "-smp", "4",
+        cmd = ["qemu-system-x86_64", "-machine", "q35,smm=on,accel=kvm", "-cpu", "host", "-m", str(getattr(a, "mem", 6144)), "-smp", "4",
                "-global", "driver=cfi.pflash01,property=secure,value=on", "-global", "ICH9-LPC.disable_s3=1",
                "-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={a.code}",
                "-drive", f"if=pflash,unit=1,format=raw,file={self.w}/vars.fd"]
@@ -101,7 +102,12 @@ class VM:
             cmd += ["-drive", f"{spec},if=none,id=d{i}", "-device", f"virtio-blk-pci,drive=d{i},serial={serial}"]
         cmd += ["-chardev", f"socket,id=ser0,path={ser},server=on,wait=off",
                 "-serial", "chardev:ser0", "-qmp", f"unix:{qmp},server=on,wait=off",
-                "-device", "VGA", "-display", "none", "-nic", "none", "-no-reboot"]
+                "-device", "VGA", "-display", "none", "-no-reboot"]
+        # No network unless the run asks for one (sunset-drive.py: the real payload download over user-mode NAT).
+        cmd += ["-nic", getattr(a, "nic", "none")]
+        # Devices a driver adds for this boot (sunset-drive.py: a software TPM whose state carries over between boots).
+        if getattr(a, "vm_extra", None):
+            cmd += a.vm_extra(self)
         say(f"[{name}] qemu: {' '.join(cmd)}")
         self.p = subprocess.Popen(cmd, stdout=open(os.path.join(a.logs, f"{a.kind}-{name}.qemu.log"), "wb"),
                                   stderr=subprocess.STDOUT)

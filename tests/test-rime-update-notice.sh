@@ -11,8 +11,9 @@
 set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CHECK="$REPO/files/system/libexec/rime-update-check"
-NOTICE="$REPO/files/system/libexec/rime-update-notice"
+# The mutants at the end run this suite again against a changed copy of one program (and only they set these).
+CHECK="${RIME_NOTICE_MUTANT_CHECK:-$REPO/files/system/libexec/rime-update-check}"
+NOTICE="${RIME_NOTICE_MUTANT_NOTICE:-$REPO/files/system/libexec/rime-update-notice}"
 U="$REPO/files/system/units"
 
 pass=0; fail=0
@@ -60,8 +61,16 @@ printf '%s\n' "\$*" >> "$W/skopeo.calls"
 cat "$W/skopeo.out" 2>/dev/null
 STUB
 chmod +x "$W/ostree" "$W/skopeo"
+# Stub rime-nixos-move: `status --json` prints $W/move.json (none: no answer, as an image without the move).
+cat > "$W/move" <<STUB
+#!/usr/bin/env bash
+[[ "\$*" == "status --json" && -f "$W/move.json" ]] || exit 1
+cat "$W/move.json"
+STUB
+chmod +x "$W/move"
 run_check()  { RIME_BOOTC_BIN="$W/bootc" RIME_UPDATE_DIR="$W/run" RIME_OSTREE_BIN="$W/ostree" RIME_OSTREE_REPO="$W" \
-               RIME_SKOPEO_BIN="$W/skopeo" RIME_RELEASE_JSON="$W/release.json" bash "$CHECK" >/dev/null 2>&1; }
+               RIME_SKOPEO_BIN="$W/skopeo" RIME_RELEASE_JSON="$W/release.json" RIME_NIXOS_MOVE_BIN="$W/move" \
+               bash "$CHECK" >/dev/null 2>&1; }
 run_notice() { HOME="$W/home" XDG_STATE_HOME="$W/home/state" PATH="$W/bin:$PATH" RIME_UPDATE_STATE="$W/run/state" bash "$NOTICE" >/dev/null 2>&1; }
 count() { [[ -f "$W/notified" ]] && wc -l < "$W/notified" || echo 0; }
 avail() { printf 'Update available for: docker://ghcr.io/x/rime-os:daily\n  Version: 1\n  Digest: %s\n' "$1" > "$W/check"; echo 0 > "$W/check.rc"; }
@@ -235,6 +244,99 @@ printf '{"schema":2,"txn":"t4","state":"active","summary":"x"}' > "$W/run/live.j
 printf 'not json' > "$W/run/live.json"; run_live
 [[ "$(sent_n)" -eq 2 ]] && ok "unknown schema or garbage is ignored" || bad "garbage"
 grep -q '^PathChanged=/run/rime-live/status.json' "$U/rime-update-notice.path" && ok "notice is woken by a live result" || bad "live path"
+
+sec "the move to Rime OS on NixOS (T11, B4)"
+# The notice says the move before it happens, and a machine that cannot move why, what to do and the last day of
+# bootc security updates: each once per answer. The answer comes from rime-nixos-move status --json via the check.
+rm -f "$W/notified" "$W/home/state/rime/move-notice.seen"
+echo '{"status":{"staged":null}}' > "$W/status"; echo 'No changes in: docker://ghcr.io/x/rime-os:daily' > "$W/check"
+echo 0 > "$W/check.rc"
+P="reg.test/rime/payload@sha256:$(printf 'c%.0s' {1..64})"
+printf '{"state": "off", "text": "the automatic move to Rime OS on NixOS is off in this release"}' > "$W/move.json"
+run_check
+! grep -q '^move_' "$W/run/state" && ok "move off: no move keys" || bad "off" "$(cat "$W/run/state")"
+printf '{"state": "moves", "until": "2027-01-14", "payload": "%s", "text": "the next sudo rime update moves"}' "$P" > "$W/move.json"
+run_check
+grep -qx 'move_state=moves' "$W/run/state" && grep -qx 'move_until=2027-01-14' "$W/run/state" \
+    && grep -qx 'state=none' "$W/run/state" && ok "a pending move is written next to the bootc answer" || bad "moves keys" "$(cat "$W/run/state")"
+run_notice
+grep -q 'The next update moves this computer to Rime OS on NixOS, if it can' "$W/notified" && grep -q '4.5 GB' "$W/notified" \
+    && grep -q 'first checks that this computer can move' "$W/notified" \
+    && grep -q 'restart' "$W/notified" && ok "the notice names the move, its size and the restart before it happens" \
+    || bad "moves notice" "$(cat "$W/notified" 2>/dev/null)"
+run_notice
+[[ "$(count)" -eq 1 ]] && ok "the move is announced once" || bad "moves repeat" "$(count)"
+printf '{"state": "refused", "name": "topology-B", "until": "2027-01-14", "payload": "%s", "text": "topology B\\nis not bridged", "fix": "install Rime OS from rimeos.com"}' "$P" > "$W/move.json"
+run_check; run_notice
+[[ "$(count)" -eq 2 ]] && grep -q 'This computer is not moving to Rime OS on NixOS' "$W/notified" \
+    && grep -q 'topology B is not bridged' "$W/notified" && grep -q 'install Rime OS from rimeos.com' "$W/notified" \
+    && grep -q 'security updates until 2027-01-14' "$W/notified" \
+    && ok "a refused machine is told why, what to do and the last day of updates" || bad "refused notice" "$(cat "$W/notified")"
+[[ "$(grep -c '^move_' "$W/run/state")" -eq 6 ]] && ok "a multi-line reason stays one line per key" || bad "newline" "$(cat "$W/run/state")"
+run_notice
+[[ "$(count)" -eq 2 ]] && ok "the refusal is announced once" || bad "refused repeat"
+RIME_TODAY=2027-01-15 run_notice
+[[ "$(count)" -eq 3 ]] && grep -q 'security updates ended on 2027-01-14' "$W/notified" \
+    && ok "past the date the refused machine is told its updates have ended (once)" || bad "ended" "$(tail -n1 "$W/notified")"
+RIME_TODAY=2027-01-16 run_notice
+[[ "$(count)" -eq 3 ]] && ok "and not again the next day" || bad "ended repeat"
+printf '{"state": "failed", "name": "nixos-did-not-start", "until": "2027-01-14", "payload": "%s", "text": "Rime OS on NixOS did not start", "fix": "x"}' "$P" > "$W/move.json"
+run_check; run_notice
+[[ "$(count)" -eq 4 ]] && grep -q 'did not start' "$W/notified" && ok "a new answer is a new notice" || bad "failed notice"
+printf '{"state": "started", "text": "this computer'"'"'s move to Rime OS on NixOS has already started"}' > "$W/move.json"
+run_check; run_notice
+[[ "$(count)" -eq 5 ]] && grep -q 'Restart now to finish the move to Rime OS on NixOS' "$W/notified" \
+    && grep -q 'Until you restart, this system gets no updates' "$W/notified" \
+    && grep -q 'copied over when the new system first starts' "$W/notified" \
+    && ok "an installed move says restart now, and why (H2)" || bad "started notice" "$(tail -n1 "$W/notified")"
+run_notice
+[[ "$(count)" -eq 5 ]] && ok "the restart notice is announced once" || bad "started repeat" "$(count)"
+rm -f "$W/move.json"; run_check
+! grep -q '^move_' "$W/run/state" && ok "no answer: no move keys (the move program missing or failing)" || bad "no answer"
+printf '{"state": "moves", "until": "2027-01-14", "payload": "%s", "text": "x"}' "$P" > "$W/move.json"
+avail "$D2"; run_check
+echo 'error: dial tcp: lookup ghcr.io: no such host' > "$W/check"; echo 1 > "$W/check.rc"
+printf '{"state": "refused", "name": "free-space", "until": "2027-01-14", "payload": "%s", "text": "y", "fix": "z"}' "$P" > "$W/move.json"
+run_check
+grep -qx 'move_state=refused' "$W/run/state" && grep -qx 'state=available' "$W/run/state" && grep -qx "digest=$D2" "$W/run/state" \
+    && ok "an unreachable registry keeps the bootc answer and still brings the move's answer up to date" \
+    || bad "offline move" "$(cat "$W/run/state")"
+rm -f "$W/run/state"; run_check
+grep -qx 'state=unknown' "$W/run/state" && grep -qx 'move_state=refused' "$W/run/state" \
+    && ok "with no answer yet: state=unknown, and the move's answer" || bad "offline first" "$(cat "$W/run/state")"
+
+# The move's notice mutants (first run by hand 2026-12-14, N-M1..M4; the restart notice 2026-12-16): each changes one
+# line of a copy of a program and must fail this suite. Skipped inside a mutant run, and when the suite itself failed.
+nmutant() {  # $1 label, $2 check|notice, $3 the line as it is, $4 what it becomes
+    local prog var m
+    if [[ "$2" == check ]]; then prog="$CHECK"; var=RIME_NOTICE_MUTANT_CHECK; else prog="$NOTICE"; var=RIME_NOTICE_MUTANT_NOTICE; fi
+    m="$W/mutant-$2"
+    python3 -I - "$prog" "$m" "$3" "$4" <<'PY' || { bad "mutant '$1' is caught" "its line is not in $2 exactly once"; return; }
+import sys
+src, dst, old, new = sys.argv[1:]
+text = open(src).read()
+if text.count(old) != 1:
+    sys.exit(1)
+open(dst, "w").write(text.replace(old, new))
+PY
+    chmod +x "$m"
+    if env "$var=$m" RIME_NOTICE_MUTANT=1 bash "${BASH_SOURCE[0]}" >/dev/null 2>&1; then
+        bad "mutant '$1' is caught" "every check still passed"
+    else
+        ok "mutant '$1' is caught"
+    fi
+}
+if [[ -z "${RIME_NOTICE_MUTANT:-}" && "$fail" -eq 0 ]]; then
+    sec "mutants"
+    nmutant "N-M1 the notice never says the move" notice '        moves)
+            title=' '        never-moves)
+            title='
+    nmutant "N-M2 a refusal without the end date" notice '                body+=" This system gets security updates until $mu;' '                body+=" This system gets security updates;'
+    nmutant "N-M3 the check does not write the move" check '"$1" "${2:-}" "${3:-}" "$(running_release)" "$(move_keys)")"' '"$1" "${2:-}" "${3:-}" "$(running_release)" "")"'
+    nmutant "N-M4 a newline splits a key" check '    v = " ".join(str(d.get(k) or "").split())' '    v = str(d.get(k) or "")'
+    nmutant "an installed move says nothing" check '("moves", "refused", "failed", "started")' '("moves", "refused", "failed")'
+    nmutant "the restart notice without why" notice ' Until you restart, this system gets no updates.' ''
+fi
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [[ "$fail" -eq 0 ]]

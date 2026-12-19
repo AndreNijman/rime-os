@@ -1,0 +1,26 @@
+# Rime OS — remember the automatic move's gate serial (SYSTEM unit, root).
+#
+# /usr/share/rime-os/nixos-move.json, the one gate that turns the automatic
+# move to Rime OS on NixOS on, carries a serial once it has ever been on. This
+# raises /var/lib/rime/nixos-move/gate-serial.json to the booted image's serial
+# (never lowers it), so an older image that comes back after a rollback cannot
+# turn on a move that a newer image turned off, even when no `rime update` ran
+# on the newer one. With no serial in the gate (the shipped off gate) it writes
+# nothing.
+
+[Unit]
+Description=Remember the gate serial of the automatic move to Rime OS on NixOS
+Documentation=file:///usr/libexec/rime-nixos-move
+ConditionPathExists=/run/ostree-booted
+ConditionPathExists=/usr/share/rime-os/nixos-move.json
+RequiresMountsFor=/var/lib/rime
+After=local-fs.target
+Before=rime-update-check.service rime-update-check.timer
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/rime-nixos-move record-serial
+TimeoutStartSec=30s
+
+[Install]
+WantedBy=multi-user.target

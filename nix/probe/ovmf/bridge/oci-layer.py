@@ -52,6 +52,9 @@ def main():
                 if ti.isdir():
                     ti.mode = 0o755
                     t.addfile(ti)
+                elif ti.issym() or ti.islnk():
+                    # kept as links (the CA bundle's hashed directory points into /etc/pki/ca-trust), never followed
+                    t.addfile(ti)
                 else:
                     with open(path, "rb") as f:
                         t.addfile(ti, f)

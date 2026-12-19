@@ -1,0 +1,1079 @@
+#!/usr/bin/python3 -I
+"""rime-nixos-move: the automatic move of a bootc Rime OS machine to Rime OS on NixOS, run by `sudo rime update`.
+
+    rime-nixos-move status        one line: what the next `rime update` does about the move (writes nothing)
+    rime-nixos-move status --json the same as one JSON object, for rime-update-check (the update notice)
+    rime-nixos-move machine-id    this machine's id for the gate's "machines" list (prints, writes nothing)
+    rime-nixos-move gate-is-off [FILE]
+                                  exit 0 when FILE (default: this image's gate) is a gate that can ship: off, with no
+                                  payload and no machine listed, and at most a serial (Containerfile.base and
+                                  tests/test-rime-migrate.sh; writes nothing)
+    rime-nixos-move run           what `rime update` runs before the bootc update (root)
+    rime-nixos-move record-serial raises the recorded gate serial to this image's (root; rime-nixos-move-serial.service,
+                                  at every bootc boot)
+
+The gate is ONE file in the image, /usr/share/rime-os/nixos-move.json:
+
+    {"automatic": false, "payload": ""}
+
+`automatic` false (the shipped value): `run` does nothing and exits EXIT_OFF, and `rime update` is the bootc update it
+always was. `automatic` true: `payload` must name the bridge payload by DIGEST (`<registry>/<repository>@sha256:<64
+hex>`), never a tag, so every machine installs exactly the payload that was tested, and `bootc_until` must name the
+last day bootc security releases are published (YYYY-MM-DD: 30 days after the day the move is turned on, the owner's
+policy). The date is told, never enforced: a machine that cannot move is told at every refusal and in the update
+notice why, what to do, and that day; nothing here stops it updating, and the end of bootc releases is the owner's
+act on the release side. Nothing else turns the move on: no option, no environment variable, no file under /etc. A
+gate file that is missing or malformed reads as off, and says so.
+
+Every gate that turns the move on also carries `"serial": N` (a positive integer, raised by one at every gate the
+owner publishes): every boot of the image (rime-nixos-move-serial.service) and every `run` keep the highest serial
+this computer has read in /var/lib/rime/nixos-move/gate-serial.json, and a gate whose serial is lower than that is
+off. An older image that comes back (a rollback, an old deployment picked in the boot menu, once the newer one has
+booted) therefore cannot turn on a move that a newer gate turned off: publish the off gate as
+`{"automatic": false, "payload": "", "serial": N+1}`, never by reverting the commit that turned it on. A revert
+ships the off gate with no serial (read as 0): it reads as off, but it leaves the floor where the on gate put it,
+so the on image it replaced still reads as on when a machine rolls back to it. An on gate without a serial, or a
+record of serials that cannot be read, is off.
+
+One machine first: with `"machines": ["<id>", ...]` in the gate the move is on for those machines only, and every
+other machine reads it as off. An id is `systemd-id128 machine-id --app-specific=18021e28aa674a6c856dd735a667274a` on that
+machine (what `/usr/libexec/rime-nixos-move machine-id` prints): derived from /etc/machine-id, so the gate never publishes the
+machine id itself. An empty list, an entry that is not 32 hex digits, or a machine id that cannot be read is off. The
+list is in the one reviewed gate file, so nothing on a machine can add itself to it. `bootc_until` is required only
+for the whole fleet (no "machines"): the 30 days start when every machine is switched on.
+
+What `run` does when the gate is on, in this order, and why it stops where it stops:
+
+  1. The start record (/var/lib/rime/nixos-bridge/state.json) and this program's own attempt record
+     (/var/lib/rime/nixos-move/attempt.json). A start that failed for THIS payload is not retried on its own: it
+     undid itself once, and running it again on every update would only repeat that. A refusal is retried, because
+     the user can fix most of them (free space, the battery).
+  2. Mains power when the machine has a battery (`on-battery`). A laptop that dies inside `start` is the one case
+     its rollback cannot cover.
+  3. `rime-migrate check --json` (no payload yet): every refusal by name BEFORE 4+ GB are downloaded.
+  4. Space: the download is counted on top of what `start` needs (the bridge's own space plan).
+  5. The download, from the registry the payload reference names, into its own btrfs subvolume
+     (/var/lib/rime/nixos-move/download, inside root's 0700 directory: never a world-writable one such as /var/tmp,
+     where another user could make the directory first and plant links in it): the read-only snapshot `start` takes
+     of the old system does not hold a nested subvolume's files, so the download is not kept on disk until
+     `rime migrate finish`. The directory is refused unless it, and the one it is in, are real directories root
+     alone can enter; every file in it is opened without following a link, and a new one is created exclusively. Each blob is fetched with
+     HTTP Range requests: an interrupted download carries on where it stopped, at the next `rime update`. Every
+     blob is checked against the digest the manifest names, and the manifest against the digest in the gate.
+  6. `rime-migrate start --payload DIR --yes`: the bridge checks the payload's signature itself (the image's
+     nixos-bridge-payload.pub) and does the move. Its rollback covers every failure after its record.
+  7. The download subvolume is deleted, whatever `start` did, unless the download itself is unfinished.
+
+Exit codes (rime update reads them): 0 the move was installed (restart to finish), 10 off / nothing to do, 3 refused
+or deferred (the bootc update goes ahead), 4 failed (the bootc update goes ahead), 2 usage.
+"""
+import datetime
+import errno
+import hashlib
+import hmac
+from http.client import HTTPException
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+GATE = "/usr/share/rime-os/nixos-move.json"
+MACHINE_ID = "/etc/machine-id"
+# The application id the gate's "machines" entries are derived with (sd_id128_get_machine_app_specific): a fixed
+# random value, so the id means nothing outside this gate and the machine id itself is never published.
+MOVE_APP_ID = "18021e28aa674a6c856dd735a667274a"
+MACHINE_RE = re.compile(r"^[0-9a-f]{32}$")
+BRIDGE = "/usr/libexec/rime-migrate"
+# M7 (2026-12-16): the start runs as its own system unit, so a terminal that closes or a session that ends does not
+# take it down. --pipe hands it this terminal for its output; --wait returns its exit status. KillMode=mixed sends a
+# stop signal to the start alone (it rolls back before its commit point and finishes after it), not to the command it
+# is running at that moment; TimeoutStopSec bounds that. The start itself holds the inhibitor against sleep and
+# shutdown for as long as it runs (rime-migrate, take_inhibitor).
+START_UNIT = ["systemd-run", "--unit=rime-nixos-move-start", "--wait", "--pipe", "--collect", "--quiet",
+              "--service-type=exec", "-p", "KillMode=mixed", "-p", "TimeoutStopSec=15min", "--"]
+START_UNIT_NAME = "rime-nixos-move-start.service"
+RUNNING_STATES = ("active", "activating", "deactivating", "reloading", "refreshing")
+
+
+def start_unit_state():
+    """The start unit's ActiveState ("inactive" for one that does not exist)."""
+    if not START_UNIT:
+        return "inactive"
+    r = subprocess.run(["systemctl", "show", "--property=ActiveState", "--value", START_UNIT_NAME],
+                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    return r.stdout.strip() if r.returncode == 0 else "unknown"
+
+
+def wait_for_running_start():
+    """A start an earlier `rime update` launched outlives its terminal (M7). Another update meanwhile must neither
+    start a second one nor update bootc under it: this waits for that start to end. True when there was one."""
+    if start_unit_state() not in RUNNING_STATES:
+        return False
+    say(f"a move started earlier is still running ({START_UNIT_NAME}); waiting for it to end")
+    while start_unit_state() in RUNNING_STATES:
+        time.sleep(2)
+    return True
+START_RECORD = "/var/lib/rime/nixos-bridge/state.json"
+ATTEMPT_DIR = "/var/lib/rime/nixos-move"
+DOWNLOAD = "/var/lib/rime/nixos-move/download"
+# Who must own the download and the directory it is in: root. (Tests set the uid that runs them.)
+DOWNLOAD_OWNER = 0
+POWER_SUPPLY = "/sys/class/power_supply"
+EXIT_MOVED, EXIT_USAGE, EXIT_REFUSED, EXIT_FAILED, EXIT_OFF = 0, 2, 3, 4, 10
+# The files a payload holds (nix/pkgs/rime-bridge/payload-build.sh, payload-sign.sh); anything else is refused.
+PAYLOAD_FILES = ("manifest.json", "manifest.json.sig", "store.tar.zst", "registration", "preview.tar")
+UNTIL_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+REF_RE = re.compile(r"^(?P<host>[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?)/(?P<repo>[a-z0-9]+([._/-][a-z0-9]+)*)"
+                    r"@(?P<digest>sha256:[0-9a-f]{64})$")
+MANIFEST_TYPES = "application/vnd.oci.image.manifest.v1+json"
+MANIFEST_MAX = 1 << 20
+SPACE_MARGIN = 1 << 30      # on top of the download and start's own need
+CHUNK = 1 << 20
+TRIES = 4
+# Stops that say "not now" rather than "not this machine as it is".
+# A start the power took (or that took the computer down with it) is rolled back at the next boot by
+# rime-migrate-recover.service. It is tried once more on its own; a second one that stops without finishing is left to
+# a person, so a start that crashes the machine every time cannot do so at every update.
+START_TRIES = 2
+DEFERRALS = ("on-battery", "battery-low", "download-interrupted", "payload-unreachable", "bootc-first",
+             "bootc-unanswered")
+# Set by tests to a function that answers instead of the network; None in the product.
+OPENER = None
+
+
+class Stop(Exception):
+    """A refusal or a deferral: the bootc update goes ahead and the next `rime update` tries again."""
+
+    def __init__(self, name, text, code=EXIT_REFUSED):
+        super().__init__(text)
+        self.name, self.code = name, code
+
+
+def say(msg=""):
+    print(f"rime: {msg}" if msg else "", flush=True)
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+
+# ── the gate ─────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def read_gate(path=None):
+    """(on, payload reference, why). Anything but a well-formed file that says automatic: true is off."""
+    path = path or GATE
+    try:
+        with open(path, "rb") as f:
+            data = json.loads(f.read(1 << 16))
+    except FileNotFoundError:
+        return False, None, f"{path} is missing: the automatic move is off"
+    except (OSError, ValueError) as e:
+        return False, None, f"{path} is unreadable ({e}): the automatic move is off"
+    if not isinstance(data, dict) or set(data) - {"automatic", "payload", "bootc_until", "machines", "serial"}:
+        return False, None, (f"{path} is not {{\"automatic\": BOOL, \"payload\": REF, \"bootc_until\": DATE, "
+                             "\"machines\": [ID], \"serial\": N}}: the automatic move is off")
+    on, ref = data.get("automatic"), data.get("payload")
+    serial = data.get("serial", 0 if on is not True else None)
+    if not valid_serial(serial):
+        return False, None, (f"{path}: serial {data.get('serial')!r} is not a positive integer (every gate that turns "
+                             "the move on carries one): the automatic move is off")
+    try:
+        floor = serial_floor()
+    except Stop as e:
+        return False, None, f"{e}: the automatic move is off"
+    if serial < floor:
+        return False, None, (f"{path} is gate serial {serial}, older than serial {floor} that this computer already "
+                             "read: the automatic move is off")
+    if on is not True:
+        if on is not False:
+            return False, None, f"{path}: automatic is {on!r}, not true or false: the automatic move is off"
+        return False, None, "the automatic move to Rime OS on NixOS is off in this release"
+    if not isinstance(ref, str) or not REF_RE.match(ref):
+        return False, None, (f"{path}: automatic is true but payload {ref!r} is not a digest reference "
+                             "(registry/repository@sha256:...): the automatic move is off")
+    if "machines" in data:
+        listed = data["machines"]
+        if not isinstance(listed, list) or not listed or not all(
+                isinstance(x, str) and MACHINE_RE.match(x) for x in listed):
+            return False, None, (f"{path}: machines {listed!r} is not a non-empty list of machine ids (32 hex digits, "
+                                 "`/usr/libexec/rime-nixos-move machine-id`): the automatic move is off")
+        if "bootc_until" in data and valid_until(data["bootc_until"]) is None:
+            return False, None, (f"{path}: bootc_until {data['bootc_until']!r} is not a date (YYYY-MM-DD): the "
+                                 "automatic move is off")
+        mine = move_machine_id()
+        if mine is None:
+            return False, None, (f"{MACHINE_ID} cannot be read, so this machine cannot be matched against the gate's "
+                                 "machines: the automatic move is off")
+        if mine not in listed:
+            return False, None, "the automatic move to Rime OS on NixOS is not on for this computer in this release"
+        return True, ref, f"the automatic move is on for this computer (one of {len(listed)} listed), payload {ref}"
+    if valid_until(data.get("bootc_until")) is None:
+        return False, None, (f"{path}: automatic is true but bootc_until {data.get('bootc_until')!r} is not the last "
+                             "day of bootc security releases (YYYY-MM-DD): the automatic move is off")
+    return True, ref, f"the automatic move is on, payload {ref}"
+
+
+SHIPPABLE_OFF_KEYS = {"automatic", "payload", "serial", "machines"}
+
+
+def gate_is_off(path=None):
+    """(True, why) when the gate file is one an image may ship with the move off: exactly automatic false, payload "",
+    no machine listed, and at most a serial (any valid one, so the gate that turns the move off again can raise the
+    floor). Everything else, a missing or malformed file included, is (False, why). The build and
+    tests/test-rime-migrate.sh hold the shipped gate to this; read_gate() is what a machine acts on."""
+    path = path or GATE
+    try:
+        with open(path, "rb") as f:
+            data = json.loads(f.read(1 << 16))
+    except (OSError, ValueError) as e:
+        return False, f"{path} cannot be read as JSON ({e})"
+    if not isinstance(data, dict):
+        return False, f"{path} is not a JSON object"
+    extra = set(data) - SHIPPABLE_OFF_KEYS
+    if extra:
+        return False, f"{path} has keys an off gate does not carry: {sorted(extra)}"
+    if data.get("automatic", None) is not False:
+        return False, f"{path}: automatic is {data.get('automatic')!r}, not false"
+    if data.get("payload", None) != "":
+        return False, f"{path}: payload is {data.get('payload')!r}, not \"\""
+    if "machines" in data and data["machines"] != []:
+        return False, f"{path}: machines is {data['machines']!r}, not empty"
+    if "serial" in data and not valid_serial(data["serial"]):
+        return False, f"{path}: serial {data['serial']!r} is not a non-negative integer"
+    return True, f"{path} is off (serial {data.get('serial', 0)})"
+
+
+def valid_serial(v):
+    return isinstance(v, int) and not isinstance(v, bool) and 0 <= v < 1 << 53
+
+
+def serial_path():
+    return os.path.join(ATTEMPT_DIR, "gate-serial.json")
+
+
+def serial_floor():
+    """The highest gate serial this computer has read (0 when none was recorded). Unreadable raises Stop: a floor that
+    cannot be read is never read as 0, or an old gate could come back on."""
+    try:
+        with open(serial_path(), "rb") as f:
+            v = json.loads(f.read(4096)).get("serial")
+    except FileNotFoundError:
+        return 0
+    except (OSError, ValueError, AttributeError) as e:
+        raise Stop("gate-serial-unreadable", f"{serial_path()} cannot be read ({e})")
+    if not valid_serial(v):
+        raise Stop("gate-serial-unreadable", f"{serial_path()} does not hold a serial")
+    return v
+
+
+def gate_serial(path=None):
+    """The serial of the gate file, or None when it has none that is valid."""
+    try:
+        with open(path or GATE, "rb") as f:
+            v = json.loads(f.read(1 << 16)).get("serial")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return v if valid_serial(v) else None
+
+
+def record_serial():
+    """Raise the recorded floor to the gate's serial (never lower it). Atomic and durable, like the attempt record."""
+    serial = gate_serial()
+    if serial is None:
+        return
+    try:
+        if serial <= serial_floor():
+            return
+    except Stop:
+        return   # an unreadable floor stays as it is: every gate reads off until a person looks at it
+    os.makedirs(ATTEMPT_DIR, mode=0o700, exist_ok=True)
+    write_durably(serial_path(), {"serial": serial, "time": now()})
+
+
+def move_machine_id(path=None):
+    """This machine's id for the gate's "machines": `systemd-id128 machine-id --app-specific=MOVE_APP_ID`, that is
+    HMAC-SHA256 keyed by the machine id over the application id, cut to 128 bits and marked as a v4 UUID. None when
+    /etc/machine-id is missing or not 32 hex digits (an uninitialized machine id is not a machine)."""
+    try:
+        with open(path or MACHINE_ID) as f:
+            raw = f.read(64).strip()
+    except OSError:
+        return None
+    if not MACHINE_RE.match(raw) or raw == "0" * 32:
+        return None
+    d = bytearray(hmac.new(bytes.fromhex(raw), bytes.fromhex(MOVE_APP_ID), hashlib.sha256).digest()[:16])
+    d[6] = (d[6] & 0x0F) | 0x40
+    d[8] = (d[8] & 0x3F) | 0x80
+    return d.hex()
+
+
+def valid_until(v):
+    """V when it is a real calendar date written YYYY-MM-DD, else None."""
+    if not isinstance(v, str) or not UNTIL_RE.match(v):
+        return None
+    try:
+        datetime.date.fromisoformat(v)
+    except ValueError:
+        return None
+    return v
+
+
+def gate_until(path=None):
+    """The gate's bootc_until (only ever read after read_gate said on)."""
+    try:
+        with open(path or GATE, "rb") as f:
+            return valid_until(json.loads(f.read(1 << 16)).get("bootc_until"))
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def until_line(until, today=None):
+    """B4, the owner's policy, in the words a refused machine is given. Past the date it says the updates have
+    ended: the machine is told, it is never what stops them (that is the release side's act). No date (a gate that
+    lists machines, before the whole fleet is switched on): bootc releases go on, and that is what it says."""
+    if until is None:
+        return "this system keeps getting security updates; no last day for them has been set"
+    if (today or datetime.date.today()).isoformat() > until:
+        return (f"this system's security updates ended on {until}: Rime OS is now released for NixOS only, and this "
+                "computer gets no more updates until it moves or Rime OS is installed again")
+    return (f"this system keeps getting security updates until {until}. After that day Rime OS is released for NixOS "
+            "only, and this computer gets no more updates until it moves or Rime OS is installed again")
+
+
+# ── records ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def start_record():
+    """The bridge's start record, or None when there is none. Unreadable: raises Stop (never guessed)."""
+    try:
+        with open(START_RECORD, "rb") as f:
+            return json.loads(f.read(1 << 20))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        raise Stop("start-record-unreadable", f"{START_RECORD} cannot be read ({e})")
+
+
+def rolled_back(rec):
+    """The bridge's rule (record_refusal): a start that undid itself."""
+    steps = rec.get("steps") if isinstance(rec, dict) else None
+    return (isinstance(rec, dict) and rec.get("done") is None and "failed" in rec and isinstance(steps, list)
+            and bool(steps) and steps[-1] == "rolled back")
+
+
+def attempt_path():
+    return os.path.join(ATTEMPT_DIR, "attempt.json")
+
+
+def read_attempt():
+    try:
+        with open(attempt_path(), "rb") as f:
+            rec = json.loads(f.read(1 << 16))
+        return rec if isinstance(rec, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def interrupted_starts(att, ref):
+    """How many starts of REF the power took so far: the count of a `starting` attempt, or the count a later deferral
+    or refusal carried (an on-battery deferral is the likeliest thing to follow a power cut, and must not reset it)."""
+    if att.get("payload") != ref:
+        return 0
+    return att.get("tries", 1) if att.get("result") == "starting" else att.get("interrupted", 0)
+
+
+def write_durably(path, rec):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(rec, f, indent=1, sort_keys=True)
+        f.flush()
+        os.fsync(f.fileno())
+    os.rename(tmp, path)
+    dfd = os.open(os.path.dirname(path), os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
+
+
+def write_attempt(ref, result, name, text, **extra):
+    os.makedirs(ATTEMPT_DIR, mode=0o700, exist_ok=True)
+    rec = {"payload": ref, "result": result, "name": name, "text": text, "time": now(), **extra}
+    # the rename must reach the disk before `start` runs: a `starting` attempt the power took counts the interrupted
+    # starts, and a lost one would let a start that crashes the machine run at every update
+    write_durably(attempt_path(), rec)
+    return rec
+
+
+# ── power ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def read_sys(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+def on_battery():
+    """True when a system battery exists and no mains, USB or wireless supply is online. A machine with no
+    battery, or one whose supplies cannot be read, is not on battery: nothing to refuse there."""
+    try:
+        names = sorted(os.listdir(POWER_SUPPLY))
+    except OSError:
+        return False
+    battery, mains = False, False
+    for n in names:
+        d = os.path.join(POWER_SUPPLY, n)
+        kind = read_sys(os.path.join(d, "type"))
+        if kind == "Battery" and read_sys(os.path.join(d, "scope")) != "Device":
+            battery = True
+        elif kind in ("Mains", "USB", "USB_C", "USB_PD", "Wireless") and read_sys(os.path.join(d, "online")) == "1":
+            mains = True
+    return battery and not mains
+
+
+# ── the bridge ───────────────────────────────────────────────────────────────────────────────────────────────────
+
+def bridge_check(extra=()):
+    """`rime-migrate check --json [extra]`: (refusals [(name, text)], space plan or None)."""
+    r = subprocess.run([BRIDGE, "check", "--json", *extra], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        out = json.loads(r.stdout)
+    except ValueError:
+        raise Stop("check-failed", f"rime-migrate check exited {r.returncode} without a report: "
+                   f"{(r.stderr or '').strip()[-400:]}")
+    refusals = [(x.get("name", "?"), x.get("text", "")) for x in out.get("refusals") or []]
+    return refusals, out.get("space")
+
+
+def space_after_download(space, download_bytes):
+    """None when the download plus start's own need fit in the root's data space, else the refusal text."""
+    if not isinstance(space, dict) or space.get("unmeasured") or "data_avail" not in space:
+        return "the root filesystem's free space could not be measured"
+    need = int(space.get("data_need", 0)) + int(download_bytes) + SPACE_MARGIN
+    avail = int(space["data_avail"])
+    if need > avail:
+        gb = 1e9
+        return (f"{avail / gb:.1f} GB free; the move needs {need / gb:.1f} GB "
+                f"(download {download_bytes / gb:.1f} + the new system {int(space.get('data_need', 0)) / gb:.1f}"
+                f" + {SPACE_MARGIN / gb:.1f} spare)")
+    return None
+
+
+# ── bootc ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def origin_refusal(ref):
+    """Why the image this computer follows (bootc status: status.booted.image.image, {"image", "transport"}) is not
+    one the automatic move may move from, or None. Only a published channel: a registry image by tag. A local image
+    (containers-storage, an oci directory, a localhost registry) or one pinned by digest never sees the gate switched
+    off again, and is the developer's or the owner's own machine, never the fleet's."""
+    if not isinstance(ref, dict) or not isinstance(ref.get("image"), str) or not ref.get("image"):
+        return "bootc does not say which image this computer follows"
+    image, transport = ref["image"], ref.get("transport")
+    if transport != "registry":
+        return f"this computer follows {image!r} through {transport!r}, a local image, not a published channel"
+    if "@" in image:
+        return f"this computer follows {image!r}, pinned by digest, not a published channel"
+    host = image.split("/", 1)[0]
+    if "/" not in image or host == "localhost" or host.startswith(("localhost:", "127.", "[::1]")):
+        return f"this computer follows {image!r}, a local registry, not a published channel"
+    return None
+
+
+def bootc_newer():
+    """Why the move does not run on this bootc system now, as a Stop, or None. A deployment already staged (it would
+    finalize on top of the move at the next shutdown), or a newer image in the registry: that image may carry a newer
+    bridge, a newer gate or the gate switched off again, so a machine always takes it before it moves (shipping a
+    gate-off image is how the move is stopped). When bootc cannot answer (offline, an origin it cannot reach, output
+    it does not recognise) the move waits: nothing being known to be newer is not knowing that nothing is. An
+    origin that is not a published channel (origin_refusal) is refused."""
+    chk = subprocess.run(["bootc", "upgrade", "--check"], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    r = subprocess.run(["bootc", "status", "--json"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    try:
+        st = (json.loads(r.stdout) or {}).get("status")
+    except (ValueError, AttributeError):
+        st = None
+    if r.returncode != 0 or not isinstance(st, dict) or not isinstance(st.get("booted"), dict):
+        return Stop("bootc-unanswered", f"`bootc status --json` did not describe this system (exit {r.returncode})")
+    booted = st["booted"]
+    why = origin_refusal((booted.get("image") or {}).get("image"))
+    if why:
+        return Stop("origin-not-published", why)
+    if st.get("staged"):
+        return Stop("bootc-first", "an update is already staged: restart into it, then run the update again")
+    if chk.returncode != 0:
+        tail = (chk.stderr or "").strip().splitlines()[-1:] or [""]
+        return Stop("bootc-unanswered", f"bootc could not check for a newer image (exit {chk.returncode}"
+                    + (f": {tail[0][:200]}" if tail[0] else "") + "); the move waits until it can")
+    cached = (booted.get("cachedUpdate") or {}).get("imageDigest")
+    current = (booted.get("image") or {}).get("imageDigest")
+    if not current:
+        return Stop("bootc-unanswered", "bootc does not say which image digest this computer runs")
+    if cached and cached != current:
+        return Stop("bootc-first", "a newer Rime OS image is available: this update installs it, and the move "
+                    "follows after a restart")
+    return None
+
+
+# ── the download (OCI distribution API, anonymous pull) ──────────────────────────────────────────────────────────
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def http(url, headers=None, timeout=60):
+    """(status, headers, response) without following redirects; a redirect is returned, not followed, so the
+    registry token never travels to the blob store it redirects to."""
+    try:
+        if OPENER is not None:
+            return OPENER(url, headers or {})
+        req = urllib.request.Request(url, headers=headers or {})
+        resp = urllib.request.build_opener(NoRedirect).open(req, timeout=timeout)
+        return resp.status, resp.headers, resp
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers, e
+    except (urllib.error.URLError, HTTPException, OSError) as e:
+        # DNS, refused connection, TLS, timeout: one kind of failure for the callers (OSError), retried by blob()
+        # and a named deferral everywhere else.
+        raise OSError(f"{urllib.parse.urlsplit(url).netloc}: {getattr(e, 'reason', e)}") from e
+
+
+def bearer(challenge):
+    """The token URL a `WWW-Authenticate: Bearer realm=...,service=...,scope=...` challenge names."""
+    if not challenge or not challenge.lower().startswith("bearer "):
+        return None
+    params = dict(re.findall(r'(\w+)="([^"]*)"', challenge))
+    if not params.get("realm", "").startswith("https://"):
+        return None
+    q = {k: params[k] for k in ("service", "scope") if k in params}
+    return params["realm"] + ("?" + urllib.parse.urlencode(q) if q else "")
+
+
+class Registry:
+    def __init__(self, ref):
+        m = REF_RE.match(ref)
+        if not m:
+            raise Stop("payload-reference", f"{ref!r} is not a digest reference")
+        self.host, self.repo, self.digest = m.group("host"), m.group("repo"), m.group("digest")
+        self.base = f"https://{self.host}/v2/{self.repo}"
+        self.token = None
+
+    def get(self, url, headers=None):
+        h = dict(headers or {})
+        if self.token:
+            h["Authorization"] = f"Bearer {self.token}"
+        status, hdrs, resp = http(url, h)
+        if status == 401 and not self.token:
+            turl = bearer(hdrs.get("WWW-Authenticate"))
+            if not turl:
+                raise Stop("registry-auth", f"{self.host} asked for credentials this machine does not have")
+            ts, _, tr = http(turl, {})
+            if ts != 200:
+                raise Stop("registry-auth", f"{self.host} refused an anonymous token ({ts})")
+            try:
+                body = json.loads(tr.read(1 << 16))
+            except (ValueError, HTTPException) as e:
+                raise Stop("registry-auth", f"{self.host} answered the token request with something else ({e})")
+            if not isinstance(body, dict):
+                raise Stop("registry-auth", f"{self.host} answered the token request with something else")
+            self.token = body.get("token") or body.get("access_token")
+            if not self.token:
+                raise Stop("registry-auth", f"{self.host} gave no token")
+            return self.get(url, headers)
+        return status, hdrs, resp
+
+    def manifest(self):
+        status, _, resp = self.get(f"{self.base}/manifests/{self.digest}", {"Accept": MANIFEST_TYPES})
+        if status != 200:
+            raise Stop("payload-unreachable", f"the payload manifest could not be fetched ({status})")
+        try:
+            raw = resp.read(MANIFEST_MAX + 1)
+        except HTTPException as e:
+            raise OSError(f"the payload manifest did not arrive whole ({e})") from e
+        if len(raw) > MANIFEST_MAX or "sha256:" + hashlib.sha256(raw).hexdigest() != self.digest:
+            raise Stop("payload-corrupt", "the payload manifest is not the one the gate names (digest differs)")
+        man = json.loads(raw)
+        files = []
+        for layer in man.get("layers") or []:
+            title = (layer.get("annotations") or {}).get("org.opencontainers.image.title")
+            d, size = layer.get("digest", ""), layer.get("size")
+            if title not in PAYLOAD_FILES or not re.match(r"^sha256:[0-9a-f]{64}$", d) or not isinstance(size, int):
+                raise Stop("payload-corrupt", f"the payload manifest names an unexpected file {title!r}")
+            files.append({"title": title, "digest": d, "size": size})
+        if sorted(f["title"] for f in files) != sorted(PAYLOAD_FILES):
+            raise Stop("payload-corrupt", "the payload manifest does not name exactly the payload's five files")
+        return files
+
+    def blob(self, f, dest_dir, progress=say):
+        """Fetch one blob into dest_dir/<title>, resuming a .part file. Returns bytes downloaded now. Every file is
+        reached through the directory's descriptor and opened without following a link (H1)."""
+        dfd = os.open(dest_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            return self._blob(f, dfd, progress)
+        finally:
+            os.close(dfd)
+
+    def _blob(self, f, dfd, progress):
+        final = f["title"]
+        part = final + ".part"
+        if own_size(final, dfd) == f["size"] and sha256_at(final, dfd) == f["digest"]:
+            return 0
+        got = 0
+        for attempt in range(1, TRIES + 1):
+            have = own_size(part, dfd) or 0
+            if have > f["size"]:
+                os.unlink(part, dir_fd=dfd)
+                have = 0
+            if have < f["size"]:
+                try:
+                    got += self._fetch(f, dfd, part, have, progress)
+                except (OSError, HTTPException) as e:
+                    if attempt == TRIES:
+                        raise Stop("download-interrupted", f"{f['title']}: {e}; the next `sudo rime update` "
+                                   "carries on from here")
+                    time.sleep(min(30, 2 ** attempt))
+                    continue
+            if own_size(part, dfd) == f["size"]:
+                if sha256_at(part, dfd) != f["digest"]:
+                    os.unlink(part, dir_fd=dfd)
+                    raise Stop("payload-corrupt", f"{f['title']} does not match its digest; it was removed")
+                os.rename(part, final, src_dir_fd=dfd, dst_dir_fd=dfd)
+                os.fsync(dfd)
+                return got
+        raise Stop("download-interrupted", f"{f['title']}: incomplete after {TRIES} tries")
+
+    def _fetch(self, f, dfd, part, have, progress):
+        url = f"{self.base}/blobs/{f['digest']}"
+        status, hdrs, resp = self.get(url)
+        if status in (301, 302, 303, 307, 308):
+            loc = hdrs.get("Location")
+            if not loc:
+                raise Stop("payload-unreachable", "a redirect without a location")
+            loc = urllib.parse.urljoin(url, loc)
+            if not loc.startswith("https://") and OPENER is None:
+                raise Stop("payload-unreachable", f"the registry redirected to a non-https address {loc!r}")
+            status, hdrs, resp = http(loc, {"Range": f"bytes={have}-"} if have else {})
+        elif have:
+            status, hdrs, resp = self.get(url, {"Range": f"bytes={have}-"})
+        if status == 200 and have:
+            have = 0  # the server ignored the range: start the file again
+        elif status == 206:
+            m = re.match(r"bytes (\d+)-", hdrs.get("Content-Range", "") or "")
+            if not m or int(m.group(1)) != have:
+                raise OSError(f"the server answered a range from {m.group(1) if m else '?'}, not {have}")
+        elif status != 200:
+            raise OSError(f"HTTP {status} for {f['title']}")
+        got, last = 0, time.monotonic()
+        with open_part(part, dfd) as out:
+            out.seek(have)
+            out.truncate()
+            while True:
+                chunk = resp.read(CHUNK)
+                if not chunk:
+                    break
+                out.write(chunk)
+                got += len(chunk)
+                if have + got > f["size"]:
+                    raise OSError(f"{f['title']} is larger than its manifest says")
+                if time.monotonic() - last > 15:
+                    progress(f"  {f['title']}: {(have + got) / 1e9:.2f} of {f['size'] / 1e9:.2f} GB")
+                    last = time.monotonic()
+            out.flush()
+            os.fsync(out.fileno())
+        return got
+
+
+def unsafe(text):
+    return Stop("download-unsafe", f"{text}; nothing was downloaded or changed there. A person must look at it: "
+                "the move does not use or remove it")
+
+
+def own_file(fd, name):
+    """FD's file is a regular file of DOWNLOAD_OWNER with one link: else download-unsafe (the descriptor is closed)."""
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != DOWNLOAD_OWNER or st.st_nlink != 1:
+        os.close(fd)
+        raise unsafe(f"{name} in {DOWNLOAD} is not a regular file of root's with one link")
+    return fd
+
+
+def own_size(name, dfd):
+    """NAME's size in the directory DFD, None when it does not exist; anything but a regular file (a link) refuses."""
+    try:
+        st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != DOWNLOAD_OWNER:
+        raise unsafe(f"{name} in {DOWNLOAD} is not a regular file of root's")
+    return st.st_size
+
+
+def sha256_at(name, dfd):
+    fd = own_file(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dfd), name)
+    h = hashlib.sha256()
+    with os.fdopen(fd, "rb") as f:
+        for chunk in iter(lambda: f.read(CHUNK), b""):
+            h.update(chunk)
+    return "sha256:" + h.hexdigest()
+
+
+def open_part(name, dfd):
+    """The .part file for writing: the existing one (never through a link, root's, one link) or a new one made
+    exclusively (O_EXCL: nothing already there is ever opened in its place)."""
+    try:
+        fd = own_file(os.open(name, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dfd), name)
+    except FileNotFoundError:
+        fd = os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=dfd)
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            raise unsafe(f"{name} in {DOWNLOAD} is a link")
+        raise
+    return os.fdopen(fd, "r+b")
+
+
+def private_dir(path):
+    """PATH is a real directory (not a link) owned by DOWNLOAD_OWNER that nobody else can enter or write, or
+    download-unsafe."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != DOWNLOAD_OWNER or st.st_mode & 0o077:
+        kind = "a link" if stat.S_ISLNK(st.st_mode) else (
+            f"owned by uid {st.st_uid}, mode {stat.S_IMODE(st.st_mode):o}" if stat.S_ISDIR(st.st_mode) else
+            "not a directory")
+        raise unsafe(f"{path} is {kind}, not a directory only root can enter")
+    return True
+
+
+def make_download_dir():
+    """The download's own btrfs subvolume (see the module docstring), inside ATTEMPT_DIR. Both must be directories
+    only root can enter: one that already exists and is anything else is refused, never used or removed (H1)."""
+    if not private_dir(ATTEMPT_DIR):
+        os.makedirs(ATTEMPT_DIR, mode=0o700, exist_ok=True)
+        private_dir(ATTEMPT_DIR)
+    if private_dir(DOWNLOAD):
+        return
+    r = subprocess.run(["btrfs", "subvolume", "create", DOWNLOAD], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                       text=True)
+    if r.returncode != 0:
+        raise Stop("download-space", f"could not make {DOWNLOAD}: {r.stderr.strip()}")
+    os.chmod(DOWNLOAD, 0o700, follow_symlinks=False)
+    private_dir(DOWNLOAD)
+
+
+def remove_download_dir():
+    if not os.path.lexists(DOWNLOAD):
+        return
+    r = subprocess.run(["btrfs", "subvolume", "delete", DOWNLOAD], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                       text=True)
+    if r.returncode != 0 and os.path.isdir(DOWNLOAD):
+        shutil.rmtree(DOWNLOAD)
+
+
+# ── the commands ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+def explain_refusal(name):
+    """What the owner can do about a refusal, in one sentence."""
+    if name in ("free-space", "metadata-space", "download-space"):
+        return "free some disk space (Downloads, Trash, old Flatpaks, Steam games) and run the update again"
+    if name == "on-battery":
+        return "plug the computer in and run the update again"
+    if name == "battery-low":
+        return "leave the computer plugged in until the battery is at 30% or more, then run the update again"
+    if name == "separate-filesystem":
+        return ("copy those files onto the main disk (or back them up), unmount it and take it out of /etc/fstab, then "
+                "run the update again; this computer keeps working on this system meanwhile")
+    if name == "secureboot-key-not-enrolled":
+        return ("enrol the Rime OS key yourself (`sudo mokutil --import /usr/share/rime-os/secureboot/rime-mok.der`, "
+                "restart, confirm it in the MOK screen) or turn Secure Boot off, then run the update again; this "
+                "computer keeps working on this system meanwhile")
+    if name == "origin-not-published":
+        return ("this computer follows a local or digest-pinned image, so the automatic move leaves it alone; move it "
+                "by hand when you are ready (`sudo rime migrate check --explain`)")
+    if name == "download-unsafe":
+        return ("something other than this program made the download directory or a file in it; look at it as root, "
+                "remove it, and run the update again")
+    if name == "bootc-unanswered":
+        return "run the update again when the computer is online; bootc has to answer before the move runs"
+    if name == "download-interrupted":
+        return "run the update again on a working connection; the download carries on where it stopped"
+    if name.startswith(("topology-", "root-")) or name in ("boot-chain-unverified", "luks-keymap", "boot-unknown",
+                                                           "boot-partition-fstype", "home-nested-subvolume",
+                                                           "home-subvolume-needs-backup", "esp-shared",
+                                                           "esp-ambiguous"):
+        return ("this computer's disk layout cannot be moved in place; it keeps working on this system. Back up "
+                "your files (`rime backup`) and install Rime OS from https://rimeos.com when you can")
+    return "run `sudo rime migrate check --explain` for the details"
+
+
+def move_state():
+    """What the next `rime update` does about the move, as {"state": off|started|moves|refused|failed, "name", "text",
+    "fix", "until", "payload"} (rime-update-check writes it for the update notice). Reads, never writes."""
+    on, ref, why = read_gate()
+    if not on:
+        return {"state": "off", "text": why}
+    until = gate_until()
+
+    def no(state, name, text):
+        return {"state": state, "name": name, "text": text, "fix": explain_refusal(name), "until": until,
+                "payload": ref}
+    try:
+        rec = start_record()
+    except Stop as e:
+        return no("refused", e.name, str(e))
+    if rec is not None and not rolled_back(rec):
+        return {"state": "started", "text": "this computer's move to Rime OS on NixOS has already started"}
+    att = read_attempt()
+    if fell_back(rec):
+        return no("failed", "nixos-did-not-start", FELL_BACK)
+    if att.get("payload") == ref and att.get("result") == "failed":
+        return no("failed", att.get("name") or "start-failed", str(att.get("text") or "the move failed and undid itself"))
+    if att.get("payload") == ref and att.get("result") == "installed" and rec is not None:
+        return no("failed", "undone", "the move to Rime OS on NixOS was undone on this computer")
+    if interrupted_starts(att, ref) >= START_TRIES:
+        return no("failed", "start-interrupted", "the move stopped without finishing and was rolled back")
+    if att.get("payload") == ref and att.get("result") == "refused":
+        return no("refused", att.get("name") or "refused", str(att.get("text") or ""))
+    # Not yet checked: `rime-migrate check` runs only inside `run`, so this says what the update tries, not that
+    # this computer can move.
+    return {"state": "moves", "text": "the next `sudo rime update` checks this computer and, if nothing stops it, "
+            "moves it to Rime OS on NixOS (a download of about 4.5 GB, then a restart)", "until": until, "payload": ref}
+
+
+def cmd_status_json():
+    print(json.dumps(move_state(), sort_keys=True))
+    return 0
+
+
+def cmd_status():
+    on, ref, why = read_gate()
+    if not on:
+        print(why)
+        return EXIT_OFF
+    try:
+        rec = start_record()
+    except Stop as e:
+        print(f"the move cannot run: {e}")
+        return EXIT_REFUSED
+    if rec is not None and not rolled_back(rec):
+        print("this computer's move to Rime OS on NixOS has already started; restart into it")
+        return EXIT_OFF
+    att = read_attempt()
+    if fell_back(rec):
+        print(f"{FELL_BACK}; it is not retried on its own")
+        return EXIT_REFUSED
+    if att.get("payload") == ref and att.get("result") == "failed":
+        print(f"the move to Rime OS on NixOS failed here before and undid itself ({att.get('text')}); "
+              "it is not retried on its own")
+        return EXIT_REFUSED
+    if att.get("payload") == ref and att.get("result") == "installed" and rec is not None:
+        print("the move to Rime OS on NixOS was undone on this computer; it is not retried on its own")
+        return EXIT_REFUSED
+    if interrupted_starts(att, ref) >= START_TRIES:
+        print(f"the move to Rime OS on NixOS stopped {interrupted_starts(att, ref)} times without finishing and was rolled "
+              "back; it is not retried on its own")
+        return EXIT_REFUSED
+    if att.get("payload") == ref and att.get("result") == "refused":
+        print(f"the next `sudo rime update` tries again to move this computer to Rime OS on NixOS; the last try was "
+              f"refused: [{att.get('name')}] {att.get('text')}. What to do: {explain_refusal(att.get('name') or '')}. "
+              f"{until_line(gate_until())}")
+        return EXIT_MOVED
+    print("the next `sudo rime update` checks this computer and, if nothing stops it, moves it to Rime OS on NixOS "
+          "(a download of about 4.5 GB, then a restart)")
+    return EXIT_MOVED
+
+
+FELL_BACK = ("Rime OS on NixOS did not start on this computer, so the computer went back to this system by itself and "
+             "the move was taken back")
+
+
+def fell_back(rec):
+    """True when the bridge's record says GRUB's fallback put the old system back (rime-migrate recover/undo set
+    `fallback` to `fellback` when they take the move back after it)."""
+    return rec is not None and rolled_back(rec) and rec.get("fallback") == "fellback"
+
+
+def is_root():
+    return os.geteuid() == 0
+
+
+def cmd_run():
+    if not is_root():
+        say("the move to Rime OS on NixOS needs root: sudo rime update")
+        return EXIT_USAGE
+    # Before anything else, whatever the gate says: a gate that turns the move off with a higher serial must keep
+    # every older gate off from now on (an older image coming back after a rollback).
+    record_serial()
+    on, ref, why = read_gate()
+    if not on:
+        if "off in this release" not in why:
+            say(why)
+        return EXIT_OFF
+    interrupted = 0
+    until = gate_until()
+    try:
+        wait_for_running_start()   # its record, read next, then says what it did
+        rec = start_record()
+        if rec is not None and not rolled_back(rec):
+            return EXIT_OFF   # the guard in `rime` refuses the bootc verbs on such a record; nothing to start
+        att = read_attempt()
+        if fell_back(rec):
+            # GRUB's fallback put this system back after Rime OS on NixOS did not start, and recover took the move
+            # back: the same payload would not start either. Never retried on its own, whatever the attempt says.
+            if att.get("result") != "failed":
+                write_attempt(ref, "failed", "nixos-did-not-start", FELL_BACK)
+            say(f"the move to Rime OS on NixOS: {FELL_BACK}.")
+            kept = (rec.get("fallback_kept") or {}).get("subvolumes") or []
+            if kept:
+                say(f"what Rime OS on NixOS may have written is kept in {', '.join(kept)} (the root filesystem's top "
+                    "level); `rime migrate undo` does not remove them, `btrfs subvolume delete` does")
+            say("it is not tried again on its own; this update keeps the current system up to date.")
+            say(f"  {until_line(until)}.")
+            return EXIT_FAILED
+        if att.get("payload") == ref and att.get("result") == "failed":
+            say("the move to Rime OS on NixOS failed on this computer before and undid itself:")
+            say(f"  {att.get('text')}")
+            say("it is not tried again on its own; this update keeps the current system up to date.")
+            say(f"  {until_line(until)}.")
+            return EXIT_FAILED
+        if att.get("payload") == ref and att.get("result") == "installed" and rec is not None:
+            # Installed, then taken back (`rime migrate undo`, or the bridge's own fallback): the same payload would
+            # only be taken back again. A new payload in the gate is a new attempt.
+            say("the move to Rime OS on NixOS was installed on this computer and then undone;")
+            say("it is not tried again on its own with the same release. This update keeps the current system "
+                "up to date.")
+            say(f"  {until_line(until)}.")
+            return EXIT_REFUSED
+        interrupted = interrupted_starts(att, ref)
+        if interrupted >= START_TRIES:
+            text = (f"the move stopped {interrupted} times without finishing (the power was lost or the computer "
+                    "stopped) and was rolled back each time")
+            write_attempt(ref, "failed", "start-interrupted", text)
+            say(f"the move to Rime OS on NixOS: {text}.")
+            say("it is not tried again on its own; this update keeps the current system up to date.")
+            say(f"  {until_line(until)}.")
+            return EXIT_FAILED
+        stop = bootc_newer()
+        if stop:
+            raise stop
+        say("this update moves the computer to Rime OS on NixOS.")
+        say("  Your files, accounts, Wi-Fi and settings come with it. The current system stays in the boot menu")
+        say("  until the new one has started well; nothing is deleted.")
+        if on_battery():
+            raise Stop("on-battery", "the computer is running on battery", EXIT_REFUSED)
+        say("checking this computer can be moved (this reads your home folder's size and can take a few minutes)")
+        refusals, space = bridge_check()
+        if refusals:
+            name, text = refusals[0]
+            raise Stop(name, text + (f" (and {len(refusals) - 1} more)" if len(refusals) > 1 else ""))
+        reg = Registry(ref)
+        try:
+            files = reg.manifest()
+        except OSError as e:
+            raise Stop("payload-unreachable", f"the payload could not be reached ({e})")
+        total = sum(f["size"] for f in files)
+        have = sum(os.lstat(os.path.join(DOWNLOAD, f["title"]) + sfx).st_size
+                   for f in files for sfx in ("", ".part")
+                   if os.path.isfile(os.path.join(DOWNLOAD, f["title"]) + sfx)
+                   and not os.path.islink(os.path.join(DOWNLOAD, f["title"]) + sfx))
+        short = space_after_download(space, max(0, total - have))
+        if short:
+            raise Stop("download-space", short)
+        make_download_dir()
+        say(f"downloading Rime OS on NixOS: {total / 1e9:.2f} GB"
+            + (f" ({have / 1e9:.2f} GB already here)" if have else ""))
+        for f in files:
+            reg.blob(f, DOWNLOAD)
+        say("download complete; checking its signature and this computer again")
+        # The same check with the payload: its signature, and every refusal that can have appeared since (space
+        # the download used, say). Refused here is retryable like any refusal before the download.
+        refusals, _ = bridge_check(["--payload", DOWNLOAD])
+        if refusals:
+            name, text = refusals[0]
+            if name in ("free-space", "metadata-space"):
+                remove_download_dir()
+            raise Stop(name, text + (f" (and {len(refusals) - 1} more)" if len(refusals) > 1 else ""))
+        say("installing Rime OS on NixOS beside this system")
+        # Recorded before start runs: a start the power takes leaves this behind, and the next update counts it.
+        write_attempt(ref, "starting", "", "", tries=interrupted + 1)
+        r = subprocess.run([*START_UNIT, BRIDGE, "start", "--payload", DOWNLOAD, "--yes"])
+        if r.returncode != 0 and wait_for_running_start():
+            # systemd-run did not start this one: another start, begun since the check above, holds the unit and the
+            # download. Its record says what happened (rime reads it); nothing is recorded or removed here.
+            return EXIT_OFF
+        remove_download_dir()
+        if r.returncode == 0:
+            write_attempt(ref, "installed", "", "")
+            say("")
+            say("Rime OS on NixOS is installed. Restart the computer now to finish the move.")
+            say("  Until you restart, this system gets no updates. Files you save before restarting are copied over")
+            say("  when the new system first starts; once you have logged in there, nothing more is copied from here.")
+            say("  The first start takes a little longer than usual. Log in with your usual password.")
+            say("  If the new system does not start, choose the first entry in the boot menu to get this one back.")
+            return EXIT_MOVED
+        # A start that refused after `check` passed (its carry plan failed, say) or failed and rolled back is not
+        # tried again on its own: the payload is the same next time, and so is the answer.
+        what = "refused (its reason is above)" if r.returncode == 3 else "failed and undid itself; nothing changed"
+        write_attempt(ref, "failed", "start-refused" if r.returncode == 3 else "start-failed",
+                      f"rime-migrate start exited {r.returncode}")
+        say(f"the move {what} (rime-migrate start exited {r.returncode}). This update keeps the current system "
+            "up to date.")
+        say(f"  {until_line(until)}.")
+        return EXIT_FAILED
+    except Stop as e:
+        if e.code == EXIT_FAILED:
+            write_attempt(ref, "failed", e.name, str(e))
+        else:
+            write_attempt(ref, "deferred" if e.name in DEFERRALS else "refused",
+                          e.name, str(e), **({"interrupted": interrupted} if interrupted else {}))
+        say(f"the move to Rime OS on NixOS did not run: REFUSED [{e.name}] {e}")
+        say(f"  what to do: {explain_refusal(e.name)}")
+        say("  this update keeps the current system up to date.")
+        if e.name not in DEFERRALS:
+            say(f"  {until_line(until)}.")
+        return e.code
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv == ["status"]:
+        return cmd_status()
+    if argv == ["status", "--json"]:
+        return cmd_status_json()
+    if argv == ["run"]:
+        return cmd_run()
+    if argv == ["record-serial"]:
+        if not is_root():
+            print("rime-nixos-move: record-serial needs root", file=sys.stderr)
+            return EXIT_USAGE
+        record_serial()
+        return 0
+    if argv[:1] == ["gate-is-off"] and len(argv) <= 2:
+        off, why = gate_is_off(argv[1] if len(argv) == 2 else None)
+        print(why)
+        return 0 if off else EXIT_FAILED
+    if argv == ["machine-id"]:
+        mid = move_machine_id()
+        if mid is None:
+            print(f"rime-nixos-move: {MACHINE_ID} cannot be read", file=sys.stderr)
+            return EXIT_FAILED
+        print(mid)
+        return 0
+    if argv in (["--help"], ["-h"]):
+        print(__doc__)
+        return 0
+    print("usage: rime-nixos-move status [--json]|run|record-serial|machine-id|gate-is-off [FILE]", file=sys.stderr)
+    return EXIT_USAGE
+
+
+if __name__ == "__main__":
+    sys.exit(main())
