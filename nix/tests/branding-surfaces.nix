@@ -81,7 +81,7 @@ in
             assert k in qml, f"GreetSurface does not draw {k}"
         assert "OddEvenFill" not in qml and "circles" not in qml, "GreetSurface still draws the Origin mark"
         assert "Shape.GeometryRenderer" in qml and "layer.samples: 8" in qml and "CurveRenderer" not in qml, "GreetSurface must use the geometry renderer"
-        assert "149.942 * unit" in qml and "height / 36.978" in qml and "top: -0.784" in qml, "GreetSurface scales the mark by a different box"
+        assert "149.942 * unit" in qml and "height / 36.978" in qml and "originY: -0.784" in qml, "GreetSurface scales the mark by a different box"
         assert "assets/ridge-lockup-base.png" in open("${greet}/shell.qml").read()
         print("greeter mark: the template's plates", tpl)
         PY

@@ -29,7 +29,7 @@ diff --git a/desktop/rime-greet/GreetSurface.qml b/desktop/rime-greet/GreetSurfa
 -            width:  logo.implicitWidth
 -            height: logo.implicitHeight
 +            readonly property real unit: height / 36.978
-+            readonly property real top: -0.784
++            readonly property real originY: -0.784
 +            height: 56
 +            width:  Math.round(149.942 * unit)
 +            // [x, y] corners in template units: the top plate, then the bottom plate
@@ -58,7 +58,7 @@ diff --git a/desktop/rime-greet/GreetSurface.qml b/desktop/rime-greet/GreetSurfa
 +            function plate(i) {
 +                let d = ""
 +                for (let k = 0; k < plates[i].length; k++)
-+                    d += (k ? "L" : "M") + (plates[i][k][0] * unit) + " " + ((plates[i][k][1] - top) * unit)
++                    d += (k ? "L" : "M") + (plates[i][k][0] * unit) + " " + ((plates[i][k][1] - originY) * unit)
 +                return d + "Z"
 +            }
 +            // One Shape per colour: the edition and the accent are read after the window is up, and each new
