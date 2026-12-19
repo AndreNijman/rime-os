@@ -1353,9 +1353,13 @@ def mount_of_device(cfg, dev):
 # How mark-good mounts an ESP that is mounted nowhere (a moved machine). None here: this program is the boot hook and
 # must not be able to run a program, so it never imports ctypes (nix/tests/boot-loader-scan.py refuses it). The
 # service's own program, rime-boot-good (rime-boot-good.py), sets it to a mount(2) call before calling main().
-# MOUNT_FAT(dev, where) mounts `dev` (vfat) READ-ONLY at `where` and returns the unmount; raises OSError. The unmount
-# carries `.writable()`, which remounts it read-write (raises OSError): called only when something is to be written,
-# because a read-write vfat mount marks the filesystem dirty whether or not anything is written to it.
+# MOUNT_FAT(dev, where, write) mounts `dev` (vfat) at `where` and returns the unmount; raises OSError. write=True (a
+# write is certain: the hidden-menu flag, a boot-once) mounts it read-write at once. write=False mounts it READ-ONLY,
+# because a read-write vfat mount marks the filesystem dirty whether or not anything is written, and the unmount's
+# `.writable()` remounts it read-write only if something turns out to need writing (raises OSError). A read-only mount
+# of a partition the kernel already has mounted read-write elsewhere (systemd-gpt-auto-generator's /efi automount,
+# triggered) is refused (EBUSY): MOUNT_FAT then mounts it read-write, sharing that filesystem. The unmount's `.how`
+# says which of these happened, for the log.
 MOUNT_FAT = None
 
 
@@ -1367,9 +1371,9 @@ def make_writable(unmount):
         writable()
 
 
-def boot_env_esp(cfg, mount):
-    """(ESP GRUB was loaded from, unmount or None, why-not or None). `mount`: mount it when it is mounted nowhere
-    (rime-boot-good only: MOUNT_FAT)."""
+def boot_env_esp(cfg, mount, write=False):
+    """(ESP GRUB was loaded from, unmount or None, why-not or None). `mount`: mount it when it is not mounted where this
+    process can write it (rime-boot-good only: MOUNT_FAT). `write`: a write follows for certain (MOUNT_FAT)."""
     uuid = loader_partuuid(cfg)
     if uuid is None:
         return None, None, "the boot loader did not say which partition it started from (no LoaderDevicePartUUID)"
@@ -1377,7 +1381,9 @@ def boot_env_esp(cfg, mount):
     if not os.path.exists(dev):
         return None, None, f"{dev} does not exist"
     esp = mount_of_device(cfg, dev)
-    if esp is not None:
+    # A read-write mount this process cannot write (outside rime-boot-good's ReadWritePaths) is passed over for one of
+    # its own, so the write does not fail on it.
+    if esp is not None and os.access(esp, os.W_OK):
         return esp, None, None
     if not mount:
         return None, None, f"the ESP {dev} is not mounted read-write"
@@ -1385,9 +1391,11 @@ def boot_env_esp(cfg, mount):
         return None, None, (f"the ESP {dev} is not mounted read-write and `rime-boot` does not mount "
                             "(rime-boot-good does)")
     try:
-        return cfg["espMountDir"], MOUNT_FAT(dev, cfg["espMountDir"]), None
+        unmount = MOUNT_FAT(dev, cfg["espMountDir"], write)
     except OSError as e:
         return None, None, f"could not mount the ESP {dev}: {e}"
+    log(f"mounted the ESP {dev} at {cfg['espMountDir']} {getattr(unmount, 'how', '')}".rstrip())
+    return cfg["espMountDir"], unmount, None
 
 
 def release(unmount, what):
@@ -1423,7 +1431,7 @@ def clear_stale_oneshot(cfg, menu, mount, at=None):
         try:
             make_writable(unmount)
             write_env(esp, {ONESHOT_VAR: ""})
-        except OSError as e:
+        except (OSError, HookError) as e:
             log(f"a pending one-shot start of {name!r} could not be cleared: {e}")
             return None
         log(f"cleared the pending one-shot start of {name!r}: the menu does not list it, so it must not start later "
@@ -1511,7 +1519,9 @@ def mark_good(cfg):
     not the menu is hidden, a one-shot start the written menu does not list is cleared: the hook cannot mount, so on
     a machine whose ESP is mounted nowhere this is where it goes."""
     hide = bool(cfg.get("hideMenu"))
-    esp, unmount, why = boot_env_esp(cfg, mount=True)
+    # With the menu hidden the flag is written at every good start (GRUB resets it to 0 at each start it hides the
+    # menu), so the ESP is mounted read-write at once; read-only first only where nothing may be written.
+    esp, unmount, why = boot_env_esp(cfg, mount=True, write=hide)
     if esp is None:
         log(f"mark-good: {why}" + (": the menu stays shown" if hide else ""))
         return 0
@@ -1519,7 +1529,7 @@ def mark_good(cfg):
         menu = written_menu(cfg, esp)
         try:
             clear_unconsumed_oneshot(cfg, esp, unmount)
-        except OSError as e:
+        except (OSError, HookError) as e:
             log(f"mark-good: could not clear a one-shot set before this start on {esp}: {e}")
         if menu is None:
             log(f"mark-good: no written menu to check a pending one-shot against ({cfg['bootDir']}/grub2/{MENU_FILE} "
@@ -1527,7 +1537,7 @@ def mark_good(cfg):
         else:
             try:
                 clear_stale_oneshot(cfg, menu, mount=False, at=(esp, unmount))
-            except OSError as e:
+            except (OSError, HookError) as e:
                 log(f"mark-good: could not clear a stale one-shot on {esp}: {e}")
         if not hide:
             log("mark-good: hideMenu is off; the menu is not hidden")
@@ -1539,7 +1549,7 @@ def mark_good(cfg):
         try:
             make_writable(unmount)
             what = write_flag(esp)
-        except OSError as e:
+        except (OSError, HookError) as e:
             log(f"mark-good: could not write {'/'.join(GOOD_ENV_REL)} on {esp}: {e}: the menu stays shown")
             return 0
         log(f"mark-good: {'/'.join(GOOD_ENV_REL)} on {esp}: {GOOD_VAR}=1 ({what}); the next start hides the menu")
@@ -1577,7 +1587,7 @@ def oneshot(cfg, name):
             raise Refusal(f"the boot menu does not list generation {current}'s {name!r} entry (left out for space in "
                           f"{cfg['bootDir']}, or written before it could start; `rime-boot install` rewrites it); "
                           "nothing was written")
-    esp, unmount, why = boot_env_esp(cfg, mount=True)
+    esp, unmount, why = boot_env_esp(cfg, mount=True, write=True)
     if esp is None:
         raise Refusal(f"{why}, so the ESP GRUB reads cannot be written; nothing was written. Choose the entry in the "
                       "boot menu instead")

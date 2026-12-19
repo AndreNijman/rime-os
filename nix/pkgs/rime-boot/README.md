@@ -187,8 +187,11 @@ it lives in the grubenv next to `grub.cfg`, which on a migrated machine is on bt
 
 A pending one-shot the written menu cannot honour (its entry left out, or the feature switched off) is cleared: by
 `install` when the ESP is mounted, and otherwise by `mark-good` at the next good start, which mounts the ESP itself
-when it is mounted nowhere (read-only, remounted read-write only to write: a read-write vfat mount sets the dirty bit
-even when nothing is written) and compares it with the menu in `bootDir`, or, when `bootDir` is that ESP and so is not
+when it is not mounted where it can write it (read-write at once when a write is certain, with hideMenu on and for
+`oneshot`; otherwise read-only, remounted read-write only to write, because a read-write vfat mount sets the dirty bit
+even when nothing is written; a read-only mount the kernel refuses because the partition is mounted read-write
+elsewhere, EBUSY, as systemd-gpt-auto-generator's `/efi` automount does once triggered, is retried read-write) and
+compares it with the menu in `bootDir`, or, when `bootDir` is that ESP and so is not
 mounted either, with the menu on the ESP it mounted (with neither readable it leaves the one-shot and says so) and clears the variable whether or not `hideMenu` is on (`rime-boot-good.service` is in
 every system with `rime.boot` on, hideMenu or not; `checks.boot-hook-unit` asserts it for hideMenu off with no
 specialisation). It never waits for a later menu that lists the entry

@@ -96,6 +96,17 @@ in
           from = "    if not name or (now and values.get(ONESHOT_BOOT_VAR, \"\") == now):\n";
           to = "    if True:\n";
         };
+        # A read-write mount of the ESP this process cannot write (outside the unit's ReadWritePaths) is used, and the
+        # write fails, instead of a mount of its own.
+        uses-unwritable-mount = {
+          from = "    if esp is not None and os.access(esp, os.W_OK):\n";
+          to = "    if esp is not None:\n";
+        };
+        # A block with no room for the flag (HookError) fails the unit instead of leaving the menu shown.
+        overflow-fails-unit = {
+          from = "            what = write_flag(esp)\n        except (OSError, HookError) as e:\n";
+          to = "            what = write_flag(esp)\n        except OSError as e:\n";
+        };
         # No GRUB fallback: a refused kernel stops at "Press any key".
         no-fallback = {
           from = "            f'          set fallback={ENTRY_PREFIX}{number}\\n')";

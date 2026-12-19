@@ -1286,10 +1286,11 @@ class OneshotTest(unittest.TestCase):
             for n in os.listdir(rime):
                 os.chmod(os.path.join(rime, n), mode)
 
-        def fake_mount(dev, where):
-            calls.append("mount")
+        def fake_mount(dev, where, write=False):
+            calls.append("mount-rw" if write else "mount")
             os.symlink(self.esp, where)
-            perms(0o444)
+            state = {"rw": write}
+            perms(0o644 if write else 0o444)
 
             def unmount():
                 calls.append("umount")
@@ -1297,8 +1298,10 @@ class OneshotTest(unittest.TestCase):
                 os.unlink(where)
 
             def writable():
-                calls.append("rw")
-                perms(0o644)
+                if not state["rw"]:
+                    calls.append("rw")
+                    perms(0o644)
+                    state["rw"] = True
 
             unmount.writable = writable
             return unmount
@@ -1328,11 +1331,11 @@ class OneshotTest(unittest.TestCase):
         self.assertEqual(f.run("mark-good"), 0, f.stderr)
         self.assertEqual(calls, ["mount", "rw", "umount"])
         self.assertEqual(HOOK.parse_envblock(slurp(self.env)), {**self.ONE, "rime_oneshot": ""})
-        # hideMenu on: the flag is a write, so the ESP is made writable for it.
+        # hideMenu on: the flag is a write at every good start, so the ESP is mounted read-write at once.
         f.cfg["hideMenu"] = True
         calls.clear()
         self.assertEqual(f.run("mark-good"), 0, f.stderr)
-        self.assertEqual(calls, ["mount", "rw", "umount"])
+        self.assertEqual(calls, ["mount-rw", "umount"])
         self.assertEqual(HOOK.parse_envblock(slurp(self.env))["rime_boot_ok"], "1")
 
     def test_mark_good_reads_the_menu_on_the_esp_when_the_esp_is_the_boot_directory(self):
@@ -1360,11 +1363,12 @@ class OneshotTest(unittest.TestCase):
         self.assertEqual(HOOK.parse_envblock(slurp(self.env)), self.ONE)
         self.assertIn("no written menu to check a pending one-shot against", f.stderr)
 
-    def test_boot_once_makes_a_read_only_mount_writable_before_it_writes(self):
+    def test_boot_once_mounts_read_write_at_once(self):
+        # A write is certain: no read-only mount that the kernel would refuse (EBUSY) while /efi holds it read-write.
         f = self.f
         calls = self.mounted_nowhere()
         self.assertEqual(f.run("oneshot", "anticheat"), 0, f.stderr)
-        self.assertEqual(calls, ["mount", "rw", "umount"])
+        self.assertEqual(calls, ["mount-rw", "umount"])
         self.assertEqual(HOOK.parse_envblock(slurp(self.env)), self.ONE)
 
     def test_a_one_shot_grub_could_not_clear_never_outlives_the_start_after_it(self):
@@ -1819,6 +1823,18 @@ class HideMenuTest(unittest.TestCase):
         self.assertEqual(f.run("mark-good"), 0, f.stderr)
         self.assertEqual(HOOK.parse_envblock(self.flag()), {"rime_boot_ok": "1"})
 
+    def test_mark_good_with_a_full_block_logs_and_exits_zero(self):
+        # GRUB's block is 1024 bytes; one with no room left for the flag is left as it is, the unit does not fail.
+        f = self.f
+        p = os.path.join(self.esp, "EFI", "rime", "boot.env")
+        os.makedirs(os.path.dirname(p))
+        full = HOOK.envblock({"other": "x" * (1024 - len(HOOK.ENVBLK_HEADER) - len("other=\n"))})
+        with open(p, "wb") as fh:
+            fh.write(full)
+        self.assertEqual(f.run("mark-good"), 0, f.stderr)
+        self.assertIn("environment block too large", f.stderr)
+        self.assertEqual(self.flag(), full)
+
     def test_mark_good_never_guesses(self):
         f = self.f
         self.loader_uuid(None)  # not started by a boot loader that says where from
@@ -1846,14 +1862,14 @@ class HideMenuTest(unittest.TestCase):
         calls = []
         real = HOOK.MOUNT_FAT
 
-        def fake_mount(dev, where):
-            calls.append(("mount", dev, where))
+        def fake_mount(dev, where, write=False):
+            calls.append(("mount", dev, where, write))
             os.makedirs(where, exist_ok=True)
 
             def unmount():
                 calls.append(("umount", where))
 
-            unmount.writable = lambda: calls.append(("rw", where))
+            unmount.writable = lambda: None if write else calls.append(("rw", where))
             return unmount
 
         HOOK.MOUNT_FAT = fake_mount
@@ -1864,12 +1880,24 @@ class HideMenuTest(unittest.TestCase):
         self.assertEqual(f.run("mark-good"), 0, f.stderr)
         run_esp = f.cfg["espMountDir"]
         dev = os.path.join(f.cfg["devDir"], self.UUID)
-        self.assertEqual(calls, [("mount", dev, run_esp), ("rw", run_esp), ("umount", run_esp)])
+        # hideMenu on: the flag is certain, so read-write at once.
+        self.assertEqual(calls, [("mount", dev, run_esp, True), ("umount", run_esp)])
         self.assertEqual(HOOK.parse_envblock(self.flag(run_esp)), {"rime_boot_ok": "1"})
         self.assertIsNone(self.flag())
+        # Mounted read-write where this process cannot write (outside the unit's ReadWritePaths): passed over for a
+        # mount of its own.
+        real_access = os.access
+        os.access = lambda path, mode, *a, **k: path != self.esp and real_access(path, mode, *a, **k)
+        self.addCleanup(setattr, os, "access", real_access)
+        self.mounts(f"40 24 0:40 / {self.esp} rw,relatime - vfat {self.devfile} rw\n")
+        os.unlink(os.path.join(run_esp, "EFI", "rime", "boot.env"))
+        calls.clear()
+        self.assertEqual(f.run("mark-good"), 0, f.stderr)
+        self.assertEqual(calls, [("mount", dev, run_esp, True), ("umount", run_esp)])
+        self.assertEqual(HOOK.parse_envblock(self.flag(run_esp)), {"rime_boot_ok": "1"})
         # The mount fails (a write-protected ESP): exit 0, the menu stays shown.
 
-        def failing(dev, where):
+        def failing(dev, where, write=False):
             raise OSError(errno.EROFS, "Read-only file system", dev)
 
         HOOK.MOUNT_FAT = failing

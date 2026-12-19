@@ -5,8 +5,9 @@
 #
 #   ESP       FAT, in no fstab line, already holding EFI/rime/boot.env with rime_move=armed (what `start` writes
 #             before its commit point). systemd-gpt-auto-generator hangs an automount for it on /efi (seen here; the
-#             rootfs generator masks only the one on /boot), so both states are run: that automount stopped (the ESP
-#             mounted NOWHERE: the unit mounts it itself) and triggered (the unit writes it at /efi)
+#             rootfs generator masks only the one on /boot), so each state is run: that automount stopped (the ESP
+#             mounted NOWHERE: the unit mounts it itself), armed and not triggered (what a real start has: the unit
+#             mounts it read-write, so the automount still works afterwards) and triggered (the unit writes it at /efi)
 #   /boot     the bind of the btrfs top level's /boot (host.toml [boot] layout = "custom-cfg", rime.rootfs's generator);
 #             the hook's menu goes to its grub2/
 #   top level /mnt/rime-top with ostree/ in it: rime.rootfs then skips rime-boot-good until a person logged in at the
@@ -18,6 +19,9 @@
 # (where the system has it mounted, else mounted read-only by the test itself), next to rime_move=armed, which GRUB's
 # fallback block needs beside it to reach `blessed`. Mounted nowhere, it is still mounted nowhere afterwards (the
 # unit's mount was its own).
+#
+# Then the program under the unit's mount sandbox with hideMenu off, the ESP held read-write where it cannot write:
+# its read-only mount is refused (EBUSY), retried read-write, and a stale one-shot is cleared.
 #
 # The node's rime-boot-good unit (unitConfig, and serviceConfig but ExecStart, whose store path names this node's hook
 # configuration) is asserted equal to the published `plain` variant's at evaluation: the test runs the unit a moved
@@ -31,7 +35,9 @@
 # Mutants (passthru.mutants.<name>; each must FAIL):
 #   no-cap-sys-admin   the unit's capability bounding set without CAP_SYS_ADMIN: it cannot mount the ESP mounted
 #                      nowhere, so the flag is never written there
-#   no-efi-write       ReadWritePaths without /efi: the ESP auto-mounted there is read-only to the unit
+#   no-ebusy-retry     rime-boot-good's read-only mount not retried read-write when the kernel refuses it (EBUSY: the
+#                      ESP is mounted read-write elsewhere): with nothing certain to write it cannot clear a stale
+#                      one-shot
 { pkgs, self }:
 
 let
@@ -45,7 +51,19 @@ let
 
   unitMutants = {
     no-cap-sys-admin = { systemd.services.rime-boot-good.serviceConfig.CapabilityBoundingSet = lib.mkForce [ "~CAP_SYS_ADMIN" ]; };
-    no-efi-write = { systemd.services.rime-boot-good.serviceConfig.ReadWritePaths = lib.mkForce [ "-/boot" ]; };
+    no-ebusy-retry = {
+      nixpkgs.overlays = lib.mkAfter [
+        (final: prev: {
+          rime = prev.rime // {
+            rime-boot = prev.rime.rime-boot.overrideAttrs (o: {
+              postPatch = (o.postPatch or "") + ''
+                substituteInPlace rime-boot-good.py --replace-fail "        if write or e != errno.EBUSY:" "        if True:"
+              '';
+            });
+          };
+        })
+      ];
+    };
   };
 
   mkTest =
@@ -203,15 +221,61 @@ let
             assert "the next start hides the menu" in jlog, jlog
             assert esp_targets() == [], "the unit's ESP mount leaked out of its namespace"
 
+        def unset_flag():
+            """rime_boot_ok removed from the ESP's block, with the ESP left mounted nowhere."""
+            esp_nowhere()
+            machine.succeed(f"mount {esp_dev()} /mnt/e && grub-editenv /mnt/e/{ENV_REL} unset rime_boot_ok"
+                            " && umount /mnt/e")
+            assert "rime_boot_ok" not in read_env()
+
         if efi_automount():
-            with subtest("login recorded, the ESP auto-mounted on /efi: rime_boot_ok=1 written there"):
-                machine.succeed("systemctl start efi.automount && ls /efi/EFI")
+            with subtest("login recorded, the /efi automount armed and not triggered (a real start): flag written"):
+                unset_flag()
+                machine.succeed("systemctl start efi.automount")
+                assert machine.succeed("findmnt -no FSTYPE /efi").strip() == "autofs"
+                assert esp_targets() == [], esp_targets()
+                jlog = good_start()
+                # Whichever way the unit reached it (setting up its ReadWritePaths=-/efi may trigger the automount; its
+                # own mount is read-write when a write is certain, so it never holds the partition read-only against
+                # the automount), the automount is not failed and works afterwards.
+                this = [ln for ln in jlog.splitlines() if "mark-good: EFI/rime/boot.env on " in ln][-1]
+                assert " on /efi: " in this or " on /run/rime-boot/esp: " in this, this
+                print("the unit wrote the flag", "at /efi" if " on /efi: " in this else "through its own mount")
+                machine.fail("systemctl is-failed -q efi.mount")
+                machine.succeed("ls /efi/EFI/rime")
                 assert esp_targets() == ["/efi"], esp_targets()
+
+            with subtest("login recorded, the ESP auto-mounted on /efi: rime_boot_ok=1 written there"):
                 machine.succeed(f"grub-editenv /efi/{ENV_REL} unset rime_boot_ok && sync")
                 assert "rime_boot_ok" not in read_env()
                 good_start()
         else:
-            print("no efi.automount on this system: the /efi case does not arise")
+            print("no efi.automount on this system: the /efi cases do not arise")
+
+        with subtest("held read-write where the program cannot write, hideMenu off: read-only refused (EBUSY), retried"):
+            # rime-boot-good's program under the unit's mount sandbox (ProtectSystem=strict: /mnt/held is read-only
+            # to it), with hideMenu off, so nothing is certain to be written and it mounts read-only first. A stale
+            # one-shot (this start's, a name the menu does not list) is what it then has to write.
+            import re
+            m = re.search(r"argv\[\]=(\S+) --config (\S+)", machine.succeed("systemctl show -P ExecStart rime-boot-good.service"))
+            assert m, "no ExecStart"
+            prog, conf = m.groups()
+            machine.succeed(f"sed 's/\"hideMenu\":true/\"hideMenu\":false/' {conf} > /run/rime-off.json"
+                            " && grep -q '\"hideMenu\":false' /run/rime-off.json")
+            esp_nowhere()
+            machine.succeed(f"mkdir -p /mnt/held && mount {esp_dev()} /mnt/held"
+                            f" && grub-editenv /mnt/held/{ENV_REL} set rime_oneshot=nosuch"
+                            " rime_oneshot_boot=$(cat /proc/sys/kernel/random/boot_id)")
+            rc, out = machine.execute(f"systemd-run --wait --pipe --quiet -p ProtectSystem=strict -p PrivateMounts=yes"
+                                      f" -p RuntimeDirectory=rime-boot -p CapabilityBoundingSet=CAP_SYS_ADMIN"
+                                      f" {prog} --config /run/rime-off.json 2>&1")
+            print(out)
+            env = read_env()
+            print(env)
+            machine.succeed("umount /mnt/held")
+            assert rc == 0, rc
+            assert "read-only was refused, EBUSY" in out, out
+            assert env.get("rime_oneshot") == "", f"the stale one-shot was not cleared: {env}"
       '';
     };
 in

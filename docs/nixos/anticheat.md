@@ -355,11 +355,13 @@ ESP.
 - The menu and the one-shot (`checks.boot-hook-unit`): `fallback` is set with the one-shot; an entry shim would
   refuse is not listed under Secure Boot and is listed with its certificate in the MOK list or db, or with Secure Boot
   off; a pending one-shot the written menu leaves out is cleared by `install` and by `mark-good` (hideMenu on or off);
-  an ESP `mark-good` mounts is mounted read-only and made writable only before a write; on seven fixtures without a
+  an ESP `mark-good` mounts is mounted read-write at once when a write is certain (hideMenu on, a boot-once) and
+  otherwise read-only and made writable only before a write; a read-write mount it cannot write is passed over for
+  one of its own; a full environment block leaves the unit at exit 0; on seven fixtures without a
   listed entry (one and two generations, an unmarked specialisation, custom.cfg, LUKS kernel parameters, the MOK
   certificate, microcode) every menu, loader and certificate file is byte for byte what `main`'s hook writes
-  (`MainParityTest`). Mutants `keeps-stale-oneshot`, `keeps-stale-oneshot-at-mark-good`, `writes-read-only-mount`,
-  `no-fallback`, `lists-unstartable` and `block-without-entry` each fail it.
+  (`MainParityTest`). Mutants `keeps-stale-oneshot`, `keeps-stale-oneshot-at-mark-good`, `keeps-unconsumed-oneshot`,
+  `writes-read-only-mount`, `uses-unwritable-mount`, `overflow-fails-unit`, `no-fallback`, `lists-unstartable` and `block-without-entry` each fail it.
 - `enable` and `disable` through the published-variant path (`checks.anticheat-update`, VM): a release with
   plain-gaming and its twin; `rime install steam` and `rime update` go live to plain-gaming; `rime anticheat enable`
   prints the trust statement before it installs, enrols nothing, and the update installs the twin for the next start

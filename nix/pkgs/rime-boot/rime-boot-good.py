@@ -13,6 +13,7 @@ which runs it from a user's sudo in the host's namespace. The unmount's result i
 Usage: rime-boot-good --config HOOK.json [oneshot NAME|--clear]
 """
 import ctypes
+import errno
 import importlib.machinery
 import importlib.util
 import os
@@ -43,18 +44,28 @@ def private_namespace(libc):
         raise OSError(e, f"making the mounts private: {os.strerror(e)}")
 
 
-def mount_fat(dev, where):
-    """Mount `dev` (vfat) READ-ONLY at `where` (nosuid, nodev, noexec, umask 0077), in a mount namespace of this
-    process's own, and return the unmount (which raises OSError when umount2 fails). Its `.writable()` remounts it
-    read-write, for the hook to call only before a write: a read-write vfat mount sets the filesystem's dirty bit even
-    when nothing is written."""
+def mount_fat(dev, where, write=False):
+    """Mount `dev` (vfat) at `where` (nosuid, nodev, noexec, umask 0077), in a mount namespace of this process's own,
+    and return the unmount (which raises OSError when umount2 fails). write=True: read-write at once (a write is
+    certain). write=False: READ-ONLY, and its `.writable()` remounts it read-write, for the hook to call only before a
+    write: a read-write vfat mount sets the filesystem's dirty bit even when nothing is written. The kernel refuses a
+    read-only mount of a partition it already has mounted read-write elsewhere (EBUSY: the /efi automount, triggered);
+    that is retried once read-write, sharing that filesystem, as a read-write mount always did. `.how` says which."""
     libc = ctypes.CDLL(None, use_errno=True)
     private_namespace(libc)
     os.makedirs(where, exist_ok=True)
     flags = MS_NOSUID | MS_NODEV | MS_NOEXEC
-    if libc.mount(dev.encode(), where.encode(), b"vfat", flags | MS_RDONLY, b"umask=0077") != 0:
+    state = {"rw": write}
+    how = "read-write (a write follows)" if write else "read-only"
+    if libc.mount(dev.encode(), where.encode(), b"vfat", flags | (0 if write else MS_RDONLY), b"umask=0077") != 0:
         e = ctypes.get_errno()
-        raise OSError(e, os.strerror(e), dev)
+        if write or e != errno.EBUSY:
+            raise OSError(e, os.strerror(e), dev)
+        if libc.mount(dev.encode(), where.encode(), b"vfat", flags, b"umask=0077") != 0:
+            e2 = ctypes.get_errno()
+            raise OSError(e2, f"read-only: {os.strerror(e)}; read-write: {os.strerror(e2)}", dev)
+        state["rw"] = True
+        how = "read-write (read-only was refused, EBUSY: it is mounted read-write elsewhere)"
 
     def unmount():
         if libc.umount2(where.encode(), 0) != 0:
@@ -62,11 +73,15 @@ def mount_fat(dev, where):
             raise OSError(e, os.strerror(e), where)
 
     def writable():
+        if state["rw"]:
+            return
         if libc.mount(dev.encode(), where.encode(), b"vfat", flags | MS_REMOUNT, b"umask=0077") != 0:
             e = ctypes.get_errno()
             raise OSError(e, f"remounting read-write: {os.strerror(e)}", where)
+        state["rw"] = True
 
     unmount.writable = writable
+    unmount.how = how
     return unmount
 
 
