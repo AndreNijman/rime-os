@@ -1085,6 +1085,7 @@ class SpecialisationTest(unittest.TestCase):
 
 class OneshotTest(unittest.TestCase):
     UUID = "1c417de2-5766-455f-9318-198610885424"
+    BOOT = "0b6f1c9e-4d2a-4b8e-9f3c-2a7d5e1b8c40"   # this start's boot id (cfg bootId)
 
     def setUp(self):
         self.f = Fixture(self)
@@ -1106,10 +1107,17 @@ class OneshotTest(unittest.TestCase):
         mi = os.path.join(f.root, "mountinfo")
         with open(mi, "w") as fh:
             fh.write(f"24 1 0:22 / / rw - btrfs /dev/vda3 rw\n40 24 0:40 / {self.esp} rw,relatime - vfat {dev} rw\n")
+        self.boot_id = os.path.join(f.root, "boot_id")
+        self.new_start(self.BOOT)
         f.cfg.update(efivars=efivars, devDir=devdir, mountinfo=mi, espMountDir=os.path.join(f.root, "run-esp"),
-                     hideMenu=True)
+                     hideMenu=True, bootId=self.boot_id)
         self.env = os.path.join(self.esp, "EFI", "rime", "boot.env")
+        self.ONE = {"rime_oneshot": "anticheat", "rime_oneshot_boot": self.BOOT}
         self.assertEqual(f.run("install"), 0, f.stderr)  # the menu `oneshot` checks the entry against
+
+    def new_start(self, boot_id):
+        with open(self.boot_id, "w") as fh:
+            fh.write(boot_id + "\n")
 
     def test_refuses_an_entry_the_written_menu_left_out(self):
         # The toplevel still has the specialisation, but the menu GRUB reads has no one-shot line for it (left out
@@ -1129,9 +1137,9 @@ class OneshotTest(unittest.TestCase):
         f = self.f
         self.assertEqual(f.run("mark-good"), 0, f.stderr)
         self.assertEqual(f.run("oneshot", "anticheat"), 0, f.stderr)
-        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), {"rime_boot_ok": "1", "rime_oneshot": "anticheat"})
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), {"rime_boot_ok": "1", **self.ONE})
         self.assertEqual(f.run("oneshot", "--clear"), 0, f.stderr)
-        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), {"rime_boot_ok": "1", "rime_oneshot": ""})
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), {"rime_boot_ok": "1", **self.ONE, "rime_oneshot": ""})
 
     def test_refuses_an_entry_the_menu_does_not_list_and_writes_nothing(self):
         f = self.f
@@ -1248,7 +1256,7 @@ class OneshotTest(unittest.TestCase):
         with open(menu, "w") as fh:
             fh.write(text.replace(HOOK.oneshot_line(1, "anticheat") + "        fi\n", ""))
         self.assertEqual(f.run("mark-good"), 0, f.stderr)
-        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), {"rime_boot_ok": "1", "rime_oneshot": ""})
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), {"rime_boot_ok": "1", **self.ONE, "rime_oneshot": ""})
 
     def test_mark_good_clears_a_stale_one_shot_with_the_menu_not_hidden(self):
         # hideMenu off: no flag is written, but a one-shot the menu left out is still cleared at the good start.
@@ -1260,7 +1268,7 @@ class OneshotTest(unittest.TestCase):
             fh.write(text.replace(HOOK.oneshot_line(1, "anticheat") + "        fi\n", ""))
         f.cfg["hideMenu"] = False
         self.assertEqual(f.run("mark-good"), 0, f.stderr)
-        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), {"rime_oneshot": ""})
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), {**self.ONE, "rime_oneshot": ""})
         self.assertIn("hideMenu is off", f.stderr)
 
     def mounted_nowhere(self):
@@ -1310,7 +1318,7 @@ class OneshotTest(unittest.TestCase):
         calls = self.mounted_nowhere()
         self.assertEqual(f.run("mark-good"), 0, f.stderr)
         self.assertEqual(calls, ["mount", "umount"])
-        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), {"rime_oneshot": "anticheat"}, "a valid one is kept")
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), self.ONE, "a valid one is kept")
         # The entry gone from the menu: the stale one-shot is cleared, and only then is the ESP made writable.
         menu = os.path.join(f.boot, "grub2", "rime-nixos.cfg")
         text = slurp(menu, "r")
@@ -1319,7 +1327,7 @@ class OneshotTest(unittest.TestCase):
         calls.clear()
         self.assertEqual(f.run("mark-good"), 0, f.stderr)
         self.assertEqual(calls, ["mount", "rw", "umount"])
-        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), {"rime_oneshot": ""})
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), {**self.ONE, "rime_oneshot": ""})
         # hideMenu on: the flag is a write, so the ESP is made writable for it.
         f.cfg["hideMenu"] = True
         calls.clear()
@@ -1341,15 +1349,15 @@ class OneshotTest(unittest.TestCase):
         calls = self.mounted_nowhere()
         self.assertEqual(f.run("mark-good"), 0, f.stderr)
         self.assertEqual(calls, ["mount", "rw", "umount"])
-        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), {"rime_oneshot": ""})
-        # Neither readable: left as it is, and said.
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), {**self.ONE, "rime_oneshot": ""})
+        # Neither readable: a one-shot set during this start is left as it is, and said.
         os.unlink(os.path.join(self.esp, "grub2", "rime-nixos.cfg"))
         with open(self.env, "wb") as fh:
-            fh.write(HOOK.envblock({"rime_oneshot": "anticheat"}))
+            fh.write(HOOK.envblock(self.ONE))
         calls.clear()
         self.assertEqual(f.run("mark-good"), 0, f.stderr)
         self.assertEqual(calls, ["mount", "umount"])
-        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), {"rime_oneshot": "anticheat"})
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), self.ONE)
         self.assertIn("no written menu to check a pending one-shot against", f.stderr)
 
     def test_boot_once_makes_a_read_only_mount_writable_before_it_writes(self):
@@ -1357,7 +1365,29 @@ class OneshotTest(unittest.TestCase):
         calls = self.mounted_nowhere()
         self.assertEqual(f.run("oneshot", "anticheat"), 0, f.stderr)
         self.assertEqual(calls, ["mount", "rw", "umount"])
-        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), {"rime_oneshot": "anticheat"})
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), self.ONE)
+
+    def test_a_one_shot_grub_could_not_clear_never_outlives_the_start_after_it(self):
+        # GRUB loaded it but its save_env failed, so it started the default entry and the variable stayed. The menu
+        # still lists the entry, so the stale-entry rule keeps it; the boot id says it was set before this start.
+        f = self.f
+        self.assertEqual(f.run("oneshot", "anticheat"), 0, f.stderr)
+        self.assertEqual(f.run("mark-good"), 0, f.stderr)
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env))["rime_oneshot"], "anticheat", "this start's is kept")
+        self.assertTrue(self.listed())
+        self.new_start("5d1e7a3c-8b2f-4e6d-a9c0-1f4b7e2d6a85")
+        self.assertEqual(f.run("mark-good"), 0, f.stderr)
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env)),
+                         {**self.ONE, "rime_oneshot": "", "rime_boot_ok": "1"})
+        self.assertIn("cleared the one-shot start of 'anticheat' set before this start", f.stderr)
+        # From the ESP mounted nowhere too (made writable first), and one with no boot id is from an earlier start.
+        with open(self.env, "wb") as fh:
+            fh.write(HOOK.envblock({"rime_oneshot": "anticheat"}))
+        f.cfg["hideMenu"] = False
+        calls = self.mounted_nowhere()
+        self.assertEqual(f.run("mark-good"), 0, f.stderr)
+        self.assertEqual(calls, ["mount", "rw", "umount"])
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), {"rime_oneshot": ""})
 
     @unittest.skipUnless(os.environ.get("GRUB_EDITENV"), "GRUB_EDITENV not set")
     def test_grub_editenv_reads_it(self):
@@ -1366,7 +1396,7 @@ class OneshotTest(unittest.TestCase):
         self.assertEqual(f.run("oneshot", "anticheat"), 0, f.stderr)
         out = subprocess.run([os.environ["GRUB_EDITENV"], self.env, "list"], check=True, capture_output=True,
                              text=True).stdout
-        self.assertEqual(out.split(), ["rime_oneshot=anticheat"])
+        self.assertEqual(out.split(), ["rime_oneshot=anticheat", f"rime_oneshot_boot={self.BOOT}"])
 
 
 def bootc_custom_cfg(old):

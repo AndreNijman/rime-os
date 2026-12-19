@@ -164,6 +164,11 @@ ONESHOT_TEST_END = """      fi
     fi
 """
 ONESHOT_VAR = "rime_oneshot"
+# Beside it, the boot id of the start that wrote it (`oneshot`; GRUB never reads it). GRUB clears rime_oneshot before
+# it honours it and honours it only when that clear was written, so one still set at a later start was loaded but
+# could not be cleared (save_env failed): the default entry started instead. mark-good clears such a one-shot, so a
+# boot-once never waits for a start at which GRUB can write the file again and then starts the entry unasked.
+ONESHOT_BOOT_VAR = "rime_oneshot_boot"
 # A specialisation is listed only when its toplevel carries this file (its menu title); Rime's own tests define
 # specialisations that are switched to, never booted, and must not cost ESP space.
 VARIANT_MARK = "rime-boot-entry"
@@ -313,6 +318,8 @@ DEFAULTS = {
     "mokVariables": "/sys/firmware/efi/mok-variables",
     "devDir": "/dev/disk/by-partuuid",
     "espMountDir": "/run/rime-boot/esp",
+    # This start's id (the kernel makes a new one at every start): what `oneshot` writes beside the one-shot.
+    "bootId": "/proc/sys/kernel/random/boot_id",
 }
 
 
@@ -1414,7 +1421,7 @@ def clear_stale_oneshot(cfg, menu, mount, at=None):
             return None
         try:
             make_writable(unmount)
-            write_env(esp, ONESHOT_VAR, "")
+            write_env(esp, {ONESHOT_VAR: ""})
         except OSError as e:
             log(f"a pending one-shot start of {name!r} could not be cleared: {e}")
             return None
@@ -1424,6 +1431,38 @@ def clear_stale_oneshot(cfg, menu, mount, at=None):
     finally:
         if at is None:
             release(unmount, "oneshot")
+
+
+def this_boot(cfg):
+    """This start's boot id, or "" when it cannot be read."""
+    try:
+        return read_text(cfg["bootId"]).strip()
+    except OSError:
+        return ""
+
+
+def clear_unconsumed_oneshot(cfg, esp, unmount):
+    """At a good start: clear a one-shot written at an EARLIER start (ONESHOT_BOOT_VAR is not this start's id). GRUB
+    clears the variable before it honours it, and honours it only when it could write that clear, so one still set
+    now was loaded at this start's GRUB and not honoured: the default entry started. Left, it would start the entry at
+    a later start, unasked. One written during this start is the next start's and is kept. Returns the name cleared,
+    or None."""
+    if windows_boot_manager(esp):
+        return None
+    try:
+        with open(os.path.join(esp, *GOOD_ENV_REL), "rb") as f:
+            values = parse_envblock(f.read())
+    except OSError:
+        return None
+    name = (values or {}).get(ONESHOT_VAR, "")
+    now = this_boot(cfg)
+    if not name or (now and values.get(ONESHOT_BOOT_VAR, "") == now):
+        return None
+    make_writable(unmount)
+    write_env(esp, {ONESHOT_VAR: ""})
+    log(f"mark-good: cleared the one-shot start of {name!r} set before this start: GRUB did not start it (it could "
+        "not clear the variable first), and it must not start at a later one")
+    return name
 
 
 def write_flag(esp):
@@ -1477,6 +1516,10 @@ def mark_good(cfg):
         return 0
     try:
         menu = written_menu(cfg, esp)
+        try:
+            clear_unconsumed_oneshot(cfg, esp, unmount)
+        except OSError as e:
+            log(f"mark-good: could not clear a one-shot set before this start on {esp}: {e}")
         if menu is None:
             log(f"mark-good: no written menu to check a pending one-shot against ({cfg['bootDir']}/grub2/{MENU_FILE} "
                 "and the ESP's grub2/ cannot be read); it is left as it is")
@@ -1541,7 +1584,7 @@ def oneshot(cfg, name):
         if windows_boot_manager(esp):
             raise Refusal(f"the ESP {esp} holds Windows Boot Manager; Rime never writes Windows' ESP")
         make_writable(unmount)
-        write_env(esp, ONESHOT_VAR, name or "")
+        write_env(esp, {ONESHOT_VAR: name, ONESHOT_BOOT_VAR: this_boot(cfg)} if name else {ONESHOT_VAR: ""})
     finally:
         release(unmount, "oneshot")
     if name is None:
@@ -1551,8 +1594,9 @@ def oneshot(cfg, name):
     return 0
 
 
-def write_env(esp, key, value):
-    """Set key=value in the ESP's EFI/rime/boot.env, keeping its other variables, and read it back."""
+def write_env(esp, changes):
+    """Set each name=value of `changes` in the ESP's EFI/rime/boot.env, keeping its other variables, and read it
+    back."""
     path = os.path.join(esp, *GOOD_ENV_REL)
     try:
         with open(path, "rb") as f:
@@ -1560,7 +1604,7 @@ def write_env(esp, key, value):
     except FileNotFoundError:
         old = None
     values = parse_envblock(old) if old is not None else None
-    new = envblock({**(values or {}), key: value})
+    new = envblock({**(values or {}), **changes})
     if values is not None:
         with open(path, "r+b") as f:
             f.write(new)

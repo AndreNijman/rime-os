@@ -335,7 +335,9 @@ let
               client.succeed("test -s /var/lib/rime/anticheat/ub-kernel-signing.der")
 
           with subtest("a stale one-shot, ESP mounted nowhere: rime-boot-good.service clears it"):
-              b64 = base64.b64encode(envblock({"rime_oneshot": "anticheat"})).decode()
+              # set during this start (its boot id beside it), so what clears it is the menu not listing the entry
+              boot_id = client.succeed("cat /proc/sys/kernel/random/boot_id").strip()
+              b64 = base64.b64encode(envblock({"rime_oneshot": "anticheat", "rime_oneshot_boot": boot_id})).decode()
               client.succeed(f"echo {b64} | base64 -d > {ENV}")
               ulog = good_unit_on_unmounted_esp()
               assert "cleared the pending one-shot start of 'anticheat'" in ulog, ulog

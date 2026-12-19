@@ -74,8 +74,14 @@ in
         # The ESP rime-boot-good mounted read-only is written without being made writable first (the clear of a
         # stale one-shot; the flag and boot-once have their own make_writable).
         writes-read-only-mount = {
-          from = "            make_writable(unmount)\n            write_env(esp, ONESHOT_VAR, \"\")\n";
-          to = "            write_env(esp, ONESHOT_VAR, \"\")\n";
+          from = "            make_writable(unmount)\n            write_env(esp, {ONESHOT_VAR: \"\"})\n";
+          to = "            write_env(esp, {ONESHOT_VAR: \"\"})\n";
+        };
+        # A one-shot GRUB loaded but could not clear (save_env failed: the default entry started) is kept at the good
+        # start after it, because the menu still lists its entry: it would start unasked at a later start.
+        keeps-unconsumed-oneshot = {
+          from = "    if not name or (now and values.get(ONESHOT_BOOT_VAR, \"\") == now):\n";
+          to = "    if True:\n";
         };
         # No GRUB fallback: a refused kernel stops at "Press any key".
         no-fallback = {

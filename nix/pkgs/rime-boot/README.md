@@ -194,6 +194,12 @@ every system with `rime.boot` on, hideMenu or not; `checks.boot-hook-unit` asser
 specialisation). It never waits for a later menu that lists the entry
 again.
 
+`oneshot` also writes `rime_oneshot_boot`, the boot id of the start that set it (GRUB does not read it). When GRUB
+can load the file but not write it, the `save_env` fails, the default entry starts, and `rime_oneshot` stays set
+although the menu still lists its entry. `mark-good` therefore clears a one-shot whose boot id is not this start's,
+whatever the menu says, and keeps one set during this start (it is the next start's). A boot-once never outlives the
+start after it (`checks.boot-hook-unit`, mutant `keeps-unconsumed-oneshot`).
+
 With an entry listed, the one-shot block and the hidden-menu block share one search for the ESP and one `load_env`
 (GRUB measures every command into PCR 8). A menu with no such entry ends with the hidden-menu block exactly as before
 (boot-hook-unit compares it with main's by SHA-256).
