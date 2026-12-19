@@ -226,13 +226,13 @@ let
       subtext=$(sed -n 's/^ *readonly property color subtext: *"\(#[0-9a-fA-F]\{6\}\)"$/\1/p' ${rimeGreet}/share/rime-greet/shell.qml)
       [ "$(printf '%s\n' "$subtext" | grep -c '^#')" = 1 ]
       mkdir -p $out/share/rime-greet/session-icons
-      origin=$out/share/rime-greet/session-icons/rime-safe-graphics.svg
-      [ "$(grep -o '{{accent}}' ${files}/branding/ridge/templates/rime-symbol-small.svg.in | wc -l)" = 3 ]
-      sed "s/{{accent}}/$subtext/g" ${files}/branding/ridge/templates/rime-symbol-small.svg.in > $origin
-      if grep -q '{{' $origin; then exit 1; fi
-      [ "$(grep -o "fill=\"$subtext\"" $origin | wc -l)" = 3 ]
-      sed -i "/^Exec=/a Icon=$origin" $d/rime-safe-graphics.desktop
-      grep -qx "Icon=$origin" $d/rime-safe-graphics.desktop
+      mark=$out/share/rime-greet/session-icons/rime-safe-graphics.svg
+      [ "$(grep -o '{{accent}}' ${files}/branding/ridge/templates/rime-symbol-small.svg.in | wc -l)" = 2 ]
+      sed "s/{{accent}}/$subtext/g" ${files}/branding/ridge/templates/rime-symbol-small.svg.in > $mark
+      if grep -q '{{' $mark; then exit 1; fi
+      [ "$(grep -o "fill=\"$subtext\"" $mark | wc -l)" = 2 ]
+      sed -i "/^Exec=/a Icon=$mark" $d/rime-safe-graphics.desktop
+      grep -qx "Icon=$mark" $d/rime-safe-graphics.desktop
       for f in hyprland niri rime-labwc rime-safe-graphics; do
         icon=$(sed -n 's/^Icon=//p' $d/$f.desktop)
         case "$icon" in /nix/store/*.svg) ;; *) echo "$f.desktop: Icon=$icon is not a store path" >&2; exit 1 ;; esac
