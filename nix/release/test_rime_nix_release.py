@@ -1624,6 +1624,29 @@ class Matrix(unittest.TestCase):
             with self.assertRaisesRegex(r.Refused, "the stage lacks 1 Rime paths"):
                 r.check_stage(arts[1], {"variants": {"plain": plan["variants"]["plain"]}, "catalogue": []})
 
+    def test_a_packed_leg_merges_to_what_two_single_legs_do(self):
+        """A leg that builds a twin pair (legs.nix) writes one closure.json and one stage for both variants. Merged with
+        the base, it is the same artifact, byte for byte, as the two variants' legs one by one."""
+        with tempfile.TemporaryDirectory() as t:
+            single, packed = os.path.join(t, "single"), os.path.join(t, "packed")
+            os.makedirs(single)
+            os.makedirs(packed)
+            arts, plan, n = self.stage_three(single)
+            base, leg_a, leg_b, _, _ = matrix_case()
+            pair = {"schema": 1, "variants": {**leg_a["variants"], **leg_b["variants"]}, "catalogue_outs": [],
+                    "paths": {**leg_a["paths"], **leg_b["paths"]}}
+            rime_base = {n["rimed"], n["tool"]}
+            both = [write_artifact(packed, "base", base, rime_base, rime_base),
+                    write_artifact(packed, "leg-plain", pair, {n["rimed"], n["top_a"], n["top_b"], n["glue"]},
+                                   [n["top_a"], n["top_b"], n["glue"]])]
+            outs = [self.merge(single, arts), self.merge(packed, both)]
+            self.assertEqual(*(r.check_stage(o, plan)[:3] for o in outs))
+
+            def files(o):
+                return {os.path.relpath(os.path.join(d, f), o): open(os.path.join(d, f), "rb").read()
+                        for d, _, fs in os.walk(o) for f in fs}
+            self.assertEqual(files(outs[0]), files(outs[1]))
+
     def test_merge_refuses_two_builds_of_one_path(self):
         b0, a0, g0, plan, n = matrix_case()
         g0["paths"][n["rimed"]]["nar_hash"] = nh("rebuilt")
