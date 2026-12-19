@@ -121,8 +121,10 @@ MAIN_VARIANTS = [
     "plain-gnome-kde-virtualization", "plain-gnome-virtualization", "plain-kde", "plain-kde-virtualization",
     "plain-virtualization",
 ]
-check(inp["anticheatOffered"] or expected == MAIN_VARIANTS,
-      f"anticheat not offered: the plan is main's 32 variants ({len(expected)})")
+if inp["anticheatOffered"]:
+    check(expected == sorted(inp["namesWithAnticheat"]), f"anticheat offered: the plan is the 48 variants ({len(expected)})")
+else:
+    check(expected == MAIN_VARIANTS, f"anticheat not offered: the plan is main's 32 variants ({len(expected)})")
 _twins = sorted("-".join(["plain"] + sorted(n.split("-")[1:] + ["anticheat"])) for n in MAIN_VARIANTS if "gaming" in n.split("-"))
 check(sorted(inp["namesWithAnticheat"]) == sorted(MAIN_VARIANTS + _twins),
       f"offering anticheat yields main's 32 plus the 16 gaming twins ({len(inp['namesWithAnticheat'])} == 48)")
