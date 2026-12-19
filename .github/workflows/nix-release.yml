@@ -340,7 +340,8 @@ jobs:
     permissions:
       actions: read
       contents: read
-    # The legs wait for this job, so a hang must not hold a release past the base job (about 20 minutes).
+    # The legs wait for this job, so a hang must not hold a release past the base job (measured on verify runs: 17.5
+    # minutes for 32 variants, 61 minutes for 48).
     timeout-minutes: 12
     outputs:
       unchanged: ${{ steps.unchanged.outputs.unchanged }}

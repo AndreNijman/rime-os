@@ -87,16 +87,17 @@ and served like every other, traceable to the same commit.
 
 Release cost: each twin is a leg of its own, 48 legs. Measured on a `verify` run of the release workflow on the
 branch that switched it on (2026-12-19, while the cap was 16 legs at once), against a `verify` run of main's 32: the
-legs took 273 runner-minutes against 168 (+105; a median leg of 5.4 minutes, the twins' 7.1), and the matrix ran 25
-minutes against 21. With 32 legs at once (`max-parallel: 32`) main's 32 build in one wave and the 48 in two, 32 and
-16: about one leg time, 5 to 9 minutes, longer per release. The same run's shared base job took 61 minutes against 17.5, its assemble job 62
-against 19 (the deltas 51 minutes against 14: 1,274 new paths against the previous release, where main's run had
-628), and the whole run 151 minutes against 65, with a main release on the same account at the time. Those three
-also follow what the branch changed (it rebuilt rimed and the hook), so the run does not separate the twins' share.
+whole run took 150.8 minutes against 64.7, 2.3 times as long. The legs took 273 runner-minutes against 168 (+105; a
+median leg of 5.4 minutes, the twins' 7.1) and the matrix ran 25 minutes against 21; most of the difference is
+elsewhere: the shared base job took 61 minutes against 17.5, the assemble job 62 against 19 (its deltas 51 minutes
+against 14: 1,274 new paths against the previous release, where main's run had 628). How much of that recurs at every
+release is not measured: the branch also rebuilt rimed and the hook, and a main release ran on the same account at
+the time. With 32 legs at once (`max-parallel: 32`) main's 32 build in one wave and the 48 in two, 32 and 16, so the
+legs alone add at least one leg time, 5 to 9 minutes, to every release.
 
 Packing several related variants into one leg (a twin in its gaming set's leg among them) is a general change to
 the release pipeline, not to this feature, and follows separately; until then the plan is a plain 48 variants, one leg
-each. The twins' closures share everything with their gaming sets except the entry (below), so the cache grows by the entry's paths once, plus each variant's small top-level paths.
+each, at the cost above. The twins' closures share everything with their gaming sets except the entry (below), so the cache grows by the entry's paths once, plus each variant's small top-level paths.
 
 The alternative weighed and not taken: one separately published, signed "game closure" per gaming variant, fetched
 and rooted by the client next to the system. It adds no build legs, but it needs a second fetch, verify, root and
