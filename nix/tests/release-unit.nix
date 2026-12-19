@@ -34,13 +34,19 @@ pkgs.runCommand "rime-release-unit"
   (cd rel && python3 -m unittest -v test_cache_gate 2>&1 | grep -c ' skipped' >/dev/null) \
     && { echo "FAIL: a cache gate test was skipped"; exit 1; }
   echo "== mutants of the cache gate: its suite must fail against each"
+  # gmutant NAME OLD NEW [N]: replaces the Nth occurrence of OLD (default the first); a missing one fails the check
   gmutant() {
-    local name="$1" old="$2" new="$3"
+    local name="$1" old="$2" new="$3" nth="''${4:-1}"
     grep -F -- "$old" rel/cache_gate.py >/dev/null || { echo "FAIL: gate mutant $name: pattern not found"; exit 1; }
-    OLD="$old" NEW="$new" python3 -c '
-import os
-s = open("rel/cache_gate.py").read()
-open("gate-mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))'
+    OLD="$old" NEW="$new" NTH="$nth" python3 -c '
+import os, sys
+s, old = open("rel/cache_gate.py").read(), os.environ["OLD"]
+i = -1
+for _ in range(int(os.environ["NTH"])):
+    i = s.find(old, i + 1)
+    if i < 0:
+        sys.exit("occurrence " + os.environ["NTH"] + " not found")
+open("gate-mutant.py", "w").write(s[:i] + os.environ["NEW"] + s[i + len(old):])'
     if (cd rel && RIME_CACHE_GATE_MODULE=$PWD/../gate-mutant.py python3 -m unittest test_cache_gate >/dev/null 2>&1); then
       echo "FAIL: gate mutant '$name' survived"; exit 1
     fi
@@ -53,7 +59,7 @@ open("gate-mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]
         return 0" " flush=True)
         return 0"
   gmutant "a listing without nix-cache-info is served" 'if "nix-cache-info" not in names:' 'if False:'
-  gmutant "the listing is asked again at once" 'sleep(INDEX_DELAY * 2 ** (n - 1))' 'pass'
+  gmutant "the listing is asked again at once" '            sleep(delay)' '            pass'
   gmutant "a 404 is retried" 'return "transient" if c == 429 or 500 <= c <= 599 else "fatal"' 'return "transient"'
   gmutant "a dropped connection fails the release" 'if any(t in rest for t in TRANSPORT):' 'if False:'
   gmutant "Nix's follow-on errors retried alone" \
@@ -71,10 +77,50 @@ open("gate-mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]
         code, lines = run(cmd)'
   gmutant "a gate for another cache is used" 'if h and h.get("cache") == a.cache.rstrip("/") and h.get("narinfos", 0) > 0:' \
     'if h and h.get("narinfos", 0) > 0:'
+  gmutant "a gate for another cache is taken while waiting for a start" \
+    'if h and h.get("cache") == a.cache.rstrip("/") and h.get("narinfos", 0) > 0:' \
+    'if h and h.get("narinfos", 0) > 0:' 2
   gmutant "retry runs Nix with no gate answering" '    if a.gate:
         return lambda: require(a)' '    if False:
         return lambda: require(a)'
   gmutant "the gate listens beyond loopback" 'u.hostname not in ("127.0.0.1", "localhost")' 'False'
+  # a git command that stalls (runs 50376067131 and 50399926020: one leg each waited 300 s on a gate that printed
+  # nothing) is bounded and asked again; ensure restarts a start that died and says what became of each
+  gmutant "a git command without a time limit" 'timeout=limit, env=env)' 'env=env)'
+  gmutant "a stalled git ends the listing" 'raise Refused(f"{what} did not finish in {limit:.0f} s")' 'raise'
+  gmutant "a git command given more than the listing has left" 'limit = min(GIT_TIMEOUT, left)' 'limit = GIT_TIMEOUT'
+  gmutant "a backoff past the listing's budget" 'if n == tries or clock() + delay >= deadline:' 'if n == tries:'
+  gmutant "git may wait for credentials" 'timeout=limit, env=env)' 'timeout=limit)'
+  gmutant "a failed rev-parse is taken" 'if head.returncode != 0 or not head.stdout.strip():' 'if False:'
+  gmutant "a process that left git's group is waited for" 'p.communicate(timeout=STOP_GRACE)' 'p.communicate()'
+  gmutant "git groups are not tracked" '    _GROUPS.add(p.pid)' '    pass'
+  gmutant "a stopped gate leaves its git running" '    for pgid in list(_GROUPS):
+        _killpg(pgid)' '    pass'
+  gmutant "the gate does not handle TERM" '    signal.signal(signal.SIGTERM, _stop)
+' '''
+  gmutant "a gate is stopped with KILL only" '    child.terminate()
+    try:' '    child.kill()
+    try:'
+  gmutant "a dead start is restarted with too little time" \
+    'if len(starts) < ENSURE_STARTS and end - now < START_MIN:' 'if False:'
+  gmutant "a repository that is not a cache is started again" 'if code == EXIT_NOT_A_CACHE:' 'if False:'
+  gmutant "not a cache exits like any refusal" '        return EXIT_NOT_A_CACHE' '        return 1'
+  gmutant "git without its low-speed abort" \
+    'GIT_LOW_SPEED = ["-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=15"]' 'GIT_LOW_SPEED = []'
+  gmutant "a timed-out git leaves its helpers running" '            _killpg(p.pid)' '            p.kill()'
+  gmutant "a gate that died is not started again" \
+    'while len(starts) < ENSURE_STARTS and now < end:' 'while not starts and now < end:'
+  gmutant "starts without a bound" 'while len(starts) < ENSURE_STARTS and now < end:' 'while now < end:'
+  gmutant "a start that never answers is left running" '            stop(child)
+            starts.append(' '            starts.append('
+  gmutant "the refusal without the exit status" 'exited with status {code} after' 'exited after'
+  gmutant "the refusal without the gate's log" 'Its log, {log}:\n{tail}")' 'Its log, {log}")'
+  gmutant "the refusal without why no further start was made" "starts + ([why] if why else [])" "starts"
+  gmutant "a recovered start leaves no trace in the job's log" \
+    '[:12]}; its log:\n{_read_from(log, before)}"' '[:12]}"'
+  gmutant "the job's log repeats earlier starts" 'before = os.path.getsize(log)' 'before = 0'
+  gmutant "the gate's log empty until it lists" \
+    '    print(f"cache_gate: listing {a.index_repo}' '    (lambda *a, **k: None)(f"cache_gate: listing {a.index_repo}'
 
   # Each mutant runs the whole suite (about 7 s), so they run NIX_BUILD_CORES at once (at most 8): one at a time, the
   # ~110 of them were most of this check's 20 minutes in run 49596721618. Each writes its own mutants/<n>.py and its
