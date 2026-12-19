@@ -130,13 +130,17 @@ let
   };
 
   # The PATH rime-agentd hands every agent session: the user's own directories first (as the bootc unit has them),
-  # then the Nix profile locations a NixOS login shell has, then the system.
+  # then the Nix profile locations a NixOS login shell has, in its order, then the system. rime-apps is the profile
+  # `rime install` writes (nix/modules/packages-catalogue.nix). Like default/bin it is under /nix, which a confined
+  # session already sees read-only through `--ro-bind / /` (rime-agent-core sandbox.rs), so the entry changes which
+  # program a bare name finds, not which files a session can reach.
   agentdPath = lib.concatStringsSep ":" [
     "%h/.local/bin"
     "%h/bin"
     "%h/.cargo/bin"
     "%h/.nix-profile/bin"
     "/etc/profiles/per-user/%u/bin"
+    "/nix/var/nix/profiles/rime-apps/bin"
     "/nix/var/nix/profiles/default/bin"
     "/run/wrappers/bin"
     "${systemBinDir}"
