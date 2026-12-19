@@ -2075,8 +2075,11 @@ def bind_deltas(artifact, clo, prev, sizes, max_ratio=DELTA_MAX_RATIO, say=None)
 
 
 def staged_sizes(artifact):
-    """{path: FileSize} of the staged (Rime-built) paths: what the narinfos publish pushes say, so what the public
-    check reads back for them (it refuses a served narinfo that differs from closure.json)."""
+    """{path: FileSize} of the staged (Rime-built) paths: what the narinfos publish pushes say. The early delta upload
+    binds with these; publish_deltas binds again with the sizes the public check read back, which can differ for a
+    path an earlier release published (Pages serves that release's narinfo, and the public check compares NarHash,
+    NarSize and References with closure.json, not FileSize). A delta only the second binding keeps is uploaded by
+    publish_deltas; one only the first kept stays an asset that no manifest names."""
     _, _, staged = load_stage(artifact)
     return {p: int(ni["FileSize"]) for p, (_, ni) in staged.items() if ni.get("FileSize")}
 
