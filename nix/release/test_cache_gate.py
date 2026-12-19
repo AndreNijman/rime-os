@@ -8,8 +8,12 @@ deliberately broken copies and require it to fail). The Nix messages below are c
 import importlib.util
 import json
 import os
+import signal
+import socket
 import subprocess
+import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -90,12 +94,13 @@ class Index(unittest.TestCase):
             g.check_cache_info("<html>503</html>")
 
 
-def fake_git(listing, info=INFO, fail_clone=0):
+def fake_git(listing, info=INFO, fail_clone=0, fail_revparse=0):
     """A subprocess.run stand-in for the four git commands fetch_index runs."""
-    state = {"clones": 0, "calls": []}
+    state = {"clones": 0, "revparses": 0, "calls": [], "kw": []}
 
-    def run(cmd, **_):
+    def run(cmd, **kw):
         state["calls"].append(cmd)
+        state["kw"].append(kw)
         out = types.SimpleNamespace(returncode=0, stdout="", stderr="")
         if "clone" in cmd:
             state["clones"] += 1
@@ -106,7 +111,11 @@ def fake_git(listing, info=INFO, fail_clone=0):
         elif "cat-file" in cmd:
             out.stdout = info
         elif "rev-parse" in cmd:
-            out.stdout = "c" * 40 + "\n"
+            state["revparses"] += 1
+            if state["revparses"] <= fail_revparse:
+                out.returncode, out.stderr = 128, "fatal: ambiguous argument 'HEAD'"
+            else:
+                out.stdout = "c" * 40 + "\n"
         return out
 
     return run, state
@@ -163,10 +172,60 @@ class FetchIndex(unittest.TestCase):
         self.assertEqual(len(self.sleeps), g.INDEX_TRIES - 1)
 
     def test_the_listings_worst_case_fits_the_ensure_wait(self):
-        """Two network git commands per try (the clone, and the lazy nix-cache-info read), each bounded, every try and
-        its backoff: the gate gives up and exits, so ensure can report it, before ensure's own deadline."""
-        worst = g.INDEX_TRIES * 2 * g.GIT_TIMEOUT + sum(g.INDEX_DELAY * 2 ** k for k in range(g.INDEX_TRIES - 1))
-        self.assertLess(worst, g.ENSURE_WAIT)
+        """All four git commands of every try take their whole limit (the first three just finish, rev-parse times
+        out), with the backoff between tries: the listing still gives up within LIST_BUDGET, so the gate exits and
+        ensure can report it before its own deadline."""
+        now = [0.0]
+        limits, cmds = [], []
+
+        def slow(cmd, timeout=None, **_):
+            limits.append(timeout)
+            cmds.append(next(c for c in ("clone", "ls-tree", "cat-file", "rev-parse") if c in cmd))
+            now[0] += timeout
+            if "rev-parse" in cmd:
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            return fake_git(["nix-cache-info", f"{HELD}.narinfo"])[0](cmd)
+
+        def sleep(s):
+            now[0] += s
+        with self.assertRaisesRegex(g.Refused, r"could not list Rime's cache after \d tries in \d+ s"):
+            g.fetch_index("https://github.com/o/c.git", "main", self.work, run=slow, sleep=sleep,
+                          clock=lambda: now[0])
+        self.assertLessEqual(now[0], g.LIST_BUDGET)
+        self.assertEqual(cmds[:4], ["clone", "ls-tree", "cat-file", "rev-parse"])
+        self.assertTrue(all(0 < t <= g.GIT_TIMEOUT for t in limits))
+        self.assertLess(g.LIST_BUDGET + g.STOP_GRACE + 10, g.ENSURE_WAIT)
+
+    def test_a_failed_rev_parse_is_a_failed_try(self):
+        run, state = fake_git(["nix-cache-info", f"{HELD}.narinfo"], fail_revparse=1)
+        self.assertEqual(self.fetch(run)[2], "c" * 40)
+        self.assertEqual((state["clones"], self.sleeps), (2, [g.INDEX_DELAY]))
+
+    def test_git_never_asks_for_credentials(self):
+        run, state = fake_git(["nix-cache-info", f"{HELD}.narinfo"])
+        self.fetch(run)
+        self.assertTrue(state["kw"] and all(kw["env"].get("GIT_TERMINAL_PROMPT") == "0" for kw in state["kw"]))
+
+    def test_real_git_is_killed_at_its_limit(self):
+        """Real git against a server that accepts and never answers, with the limit (2 s here) under git's 15 s
+        low-speed abort: the kill fires, and neither git nor its https helper is left running."""
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(8)
+        port = srv.getsockname()[1]
+        held = []
+        threading.Thread(target=lambda: [held.append(srv.accept()) for _ in range(8)], daemon=True).start()
+        saved, g.GIT_TIMEOUT = g.GIT_TIMEOUT, 2.0
+        t = time.monotonic()
+        try:
+            with self.assertRaisesRegex(g.Refused, r"git clone .* did not finish in 2 s"):
+                g.fetch_index(f"http://127.0.0.1:{port}/o/c.git", "main", self.work, sleep=self.sleeps.append,
+                              tries=1)
+        finally:
+            g.GIT_TIMEOUT = saved
+        self.assertLess(time.monotonic() - t, 2 + g.STOP_GRACE + 3)
+        self.assertEqual(alive_with(f"127.0.0.1:{port}"), [])
+        srv.close()
 
     def test_gives_up_after_its_tries(self):
         run, state = fake_git(["nix-cache-info", f"{HELD}.narinfo"], fail_clone=99)
@@ -427,6 +486,37 @@ def args(**kw):
     return a
 
 
+def alive(pid):
+    """A process that exists and is not a zombie (an orphan's zombie may wait for a reaper that never comes)."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+def alive_with(text):
+    """The live processes whose command line contains `text`."""
+    out = []
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                if text.encode() in f.read() and alive(pid):
+                    out.append(pid)
+        except OSError:
+            pass
+    return out
+
+
+def wait_until(cond, timeout=10.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if cond():
+            return True
+        time.sleep(0.05)
+    return cond()
+
+
 class RunBounded(unittest.TestCase):
     def test_a_command_past_its_time_is_killed_with_what_it_started(self):
         """git clone runs git-remote-https, which holds the pipes: killing only git would leave subprocess waiting."""
@@ -434,8 +524,56 @@ class RunBounded(unittest.TestCase):
         with self.assertRaises(subprocess.TimeoutExpired):
             g.run_bounded(["sh", "-c", "sleep 12 & sleep 12"], timeout=0.5)
         self.assertLess(time.monotonic() - t, 10)
+        self.assertEqual(g._GROUPS, set())
         r = g.run_bounded(["sh", "-c", "echo out; echo err >&2; exit 3"])
         self.assertEqual((r.returncode, r.stdout, r.stderr), (3, "out\n", "err\n"))
+
+
+    def test_a_process_that_left_the_group_is_not_waited_for(self):
+        """It keeps the pipes open after the group is killed: waited for STOP_GRACE s, not until it exits."""
+        pidfile = os.path.join(tempfile.mkdtemp(), "pid")
+        escape = f"import os, time; os.setsid(); open({pidfile!r}, 'w').write(str(os.getpid())); time.sleep(25)"
+        saved, g.STOP_GRACE = g.STOP_GRACE, 1.0
+        t = time.monotonic()
+        try:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                g.run_bounded(["sh", "-c", f'"{sys.executable}" -c "{escape}" & sleep 25'], timeout=0.5)
+            self.assertLess(time.monotonic() - t, 0.5 + 1.0 + 5)
+        finally:
+            g.STOP_GRACE = saved
+            if wait_until(lambda: os.path.exists(pidfile), 5):
+                os.kill(int(open(pidfile).read()), signal.SIGKILL)
+
+
+class Stop(unittest.TestCase):
+    def test_term_first_then_kill(self):
+        polite, stubborn = FakeChild(), FakeChild(ignores_term=True)
+        g.stop(polite, grace=0)
+        g.stop(stubborn, grace=0)
+        self.assertEqual((polite.terminated, polite.killed), (True, False))
+        self.assertEqual((stubborn.terminated, stubborn.killed), (True, True))
+
+    def test_a_stopped_gate_takes_its_git_with_it(self):
+        """The gate runs git in a session of its own (run_bounded), out of reach of a signal to the gate: stopped,
+        the gate kills those groups itself. Here a real gate process stands in its git with a shell and its child."""
+        d = tempfile.mkdtemp()
+        pids = os.path.join(d, "pids")
+        script = (f"import importlib.util, signal, sys; s = importlib.util.spec_from_file_location('cg', {_path!r}); "
+                  f"g = importlib.util.module_from_spec(s); s.loader.exec_module(g); "
+                  f"signal.signal(signal.SIGTERM, g._stop); "
+                  f"g.run_bounded(['sh', '-c', 'sleep 30 & echo $$ $! > {pids}.tmp; mv {pids}.tmp {pids}; wait'], "
+                  f"timeout=60)")
+        gate = subprocess.Popen([sys.executable, "-c", script], start_new_session=True)
+        try:
+            self.assertTrue(wait_until(lambda: os.path.exists(pids)), "the stand-in git did not start")
+            tree = open(pids).read().split()
+            self.assertTrue(all(alive(p) for p in tree))
+            g.stop(gate)
+            self.assertNotEqual(gate.returncode, -signal.SIGKILL, "the gate ignored TERM and was killed")
+            self.assertTrue(wait_until(lambda: not any(alive(p) for p in tree)), f"still running: {tree}")
+        finally:
+            if gate.poll() is None:
+                gate.kill()
 
 
 class Serve(unittest.TestCase):
@@ -448,22 +586,50 @@ class Serve(unittest.TestCase):
         try:
             with contextlib.redirect_stderr(err), self.assertRaises(g.Refused):
                 g.serve(args())
+            handler = signal.getsignal(signal.SIGTERM)
         finally:
             g.fetch_index = saved
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
         self.assertIn("cache_gate: listing https://github.com/o/c.git main", err.getvalue())
+        self.assertIs(handler, g._stop, "a stopped gate would leave its git running")
+
+
+class Main(unittest.TestCase):
+    def test_not_a_cache_has_its_own_exit_status(self):
+        import contextlib, io
+        saved = g.fetch_index
+        g.fetch_index = lambda *a, **k: (_ for _ in ()).throw(g.NotACache("holds no narinfo"))
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                code = g.main(["serve", "--gate", GATE, "--cache", CACHE, "--index-repo", "https://github.com/o/c.git"])
+        finally:
+            g.fetch_index = saved
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        self.assertEqual(code, g.EXIT_NOT_A_CACHE)
+        self.assertNotEqual(g.EXIT_NOT_A_CACHE, 1)
 
 
 class FakeChild:
     pid = 4242
 
-    def __init__(self, exits=None):
-        self.exits, self.killed = exits, False
+    def __init__(self, exits=None, ignores_term=False):
+        self.exits, self.killed, self.terminated, self.ignores_term = exits, False, False, ignores_term
 
     def poll(self):
         return self.exits
 
+    def terminate(self):
+        self.terminated = True
+        if not self.ignores_term:
+            self.exits = -signal.SIGTERM
+
     def kill(self):
-        self.killed = True
+        self.killed, self.exits = True, -signal.SIGKILL
+
+    def wait(self, timeout=None):
+        if self.exits is None:
+            raise subprocess.TimeoutExpired("gate", timeout)
+        return self.exits
 
 
 class Ensure(unittest.TestCase):
@@ -512,12 +678,12 @@ class Ensure(unittest.TestCase):
         with self.assertRaises(g.Refused):
             g.ensure(args(wait=3), popen=lambda *a, **k: child, sleep=lambda s: None, clock=lambda: next(clock),
                      ask=lambda u: None)
-        self.assertTrue(child.killed)
+        self.assertTrue(child.terminated)
 
     def test_a_gate_that_exits_is_refused(self):
         clock = iter(range(100))
         with self.assertRaises(g.Refused):
-            g.ensure(args(wait=50), popen=lambda *a, **k: FakeChild(exits=1), sleep=lambda s: None,
+            g.ensure(args(wait=200), popen=lambda *a, **k: FakeChild(exits=1), sleep=lambda s: None,
                      clock=lambda: next(clock), ask=lambda u: None)
 
     def spawner(self, children, said=b""):
@@ -536,12 +702,12 @@ class Ensure(unittest.TestCase):
         answers = iter([None, None, None, {"cache": CACHE, "narinfos": 5}])
         popen, spawned = self.spawner([FakeChild(exits=1), FakeChild()])
         clock = iter(range(100))
-        self.assertEqual(g.ensure(args(wait=50), popen=popen, sleep=lambda s: None, clock=lambda: next(clock),
+        self.assertEqual(g.ensure(args(wait=200), popen=popen, sleep=lambda s: None, clock=lambda: next(clock),
                                   ask=lambda u: next(answers)), 0)
         self.assertEqual(len(spawned), 2)
 
     def test_the_starts_are_bounded_and_the_refusal_says_why(self):
-        a = args(wait=50)
+        a = args(wait=200)
         popen, spawned = self.spawner([FakeChild(exits=1) for _ in range(9)], said=b"Traceback: OSError 98\n")
         clock = iter(range(100))
         with self.assertRaises(g.Refused) as e:
@@ -551,6 +717,40 @@ class Ensure(unittest.TestCase):
         self.assertEqual(msg.count("exited with status 1"), g.ENSURE_STARTS)
         self.assertIn("Traceback: OSError 98", msg)
         self.assertIn(f"--- start {g.ENSURE_STARTS} of at most {g.ENSURE_STARTS}", msg)
+
+    def test_a_gate_for_another_cache_answering_while_waiting_is_refused(self):
+        """The wait loop's own check, not only the one before the start: a gate that comes up for another cache is
+        not ours, and Nix must not be pointed at it."""
+        child = FakeChild()
+        answers = iter([None, None, {"cache": "http://elsewhere", "narinfos": 9}])
+        clock = iter(range(100))
+        with self.assertRaisesRegex(g.Refused, "something else answers"):
+            g.ensure(args(), popen=lambda *a, **k: child, sleep=lambda s: None, clock=lambda: next(clock),
+                     ask=lambda u: next(answers))
+        self.assertTrue(child.terminated)
+
+    def test_a_gate_without_narinfos_answering_while_waiting_is_not_taken(self):
+        child = FakeChild()
+        clock = iter(range(100))
+        with self.assertRaisesRegex(g.Refused, "something else answers"):
+            g.ensure(args(), popen=lambda *a, **k: child, sleep=lambda s: None, clock=lambda: next(clock),
+                     ask=lambda u, it=iter([None, {"cache": CACHE, "narinfos": 0}]): next(it))
+
+    def test_a_repository_that_is_not_a_cache_is_not_started_again(self):
+        popen, spawned = self.spawner([FakeChild(exits=g.EXIT_NOT_A_CACHE) for _ in range(3)])
+        clock = iter(range(100))
+        with self.assertRaisesRegex(g.Refused, "not started again: the repository is not a binary cache"):
+            g.ensure(args(wait=200), popen=popen, sleep=lambda s: None, clock=lambda: next(clock),
+                     ask=lambda u: None)
+        self.assertEqual(len(spawned), 1)
+
+    def test_no_start_with_too_little_time_left(self):
+        popen, spawned = self.spawner([FakeChild(exits=1) for _ in range(3)])
+        clock = iter(range(100))
+        with self.assertRaisesRegex(g.Refused, r"not started again: \d+ s of the 30 s left, under the 40 s"):
+            g.ensure(args(wait=30), popen=popen, sleep=lambda s: None, clock=lambda: next(clock),
+                     ask=lambda u: None)
+        self.assertEqual(len(spawned), 1)
 
     def test_a_start_that_answers_puts_what_the_gate_said_in_the_job_log(self):
         """Only what this call's starts wrote: the log is appended to by every ensure of the job."""
@@ -574,9 +774,9 @@ class Ensure(unittest.TestCase):
         clock = iter(range(100))
         with self.assertRaises(g.Refused) as e:
             g.ensure(args(wait=5), popen=popen, sleep=lambda s: None, clock=lambda: next(clock), ask=lambda u: None)
-        self.assertTrue(child.killed)
+        self.assertTrue(child.terminated)
         self.assertEqual(len(spawned), 1)
-        self.assertIn("still running after 5 s without answering; killed", str(e.exception))
+        self.assertIn("still running after 5 s without answering; stopped", str(e.exception))
         self.assertIn("cache_gate: listing x main", str(e.exception))
 
 
