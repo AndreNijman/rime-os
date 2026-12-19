@@ -327,6 +327,76 @@ else
     cmp -s "${h}/.config/labwc/autostart" "${WORK}/labwc-optout.orig" \
         && ok "a commented-out rime-session-activate is not added back" \
         || bad "a commented-out rime-session-activate is not added back"
+
+fi
+
+section "labwc autostart PATH on NixOS"
+# NixOS: the PATH line its template seeded until 2026-12 had no rime-apps
+# profile, so an app `rime install` put there was not found from labwc.
+# Rime's exact earlier line becomes the template's current one; a line the
+# user changed stays. The template here is a NixOS-shaped copy (the repo's
+# is the bootc one, which nix/modules/desktop.nix rewrites at build time).
+ntmpl="${WORK}/labwc-nixos-tmpl"; cp -r "${TMPL}" "$ntmpl"
+sed -i 's|^PATH=.*$|PATH="@HOME@/.local/bin:/run/wrappers/bin:$HOME/.nix-profile/bin:/nix/var/nix/profiles/rime-apps/bin:/run/current-system/sw/bin"|' \
+    "${ntmpl}/autostart"
+sed "s|LABWC_TMPL_DIR=${TMPL}\$|LABWC_TMPL_DIR=${ntmpl}|" "${WORK}/labwc-block.sh" > "${WORK}/labwc-block-nixos.sh"
+grep -q "LABWC_TMPL_DIR=${ntmpl}" "${WORK}/labwc-block-nixos.sh" \
+    || { printf 'could not point the labwc block at the NixOS template\n' >&2; exit 1; }
+# As run_labwc, with the NixOS-shaped template (or the block given as $2), and
+# a stub labwc on PATH: the block is guarded on labwc being installed, and
+# this half needs no compositor, so it runs on every runner.
+mkdir -p "${WORK}/stub-labwc"
+printf '#!/bin/sh\nexit 0\n' > "${WORK}/stub-labwc/labwc"; chmod 0755 "${WORK}/stub-labwc/labwc"
+run_labwc_nixos() {
+    PATH="${WORK}/stub-labwc:${PATH}" HOME="$1" bash -c '
+        set -euo pipefail; log() { :; }; KB_LAYOUT=us; KB_VARIANT=; RIME_ACCENT="#91C2DC"
+        render_hypr_tmpl() { sed -e "s|@HOME@|${HOME}|g" -e "s|@KB_LAYOUT@|${KB_LAYOUT}|g" -e "s|@KB_VARIANT@|${KB_VARIANT}|g" "$1"; }
+        source "$1"' -- "${2:-${WORK}/labwc-block-nixos.sh}"
+}
+h="${WORK}/labwc-nixos-old"; mkdir -p "${h}/.config/labwc"
+old_line="PATH=\"${h}/.local/bin:/run/wrappers/bin:${h}/.nix-profile/bin:/etc/profiles/per-user/\${USER}/bin:/nix/var/nix/profiles/default/bin:/run/current-system/sw/bin\""
+new_line="PATH=\"${h}/.local/bin:/run/wrappers/bin:\$HOME/.nix-profile/bin:/nix/var/nix/profiles/rime-apps/bin:/run/current-system/sw/bin\""
+printf '%s\n' '# seeded by Rime on NixOS' "$old_line" 'export PATH' 'awww-daemon &' \
+    '/run/current-system/sw/libexec/rime-shell-autostart &' \
+    '[ -x /usr/libexec/rime-session-activate ] && /usr/libexec/rime-session-activate &' 'my-own-thing &' \
+    > "${h}/.config/labwc/autostart"
+chmod 0755 "${h}/.config/labwc/autostart"
+sed "s|^PATH=.*\$|${new_line}|" "${h}/.config/labwc/autostart" > "${WORK}/labwc-nixos-old.want"
+run_labwc_nixos "$h"
+cmp -s "${h}/.config/labwc/autostart" "${WORK}/labwc-nixos-old.want" \
+    && ok "Rime's earlier NixOS PATH line becomes the template's, every other line as it was" \
+    || bad "Rime's earlier NixOS PATH line becomes the template's, every other line as it was" \
+           "$(diff "${WORK}/labwc-nixos-old.want" "${h}/.config/labwc/autostart")"
+[ -x "${h}/.config/labwc/autostart" ] && ok "the repaired autostart is still executable" \
+    || bad "the repaired autostart is still executable"
+run_labwc_nixos "$h"
+cmp -s "${h}/.config/labwc/autostart" "${WORK}/labwc-nixos-old.want" \
+    && ok "a second login changes nothing" || bad "a second login changes nothing"
+h="${WORK}/labwc-nixos-edited"; mkdir -p "${h}/.config/labwc"
+printf '%s\n' "PATH=\"${h}/.local/bin:/opt/mine/bin:/run/current-system/sw/bin\"" 'export PATH' \
+    '/run/current-system/sw/libexec/rime-shell-autostart &' \
+    '[ -x /usr/libexec/rime-session-activate ] && /usr/libexec/rime-session-activate &' \
+    > "${h}/.config/labwc/autostart"
+cp "${h}/.config/labwc/autostart" "${WORK}/labwc-nixos-edited.orig"
+run_labwc_nixos "$h"
+cmp -s "${h}/.config/labwc/autostart" "${WORK}/labwc-nixos-edited.orig" \
+    && ok "a PATH line the user wrote is left alone" || bad "a PATH line the user wrote is left alone"
+# Mutant: the same block without the repair leaves the earlier line, so the
+# first check above can fail.
+sed 's|^        if \[ -f "\${LABWC_DIR}/autostart" \] && \[ -n "\${_labwc_new_path}" \] \\$|        if false \\|' \
+    "${WORK}/labwc-block-nixos.sh" > "${WORK}/labwc-block-nopath.sh"
+if cmp -s "${WORK}/labwc-block-nixos.sh" "${WORK}/labwc-block-nopath.sh"; then
+    bad "the no-repair mutant applied (the line moved; update the sed)"
+else
+    h="${WORK}/labwc-nixos-mutant"; mkdir -p "${h}/.config/labwc"
+    old_line="PATH=\"${h}/.local/bin:/run/wrappers/bin:${h}/.nix-profile/bin:/etc/profiles/per-user/\${USER}/bin:/nix/var/nix/profiles/default/bin:/run/current-system/sw/bin\""
+    printf '%s\n' "$old_line" '/run/current-system/sw/libexec/rime-shell-autostart &' \
+        '[ -x /usr/libexec/rime-session-activate ] && /usr/libexec/rime-session-activate &' \
+        > "${h}/.config/labwc/autostart"
+    run_labwc_nixos "$h" "${WORK}/labwc-block-nopath.sh"
+    grep -qxF -- "$old_line" "${h}/.config/labwc/autostart" \
+        && ok "without the repair the earlier PATH line stays (the check can fail)" \
+        || bad "without the repair the earlier PATH line stays (the check can fail)"
 fi
 
 # The shipped XML must be well-formed: labwc has no --verify-config, and a
