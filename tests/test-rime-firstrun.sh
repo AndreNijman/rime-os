@@ -422,14 +422,21 @@ mutate() {
         END { exit n == 1 ? 0 : 3 }' "$1" > "$2" \
         || bad "mutant $(basename "$2") applied (the line moved; update the test)"
 }
-# link_file_home / link_dir_home NAME [BLOCK]: ${WORK}/NAME as a home whose
-# labwc autostart (or whole labwc directory) is a link into
-# ${WORK}/NAME-dotfiles, with the block run once in it.
+# link_file_home / link_dir_home / link_cfg_home NAME [BLOCK]: ${WORK}/NAME as
+# a home whose labwc autostart (or labwc directory, or ~/.config) is a link
+# into ${WORK}/NAME-dotfiles, with the block run once in it.
 link_file_home() {
     local h="${WORK}/$1" d="${WORK}/$1-dotfiles"
     mkdir -p "${h}/.config/labwc" "$d"
     old_autostart "${d}/autostart" "$h"; cp -p "${d}/autostart" "${d}/autostart.orig"
     ln -s "${d}/autostart" "${h}/.config/labwc/autostart"
+    run_labwc_nixos "$h" "${2:-${WORK}/labwc-block-nixos.sh}"
+}
+link_cfg_home() {
+    local h="${WORK}/$1" d="${WORK}/$1-dotfiles/config"
+    mkdir -p "$h" "${d}/labwc"
+    old_autostart "${d}/labwc/autostart" "$h"; cp -p "${d}/labwc/autostart" "${WORK}/$1.orig"
+    ln -s "$d" "${h}/.config"
     run_labwc_nixos "$h" "${2:-${WORK}/labwc-block-nixos.sh}"
 }
 link_dir_home() {
@@ -468,7 +475,7 @@ grep -q 'labwc is a symbolic link, so .* was left alone' "${h}/firstrun.log" 2>/
     && ok "the log says a linked labwc directory was left alone because it is a link" \
     || bad "the log says a linked labwc directory was left alone because it is a link" "$(cat "${h}/firstrun.log" 2>&1)"
 mutate "${WORK}/labwc-block-nixos.sh" "${WORK}/labwc-block-nodirlink.sh" \
-    '            if [ -L "${LABWC_DIR%/}" ]; then' '            if false; then'
+    '            elif [ -L "${LABWC_DIR%/}" ]; then' '            elif false; then'
 link_dir_home labwc-link-dir-mutant "${WORK}/labwc-block-nodirlink.sh"
 cmp -s "${WORK}/labwc-link-dir-mutant-dotfiles/labwc/autostart" "${WORK}/labwc-link-dir-mutant.orig" \
     && bad "without the directory-link check the file in the linked directory is rewritten (the check can fail)" \
@@ -482,11 +489,28 @@ cmp -s "${WORK}/labwc-link-slash-dotfiles/labwc/autostart" "${WORK}/labwc-link-s
     && ok "a linked labwc directory named with a trailing slash is left alone too" \
     || bad "a linked labwc directory named with a trailing slash is left alone too"
 mutate "${WORK}/labwc-block-slash.sh" "${WORK}/labwc-block-slash-nostrip.sh" \
-    '            if [ -L "${LABWC_DIR%/}" ]; then' '            if [ -L "${LABWC_DIR}" ]; then'
+    '            elif [ -L "${LABWC_DIR%/}" ]; then' '            elif [ -L "${LABWC_DIR}" ]; then'
 link_dir_home labwc-link-slash-mutant "${WORK}/labwc-block-slash-nostrip.sh"
 cmp -s "${WORK}/labwc-link-slash-mutant-dotfiles/labwc/autostart" "${WORK}/labwc-link-slash-mutant.orig" \
     && bad "without the %/ a trailing slash defeats the directory-link check (the check can fail)" \
     || ok "without the %/ a trailing slash defeats the directory-link check (the check can fail)"
+
+link_cfg_home labwc-link-cfg
+h="${WORK}/labwc-link-cfg"; d="${h}-dotfiles/config/labwc"
+[ -L "${h}/.config" ] && cmp -s "${d}/autostart" "${WORK}/labwc-link-cfg.orig" \
+    && [ ! -e "${d}/autostart.pre-session-path" ] \
+    && ok "an autostart under a linked ~/.config keeps its bytes, and no backup is made" \
+    || bad "an autostart under a linked ~/.config keeps its bytes, and no backup is made"
+grep -q 'config directory .* is a symbolic link, so .* was left alone' "${h}/firstrun.log" 2>/dev/null \
+    && ok "the log says a linked ~/.config was left alone because it is a link" \
+    || bad "the log says a linked ~/.config was left alone because it is a link" "$(cat "${h}/firstrun.log" 2>&1)"
+mutate "${WORK}/labwc-block-nixos.sh" "${WORK}/labwc-block-nocfglink.sh" \
+    '            if [ -L "${_labwc_cfg}" ]; then' '            if false; then'
+link_cfg_home labwc-link-cfg-mutant "${WORK}/labwc-block-nocfglink.sh"
+d="${WORK}/labwc-link-cfg-mutant-dotfiles/config/labwc"
+! cmp -s "${d}/autostart" "${WORK}/labwc-link-cfg-mutant.orig" && [ -e "${d}/autostart.pre-session-path" ] \
+    && ok "without the ~/.config check the checkout's autostart is rewritten and a backup left in it (the check can fail)" \
+    || bad "without the ~/.config check the checkout's autostart is rewritten and a backup left in it (the check can fail)"
 
 # A backup already there is kept, and the PATH line is still replaced.
 h="${WORK}/labwc-nixos-bak"; mkdir -p "${h}/.config/labwc"
@@ -499,9 +523,16 @@ run_labwc_nixos "$h"
 grep -q 'rime-apps/bin' "${h}/.config/labwc/autostart" \
     && ok "with an existing backup the PATH line is still replaced" \
     || bad "with an existing backup the PATH line is still replaced"
+grep -q 'the file as it was was not saved: .*autostart.pre-session-path already exists' "${h}/firstrun.log" 2>/dev/null \
+    && ! grep -q 'the file as it was is ' "${h}/firstrun.log" \
+    && ok "the log says the file was not saved when a backup already exists" \
+    || bad "the log says the file was not saved when a backup already exists" "$(cat "${h}/firstrun.log" 2>&1)"
+grep -q 'the file as it was is .*autostart.pre-session-path' "${WORK}/labwc-nixos-old/firstrun.log" 2>/dev/null \
+    && ok "the log names the backup when one was made" \
+    || bad "the log names the backup when one was made"
 mutate "${WORK}/labwc-block-nixos.sh" "${WORK}/labwc-block-bakclobber.sh" \
-    '                    && { [ -e "${_labwc_bak}" ] || [ -L "${_labwc_bak}" ] \' \
-    '                    && { false \'
+    '                    && if [ -e "${_labwc_bak}" ] || [ -L "${_labwc_bak}" ]; then' \
+    '                    && if false; then'
 h="${WORK}/labwc-nixos-bak-mutant"; mkdir -p "${h}/.config/labwc"
 old_autostart "${h}/.config/labwc/autostart" "$h"
 printf 'an earlier backup\n' > "${h}/.config/labwc/autostart.pre-session-path"
@@ -510,8 +541,8 @@ run_labwc_nixos "$h" "${WORK}/labwc-block-bakclobber.sh"
     && ok "without the existence check the earlier backup is overwritten (the check can fail)" \
     || bad "without the existence check the earlier backup is overwritten (the check can fail)"
 mutate "${WORK}/labwc-block-nixos.sh" "${WORK}/labwc-block-nobak.sh" \
-    '                         || cp -p -- "${LABWC_DIR}/autostart" "${_labwc_bak}"; } \' \
-    '                         || :; } \'
+    '                           cp -p -- "${LABWC_DIR}/autostart" "${_labwc_bak}" \' \
+    '                           : \'
 h="${WORK}/labwc-nixos-nobak-mutant"; mkdir -p "${h}/.config/labwc"
 old_autostart "${h}/.config/labwc/autostart" "$h"
 run_labwc_nixos "$h" "${WORK}/labwc-block-nobak.sh"

@@ -1427,11 +1427,11 @@ if command -v labwc >/dev/null 2>&1 || [ -x /usr/bin/labwc ]; then
         #
         # The replacement is a rename over the file, so it would turn a symbolic
         # link (a dotfiles checkout, stow) into a regular file and leave the
-        # link's target with the old line. A linked file, or a linked labwc
-        # directory, is left alone and the log says so. The file as it was is
-        # kept beside it as autostart.pre-session-path; a backup already there
-        # is never overwritten (a replacement that failed after making it left
-        # the file as it was, so that copy is still the original).
+        # link's target with the old line. A linked file, a linked labwc
+        # directory or a linked ~/.config (a dotfiles checkout either way) is
+        # left alone and the log says so. The file as it was is kept beside it
+        # as autostart.pre-session-path; a backup already there is never
+        # overwritten, and the log then says the file was not saved.
         _labwc_old_path="PATH=\"${HOME}/.local/bin:/run/wrappers/bin:${HOME}/.nix-profile/bin:/etc/profiles/per-user/\${USER}/bin:/nix/var/nix/profiles/default/bin:/run/current-system/sw/bin\""
         _labwc_new_path=""
         if grep -q '^PATH=' "${LABWC_TMPL_DIR}/autostart" 2>/dev/null; then
@@ -1439,24 +1439,32 @@ if command -v labwc >/dev/null 2>&1 || [ -x /usr/bin/labwc ]; then
         fi
         _labwc_tmp=""
         _labwc_bak="${LABWC_DIR}/autostart.pre-session-path"
+        _labwc_cfg="${HOME%/}/.config"
+        _labwc_saved=""
         if [ -f "${LABWC_DIR}/autostart" ] && [ -n "${_labwc_new_path}" ] \
            && [ "${_labwc_new_path}" != "${_labwc_old_path}" ] \
            && [ "$(grep -cxF -- "${_labwc_old_path}" "${LABWC_DIR}/autostart")" = 1 ]; then
-            if [ -L "${LABWC_DIR%/}" ]; then
+            if [ -L "${_labwc_cfg}" ]; then
+                log "labwc autostart: the config directory ${_labwc_cfg} is a symbolic link, so Rime's earlier PATH line was left alone; it lacks /nix/var/nix/profiles/rime-apps/bin"
+            elif [ -L "${LABWC_DIR%/}" ]; then
                 log "labwc autostart: ${LABWC_DIR} is a symbolic link, so Rime's earlier PATH line was left alone; it lacks /nix/var/nix/profiles/rime-apps/bin"
             elif [ -L "${LABWC_DIR}/autostart" ]; then
                 log "labwc autostart: ${LABWC_DIR}/autostart is a symbolic link, so Rime's earlier PATH line was left alone; it lacks /nix/var/nix/profiles/rime-apps/bin"
             else
                 _labwc_tmp="$(mktemp "${LABWC_DIR}/.autostart.XXXXXX")" \
-                    && { [ -e "${_labwc_bak}" ] || [ -L "${_labwc_bak}" ] \
-                         || cp -p -- "${LABWC_DIR}/autostart" "${_labwc_bak}"; } \
+                    && if [ -e "${_labwc_bak}" ] || [ -L "${_labwc_bak}" ]; then
+                           _labwc_saved="the file as it was was not saved: ${_labwc_bak} already exists, and it is never overwritten"
+                       else
+                           cp -p -- "${LABWC_DIR}/autostart" "${_labwc_bak}" \
+                               && _labwc_saved="the file as it was is ${_labwc_bak}"
+                       fi \
                     && OLD="${_labwc_old_path}" NEW="${_labwc_new_path}" \
                     awk '$0 == ENVIRON["OLD"] { print ENVIRON["NEW"]; n++; next } { print } END { exit n == 1 ? 0 : 3 }' \
                     "${LABWC_DIR}/autostart" > "${_labwc_tmp}" \
                     && [ "$(wc -l < "${_labwc_tmp}")" = "$(wc -l < "${LABWC_DIR}/autostart")" ] \
                     && chmod 0755 "${_labwc_tmp}" \
                     && mv -f "${_labwc_tmp}" "${LABWC_DIR}/autostart" \
-                    && log "labwc autostart: replaced Rime's earlier PATH line with the current one; the file as it was is ${_labwc_bak}" \
+                    && log "labwc autostart: replaced Rime's earlier PATH line with the current one; ${_labwc_saved}" \
                     || { rm -f "${_labwc_tmp:-}"; log "labwc autostart: could not replace Rime's earlier PATH line; left as it was"; }
             fi
         fi
