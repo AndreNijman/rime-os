@@ -9,15 +9,35 @@
 #   - an empty file: cosmic-settings-daemon leaves one at every COSMIC login (measured), and qt6ct never writes one.
 #     It is removed; there is nothing in it to keep.
 #
-# Anything else, a file the user or qt6ct wrote, a symlink, one byte more, is left alone. With the file gone, qt6ct
-# copies the current default at the next Qt app. Each action is logged to the journal (tag rime-qt6ct-repair). A
-# failure never stops the session: the wrapper ignores the exit status.
+# It runs at every login of those sessions, not once, because COSMIC writes the empty file again. So an empty
+# qt6ct.conf a user made on purpose is removed at each of those logins, with no backup: it cannot be told from
+# COSMIC's. The user is told only through the journal (tag rime-qt6ct-repair) and the release note.
 #
-# `loose` is for the check's mutant only: any file naming the /usr/share palette, the match this must not make.
-{ pkgs, loose ? false }:
+# Anything else is left alone: a file the user or qt6ct wrote, one byte more, and any path through a symlink (the
+# file, the qt6ct directory, or the config directory itself), so nothing outside the home's own files is moved or
+# removed. With the file gone, qt6ct copies the current default at the next Qt app. A failure never stops the
+# session: the script always exits 0.
+#
+# The match is pinned by sha256: an edit of files/system/qt6ct/qt6ct.conf stops evaluation here, so a new shipped
+# version becomes a third matched case deliberately, or not at all.
+#
+# `mutant` is for the check's mutants only (desktops-qt6ct-repair):
+#   loose     any file naming the /usr/share palette matches, the match this must not make;
+#   filelink  the guard against a symlinked file is gone;
+#   dirlink   the guard against a symlinked qt6ct directory is gone;
+#   cfglink   the guard against a symlinked config directory is gone;
+#   anysize   any file is treated as empty and removed.
+{ pkgs, mutant ? "" }:
 
 let
-  current = ../../files/system/qt6ct/qt6ct.conf;
+  inherit (pkgs) lib;
+  currentSha256 = "a6d72d85ed8f6751b76287fbd8599314c3e94a5095e0b91f59b2278288e36ab5";
+  current =
+    let f = ../../files/system/qt6ct/qt6ct.conf;
+    in assert lib.assertMsg (builtins.hashFile "sha256" f == currentSha256) ''
+      files/system/qt6ct/qt6ct.conf is not the file rime-qt6ct-repair matches (sha256 ${currentSha256}). Keep that
+      version's bytes in nix/desktops/qt6ct-repair.nix as a pinned case if homes may hold a copy, then update the pin.
+    ''; f;
   # The version before the rename (git show aad7fe5d9:files/system/qt6ct/qt6ct.conf): one comment line differs.
   before = pkgs.runCommand "qt6ct.conf-before-rename" { } ''
     substitute ${current} $out --replace-fail \
@@ -25,14 +45,23 @@ let
       '# APEX-OS dark mode default (apex-logs 28-dark-mode.md).'  # rime-rename: keep (the shipped bytes)
   '';
   match =
-    if loose then ''${pkgs.gnugrep}/bin/grep -q /usr/share/qt6ct/colors "$f"''
+    if mutant == "loose" then ''${pkgs.gnugrep}/bin/grep -q /usr/share/qt6ct/colors "$f"''
     else ''${pkgs.diffutils}/bin/cmp -s "$f" ${current} || ${pkgs.diffutils}/bin/cmp -s "$f" ${before}'';
+  fileLink = lib.optionalString (mutant != "filelink") ''[ ! -L "$f" ] || exit 0'';
+  dirLink = lib.optionalString (mutant != "dirlink") ''[ ! -L "$d" ] || exit 0'';
+  cfgLink = lib.optionalString (mutant != "cfglink") ''[ ! -L "$c" ] || exit 0'';
+  empty = if mutant == "anysize" then "true" else ''[ ! -s "$f" ]'';
 in
 (pkgs.writeShellScript "rime-qt6ct-repair" ''
-  f="''${XDG_CONFIG_HOME:-$HOME/.config}/qt6ct/qt6ct.conf"
+  c="''${XDG_CONFIG_HOME:-$HOME/.config}"
+  d="$c/qt6ct"
+  f="$d/qt6ct.conf"
   log() { ${pkgs.util-linux}/bin/logger -t rime-qt6ct-repair -- "$*" 2>/dev/null || true; }
-  [ -f "$f" ] && [ ! -L "$f" ] || exit 0
-  if [ ! -s "$f" ]; then
+  ${cfgLink}
+  ${dirLink}
+  ${fileLink}
+  [ -f "$f" ] || exit 0
+  if ${empty}; then
     rm -f -- "$f" && log "removed the empty $f; qt6ct copies Rime's default at the next Qt app"
   elif ${match}; then
     b="$f.pre-rime"
@@ -43,4 +72,4 @@ in
     fi
   fi
   exit 0
-'') // { inherit current before; }
+'') // { inherit current currentSha256 before; }

@@ -1,26 +1,34 @@
 # rime-qt6ct-repair (nix/desktops/qt6ct-repair.nix), run against a scratch home for each case it must and must not
 # touch. Each case starts from a fresh home; the script runs twice (the second run must change nothing).
 #
-#   desktops-qt6ct-repair   the copy of either qt6ct.conf Rime shipped (the version before the rename is checked against
-#                           its sha256 in git, aad7fe5d9) is moved to qt6ct.conf.pre-rime; an empty file is removed;
-#                           with .pre-rime already there the stale file is removed and the backup is unchanged. Left
-#                           alone: Rime's file with one line more, a file qt6ct or the user wrote that names the same
-#                           /usr/share palette, a symlink to a stale copy, a home with no file.
+#   desktops-qt6ct-repair   the copy of either qt6ct.conf Rime shipped (both checked against their pinned sha256: the
+#                           version before the rename as in git at aad7fe5d9, the current one as the script pins it)
+#                           is moved to qt6ct.conf.pre-rime; an empty file is removed; with .pre-rime already there
+#                           the stale file is removed and the backup is unchanged. Left alone: Rime's file with one
+#                           line more, a file qt6ct or the user wrote that names the same /usr/share palette, a
+#                           symlink to a stale copy, an empty file in a symlinked qt6ct directory, a stale copy under
+#                           a symlinked ~/.config, a home with no file.
 #
 # Mutants (passthru.mutants; each must FAIL):
-#   loose   any file naming /usr/share/qt6ct/colors matches (not the exact bytes)
+#   loose     any file naming /usr/share/qt6ct/colors matches (not the exact bytes)
+#   filelink  no guard against a symlinked qt6ct.conf
+#   dirlink   no guard against a symlinked qt6ct directory
+#   cfglink   no guard against a symlinked config directory
+#   anysize   any file is removed as if it were empty
 { pkgs, self }:
 
 let
   inherit (pkgs) lib;
-  check = { name, loose ? false }:
-    let repair = import ../desktops/qt6ct-repair.nix { inherit pkgs loose; };
+  check = { name, mutant ? "" }:
+    let repair = import ../desktops/qt6ct-repair.nix { inherit pkgs mutant; };
     in pkgs.runCommand "rime-desktops-qt6ct-repair${lib.optionalString (name != "") "-${name}"}" { } ''
       set -u
       fail=0
       no() { echo "FAILED: $*"; fail=1; }
       [ "$(sha256sum < ${repair.before} | cut -d' ' -f1)" = 7a23ec2777b394a62f624b03e2fff9c8f7cca406806748338199e805b9cb6e4d ] \
         || no "the version before the rename is not the bytes Rime shipped"
+      [ "$(sha256sum < ${repair.current} | cut -d' ' -f1)" = ${repair.currentSha256} ] \
+        || no "the current version is not the pinned bytes"
       edited=$TMPDIR/edited.conf
       # What qt6ct writes itself after a change in its window: its own keys, the same palette path.
       printf '[Appearance]\ncolor_scheme_path=/usr/share/qt6ct/colors/darker.conf\ncustom_palette=true\nicon_theme=breeze\nstandard_dialogs=default\nstyle=Fusion\n' > $edited
@@ -47,6 +55,11 @@ let
       case_ plus 'cp $plus $f';                         kept $plus; nobackup
       case_ edited 'cp $edited $f';                     kept $edited; nobackup
       case_ symlink 'ln -s ${repair.current} $f';       [ -L "$f" ] || no "$name: the symlink is gone"; nobackup
+      case_ dirlink 'rmdir $d; mkdir -p $TMPDIR/dots-qt; : > $TMPDIR/dots-qt/qt6ct.conf; ln -s $TMPDIR/dots-qt $d'
+      [ -f $TMPDIR/dots-qt/qt6ct.conf ] && [ ! -s $TMPDIR/dots-qt/qt6ct.conf ] || no "$name: the empty file behind the symlinked directory is gone"
+      nobackup
+      cfglink() { rm -r $HOME/.config; mkdir -p $TMPDIR/dots-cfg/qt6ct; cp ${repair.current} $TMPDIR/dots-cfg/qt6ct/qt6ct.conf; ln -s $TMPDIR/dots-cfg $HOME/.config; }
+      case_ cfglink cfglink;                          kept ${repair.current}; nobackup
       case_ none true;                                gone; nobackup
       taken() { cp ${repair.current} $f; printf 'older\n' > $f.pre-rime; }
       case_ taken taken;                              gone; [ "$(cat $f.pre-rime)" = older ] || no "$name: the earlier backup was replaced"
@@ -60,6 +73,6 @@ let
 in
 {
   desktops-qt6ct-repair = check { name = ""; } // {
-    mutants.loose = check { name = "mutant-loose"; loose = true; };
+    mutants = lib.genAttrs [ "loose" "filelink" "dirlink" "cfglink" "anysize" ] (m: check { name = "mutant-${m}"; mutant = m; });
   };
 }
