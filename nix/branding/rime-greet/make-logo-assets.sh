@@ -1,10 +1,10 @@
 #!/bin/sh
-# Render the NixOS greeter's logo from the Origin adaptive template (files/branding/ridge/templates):
+# Render the NixOS greeter's logo from the Drift adaptive template (files/branding/ridge/templates):
 # assets/ridge-lockup-base.png = the horizontal lockup's wordmark in off-white, on the lockup's canvas, with the mark
 # left out. GreetSurface.qml draws the mark itself, as vectors in the accent colour (Rime Blue, or the user's
 # published accent), so no shader is needed to tint it. (The file name is the one it had under the layered ridge.)
 #
-# The bootc image's greeter keeps the spark (files/desktop/rime-greet); nix/pkgs/rime-ridge-files.nix puts this
+# The bootc image's greeter shows the Drift mark alone (files/desktop/rime-greet); nix/pkgs/rime-ridge-files.nix puts this
 # asset into the NixOS greeter tree. Needs resvg pinned to the flake's nixpkgs:
 #   nix shell github:NixOS/nixpkgs/<rev in flake.lock>#resvg --command ./make-logo-assets.sh
 # checks.x86_64-linux.branding-surfaces re-renders it and fails if the committed PNG differs.

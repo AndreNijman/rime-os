@@ -32,7 +32,7 @@
 #                       and global theme package, COSMIC's Rime-accented theme package; none of them in a variant
 #                       without that desktop;
 #                     - the accent is one colour everywhere: look.nix's (read from the brand palette) equals the
-#                       greeter's Origin mark in the built greeter (rime-ridge-files' shell.qml) and Rime Shell's
+#                       greeter's Drift mark in the built greeter (rime-ridge-files' shell.qml) and Rime Shell's
 #                       (RimeMark.qml brandAccent, in the rime-shell input this flake is locked to), and Plasma's
 #                       AccentColor is that colour; the cursor equals the one Rime's Hyprland session exports;
 #                     - Num Lock on when GNOME, Plasma and COSMIC start (desktops.md §12.18), each only with its desktop.

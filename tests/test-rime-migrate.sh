@@ -56,6 +56,17 @@ sec "rime-migrate, the program"
 [[ "$(head -n1 "$PROG")" == '#!/usr/bin/python3 -I' ]] && ok "shebang is #!/usr/bin/python3 -I" \
     || bad "shebang" "$(head -n1 "$PROG")"
 python3 -I -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "$PROG" && ok "parses" || bad "does not parse"
+# The bootc side and the NixOS side run one program: rime-bridge.py is this file with another first line. A copy
+# that drifts is a move whose two halves were tested apart.
+NIXCOPY="$REPO/nix/pkgs/rime-bridge/rime-bridge.py"
+same_below_line1() { cmp -s <(tail -n +2 "$1") <(tail -n +2 "$2"); }
+if same_below_line1 "$PROG" "$NIXCOPY"; then
+    ok "nix/pkgs/rime-bridge/rime-bridge.py is this program below line 1"
+else
+    bad "the NixOS copy differs from rime-migrate below line 1" "$(diff <(tail -n +2 "$PROG") <(tail -n +2 "$NIXCOPY") | head -n 5)"
+fi
+{ head -n 1 "$NIXCOPY"; tail -n +2 "$NIXCOPY"; echo '# drift'; } > "$W/drifted.py"
+same_below_line1 "$PROG" "$W/drifted.py" && bad "a copy that differs below line 1 passed the comparison"     || ok "a copy that differs below line 1 is caught"
 # Standard library only: the old side has no pip and no /nix.
 nonstd="$(python3 -I - "$PROG" <<'PY'
 import ast, sys
@@ -71,10 +82,22 @@ PY
 )"
 [[ -z "$nonstd" ]] && ok "imports the standard library only" || bad "non-stdlib imports" "$nonstd"
 "$PROG" --help >/dev/null 2>&1 && ok "--help answers without root" || bad "--help failed"
+# Every program it runs (run(["NAME", ...])) is one the image asserts present: Containerfile.base's
+# `command -v` line for the bridge. openssl (the Secure Boot check of the payload kernel) was missing from it.
+missing="$(python3 -I - "$PROG" "$REPO/Containerfile.base" <<'PY'
+import re, sys
+used = set(re.findall(r'run\(\[\s*"([A-Za-z0-9_.-]+)"', open(sys.argv[1]).read()))
+line = [ln for ln in open(sys.argv[2]) if ln.strip().startswith("command -v btrfs lsblk")]
+have = set(line[0].replace(";", " ").replace("\\", " ").split()[2:]) if len(line) == 1 else set()
+print(" ".join(sorted(used - have)) if used and line else "no command -v line, or no run([...]) found")
+PY
+)"
+[[ -z "$missing" ]] && ok "every program the bridge runs is asserted present in Containerfile.base" \
+    || bad "programs the bridge runs that Containerfile.base does not assert" "$missing"
 # docs/nixos-move.md names these as `rime migrate <sub>`; check-doc-verbs.sh
 # cannot ask them of the Rust binary (it passes them through to this program),
 # so tests/doc-verbs-allow lists them and THIS is where they are proved to parse.
-for sub in check repair-e key-export start undo; do
+for sub in check repair-e key-export start undo back cleanup; do
     if "$PROG" "$sub" --help >/dev/null 2>&1; then
         ok "rime migrate $sub is a real subcommand of the program"
     else
@@ -180,6 +203,143 @@ record() {   # record NAME -> $W/rec/NAME/var/lib/rime/nixos-bridge/state.json
 }
 for r in moved running rolledback halfrolled rbnofail garbage absent; do record "$r"; done
 statefile() { echo "$W/rec/$1/var/lib/rime/nixos-bridge/state.json"; }
+
+# A start the power took: rime-migrate-recover.service rolls it back at the next
+# bootc boot, before the update timer reads the record (tests/rime-migrate
+# Recover covers what it removes and when it refuses).
+RU="$REPO/files/system/units/rime-migrate-recover.service"
+if [[ -f $RU ]] && grep -qx 'ExecStart=/usr/libexec/rime-migrate recover' "$RU" \
+        && grep -qx 'ConditionPathExists=/run/ostree-booted' "$RU" \
+        && grep -qE '^Before=.*rime-update-check\.service' "$RU" && grep -qx 'WantedBy=multi-user.target' "$RU" \
+        && pipe_has -F 'systemctl enable rime-migrate-recover.service' "$REPO/Containerfile.base"; then
+    ok "rime-migrate-recover.service runs recover at every bootc boot, before the update check"
+else
+    bad "rime-migrate-recover.service" "missing, not enabled in Containerfile.base, or not ordered before the check"
+fi
+# The automatic move's gate serial is raised at every bootc boot, so an older image that comes back cannot turn on a
+# move a newer one turned off (tests/rime-nixos-move GateSerial covers the verb).
+SU="$REPO/files/system/units/rime-nixos-move-serial.service"
+if [[ -f $SU ]] && grep -qx 'ExecStart=/usr/libexec/rime-nixos-move record-serial' "$SU" \
+        && grep -qx 'ConditionPathExists=/run/ostree-booted' "$SU" && grep -qx 'WantedBy=multi-user.target' "$SU" \
+        && pipe_has -F 'systemctl enable rime-nixos-move-serial.service' "$REPO/Containerfile.base"; then
+    ok "rime-nixos-move-serial.service records the gate serial at every bootc boot"
+else
+    bad "rime-nixos-move-serial.service" "missing, not running record-serial, or not enabled in Containerfile.base"
+fi
+# It reads the fallback's count through a read-only mount of the ESP, which fails while bootupctl's update holds the
+# ESP read-write at boot (KVM guests, 2026-12-15): ordered after it and after the other ESP writer.
+if grep -qE '^After=.*\bbootloader-update\.service\b' "$RU" && grep -qE '^After=.*\brime-secureboot-key\.service\b' "$RU"; then
+    ok "rime-migrate-recover.service reads the ESP after bootloader-update and rime-secureboot-key"
+else
+    bad "rime-migrate-recover.service" "not ordered after bootloader-update.service and rime-secureboot-key.service"
+fi
+# argparse wraps the usage line once the verbs do not fit on one: read it as one line
+for verb in recover back cleanup; do
+    "$PROG" --help 2>&1 | tr '\n' ' ' | pipe_has -E "usage: rime-migrate .*[{,]${verb}[,}]" \
+        && ok "$verb is a verb of the program" || bad "rime-migrate has no $verb verb"
+done
+
+# ── 1b. the automatic move, and its one gate ───────────────────────────────
+# `rime update` runs /usr/libexec/rime-nixos-move before the bootc update. It
+# ships OFF: the gate file says {"automatic": false, "payload": ""}, with at
+# most a serial, and this section fails the moment it says anything else.
+# Turning the move on is the owner's reviewed edit of the gate file AND of this
+# assertion, on purpose; turning it off again (serial N+1) needs neither.
+sec "rime-nixos-move, and the gate that keeps it off"
+MOVE="$REPO/files/system/libexec/rime-nixos-move"
+GATEF="$REPO/files/system/nixos-move/nixos-move.json"
+[[ -x "$MOVE" && "$(head -n1 "$MOVE")" == '#!/usr/bin/python3 -I' ]] && ok "rime-nixos-move shipped, #!/usr/bin/python3 -I" \
+    || bad "rime-nixos-move" "$(head -n1 "$MOVE" 2>&1)"
+if "$MOVE" gate-is-off "$GATEF" >"$W/gate-off.out" 2>&1; then
+    ok "the gate ships OFF: $(cat "$W/gate-off.out")"
+else
+    bad "the gate is not off" "$(cat "$W/gate-off.out"; cat "$GATEF")"
+fi
+# The check itself, on the shapes that matter: the off gate that turns a move off again (a serial) passes, and
+# anything that could turn a machine on, or that is not a gate, fails.
+for g in '{"automatic": false, "payload": "", "serial": 2}' '{"automatic": false, "payload": "", "serial": 0, "machines": []}'; do
+    printf '%s\n' "$g" > "$W/gate-try.json"
+    "$MOVE" gate-is-off "$W/gate-try.json" >/dev/null 2>&1 && ok "an off gate ships: $g" || bad "an off gate refused" "$g"
+done
+for g in '{"automatic": true, "payload": "r/p@sha256:'"$(printf '0%.0s' $(seq 64))"'", "serial": 2, "bootc_until": "2027-01-01"}' \
+         '{"automatic": false, "payload": "r/p@sha256:'"$(printf '0%.0s' $(seq 64))"'"}' \
+         '{"automatic": false, "payload": "", "machines": ["0123456789abcdef0123456789abcdef"]}' \
+         '{"automatic": false, "payload": "", "serial": -1}' '{"automatic": false, "payload": "", "serial": true}' \
+         '{"automatic": "false", "payload": ""}' '{"payload": ""}' '{"automatic": false, "payload": "", "bootc_until": "2027-01-01"}' \
+         '[]' '{'; do
+    printf '%s\n' "$g" > "$W/gate-try.json"
+    "$MOVE" gate-is-off "$W/gate-try.json" >/dev/null 2>&1 && bad "a gate that is not off would ship" "$g" || ok "not shippable: $g"
+done
+pipe_has -F 'files/system/nixos-move/nixos-move.json /usr/share/rime-os/nixos-move.json' "$REPO/Containerfile.base" \
+    && pipe_has -F '/usr/libexec/rime-nixos-move gate-is-off /usr/share/rime-os/nixos-move.json; \' "$REPO/Containerfile.base" \
+    && ok "Containerfile.base installs the gate and asserts it off in the image" || bad "Containerfile.base gate assertion"
+if PYTHONDONTWRITEBYTECODE=1 RIME_NIXOS_MOVE_PROG="$MOVE" python3 -I -W error::ResourceWarning \
+        "$REPO/tests/rime-nixos-move/test_nixos_move.py" >"$W/move.log" 2>&1; then
+    ok "rime-nixos-move unit suite: $(grep -E '^Ran [0-9]+ tests' "$W/move.log")"
+else
+    bad "rime-nixos-move unit suite" "$(tail -n 20 "$W/move.log")"
+fi
+# Its saved mutants: each breaks one promise the suite holds (exit 1 when one survives or no longer applies).
+if PYTHONDONTWRITEBYTECODE=1 python3 -I "$REPO/tests/rime-nixos-move/mutants.py" >"$W/move-mutants.log" 2>&1; then
+    ok "rime-nixos-move mutants: $(tail -n 1 "$W/move-mutants.log")"
+else
+    bad "rime-nixos-move mutants" "$(grep -vE '^killed' "$W/move-mutants.log" | tail -n 20)"
+fi
+# The bridge's saved string mutants (B1 fallback, B5 kernel signature, D /var carry, recover); its sed mutants run in
+# the nix check (nix/tests/bridge.nix).
+if PYTHONDONTWRITEBYTECODE=1 python3 -I "$REPO/tests/rime-migrate/mutants.py" >"$W/bridge-mutants.log" 2>&1; then
+    ok "rime-migrate mutants: $(tail -n 1 "$W/bridge-mutants.log")"
+else
+    bad "rime-migrate mutants" "$(grep -vE '^killed' "$W/bridge-mutants.log" | tail -n 20)"
+fi
+# Where `rime update` runs it: after the halt (§26 stop), the signature gate
+# (§27) and the rollout ramp, never during the APEX rename. Read from the
+# source because each of those reads the machine: a halt published to stop a
+# bad release has to stop the move as well, and a move placed above the halt
+# would run on every machine the halt was meant to hold.
+order="$(python3 -I - "$REPO/rimed/rime/src/ops.rs" <<'PY'
+import re, sys
+src = open(sys.argv[1]).read()
+body = src[src.index("pub fn update(opts: UpdateOptions) -> i32 {"):]
+body = body[:body.index("\n}\n")]
+at = {k: body.find(k) for k in ("crate::channel::halt_reason()", "trust_gate(opts.allow_unverified, target",
+                                "crate::channel::rollout_hold()", "crate::nixos_bridge::automatic_move()",
+                                "crate::live::update(")}
+missing = [k for k, v in at.items() if v < 0]
+if missing:
+    print("missing: " + ", ".join(missing)); sys.exit()
+move = at["crate::nixos_bridge::automatic_move()"]
+cond = body[body.rfind("if ", 0, move):move]
+problems = [k for k in ("crate::channel::halt_reason()", "trust_gate(opts.allow_unverified, target",
+                        "crate::channel::rollout_hold()") if at[k] > move]
+if at["crate::live::update("] < move:
+    problems.append("the bootc update runs before the move")
+if "target.is_none()" not in cond:
+    problems.append("the move is not held during the rename (target.is_none())")
+print("; ".join(problems) if problems else "ok")
+PY
+)"
+[[ $order == ok ]] && ok "rime update runs the move after the halt, the signature gate and the ramp, never during the rename" \
+    || bad "where rime update runs the move" "$order"
+# Nothing but `rime update` (as root) runs it: no unit, timer or path unit may. The one unit that names the program
+# is rime-nixos-move-serial.service, and every line of it that does is its one ExecStart, `record-serial` (which only
+# raises the recorded gate serial; GateSerial in tests/rime-nixos-move).
+units_naming="$(find "$REPO/files/system/units" "$REPO/files/system/systemd" -type f -print0 2>/dev/null \
+    | xargs -0 -r awk -v allowed="$REPO/files/system/units/rime-nixos-move-serial.service" '
+        /rime-nixos-move/ && !/^#/ && !(FILENAME == allowed && ($0 == "ExecStart=/usr/libexec/rime-nixos-move record-serial" \
+            || $0 == "Documentation=file:///usr/libexec/rime-nixos-move")) { print FILENAME ":" FNR ": " $0 }')"
+if [[ -n $units_naming ]]; then
+    bad "a unit runs rime-nixos-move" "$units_naming"
+else
+    ok "no systemd unit runs the automatic move"
+fi
+# ...and none runs `rime update` itself, which is how the move would start in
+# the background on a machine whose owner never asked for an update.
+if grep -rhE '^\s*Exec[A-Za-z]*=.*(/rime|[ =]rime) +update\b' "$REPO/files/system/units" "$REPO/files/system/systemd" 2>/dev/null | pipe_has .; then
+    bad "a unit runs rime update" "$(grep -rnE '^\s*Exec[A-Za-z]*=.*(/rime|[ =]rime) +update\b' "$REPO/files/system/units" "$REPO/files/system/systemd")"
+else
+    ok "no systemd unit runs rime update"
+fi
 
 # ── 2. the update timer ─────────────────────────────────────────────────────
 sec "rime-update-check after a start"

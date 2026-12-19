@@ -40,8 +40,8 @@ Refuses, for every workflow given:
   - for nix-release.yml, a release that leaves the class 2 catalogue out: no `closure --catalogue-out`, no build of
     .#rime-release-catalogue, or no run of checks.release-plan;
   - for nix-release.yml, a variant matrix that is not exactly the flake's variant set: a matrix other than
-    MATRIX_FROM_FLAKE, fail-fast not false, no job evaluating VARIANT_NAMES, a variant name written in the workflow
-    (outside comments), or a publish that can run without a job that merged every leg and ran `check-stage`;
+    MATRIX_FROM_FLAKE, fail-fast not false, max-parallel other than LEGS_AT_ONCE, no job evaluating VARIANT_NAMES, a
+    variant name written in the workflow (outside comments), or a publish that can run without a job that merged every leg and ran `check-stage`;
   - for nix-release.yml, release checks that can be left out (release_checks): the flake not evaluated in one matrix
     of shards [1..N] by `eval-each.sh --shard ${{ matrix.shard }}/${{ strategy.job-total }}`, the shards not merged
     (`eval-each.sh --merge`) by a job that needs them, release-unit, release-plan or rimed-cargo-test not built in an
@@ -91,8 +91,13 @@ CONCURRENCY_RUNS = (("push", None), ("schedule", None), ("workflow_dispatch", "r
 # The variant matrix comes from the flake (nix/release/variants.nix) and from nowhere else.
 VARIANT_NAMES = ".#legacyPackages.x86_64-linux.rime-release.names"
 MATRIX_FROM_FLAKE = "${{ fromJSON(needs.variants.outputs.matrix) }}"
-# Hosted jobs the account runs at once (GitHub Free: 20), shared by the release matrix and every PR's checks.
-HOSTED_CONCURRENCY = 20
+# Hosted jobs the account runs at once (GitHub Pro: 40), shared by the release matrix and every PR's checks.
+HOSTED_CONCURRENCY = 40
+# The release legs at once (the variant matrix's max-parallel): every variant in one wave (32), and slots left for the
+# run's own check jobs and PR validation (OTHER_SLOTS).
+LEGS_AT_ONCE = 32
+OTHER_SLOTS = 8
+assert LEGS_AT_ONCE + OTHER_SLOTS <= HOSTED_CONCURRENCY
 VARIANT_LITERAL_RE = re.compile(r"\bplain-[a-z]")
 # The release checks (release_checks): the flake evaluated in a matrix of shards and merged, and each check built.
 EVAL_EACH = "nix/ci/eval-each.sh"
@@ -846,9 +851,10 @@ def matrix_shape(text, jobs):
         if st.get("fail-fast") is not False:
             bad.append(f"job {n}: fail-fast must be false (every failing variant is reported)")
         mp = st.get("max-parallel")
-        if not (isinstance(mp, int) and not isinstance(mp, bool) and 1 <= mp < HOSTED_CONCURRENCY):
-            bad.append(f"job {n}: max-parallel must be set below the account's {HOSTED_CONCURRENCY} hosted jobs "
-                       f"(the legs would take every slot PR validation needs), not {mp!r}")
+        if not (isinstance(mp, int) and not isinstance(mp, bool) and mp == LEGS_AT_ONCE):
+            bad.append(f"job {n}: max-parallel must be {LEGS_AT_ONCE} (LEGS_AT_ONCE: one wave, and {OTHER_SLOTS} of "
+                       f"the account's {HOSTED_CONCURRENCY} hosted jobs left for the run's checks and PR "
+                       f"validation), not {mp!r}")
     for i, ln in enumerate(text.splitlines(), 1):
         code = "" if ln.lstrip().startswith("#") else ln.split(" #", 1)[0]
         if VARIANT_LITERAL_RE.search(code):

@@ -539,9 +539,11 @@ jobs:
   # stage and staging only what the base did not. fail-fast is off so every failing variant is reported, but the
   # release is all or nothing: assemble and publish run only when every leg succeeded, and check-stage refuses a
   # stage without every variant of the plan.
-  # max-parallel: the account runs about 20 hosted jobs at once, shared with every PR's validation. 16 legs at once
-  # build the 32 variants in two waves, as 20 would (32/20 is two waves too), and leave 4 slots for the rest; a leg
-  # waiting for a slot is queued, and timeout-minutes counts only the time it runs.
+  # max-parallel: the account (GitHub Pro) runs 40 hosted jobs at once, shared with every PR's validation. 32 legs at
+  # once build the 32 variants in one wave, and leave 8 slots for this run's own check jobs and the PRs'. The cap was
+  # 16 when the account was taken to run 20: two waves, and two releases peaked at 16 to 17 jobs. check_workflow.py
+  # holds this number (LEGS_AT_ONCE) and refuses one that leaves under 8 slots. A leg waiting for a slot is queued,
+  # and timeout-minutes counts only the time it runs.
   variant:
     name: build ${{ matrix.variant }}
     needs: [changes, variants, base, unchanged]
@@ -554,7 +556,7 @@ jobs:
       && (needs.unchanged.result != 'success' || needs.unchanged.outputs.unchanged != 'true' || needs.changes.outputs.action != 'release')
     strategy:
       fail-fast: false
-      max-parallel: 16
+      max-parallel: 32
       matrix: ${{ fromJSON(needs.variants.outputs.matrix) }}
     permissions:
       contents: read

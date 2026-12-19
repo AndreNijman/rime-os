@@ -186,8 +186,10 @@ stdenv.mkDerivation (finalAttrs: {
     fi
     # The path contract: lock_cmd names exactly the directory the session starts quickshell with.
     grep -F 'lock_cmd = qs -c ${shellDir} ipc call lockscreen lock' src/config/hypridle.conf
-    # Rime on NixOS draws the Origin mark in the bar and About; the same source on the bootc image keeps the
-    # spark (src/state/Brand.qml). (The flag keeps its old name, `ridge`.)
+    # A Rime Shell from before its Drift mark (before rime-shell c8426336) picks the bar and About mark with
+    # src/state/Brand.qml: true draws the Origin mark in Rime Blue, false the bootc image's spark. (The flag keeps
+    # its old name, `ridge`.) From the Drift mark on, the shell draws Drift in its own accent on both builds and has
+    # no Brand.qml, so this does nothing there; releases build with that shell (nix-release.yml overrides the input).
     if [ -f src/state/Brand.qml ]; then
       substituteInPlace src/state/Brand.qml --replace-fail 'property bool ridge: false' 'property bool ridge: true'
     fi

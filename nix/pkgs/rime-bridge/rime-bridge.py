@@ -41,10 +41,19 @@
       one of those subvolumes is mounted. Without --yes it says what it would do and changes nothing (the top level
       mounted read-only). The old system and its home are never touched.
 
+  recover
+      A start that stopped without finishing or rolling itself back (the power went, the process was killed): on the
+      booted bootc system, removes what that start made, as its own rollback would have, and records it rolled back,
+      so `rime update` and a new start work again. Only when the start never wrote the NixOS boot entry (custom.cfg's
+      rime-boot block, rime-nixos.cfg): a start that did is past its commit point and is refused by name (`committed`),
+      nothing removed. With no such record it changes nothing. rime-migrate-recover.service runs it at every boot of
+      the bootc system.
+
 Exit codes: 0 ok, 2 usage, 3 refused (by name: "REFUSED [name] ..."), 10 failed.
 Never runs bootctl, grub2-install or efibootmgr, and never uses NIXOS_LUSTRATE.
 """
 import argparse
+import contextlib
 import base64
 import datetime
 import errno
@@ -54,6 +63,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import stat
 import struct
 import subprocess
@@ -83,7 +93,9 @@ RUN_DIR = "/run/rime-migrate"  # start's mount points (tests point it at a tempo
 BOOT_MIGRATE_DIRS = ("var/lib/rime/boot-migrate", "var/lib/apex/boot-migrate")
 ESP_TYPE = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
 EFI_GLOBAL = "8be4df61-93ca-11d2-aa0d-00e098032b8c"
-EFIVARS = os.environ.get("RIME_MIGRATE_EFIVARS", "/sys/firmware/efi/efivars")
+# Fixed paths, never from the environment: what check reads here decides whether a Secure Boot machine is refused
+# (the tests set the module attributes)
+EFIVARS = "/sys/firmware/efi/efivars"
 ACCEPTED = ("A", "E")
 SUBVOLS = ("@nixos", "@nix", "@home")
 ROOT_LABEL = "rime-root"
@@ -104,6 +116,42 @@ BACKUP_KEYS_ROOT = "/var/lib/rime-backup"
 # The system's Flatpak apps and runtimes, relative to the old /var (start reflink-copies them into the new system:
 # NixOS's /var/lib/flatpak is its own, so without the copy every system Flatpak was gone after the move).
 FLATPAK_REL = "lib/flatpak"
+# D1/D3: the rest of the old /var that holds the owner's data, reflink-copied into the new system the way Flatpak is
+# (same paths on NixOS). Everything else in the old /var/lib is listed in the carry report as left behind, by name:
+# it stays on the old system until `rime migrate finish` deletes it, and nothing goes without a line saying so.
+VAR_CARRY = (
+    ("lib/containers", "rootful podman images, containers and volumes"),
+    ("lib/libvirt", "libvirt virtual machines and their disk images"),
+    ("lib/rime-secretd", "credentials kept by rime-secretd"),
+    ("lib/fprint", "fingerprint enrolments"),
+    ("lib/rime-backup", "`rime backup` keys and settings"),
+)
+# The old system's own bookkeeping, which NixOS keeps its own of: reported as such, never as data.
+VAR_OLD_SYSTEM = ("alternatives", "authselect", "dnf", "rpm", "rpm-state", "selinux", "systemd", "os-prober",
+                  "logrotate", "plymouth", "sss", "tpm2-tss", "unbound", "chrony", "geoclue", "colord", "upower",
+                  "NetworkManager", "polkit-1", "gssproxy", "nfs", "rpcbind", "dbus", "private", "misc", "boltd",
+                  "fwupd")
+# Carried by other steps of the move: Flatpak (carry_flatpak), Bluetooth pairings (rime-hostlayer).
+VAR_CARRIED_ELSEWHERE = {"flatpak": "carried with the system Flatpak apps", "bluetooth": "pairings carried by "
+                         "rime-hostlayer"}
+# /var/lib/rime: the move writes host.toml and carries boot-migrate; pkg is the `rime install` list (named below);
+# the bridge's and the automatic move's own records stay with the old system.
+RIME_VAR_OWN = ("boot-migrate", "pkg", "nixos-bridge", "nixos-move", "host.toml")
+# Where the move reads the owner's data from the root btrfs (cp from the top level's var, the reflink copy of home):
+# a separate filesystem mounted at or under any of them, or over one of them, holds files the move never sees (H4).
+CARRIED_PATHS = ("/var/home", "/home", "/var/" + FLATPAK_REL) + tuple("/var/" + rel for rel, _ in VAR_CARRY)
+# The block-device chains under the root the matrix covers: a btrfs partition, or LUKS2 on one (M8). Anything else
+# (LVM, md RAID, bcache, a loop device, a multi-device btrfs) is refused before any write.
+ROOT_CHAINS = (("part", "disk"), ("crypt", "part", "disk"))
+POWER_SUPPLY = "/sys/class/power_supply"
+BATTERY_FLOOR = 30   # percent: below it the move waits even on mains, so a charger pulled half way cannot end it
+# The EFI directories Rime's own ESP holds (bootupd's BOOT and fedora, the move's rime); systemd and Linux are the
+# failed boot-v2 trial's (topology E), which repair-e archives. Anything else is another operating system's.
+ESP_OWN_DIRS = ("boot", "fedora", "rime")
+# An operating system's boot loader in EFI/<dir>: shim, GRUB, systemd-boot, rEFInd, Windows Boot Manager. A firmware
+# vendor's directory (BIOS update capsules, diagnostics, logs) holds none of these and is left alone.
+OS_LOADER = re.compile(r"^(shim|grub|systemd-boot|refind|bootmgfw|bootmgr)[\w.-]*\.efi$", re.I)
+VAR_REPORT_REL = "lib/rime/carry/var-report.txt"
 # The payload's manifest is signed (docs/nixos/bridge.md "The payload is signed"). This program is the only verifier
 # (the readiness release's `rime migrate`, rimed/rime/src/nixos_bridge.rs, execs it with no check of its own); the
 # format is what payload-sign.sh writes and `openssl pkeyutl -verify -rawin` accepts:
@@ -139,6 +187,103 @@ class Failed(Exception):
 
 def log(msg):
     print(f"{PROG}: {msg}", file=sys.stderr, flush=True)
+
+
+# M7 (2026-12-16): a start runs as its own system unit (rime-nixos-move starts it with systemd-run, KillMode=mixed, so
+# only this process gets the stop signal) and holds a logind block inhibitor for as long as this process lives. A stop
+# signal before the commit point rolls the start back like any failure; from the commit point on it is noted and the
+# start finishes (the move then stands, as after a power cut there). A terminal that goes away mid-start costs the
+# output, never the start: every write to a stream that can no longer take it is dropped.
+INHIBIT_WHAT = "sleep:shutdown:idle:handle-lid-switch:handle-suspend-key:handle-hibernate-key:handle-power-key"
+INHIBIT_WHY = "Moving this computer to Rime OS on NixOS"
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+
+
+class Interrupted(BaseException):
+    """A stop signal before the commit point: a BaseException, so nothing between it and the rollback catches it."""
+
+
+class Unbreakable:
+    """A text stream whose writes never raise: a start's output is a courtesy, the start itself is not."""
+
+    def __init__(self, inner):
+        self.inner, self.broken = inner, False
+
+    def write(self, text):
+        if not self.broken:
+            try:
+                self.inner.write(text)
+            except (OSError, ValueError):
+                self.broken = True
+        return len(text)
+
+    def flush(self):
+        if not self.broken:
+            try:
+                self.inner.flush()
+            except (OSError, ValueError):
+                self.broken = True
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+
+class StopSignals:
+    """Installed for a start: `phase` is "running" (a signal rolls back), "committing" or "rolling back" (noted)."""
+
+    def __init__(self):
+        self.phase, self.deferred, self.saved, self.inhibitor = "running", [], {}, None
+
+    def handle(self, n, _frame):
+        name = signal.Signals(n).name
+        if self.phase == "running":
+            self.phase = "rolling back"
+            raise Interrupted(f"stopped by {name} before the commit point")
+        self.deferred.append(name)
+        log(f"{name} while {self.phase}: finishing that first")
+
+    def __enter__(self):
+        for n in STOP_SIGNALS:
+            self.saved[n] = signal.signal(n, self.handle)
+        return self
+
+    def __exit__(self, *exc):
+        for n, h in self.saved.items():
+            signal.signal(n, h)
+        return False
+
+
+def take_inhibitor():
+    """A logind block inhibitor for sleep, shutdown, idle and the lid and power keys, held by a child that lives exactly
+    as long as this process: `systemd-inhibit ... cat` reading a pipe only this process holds, so it ends (and logind
+    drops the lock) when this process ends, however it ends. Refused, before anything is written, when the lock is
+    not listed within 5 seconds."""
+    holder = subprocess.Popen(["systemd-inhibit", f"--what={INHIBIT_WHAT}", "--mode=block", "--who=Rime OS",
+                               f"--why={INHIBIT_WHY}", "cat"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL)
+    for _ in range(50):
+        if holder.poll() is not None:
+            break
+        r = subprocess.run(["systemd-inhibit", "--list", "--no-pager", "--no-legend"], stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, text=True)
+        if r.returncode == 0 and INHIBIT_WHY in r.stdout:
+            return holder
+        time.sleep(0.1)
+    release_inhibitor(holder)
+    raise Refused("no-inhibitor", "logind did not take a lock against sleep and shutdown for the start "
+                  "(systemd-inhibit); nothing was written")
+
+
+def release_inhibitor(holder):
+    if holder is None:
+        return
+    with contextlib.suppress(OSError, ValueError):
+        holder.stdin.close()
+    try:
+        holder.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        holder.kill()
+        holder.wait()
 
 
 def run(cmd, check=True, capture=True, **kw):
@@ -357,6 +502,81 @@ def efivar(name):
         return None
 
 
+# Secure Boot trusts a kernel when shim finds its signer in MokList (published at runtime as MokListRT: a config table
+# under /sys/firmware/efi/mok-variables on current kernels, else the MokListRT, MokListRT1, ... variables) or in the
+# firmware's db. The payload kernel is signed by the Rime MOK (verify_secureboot); a machine whose lists hold neither
+# would commit the move and then refuse to start NixOS (2026-12-19: a machine running a foreign-signed kernel with
+# Secure Boot on and the Rime key in neither list).
+SHIM_GUID = "605dab50-e046-4300-abb6-3dd810dd8b23"
+DB_GUID = "d719b2cb-3d3a-4596-a3bc-dad00e67656f"
+CERT_X509 = bytes.fromhex("a159c0a5e494a74a87b5ab155c2bf072")   # EFI_CERT_X509_GUID as stored (little-endian)
+MOK_VARIABLES = "/sys/firmware/efi/mok-variables"
+
+
+def esl_x509(data):
+    """The DER certificates in a sequence of EFI_SIGNATURE_LISTs, or None when it does not parse."""
+    out, i = [], 0
+    while i < len(data):
+        if len(data) - i < 28:
+            return None
+        typ = data[i:i + 16]
+        lsize, hsize, ssize = struct.unpack_from("<III", data, i + 16)
+        body = lsize - 28 - hsize
+        # a signature is its owner GUID (16 bytes) and at least one byte: a size of 16 or less never parses, even in
+        # a list with no entries (range() with a step of 0 raises)
+        if body < 0 or i + lsize > len(data) or ssize <= 16 or body % ssize:
+            return None
+        if typ == CERT_X509:
+            for j in range(i + 28 + hsize, i + lsize, ssize):
+                out.append(bytes(data[j + 16:j + ssize]))
+        i += lsize
+    return out
+
+
+def efivar_of(name, guid):
+    """The variable's data (attributes dropped), None when it does not exist. Any other error raises."""
+    try:
+        with open(os.path.join(EFIVARS, f"{name}-{guid}"), "rb") as f:
+            return f.read()[4:]
+    except FileNotFoundError:
+        return None
+
+
+def mok_list():
+    p = os.path.join(MOK_VARIABLES, "MokListRT")
+    if os.path.exists(p):
+        with open(p, "rb") as f:
+            return f.read()
+    parts = []
+    while True:
+        v = efivar_of("MokListRT" + (str(len(parts)) if parts else ""), SHIM_GUID)
+        if v is None:
+            return b"".join(parts) if parts else None
+        parts.append(v)
+
+
+def rime_key_state(cert_path=None):
+    """'enrolled' (the Rime MOK certificate is in MokListRT or db), 'absent' (a list was read and it is in none), or
+    'unreadable' (no list, a list that does not parse, or the certificate itself cannot be read)."""
+    try:
+        with open(cert_path or MOK_CERT, "rb") as f:
+            cert = f.read()
+        lists = [mok_list(), efivar_of("db", DB_GUID)]
+    except OSError:
+        return "unreadable"
+    read_one = False
+    for data in lists:
+        if data is None:
+            continue
+        certs = esl_x509(data)
+        if certs is None:
+            return "unreadable"
+        read_one = True
+        if cert in certs:
+            return "enrolled"
+    return "absent" if read_one else "unreadable"
+
+
 def nvram_facts():
     if not os.path.isdir(EFIVARS):
         return {"available": False}
@@ -366,8 +586,17 @@ def nvram_facts():
         out["boot_current"] = "%04X" % struct.unpack_from("<H", cur)[0]
     order = efivar("BootOrder") or b""
     out["boot_order"] = ["%04X" % struct.unpack_from("<H", order, i)[0] for i in range(0, len(order) - 1, 2)]
-    sb = efivar("SecureBoot")
-    out["secure_boot"] = bool(sb[0]) if sb else None
+    # SecureBoot absent: firmware without Secure Boot, nothing to check. Present but unreadable (or empty): whether
+    # Secure Boot is on is unknown, and check refuses (secureboot-unreadable) rather than skip the key check.
+    try:
+        sb = efivar_of("SecureBoot", EFI_GLOBAL)
+    except OSError as e:
+        sb, out["secure_boot_error"] = None, f"{os.path.join(EFIVARS, 'SecureBoot-' + EFI_GLOBAL)}: {e}"
+    if sb is not None and len(sb) < 1:
+        out["secure_boot_error"] = "the SecureBoot variable holds no value"
+        sb = None
+    out["secure_boot"] = bool(sb[0]) if sb is not None else None
+    out["rime_key"] = rime_key_state() if out["secure_boot"] else None
     for fn in sorted(os.listdir(EFIVARS)):
         m = re.fullmatch(r"Boot([0-9A-F]{4})-" + EFI_GLOBAL, fn)
         if m:
@@ -384,22 +613,28 @@ def nvram_facts():
 
 
 class Mounts:
-    """Read-only mounts in a private directory, undone in reverse order."""
+    """Mounts in a private directory, read-only unless mount() is asked otherwise, undone in reverse order."""
 
     def __init__(self):
         self.base = tempfile.mkdtemp(prefix="rime-migrate-")
         self.stack = []
+        self.error = ""
 
     def ro(self, dev, fstype, extra=""):
-        d = os.path.join(self.base, str(len(self.stack)))
-        os.mkdir(d)
         opts = {"btrfs": "ro,rescue=nologreplay", "ext4": "ro,noload", "xfs": "ro,norecovery",
                 "vfat": "ro"}.get(fstype, "ro")
         if extra:
             opts += "," + extra
+        return self.mount(dev, fstype, opts)
+
+    def mount(self, dev, fstype, opts):
+        """DEV mounted with OPTS in a private directory, or None (the reason in self.error)."""
+        d = os.path.join(self.base, str(len(self.stack)))
+        os.mkdir(d)
         r = run(["mount", "-t", fstype, "-o", opts, dev, d], check=False)
         if r.returncode != 0:
             os.rmdir(d)
+            self.error = " ".join(((r.stderr or "") + " " + (r.stdout or "")).split()) or f"exit {r.returncode}"
             return None
         self.stack.append(d)
         return d
@@ -440,6 +675,16 @@ def disk_of(devs, name):
     return d["name"] if d else None
 
 
+def efi_names(efi, n):
+    """File names in EFI/N and one level below it (Windows keeps bootmgfw.efi in EFI/Microsoft/Boot)."""
+    out, top = [], os.path.join(efi, n)
+    for x in os.listdir(top):
+        out.append(x)
+        if os.path.isdir(os.path.join(top, x)) and not os.path.islink(os.path.join(top, x)):
+            out += os.listdir(os.path.join(top, x))
+    return out
+
+
 def esp_facts(dev, path, disk):
     f = {"device": dev["name"], "disk": disk, "uuid": dev.get("uuid"), "partuuid": dev["partuuid"],
          "size": int(dev.get("size") or 0), "dirs": [], "loader_entries": [], "grub": {}, "mounted": path is not None}
@@ -448,6 +693,7 @@ def esp_facts(dev, path, disk):
     efi = find_ci(path, "EFI")
     if efi:
         f["dirs"] = sorted(n for n in os.listdir(efi) if os.path.isdir(os.path.join(efi, n)))
+        f["os_loaders"] = sorted(n for n in f["dirs"] if any(OS_LOADER.match(x) for x in efi_names(efi, n)))
         for n in f["dirs"]:
             g = find_ci(efi, f"{n}/grub.cfg")
             b = find_ci(efi, f"{n}/bootuuid.cfg")
@@ -586,6 +832,8 @@ def collect_live():
         facts = {"mode": "live", "cmdline": cmdline.strip()}
         facts["root"] = root_facts_from(top, rdev, devs, fm.get("fsroot") or "/")
         facts["root"]["luks"] = luks_of(devs, rdev)
+        facts["root"]["chain"] = root_chain(devs, rdev)
+        facts["root"]["btrfs_devices"] = btrfs_devices(devs, rdev)
         facts["ostree"] = ostree_facts(top, booted=os.path.exists("/run/ostree-booted"),
                                        composefs_native="composefs=" in cmdline)
         b = json.loads(run(["findmnt", "-n", "-J", "-o", "SOURCE,FSTYPE,UUID,FSROOT", "--target", "/boot"]).stdout)
@@ -598,11 +846,23 @@ def collect_live():
         facts["var_fsroot"] = v["fsroot"]
         facts["home"] = dict(du_tree("/var/home"), path="/var/home")
         facts["flatpak"] = du_tree(os.path.join("/var", FLATPAK_REL))
+        facts["var_carry"] = {rel: du_tree(os.path.join("/var", rel)) for rel, _ in VAR_CARRY}
         facts["migration"] = migration_facts("/var", top)
         facts["signer"] = signer_facts(["/"])
         facts["keymap"] = keymap_of("/etc")
         facts["esps"] = esps(devs, mounts)
         facts["nvram"] = nvram_facts()
+        with open("/proc/self/mountinfo") as f:
+            mountinfo = f.read()
+        units = {}
+        for d in ("/etc/systemd/system", "/run/systemd/system"):
+            for n in (sorted(os.listdir(d)) if os.path.isdir(d) else []):
+                if n.endswith((".mount", ".automount")):
+                    units[os.path.join(d, n)] = read(os.path.join(d, n), "")
+        facts["carried_mounts"] = carried_mounts(mountinfo, read("/etc/fstab", ""), units,
+                                                 {rdev["name"], real, os.path.realpath(rdev["name"])},
+                                                 facts["var_fsroot"])
+        facts["power"] = power_facts()
         return facts
     finally:
         mounts.close()
@@ -640,6 +900,8 @@ def collect_disks(disks):
         else:
             facts["root"] = root_facts_from(top, rdev, devs)
             facts["root"]["luks"] = luks_of(devs, rdev)
+            facts["root"]["chain"] = root_chain(devs, rdev)
+            facts["root"]["btrfs_devices"] = btrfs_devices(devs, rdev)
             facts["ostree"] = ostree_facts(top, booted=False, composefs_native=False)
             sr = sorted(os.listdir(os.path.join(top, "ostree/deploy"))) if os.path.isdir(
                 os.path.join(top, "ostree/deploy")) else []
@@ -647,6 +909,7 @@ def collect_disks(disks):
             facts["var_fsroot"] = "/" + os.path.relpath(var, top)
             facts["home"] = dict(du_tree(os.path.join(var, "home")), path=facts["var_fsroot"] + "/home")
             facts["flatpak"] = du_tree(os.path.join(var, FLATPAK_REL))
+            facts["var_carry"] = {rel: du_tree(os.path.join(var, rel)) for rel, _ in VAR_CARRY}
             if rdev.get("fstype") == "btrfs":
                 facts["home"].update(home_layout(top, facts["var_fsroot"]))
             facts["migration"] = migration_facts(var, top)
@@ -662,7 +925,7 @@ def collect_disks(disks):
                                            rdev.get("fstype"))
             if facts["migration"]["phase"] == "confirmed" or facts["migration"]["composefs_leftover"]:
                 facts["ostree"]["composefs_native"] = facts["migration"]["phase"] == "confirmed"
-        facts["esps"] = esps(devs, mounts)
+        facts["esps"] = esps(devs, mounts, named=True)
         facts["nvram"] = {"available": False}
         return facts
     finally:
@@ -705,12 +968,187 @@ def keymap_of(etc):
     return m.group(1) if m else "us"
 
 
-def esps(devs, mounts):
+def on_loop(devs, d):
+    """True when D sits on a loop device (an image file attached with losetup: a lab disk, an installer image), never
+    one of this machine's own disks: such an ESP is never a candidate and never compared (M8)."""
+    by = {x["name"]: x for x in devs}
+    by.update({x["kname"]: x for x in devs if x.get("kname")})
+    seen = 0
+    while d is not None and seen < 8:
+        if d.get("type") == "loop" or os.path.basename(d.get("kname") or d.get("name") or "").startswith("loop"):
+            return True
+        d = by.get(d.get("pkname")) if d.get("pkname") else None
+        seen += 1
+    return False
+
+
+def machine_esps(devs, named=False):
+    """The ESPs among DEVS. NAMED: the --disk mode, where the disks were named on the command line (an image file
+    attached to a loop device is the disk being checked, not a stranger's)."""
+    return [d for d in devs if d["parttype"] == ESP_TYPE and d.get("fstype") == "vfat"
+            and (named or not on_loop(devs, d))]
+
+
+def esps(devs, mounts, named=False):
     out = []
-    for d in devs:
-        if d["parttype"] == ESP_TYPE and d.get("fstype") == "vfat":
-            p = mounts.ro(d["name"], "vfat")
-            out.append(esp_facts(d, p, disk_of(devs, d["name"])))
+    for d in machine_esps(devs, named):
+        p = mounts.ro(d["name"], "vfat")
+        out.append(esp_facts(d, p, disk_of(devs, d["name"])))
+    return out
+
+
+def root_chain(devs, rdev):
+    """The block devices from the root filesystem's device down to its disk: [{"name", "type"}], at most 8."""
+    by = {x["name"]: x for x in devs}
+    by.update({x["kname"]: x for x in devs})
+    out, d = [], rdev
+    while d is not None and len(out) < 8:
+        out.append({"name": d["name"], "type": d.get("type")})
+        d = by.get(d.get("pkname")) if d.get("pkname") else None
+    return out
+
+
+def btrfs_devices(devs, rdev):
+    """How many block devices hold the root btrfs (one, unless it spans several)."""
+    if rdev.get("fstype") != "btrfs" or not rdev.get("uuid"):
+        return 1
+    return len({x["kname"] for x in devs if x.get("fstype") == "btrfs" and x.get("uuid") == rdev["uuid"]})
+
+
+def under_carried(path):
+    """CARRIED_PATHS that PATH is, is inside, or holds (a mount over /var/lib hides /var/lib/containers)."""
+    p = "/" + "/".join(x for x in path.split("/") if x not in ("", "."))
+    return [c for c in CARRIED_PATHS if p == c or p.startswith(c + "/") or (p != "/" and c.startswith(p + "/"))]
+
+
+def mount_unescape(s):
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), s)
+
+
+# Filesystems that hold no data of their own on any disk: a mount of one under a carried path hides nothing the copy
+# would miss. overlay is a running container's root (/var/lib/containers/storage/overlay/<id>/merged), a view of
+# layers that are on the root btrfs themselves; tmpfs and the kernel's own are gone at every restart anyway.
+NO_DATA_FS = ("tmpfs", "ramfs", "proc", "sysfs", "devtmpfs", "devpts", "mqueue", "rpc_pipefs", "nsfs", "cgroup",
+              "cgroup2", "binfmt_misc", "securityfs", "debugfs", "tracefs", "configfs", "fusectl", "efivarfs", "pstore",
+              "bpf", "hugetlbfs", "overlay", "fuse.fuse-overlayfs")
+
+
+def carried_mounts(mountinfo, fstab, units, root_devs, var_fsroot):
+    """Every mount, fstab line and mount unit at, inside or over a CARRIED_PATH, except ostree's own /var and any
+    other bind of the root btrfs at its own place under it (VAR_FSROOT + the same path), and filesystems that hold no
+    data (NO_DATA_FS): [{"where", "source", "fstype", "how"}]. Such a filesystem is not on the root btrfs, so the
+    move's copy never reads it and NixOS would not mount it (H4)."""
+    out = []
+    for ln in mountinfo.splitlines():
+        f = ln.split()
+        if not f:
+            continue
+        sep = f.index("-") if "-" in f else -1
+        if sep < 6 or len(f) < sep + 3:
+            # a line not read is not a mount ruled out (fail closed)
+            raise Failed(f"/proc/self/mountinfo: a line this program does not understand: {ln[:200]!r}")
+        where, fsroot = mount_unescape(f[4]), mount_unescape(f[3])
+        fstype, source = f[sep + 1], f[sep + 2]
+        if not under_carried(where):
+            continue
+        if fstype in NO_DATA_FS:
+            continue
+        if (fstype == "btrfs" and source in root_devs and (where == "/var" or where.startswith("/var/"))
+                and fsroot.rstrip("/") == var_fsroot.rstrip("/") + where[len("/var"):].rstrip("/")):
+            continue    # the root btrfs's own /var tree where it belongs (ostree's /var, podman's self-bind)
+        out.append({"where": where, "source": source, "fstype": fstype, "how": "mounted"})
+    for ln in fstab.splitlines():
+        f = ln.split()
+        if len(f) < 3 or f[0].startswith("#"):
+            continue
+        where = mount_unescape(f[1])
+        if f[2] in NO_DATA_FS:
+            continue
+        if under_carried(where):
+            out.append({"where": where, "source": f[0], "fstype": f[2], "how": "/etc/fstab"})
+    for path, text in sorted(units.items()):
+        m = re.search(r"^\s*Where\s*=\s*(\S+)", text, re.M)
+        if m and under_carried(m.group(1)):
+            what = re.search(r"^\s*What\s*=\s*(\S+)", text, re.M)
+            out.append({"where": m.group(1), "source": what.group(1) if what else "", "fstype": "",
+                        "how": os.path.basename(path)})
+    return out
+
+
+def power_facts(base=None):
+    """{"battery", "ac", "capacity"}: a system battery present, a mains/USB/wireless supply online, and the lowest
+    capacity of the system batteries in percent (None when none says)."""
+    base = base or POWER_SUPPLY
+    out = {"battery": False, "ac": False, "capacity": None}
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
+        return out
+    for n in names:
+        d = os.path.join(base, n)
+        kind = (read(os.path.join(d, "type"), "") or "").strip()
+        if kind == "Battery" and (read(os.path.join(d, "scope"), "") or "").strip() != "Device":
+            out["battery"] = True
+            cap = (read(os.path.join(d, "capacity"), "") or "").strip()
+            if cap.isdigit():
+                out["capacity"] = int(cap) if out["capacity"] is None else min(out["capacity"], int(cap))
+        elif kind in ("Mains", "USB", "USB_C", "USB_PD", "Wireless") and (
+                read(os.path.join(d, "online"), "") or "").strip() == "1":
+            out["ac"] = True
+    return out
+
+
+def layout_refusals(facts):
+    """M8 and H4: a root on anything but a btrfs partition (LUKS2 or not) on one disk, an ESP another operating system
+    shares or that the boot loader does not name unambiguously, a separate filesystem where the move carries data
+    from, and a battery that could run out half way. Every one before any write."""
+    out = []
+    root = facts.get("root") or {}
+    chain = root.get("chain")
+    if chain is not None:
+        types = tuple(c.get("type") for c in chain)
+        if facts.get("mode") == "disk" and types and types[-1] == "loop":
+            types = types[:-1] + ("disk",)    # --disk /dev/loopN: the image file named is the disk being checked
+        if types not in ROOT_CHAINS:
+            shown_chain = " on ".join(f"{c['name']} ({c.get('type')})" for c in chain)
+            kinds = set(types)
+            name = ("root-lvm" if "lvm" in kinds else "root-md-raid" if any(str(k).startswith("raid") or k == "md"
+                                                                            for k in kinds)
+                    else "root-bcache" if any(os.path.basename(c["name"]).startswith("bcache") for c in chain)
+                    else "root-loop" if "loop" in kinds else "root-layout-untested")
+            out.append((name, f"the root filesystem is on {shown_chain}: the move is tested on a btrfs partition, or "
+                        "LUKS2 on one, only; nothing was changed"))
+    if int(root.get("btrfs_devices") or 1) > 1:
+        out.append(("root-multi-device", f"the root btrfs spans {root['btrfs_devices']} devices: the move is tested on "
+                    "one only; nothing was changed"))
+    le = facts.get("loader_esp")
+    if le is not None and le.get("partuuid"):
+        same = [e for e in facts.get("esps", []) if e.get("partuuid") == le["partuuid"]]
+        if len(same) > 1:
+            out.append(("esp-ambiguous", f"{len(same)} ESPs carry the PARTUUID the boot loader names "
+                        f"({le['partuuid']}): the move cannot tell which one this system started from"))
+        elif len(same) == 1 and not is_windows_esp(same[0]):
+            own = ESP_OWN_DIRS + (("systemd", "linux") if classify(facts)["topology"] == "E" else ())
+            other = [n for n in same[0].get("os_loaders", []) if n.lower() not in own]
+            if other:
+                out.append(("esp-shared", f"the boot loader's ESP {same[0]['device']} also holds "
+                            + ", ".join(f"EFI/{n}" for n in other) + " (another operating system's): the move is "
+                            "tested on an ESP of Rime's own only; nothing was changed"))
+    for m in facts.get("carried_mounts") or []:
+        how = "is mounted" if m["how"] == "mounted" else f"is mounted by {m['how']}"
+        out.append(("separate-filesystem", f"{m['where']} {how} from {m['source'] or 'another filesystem'}"
+                    + (f" ({m['fstype']})" if m.get("fstype") else "") + ": the move takes "
+                    + ", ".join(under_carried(m["where"])) + " from the root filesystem only, so these files would "
+                    "not come with it. Nothing was changed. Copy them onto the root filesystem first, or back them up "
+                    "and install Rime OS fresh"))
+    pw = facts.get("power")
+    if pw and pw.get("battery"):
+        if not pw.get("ac"):
+            out.append(("on-battery", "the computer is running on battery: plug it in, the move must not stop half "
+                        "way"))
+        elif pw.get("capacity") is not None and pw["capacity"] < BATTERY_FLOOR:
+            out.append(("battery-low", f"the battery is at {pw['capacity']}% (the move waits for {BATTERY_FLOOR}%), "
+                        "so a charger pulled half way cannot end it"))
     return out
 
 
@@ -996,9 +1434,10 @@ def space_plan(facts):
         return {"unmeasured": True}
     home = facts.get("home") or {}
     fp = facts.get("flatpak") or {}
-    hbytes = int(home.get("bytes", 0)) + int(fp.get("bytes", 0))
-    entries = int(home.get("entries", 0)) + int(fp.get("entries", 0))
-    small = int(home.get("small_bytes", 0)) + int(fp.get("small_bytes", 0))
+    trees = [home, fp] + list((facts.get("var_carry") or {}).values())
+    hbytes = sum(int(t.get("bytes", 0)) for t in trees)
+    entries = sum(int(t.get("entries", 0)) for t in trees)
+    small = sum(int(t.get("small_bytes", 0)) for t in trees)
     store = int((facts.get("ostree") or {}).get("store_bytes", 0))
     data_ratio = float(u["data_ratio"])
     meta_ratio = float(u["meta_ratio"])
@@ -1074,12 +1513,38 @@ def evaluate(facts, backup=None):
     if root.get("luks") and facts.get("keymap", "us") != "us":
         refusals.append(("luks-keymap", f"LUKS with the console keymap {facts.get('keymap')}: not proven to unlock "
                          "under NixOS yet (D2)"))
+    nv = facts.get("nvram") or {}
+    if nv.get("secure_boot_error"):
+        refusals.append(("secureboot-unreadable", f"whether Secure Boot is on cannot be read ({nv['secure_boot_error']}),"
+                         " so whether this computer would start Rime OS on NixOS's kernel cannot be checked; nothing was "
+                         "changed. Check `mokutil --sb-state`, then check again"))
+    if nv.get("secure_boot") is True and nv.get("rime_key") != "enrolled":
+        why = ("this computer's MokListRT and db were read, and the key is in neither" if nv.get("rime_key") == "absent"
+               else "this computer's MokListRT and db could not be read (no list, or a list that does not parse), so "
+               "the key cannot be found in them")
+        refusals.append(("secureboot-key-not-enrolled", "Secure Boot is on and the Rime OS signing key "
+                         f"({MOK_CERT}) is not known to be trusted by this computer: {why} "
+                         f"(rime_key: {nv.get('rime_key')}). Its firmware would refuse to start Rime OS on NixOS. Enrol "
+                         f"the key yourself (`sudo mokutil --import {MOK_CERT}`, restart and confirm it in the blue MOK "
+                         "screen) or turn Secure Boot off, then check again"))
     if not (facts.get("signer") or {}).get("renamed_known"):
         refusals.append(("renamed-signer", "this system never took the release that knows the renamed signer "
                          f"{RENAMED_SIGNER} ({(facts.get('signer') or {}).get('evidence')}); update bootc first"))
     if t in ACCEPTED:
         ok, why = chain_ok(facts)
         (notes if ok else refusals).append(why if ok else ("boot-chain-unverified", why))
+        le = facts.get("loader_esp")  # live mode only: the ESP the automatic fallback is armed on (B1)
+        if le is not None:
+            esp = next((e for e in facts.get("esps", []) if le.get("partuuid") and e.get("partuuid") == le["partuuid"]),
+                       None)
+            if esp is None:
+                refusals.append(("fallback-unavailable", "the boot loader did not say which ESP it started from (no "
+                                 "LoaderDevicePartUUID, or no ESP with that PARTUUID), so the automatic fallback to "
+                                 "this system cannot be armed: update bootc first, or reinstall"))
+            elif is_windows_esp(esp):
+                refusals.append(("fallback-windows-esp", f"the boot loader starts from {esp['device']}, which holds "
+                                 "Windows Boot Manager; Rime never writes Windows' ESP, so the automatic fallback to "
+                                 "this system cannot be armed: reinstall Rime OS with its own ESP"))
         b = facts.get("boot") or {}
         if b.get("kind") == "partition":
             # The installer's LUKS layout (installer/rime-install): /boot is ext4 on its own partition. start records
@@ -1103,8 +1568,10 @@ def evaluate(facts, backup=None):
             refusals.append(("free-space", f"data: {data_line} (H9)"))
         if not plan["meta_ok"]:
             refusals.append(("metadata-space", f"metadata: {meta_line} (H9)"))
+    refusals += layout_refusals(facts)
     for s in facts.get("existing_subvols", []):
-        refusals.append(("already-started", f"subvolume {s} already exists"))
+        refusals.append(("already-started", f"subvolume {s} already exists (left by a move that was taken back: "
+                         "`sudo rime migrate cleanup` shows what is in it and deletes it)"))
     if backup is not None:
         b = backup
         if not b.get("exists"):
@@ -1239,6 +1706,8 @@ def gather(a):
         facts["existing_subvols"] = existing_subvols(facts["root"]["device"])
         if facts.get("var_fsroot") and isinstance(facts.get("home"), dict):
             facts["home"].update(home_in_top_level(facts["root"]["device"], facts["var_fsroot"]))
+    if not a.disk:
+        facts["loader_esp"] = {"partuuid": loader_partuuid()}
     if getattr(a, "backup", None):
         facts["backup"] = backup_facts(a.backup)
     return facts
@@ -1363,12 +1832,17 @@ def cmd_check(a):
     preview = None
     if getattr(a, "payload", None):
         try:
-            man = verify_payload(a.payload)
-            if a.explain and not a.disk:
-                rc, text = carry_preview(a.payload, man)
-                preview = {"rc": rc, "text": text}
-                if rc:
-                    refusals.append(("carry-refused", f"rime-hostlayer carry --plan exited {rc} (its report below)"))
+            # --json is read by programs (rime-nixos-move): stdout carries the report and nothing else, so the
+            # payload's own "signed by" line goes to stderr there.
+            with Payload(a.payload) as pf:
+                with contextlib.redirect_stdout(sys.stderr if a.json else sys.stdout):
+                    man = verify_payload(pf)
+                if a.explain and not a.disk:
+                    rc, text = carry_preview(pf, man)
+                    preview = {"rc": rc, "text": text}
+                    if rc:
+                        refusals.append(("carry-refused", f"rime-hostlayer carry --plan exited {rc} (its report "
+                                         "below)"))
         except Refused as e:
             refusals.append((e.name, str(e)))
     if a.json:
@@ -1634,9 +2108,12 @@ def tree_sums(base, rels=None):
 
 
 def custom_outside_block(text):
-    """sha256 of custom.cfg without the boot hook's own block: everything else in it belongs to the user."""
-    return hashlib.sha256(re.sub(r"### BEGIN rime-boot.*?### END rime-boot ###\n?", "", text,
-                                 flags=re.S).encode()).hexdigest()
+    """sha256 of custom.cfg without the boot hook's own block and the fallback's two blocks: everything else in it
+    belongs to the user."""
+    text = re.sub(r"### BEGIN rime-boot.*?### END rime-boot ###\n?", "", text, flags=re.S)
+    text = re.sub(r"### BEGIN rime-migrate-fallback(-apply)? ###.*?### END rime-migrate-fallback(-apply)? ###\n?", "",
+                  text, flags=re.S)
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def containment_diff(before, after):
@@ -1658,10 +2135,19 @@ def containment_snapshot(top, facts):
     snap["deployments"] = deployment_dirs(top)
     m = Mounts()
     try:
-        for d in lsblk():
-            if d["parttype"] == ESP_TYPE and d.get("fstype") == "vfat":
-                p = m.ro(d["name"], "vfat")
-                snap["esp:" + d["name"]] = tree_sums(p) if p else None
+        devs = lsblk()
+        for d in machine_esps(devs):
+            # read where it is already mounted (a second, read-only mount of an ESP held read-write is refused:
+            # "would change RO state"), else through a read-only mount of its own
+            held = [q for q in (d.get("mountpoints") or []) if q and os.path.isdir(q)]
+            p = held[0] if held else m.ro(d["name"], "vfat")
+            if not p:
+                # an ESP that cannot be read is not an ESP unchanged: never compared as None on both sides
+                raise Refused("esp-unreadable", f"the ESP {d['name']} cannot be read ({m.error}), so the "
+                              "containment check cannot show the move leaves it unchanged; nothing was kept")
+            # EFI/rime/boot.env is the one file the move writes on an ESP (the fallback's count); GRUB and
+            # rime-boot write it at every start from then on
+            snap["esp:" + d["name"]] = {k: v for k, v in tree_sums(p).items() if k.lower() != "efi/rime/boot.env"}
     finally:
         m.close()
     return snap
@@ -1852,11 +2338,14 @@ def unmask_old_side(state, start_timers=True):
         start_old_timers(state)
 
 
-def start_old_timers(state):
-    """Start the timers STATE says were running; a failure is recorded like unmask_old_side's. Returns the failures."""
+def start_old_timers(state, block=True):
+    """Start the timers STATE says were running; a failure is recorded like unmask_old_side's. Returns the failures.
+    block=False queues the start (--no-block): recover runs inside rime-migrate-recover.service, which is ordered
+    Before= rime-update-check.timer, so a waiting start of that timer would wait for recover itself until the unit's
+    timeout (measured in a KVM guest, 2026-12-14: the unit still activating after its record said rolled back)."""
     failed = []
     for u in state.get("timers_running", []):
-        r = run(["systemctl", "start", u], check=False)
+        r = run(["systemctl", "start", *([] if block else ["--no-block"]), u], check=False)
         if r.returncode != 0:
             failed.append(u)
             state.setdefault("old_side_left", []).append(f"systemctl start {u} exited {r.returncode}")
@@ -1884,30 +2373,109 @@ def wait_units(timeout=3600, poll=5):
             time.sleep(poll)
 
 
+# Who may own a payload file: root only. A file another user owns can be rewritten in place after it was hashed,
+# through any descriptor that user holds; one only root can write cannot. (Tests set the uid that runs them.)
+PAYLOAD_OWNER = 0
+
+
+class Payload:
+    """The payload's files, each opened ONCE (O_NOFOLLOW: never through a link) and read only through that descriptor
+    from then on: verify_payload hashes it, start extracts and loads from it (rewound), and nothing re-reads a payload
+    file by its path. A file swapped or renamed in the directory after it was verified changes nothing that is
+    installed (H1, 2026-12-16). Each file must be a regular file owned by PAYLOAD_OWNER and writable by nobody else."""
+
+    def __init__(self, path):
+        self.path = path
+        self.fds = {}
+
+    def fd(self, name):
+        """The descriptor of NAME (a file name in the payload directory, never a path), rewound to its start."""
+        if os.path.basename(name) != name or name in ("", ".", ".."):
+            raise Refused("payload-corrupt", f"{name!r} is not a file name in {self.path}")
+        if name not in self.fds:
+            p = os.path.join(self.path, name)
+            try:
+                fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+            except OSError as e:
+                raise Refused("payload-missing" if e.errno == errno.ENOENT else "payload-corrupt",
+                              f"{p}: {e.strerror}" + (" (a link: payload files are opened only as themselves)"
+                                                      if e.errno == errno.ELOOP else ""))
+            st = os.fstat(fd)
+            why = None
+            if not stat.S_ISREG(st.st_mode):
+                why = "is not a regular file"
+            elif st.st_uid != PAYLOAD_OWNER or st.st_mode & 0o022:
+                why = (f"is owned by uid {st.st_uid} with mode {stat.S_IMODE(st.st_mode):o}: a payload file must be "
+                       "root's and writable by nobody else (`sudo chown -R root: DIR; sudo chmod -R go-w DIR`)")
+            if why:
+                os.close(fd)
+                raise Refused("payload-not-root-owned" if "uid" in why else "payload-corrupt", f"{p} {why}")
+            os.set_blocking(fd, True)
+            self.fds[name] = fd
+        os.lseek(self.fds[name], 0, os.SEEK_SET)
+        return self.fds[name]
+
+    def read(self, name, limit=1 << 20):
+        fd, out = self.fd(name), b""
+        while len(out) <= limit:
+            b = os.read(fd, 1 << 16)
+            if not b:
+                return out
+            out += b
+        raise Refused("payload-corrupt", f"{os.path.join(self.path, name)} is larger than {limit} bytes")
+
+    def sha256(self, name):
+        fd, h = self.fd(name), hashlib.sha256()
+        for b in iter(lambda: os.read(fd, 1 << 20), b""):
+            h.update(b)
+        return h.hexdigest()
+
+    def fileobj(self, name):
+        """A file object over a duplicate of NAME's descriptor, at its start (close it when done)."""
+        return os.fdopen(os.dup(self.fd(name)), "rb")
+
+    def close(self):
+        for fd in self.fds.values():
+            os.close(fd)
+        self.fds.clear()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
 def verify_payload(payload, trusted=None):
     """The payload: manifest.json signed (PAYLOAD_SIG, by a key payload_keys() trusts), then every file it names by
-    sha256. Refused by name: payload-key-missing, payload-key-bad, payload-missing, payload-unsigned,
-    payload-key-untrusted, payload-signature-bad, payload-corrupt."""
+    sha256. PAYLOAD is a Payload (its descriptors are what start then installs from) or a directory (opened here and
+    closed again: check only). Refused by name: payload-key-missing, payload-key-bad, payload-missing,
+    payload-unsigned, payload-key-untrusted, payload-signature-bad, payload-corrupt, payload-not-root-owned."""
+    if not isinstance(payload, Payload):
+        with Payload(payload) as pf:
+            return verify_payload(pf, trusted)
     trusted = payload_keys() if trusted is None else trusted
-    mp = os.path.join(payload, "manifest.json")
+    raw = payload.read("manifest.json")
     try:
-        with open(mp, "rb") as f:
-            raw = f.read()
-    except OSError as e:
-        raise Refused("payload-missing", f"{mp}: {e.strerror}")
-    signer = verify_manifest_signature(raw, read(os.path.join(payload, PAYLOAD_SIG)), trusted)
+        sig = payload.read(PAYLOAD_SIG).decode("utf-8", "replace")
+    except Refused as e:
+        if e.name != "payload-missing":
+            raise
+        sig = None
+    signer = verify_manifest_signature(raw, sig, trusted)
     man = json.loads(raw)
     for key in ("store", "registration", "preview"):
         if key not in man:
             if key == "preview":
                 continue
             raise Refused("payload-corrupt", f"the manifest names no {key}")
-        p = os.path.join(payload, man[key]["file"])
-        if os.path.basename(man[key]["file"]) != man[key]["file"] or not os.path.isfile(p):
-            raise Refused("payload-corrupt", f"{key} file {man[key]['file']!r} is not a file in {payload}")
-        got = sha256_file(p)
+        name = man[key]["file"]
+        if not isinstance(name, str) or os.path.basename(name) != name:
+            raise Refused("payload-corrupt", f"{key} file {name!r} is not a file in {payload.path}")
+        got = payload.sha256(name)
         if got != man[key]["sha256"]:
-            raise Refused("payload-corrupt", f"{p}: sha256 {got}, manifest says {man[key]['sha256']}")
+            raise Refused("payload-corrupt", f"{os.path.join(payload.path, name)}: sha256 {got}, manifest says "
+                          f"{man[key]['sha256']}")
     if not re.fullmatch(r"/nix/store/[0-9a-z]{32}-[^/]+", man["toplevel"]) or not re.fullmatch(
             r"/nix/store/[0-9a-z]{32}-[^/]+", man["nix"]):
         raise Refused("payload-corrupt", "manifest toplevel/nix are not store paths")
@@ -1938,7 +2506,7 @@ def preview_extract(tar, dest):
             skipped.append(m.name)
             return None
 
-    with tarfile.open(tar) as tf:
+    with (tarfile.open(fileobj=tar) if hasattr(tar, "read") else tarfile.open(tar)) as tf:
         tf.extractall(dest, filter=keep)
     real = os.path.realpath(dest)
     for name in masks:
@@ -1988,6 +2556,24 @@ def boot_from_build(system):
         raise boot_refused(src)
 
 
+# H2/H3 run on the new system: a payload built before them moves a machine with no resync before the first login, a
+# blessing at multi-user.target instead of at a login, and no `rime migrate back`. Its preview's etc/ must have them.
+# What NixOS (rime-migrate-first-login) writes in its state directory when a person logs in: at the greeter, and by
+# any means. Either keeps @home at a take-back.
+NIXOS_LOGIN_MARKERS = ("first-login.json", "any-login.json")
+MOVE_UNITS = ("rime-migrate-good-boot.service", "rime-migrate-resync.service", "rime-migrate-first-login.service")
+
+
+def move_units_present(system):
+    """Refuse a payload whose system (SYSTEM: the preview's copy of the new system's /etc parent) lacks a unit the move
+    depends on after the restart (MOVE_UNITS), naming each: payload-without-move-units."""
+    missing = [u for u in MOVE_UNITS if not os.path.isfile(os.path.join(system, "etc/systemd/system", u))]
+    if missing:
+        raise Refused("payload-without-move-units", "the payload's NixOS system has no " + ", ".join(missing)
+                      + ": it was built before the move could carry late changes, wait for a login and go back; "
+                      "name a payload built since")
+
+
 def installed_boot_from_build(t, toplevel):
     """boot_from_build on what start installed into the target T (inside the rollback): the toplevel's etc/fstab read
     through the target's own cat, since its etc is a link into T's /nix/store. A toplevel with no fstab mounts nothing."""
@@ -2006,8 +2592,13 @@ def carry_preview(payload, man, src="/", cmdline="/proc/cmdline"):
         raise Refused("payload-no-preview", "this payload carries no preview.tar, so the carry cannot be shown first")
     tmp = tempfile.mkdtemp(prefix="rime-migrate-preview-")
     try:
-        masks, skipped = preview_extract(os.path.join(payload, man["preview"]["file"]), tmp)
+        if isinstance(payload, Payload):
+            with payload.fileobj(man["preview"]["file"]) as tar:
+                masks, skipped = preview_extract(tar, tmp)
+        else:
+            masks, skipped = preview_extract(os.path.join(payload, man["preview"]["file"]), tmp)
         boot_from_build(os.path.join(tmp, "system"))
+        move_units_present(os.path.join(tmp, "system"))
         note = (f"preview: {len(masks)} unit mask(s) kept as links to /dev/null"
                 + (f", {len(skipped)} special file(s) left out: {', '.join(skipped[:5])}" if skipped else "") + "\n")
         root = os.path.join(tmp, "root")
@@ -2096,6 +2687,104 @@ def carry_flatpak(src, dst):
     return "carried"
 
 
+def nested_mounts(path):
+    """Directories under PATH on another filesystem or btrfs subvolume (a different st_dev): `cp --one-file-system`
+    would leave them out without a word."""
+    try:
+        dev = os.lstat(path).st_dev
+    except OSError:
+        return []
+    out = []
+    for d, dirs, _ in os.walk(path):
+        keep = []
+        for n in dirs:
+            q = os.path.join(d, n)
+            try:
+                st = os.lstat(q)
+            except OSError:
+                continue
+            if stat.S_ISDIR(st.st_mode) and st.st_dev != dev:
+                out.append(q)
+            else:
+                keep.append(n)
+        dirs[:] = keep
+    return out
+
+
+def carry_var(old_var, new_var):
+    """D1/D3: reflink-copy each VAR_CARRY tree of the old /var into the new one, and account for every other entry of
+    the old /var/lib. Returns {"carried": {rel: result}, "old_system": [...], "left_behind": [...], "packages":
+    [...]}. A tree that cannot be copied whole is not copied at all and says why; the move goes on (its data stays on
+    the old side until `finish`)."""
+    out = {"carried": {}, "old_system": [], "left_behind": [], "packages": []}
+    for rel, _ in VAR_CARRY:
+        src, dst = os.path.join(old_var, rel), os.path.join(new_var, rel)
+        if not os.path.isdir(src) or not os.listdir(src):
+            out["carried"][rel] = "none on the old system"
+            continue
+        nested = nested_mounts(src)
+        if nested:
+            out["carried"][rel] = ("not carried: it holds other btrfs subvolumes or filesystems (" +
+                                   ", ".join(shown(n) for n in nested[:5]) + ("..." if len(nested) > 5 else "") +
+                                   "), which a copy would leave out")
+            continue
+        if os.path.lexists(dst) and (not os.path.isdir(dst) or os.listdir(dst)):
+            out["carried"][rel] = f"not carried: {dst} already exists on the new system"
+            continue
+        if os.path.isdir(dst):
+            os.rmdir(dst)   # empty (above): `cp -a SRC DST` then makes DST itself, with SRC's owner and mode
+        os.makedirs(os.path.dirname(dst), mode=0o755, exist_ok=True)
+        try:
+            run(["cp", "-a", "--reflink=always", "--one-file-system", src, dst])
+        except (Failed, OSError, subprocess.CalledProcessError) as e:
+            log(f"/var/{rel} was not carried: {e}")
+            shutil.rmtree(dst, ignore_errors=True)
+            out["carried"][rel] = f"not carried: {e}"
+            continue
+        out["carried"][rel] = "carried"
+    carried = {rel.split("/", 1)[1] for rel, _ in VAR_CARRY}
+    lib = os.path.join(old_var, "lib")
+    for n in sorted(os.listdir(lib)) if os.path.isdir(lib) else []:
+        if n in carried or n in VAR_CARRIED_ELSEWHERE:
+            continue
+        p = os.path.join(lib, n)
+        if os.path.isdir(p) and not os.path.islink(p) and not os.listdir(p):
+            continue
+        if n == "rime":
+            out["left_behind"] += ["/var/lib/rime/" + m for m in sorted(os.listdir(p)) if m not in RIME_VAR_OWN]
+            continue
+        (out["old_system"] if n in VAR_OLD_SYSTEM else out["left_behind"]).append("/var/lib/" + n)
+    # D2: what `rime install` put on the old system is RPM names, which mean nothing to NixOS: named, never copied
+    # (NixOS reads its own /var/lib/rime/pkg/requested)
+    req = read(os.path.join(lib, "rime/pkg/requested"), "")
+    out["packages"] = [ln.strip() for ln in req.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+    return out
+
+
+def var_report(r):
+    """The carry report's /var half, the text start prints and leaves on the new system (0644: names only)."""
+    lines = ["Rime OS on NixOS: what came over from the old system's /var", ""]
+    for rel, what in VAR_CARRY:
+        lines.append(f"  /var/{rel} ({what}): {r['carried'].get(rel, 'not looked at')}")
+    for n, how in VAR_CARRIED_ELSEWHERE.items():
+        lines.append(f"  /var/lib/{n}: {how}")
+    lines.append("")
+    if r["packages"]:
+        lines.append("NOT carried, installed with `rime install` on the old system (RPM packages; install the NixOS "
+                     "ones with `rime install`):")
+        lines += [f"  {n}" for n in r["packages"]]
+        lines.append("")
+    if r["left_behind"]:
+        lines.append("NOT carried, left on the old system (deleted by `rime migrate finish`; copy what you need from "
+                     "the old system before then):")
+        lines += [f"  {n}" for n in r["left_behind"]]
+        lines.append("")
+    if r["old_system"]:
+        lines.append("Not carried, the old system's own bookkeeping (NixOS keeps its own): " +
+                     ", ".join(n.rsplit("/", 1)[1] for n in r["old_system"]))
+    return "\n".join(lines).rstrip() + "\n"
+
+
 def mount(*args):
     run(["mount", *args])
 
@@ -2111,8 +2800,12 @@ def undo_boot(bdir, old_custom, had):
     start made them (they are outside every subvolume the rollback deletes)."""
     p = os.path.join(bdir, "grub2/custom.cfg")
     if old_custom is not None:
-        with open(p, "w") as f:
+        # atomic and durable: a power cut in the rollback leaves the old custom.cfg or the new one, never half of one
+        with open(p + ".rime-rollback", "w") as f:
             f.write(old_custom)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(p + ".rime-rollback", p)
     elif os.path.exists(p):
         os.unlink(p)
     menu = os.path.join(bdir, "grub2/rime-nixos.cfg")
@@ -2121,6 +2814,13 @@ def undo_boot(bdir, old_custom, had):
     kdir = os.path.join(bdir, "rime")
     if not had.get("rime") and os.path.isdir(kdir) and not os.path.islink(kdir):
         shutil.rmtree(kdir)
+    if os.path.isdir(os.path.join(bdir, "grub2")):
+        dfd = os.open(os.path.join(bdir, "grub2"), os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    os.sync()
 
 
 def start_lock():
@@ -2139,6 +2839,19 @@ def start_lock():
 
 
 def cmd_start(a):
+    out, err = sys.stdout, sys.stderr
+    sys.stdout, sys.stderr = Unbreakable(out), Unbreakable(err)
+    try:
+        with StopSignals() as sig:
+            try:
+                return start(a, sig)
+            finally:
+                release_inhibitor(sig.inhibitor)
+    finally:
+        sys.stdout, sys.stderr = out, err
+
+
+def start(a, sig):
     if not a.yes:
         raise Refused("not-confirmed", "start needs --yes (read `rime migrate check --explain` first)")
     _lock = start_lock()  # held (open) until cmd_start returns
@@ -2155,22 +2868,25 @@ def cmd_start(a):
     if refusals:
         sys.stdout.write(report(facts, c, refusals, notes, True))
         return EXIT_REFUSED
-    man = verify_payload(a.payload)
+    # Every payload file is opened once here and installed from that descriptor (Payload): closed with the process.
+    pf = Payload(a.payload)
+    man = verify_payload(pf)
     # The left-behind report comes first, always (D2): a payload with no preview.tar is refused by name
     # (payload-no-preview, raised by carry_preview) instead of starting without showing what stays behind.
-    rc, text = carry_preview(a.payload, man)
+    rc, text = carry_preview(pf, man)
     sys.stdout.write("the /etc carry (preview; the real one runs below):\n"
                      + "".join(f"  | {ln}\n" for ln in text.splitlines()))
     if rc:
         raise Refused("carry-refused", f"rime-hostlayer carry --plan exited {rc}; nothing was written")
     root = facts["root"]
     dev = root["luks"]["mapper"] if root.get("luks") else root["device"]
+    # M7: held until this process ends; a machine that will not take it is refused before anything is written
+    sig.inhibitor = take_inhibitor()
     state = {"started": datetime.datetime.now(datetime.timezone.utc).isoformat(), "topology": c, "steps": []}
     os.makedirs(STATE, mode=0o700, exist_ok=True)
 
     def save():
-        with open(os.path.join(STATE, "state.json"), "w") as f:
-            json.dump(state, f, indent=1, sort_keys=True)
+        write_record(state)
 
     def step(s):
         state["steps"].append(s)
@@ -2233,7 +2949,8 @@ def cmd_start(a):
         os.makedirs(os.path.join(t, "boot"), exist_ok=True)
         mount("--bind", os.path.join(top, "boot") if facts["boot"]["kind"] == "top-level-dir" else "/boot",
               os.path.join(t, "boot"))
-        run(["tar", "--zstd", "-xpf", os.path.join(a.payload, man["store"]["file"]), "-C", t], capture=False)
+        # from the descriptor verify_payload hashed, never the path again (H1)
+        run(["tar", "--zstd", "-xpf", "-", "-C", t], capture=False, stdin=pf.fd(man["store"]["file"]))
         for d in ("dev", "proc", "sys", "run", "etc", "tmp", "var/lib/rime", "run/rime-src"):
             os.makedirs(os.path.join(t, d), exist_ok=True)
         os.chmod(os.path.join(t, "tmp"), 0o1777)
@@ -2244,11 +2961,15 @@ def cmd_start(a):
         mount("--rbind", "/sys", os.path.join(t, "sys"))
         mount("-t", "tmpfs", "-o", "mode=0755", "tmpfs", os.path.join(t, "run"))
         nix = man["nix"]
-        with open(os.path.join(a.payload, man["registration"]["file"])) as reg:
-            chroot(t, f"{nix}/bin/nix-store", "--load-db", stdin=reg)
+        chroot(t, f"{nix}/bin/nix-store", "--load-db", stdin=pf.fd(man["registration"]["file"]))
         chroot(t, f"{nix}/bin/nix-store", "--verify", "--check-contents")
         chroot(t, f"{nix}/bin/nix-env", "-p", "/nix/var/nix/profiles/system", "--set", man["toplevel"])
         installed_boot_from_build(t, man["toplevel"])
+        # B5: the kernel this system will start, before anything is written to /boot
+        state["kernel_signature"] = verify_secureboot(in_root(t, man["toplevel"] + "/kernel"))
+        save()
+        print(f"Secure Boot: the payload kernel is signed by the Rime MOK (sha256 {state['kernel_signature']['sha256']})",
+              flush=True)
         step("carry /etc (rime-hostlayer)")
         os.makedirs(os.path.join(t, "run/rime-src"), exist_ok=True)
         for d in ("etc", "usr", "var"):
@@ -2272,10 +2993,44 @@ def cmd_start(a):
         state["flatpak_carried"] = carry_flatpak(os.path.join(top, facts["var_fsroot"].lstrip("/"), FLATPAK_REL),
                                                  os.path.join(t, "var", FLATPAK_REL))
         print(f"flatpak: {state['flatpak_carried']}", flush=True)
+        state["var_carried"] = carry_var(os.path.join(top, facts["var_fsroot"].lstrip("/")), os.path.join(t, "var"))
+        text = var_report(state["var_carried"])
+        rp = os.path.join(t, "var", VAR_REPORT_REL)
+        os.makedirs(os.path.dirname(rp), exist_ok=True)
+        with open(rp + ".tmp", "w") as f:
+            f.write(text)
+        os.chmod(rp + ".tmp", 0o644)
+        os.replace(rp + ".tmp", rp)
+        save()
+        print(text + f"(this list is /var/{VAR_REPORT_REL} on the new system)", flush=True)
         ht = os.path.join(t, "var/lib/rime/host.toml")
         state["boot_table"] = boot_table(facts)
         write_boot_table(ht, state["boot_table"])
         chroot(t, f"{man['toplevel']}/sw/bin/rime-hostlayer", "host", "validate", "--file", "/var/lib/rime/host.toml")
+        step("arm the fallback")
+        # Before the commit point (rime-nixos.cfg): every state in which GRUB can boot NixOS has the fallback armed.
+        esp = loader_esp()
+        if esp is None:
+            raise Failed("the boot loader did not say which ESP it started from (no LoaderDevicePartUUID, or no ESP "
+                         "with that PARTUUID): the automatic fallback cannot be armed")
+        state["fallback_esp"] = {"device": esp["name"], "partuuid": esp["partuuid"]}
+        boot_env_set(esp, {MOVE_VAR: "armed", "rime_boot_ok": "0"})
+        state["fallback"] = "armed"
+        save()
+        cpath = os.path.join(bdir, "grub2/custom.cfg")
+        new_custom = custom_with_fallback(old_custom)
+        with open(cpath + ".rime-start", "w") as f:
+            f.write(new_custom)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(cpath + ".rime-start", cpath)
+        dfd = os.open(os.path.dirname(cpath), os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+        print(f"fallback armed: {esp['name']} EFI/rime/boot.env {MOVE_VAR}=armed; custom.cfg has the fallback blocks",
+              flush=True)
         step("first activation and boot entry")
         open(os.path.join(t, "etc/NIXOS"), "a").close()
         if os.path.lexists(os.path.join(t, "etc/mtab")):
@@ -2285,8 +3040,22 @@ def cmd_start(a):
         r = first_activation(t, man["toplevel"])
         state["activate_rc"] = r.returncode
         print(f"first activation rc={r.returncode}", flush=True)
+        # M2: the commit point is the menu file switch-to-configuration writes. Everything the new system needs (the
+        # closure, host.toml, /etc and the carried /var, home, the first activation's writes) is on disk before it,
+        # on every filesystem (layout L: ext4 /boot beside the btrfs root), so a power cut right after the commit
+        # boots a NixOS whose files are all there. rime-boot then fsyncs the kernels before it renames the menu file.
+        os.sync()
+        run(["btrfs", "filesystem", "sync", top])
+        print("synced: everything the new system needs is on disk before its boot entry", flush=True)
+        # M7: from here a stop signal is noted and the start finishes (a failure below still rolls back, as before)
+        sig.phase = "committing"
         chroot(t, "/nix/var/nix/profiles/system/bin/switch-to-configuration", "boot",
                env={"NIXOS_INSTALL_BOOTLOADER": "1"})
+        # B5, again on what GRUB will load: every kernel the menu file names (a failure rolls the entry back)
+        state["boot_kernels"] = [verify_secureboot(k) for k in menu_kernels(bdir)]
+        save()
+        print(f"Secure Boot: the {len(state['boot_kernels'])} kernel(s) in the menu file are signed by the Rime MOK",
+              flush=True)
         for p in reversed(("run/rime-src/etc", "run/rime-src/usr", "run/rime-src/var")):
             run(["umount", os.path.join(t, p)], check=False)
         run(["umount", "-R", os.path.join(t, "run")], check=False)
@@ -2300,18 +3069,31 @@ def cmd_start(a):
         print("containment: ostree /boot, custom.cfg outside the Rime block, deployments and every ESP unchanged",
               flush=True)
     except BaseException as e:
+        sig.phase = "rolling back"   # M7: a second signal must not stop the rollback halfway
         log(f"failed: {e}; removing what the bridge made")
         run(["umount", "-R", os.path.join(RUN_DIR, "target")], check=False)
         undo_boot(bdir, old_custom, had)
         for s in reversed(made):
-            run(["btrfs", "subvolume", "delete", os.path.join(top, s)], check=False)
+            run(["btrfs", "subvolume", "delete", "--commit-after", os.path.join(top, s)], check=False)
         if "relabelled_from" in state:  # None: the filesystem had no label, and gets none back
             run(["btrfs", "filesystem", "label", top, state["relabelled_from"] or ""], check=False)
+            run(["btrfs", "filesystem", "sync", top], check=False)
         unmask_old_side(state)
         state["failed"] = str(e) or type(e).__name__   # a Ctrl-C's text is "": the record names it
+        # M4: "rolled back" only when every subvolume the start made is gone. One left (a delete the kernel refused,
+        # a name in use) leaves the record unfinished, so rime-migrate-recover.service deletes it at the next start
+        # (and refuses by name, its unit failed, if it cannot): never a record that says rolled back over leftovers.
+        left = [s for s in made if os.path.lexists(os.path.join(top, s))]
+        if left:
+            state["rollback_left"] = left
+            step("rollback incomplete")
+            raise Failed(f"{e or type(e).__name__}; the rollback could not delete {', '.join(left)}: "
+                         "rime-migrate-recover.service tries again at the next start") from e
         step("rolled back")
         raise
     state["done"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    if sig.deferred:
+        state["signals_after_commit"] = sig.deferred
     step("done")
     report_path = os.path.join(RUN_DIR, "target", "var/lib/rime/carry/report.txt")
     print(f"done: NixOS {man['toplevel']} is in the GRUB menu; the ostree entries stay. Left-behind report: "
@@ -2323,6 +3105,566 @@ UNDO_SUBVOLS = SUBVOLS + ("@pre-nixos",)  # the restore point goes last: until t
 HOOK_BEGIN = "### BEGIN rime-boot"   # rime-boot.py BLOCK_BEGIN starts with this
 HOOK_END = "### END rime-boot ###"  # rime-boot.py BLOCK_END
 UNDONE = "undone by `rime migrate undo`"
+BACK_KEPT = ("taken back by `rime migrate back`; NixOS's subvolumes were kept with everything written in them "
+             "(`rime migrate cleanup` deletes them)")
+BACK_REQUEST = "back-request.json"   # written by `rime migrate back` on NixOS into this system's STATE
+
+
+def back_request_path():
+    return os.path.join(STATE, BACK_REQUEST)
+FELL_BACK_KEPT = ("taken back after the boot loader's fallback; NixOS's subvolumes were kept because something may "
+                  "have written them")
+# What a take-back after GRUB's fallback does not refuse over: each of these only protects or enables the deletion of
+# NixOS's subvolumes, so the fallback takes the move back and keeps them instead (cmd_undo, B1).
+KEEP_ON_FALLBACK = ("nixos-used", "home-changed-since-move", "home-unreadable", "subvolume-in-use", "mounts-unreadable",
+                    "subvolumes-unlisted")
+
+# ── The automatic fallback (B1) ────────────────────────────────────────────────────────────────────────────────────
+# Until Rime OS on NixOS has started well once, GRUB counts its starts and, after FALLBACK_TRIES that did not get
+# there, boots the system this machine ran before the move again; `recover` (rime-migrate-recover.service, at that
+# boot) then takes the move back, so the machine keeps updating with nobody doing anything.
+#
+# "Started well" is rime-boot's own flag: `rime-boot mark-good` (rime-boot-good.service, once NixOS reached
+# multi-user.target and the greeter) sets rime_boot_ok=1 in EFI/rime/boot.env on the ESP GRUB was loaded from. That
+# is a GRUB environment block, which GRUB can write on FAT (not on btrfs). The count lives beside it (rime_move):
+#   armed -> tried1 -> tried2 -> fellback   (a start of either system counts: the block runs before the menu)
+#   any of armed/tried1/tried2 with rime_boot_ok=1 -> blessed (final: the block does nothing from then on)
+# Two corrections come from this system's side, at the start that runs it (recover, REFUND and nixos_good_boots):
+#   tried1/tried2 here means the old system was chosen from the menu, so that start is given back (one step down);
+#   fellback with a good start in @nixos's good-boots.json means NixOS started but could not record it (mark-good
+#   could not write the ESP, or did not run): the count is set to blessed and nothing is taken back.
+# A start abandoned at NixOS's LUKS passphrase prompt (the power cut there) is counted like any other NixOS start:
+# nothing runs on a start that never got past the prompt, so nothing can give it back.
+# `start` arms it before its commit point and writes custom.cfg as FALLBACK_BLOCK, rime-boot's include block (inert
+# until rime-nixos.cfg exists), FALLBACK_APPLY_BLOCK: rime-boot replaces its block in place and keeps the rest byte for
+# byte, so the order holds for every later `switch-to-configuration`. A missing or unreadable boot.env, or one that
+# GRUB cannot write, leaves NixOS the default (the behaviour before this existed); no state but `fellback` ever puts
+# the old system back.
+LOADER_GUID = "4a67b082-0a4c-41cf-b6c7-440b29bb8c4f"  # the Boot Loader Interface's vendor GUID (rime-boot.py's)
+BOOT_ENV_REL = ("EFI", "rime", "boot.env")           # rime-boot.py GOOD_ENV_REL
+ENVBLK_HEADER = "# GRUB Environment Block\n"
+ENVBLK_SIZE = 1024
+MOVE_VAR = "rime_move"
+FALLBACK_TRIES = 2
+INCLUDE_BLOCK = (  # rime-boot.py INCLUDE_BLOCK, byte for byte (tests/rime-migrate/test_bridge_d2.py compares them)
+    "### BEGIN rime-boot (written by rime-boot; do not edit inside this block) ###\n"
+    "if [ -f ${prefix}/rime-nixos.cfg ]; then\n"
+    "  source ${prefix}/rime-nixos.cfg\n"
+    "fi\n"
+    "### END rime-boot ###\n"
+)
+FB_BEGIN = "### BEGIN rime-migrate-fallback ###"
+FB_END = "### END rime-migrate-fallback ###"
+FB_APPLY_BEGIN = "### BEGIN rime-migrate-fallback-apply ###"
+FB_APPLY_END = "### END rime-migrate-fallback-apply ###"
+FALLBACK_BLOCK = FB_BEGIN + r"""
+# Rime OS: written by `rime migrate start` (the move to Rime OS on NixOS); do not edit inside this block.
+# Until Rime OS on NixOS has started well once, each start is counted in EFI/rime/boot.env on this ESP; after two
+# that did not get there, the system from before the move is the default again (the block after rime-boot's), and
+# `rime migrate recover` takes the move back at that start.
+set rime_move_back=
+set rime_move_default="${default}"
+set rime_move_esp=
+regexp --set=1:rime_move_esp '^(\([^)]+\))/' "${cmdpath}"
+if [ -z "${rime_move_esp}" ]; then
+  regexp --set=1:rime_move_esp '^(\([^)]+\))/' "${fw_path}"
+fi
+if [ -n "${rime_move_esp}" ]; then
+  if [ -f ${rime_move_esp}/EFI/rime/boot.env ]; then
+    set rime_move=
+    set rime_boot_ok=
+    load_env --file ${rime_move_esp}/EFI/rime/boot.env rime_move rime_boot_ok
+    set rime_move_next=
+    if [ "${rime_move}" = "armed" ]; then
+      set rime_move_next=tried1
+    elif [ "${rime_move}" = "tried1" ]; then
+      set rime_move_next=tried2
+    elif [ "${rime_move}" = "tried2" ]; then
+      set rime_move_next=fellback
+    elif [ "${rime_move}" = "fellback" ]; then
+      set rime_move_back=1
+    fi
+    if [ -n "${rime_move_next}" ]; then
+      if [ "${rime_boot_ok}" = "1" ]; then
+        set rime_move_next=blessed
+      fi
+      set rime_move="${rime_move_next}"
+      if save_env --file ${rime_move_esp}/EFI/rime/boot.env rime_move; then
+        if [ "${rime_move}" = "fellback" ]; then
+          set rime_move_back=1
+        fi
+      fi
+    fi
+  fi
+fi
+""" + FB_END + "\n"
+FALLBACK_APPLY_BLOCK = FB_APPLY_BEGIN + r"""
+# Rime OS: the rime-migrate-fallback block above decided; this puts the old system back as the default.
+if [ "${rime_move_back}" = "1" ]; then
+  if [ -n "${rime_move_default}" ]; then
+    set default="${rime_move_default}"
+  else
+    set default=0
+  fi
+  set timeout_style=menu
+  set timeout=5
+fi
+""" + FB_APPLY_END + "\n"
+
+
+def envblock(values):
+    """A GRUB environment block (grub-editenv's format; rime-boot.py's envblock): header, name=value lines, '#' to
+    1024 bytes."""
+    body = ENVBLK_HEADER + "".join(f"{k}={v}\n" for k, v in values.items())
+    if len(body) > ENVBLK_SIZE:
+        raise Failed("GRUB environment block too large")
+    return (body + "#" * (ENVBLK_SIZE - len(body))).encode()
+
+
+def parse_envblock(data):
+    """{name: value} of a GRUB environment block, or None when DATA is not one (rime-boot.py's parse_envblock)."""
+    if data is None or len(data) != ENVBLK_SIZE or not data.startswith(ENVBLK_HEADER.encode()):
+        return None
+    out = {}
+    for line in data[len(ENVBLK_HEADER):].decode("utf-8", "replace").split("\n"):
+        if line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        out[k] = v
+    return out
+
+
+# ── The boot object's Secure Boot signature (B5) ──────────────────────────────────────────────────────────────
+# Under Secure Boot shim makes GRUB's `linux` refuse a kernel the Rime MOK did not sign, so an unsigned or wrongly signed
+# payload kernel is a machine that cannot start NixOS. start checks it twice and refuses either way: the kernel of the
+# installed toplevel before anything is written to /boot, and every kernel the menu file names after
+# switch-to-configuration, before the start is done (its rollback still takes the boot entry out). The check is
+# Authenticode as shim does it: the PE image hash (sha256) computed here, compared with the digest the signature
+# carries, and the PKCS#7 signature over that digest verified by openssl against the Rime MOK certificate alone.
+MOK_CERT = "/usr/share/rime-os/secureboot/rime-mok.der"
+OID_SPC_INDIRECT = bytes.fromhex("2b060104018237020104")   # 1.3.6.1.4.1.311.2.1.4
+OID_SHA256 = bytes.fromhex("608648016503040201")           # 2.16.840.1.101.3.4.2.1
+
+
+def der_tlv(b, i):
+    """(tag, value start, value end) of the DER element at B[i]."""
+    if i + 2 > len(b):
+        raise ValueError("DER: truncated")
+    tag, n = b[i], b[i + 1]
+    i += 2
+    if n & 0x80:
+        k = n & 0x7F
+        if k == 0 or k > 4 or i + k > len(b):
+            raise ValueError("DER: bad length")
+        n = int.from_bytes(b[i:i + k], "big")
+        i += k
+    if i + n > len(b):
+        raise ValueError("DER: element runs past its container")
+    return tag, i, i + n
+
+
+def der_children(b, start, end):
+    out, i = [], start
+    while i < end:
+        tag, vs, ve = der_tlv(b, i)
+        out.append((tag, i, vs, ve))
+        i = ve
+    return out
+
+
+def authenticode_parts(data):
+    """(sha256 Authenticode image hash, [PKCS#7 SignedData DER, ...]) of the PE image DATA. ValueError when DATA is not
+    a PE image the hash is defined for."""
+    if data[:2] != b"MZ" or len(data) < 0x40:
+        raise ValueError("not a PE image (no MZ header)")
+    pe = struct.unpack_from("<I", data, 0x3C)[0]
+    if data[pe:pe + 4] != b"PE\0\0":
+        raise ValueError("not a PE image (no PE signature)")
+    nsec, optsize = struct.unpack_from("<H", data, pe + 6)[0], struct.unpack_from("<H", data, pe + 20)[0]
+    opt = pe + 24
+    magic = struct.unpack_from("<H", data, opt)[0]
+    if magic not in (0x10B, 0x20B):
+        raise ValueError(f"PE optional header magic {magic:#x}")
+    csum = opt + 64
+    nrva_off = opt + (92 if magic == 0x10B else 108)
+    if struct.unpack_from("<I", data, nrva_off)[0] < 5:
+        raise ValueError("PE image without a certificate table entry")
+    cdir = nrva_off + 4 + 4 * 8
+    cert_off, cert_size = struct.unpack_from("<II", data, cdir)
+    hdr_size = struct.unpack_from("<I", data, opt + 60)[0]
+    h = hashlib.sha256()
+    h.update(data[:csum])
+    h.update(data[csum + 4:cdir])
+    h.update(data[cdir + 8:hdr_size])
+    done = hdr_size
+    secs = []
+    for k in range(nsec):
+        off = opt + optsize + 40 * k
+        size, ptr = struct.unpack_from("<II", data, off + 16)
+        if size:
+            secs.append((ptr, size))
+    for ptr, size in sorted(secs):
+        if ptr + size > len(data):
+            raise ValueError("a PE section runs past the end of the file")
+        h.update(data[ptr:ptr + size])
+        done += size
+    end = cert_off if cert_size else len(data)
+    if cert_size and cert_off + cert_size > len(data):
+        raise ValueError("the certificate table runs past the end of the file")
+    if end > done:
+        h.update(data[done:end])
+    sigs, i = [], cert_off
+    while cert_size and i + 8 <= cert_off + cert_size:
+        length, rev, typ = struct.unpack_from("<IHH", data, i)
+        if length < 8 or i + length > cert_off + cert_size:
+            raise ValueError("a malformed WIN_CERTIFICATE")
+        if typ == 0x0002:
+            sigs.append(data[i + 8:i + length])
+        i += (length + 7) & ~7
+    return h.digest(), sigs
+
+
+def spc_indirect(sig):
+    """(SpcIndirectDataContent as signed (its value bytes, as sbverify hands them to PKCS7_verify), the sha256 image
+    digest it names) of an Authenticode PKCS#7 SignedData."""
+    _, vs, ve = der_tlv(sig, 0)
+    ci = der_children(sig, vs, ve)                 # ContentInfo: OID signedData, [0] SignedData
+    _, sds, sde = der_tlv(sig, ci[1][2])
+    sd = der_children(sig, sds, sde)               # version, digestAlgorithms, contentInfo, ...
+    inner = der_children(sig, sd[2][2], sd[2][3])  # contentType, [0] content
+    if sig[inner[0][2]:inner[0][3]] != OID_SPC_INDIRECT:
+        raise ValueError("the signature's content is not SpcIndirectDataContent")
+    _, idc, _, idce = der_children(sig, inner[1][2], inner[1][3])[0]
+    _, ivs, ive = der_tlv(sig, idc)
+    parts = der_children(sig, ivs, ive)            # data, messageDigest (DigestInfo)
+    di = der_children(sig, parts[1][2], parts[1][3])
+    alg = der_children(sig, di[0][2], di[0][3])
+    if sig[alg[0][2]:alg[0][3]] != OID_SHA256:
+        raise ValueError("the signature's image digest is not sha256")
+    return sig[ivs:ive], sig[di[1][2]:di[1][3]]
+
+
+def verify_secureboot(path, cert=None):
+    """Raise Refused("payload-kernel-signature") unless PATH is a PE image signed (Authenticode) by the Rime MOK and
+    its image hash matches the signature. Returns what it verified."""
+    cert = cert or MOK_CERT
+    shown_path = shown(path)
+    try:
+        with open(cert, "rb") as f:
+            der = f.read()
+    except OSError as e:
+        raise Refused("payload-kernel-signature", f"the Rime MOK certificate {cert} cannot be read ({e}): the payload "
+                      "kernel's Secure Boot signature cannot be checked")
+    b64 = base64.b64encode(der).decode()
+    pem = ("-----BEGIN CERTIFICATE-----\n" + "\n".join(b64[i:i + 64] for i in range(0, len(b64), 64))
+           + "\n-----END CERTIFICATE-----\n")
+    try:
+        with open(path, "rb") as f:
+            digest, sigs = authenticode_parts(f.read())
+    except (OSError, ValueError, struct.error) as e:
+        raise Refused("payload-kernel-signature", f"{shown_path}: {e}")
+    if not sigs:
+        raise Refused("payload-kernel-signature", f"{shown_path} carries no Secure Boot signature: under Secure Boot it "
+                      "would not start")
+    why = []
+    work = tempfile.mkdtemp(prefix="rime-sbverify-")
+    try:
+        ca = os.path.join(work, "mok.pem")
+        with open(ca, "w") as f:
+            f.write(pem)
+        for k, sig in enumerate(sigs):
+            try:
+                content, signed = spc_indirect(sig)
+            except (ValueError, IndexError) as e:
+                why.append(f"signature {k}: {e}")
+                continue
+            if signed != digest:
+                why.append(f"signature {k}: it signs another image (sha256 {signed.hex()[:16]}..., this image "
+                           f"{digest.hex()[:16]}...)")
+                continue
+            sp, cp = os.path.join(work, f"sig{k}.der"), os.path.join(work, f"idc{k}.bin")
+            with open(sp, "wb") as f:
+                f.write(sig)
+            with open(cp, "wb") as f:
+                f.write(content)
+            r = run(["openssl", "smime", "-verify", "-inform", "DER", "-in", sp, "-content", cp, "-binary",
+                     "-CAfile", ca, "-partial_chain", "-no_check_time", "-purpose", "any", "-out", os.devnull],
+                    check=False)
+            if r.returncode == 0:
+                return {"path": path, "sha256": digest.hex(), "signature": k}
+            why.append(f"signature {k}: not by the Rime MOK ({(r.stderr or r.stdout).strip().splitlines()[-1:]})")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    raise Refused("payload-kernel-signature", f"{shown_path} is not signed by the Rime MOK: " + "; ".join(why))
+
+
+def in_root(root, path):
+    """PATH inside ROOT with every symbolic link resolved there (an absolute target is ROOT's, not this system's)."""
+    parts, cur, hops = [p for p in path.split("/") if p], "/", 0
+    while parts:
+        p = parts.pop(0)
+        if p == "..":
+            cur = os.path.dirname(cur.rstrip("/")) or "/"
+            continue
+        if p == ".":
+            continue
+        nxt = os.path.join(cur, p)
+        full = os.path.join(root, nxt.lstrip("/"))
+        if os.path.islink(full):
+            hops += 1
+            if hops > 40:
+                raise Failed(f"{path}: too many symbolic links in {root}")
+            target = os.readlink(full)
+            parts = [x for x in target.split("/") if x] + parts
+            if target.startswith("/"):
+                cur = "/"
+            continue
+        cur = nxt
+    return os.path.join(root, cur.lstrip("/"))
+
+
+def menu_kernels(bdir):
+    """Every kernel the menu file rime-boot wrote names (`linux` lines), as files under BDIR/rime/nixos."""
+    text = read(os.path.join(bdir, "grub2/rime-nixos.cfg"), "")
+    out = []
+    for path in re.findall(r"^\s*linux\s+(\S+)", text, re.M):
+        name = os.path.basename(path)
+        if not path.endswith("/rime/nixos/" + name):
+            raise Refused("payload-kernel-signature", f"the menu file starts a kernel outside rime/nixos: {path}")
+        out.append(os.path.join(bdir, "rime/nixos", name))
+    if not out:
+        raise Refused("payload-kernel-signature", "the menu file names no kernel")
+    return out
+
+
+def loader_partuuid():
+    """LoaderDevicePartUUID (lower case), the partition GRUB was started from, or None when the loader did not set
+    it."""
+    try:
+        with open(os.path.join(EFIVARS, f"LoaderDevicePartUUID-{LOADER_GUID}"), "rb") as f:
+            raw = f.read()
+    except OSError:
+        return None
+    uuid = raw[4:].decode("utf-16-le", "replace").rstrip("\0").strip().lower()
+    return uuid if re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", uuid) else None
+
+
+def loader_esp():
+    """The ESP GRUB was started from (LoaderDevicePartUUID, which Fedora's GRUB sets; the same partition as GRUB's
+    $cmdpath/$fw_path), as an lsblk device, or None when the loader did not say or no ESP has that PARTUUID."""
+    uuid = loader_partuuid()
+    if uuid is None:
+        return None
+    for d in machine_esps(lsblk()):   # never an ESP inside an attached image file, whatever its PARTUUID
+        if d.get("partuuid") == uuid:
+            return d
+    return None
+
+
+# A read-only mount of the ESP fails while another mount holds it read-write ("would change RO state"), and a
+# read-only read was all this did: at boot recover read nothing at four starts in KVM guests (2026-12-15, with no
+# mount of the ESP in lsblk at the time; bootloader-update.service mounts the ESP at boot, and rime-secureboot-key
+# met the same error beside it), and a machine with two ESPs has Rime's mounted read-write at /boot/efi for good
+# (installer/rime-install), where it could never have read at all. So: an ESP already mounted is read where it is;
+# one held read-write out of sight is mounted read-write too (the same superblock; only read); tries again for a while.
+ESP_MOUNT_TRIES, ESP_MOUNT_WAIT = 10, 1.0
+
+
+def boot_env_read(dev):
+    """{name: value} of DEV's EFI/rime/boot.env, read where DEV is already mounted, else through a read-only mount,
+    else through a read-write one (see above); None when there is none, it is not a GRUB environment block, or the
+    ESP could not be mounted in ESP_MOUNT_TRIES tries."""
+    held = [p for p in (dev.get("mountpoints") or []) if p and os.path.isdir(p)]
+    m = Mounts()
+    try:
+        p = held[0] if held else None
+        for i in range(0 if p else ESP_MOUNT_TRIES):
+            p = m.ro(dev["name"], "vfat")
+            if p:
+                break
+            why = m.error
+            p = m.mount(dev["name"], "vfat", "rw,nodev,nosuid,noexec")
+            print(f"boot.env: {dev['name']} could not be mounted read-only ({why}); read-write: "
+                  + ("mounted, only read" if p else f"also not ({m.error})"), flush=True)
+            if p:
+                break
+            if i + 1 < ESP_MOUNT_TRIES:
+                time.sleep(ESP_MOUNT_WAIT)
+        if not p:
+            return None
+        q = find_ci(p, "/".join(BOOT_ENV_REL))
+        if not q:
+            return None
+        with open(q, "rb") as f:
+            return parse_envblock(f.read())
+    finally:
+        m.close()
+
+
+def boot_env_set(dev, values):
+    """Set VALUES in DEV's EFI/rime/boot.env, keeping its other names: an existing block is rewritten in place (as
+    GRUB's save_env does, so GRUB and rime-boot keep finding the same 1024 bytes), a missing or damaged one is made
+    whole; fsynced and read back. Never writes an ESP that holds Windows Boot Manager. Returns the block's values."""
+    where = os.path.join(RUN_DIR, "esp")
+    os.makedirs(where, exist_ok=True)
+    run(["mount", "-t", "vfat", "-o", "rw,nodev,nosuid,noexec", dev["name"], where])
+    try:
+        if find_ci(where, "EFI/Microsoft/Boot/bootmgfw.efi"):
+            raise Failed(f"{dev['name']} holds Windows Boot Manager: Rime never writes Windows' ESP, so the automatic "
+                         "fallback cannot be armed")
+        d = os.path.join(where, *BOOT_ENV_REL[:-1])
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, BOOT_ENV_REL[-1])
+        try:
+            with open(path, "rb") as f:
+                old = parse_envblock(f.read())
+        except FileNotFoundError:
+            old = None
+        new_values = {**(old or {}), **values}
+        new = envblock(new_values)
+        if old is not None:
+            with open(path, "r+b") as f:
+                f.write(new)
+                f.flush()
+                os.fsync(f.fileno())
+        else:
+            with open(path + ".tmp", "wb") as f:
+                f.write(new)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(path + ".tmp", path)
+        dfd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+        with open(path, "rb") as f:
+            if f.read() != new:
+                raise Failed(f"{dev['name']} EFI/rime/boot.env: read back, it is not what was written")
+        return new_values
+    finally:
+        run(["umount", where], check=False)
+
+
+def block_spans(text, begin, end):
+    """[(start, end)] of every whole-line block from a BEGIN line through its END line in TEXT. A BEGIN with no END,
+    an END with no BEGIN or a nested marker raises Refused: nothing is taken out of a file that cannot be read
+    exactly."""
+    spans, pos, cur = [], 0, None
+    for ln in text.splitlines(keepends=True):
+        bare = ln.rstrip("\n")
+        if bare == begin:
+            if cur is not None:
+                raise Refused("fallback-block-unclear", f"custom.cfg: two {begin!r} lines with no END between them")
+            cur = pos
+        elif bare == end:
+            if cur is None:
+                raise Refused("fallback-block-unclear", f"custom.cfg: {end!r} with no BEGIN")
+            spans.append((cur, pos + len(ln)))
+            cur = None
+        pos += len(ln)
+    if cur is not None:
+        raise Refused("fallback-block-unclear", f"custom.cfg: {begin!r} with no END")
+    return spans
+
+
+def without_fallback_blocks(text):
+    """TEXT without the fallback's two blocks (everything else byte for byte)."""
+    spans = sorted(block_spans(text, FB_BEGIN, FB_END) + block_spans(text, FB_APPLY_BEGIN, FB_APPLY_END))
+    out, last = [], 0
+    for a, b in spans:
+        out.append(text[last:a])
+        last = b
+    out.append(text[last:])
+    return "".join(out)
+
+
+def custom_with_fallback(old):
+    """custom.cfg for start, before its commit point: the old file (any earlier fallback blocks out) then the
+    fallback block, rime-boot's include block and the apply block. Refused when it already has a rime-boot block."""
+    base = without_fallback_blocks(old or "")
+    if hook_block_span(base) is not None:
+        raise Refused("boot-hook-present", "custom.cfg already has a rime-boot block: a NixOS entry is already there")
+    sep = "" if base == "" or base.endswith("\n") else "\n"
+    return base + sep + FALLBACK_BLOCK + INCLUDE_BLOCK + FALLBACK_APPLY_BLOCK
+
+
+def fallback_state():
+    """rime_move in the boot loader's ESP's boot.env ("fellback" = GRUB put the old system back), or None when it
+    cannot be read."""
+    dev = loader_esp()
+    if dev is None:
+        return None
+    values = boot_env_read(dev)
+    return (values or {}).get(MOVE_VAR)
+
+
+def set_fallback_state(value):
+    """Set rime_move in the boot loader's ESP's boot.env (boot_env_set); raises Failed when that ESP is unknown."""
+    dev = loader_esp()
+    if dev is None:
+        raise Failed("the boot loader did not say which ESP it started from (no LoaderDevicePartUUID)")
+    boot_env_set(dev, {MOVE_VAR: value})
+
+
+# GRUB's block counts every start before its menu, whichever entry is then chosen. NixOS is the default, so this
+# system runs while the count is still going only when someone chose it from the menu: that start was counted as a
+# NixOS start that failed, and recover gives it back (one step down). A start whose count GRUB could not write is
+# given back all the same; the fallback then needs one more failed NixOS start, never one fewer.
+REFUND = {"tried1": "armed", "tried2": "tried1"}
+
+
+def refund_start(state):
+    back = REFUND[state]
+    set_fallback_state(back)
+    print(f"recover: this system was chosen from the boot menu while Rime OS on NixOS had not started well yet; GRUB "
+          f"counted the start as a NixOS start ({state}), so the count goes back to {back}", flush=True)
+    return EXIT_OK
+
+
+def nixos_good_boots():
+    """The boots NixOS recorded in @nixos's good-boots.json (rime-migrate-good-boot.service: each start that reached
+    multi-user.target), read through a read-only mount of the btrfs top level. [] when there are none or the file
+    cannot be read: only a readable record of a good start counts as one. [] as well until a person has logged in
+    there (first-login.json, H3): a NixOS that reaches multi-user.target with a greeter nobody can get past is not a
+    good start, and blessing it here would leave the machine on it with no fallback left."""
+    facts = undo_facts()
+    if facts.get("mode") != "live":
+        return []
+    root = facts["root"]
+    dev = root["luks"]["mapper"] if root.get("luks") else root["device"]
+    top = os.path.join(RUN_DIR, "top")
+    os.makedirs(top, exist_ok=True)
+    mount("-o", "ro,subvolid=5", dev, top)
+    try:
+        nb = os.path.join(top, "@nixos", "var/lib/rime/nixos-bridge")
+        if not os.path.isfile(os.path.join(nb, "first-login.json")):
+            return []
+        with open(os.path.join(nb, "good-boots.json")) as f:
+            boots = json.load(f).get("boots")
+        return boots if isinstance(boots, list) else []
+    except (OSError, ValueError, AttributeError):
+        return []
+    finally:
+        run(["umount", top], check=False)
+
+
+def write_record(rec):
+    """Write STATE/state.json atomically and durably: a power cut mid-save leaves the old record or the new one, never
+    half of one (an unreadable record is refused by every verb, recover included, and strands the machine), and a
+    saved step is on disk before the work it names begins (measured in a KVM guest, 2026-12-14: start's in-place
+    writes left the record two steps behind the step the power took)."""
+    p = os.path.join(STATE, "state.json")
+    with open(p + ".tmp", "w") as f:
+        json.dump(rec, f, indent=1, sort_keys=True)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(p + ".tmp", p)
+    dfd = os.open(STATE, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
 
 
 def undo_record_refusal(rec):
@@ -2449,8 +3791,10 @@ def undo_boot_hook(bdir):
     p = os.path.join(bdir, "grub2/custom.cfg")
     old = read_whole(p)
     span = hook_block_span(old) if old is not None else None
-    if span:
-        new = old[:span[0]] + old[span[1]:]
+    fb = old is not None and without_fallback_blocks(old) != old
+    if span or fb:
+        new = old[:span[0]] + old[span[1]:] if span else old
+        new = without_fallback_blocks(new)
         for path, text in ((p + ".pre-undo", old), (p + ".rime-undo", new)):
             with open(path, "w") as f:
                 f.write(text)
@@ -2460,7 +3804,7 @@ def undo_boot_hook(bdir):
         if read_whole(p) != new:
             raise Failed(f"{p}: read back, it is not the old file without the rime-boot block "
                          f"(the old file is {p}.pre-undo)")
-        removed.append("custom.cfg rime-boot block")
+        removed.append("custom.cfg rime-boot block" + (" and the fallback blocks" if fb else ""))
     menu = os.path.join(bdir, "grub2/rime-nixos.cfg")
     if os.path.lexists(menu):
         os.unlink(menu)
@@ -2517,6 +3861,8 @@ def cmd_undo(a):
     why = undo_record_refusal(rec)
     if why:
         raise Refused(*why)
+    fallback = getattr(a, "fallback", False)  # recover, at the boot GRUB's fallback started (B1)
+    back = getattr(a, "back", False)          # `rime migrate back`, or recover over NixOS's back request (H3)
     facts = undo_facts()
     if facts.get("mode") != "live":
         raise Refused("not-live", "undo runs on the booted bootc system only")
@@ -2542,14 +3888,28 @@ def cmd_undo(a):
             refusals.append(("nixos-used", f"NixOS reached multi-user.target {len(boots)} time(s) since the move "
                              f"({nb}/good-boots.json): its home may hold work the old one does not have"))
         done = datetime.datetime.fromisoformat(rec["done"]).timestamp()
-        print("reading @home for anything written after the move (one stat per name; minutes for millions)", flush=True)
-        try:
-            changed = newest_change(os.path.join(top, "@home"), done)
-            if changed:
-                refusals.append(("home-changed-since-move", f"{shown(changed)} changed after the move finished "
-                                 f"({rec['done']}): something wrote NixOS's home; undo would delete it"))
-        except Unreadable as e:
-            refusals.append(("home-unreadable", f"{e}: @home was not read whole, so undo cannot say nothing wrote it"))
+        if fallback or back:
+            # At boot (recover) and for the way back nothing is walked (M5: a home of millions of names would hold the
+            # boot for minutes): a person logged in on NixOS is what can have written @home, and either way these keep
+            # the subvolumes rather than delete them. first-login.json is a login at the greeter; any-login.json is a
+            # login by any means (a text console, ssh), which NixOS records before its start may have been counted.
+            for marker in NIXOS_LOGIN_MARKERS:
+                login = os.path.join(nb, marker)
+                if os.path.lexists(login):
+                    refusals.append(("home-changed-since-move", f"someone logged in on Rime OS on NixOS ({login}): "
+                                     "its home may hold work the old one does not have"))
+                    break
+        else:
+            print("reading @home for anything written after the move (one stat per name; minutes for millions)",
+                  flush=True)
+            try:
+                changed = newest_change(os.path.join(top, "@home"), done)
+                if changed:
+                    refusals.append(("home-changed-since-move", f"{shown(changed)} changed after the move finished "
+                                     f"({rec['done']}): something wrote NixOS's home; undo would delete it"))
+            except Unreadable as e:
+                refusals.append(("home-unreadable", f"{e}: @home was not read whole, so undo cannot say nothing "
+                                 "wrote it"))
         try:
             busy = mounted_subvols({root["device"], dev, os.path.realpath(dev)}, UNDO_SUBVOLS)
             if busy:
@@ -2568,6 +3928,26 @@ def cmd_undo(a):
                 hook_block_span(read_whole(os.path.join(bdir, "grub2/custom.cfg")) or "")
             except Refused as e:
                 refusals.append((e.name, str(e)))
+        kept, kept_why = [], []
+        if back:
+            # The way back keeps every subvolume, whatever NixOS wrote in them: nothing is deleted on the person's
+            # request to go back; `rime migrate cleanup` deletes them later, when they say so.
+            kept_why = [(n, t) for n, t in refusals if n in KEEP_ON_FALLBACK] or [
+                ("back", "the way back keeps them: `sudo rime migrate cleanup` deletes them once nothing in them is "
+                 "needed")]
+            refusals = [(n, t) for n, t in refusals if n not in KEEP_ON_FALLBACK]
+            kept = targets if targets is not None else [s for s in UNDO_SUBVOLS if "/" not in s]
+            targets = []
+        elif fallback:
+            # Rime OS on NixOS did not start well twice and the boot loader put this system back. Undo's data
+            # refusals protect what NixOS may have written; here they decide only whether its subvolumes are deleted:
+            # the move is taken back either way (the old system is what runs, so it must update), and anything NixOS
+            # wrote stays where it is.
+            kept_why = [(n, t) for n, t in refusals if n in KEEP_ON_FALLBACK]
+            if kept_why:
+                refusals = [(n, t) for n, t in refusals if n not in KEEP_ON_FALLBACK]
+                kept = targets if targets is not None else [s for s in UNDO_SUBVOLS if "/" not in s]
+                targets = []
         if refusals:
             for name, text in refusals:
                 print(f"REFUSED [{name}] {text}")
@@ -2578,7 +3958,11 @@ def cmd_undo(a):
         print(f"undo of the move finished {rec['done']}:")
         print(f"  boot: the NixOS entry out of {bdir}/grub2 (custom.cfg's rime-boot block, rime-nixos.cfg) and "
               f"{bdir}/rime/nixos; the ostree entries and custom.cfg's other blocks stay")
-        print("  delete: " + (", ".join(targets) or "nothing (already gone)"))
+        if kept:
+            print("  keep: " + ", ".join(kept) + " (in the btrfs top level; delete them with `btrfs subvolume "
+                  "delete` once nothing in them is needed): " + "; ".join(f"[{n}] {t}" for n, t in kept_why))
+        else:
+            print("  delete: " + (", ".join(targets) or "nothing (already gone)"))
         label_text = "unchanged" if label_back is None else f"{ROOT_LABEL} -> {label_back or '(none)'}"
         print(f"  label: {label_text}")
         print(f"  old side: unmask {', '.join(rec.get('masked', [])) or 'nothing'}; start its update timers")
@@ -2588,19 +3972,7 @@ def cmd_undo(a):
             return EXIT_OK
 
         def save():
-            # atomic: a power cut mid-save must leave the old record or the new one, never half of one (an
-            # unreadable record is refused, and the undo could not be continued)
-            p = os.path.join(STATE, "state.json")
-            with open(p + ".tmp", "w") as f:
-                json.dump(rec, f, indent=1, sort_keys=True)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(p + ".tmp", p)
-            dfd = os.open(STATE, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(dfd)
-            finally:
-                os.close(dfd)
+            write_record(rec)   # atomic: an undo the power took must be able to continue
 
         def step(s):
             rec["steps"].append(s)
@@ -2609,6 +3981,12 @@ def cmd_undo(a):
 
         rec.setdefault("steps", [])
         rec.setdefault("undo_started", datetime.datetime.now(datetime.timezone.utc).isoformat())
+        if fallback:
+            rec["fallback"] = "fellback"
+        if back:
+            rec["back"] = rec.get("back") or datetime.datetime.now(datetime.timezone.utc).isoformat()
+        if kept:
+            rec["fallback_kept"] = {"subvolumes": kept, "why": [[n, t] for n, t in kept_why]}
         # The record keeps `done` until the very end: an undo that stops half way still reads as moved (every bootc
         # verb refused) and `undo` continues it; each step below is idempotent.
         step("undo")
@@ -2616,11 +3994,14 @@ def cmd_undo(a):
             rec["undo_boot"] = undo_boot_hook(bdir)
             save()
             for p in targets:
-                run(["btrfs", "subvolume", "delete", os.path.join(top, p)])
+                # committed before the record says so: a delete still in btrfs's open transaction is lost to a
+                # power cut while the fsynced record survives it (measured in a KVM guest, 2026-12-15)
+                run(["btrfs", "subvolume", "delete", "--commit-after", os.path.join(top, p)])
             rec["undo_deleted"] = targets
             save()
             if label_back is not None:
                 run(["btrfs", "filesystem", "label", top, label_back])
+                run(["btrfs", "filesystem", "sync", top])
             left = len(rec.get("old_side_left", []))
             unmask_old_side(rec, start_timers=False)
             if len(rec["old_side_left"]) > left:
@@ -2637,18 +4018,264 @@ def cmd_undo(a):
         rec["undone"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
         rec["done_before_undo"] = rec["done"]
         rec["done"] = None
-        rec["failed"] = UNDONE
+        rec["failed"] = BACK_KEPT if back else FELL_BACK_KEPT if kept else UNDONE
         step("rolled back")
+        req = back_request_path()
+        if os.path.lexists(req):
+            os.unlink(req)   # answered: a later start of this system must not take anything back again
         # The timers start only now: one that fires at once (rime-update-check's OnBootSec passed long ago) must read
-        # a record that no longer says moved, or its check is refused and the unit left failed.
-        bad = start_old_timers(rec)
+        # a record that no longer says moved, or its check is refused and the unit left failed. From recover
+        # (rime-migrate-recover.service, ordered before rime-update-check.timer) the start is queued, never waited for.
+        bad = start_old_timers(rec, block=not getattr(a, "from_recover", False))
         if bad:
             save()
             print(f"{PROG}: undone, but {', '.join(bad)} did not start: run `sudo systemctl start {' '.join(bad)}` "
                   "(they are enabled, so the next boot starts them too)", file=sys.stderr)
             return EXIT_FAILED
-        print("undone: the old system is as it was before the move; `rime update` works again. The disk space comes "
-              "back over the next minutes (btrfs frees deleted subvolumes in the background)")
+        if back:
+            print("taken back: this system is as it was before the move and `rime update` works again. Everything "
+                  f"written on Rime OS on NixOS is still there: {', '.join(kept)} in the btrfs top level (your files "
+                  "from there: `sudo mount -o subvol=@home <the root device> /mnt`, then /mnt/<your name>). "
+                  "`sudo rime migrate cleanup` deletes them once nothing in them is needed")
+        elif kept:
+            print("taken back: the old system is as it was before the move and `rime update` works again; "
+                  f"{', '.join(kept)} stay in the btrfs top level with whatever NixOS wrote in them")
+        else:
+            print("undone: the old system is as it was before the move; `rime update` works again. The disk space "
+                  "comes back over the next minutes (btrfs frees deleted subvolumes in the background)")
+        return EXIT_OK
+    finally:
+        run(["umount", top], check=False)
+
+
+def cmd_cleanup(a):
+    """M4: delete the subvolumes a move left after it was taken back (the fallback and `rime migrate back` keep them,
+    and a rollback the kernel refused a delete in leaves them), so a later move is not refused `already-started` for
+    good. Only when no move is in progress or done; a plan without --yes. Every delete is checked: the record says
+    cleaned only when they are all gone."""
+    _lock = start_lock()
+    rec = start_record()
+    if rec is not None:
+        if "unreadable" in rec:
+            raise Refused("start-record-unreadable", f"{os.path.join(STATE, 'state.json')} cannot be read "
+                          f"({rec['unreadable']}); nothing was changed")
+        why = record_refusal(rec)
+        if why is not None:
+            raise Refused("move-not-taken-back", f"{why[1]}: cleanup deletes only what a move that was taken back "
+                          "left behind")
+    facts = undo_facts()
+    if facts.get("mode") != "live":
+        raise Refused("not-live", "cleanup runs on the booted bootc system only")
+    root = facts["root"]
+    dev = root["luks"]["mapper"] if root.get("luks") else root["device"]
+    top = os.path.join(RUN_DIR, "top")
+    os.makedirs(top, exist_ok=True)
+    mount("-o", "subvolid=5" if a.yes else "ro,subvolid=5", dev, top)
+    try:
+        targets = undo_targets(top)
+        if targets is None:
+            raise Refused("subvolumes-unlisted", f"`btrfs subvolume list {top}` failed; nothing was changed")
+        if not targets:
+            print("cleanup: no subvolume of a move is left; nothing to do")
+            return EXIT_OK
+        busy = mounted_subvols({root["device"], dev, os.path.realpath(dev)}, UNDO_SUBVOLS)
+        if busy:
+            raise Refused("subvolume-in-use", "mounted: " + ", ".join(f"{n} at {shown(m)}" for n, m in busy))
+        print("cleanup: these subvolumes of a move that was taken back are still in the btrfs top level:")
+        for t in targets:
+            print(f"  {t}")
+        nb = os.path.join(top, "@nixos", "var/lib/rime/nixos-bridge")
+        if any(os.path.lexists(os.path.join(nb, m)) for m in NIXOS_LOGIN_MARKERS):
+            print("  someone logged in on Rime OS on NixOS: @home may hold files this system's home does not have. "
+                  f"Look first: sudo mount -o ro,subvol=@home {dev} /mnt")
+        if not a.yes:
+            print("nothing was changed; run again with --yes to delete them")
+            return EXIT_OK
+        for t in targets:
+            # each delete checked by what is left, below: one the kernel refuses does not stop the others
+            run(["btrfs", "subvolume", "delete", "--commit-after", os.path.join(top, t)], check=False)
+        left = [t for t in targets if os.path.lexists(os.path.join(top, t))]
+        if left:
+            raise Failed("still there after the delete: " + ", ".join(left))
+        if rec is not None:
+            rec["cleaned"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            rec["cleaned_subvolumes"] = targets
+            write_record(rec)
+        print("cleanup: deleted; the disk space comes back over the next minutes, and a move can start again")
+        return EXIT_OK
+    finally:
+        run(["umount", top], check=False)
+
+
+RECOVERED = "stopped without finishing (power lost or killed); rolled back by `rime migrate recover`"
+COMPLETED = object()   # recover_unfinished completed a record cut past its commit point (M3)
+
+
+def menu_gone():
+    """True when the boot loader's NixOS menu file is not there (`rime migrate back` renamed it away)."""
+    facts = undo_facts()
+    if facts.get("mode") != "live" or not facts["boot"].get("mounted"):
+        return False
+    if facts["boot"]["kind"] != "top-level-dir":
+        return not os.path.lexists("/boot/grub2/rime-nixos.cfg")
+    root = facts["root"]
+    dev = root["luks"]["mapper"] if root.get("luks") else root["device"]
+    top = os.path.join(RUN_DIR, "top")
+    os.makedirs(top, exist_ok=True)
+    mount("-o", "ro,subvolid=5", dev, top)
+    try:
+        return not os.path.lexists(os.path.join(top, "boot/grub2/rime-nixos.cfg"))
+    finally:
+        run(["umount", top], check=False)
+
+
+def cmd_recover(a):
+    rec = start_record()
+    if rec is None:
+        print("recover: no start record; nothing to recover")
+        return EXIT_OK
+    if "unreadable" in rec:
+        raise Refused("start-record-unreadable", f"{os.path.join(STATE, 'state.json')} cannot be read "
+                      f"({rec['unreadable']}); nothing was changed")
+    steps = rec.get("steps") if isinstance(rec.get("steps"), list) else []
+    if "failed" in rec and steps and steps[-1] == "rolled back":
+        print("recover: the last start rolled itself back; nothing to recover")
+        return EXIT_OK
+    # GRUB's fallback (B1): only a start that armed it is asked, and only `fellback` (two starts of NixOS that never
+    # got to rime-boot mark-good, then GRUB put this system back) takes anything back.
+    fstate = fallback_state() if rec.get("fallback") is not None else None
+    fell = fstate == "fellback"
+    if rec.get("done") is not None:
+        if rec.get("fallback") is not None and fstate is None:
+            # Never "nothing to recover" on a count it could not read: that is a fallback start whose take-back, or a
+            # start picked from the menu whose give-back, silently did not happen
+            raise Failed("the automatic fallback is armed, but its count (EFI/rime/boot.env on the ESP the boot loader "
+                         "started from) cannot be read; nothing was changed, and rime-migrate-recover.service tries "
+                         "again at the next start")
+        if os.path.lexists(back_request_path()):
+            # H3: `rime migrate back` on NixOS asked for this, and took the NixOS menu out (its commit). Before the
+            # count: this start was not a pick from the menu, it is the only system GRUB offers.
+            if menu_gone():
+                print("recover: Rime OS on NixOS asked to go back (`rime migrate back`); taking the move back and "
+                      "keeping everything written there", flush=True)
+                return cmd_undo(argparse.Namespace(yes=True, back=True, from_recover=True))
+            print("recover: a request to go back is here, but the NixOS menu is still in the boot loader (the way "
+                  "back stopped before its commit): nothing is taken back; run `rime migrate back` again on NixOS, "
+                  "or `sudo rime migrate back --yes` here", flush=True)
+        if fstate in REFUND:
+            return refund_start(fstate)
+        if not fell:
+            print("recover: the last start finished; nothing to recover")
+            return EXIT_OK
+        boots = nixos_good_boots()
+        if boots:
+            try:
+                set_fallback_state("blessed")
+            except (Failed, OSError) as e:
+                print(f"recover: NixOS reached multi-user.target {len(boots)} time(s), but the boot loader's count could "
+                      f"not be set to blessed ({e}): taking the move back as a fallback does", flush=True)
+            else:
+                print(f"recover: Rime OS on NixOS started well {len(boots)} time(s) since the move (its good-boots.json) "
+                      "but could not record it for the boot loader, which therefore started this system again. Nothing "
+                      "is taken back: the boot loader's count now says blessed, and the next start is Rime OS on NixOS",
+                      flush=True)
+                return EXIT_OK
+        print(f"recover: Rime OS on NixOS did not start well in {FALLBACK_TRIES} starts, so the boot loader started "
+              "this system again; taking the move back (`rime migrate undo`)", flush=True)
+        return cmd_undo(argparse.Namespace(yes=True, fallback=True, from_recover=True))
+    lock = start_lock()  # a start that is RUNNING holds it: never roll back under a live start
+    try:
+        r = recover_unfinished(rec, steps, fell)
+    finally:
+        lock.close()
+    if r is COMPLETED:
+        return cmd_recover(a)   # now a finished move: the count (a pick from the menu is given back) as for any
+    return r
+
+
+def recover_unfinished(rec, steps, fell=False):
+    facts = undo_facts()
+    if facts.get("mode") != "live":
+        raise Refused("not-live", "recover runs on the booted bootc system only")
+    root = facts["root"]
+    dev = root["luks"]["mapper"] if root.get("luks") else root["device"]
+    top = os.path.join(RUN_DIR, "top")
+    os.makedirs(top, exist_ok=True)
+    mount("-o", "subvolid=5", dev, top)
+    try:
+        bdir = os.path.join(top, "boot") if facts["boot"]["kind"] == "top-level-dir" else "/boot"
+        if not facts["boot"].get("mounted"):
+            raise Refused("boot-unmounted", "/boot is not mounted: recover cannot tell whether the start wrote its "
+                          "boot entry; nothing was changed")
+        custom = read_whole(os.path.join(bdir, "grub2/custom.cfg"))
+        block = hook_block_span(custom or "")
+        # The commit point is the menu file. A start that armed the fallback writes rime-boot's include block itself
+        # before it (inert without the menu file); an older start's block came with the menu file, so it counts.
+        committed = os.path.lexists(os.path.join(bdir, "grub2/rime-nixos.cfg")) or (block and "fallback" not in rec)
+        if committed and fell:
+            print("recover: the start wrote the NixOS boot entry, but Rime OS on NixOS did not start well in "
+                  f"{FALLBACK_TRIES} starts and the boot loader started this system again: rolling the start back",
+                  flush=True)
+            rec["fallback"] = "fellback"
+        elif committed:
+            # M3: past the commit point the move stands. The record is completed here (the checks after the commit
+            # point did not run, and it says so), so this start is a pick from the menu like any other, refunded
+            # below, and NixOS's own first good boot has nothing left to complete. Never a unit failed at every start.
+            rec["done"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            rec["completed_after_cut"] = ("the start stopped past its commit point (last step "
+                                          f"{steps[-1] if steps else 'none'!r}); completed by recover on the old "
+                                          "system. The fsck gate and the containment check after the commit point "
+                                          "did not run")
+            rec.setdefault("steps", []).append("done")
+            write_record(rec)
+            print("recover: the start wrote the NixOS boot entry before it stopped, so the move stands: its record "
+                  "is completed; the next start is Rime OS on NixOS", flush=True)
+            return COMPLETED
+        busy = mounted_subvols({root["device"], dev, os.path.realpath(dev)}, UNDO_SUBVOLS)
+        if busy:
+            raise Refused("subvolume-in-use", "mounted: " + ", ".join(f"{n} at {shown(m)}" for n, m in busy))
+        targets = undo_targets(top)
+        if targets is None:
+            raise Refused("subvolumes-unlisted", f"`btrfs subvolume list {top}` failed; nothing was changed")
+        label_back = (rec["relabelled_from"] or "") if ("relabelled_from" in rec
+                                                         and root.get("label") == ROOT_LABEL) else None
+
+        def save():
+            write_record(rec)
+
+        def step(s):
+            rec.setdefault("steps", []).append(s)
+            save()
+            print(f"== {s}", flush=True)
+
+        print(f"recover: the start of {rec.get('started', 'unknown')} stopped at step "
+              f"{steps[-1] if steps else 'none'!r} before its boot entry; removing what it made: "
+              + (", ".join(targets) or "no subvolumes"), flush=True)
+        rec.setdefault("recover_started", datetime.datetime.now(datetime.timezone.utc).isoformat())
+        # Each step is idempotent: a recover the power also took runs again at the next boot and continues.
+        step("recover")
+        rec["recover_boot"] = undo_boot_hook(bdir)
+        save()
+        for p in targets:
+            run(["btrfs", "subvolume", "delete", "--commit-after", os.path.join(top, p)])   # as in cmd_undo
+        rec["recover_deleted"] = targets
+        save()
+        if label_back is not None:
+            run(["btrfs", "filesystem", "label", top, label_back])
+            run(["btrfs", "filesystem", "sync", top])
+        left = len(rec.get("old_side_left", []))
+        unmask_old_side(rec, start_timers=False)
+        if len(rec["old_side_left"]) > left:
+            save()
+            raise Failed("the old side's units were not all restored: " + "; ".join(rec["old_side_left"][left:]))
+        rec["failed"] = RECOVERED
+        step("rolled back")
+        bad = start_old_timers(rec, block=False)
+        if bad:
+            save()
+            print(f"{PROG}: recovered, but {', '.join(bad)} did not start (the next boot starts them)",
+                  file=sys.stderr)
+        print("recover: the old system is as it was before the start; `rime update` works again")
         return EXIT_OK
     finally:
         run(["umount", top], check=False)
@@ -2676,6 +4303,14 @@ def main(argv=None):
     u = sub.add_parser("undo")
     u.add_argument("--yes", action="store_true")
     u.set_defaults(disk=[], backup=None, payload=None)
+    v = sub.add_parser("recover")
+    v.set_defaults(disk=[], backup=None, payload=None)
+    bk = sub.add_parser("back")
+    bk.add_argument("--yes", action="store_true")
+    bk.set_defaults(disk=[], backup=None, payload=None, back=True)
+    cl = sub.add_parser("cleanup")
+    cl.add_argument("--yes", action="store_true")
+    cl.set_defaults(disk=[], backup=None, payload=None)
     a = ap.parse_args(argv)
     if os.geteuid() != 0:
         print(f"{PROG}: needs root (sudo rime migrate {a.cmd})", file=sys.stderr)
@@ -2683,7 +4318,8 @@ def main(argv=None):
     in_private_namespace(argv)
     try:
         return {"check": cmd_check, "repair-e": cmd_repair_e, "key-export": cmd_key_export,
-                "start": cmd_start, "undo": cmd_undo}[a.cmd](a)
+                "start": cmd_start, "undo": cmd_undo, "recover": cmd_recover, "back": cmd_undo,
+                "cleanup": cmd_cleanup}[a.cmd](a)
     except Refused as e:
         print(f"REFUSED [{e.name}] {e}")
         return EXIT_REFUSED

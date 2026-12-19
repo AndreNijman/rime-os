@@ -1,0 +1,35 @@
+# Rime OS — roll back a move to NixOS that stopped half way (SYSTEM unit, root).
+#
+# `rime migrate start` rolls itself back on any error, but not when the power
+# goes or the process is killed: its record then says neither done nor rolled
+# back, and every bootc verb refuses on it for good. At boot, before the update
+# timer reads that record, `rime-migrate recover` removes what such a start
+# made, as its rollback would have, when the start never wrote the NixOS boot
+# entry. With no record, or a finished or rolled-back one, it changes nothing.
+#
+# The automatic fallback: when Rime OS on NixOS did not start well twice, GRUB
+# starts this system again (EFI/rime/boot.env on the ESP says `fellback`), and
+# at that boot recover takes the move back (`rime migrate undo`), keeping
+# NixOS's subvolumes if anything may have written them, so this system updates
+# again with nobody doing anything.
+
+[Unit]
+Description=Roll back a move to Rime OS on NixOS that stopped half way
+Documentation=file:///usr/libexec/rime-migrate
+ConditionPathExists=/run/ostree-booted
+ConditionPathExists=/var/lib/rime/nixos-bridge/state.json
+RequiresMountsFor=/var/lib/rime /boot
+# bootloader-update.service (bootupctl update) mounts the ESP read-write, and the read-only mount that reads the
+# fallback's count then fails ("would change RO state"); rime-secureboot-key.service writes the ESP on its first run.
+After=local-fs.target bootloader-update.service rime-secureboot-key.service
+Before=rime-update-check.service rime-update-check.timer
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/rime-migrate recover
+# Deleting subvolumes and fsyncing a record: seconds, but a slow disk must not
+# hang the boot transaction.
+TimeoutStartSec=10min
+
+[Install]
+WantedBy=multi-user.target

@@ -4,7 +4,7 @@
 # Each value is what Rime's own sessions already use, never a new choice:
 #
 #   accent       Rime Blue, read from the brand palette (files/branding/ridge/src/palette.json, rime_blue): the colour of
-#                the Origin mark in the greeter and Rime Shell (checks.desktops-eval compares the three).
+#                the Drift mark in the greeter and Rime Shell (checks.desktops-eval compares the three).
 #   accentLight  Rime Blue Deep (palette.json rime_blue_deep): the brand's accent on a light ground (docs/branding.md),
 #                for a desktop's light theme.
 #   colorScheme  dark: the GNOME colour-scheme key Rime's sessions default to (nix/modules/desktop.nix, the dconf default).
