@@ -58,6 +58,8 @@ Refuses, for every workflow given:
     payload that realises $top without first checking it is plain's toplevel (`-nixos-system-rime-plain-[0-9]`).
   - for nix-release.yml (uploads_overwrite), an upload-artifact step without overwrite: true (a rerun of a failed job
     uploads under the name its first attempt used, and would be refused).
+  - for nix-release.yml (downloads_uploaded), a download-artifact step whose name (or pattern) no upload-artifact step
+    in a job it needs, directly or through another, can produce: the download fails, and only when that job runs.
 Exit status 1 with one line per finding.
 """
 
@@ -545,6 +547,43 @@ PLAN_BUILD_RE = re.compile(r"\bnix build\b.*\.#rime-release-plan\b")
 PAYLOAD_TOPLEVEL_CHECK = '[[ "$top" =~ ^/nix/store/[0-9a-z]{32}-nixos-system-rime-plain-[0-9] ]]'
 
 
+def downloads_uploaded(jobs):
+    """Every artifact a nix-release.yml job downloads is uploaded by a job it needs (directly or transitively). The
+    names are compared as written, `${{ }}` expressions included; a `pattern:` matches with fnmatch. A merge that
+    drops an upload step leaves the download looking for an artifact no run makes, and nothing fails until assemble."""
+    import fnmatch
+
+    def needs(j):
+        n = (jobs.get(j) or {}).get("needs") or []
+        return [n] if isinstance(n, str) else list(n)
+
+    def upstream(j):
+        seen, todo = set(), needs(j)
+        while todo:
+            n = todo.pop()
+            if n not in seen:
+                seen.add(n)
+                todo += needs(n)
+        return seen
+
+    def uploads(j):
+        return {str((st.get("with") or {}).get("name"))
+                for st in ((jobs.get(j) or {}).get("steps") or []) if "actions/upload-artifact@" in str(st.get("uses", ""))}
+
+    bad = []
+    for j, job in jobs.items():
+        made = set().union(*[uploads(u) for u in upstream(j)])
+        for st in (job or {}).get("steps") or []:
+            if "actions/download-artifact@" not in str(st.get("uses", "")):
+                continue
+            w = st.get("with") or {}
+            if "name" in w and str(w["name"]) not in made:
+                bad.append(f"jobs.{j}: downloads artifact {w['name']!r}, which no job it needs uploads")
+            elif "pattern" in w and not any(fnmatch.fnmatchcase(m, str(w["pattern"])) for m in made):
+                bad.append(f"jobs.{j}: downloads pattern {w['pattern']!r}, which no upload of a job it needs matches")
+    return bad
+
+
 def uploads_overwrite(steps):
     """Every artifact upload in nix-release.yml replaces an artifact of the same name: a rerun of a failed job
     (`gh run rerun --failed`) uploads again under the name its first attempt used, and upload-artifact v4 refuses an
@@ -980,6 +1019,7 @@ def check(path):
     if path.endswith("nix-release.yml"):
         bad += concurrency_problems(wf.get("concurrency") or {})
         bad += job_concurrency_problems(wf.get("jobs") or {})
+        bad += downloads_uploaded(wf.get("jobs") or {})
         # The class 2 catalogue ships with the release (§3.1): the closure step names every app build, and the
         # build step runs checks.release-plan, which fails when a buildable catalogue app has no build.
         runs = [str(st.get("run", "")) for job in (wf.get("jobs") or {}).values() for st in (job.get("steps") or [])]

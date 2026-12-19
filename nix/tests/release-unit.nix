@@ -830,6 +830,15 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
           retention-days: 3
           if-no-files-found: error
 '
+  wmutant "the base job's plan never uploaded (assemble downloads an artifact no job makes)" \
+    '      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nix-release-plan-''${{ needs.changes.outputs.os }}-''${{ needs.changes.outputs.shell }}
+          path: ''${{ runner.temp }}/plan-artifact/plan.json
+          retention-days: 3
+          if-no-files-found: error
+          overwrite: true
+' ""
   wmutant "the payload toplevel realised before its check" \
     '          [[ "$top" =~ ^/nix/store/[0-9a-z]{32}-nixos-system-rime-plain-[0-9] ]] || { echo "::error::not the plain toplevel ($top)"; exit 1; }
 ' ""
