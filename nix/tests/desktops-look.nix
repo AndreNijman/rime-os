@@ -32,13 +32,14 @@
 #           cursor     another cursor default (gsettings, and GTK 3's cursor)
 #           wallpaper  GNOME's own wallpaper for the desktop and the lock screen
 #           seeded     a file in the home before the first login (the empty-home precondition)
-#           logout-hang  a user service that ignores SIGTERM and SIGHUP, with no stop timeout
 #   kde     breeze     Plasma's stock global theme (Breeze, light) instead of Rime's
 #           accent     Plasma's accent default another colour
 #           qt6ct      qt6ct.conf as the repository has it (its palette at the bootc path): Qt in Hyprland afterwards
 #   cosmic  light      COSMIC's mode default light
 #           cursor     another XCURSOR_THEME in the session's environment
+#           cosmic-accent  another accent in COSMIC's dark theme, from a package named rime-*
 #   all three:
+#           logout-hang      a user service that ignores SIGTERM and SIGHUP, with no stop timeout
 #           numlock          each desktop's own Num Lock default (GNOME numlock-state false, Plasma NumLock=2,
 #                            cosmic-comp BootOff)
 #           numlock-forced   Rime's Num Lock default over the user's (GNOME: a dconf lock; Plasma and COSMIC: the
@@ -118,6 +119,17 @@ let
     };
     seeded = {
       systemd.tmpfiles.rules = [ "d /home/rime/.config 0700 rime users -" "d /home/rime/.config/gtk-3.0 0700 rime users -" ];
+    };
+    # Another accent in COSMIC's dark theme, from a package of Rime's: what the removed Rime Blue theme did, in one file.
+    cosmic-accent = { lib, ... }: {
+      environment.systemPackages = [
+        (lib.hiPrio (pkgs.runCommand "rime-cosmic-accent-mutant" { } ''
+          d=$out/share/cosmic/com.system76.CosmicTheme.Dark/v2
+          mkdir -p $d
+          sed 's/#63D0DF/#E95420/g' ${pkgs.cosmic-settings}/share/cosmic/com.system76.CosmicTheme.Dark/v2/accent > $d/accent
+          grep -q 'base: "#E95420' $d/accent
+        ''))
+      ];
     };
     # A user service that ignores SIGTERM and SIGHUP and has no stop timeout: the session does not end. (An XDG
     # autostart program doing the same did not fail desktops-look-gnome: measured once, why not was not looked into.)
@@ -399,6 +411,9 @@ let
         cosmic = ''
 
           SYSD = "/run/current-system/sw/share/cosmic"
+          # COSMIC's own dark accent, from the package that ships it (cosmic-settings).
+          OWN_ACCENT = "${pkgs.cosmic-settings}/share/cosmic/com.system76.CosmicTheme.Dark/v2/accent"
+          BASE = r'base: "#([0-9A-Fa-f]{6})'
 
           def read_desktop(env):
               c = {
@@ -406,6 +421,7 @@ let
                   "themes": machine.succeed(f"ls -d {SYSD}/com.system76.CosmicTheme.*/v* 2>&1 || true").split(),
                   "accent": machine.succeed(f"head -c 300 {SYSD}/com.system76.CosmicTheme.Dark/v2/accent 2>&1 || true"),
                   "accentFrom": machine.succeed(f"readlink -f {SYSD}/com.system76.CosmicTheme.Dark/v2/accent 2>&1 || true").strip(),
+                  "own": machine.succeed(f"head -c 300 {OWN_ACCENT} 2>&1 || true"),
               }
               print("COSMIC:", c)
               return c
@@ -414,14 +430,17 @@ let
               expect(first["xcursor"] == CURSOR, first["xcursor"])
               c = first["cosmic"]
               expect(c["mode"] == "true", f"COSMIC's mode default is_dark is {c['mode']!r}")
-              # The accent is COSMIC's own: its dark theme comes from COSMIC's package, not Rime's, and the portal
-              # hands apps that theme's accent.
+              # The accent is COSMIC's own: the system's dark theme is cosmic-settings' file, not one of Rime's, its
+              # accent is cosmic-settings' accent, and the portal hands apps that accent.
               expect("rime" not in c["accentFrom"], f"COSMIC's dark theme comes from {c['accentFrom']}")
-              m = re.search(r'base: "#([0-9A-Fa-f]{6})', c["accent"])
-              expect(m is not None, f"no accent in COSMIC's dark theme: {c['accent']!r}")
-              if m:
-                  own = [int(m.group(1)[i:i + 2], 16) / 255 for i in (0, 2, 4)]
-                  expect(near(first["accent"], own), f"the portal's accent-color is {first['accent']}, not COSMIC's #{m.group(1)}")
+              own = re.search(BASE, c["own"])
+              m = re.search(BASE, c["accent"])
+              expect(own is not None, f"no accent in cosmic-settings' dark theme: {c['own']!r}")
+              expect(m is not None and own is not None and m.group(1).upper() == own.group(1).upper(),
+                     f"the system's dark accent is {m and m.group(1)}, cosmic-settings' is {own and own.group(1)}")
+              if own:
+                  rgb = [int(own.group(1)[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+                  expect(near(first["accent"], rgb), f"the portal's accent-color is {first['accent']}, not COSMIC's #{own.group(1)}")
 
           def turn_numlock_off(env):
               # What COSMIC Settings > Keyboard writes for Num Lock off at start.
@@ -740,10 +759,10 @@ let
     };
 
   mk = id: muts: lookTest { inherit id; } // { mutants = lib.genAttrs muts (m: lookTest { inherit id; mutant = m; }); };
-  all = [ "numlock" "numlock-forced" "reset-at-login" "reset-on-update" ];
+  all = [ "numlock" "numlock-forced" "reset-at-login" "reset-on-update" "logout-hang" ];
 in
 {
-  desktops-look-gnome = mk "gnome" ([ "teal" "light" "cursor" "wallpaper" "seeded" "logout-hang" ] ++ all);
+  desktops-look-gnome = mk "gnome" ([ "teal" "light" "cursor" "wallpaper" "seeded" ] ++ all);
   desktops-look-kde = mk "kde" ([ "breeze" "accent" "qt6ct" ] ++ all);
-  desktops-look-cosmic = mk "cosmic" ([ "light" "cursor" ] ++ all);
+  desktops-look-cosmic = mk "cosmic" ([ "light" "cursor" "cosmic-accent" ] ++ all);
 }

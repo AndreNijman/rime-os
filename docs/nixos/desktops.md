@@ -1413,16 +1413,17 @@ failed and the checks in it that did not hold. Together they fail every check th
 | gnome | `cursor` | another cursor default | first login: gsettings `cursor-theme` and GTK 3's cursor `breeze_cursors` |
 | gnome | `wallpaper` | GNOME's own wallpaper for the desktop and the lock screen | first login: gsettings `picture-uri`, `picture-uri-dark` and the lock screen's `picture-uri` |
 | gnome | `seeded` | a directory in the home before the first login | the empty-home precondition (`.config/gtk-3.0` exists) |
-| gnome | `logout-hang` | a user service that ignores SIGTERM and SIGHUP, with no stop timeout | the first logout: the session has not ended 60 s after `terminate-user` |
 | kde | `breeze` | Plasma's own global theme (Breeze) | first login: the wallpaper, the portal's color-scheme 2, Qt, GTK 3 and libadwaita light, GTK 3's cursor, kdeglobals (global theme, scheme, accent, focus, selection), kcminputrc's cursor, the portal's accent |
 | kde | `accent` | another `AccentColor` | first login: kdeglobals and the colour scheme carry it, libadwaita's accent orange |
 | kde | `qt6ct` | qt6ct.conf as the repository has it (bootc palette path) | Hyprland afterwards: a Qt app is light |
 | cosmic | `light` | COSMIC's mode default light | first login: the portal's color-scheme 2, a Qt app light, libadwaita light |
 | cosmic | `cursor` | another `XCURSOR_THEME` in the session | first login: `XCURSOR_THEME` `breeze_cursors` |
+| cosmic | `cosmic-accent` | another accent (#E95420) in COSMIC's dark theme, from a package named `rime-*` | first login: the dark theme comes from that package, its accent is not cosmic-settings' #63D0DF, the portal's accent |
 | each | `numlock` | the desktop's own default (`numlock-state` false, `NumLock=2`, `BootOff`) | GNOME, Plasma: keypad after the first login (light off, nothing typed, no unlock); COSMIC: Num Lock on at the greeter (light off after the login) |
 | each | `numlock-forced` | Rime's default over the user's (GNOME: a dconf lock; Plasma, COSMIC: the user's file removed at each login) | the user's Num Lock off: the light on, the keypad typed digits |
 | each | `reset-at-login` | the user's colour choice reset at each login | a re-login: the portal's color-scheme 1 and accent, libadwaita dark; Qt (Plasma, COSMIC) and GTK 3 (Plasma) dark |
 | each | `reset-on-update` | the update's activation removes the user's colour files | the update: as `reset-at-login` |
+| each | `logout-hang` | a user service that ignores SIGTERM and SIGHUP, with no stop timeout | the first logout: the session has not ended 60 s after `terminate-user` |
 
 Size (each release variant's toplevel built before and after this change, its closure's NAR size from
 `nix path-info -S`; what changed from `nix store diff-closures`):
