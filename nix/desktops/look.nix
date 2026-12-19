@@ -4,7 +4,7 @@
 # Each value is what Rime's own sessions already use, never a new choice:
 #
 #   accent       Rime Blue, read from the brand palette (files/branding/ridge/src/palette.json, rime_blue): the colour of
-#                the Origin mark in the greeter and Rime Shell (checks.desktops-eval compares the three).
+#                the Drift mark in the greeter and Rime Shell (checks.desktops-eval compares the three).
 #   colorScheme  dark: the GNOME colour-scheme key Rime's sessions default to (nix/modules/desktop.nix, the dconf default).
 #   gnomeAccent  GNOME's accent: one of a fixed set (org.gnome.desktop.interface accent-color, GNOME 50), so the member
 #                libadwaita itself picks for Rime Blue (adw_accent_color_nearest_from_rgba: OKLCH hue 231.7, above its

@@ -26,9 +26,9 @@ ACCENT_RGB = ",".join(map(str, look["accentRgb"]))
 
 # One accent: look.nix (the brand palette), the greeter's mark and Rime Shell's mark.
 greeter = re.findall(r'edition === "rime"\s*\?\s*"(#[0-9a-fA-F]{6})"', open(sources["greeter"]).read())
-check(greeter == [ACCENT], f"the greeter's Origin mark is look.nix's accent {ACCENT} ({greeter})")
+check(greeter == [ACCENT], f"the greeter's Drift mark is look.nix's accent {ACCENT} ({greeter})")
 shell = re.findall(r'brandAccent:\s*"(#[0-9a-fA-F]{6})"', open(sources["shell"]).read())
-check([x.lower() for x in shell] == [ACCENT], f"Rime Shell's Origin mark (RimeMark.qml brandAccent) is {ACCENT} ({shell})")
+check([x.lower() for x in shell] == [ACCENT], f"Rime Shell's Drift mark (RimeMark.qml brandAccent) is {ACCENT} ({shell})")
 check(ACCENT_RGB == ",".join(str(int(ACCENT[i:i + 2], 16)) for i in (1, 3, 5)), f"look.nix's accentRgb is {ACCENT} ({ACCENT_RGB})")
 # One cursor: the one Rime's Hyprland session exports.
 session = open(sources["session"]).read()

@@ -215,10 +215,10 @@ let
       # The logos the login screen draws beside the names (files/desktop/rime-greet/session-icons/README.md): the
       # vendored ones from the greeter's own tree, labwc's from the labwc package (Fedora's ships none, so the bootc
       # image uses the greeter tree's copy). Store paths, so the file the greeter loads is the one this build
-      # checked. Safe Graphics, a Rime session rather than a desktop project's, gets Rime's own mark: the Origin
+      # checked. Safe Graphics, a Rime session rather than a desktop project's, gets Rime's own mark: the Drift
       # small-size master (files/branding/ridge/templates) in the colour the picker draws the session names in, read
       # from the greeter's palette so the two cannot drift apart. The bootc image's entry has no Icon= (that greeter
-      # keeps the spark, and the picker's generic icon).
+      # shows the picker's generic icon).
       sed -i 's|^Icon=/usr/share/rime-greet/|Icon=${rimeGreet}/share/rime-greet/|' $d/niri.desktop
       sed -i 's|^Icon=/usr/share/rime-greet/session-icons/labwc.svg$|Icon=${pkgs.labwc}/share/icons/hicolor/scalable/apps/labwc.svg|' \
         $d/rime-labwc.desktop
@@ -278,7 +278,7 @@ let
   # ── rime-greet: Rime's Quickshell greeter (files/desktop/rime-greet) ────────────────────────────
   # Read in place by the greeter, so its own files are store paths; helpers it calls use the stable
   # profile like everything else. The tree is rime-ridge-files' copy: files/desktop/rime-greet with the
-  # Origin mark in place of the bootc image's spark.
+  # Drift lockup in Rime Blue in place of the bootc image's chartreuse mark.
   rimeGreet = pkgs.runCommand "rime-greet" { } ''
     mkdir -p $out/share
     cp -r ${pkgs.rime.rime-ridge-files}/share/rime-greet $out/share/rime-greet
@@ -445,7 +445,7 @@ let
   '';
 in
 {
-  # The Origin-mark identity: os-release, icons, the boot splash artwork and its per-owner accent.
+  # The Drift-mark identity: os-release, icons, the boot splash artwork and its per-owner accent.
   imports = [ ./branding.nix ];
 
   options.rime.desktop = {
@@ -863,7 +863,7 @@ in
       systemd.services.greetd.conflicts = lib.mkIf config.services.greetd.enable [ "kmsconvt@tty1.service" ];
 
       # ── Boot splash (Containerfile.rime:265-312; bootc kargs.d `quiet splash`) ────────────────────
-      # The theme (the Origin mark and its accents) is chosen in branding.nix.
+      # The theme (the Drift mark and its accents) is chosen in branding.nix.
       boot.plymouth.enable = true;
       # A splash that stops answering must not hold the boot. plymouth-read-write (Before=sysinit.target) has no
       # timeout of its own, plymouth-quit-wait has none at all (TimeoutSec=0) and greetd starts after it: a plymouthd

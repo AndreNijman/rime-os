@@ -25,7 +25,7 @@ from a package at build time (`nix/modules/desktop.nix`, `nix/desktops/default.n
 | GNOME | `share/icons/Adwaita/symbolic/places/start-here-symbolic.svg`, its one colour made white | adwaita-icon-theme | LGPL-3.0-or-later or CC-BY-SA-3.0 |
 | KDE Plasma | `share/icons/breeze-dark/places/22/start-here-kde-plasma-symbolic.svg`, its one colour made white, framed to its artwork | breeze-icons | LGPL-3.0-or-later |
 | COSMIC | `share/icons/Cosmic/scalable/places/start-here-symbolic.svg`, its one colour made white, framed to its artwork | cosmic-icons | CC BY-SA 4.0 (the repository's README: "Cosmic Icons" by System76) |
-| Rime Safe Graphics | Rime's Origin mark, `files/branding/ridge/templates/rime-symbol-small.svg.in` in the picker's text colour | this repository | Rime's own artwork (`docs/branding.md`) |
+| Rime Safe Graphics | Rime's Drift mark, `files/branding/ridge/templates/rime-symbol-small.svg.in` in the picker's text colour | this repository | Rime's own artwork (`docs/branding.md`) |
 
 GNOME's foot is a symbolic icon: one flat colour, Adwaita's dark grey
 (`#2e3436`), meant to be recoloured. On the login screen's dark background it is
@@ -50,7 +50,7 @@ others. The build moves each one's `viewBox` in to 1 unit around the artwork
 are the only edits made to any logo.
 
 Rime Safe Graphics is Rime's recovery session, not a desktop project's, so on
-NixOS it carries Rime's own Origin mark in the picker's text colour (read from
-the greeter's palette at build time). The bootc image's greeter keeps the
-spark, so there Safe Graphics and Gaming Mode show the picker's generic desktop
+NixOS it carries Rime's own Drift mark in the picker's text colour (read from
+the greeter's palette at build time). The bootc image's picker has no icon
+for it, so there Safe Graphics and Gaming Mode show the picker's generic desktop
 icon, as does any session whose `Icon=` is missing or does not load.

@@ -1,8 +1,8 @@
-# The Origin mark on Rime's OS surfaces (nix/modules/branding.nix, docs/branding.md "Where the mark shows").
+# The Drift mark on Rime's OS surfaces (nix/modules/branding.nix, docs/branding.md "Where the mark shows").
 #
 # branding-surfaces-static (build-time, no VM):
-#   1. the greeter's logo asset is what make-logo-assets.sh renders from the brand template (pixels), and the five
-#      circles GreetSurface.qml draws are the template's own;
+#   1. the greeter's logo asset is what make-logo-assets.sh renders from the brand template (pixels), and the two
+#      plates GreetSurface.qml draws are the template's own;
 #   2. the 25 splash themes keep the brand rules (branding-surfaces-themes.py: only the mark changes colour, every
 #      image exists with transparency, one script, the engine rules);
 #   3. rime-plymouth-accent picks rime-os-accent-NN for a coloured accent and the default rime-os for none or grey,
@@ -28,7 +28,7 @@ let
   branding = pkgs.rime.rime-branding;
   themes = pkgs.rime.rime-plymouth;
   python = pkgs.python3.withPackages (p: [ p.pillow ]);
-  # The NixOS greeter tree (files/desktop/rime-greet keeps the bootc image's spark).
+  # The NixOS greeter tree (files/desktop/rime-greet shows the bootc image's mark alone, in chartreuse).
   greet = "${pkgs.rime.rime-ridge-files}/share/rime-greet";
 in
 {
@@ -66,25 +66,24 @@ in
         python3 - $b/templates/rime-lockup-horizontal.svg.in ${greet}/GreetSurface.qml <<'PY'
         import re, sys
         svg, qml = (open(p).read() for p in sys.argv[1:3])
-        assert 'viewBox="0 0 294.475 84"' in svg and 'transform="translate(0 0) scale(1)"' in svg, "the lockup template moved: update GreetSurface"
-        # the template's bodies, as the circles they are drawn from: "M{cx - r} {cy}a{r} {r} 0 1 0 {2r} 0a... Z"
+        assert 'viewBox="0 -0.784 149.942 36.978"' in svg and 'transform="translate(0 0) scale(1)"' in svg, "the lockup template moved: update GreetSurface"
+        # the template's plates, as the corners they are drawn from: "M{x} {y}L{x} {y}...Z"
         tpl = []
-        for body in ("coat", "ring", "core"):
-            d = re.search(rf'<path id="{body}" fill="\{{\{{accent\}}\}}" fill-rule="evenodd" d="([^"]+)"', svg).group(1)
-            for x, y, r in re.findall(r"M([0-9.]+) ([0-9.]+)a([0-9.]+) ", d):
-                tpl.append((round(float(x) + float(r), 3), round(float(y), 3), float(r)))
-        m = re.search(r"readonly property var circles: \[(.*?)\n\s*\]", qml, re.S)
-        drawn = [tuple(float(v) for v in c) for c in re.findall(r"\[([0-9.]+), ([0-9.]+), ([0-9.]+)\]", m.group(1))]
-        drawn = [(round(x, 3), round(y, 3), r) for x, y, r in drawn]
-        assert drawn == tpl, f"GreetSurface draws the circles {drawn}, the template has {tpl}"
-        assert qml.count("PathSvg { path: logoBox.arcs(") == 3 and qml.count("ShapePath.OddEvenFill") == 3, "GreetSurface does not draw three bodies even-odd"
-        for k in ("arcs(0, 1)", "arcs(2, 3)", "arcs(4, 4)"):
-            assert k in qml, f"GreetSurface does not draw the body {k}"
-        # the curve renderer fills tangent contours wrongly under even-odd (a solid disc): the geometry renderer, multisampled
+        for plate in ("top", "bottom"):
+            d = re.search(rf'<path id="{plate}" fill="\{{\{{accent\}}\}}" d="([^"]+)"', svg).group(1)
+            tpl.append([(round(float(x), 3), round(float(y), 3)) for x, y in re.findall(r"[ML]([0-9.]+) ([0-9.]+)", d)])
+        m = re.search(r"readonly property var plates: \[(.*?)\n\s*\]", qml, re.S)
+        drawn = [[(round(float(x), 3), round(float(y), 3)) for x, y in re.findall(r"\[([0-9.]+), ([0-9.]+)\]", row)]
+                 for row in re.findall(r"\[(\[[^\n]*\])\]", m.group(1))]
+        assert drawn == tpl, f"GreetSurface draws the plates {drawn}, the template has {tpl}"
+        assert qml.count("PathSvg { path: logoBox.plate(") == 2, "GreetSurface does not draw two plates"
+        for k in ("plate(0)", "plate(1)"):
+            assert k in qml, f"GreetSurface does not draw {k}"
+        assert "OddEvenFill" not in qml and "circles" not in qml, "GreetSurface still draws the Origin mark"
         assert "Shape.GeometryRenderer" in qml and "layer.samples: 8" in qml and "CurveRenderer" not in qml, "GreetSurface must use the geometry renderer"
-        assert "294.475 * unit" in qml and "height / 84" in qml, "GreetSurface scales the mark by a different box"
+        assert "149.942 * unit" in qml and "height / 36.978" in qml and "top: -0.784" in qml, "GreetSurface scales the mark by a different box"
         assert "assets/ridge-lockup-base.png" in open("${greet}/shell.qml").read()
-        print("greeter mark: the template's circles", tpl)
+        print("greeter mark: the template's plates", tpl)
         PY
 
         echo "== 2. the splash themes"
@@ -199,7 +198,7 @@ in
     testScript =
       { nodes, ... }:
       ''
-      import collections, math, os
+      import collections, os
       from PIL import Image
 
       def shot(m, name):
@@ -207,11 +206,11 @@ in
           print("screenshot:", name + ".png")
 
       # The pixels, not only the journal: in the lockup's box of screenshot `name` (1280x800), the mark is `want` (at
-      # least 150 px within 20 of it; it covers about 1,600 px in the greeter and 2,800 on the splash, where the boot
-      # wave dims at most one body, leaving at least the core and the ring, about 1,200 px) and the off-white wordmark
-      # is there (at least 500 near-white px).
-      GREETER_LOGO = (536, 372, 744, 440)  # the 196 x 56 lockup, above the username field (whose ring is the accent)
-      SPLASH_LOGO = (500, 325, 780, 410)   # the 262 x 75 lockup at 46 % of the screen's height
+      # least 150 px within 20 of it; it covers about 2,400 px in the greeter and 4,400 on the splash, where the boot
+      # wave dims at most one plate, leaving the other, about 2,200 px) and the off-white wordmark is there (at least
+      # 500 near-white px).
+      GREETER_LOGO = (520, 372, 760, 440)  # the 227 x 56 lockup, above the username field (whose ring is the accent)
+      SPLASH_LOGO = (476, 322, 804, 414)   # the 310 x 77 lockup at 46 % of the screen's height
 
       def mark(m, name, box, want):
           img = Image.open(os.path.join(m.out_dir, name + ".png")).convert("RGB").crop(box)
@@ -223,25 +222,24 @@ in
           print(f"{name}: {accent} px of the mark in {want}, {white} px of the wordmark")
           assert accent >= 150, f"{name}: the mark is not {want} ({accent} px)"
           assert white >= 500, f"{name}: the wordmark is missing ({white} px)"
-          # the three bodies, not a solid disc: inside the mark's square the accent covers what even-odd leaves,
-          # (42^2 - 33^2 + 26^2 - 20^2 + 15^2) / 42^2 = 2/3 of the disc (measured 0.68-0.71 with antialiased edges;
-          # a solid disc is about 1)
-          # (the splash's wave may be dimming a body, and the greeter's ground is a tinted blur: count every pixel
-          # that is coloured and far from the crop's border colour; the mark is the tallest thing in the lockup and
-          # square, so the wordmark's antialiased edges beyond one mark-height from the left are not counted)
+          # the two plates, not a solid block: inside the mark's box (44 x 36.194, 1.216 times as wide as tall) the
+          # plates cover 1040 / 1592.5 = 0.65 of it; a filled hexagon would cover 0.75 and a block 1
+          # (the splash's wave may be dimming a plate, and the greeter's ground is a tinted blur: count every pixel
+          # that is coloured and far from the crop's border colour; the wordmark's white is not coloured, and its
+          # antialiased edges beyond the mark's width from the left are not counted)
           W, H = img.size
           edge = [px[i] for i in range(len(px)) if i % W in (0, W - 1) or i // W in (0, H - 1)]
           bg = collections.Counter(edge).most_common(1)[0][0]
           tinted = [i for i, p in enumerate(px) if sum((a - c) ** 2 for a, c in zip(p, bg)) >= 60 ** 2 and max(p) - min(p) >= 24]
           ys = [i // W for i in tinted]
           dh, x0 = max(ys) - min(ys) + 1, min(i % W for i in tinted)
-          tinted = [i for i in tinted if i % W < x0 + dh + 2]
+          tinted = [i for i in tinted if i % W < x0 + int(dh * 44 / 36.194) + 2]
           xs = [i % W for i in tinted]
           dw = max(xs) - min(xs) + 1
-          cover = len(tinted) / (math.pi * dw * dh / 4)
-          print(f"{name}: the mark is {dw} x {dh} px and covers {cover:.2f} of its disc")
-          assert abs(dw - dh) <= 3, f"{name}: the mark is not round ({dw} x {dh})"
-          assert 0.50 <= cover <= 0.85, f"{name}: the mark covers {cover:.2f} of its disc, not the three bodies (2/3)"
+          cover = len(tinted) / (dw * dh)
+          print(f"{name}: the mark is {dw} x {dh} px and covers {cover:.2f} of its box")
+          assert abs(dw - dh * 44 / 36.194) <= 4, f"{name}: the mark is not Drift's shape ({dw} x {dh})"
+          assert 0.55 <= cover <= 0.72, f"{name}: the mark covers {cover:.2f} of its box, not the two plates (0.65)"
 
       # ── the splash ────────────────────────────────────────────────────────────────────────────────
       splash.start()
@@ -270,10 +268,10 @@ in
           print(splash.succeed("ls -lL /run/booted-system/initrd " + initrd))
           listing = splash.succeed(f"zstd -dc {initrd} > /tmp/initrd.cpio && cpio -it --quiet < /tmp/initrd.cpio")
           for want in ["rime-os/rime-os.plymouth", "rime-os-accent-00/rime-os-accent-00.plymouth",
-                       "rime-os-accent-23/lockup-coat-hd.png", "rime-plymouth-theme-initrd", "vfat.ko"]:
+                       "rime-os-accent-23/lockup-top-0-hd.png", "rime-plymouth-theme-initrd", "vfat.ko"]:
               assert want in listing, f"initrd lacks {want}"
 
-      with subtest("the boot splash is the Origin lockup (rime-os)"):
+      with subtest("the boot splash is the Drift lockup (rime-os)"):
           splash.succeed("plymouth --ping")
           j = splash.succeed("journalctl -b -o cat -u rime-plymouth-theme.service --no-pager")
           print(j)
@@ -319,7 +317,7 @@ in
       desktop.wait_for_unit("greetd.service")
       desktop.wait_until_succeeds("pgrep -u greetd -f 'qs -p .*/rime-greet/shell.qml'")
 
-      with subtest("the greeter shows the Origin mark in Rime Blue"):
+      with subtest("the greeter shows the Drift mark in Rime Blue"):
           desktop.sleep(10)
           shot(desktop, "greeter-default")
           # A QML error shows here as missing pixels, and in the journal under the rime-greet tag.

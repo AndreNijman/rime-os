@@ -1,5 +1,4 @@
 diff --git a/desktop/rime-greet/GreetSurface.qml b/desktop/rime-greet/GreetSurface.qml
-index 467a69f..3af8636 100644
 --- a/desktop/rime-greet/GreetSurface.qml
 +++ b/desktop/rime-greet/GreetSurface.qml
 @@ -1,5 +1,6 @@
@@ -9,33 +8,34 @@ index 467a69f..3af8636 100644
  
  // ─────────────────────────────────────────────────────────────
  // GreetSurface — the per-output visual.
-@@ -162,29 +163,80 @@ Item {
+@@ -200,29 +201,68 @@
          spacing: 14
          transform: Translate { x: root.shakeOffset }
  
--        // Spark logo, centred above the username. Tinted to the user's accent
--        // when one is published; drawn as-is (the edition spark) otherwise.
+-        // Drift logo, centred above the username. Tinted to the user's accent
+-        // when one is published; drawn as-is (the edition colour) otherwise.
 -        // Wrapped in an Item because the Column positions its children and
 -        // MultiEffect must overlay the Image rather than sit below it.
-+        // The Origin lockup, centred above the username: the wordmark as an
++        // The Drift lockup, centred above the username: the wordmark as an
 +        // off-white image, the mark drawn over it as vectors in the accent
-+        // (the user's published accent, or the edition's). The mark is five
-+        // circles tangent at one point, filled even-odd into three bodies
-+        // (coat, ring, core): the template's own geometry
-+        // (files/branding/ridge/templates/rime-lockup-horizontal.svg.in,
-+        // viewBox 294.475 x 84, the symbol at scale 1), scaled with the image.
++        // (the user's published accent, or the edition's). The mark is two
++        // plates of a hexagon cut on its 30 degree line: the template's own
++        // geometry (files/branding/ridge/templates/rime-lockup-horizontal.svg.in,
++        // viewBox 0 -0.784 149.942 36.978, the symbol at scale 1), scaled with
++        // the image.
          Item {
 +            id: logoBox
              anchors.horizontalCenter: parent.horizontalCenter
 -            width:  logo.implicitWidth
 -            height: logo.implicitHeight
-+            readonly property real unit: height / 84
++            readonly property real unit: height / 36.978
++            readonly property real top: -0.784
 +            height: 56
-+            width:  Math.round(294.475 * unit)
-+            // [cx, cy, r] in template units: c1 ink, c2 open, c3 ink, c4 open, c5 ink
-+            readonly property var circles: [
-+                [42, 42, 42], [35.636, 48.364, 33], [30.686, 53.314, 26],
-+                [26.444, 57.556, 20], [22.908, 61.092, 15]
++            width:  Math.round(149.942 * unit)
++            // [x, y] corners in template units: the top plate, then the bottom plate
++            readonly property var plates: [
++                [[17.327, 0], [34.654, 10.003], [0, 30.011], [0, 10.003]],
++                [[44, 6.183], [44, 26.191], [26.673, 36.194], [9.346, 26.191]]
 +            ]
              Image {
                  id: logo
@@ -54,15 +54,12 @@ index 467a69f..3af8636 100644
 -                visible:           root.theme.tintLogo && logo.status === Image.Ready
 -                colorization:      1.0
 -                colorizationColor: root.theme.active
-+            // circles i..j in item pixels, as SVG subpaths (two half-arcs each)
-+            function arcs(i, j) {
++            // plate i in item pixels, as an SVG path
++            function plate(i) {
 +                let d = ""
-+                for (let k = i; k <= j; k++) {
-+                    const x = circles[k][0] * unit, y = circles[k][1] * unit, r = circles[k][2] * unit
-+                    d += "M" + (x - r) + " " + y + "a" + r + " " + r + " 0 1 0 " + (2 * r) + " 0"
-+                       + "a" + r + " " + r + " 0 1 0 " + (-2 * r) + " 0Z"
-+                }
-+                return d
++                for (let k = 0; k < plates[i].length; k++)
++                    d += (k ? "L" : "M") + (plates[i][k][0] * unit) + " " + ((plates[i][k][1] - top) * unit)
++                return d + "Z"
 +            }
 +            // One Shape per colour: the edition and the accent are read after the window is up, and each new
 +            // colour makes a new Shape. Recoloured in place, the layered Shape kept the fill it was first drawn
@@ -73,9 +70,8 @@ index 467a69f..3af8636 100644
 +                Shape {
 +                    anchors.fill: parent
 +                    visible:      logo.status === Image.Ready
-+                    // Not the curve renderer: it resolves even-odd wrongly where contours are tangent, as every circle
-+                    // here is at the origin (a solid disc or torn shards). The geometry renderer triangulates them
-+                    // correctly; the multisampled layer gives the edge its anti-aliasing. One PathSvg per body.
++                    // The geometry renderer with a multisampled layer, as before: the plates are straight-edged,
++                    // so it triangulates them exactly and the layer gives the edges their anti-aliasing.
 +                    preferredRendererType: Shape.GeometryRenderer
 +                    layer.enabled: true
 +                    layer.samples: 8
@@ -83,89 +79,79 @@ index 467a69f..3af8636 100644
 +                        strokeWidth: -1
 +                        strokeColor: "transparent"
 +                        fillColor:   modelData
-+                        fillRule:    ShapePath.OddEvenFill
-+                        PathSvg { path: logoBox.arcs(0, 1) }
++                        PathSvg { path: logoBox.plate(0) }
 +                    }
 +                    ShapePath {
 +                        strokeWidth: -1
 +                        strokeColor: "transparent"
 +                        fillColor:   modelData
-+                        fillRule:    ShapePath.OddEvenFill
-+                        PathSvg { path: logoBox.arcs(2, 3) }
-+                    }
-+                    ShapePath {
-+                        strokeWidth: -1
-+                        strokeColor: "transparent"
-+                        fillColor:   modelData
-+                        fillRule:    ShapePath.OddEvenFill
-+                        PathSvg { path: logoBox.arcs(4, 4) }
++                        PathSvg { path: logoBox.plate(1) }
 +                    }
 +                }
              }
          }
  
 diff --git a/desktop/rime-greet/README.md b/desktop/rime-greet/README.md
-index 848a827..dcbd261 100644
 --- a/desktop/rime-greet/README.md
 +++ b/desktop/rime-greet/README.md
-@@ -15,7 +15,8 @@ dots without it.
+@@ -15,7 +15,8 @@
  | `shell.qml` | Entry point. Inlined palette (`ThemeGreet`), the fullscreen layer-shell window model, wires `GreetContext` to `GreetSurface`. |
  | `GreetContext.qml` | Non-visual shared state and the greetd auth backend: edition detection, session list, last-user/last-session memory, the published wallpaper, accent and motion settings, keyboard layout, recovery preselection. |
  | `GreetSurface.qml` | The per-output visuals: clock, wallpaper/gradient, logo, username pill, keyboard-layout pill, password pill with its shapes, spinner, error shake, status line, session picker. |
--| `assets/spark-{gold,chartreuse,white}.png` | Edition spark logos (256px). |
-+| `assets/ridge-lockup-base.png` | The Origin lockup's wordmark alone (off-white, 168 px tall, on the lockup's canvas), rendered from rime-branding's template by `make-logo-assets.sh`. `GreetSurface` draws the mark over it in the accent. (The file keeps the name it had under the layered ridge.) |
+-| `assets/drift-{gold,chartreuse,white}.png` | Edition Drift logos (256px, the mark 73% of the height). |
++| `assets/ridge-lockup-base.png` | The Drift lockup's wordmark alone (off-white, 168 px tall, on the lockup's canvas), rendered from rime-branding's template by `make-logo-assets.sh`. `GreetSurface` draws the mark over it in the accent. (The file keeps the name it had under the layered ridge.) |
 +| `make-logo-assets.sh` | Re-renders the asset (resvg); the `branding-surfaces` check fails if the committed PNG drifts from it. |
  | `greetd-config.toml` | The image's `/etc/greetd/config.toml`: launches sway through `/usr/libexec/rime-greet-session`. |
  | `sway-greet.conf` | The sway host config. Hosts quickshell as its only client and binds one key, the screen reader. |
  | `labwc-greet/` | Fallback host: labwc config dir (`rc.xml`, `autostart`, `environment`) + note. |
-@@ -106,18 +107,18 @@ shape animation at the login screen either.
+@@ -106,18 +107,18 @@
     not updated past the three-edition split.
  3. Fallback `mono` (dev box / unset).
  
--The edition drives the spark logo **and** the accent colour:
-+The edition drives the accent colour, which the Origin mark carries (the
+-The edition drives the Drift logo's colour **and** the accent colour:
++The edition drives the accent colour, which the Drift mark carries (the
 +wordmark stays off-white):
  
 -| Edition | Logo | Accent |
 -|---|---|---|
--| `rime` | chartreuse spark | `#d9f99d` |
--| `gaming` | gold spark | `#fde047` |
--| `daily` | chartreuse spark | `#d9f99d` |
--| `mono` (fallback) | white spark | `#a6d0f7` (the Brain_Shell blue, so off-target the greeter matches the Brain_Shell lock screen pixel for pixel) |
+-| `rime` | chartreuse Drift | `#d9f99d` |
+-| `gaming` | gold Drift | `#fde047` |
+-| `daily` | chartreuse Drift | `#d9f99d` |
+-| `mono` (fallback) | white Drift | `#a6d0f7` (the Brain_Shell blue, so off-target the greeter matches the Brain_Shell lock screen pixel for pixel) |
+-
+-A user's published accent overrides the edition colour. The greeter then draws
+-the white Drift mark and tints it to that accent, so the login screen matches the
+-desktop.
 +| Edition | Accent (the mark, focus rings) |
 +|---|---|
 +| `rime` | `#91c2dc` (Rime Blue) |
 +| `gaming` | `#fde047` (legacy three-edition machines) |
 +| `daily` | `#91c2dc` (Rime Blue) |
 +| `mono` (fallback) | `#a6d0f7` (the Brain_Shell blue, so off-target the greeter matches the Brain_Shell lock screen pixel for pixel) |
- 
--A user's published accent overrides the edition colour. The greeter then draws
--the white spark and tints it to that accent, so the login screen matches the
--desktop.
++
 +A user's published accent overrides the edition colour, so the login screen
 +matches the desktop.
  
  ### Sessions & memory
  
-@@ -395,7 +396,7 @@ and `session-bus` (the wrapper's buses). `tests/mutate-greet-atspi.sh` and
+@@ -478,7 +479,7 @@
  | Palette | `Theme`/`Colors` singletons (live, from colors.json) | inlined `ThemeGreet` (colors.json fallbacks); the user's published accent, else the edition accent |
  | Wallpaper | `WallpaperService.currentWall` | the last user's published wallpaper, else `/usr/share/backgrounds/rime/default.jpg` |
  | Username | display only (`$USER`); PAM resolves the auth user | editable field, prefilled from `last-user`, passed to `createSession` |
--| Extra UI | none | edition spark logo, keyboard-layout pill, session picker, recovery notice |
-+| Extra UI | none | Origin logo (the mark in the accent), keyboard-layout pill, session picker, recovery notice |
+-| Extra UI | none | edition Drift logo, keyboard-layout pill, session picker, recovery notice |
++| Extra UI | none | Drift logo (the mark in the accent), keyboard-layout pill, session picker, recovery notice |
  | State | per-surface | shared `GreetContext` across surfaces |
  | Clock, pill geometry, spinner, shake, caps heuristic, Escape-clears | n/a | **identical** |
  
 diff --git a/desktop/rime-greet/shell.qml b/desktop/rime-greet/shell.qml
-index 83330a5..39efb16 100644
 --- a/desktop/rime-greet/shell.qml
 +++ b/desktop/rime-greet/shell.qml
-@@ -29,9 +29,9 @@ ShellRoot {
+@@ -30,9 +30,9 @@
      // ── Inlined palette (ThemeGreet) ──────────────────────────────
      // Values lifted verbatim from Brain_Shell's colours.json fallbacks
      // (src/theme/ColorLoader.qml) — the same defaults the Lockscreen
 -    // paints with before any live theme is loaded. `active` and the
--    // spark logo are edition-derived so gaming / daily / dev each get
+-    // Drift logo are edition-derived so gaming / daily / dev each get
 -    // their own accent.
 +    // paints with before any live theme is loaded. `active` (the logo's
 +    // mark and the focus rings) is edition-derived so gaming / daily /
@@ -173,7 +159,7 @@ index 83330a5..39efb16 100644
      QtObject {
          id: greetTheme
          readonly property string fontFamily: "JetBrainsMono Nerd Font"
-@@ -41,31 +41,24 @@ ShellRoot {
+@@ -42,31 +42,24 @@
          readonly property color border:     "#ffffff"
          readonly property color errorColor: "#ff5c5c"
  
@@ -184,7 +170,7 @@ index 83330a5..39efb16 100644
 -        // The user's own accent when Rime Shell has published one, so the
 -        // login screen matches the desktop; the edition colour otherwise.
 +        // Accent: the user's own when Rime Shell has published one, so the
-+        // login screen matches the desktop; otherwise Rime Blue (the Origin
++        // login screen matches the desktop; otherwise Rime Blue (the Drift
 +        // mark's colour) on rime / daily, gold on a legacy gaming machine,
 +        // and the Brain_Shell blue off-target (dev box / VARIANT_ID unset) so
 +        // the greeter is pixel-identical to the Lockscreen there.
@@ -199,17 +185,17 @@ index 83330a5..39efb16 100644
  
 -        // Assets ship alongside this file, so Qt.resolvedUrl works both
 -        // in-tree (dev) and installed at /usr/share/rime-greet/.
--        // With a published accent the WHITE spark is used and tinted to it in
+-        // With a published accent the WHITE mark is used and tinted to it in
 -        // GreetSurface — white keeps full luminance, so the tint is the accent
 -        // itself rather than a darkened version of it.
 -        readonly property bool tintLogo: greetCtx.accent !== ""
 -        readonly property url logoSource:
--            greetCtx.accent !== ""        ? Qt.resolvedUrl("assets/spark-white.png")
--          : greetCtx.edition === "gaming" ? Qt.resolvedUrl("assets/spark-gold.png")
--          : greetCtx.edition === "rime"   ? Qt.resolvedUrl("assets/spark-chartreuse.png")
--          : greetCtx.edition === "daily"  ? Qt.resolvedUrl("assets/spark-chartreuse.png")
--          : Qt.resolvedUrl("assets/spark-white.png")
-+        // The Origin lockup. The wordmark is this off-white image
+-            greetCtx.accent !== ""        ? Qt.resolvedUrl("assets/drift-white.png")
+-          : greetCtx.edition === "gaming" ? Qt.resolvedUrl("assets/drift-gold.png")
+-          : greetCtx.edition === "rime"   ? Qt.resolvedUrl("assets/drift-chartreuse.png")
+-          : greetCtx.edition === "daily"  ? Qt.resolvedUrl("assets/drift-chartreuse.png")
+-          : Qt.resolvedUrl("assets/drift-white.png")
++        // The Drift lockup. The wordmark is this off-white image
 +        // (make-logo-assets.sh); GreetSurface draws the mark over it as
 +        // vectors in `active`, so the mark takes the accent and no shader is
 +        // needed for the tint. The asset ships alongside this file, so
@@ -219,10 +205,9 @@ index 83330a5..39efb16 100644
  
      // ── Shared greeter state + auth backend ───────────────────────
 diff --git a/desktop/shell/rime-greeting.sh b/desktop/shell/rime-greeting.sh
-index 84aae25..a663328 100644
 --- a/desktop/shell/rime-greeting.sh
 +++ b/desktop/shell/rime-greeting.sh
-@@ -238,17 +238,58 @@
+@@ -241,17 +241,59 @@
      RIME_GREETED=1
      export RIME_GREETED
      if ! _rime_greet_from_cache; then
@@ -252,10 +237,11 @@ index 84aae25..a663328 100644
 +    # post_hook runs rime-logo-render into ~/.cache/rime/logo), else the shipped
 +    # Rime Blue one. The whole mark carries the accent; its shape never changes.
 +    _rime_cache="${XDG_CACHE_HOME:-$HOME/.cache}/rime/logo"
-+    _rime_logo="${_rime_cache}/rime-mark-${_rime_variant}.png"
++    _rime_logo="${_rime_cache}/rime-drift-${_rime_variant}.png"
 +    if [ ! -r "${_rime_logo}" ]; then
-+        # Colours but no mark: a cache from before the Origin mark (its renders were rime-symbol-*.png). Render
-+        # the mark from those colours once, in the background, and greet with the shipped one this time.
++        # Colours but no mark: a cache from before the Drift mark (its renders were rime-mark-*.png, and
++        # rime-symbol-*.png before that). Render the mark from those colours once, in the background, and
++        # greet with the shipped one this time.
 +        if [ -r "${_rime_cache}/colors" ] && [ -x /usr/libexec/rime-logo-render ]; then
 +            (/usr/libexec/rime-logo-render "${_rime_cache}" >/dev/null 2>&1 &)
 +        fi
@@ -292,7 +278,7 @@ index 84aae25..a663328 100644
      _rime_accent_file="${XDG_CACHE_HOME:-$HOME/.cache}/rime-shell/accent-ansi"
      _rime_accent=""
      if [ -r "${_rime_accent_file}" ]; then
-@@ -261,20 +302,38 @@
+@@ -264,20 +306,38 @@
          ""|*[!0-9\;]*) _rime_accent="" ;;
      esac
  
@@ -346,7 +332,6 @@ index 84aae25..a663328 100644
  fi
  
 diff --git a/system/fastfetch/config.jsonc b/system/fastfetch/config.jsonc
-index 7da64c7..5c62a70 100644
 --- a/system/fastfetch/config.jsonc
 +++ b/system/fastfetch/config.jsonc
 @@ -1,24 +1,30 @@
