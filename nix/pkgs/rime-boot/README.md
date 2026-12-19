@@ -197,8 +197,10 @@ again.
 `oneshot` also writes `rime_oneshot_boot`, the boot id of the start that set it (GRUB does not read it). When GRUB
 can load the file but not write it, the `save_env` fails, the default entry starts, and `rime_oneshot` stays set
 although the menu still lists its entry. `mark-good` therefore clears a one-shot whose boot id is not this start's,
-whatever the menu says, and keeps one set during this start (it is the next start's). A boot-once never outlives the
-start after it (`checks.boot-hook-unit`, mutant `keeps-unconsumed-oneshot`).
+whatever the menu says, and keeps one set during this start (it is the next start's) (`checks.boot-hook-unit`, mutant
+`keeps-unconsumed-oneshot`). It is cleared at the next start that runs `mark-good`: a start that never gets there
+(or, on a machine moved from bootc, a start before the first login, when `rime-boot-good.service` is skipped) leaves
+it, and a later start at which GRUB can write the file would still honour it.
 
 With an entry listed, the one-shot block and the hidden-menu block share one search for the ESP and one `load_env`
 (GRUB measures every command into PCR 8). A menu with no such entry ends with the hidden-menu block exactly as before

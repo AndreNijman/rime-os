@@ -243,7 +243,8 @@ initrd settings are not touched, and a missing module still fails the game entry
   or at the next good start (`rime-boot-good`), so it cannot start the entry later, unasked, when a menu lists it
   again.
 - A one-shot GRUB could load but not clear (it cannot write `boot.env`: the default entry starts instead) is cleared
-  at the next good start too, by the boot id `boot-once` writes beside it: a request applies to the next start only.
+  at the next good start too, by the boot id `boot-once` writes beside it, so it does not wait for a later start that
+  can write the file. A start that never reaches `rime-boot-good` leaves it in place.
 - `rime anticheat check` (or `--json`) reports each requirement as PASS, FAIL or unknown. Run it with sudo for the
   TPM event log. What it reads, exactly:
   - **kernel**: as root, the SHA-256 GRUB measured into PCR 9 for the kernel file it loaded, against the pinned

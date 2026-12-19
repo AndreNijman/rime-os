@@ -166,8 +166,9 @@ ONESHOT_TEST_END = """      fi
 ONESHOT_VAR = "rime_oneshot"
 # Beside it, the boot id of the start that wrote it (`oneshot`; GRUB never reads it). GRUB clears rime_oneshot before
 # it honours it and honours it only when that clear was written, so one still set at a later start was loaded but
-# could not be cleared (save_env failed): the default entry started instead. mark-good clears such a one-shot, so a
-# boot-once never waits for a start at which GRUB can write the file again and then starts the entry unasked.
+# could not be cleared (save_env failed): the default entry started instead. mark-good clears such a one-shot at the
+# next good start, so it does not wait for a start at which GRUB can write the file again and start the entry unasked.
+# A start that never reaches mark-good leaves it in place.
 ONESHOT_BOOT_VAR = "rime_oneshot_boot"
 # A specialisation is listed only when its toplevel carries this file (its menu title); Rime's own tests define
 # specialisations that are switched to, never booted, and must not cost ESP space.
