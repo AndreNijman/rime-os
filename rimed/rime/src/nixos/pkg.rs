@@ -723,6 +723,13 @@ fn deselect_feature(cat: &Catalogue, name: &str, feature: &str) -> Result<(), St
         say(format!("{name}: removed; {} stays on for {}", f.title, left.join(", ")));
         return Ok(());
     }
+    for (id, title) in clear_dependents(cat, feature)? {
+        say(format!(
+            "{title} needs {} and is switched off for this machine too. To have it again, switch {} back on and \
+             run `sudo rime {id} enable`, which says again what it involves before it changes anything.",
+            f.title, f.title
+        ));
+    }
     if f.in_system {
         status(rime_paths::SYSTEMCTL, &["stop", &f.unit])?;
         say(format!(
@@ -733,6 +740,20 @@ fn deselect_feature(cat: &Catalogue, name: &str, feature: &str) -> Result<(), St
         say(format!("{name}: {} is switched off for this machine", f.title));
     }
     Ok(())
+}
+
+/// Switch off every feature switched on for this machine that `requires` `feature`, which has just been switched
+/// off: (id, title) of each. A dependent left on would wait silently, and come back with `feature` without asking
+/// again (the anti-cheat entry prints what enrolling Universal Blue's key trusts only at `rime anticheat enable`).
+pub fn clear_dependents(cat: &Catalogue, feature: &str) -> Result<Vec<(String, String)>, String> {
+    let mut cleared = vec![];
+    for (id, d) in &cat.features {
+        if d.requires.iter().any(|r| r == feature) && !read_list(&switch_path(d)).is_empty() {
+            write_list(&switch_path(d), &[], true)?;
+            cleared.push((id.clone(), d.title.clone()));
+        }
+    }
+    Ok(cleared)
 }
 
 /// Rewrite the rime-apps profile to exactly the class 2 apps in `requested`: fetch each one's store path from the

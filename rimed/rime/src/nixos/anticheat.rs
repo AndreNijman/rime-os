@@ -188,7 +188,15 @@ pub fn disable(cat: &Catalogue) -> Result<(), String> {
         std::fs::write(p, der).is_ok()
     });
     write_list(path, &[], true)?;
-    let done = install_running_release(false)?.0;
+    let done = install_running_release(false)
+        .map_err(|e| {
+            format!(
+                "{e}\nThe anti-cheat game entry is switched off for this machine ({} is gone), but the system \
+                 without it is not installed yet: `sudo rime update` installs it.",
+                path.display()
+            )
+        })?
+        .0;
     say(match done {
         SameRelease::Live | SameRelease::NextBoot => {
             "the anti-cheat game entry is removed from the boot menu; a pending boot-once of it is cleared".to_string()
@@ -308,14 +316,37 @@ mod tests {
 
     #[test]
     fn without_gaming_the_switch_waits_and_the_machine_keeps_a_released_system() {
-        // `rime remove steam` with the entry enabled: the release has no plain-anticheat, so the update picks plain
-        // and the anti-cheat switch waits until Gaming is back (variant::choose, the largest subset the release has).
+        // A switch left on without Gaming (`rime remove steam` clears it, pkg::clear_dependents, but a switch file can
+        // still be written by hand): the release has no plain-anticheat, so the update picks plain and the switch
+        // waits (variant::choose, the largest subset the release has); nothing unbuilt is chosen.
         let has = |v: &str| ["plain", "plain-gaming", "plain-anticheat-gaming"].contains(&v);
         let c = variant::choose("plain", &s(&["anticheat"]), has).expect("a released system");
         assert_eq!(c.chosen, "plain");
         assert_eq!(c.waiting, s(&["anticheat"]));
         let c = variant::choose("plain", &s(&["anticheat", "gaming"]), has).expect("a released system");
         assert_eq!(c.chosen, "plain-anticheat-gaming");
+    }
+
+    #[test]
+    fn switching_gaming_off_switches_the_entry_off_too() {
+        // `rime remove steam` takes the last name out of Gaming's switch: the anti-cheat switch goes with it, so Gaming
+        // coming back does not bring the entry back without `enable` (and its trust statement) again.
+        let dir = std::env::temp_dir().join(format!("rime-anticheat-deps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut c = cat();
+        for f in c.features.values_mut() {
+            f.switch = f.switch.replacen("/x", &dir.display().to_string(), 1);
+        }
+        let on = dir.join("rime-feature@anticheat.target.on");
+        std::fs::write(&on, "anticheat\n").unwrap();
+        assert!(super::super::pkg::clear_dependents(&c, "virtualization").unwrap().is_empty());
+        assert!(on.exists(), "a feature the entry does not need leaves it alone");
+        let cleared = super::super::pkg::clear_dependents(&c, "gaming").unwrap();
+        assert_eq!(cleared, vec![("anticheat".to_string(), "Anti-cheat game kernel".to_string())]);
+        assert!(!on.exists(), "the entry's switch is gone");
+        assert!(super::super::pkg::clear_dependents(&c, "gaming").unwrap().is_empty(), "nothing left to clear");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
