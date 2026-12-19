@@ -5,12 +5,12 @@
 #       session's own environment:
 #     - the portal (org.freedesktop.portal.Settings ReadOne, what a Flatpak app asks): org.freedesktop.appearance
 #       color-scheme is prefer-dark (1); accent-color is GNOME's blue in GNOME (look.nix gnomeAccent: GNOME offers a
-#       fixed set), Plasma's selection colour derived from Rime Blue in Plasma, COSMIC's own accent in COSMIC (its
-#       theme files are COSMIC's, none of Rime's);
+#       fixed set), Plasma's selection colour derived from Rime Blue in Plasma, Rime Blue in COSMIC (its dark theme is
+#       Rime's package);
 #     - a Qt 6 app (PyQt6, desktops-look-probe.py): the palette's window colour is dark;
 #     - a GTK 3 app: the theme's window colour is dark;
-#     - a GTK 4 app with libadwaita: AdwStyleManager is dark, and in GNOME and Plasma its accent is blue (the member
-#       of libadwaita's fixed set it picks for Rime Blue, or GNOME's setting);
+#     - a GTK 4 app with libadwaita: AdwStyleManager is dark and its accent is blue (the member of libadwaita's
+#       fixed set it picks for Rime Blue, or GNOME's setting);
 #     - the desktop's own configuration through its own reader: gsettings (GNOME: colour scheme, accent, cursor,
 #       wallpaper for the desktop, its dark variant and the lock screen); kreadconfig6 (Plasma: Rime's global theme,
 #       Breeze Dark, Rime Blue as the accent, the focus colour and the selection Plasma derives from it, the Adwaita
@@ -35,9 +35,9 @@
 #   kde     breeze     Plasma's stock global theme (Breeze, light) instead of Rime's
 #           accent     Plasma's accent default another colour
 #           qt6ct      qt6ct.conf as the repository has it (its palette at the bootc path): Qt in Hyprland afterwards
-#   cosmic  light      COSMIC's mode default light
+#   cosmic  stock      COSMIC's own theme (its teal accent) instead of Rime's
+#           light      COSMIC's mode default light
 #           cursor     another XCURSOR_THEME in the session's environment
-#           cosmic-accent  another accent in COSMIC's dark theme, from a package named rime-*
 #   all three:
 #           logout-hang      a user service that ignores SIGTERM and SIGHUP, with no stop timeout
 #           numlock          each desktop's own Num Lock default (GNOME numlock-state false, Plasma NumLock=2,
@@ -120,15 +120,17 @@ let
     seeded = {
       systemd.tmpfiles.rules = [ "d /home/rime/.config 0700 rime users -" "d /home/rime/.config/gtk-3.0 0700 rime users -" ];
     };
-    # Another accent in COSMIC's dark theme, from a package of Rime's: what the removed Rime Blue theme did, in one file.
-    cosmic-accent = { lib, ... }: {
-      environment.systemPackages = [
-        (lib.hiPrio (pkgs.runCommand "rime-cosmic-accent-mutant" { } ''
-          d=$out/share/cosmic/com.system76.CosmicTheme.Dark/v2
-          mkdir -p $d
-          sed 's/#63D0DF/#E95420/g' ${pkgs.cosmic-settings}/share/cosmic/com.system76.CosmicTheme.Dark/v2/accent > $d/accent
-          grep -q 'base: "#E95420' $d/accent
-        ''))
+    # The theme package with nothing in it: COSMIC's own files only. mkAfter: after Rime's own overlay, which would
+    # otherwise define pkgs.rime again over this one (measured: without it the mutant passed).
+    stock = { lib, ... }: {
+      nixpkgs.overlays = lib.mkAfter [
+        (_final: prev: {
+          rime = prev.rime // {
+            rime-cosmic-applet = prev.rime.rime-cosmic-applet // {
+              theme = _: pkgs.runCommand "rime-cosmic-theme" { } "mkdir -p $out/share/cosmic";
+            };
+          };
+        })
       ];
     };
     # A user service that ignores SIGTERM and SIGHUP and has no stop timeout: the session does not end. (An XDG
@@ -229,6 +231,7 @@ let
         PROBE = "${probe}"
         GDBUS = "${pkgs.glib.bin}/bin/gdbus"
         GSETTINGS = "${pkgs.glib.bin}/bin/gsettings"
+        ACCENT = [c / 255 for c in LOOK["accentRgb"]]
         CURSOR = (LOOK["cursor"]["theme"], str(LOOK["cursor"]["size"]))
         # The user's own choice in the second half: light, and pink as the accent (Rime's rose, palette.json, where a
         # desktop takes any colour; GNOME's pink where it offers a fixed set).
@@ -411,8 +414,6 @@ let
         cosmic = ''
 
           SYSD = "/run/current-system/sw/share/cosmic"
-          # COSMIC's own dark accent, from the package that ships it (cosmic-settings).
-          OWN_ACCENT = "${pkgs.cosmic-settings}/share/cosmic/com.system76.CosmicTheme.Dark/v2/accent"
           BASE = r'base: "#([0-9A-Fa-f]{6})'
 
           def read_desktop(env):
@@ -421,7 +422,6 @@ let
                   "themes": machine.succeed(f"ls -d {SYSD}/com.system76.CosmicTheme.*/v* 2>&1 || true").split(),
                   "accent": machine.succeed(f"head -c 300 {SYSD}/com.system76.CosmicTheme.Dark/v2/accent 2>&1 || true"),
                   "accentFrom": machine.succeed(f"readlink -f {SYSD}/com.system76.CosmicTheme.Dark/v2/accent 2>&1 || true").strip(),
-                  "own": machine.succeed(f"head -c 300 {OWN_ACCENT} 2>&1 || true"),
               }
               print("COSMIC:", c)
               return c
@@ -430,17 +430,13 @@ let
               expect(first["xcursor"] == CURSOR, first["xcursor"])
               c = first["cosmic"]
               expect(c["mode"] == "true", f"COSMIC's mode default is_dark is {c['mode']!r}")
-              # The accent is COSMIC's own: the system's dark theme is cosmic-settings' file, not one of Rime's, its
-              # accent is cosmic-settings' accent, and the portal hands apps that accent.
-              expect("rime" not in c["accentFrom"], f"COSMIC's dark theme comes from {c['accentFrom']}")
-              own = re.search(BASE, c["own"])
+              # The accent is Rime Blue: the system's dark theme is Rime's package, its accent is Rime Blue, and the
+              # portal hands apps that accent.
+              expect("rime-cosmic-theme" in c["accentFrom"], f"COSMIC's dark theme comes from {c['accentFrom']}")
               m = re.search(BASE, c["accent"])
-              expect(own is not None, f"no accent in cosmic-settings' dark theme: {c['own']!r}")
-              expect(m is not None and own is not None and m.group(1).upper() == own.group(1).upper(),
-                     f"the system's dark accent is {m and m.group(1)}, cosmic-settings' is {own and own.group(1)}")
-              if own:
-                  rgb = [int(own.group(1)[i:i + 2], 16) / 255 for i in (0, 2, 4)]
-                  expect(near(first["accent"], rgb), f"the portal's accent-color is {first['accent']}, not COSMIC's #{own.group(1)}")
+              expect(m is not None and "#" + m.group(1).upper() == LOOK["accent"].upper(),
+                     f"the system's dark accent is {m and m.group(1)}, not Rime Blue {LOOK['accent']}")
+              expect(near(first["accent"], ACCENT), f"the portal's accent-color is {first['accent']}, not Rime Blue")
 
           def turn_numlock_off(env):
               # What COSMIC Settings > Keyboard writes for Num Lock off at start.
@@ -635,8 +631,7 @@ let
             expect(first["qt"]["windowLuminance"] < 0.1, f"a Qt app's window is light: {first['qt']}")
             expect(first["gtk3"]["windowLuminance"] < 0.1, f"a GTK 3 app's window is light: {first['gtk3']}")
             expect(first["gtk4"]["dark"] is True, f"a libadwaita app is light: {first['gtk4']}")
-            if ID != "cosmic":  # COSMIC: its own accent (check_first)
-                expect(first["gtk4"]["accent"] == LOOK["gnomeAccent"], f"a libadwaita app's accent: {first['gtk4']}")
+            expect(first["gtk4"]["accent"] == LOOK["gnomeAccent"], f"a libadwaita app's accent: {first['gtk4']}")
             if ID != "cosmic":  # COSMIC: GTK 3's own cursor setting is unset; check_first asserts XCURSOR_*
                 expect((first["gtk3"]["cursorTheme"], str(first["gtk3"]["cursorSize"])) == CURSOR, first["gtk3"])
             check_first(first)
@@ -749,12 +744,11 @@ let
             print("Hyprland:", json.dumps(hyprland))
             print("Hyprland qt6ct.conf:", machine.succeed("ls -la /home/rime/.config/qt6ct; cat /home/rime/.config/qt6ct/qt6ct.conf || true"))
             machine.screenshot("${id}-then-hyprland")
+            # After COSMIC too: it leaves an empty qt6ct.conf in the home, which Rime's session clears before Hyprland
+            # starts (rime-qt6ct-repair, desktops.md §12.20).
             if ID == "cosmic":
-                # Measured, not asserted (desktops.md §12.17, Not covered): COSMIC left an empty qt6ct.conf in the
-                # home, which qt6ct reads instead of Rime's default.
-                print("Hyprland after COSMIC, Qt window luminance:", hqt["windowLuminance"])
-            else:
-                assert hqt["windowLuminance"] < 0.1, f"a Qt app in Rime's Hyprland is light: {hqt}"
+                print("rime-qt6ct-repair:", machine.succeed("journalctl -b -q -t rime-qt6ct-repair --no-pager -o cat || true"))
+            assert hqt["windowLuminance"] < 0.1, f"a Qt app in Rime's Hyprland is light: {hqt}"
       '';
     };
 
@@ -764,5 +758,5 @@ in
 {
   desktops-look-gnome = mk "gnome" ([ "teal" "light" "cursor" "wallpaper" "seeded" ] ++ all);
   desktops-look-kde = mk "kde" ([ "breeze" "accent" "qt6ct" ] ++ all);
-  desktops-look-cosmic = mk "cosmic" ([ "light" "cursor" "cosmic-accent" ] ++ all);
+  desktops-look-cosmic = mk "cosmic" ([ "stock" "light" "cursor" ] ++ all);
 }

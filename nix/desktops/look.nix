@@ -5,11 +5,13 @@
 #
 #   accent       Rime Blue, read from the brand palette (files/branding/ridge/src/palette.json, rime_blue): the colour of
 #                the Drift mark in the greeter and Rime Shell (checks.desktops-eval compares the three).
+#   accentLight  Rime Blue Deep (palette.json rime_blue_deep): the brand's accent on a light ground (docs/branding.md),
+#                for a desktop's light theme.
 #   colorScheme  dark: the GNOME colour-scheme key Rime's sessions default to (nix/modules/desktop.nix, the dconf default).
 #   gnomeAccent  GNOME's accent: one of a fixed set (org.gnome.desktop.interface accent-color, GNOME 50), so the member
 #                libadwaita itself picks for Rime Blue (adw_accent_color_nearest_from_rgba: OKLCH hue 231.7, above its
-#                230 degree line between teal and blue). It is what a libadwaita app shows in Plasma, which hands it a
-#                colour derived from Rime Blue through the portal.
+#                230 degree line between teal and blue). It is what a libadwaita app shows in Plasma and COSMIC, which
+#                hand it Rime Blue through the portal.
 #   cursor       the cursor theme and size Rime's Hyprland session exports (files/desktop/hypr/rime/session.lua; labwc's
 #                environment has the same size).
 #   wallpaper    the image Rime Shell and the greeter show (nix/modules/desktop.nix installs it).
@@ -33,7 +35,9 @@ let
 in
 rec {
   accent = palette.rime_blue;
+  accentLight = palette.rime_blue_deep;
   accentRgb = rgb accent;
+  accentLightRgb = rgb accentLight;
   colorScheme = "prefer-dark";
   gnomeAccent = "blue";
   cursor = {
