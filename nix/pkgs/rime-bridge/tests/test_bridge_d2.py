@@ -292,7 +292,8 @@ class SecureBootKey(unittest.TestCase):
 
     def test_the_paths_read_are_never_taken_from_the_environment(self):
         env = dict(os.environ, RIME_MIGRATE_EFIVARS=self.efi, RIME_MIGRATE_MOK_VARIABLES=self.tab)
-        r = subprocess.run(["python3", "-I", "-c", "import importlib.machinery as m, importlib.util as u, sys; "
+        # -B: the child imports the program under test; bytecode next to it would land in the package's $out/bin
+        r = subprocess.run(["python3", "-I", "-B", "-c", "import importlib.machinery as m, importlib.util as u, sys; "
                             "l = m.SourceFileLoader('b', sys.argv[1]); s = u.spec_from_loader('b', l); "
                             "b = u.module_from_spec(s); l.exec_module(b); print(b.EFIVARS); print(b.MOK_VARIABLES)",
                             PROG], env=env, capture_output=True, text=True, check=True)
