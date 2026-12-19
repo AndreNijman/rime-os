@@ -48,6 +48,14 @@ let
   hook = pkgs.writeShellScript "rime-boot-install-hook" ''
     exec ${lib.getExe pkgs.rime.rime-boot} --config ${hookConfig} install "$@"
   '';
+  # rime-boot-good.service may write where mountPoint is (ReadWritePaths): an absolute directory other than /, with no
+  # `.`, `..` or empty component and no whitespace (systemd splits the list on it), and outside /nix and /etc.
+  mountPointParts = lib.splitString "/" cfg.mountPoint;
+  mountPointOk =
+    builtins.match "(/[^/[:space:]]+)+" cfg.mountPoint != null
+    && !(lib.elem "." mountPointParts)
+    && !(lib.elem ".." mountPointParts)
+    && !(lib.elem (builtins.elemAt mountPointParts 1) [ "nix" "etc" ]);
   cli = pkgs.writeShellScriptBin "rime-boot" ''
     exec ${lib.getExe pkgs.rime.rime-boot} --config ${hookConfig} "$@"
   '';
@@ -148,6 +156,14 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = mountPointOk;
+        message = "rime.boot.mountPoint = \"${cfg.mountPoint}\": it must be an absolute directory other than /, outside "
+          + "/nix and /etc, with no `.`, `..` or empty component and no whitespace (rime-boot-good.service may write "
+          + "there: ReadWritePaths)";
+      }
+    ];
     boot.loader.external = {
       enable = true;
       installHook = hook;

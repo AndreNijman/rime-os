@@ -28,6 +28,18 @@ let
     rime.boot.enable = true;
     rime.boot.hideMenu = false;
   }).config;
+  # rime.boot.mountPoint goes into rime-boot-good's ReadWritePaths: each of these must fail the module's assertion,
+  # and the default and a plain other directory must not.
+  mountPointRefused = mp: lib.any (a: !a.assertion && lib.hasPrefix "rime.boot.mountPoint" a.message)
+    (pkgs.nixos {
+      imports = [ self.nixosModules.default ];
+      rime.boot.enable = true;
+      rime.boot.mountPoint = mp;
+    }).config.assertions;
+  mountPointFacts = lib.genAttrs [ "/" "boot" "/nix/store" "/etc/x" "/boot/../etc" "/my boot" "/boot" "/nixos-boot" ]
+    mountPointRefused;
+  mountPointWant = mp: !(lib.elem mp [ "/boot" "/nixos-boot" ]);
+  mountPointWrong = lib.filterAttrs (mp: refused: refused != mountPointWant mp) mountPointFacts;
   # A throwaway TEST certificate (its key is discarded here) standing in for the Rime MOK in boot-hook-vm: PEM for
   # rime.boot.mokCertificate, and the DER openssl makes of it, which the hook must put on the ESP byte for byte.
   testMok = pkgs.runCommand "rime-boot-test-mok" { nativeBuildInputs = [ pkgs.openssl ]; } ''
@@ -43,6 +55,7 @@ in
       nativeBuildInputs = [ pkgs.python3 ];
       goodUnitWithoutHideMenu = builtins.toJSON (hideMenuOff.specialisation == { }
         && hideMenuOff.systemd.services ? rime-boot-good);
+      mountPointWrong = builtins.toJSON mountPointWrong;
       # Each mutant is the shipped hook with one line taken out; the unit tests must fail on it (the build of a
       # mutant succeeds only when they do). `nix build .#checks.x86_64-linux.boot-hook-unit.mutants.<name>`.
       passthru.mutants = lib.mapAttrs (name: m: pkgs.runCommand "rime-boot-hook-unit-mutant-${name}"
@@ -103,6 +116,9 @@ in
     } ''
     [ "$goodUnitWithoutHideMenu" = true ] \
       || { echo "FAIL: rime-boot-good.service is missing from a system with hideMenu off and no specialisation" >&2; exit 1; }
+    [ "$mountPointWrong" = '{}' ] \
+      || { echo "FAIL: rime.boot.mountPoint assertion wrong for (true = refused): $mountPointWrong" >&2; exit 1; }
+    echo "rime.boot.mountPoint: ${lib.concatStringsSep ", " (lib.mapAttrsToList (mp: r: "'${mp}' ${if r then "refused" else "accepted"}") mountPointFacts)}"
     export GRUB_EDITENV=${pkgs.grub2}/bin/grub-editenv
     python3 -I -W error::ResourceWarning ${./boot-hook-test.py} ${hook}/bin/rime-boot > $out 2>&1 \
       || { cat $out; exit 1; }
