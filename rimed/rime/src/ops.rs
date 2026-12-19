@@ -451,12 +451,21 @@ pub fn anticheat(args: &[String]) -> i32 {
         Ok(status) => status.code().unwrap_or(-1),
         Err(e) => {
             eprintln!("rime: cannot run the anti-cheat helper {ANTICHEAT_ENGINE}: {e}");
-            eprintln!(
-                "rime: this system has no anti-cheat game kernel entry. It is part of Rime on NixOS with\n\
-                 \x20      gaming on (`rime install steam`); see docs/nixos/anticheat.md."
-            );
+            eprintln!("rime: {}", anticheat_missing(crate::nixos::is_nixos()));
             1
         }
+    }
+}
+
+/// What `rime anticheat` says when this system has no helper, per edition: on bootc the entry does not exist at all,
+/// and `rime install steam` there layers nothing that would bring it.
+pub fn anticheat_missing(nixos: bool) -> &'static str {
+    if nixos {
+        "this system has no anti-cheat game entry. With Gaming on (`sudo rime install steam`), \
+         `sudo rime anticheat enable` adds it; see docs/nixos/anticheat.md."
+    } else {
+        "the anti-cheat game entry is part of Rime on NixOS only; this image-based (bootc) system has none, and \
+         nothing installs it here."
     }
 }
 
@@ -1678,6 +1687,14 @@ mod rename_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_missing_helper_says_what_each_edition_can_do() {
+        let nixos = anticheat_missing(true);
+        assert!(nixos.contains("rime anticheat enable") && nixos.contains("rime install steam"), "{nixos}");
+        let bootc = anticheat_missing(false);
+        assert!(bootc.contains("NixOS only") && !bootc.contains("rime install steam"), "{bootc}");
+    }
 
     const STATUS: &str = "Name:\trime\nUmask:\t0022\nState:\tR (running)\n\
                           Uid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\n";
