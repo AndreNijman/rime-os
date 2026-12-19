@@ -1,0 +1,98 @@
+name: Only Ubuntu's own package sources
+description: >-
+  Set aside every apt source on a GitHub-hosted runner that is not Ubuntu's own
+  archive, before a job runs `apt-get update`, and prove only Ubuntu's remain.
+
+# ── WHY ──────────────────────────────────────────────────────────────────────
+# The hosted ubuntu-24.04 image ships third-party apt sources (Microsoft's
+# packages.microsoft.com among them) that no job here installs anything from:
+# every package these workflows install is in Ubuntu's archive. `apt-get update`
+# still fetches their indexes, and when one of them answers 403 the update exits
+# 100 and the job fails before a single test runs:
+#
+#   E: Failed to fetch https://packages.microsoft.com/ubuntu/24.04/prod/dists/noble/InRelease  403  Forbidden
+#   E: The repository 'https://packages.microsoft.com/ubuntu/24.04/prod noble InRelease' is no longer signed.
+#
+# (Rust validation, jobs 152638689784 and 152739930719, 2026-12-15; both passed
+# on a re-run.) Tolerating the failed update would also tolerate a failed fetch
+# from Ubuntu's archive, so the source goes instead, and the update that follows
+# still fails on anything that matters.
+#
+# A file mixing Ubuntu's archive with another host is not guessed at: the step
+# fails and names it.
+#
+# A package that only a third-party source carried is no longer installable.
+# Where a job installs with plain `apt-get install`, that fails the job and names
+# the package. Eight install steps in pr-validation.yml tolerate a failed install
+# instead (`apt-get install ... || echo ...`):
+#   - installer, installer-ui, installer-a11y, engine-greeter (two steps) and
+#     engine-services: `|| echo "note: <pkg> unavailable"`;
+#   - engine-greeter, "Install a compositor and a synthetic keyboard" (labwc,
+#     wtype): its suite then SKIPs and exits 0, the quietest case;
+#   - rust-suites, "Shell start runs no profile.d or greeting processes"
+#     (fastfetch): not in Ubuntu 24.04's archive at all, so it already failed
+#     to install before this action and the byte-for-byte check skips.
+# In each the job carries on and the suite decides what the absence means, so a
+# package lost this way may show only as one echoed line. Every package those
+# steps name except fastfetch is in Ubuntu 24.04's own archive (checked with
+# apt-cache against the archive alone, 2026-12-16 and 2026-12-18).
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        set -euo pipefail
+        shopt -s nullglob
+        ubuntu='^https?://([a-z0-9-]+\.)*(archive|security|ports)\.ubuntu\.com/'
+        uris_of() { # every repository URI a one-line (.list) or deb822 (.sources) file enables
+            local u
+            sed -nE \
+                -e 's/^[[:space:]]*URIs:[[:space:]]*//p' \
+                -e 's/^[[:space:]]*deb(-src)?[[:space:]]+(\[[^]]*\][[:space:]]+)?([^[:space:]]+).*/\3/p' \
+                "$1" | tr ' \t' '\n\n' | sed '/^$/d' | while IFS= read -r u; do
+                # apt's mirror method: the URI names a file listing the mirrors it
+                # fetches from (the hosted image's own Ubuntu source is one), so
+                # those mirrors are what the source enables. A list that is
+                # missing or empty leaves the mirror+file URI itself, which is
+                # not Ubuntu's and so fails closed below.
+                if [[ $u == mirror+file:* && -s ${u#mirror+file:} ]] \
+                    && sed -E 's/#.*//; s/^[[:space:]]+//' "${u#mirror+file:}" | grep -q .; then
+                    sed -E 's/#.*//; s/^[[:space:]]+//' "${u#mirror+file:}" | awk 'NF { print $1 }'
+                else
+                    printf '%s\n' "$u"
+                fi
+            done
+        }
+        # stdin: URIs -> the ones that are not Ubuntu's archive. grep's 1 is "none", its 2 is an error.
+        not_ubuntu() { grep -Ev "$ubuntu" || [ $? = 1 ]; }
+        files=(/etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources)
+        aside=/var/tmp/apt-sources-set-aside
+        sudo mkdir -p "$aside"
+        for f in "${files[@]}"; do
+            [ -f "$f" ] || continue
+            uris=$(uris_of "$f")
+            [ -n "$uris" ] || continue
+            other=$(not_ubuntu <<<"$uris")
+            [ -n "$other" ] || { echo "kept: $f"; continue; }
+            if grep -Eq "$ubuntu" <<<"$uris"; then
+                echo "::error::$f mixes Ubuntu's archive with: $(tr '\n' ' ' <<<"$other")"
+                exit 1
+            fi
+            sudo mv -- "$f" "$aside/"
+            echo "set aside: $f ($(tr '\n' ' ' <<<"$other"))"
+        done
+        # The postcondition, read again from disk rather than from the loop.
+        left=0
+        for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+            [ -f "$f" ] || continue
+            uris=$(uris_of "$f")
+            [ -n "$uris" ] || continue
+            if [ -n "$(not_ubuntu <<<"$uris")" ]; then
+                echo "::error::$f still enables a non-Ubuntu source"
+                exit 1
+            fi
+            left=$((left + $(wc -l <<<"$uris")))
+        done
+        [ "$left" -gt 0 ] || { echo "::error::no Ubuntu archive source is left: apt-get update would fetch nothing"; exit 1; }
+        echo "apt sources: $left Ubuntu archive URI(s) and nothing else"

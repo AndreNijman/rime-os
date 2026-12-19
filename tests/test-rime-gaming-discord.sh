@@ -48,11 +48,16 @@ N=0
 # launches it with a field code, and Equibop's own settings.
 install_native() {
     local arrpc="${1:-true}" first="${2:-false}"
+    # The trap goes in before REC is written: the tests take a non-empty REC as
+    # "Equibop is up", and a TERM that came before the trap would kill it
+    # without writing .stopped. REC is written whole (a temp file, renamed):
+    # `-s` held as soon as the ARGV line was in, before `env` had printed, and
+    # a check of the environment read a half-written record.
     cat > "${H}/bin/equibop-real" <<FAKE
 #!/usr/bin/env bash
-{ printf 'ARGV'; printf ' %s' "\$@"; printf '\n'; env; } > "${REC}"
 st="${H}/.config/equibop/state.json"
 trap 'echo stopped >> "${REC}.stopped"; [ -f "\$st" ] && python3 -c "import json,sys; p=sys.argv[1]; d=json.load(open(p)); d.update(windowBounds={\"width\": 1279, \"height\": 719}, maximized=False, updater={\"snoozeUntil\": 5}); json.dump(d, open(p, \"w\"))" "\$st"; exit 0' TERM
+{ printf 'ARGV'; printf ' %s' "\$@"; printf '\n'; env; } > "${REC}.tmp"; mv "${REC}.tmp" "${REC}"
 while :; do sleep 0.1; done
 FAKE
     chmod +x "${H}/bin/equibop-real"
@@ -220,8 +225,14 @@ start_owner
 helper run --owner "$OWNER" 2>"${H}/log" & HP=$!; PIDS+=("$HP")
 wait_for '[ -s "$REC" ]' 10
 helper stop
+# `stop` returns once the helper's pidfile is gone. The helper removes it after
+# Equibop is down, so Equibop is checked at that moment, but before it logs and
+# exits itself, and $HP is the subshell around it: that exit is waited for.
+[ -e "${REC}.stopped" ] && down_at_return=yes || down_at_return=no
+wait_for '! kill -0 "$HP" 2>/dev/null' 10
 check "stop ends the helper and Equibop, the owner still running" \
-    '! kill -0 "$HP" 2>/dev/null && [ -e "${REC}.stopped" ] && kill -0 "$OWNER"'
+    '! kill -0 "$HP" 2>/dev/null && [ "$down_at_return" = yes ] && kill -0 "$OWNER"' \
+    "helper exited: $(kill -0 "$HP" 2>/dev/null && echo no || echo yes); Equibop stopped when stop returned: ${down_at_return}; owner running: $(kill -0 "$OWNER" 2>/dev/null && echo yes || echo no)"
 check "stop with nothing running is a no-op" 'helper stop'
 kill "$OWNER"
 
@@ -251,7 +262,7 @@ FPID=io.github.equicord.equibop
 cat > "${H}/bin/flatpak" <<FAKE
 #!/usr/bin/env bash
 if [ "\$1" = kill ]; then echo "kill \$2" >> "${REC}.kill"; pkill -f "${H}/bin/flatpak run" ; exit 0; fi
-{ printf 'ARGV'; printf ' %s' "\$@"; printf '\n'; env; } > "${REC}"
+{ printf 'ARGV'; printf ' %s' "\$@"; printf '\n'; env; } > "${REC}.tmp"; mv "${REC}.tmp" "${REC}"
 mkdir -p "${RUN}/app/${FPID}"; : > "${RUN}/app/${FPID}/discord-ipc-0"
 trap 'exit 0' TERM
 while :; do sleep 0.1; done

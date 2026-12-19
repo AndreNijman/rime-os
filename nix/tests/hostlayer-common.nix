@@ -486,6 +486,33 @@ in
             failed = self.failed_units()
             new = failed - (self.baseline_failed or set()) - {fsck, self.unit_of(bad)}
             print("failed now:", sorted(failed), "| at the healthy boot:", sorted(self.baseline_failed or ()))
+            # A splash that stops answering is not the bad disk's failure. Hosted job 152645739697 (run 49571651187,
+            # attempt 1) failed here with plymouth-read-write and plymouth-start: plymouthd did not answer, the
+            # splash's bound (nix/modules/desktop.nix, "Boot splash") timed plymouth-read-write out at 27.65 s and
+            # SIGKILLed plymouthd, which fails plymouth-start. plymouthd had stopped before this disk's fsck ran: in
+            # each of that job's four healthy boots 57-59 `[  OK  ]` status lines reached the serial console between
+            # `Switching root` and plymouth-read-write, in the H8 boot none did (the last at 9.16 s, in the initrd;
+            # the fsck failed at 12.33 s). The stall in desktop job 125298150203, with no bad disk, has the same
+            # signature (docs/nixos/open-items.md, "Why plymouthd stopped answering"). Only the units the bound names
+            # in its own kernel log line, and plymouth-start it kills, are excused; a plymouth unit that fails any
+            # other way still fails H8.
+            # LIMITATION: this does not check that the stall began before the bad disk's fsck. Nothing in the guest
+            # records when plymouthd stopped answering (the bound's line is written when its timeout fires, after
+            # the fsck either way), and the console evidence above was read by hand from the job log. So a bad
+            # disk that itself made plymouthd stop answering would be excused here too. No such case has been seen:
+            # in the 74 runs measured, the one stall had begun before the fsck ran.
+            stalled: set[str] = set()
+            for line in self.m.succeed("journalctl -b -k --no-pager -o cat").splitlines():
+                if "plymouthd (pid " in line and " did not answer " in line:
+                    stalled.add(line.split(" did not answer ", 1)[1].split()[0] + ".service")
+            if stalled:
+                print("the splash stopped answering at this boot (not the disk's doing); the bound ended:",
+                      sorted(stalled))
+                stalled.add("plymouth-start.service")
+                if "plymouth-start.service" in new:
+                    res = self.m.succeed("systemctl show -p Result --value plymouth-start.service").strip()
+                    assert res == "signal", f"plymouth-start failed with {res}, not the bound's SIGKILL"
+                new -= stalled
             assert not new, f"the bad disk's failure spread to: {sorted(new)}"
 
     def host_local_report(checked, left):

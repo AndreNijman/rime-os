@@ -34,7 +34,34 @@ let
       # A stale pid file must not name some other process.
       [ "$(cat /proc/"$pid"/comm 2>/dev/null)" = plymouthd ] || exit 0
       echo "<4>rime: plymouthd (pid $pid) did not answer $1 ($SERVICE_RESULT); stopping it so the boot goes on" > /dev/kmsg
-      kill -KILL "$pid" 2>/dev/null || true
+      # Where it is stuck, before the kill erases it: why plymouthd stops answering is still open
+      # (docs/nixos/open-items.md), it recurs about once in 370 hosted boots, and a hosted VM is gone once its job
+      # ends. Per thread: state, wait channel, the syscall it sits in, and its kernel stack.
+      #
+      # Bounded, because the reads can block: /proc/<pid>/task/*/stack and syscall take the stuck task's locks. They
+      # run in the background under a 4 s SIGKILL timeout, this script waits for them at most 5 s, and the kill below
+      # runs whatever they did. Without the bound a blocked read would hold this hook until systemd's stop timeout
+      # (90 s), with plymouthd never killed: the very hang the bound exists to end.
+      ${pkgs.coreutils}/bin/timeout -s KILL 4 ${pkgs.bash}/bin/bash -c '
+        for t in /proc/"$1"/task/*; do
+          st=; while IFS= read -r l; do case $l in State:*) st=''${l#State:}; break ;; esac; done 2>/dev/null < "$t/status"
+          read -r wchan 2>/dev/null < "$t/wchan"; read -r sc 2>/dev/null < "$t/syscall"
+          echo "<4>rime: plymouthd thread ''${t##*/}: state=''${st//[[:space:]]/} wchan=''${wchan:-?} syscall=''${sc:-?}" > /dev/kmsg
+          while IFS= read -r l; do echo "<4>rime: plymouthd thread ''${t##*/} stack: $l" > /dev/kmsg; done 2>/dev/null < "$t/stack"
+        done' rime-plymouth-diag "$pid" &
+      diag=$!
+      for _ in 1 2 3 4 5 6 7 8 9 10; do
+        kill -0 "$diag" 2>/dev/null || break
+        ${pkgs.coreutils}/bin/sleep 0.5
+      done
+      # The diagnostics' outcome does not decide the kill. Up to 5 s have passed since the check above, so the pid is
+      # checked again, immediately before the kill: if plymouthd exited and the pid was reused, the kill would land
+      # on some other process. A plymouthd that is gone is said, and is not this hook's failure.
+      if [ "$(cat /proc/"$pid"/comm 2>/dev/null)" = plymouthd ]; then
+        kill -KILL "$pid" 2>/dev/null || echo "<6>rime: plymouthd (pid $pid) exited before the kill" > /dev/kmsg
+      else
+        echo "<6>rime: plymouthd (pid $pid) exited during the diagnostics; nothing to kill" > /dev/kmsg
+      fi
     ''} %N";
   };
   files = ../../files;
@@ -514,7 +541,10 @@ in
           # puts the keymap) to the greeter, measured in checks.desktop: show-environment had the keymap,
           # the greeter's sway did not. On NixOS the keymap is configuration (services.xserver.xkb), so
           # it is handed to the greeter host directly.
-          command = "${greeterXkbEnv}${greeterKeymap} ${sw}/libexec/rime-greet-session ${lib.getExe pkgs.sway} --unsupported-gpu"
+          # RIME_GREET_POWER_KEY=1: the greeter holds logind's handle-power-key lock and a short press of the power
+          # key opens its power menu instead of powering off (GreetContext.qml "The power key at the login screen";
+          # checks.greet-power-key). NixOS only: bootc's greeter (xdm_t) is not measured, so it does not set it.
+          command = "${pkgs.coreutils}/bin/env RIME_GREET_POWER_KEY=1 ${greeterXkbEnv}${greeterKeymap} ${sw}/libexec/rime-greet-session ${lib.getExe pkgs.sway} --unsupported-gpu"
             + " -c ${rimeGreet}/share/rime-greet/sway-greet.conf";
         };
       };
@@ -943,7 +973,20 @@ in
         # GTK apps dark by default.
         "xdg/gtk-3.0/settings.ini".source = files + "/system/gtk/gtk-3.0-settings.ini";
         "xdg/gtk-4.0/settings.ini".source = files + "/system/gtk/gtk-4.0-settings.ini";
-        "xdg/qt6ct/qt6ct.conf".source = files + "/system/qt6ct/qt6ct.conf";
+        # The file names qt6ct's dark palette by its bootc path, /usr/share/qt6ct, which NixOS does not have: qt6ct
+        # then kept Qt's light default palette in Rime's sessions. Here it names the same palette at a path in /etc,
+        # because qt6ct copies this file into ~/.config/qt6ct/qt6ct.conf the first time a Qt app starts and reads only
+        # that copy afterwards: a store path there would point at a qt6ct that a later generation and a garbage
+        # collection remove. The build fails if the palette is not in the qt6ct this system installs.
+        "xdg/qt6ct/qt6ct.conf".source = pkgs.runCommand "qt6ct.conf" { } ''
+          substitute ${files + "/system/qt6ct/qt6ct.conf"} $out \
+            --replace-fail /usr/share/qt6ct/colors/darker.conf /etc/xdg/qt6ct/colors/darker.conf
+        '';
+        "xdg/qt6ct/colors/darker.conf".source = pkgs.runCommand "qt6ct-darker.conf" { } ''
+          palette=${pkgs.qt6Packages.qt6ct}/share/qt6ct/colors/darker.conf
+          grep -q '^active_colors=' "$palette"
+          cp "$palette" $out
+        '';
         "mpv/mpv.conf".source = files + "/desktop/mpv/mpv.conf";
         # Default applications in Rime's own sessions (rimeSessionMimeapps above).
         "xdg/hyprland-mimeapps.list".text = rimeSessionMimeapps;

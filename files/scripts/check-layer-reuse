@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""check-layer-reuse — content that is already published keeps its published blob.
+
+    check-layer-reuse [--require-prefix] [--summary FILE] \
+        NEW_MANIFEST NEW_CONFIG OLD_MANIFEST OLD_CONFIG
+
+Each argument is a file holding the raw OCI manifest or config JSON
+(`skopeo inspect --raw` / `skopeo inspect --config --raw`).
+
+A layer's diff_id (config `rootfs.diff_ids[i]`) is the digest of its
+UNCOMPRESSED tar; its manifest digest is the digest of the compressed blob a
+machine downloads. bootc reuses a layer only when it already holds that exact
+compressed digest. So the rule this enforces:
+
+    every NEW layer whose diff_id also appears in OLD must carry one of the
+    compressed digests OLD published for that diff_id.
+
+A layer that breaks it has identical content and a new blob: a download for
+every machine that buys nothing. That is what recompressing inherited layers
+looks like, and nothing else in the pipeline would notice it.
+
+--require-prefix is for a tier over its parent (base over core): OLD's
+diff_ids must be exactly the first len(OLD) diff_ids of NEW, in order. That is
+how the tiers build (FROM core@digest, then base's own layers on top), and it
+held on the published :base and on a branch build (2026-12-18: 125 core
+layers, the first 125 of base's 126, in order). Without the flag, a NEW that
+shares no content with OLD only warns, because a rechunk plan reset or a core
+rebuild that touched every package legitimately does that.
+
+The verdict is decided by CONTENT first. A parent layer absent from the
+prefix, or out of order, means the new image is not built on the parent it
+names, and that is 3 however its blobs look. Only when the content is right
+does a changed blob count, and then it is 10 however many blobs changed (a
+compressor change moves them all).
+
+Exit codes, the one place they are defined:
+
+     0  the rule holds
+     2  unusable input, or any failure of this script itself (an uncaught
+        error is reported and turned into 2, never left to Python's 1)
+     3  --require-prefix: the parent is not the ordered prefix of the new
+        image (a layer missing, moved, or nothing shared)
+    10  the content is right, but published content is under a NEW blob
+
+build-image.yml's allow_layer_digest_change override admits exactly 10: it is
+what a deliberate compressor change produces, and a code Python never exits
+with on its own. 3 wins over 10. tests/test-check-layer-reuse.sh.
+"""
+import json
+import sys
+
+OK, UNUSABLE, NOT_ON_PARENT, RECOMPRESSED = 0, 2, 3, 10
+
+
+class Unusable(Exception):
+    pass
+
+
+def load(path, kind):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise Unusable(f"cannot read {path}: {exc}") from None
+    if not isinstance(doc, dict):
+        raise Unusable(f"{path} is not a JSON object ({kind})")
+    return doc
+
+
+def pairs(manifest_path, config_path):
+    manifest = load(manifest_path, "manifest")
+    config = load(config_path, "config")
+    layers = manifest.get("layers")
+    rootfs = config.get("rootfs")
+    if not isinstance(layers, list) or not layers:
+        raise Unusable(f"{manifest_path} lists no layers")
+    if not isinstance(rootfs, dict):
+        raise Unusable(f"{config_path} has no rootfs object")
+    diff_ids = rootfs.get("diff_ids")
+    if not isinstance(diff_ids, list) or len(diff_ids) != len(layers):
+        raise Unusable(f"{config_path} has {len(diff_ids) if isinstance(diff_ids, list) else 'no'} "
+                       f"diff_ids for {len(layers)} layers in {manifest_path}")
+    out = []
+    for layer, diff_id in zip(layers, diff_ids):
+        if not isinstance(layer, dict):
+            raise Unusable(f"a layer entry in {manifest_path} is not an object")
+        digest, size = layer.get("digest"), layer.get("size")
+        if (not isinstance(digest, str) or not digest.startswith("sha256:")
+                or not isinstance(diff_id, str) or not diff_id.startswith("sha256:")
+                or not isinstance(size, int) or isinstance(size, bool) or size < 0):
+            raise Unusable(f"malformed layer entry in {manifest_path}")
+        out.append((diff_id, digest, size))
+    return out
+
+
+def main(argv):
+    require_prefix = False
+    summary = None
+    args = []
+    it = iter(argv)
+    for a in it:
+        if a == "--require-prefix":
+            require_prefix = True
+        elif a == "--summary":
+            summary = next(it, None)
+            if not summary:
+                raise Unusable("--summary needs a file")
+        elif a.startswith("-"):
+            raise Unusable(f"unknown option {a}")
+        else:
+            args.append(a)
+    if len(args) != 4:
+        raise Unusable("usage: check-layer-reuse [--require-prefix] [--summary FILE] "
+                       "NEW_MANIFEST NEW_CONFIG OLD_MANIFEST OLD_CONFIG")
+
+    new = pairs(args[0], args[1])
+    old = pairs(args[2], args[3])
+
+    published = {}
+    for diff_id, digest, _ in old:
+        published.setdefault(diff_id, set()).add(digest)
+
+    bad, reused, fresh = [], [], []
+    for i, (diff_id, digest, size) in enumerate(new):
+        if diff_id in published:
+            if digest in published[diff_id]:
+                reused.append(size)
+            else:
+                bad.append((i, diff_id, digest, sorted(published[diff_id])))
+        else:
+            fresh.append(size)
+
+    off_prefix = []
+    if require_prefix:
+        head = [d for d, _, _ in new[:len(old)]]
+        off_prefix = [(i, want, head[i] if i < len(head) else None)
+                      for i, (want, _, _) in enumerate(old)
+                      if i >= len(head) or head[i] != want]
+
+    mib = lambda n: n / 2**20  # noqa: E731
+    lines = [
+        f"- layers: **{len(new)}**; same content as the reference: "
+        f"**{len(reused)}** ({mib(sum(reused)):.0f} MiB), every one under its published blob",
+        f"- new content: **{len(fresh)}** layers, {mib(sum(fresh)):.0f} MiB compressed",
+    ]
+    for line in lines:
+        print(line.replace("**", ""))
+
+    rc = OK
+    for i, diff_id, digest, want in bad:
+        print(f"::error::layer {i} has the content of a published layer ({diff_id}) "
+              f"under a NEW blob {digest}; published as {', '.join(want)}. "
+              f"Recompressed inherited content is a download for every machine.")
+        rc = RECOMPRESSED
+    for i, want, got in off_prefix:
+        print(f"::error::the parent's layer {i} ({want}) is not layer {i} of the new image "
+              f"({got or 'absent'}): a tier must start with every layer of the tier it is "
+              f"built FROM, in order")
+        rc = NOT_ON_PARENT
+    if not reused and not require_prefix:
+        print("::warning::the new image shares no content with the reference; "
+              "every layer is a download (expected only after a rechunk plan reset)")
+    if summary:
+        try:
+            with open(summary, "a", encoding="utf-8") as fh:
+                fh.write("\n".join(lines) + "\n")
+        except OSError as exc:
+            raise Unusable(f"cannot write the summary {summary}: {exc}") from None
+    return rc
+
+
+def run(argv):
+    try:
+        return main(argv)
+    except Unusable as exc:
+        print(f"check-layer-reuse: {exc}", file=sys.stderr)
+        return UNUSABLE
+    except Exception as exc:  # noqa: BLE001 — any crash must be unusable, never 1
+        print(f"check-layer-reuse: internal error, refusing: {type(exc).__name__}: {exc}",
+              file=sys.stderr)
+        return UNUSABLE
+
+
+if __name__ == "__main__":
+    sys.exit(run(sys.argv[1:]))

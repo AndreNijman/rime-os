@@ -578,7 +578,7 @@ let
                 assert env.get("XDG_CURRENT_DESKTOP", "").split(":")[0] == d["xdg"], env.get("XDG_CURRENT_DESKTOP")
                 # Rime unstyled: no Rime session environment outside Rime's own sessions; COSMIC's theme in COSMIC only.
                 theme = env.get("QT_QPA_PLATFORMTHEME")
-                want_theme = {"hyprland": "qt6ct", "cosmic": "qt5ct"}.get(id)
+                want_theme = {"hyprland": "qt6ct", "cosmic": "xdgdesktopportal"}.get(id)
                 assert theme == want_theme, f"{id}: QT_QPA_PLATFORMTHEME={theme!r}, expected {want_theme!r}"
                 if id != "hyprland":
                     assert "ELECTRON_OZONE_PLATFORM_HINT" not in env, f"{id}: Rime's Electron hint is set"

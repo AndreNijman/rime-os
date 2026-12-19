@@ -110,14 +110,23 @@
 // import ./desktops-screen-reader.nix { inherit pkgs self; }
 # desktops-background-{gnome,kde,cosmic} (VM: what a first login starts in the background, measured; + kde .mutants)
 // import ./desktops-background.nix { inherit pkgs self; }
+# desktops-look-{gnome,kde,cosmic} (VM: Rime's look at a first login, read by apps of each toolkit and the portal; the
+# user's own light mode and accent survive a re-login and an update; the keypad types digits at the lock screen;
+# + .mutants; docs/nixos/desktops.md §12.17, §12.18)
+// import ./desktops-look.nix { inherit pkgs self; }
 # greeter-sessions, greeter-sessions-desktops (VM: the session picker's list, names and logos; + .mutants)
 // import ./greeter-sessions.nix { inherit pkgs self; }
 # greet-lock-edges{,-gnome,-kde,-cosmic} (VM: no light frame round the greeter and the lock; + .mutants), -pin
 // import ./greet-lock-edges.nix { inherit pkgs self; }
 # greet-retry (VM: the session picked at rime-greet survives a refused password; + .mutants)
 // import ./greet-retry.nix { inherit pkgs self; }
+# greet-power-key (VM: a short press of the power key at rime-greet opens its power menu instead of powering off;
+# in a session it still powers off; + .mutants)
+// import ./greet-power-key.nix { inherit pkgs self; }
 # avahi-resolvconf (+ .mutants: no-ready-gate, unprivileged-cleanup; nix/modules/avahi-resolvconf.nix)
 // { avahi-resolvconf = import ./avahi-resolvconf.nix { inherit pkgs self; }; }
+# gnome-first-login (VM: GNOME logs in although the user manager joins the bus late; + .mutants.bare-exec, .mutants.always-wait)
+// { gnome-first-login = import ./gnome-first-login.nix { inherit pkgs self; }; }
 # gnome-keyring-client-race (+ .mutants.unpatched; nix/modules/gnome-keyring-client-race.nix)
 // { gnome-keyring-client-race = import ./gnome-keyring-client-race.nix { inherit pkgs self; }; }
 # shell-kept (the Shell's kept panel windows on Hyprland; phase "short"; nix/tests/shell-kept.nix)

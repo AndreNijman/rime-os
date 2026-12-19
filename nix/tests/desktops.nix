@@ -25,7 +25,16 @@
 #                       the file (desktops.md §12.14);
 #                     - in every GNOME system, kimpanel is the build for its GNOME Shell and is enabled, and the dconf
 #                       defaults name Rime's wallpaper; in every COSMIC system, cosmic-bg's default entry names it
-#                       (desktops.md §12.12), with any other desktops on beside them.
+#                       (desktops.md §12.12), with any other desktops on beside them;
+#                     - Rime's look (desktops.md §12.17, nix/desktops/look.nix) only where its desktop is: GNOME's dconf
+#                       defaults (dark, the accent, the cursor), Plasma's kdeglobals (Rime's global theme, Rime Blue)
+#                       and global theme package; none of them in a variant without that desktop, and no COSMIC
+#                       theme package in any variant (COSMIC keeps its own accent);
+#                     - the accent is one colour everywhere: look.nix's (read from the brand palette) equals the
+#                       greeter's Origin mark in the built greeter (rime-ridge-files' shell.qml) and Rime Shell's
+#                       (RimeMark.qml brandAccent, in the rime-shell input this flake is locked to), and Plasma's
+#                       AccentColor is that colour; the cursor equals the one Rime's Hyprland session exports;
+#                     - Num Lock on when GNOME, Plasma and COSMIC start (desktops.md §12.18), each only with its desktop.
 { pkgs, self }:
 let
   lib = pkgs.lib;
@@ -35,6 +44,7 @@ let
   forbidden = [ "power-profiles-daemon" "system76-power" ];
   appStores = [ "gnome-software" "discover" "cosmic-store" ]; # D15: Rime installs apps
   nameOf = p: p.pname or (builtins.parseDrvName (p.name or "")).name;
+  look = import ../desktops/look.nix;
 
   # withSystem, not system: all 32 configurations would otherwise stay in memory at once (variants.nix). deepSeq: the
   # facts hold nothing of the configuration once forced.
@@ -90,10 +100,20 @@ let
       updateUnitStopOnRemoval = c.systemd.services.rime-update.unitConfig.X-StopOnRemoval or true;
       # GNOME's input-method panel and wallpaper, and COSMIC's wallpaper (nix/desktops; desktops.md §12.12): read
       # here so they are known to hold with every other desktop on beside them.
-      dconfDefaults = lib.foldl' lib.recursiveUpdate { } (map (db: db.settings or { }) c.programs.dconf.profiles.user.databases);
+      # (org/gnome/desktop/interface is dconfInterface below, its GVariant values made plain for JSON.)
+      dconfDefaults = removeAttrs (lib.foldl' lib.recursiveUpdate { } (map (db: db.settings or { }) c.programs.dconf.profiles.user.databases))
+        [ "org/gnome/desktop/interface" ];
       kimpanels = map (p: d p.drvPath) (lib.filter (p: lib.hasPrefix "gnome-shell-extension-kimpanel" (p.name or "")) c.environment.systemPackages);
       kimpanelForShell = d s.pkgs."gnome${lib.versions.major s.pkgs.gnome-shell.version}Extensions"."kimpanel@kde.org".drvPath;
       cosmicBackgrounds = map (p: p.text or null) (lib.filter (p: (p.name or "") == "all") c.environment.systemPackages);
+      # Rime's look (nix/desktops/look.nix).
+      dconfInterface = lib.mapAttrs (_: x: if builtins.isAttrs x then x.value else x)
+        (lib.foldl' lib.recursiveUpdate { } (map (db: db.settings."org/gnome/desktop/interface" or { }) c.programs.dconf.profiles.user.databases));
+      kdeglobals = c.environment.etc."xdg/kdeglobals".text or null;
+      # Num Lock on at the desktop's start (desktops.md §12.18).
+      kcminputrc = c.environment.etc."xdg/kcminputrc".text or null;
+      cosmicKeyboard = map (p: p.text or null) (lib.filter (p: (p.name or "") == "keyboard_config") c.environment.systemPackages);
+      lookPackages = lib.filter (n: lib.elem n [ "rime-plasma-look" "rime-cosmic-theme" ]) (map nameOf c.environment.systemPackages);
       otherDisplayManagers = lib.filter (x: x) [
         c.services.displayManager.gdm.enable
         c.services.displayManager.sddm.enable
@@ -102,12 +122,20 @@ let
     };
 
   input = pkgs.writeText "desktops-eval.json" (builtins.toJSON {
-    inherit ids;
+    inherit ids look;
     variants = lib.mapAttrs facts variants;
+  });
+
+  # The places Rime's accent and cursor are written down outside look.nix: the built greeter, Rime Shell's mark, and
+  # Rime's Hyprland session.
+  sources = pkgs.writeText "desktops-eval-sources.json" (builtins.toJSON {
+    greeter = "${pkgs.rime.rime-ridge-files}/share/rime-greet/shell.qml";
+    shell = "${self.inputs.rime-shell}/src/components/RimeMark.qml";
+    session = "${../../files/desktop/hypr/rime/session.lua}";
   });
 in
 {
   desktops-eval = pkgs.runCommand "rime-desktops-eval" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-    python3 -I ${./desktops-eval-check.py} ${input} | tee $out
+    python3 -I ${./desktops-eval-check.py} ${input} ${sources} | tee $out
   '';
 }

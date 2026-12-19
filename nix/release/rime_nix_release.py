@@ -576,8 +576,26 @@ def s3_request(method, cache, key, body, content_type, now=None, env=None):
 # before the next (seconds, doubled each time). Only what says nothing about the content is asked again: a connection
 # that failed or timed out, and HTTP 429 or 5xx. Any other answer is returned as it is, for the caller to judge. The
 # 2026-12-14 release on main failed on one HEAD that timed out (run 49260004368): a publish makes one per NAR.
+# A 403 is asked again only when it is GitHub's rate limit (rate_limit_wait: Retry-After, x-ratelimit-remaining: 0,
+# or a body naming the secondary rate limit), after the wait it names, at most HTTP_RATE_WAIT seconds, within the same
+# HTTP_TRIES; any other 403 is an answer. The NAR URLs are github.com release-asset URLs, asked six at a time.
 HTTP_TRIES = 5
 HTTP_WAIT = 5
+HTTP_RATE_WAIT = 300
+
+
+def http_retry_wait(e, n):
+    """Seconds to wait before asking again after HTTPError `e` on try n (from 1), or None: an answer, not retried."""
+    if e.code == 429 or 500 <= e.code <= 599:
+        return HTTP_WAIT * 2 ** (n - 1)
+    if e.code == 403:
+        try:
+            body = e.read() or b""
+        except Exception:  # noqa: BLE001 - a body that cannot be read names no rate limit; the headers still may
+            body = b""
+        wait = rate_limit_wait(403, dict(e.headers or {}), body, n - 1)
+        return None if wait is None else min(wait, HTTP_RATE_WAIT)
+    return None
 
 
 def http_request(req, read=True, timeout=60):
@@ -587,11 +605,13 @@ def http_request(req, read=True, timeout=60):
     import urllib.error
     url = req if isinstance(req, str) else req.full_url
     for n in range(1, HTTP_TRIES + 1):
+        wait = HTTP_WAIT * 2 ** (n - 1)
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 return r.status, (r.read() if read else None)
         except urllib.error.HTTPError as e:
-            if (e.code == 429 or 500 <= e.code <= 599) and n < HTTP_TRIES:
+            wait = http_retry_wait(e, n)
+            if wait is not None and n < HTTP_TRIES:
                 why = f"HTTP {e.code}"
             else:
                 return e.code, None
@@ -599,8 +619,8 @@ def http_request(req, read=True, timeout=60):
             why = str(getattr(e, "reason", e)) or type(e).__name__
             if n == HTTP_TRIES:
                 raise Refused(f"{url}: {why} (asked {HTTP_TRIES} times)")
-        log(f"http: {url}: {why}; asking again in {HTTP_WAIT * 2 ** (n - 1)} s (try {n + 1} of {HTTP_TRIES})")
-        time.sleep(HTTP_WAIT * 2 ** (n - 1))
+        log(f"http: {url}: {why}; asking again in {wait} s (try {n + 1} of {HTTP_TRIES})")
+        time.sleep(wait)
     raise Refused(f"{url}: no answer")
 
 
@@ -1468,9 +1488,11 @@ def http_reachable(url):
 # 429 (runs 44028935235, 44046948160), so its queries use PAGES_CONNECTIONS at once, not Nix's 25, and a pass that
 # finds the deploy not served yet asks ONE missing path the next time, and the rest only once that one is served: a
 # Pages deploy that takes the whole wait costs one request per pass, not 1990. Passes wait PAGES_RETRY_FIRST seconds,
-# doubled up to PAGES_RETRY_MAX. NAR URLs are asked one at a time, as before, but once per URL, each through
-# http_request (429 and 5xx asked again after 5 to 40 s).
+# doubled up to PAGES_RETRY_MAX. NAR URLs are asked once per URL, NAR_URL_CONNECTIONS at once, each through
+# http_request (429 and 5xx asked again after 5 to 40 s). One at a time, release 2026.12.16.3's 2,395 Rime paths took
+# 10.3 minutes of the publish job (run 49596721618, 18:50:53 to 19:01:11), with no 429 in the log.
 PAGES_CONNECTIONS = 8
+NAR_URL_CONNECTIONS = 6
 PAGES_RETRY_FIRST = 20
 PAGES_RETRY_MAX = 120
 
@@ -1536,10 +1558,12 @@ def check_public_github(closure, split, public, keys, upstream, upstream_keys, r
             gone.append(f"{path}: {why}")
             continue
         urls.setdefault(url, []).append(path)  # paths with the same contents share one NAR file
-    for url, paths in urls.items():  # one at a time, as before: github.com is not asked for more at once
-        code = http_reachable(url)
-        if code != 200:
-            gone += [f"{path}: {url} answered {code}" for path in paths]
+    import concurrent.futures
+    with concurrent.futures.ThreadPoolExecutor(NAR_URL_CONNECTIONS) as pool:  # every URL is asked; none is skipped
+        codes = dict(zip(urls, pool.map(http_reachable, urls)))
+    for url, paths in urls.items():
+        if codes[url] != 200:
+            gone += [f"{path}: {url} answered {codes[url]}" for path in paths]
     if gone:
         raise Refused("public check: " + "; ".join(gone[:10]))
     sizes = {p: pub[p]["file_size"] for p in rime}
@@ -1657,22 +1681,140 @@ def make_delta(base_nar, new_nar, new_hash, wlog, dest, level=DELTA_LEVEL):
     return os.path.getsize(dest)
 
 
-def realise_bases(bases, substituters, keys):
-    """The bases this host lacks, substituted (best effort: a base that cannot be had just means no delta)."""
-    have = nix_path_info(sorted(bases))
-    missing = [b for b in sorted(bases) if have.get(b) is None]
-    if not missing:
-        return set(bases)
-    opts = []
-    if substituters:
-        opts += ["--option", "substituters", " ".join(substituters)]
-    if keys:
-        opts += ["--option", "trusted-public-keys", " ".join(keys)]
-    for i in range(0, len(missing), 200):
-        run(["nix-store", "--realise"] + opts + ["--option", "fallback", "false"] + FRESH + missing[i:i + 200],
-            check=False)
-    have = nix_path_info(sorted(bases))
-    return {b for b in bases if have.get(b) is not None}
+def copy_capped(src, dst, limit, what):
+    """Copies the file object src into dst, refusing (Refused, not retried) once more than `limit` bytes came."""
+    total = 0
+    while True:
+        chunk = src.read(1 << 20)
+        if not chunk:
+            return total
+        total += len(chunk)
+        if limit is not None and total > limit:
+            raise Refused(f"{what}: more than the {limit} bytes expected")
+        dst.write(chunk)
+
+
+def http_download(url, dest, limit=None):
+    """`url` into the file dest, streamed; asked again as http_request does (429, 5xx, a dropped connection). With
+    `limit`, a body over that many bytes is refused at once (Refused), not written out and not asked again."""
+    import http.client
+    import urllib.error
+    import urllib.request
+    for n in range(1, HTTP_TRIES + 1):
+        wait = HTTP_WAIT * 2 ** (n - 1)
+        try:
+            with urllib.request.urlopen(url, timeout=300) as r, open(dest, "wb") as f:
+                copy_capped(r, f, limit, url)
+            return
+        except urllib.error.HTTPError as e:
+            wait = http_retry_wait(e, n)
+            if wait is None or n == HTTP_TRIES:
+                raise Refused(f"{url}: HTTP {e.code}")
+            why = f"HTTP {e.code}"
+        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as e:
+            why = str(getattr(e, "reason", e)) or type(e).__name__
+            if n == HTTP_TRIES:
+                raise Refused(f"{url}: {why} (asked {HTTP_TRIES} times)")
+        log(f"http: {url}: {why}; asking again in {wait} s (try {n + 1} of {HTTP_TRIES})")
+        time.sleep(wait)
+
+
+NAR_DECOMPRESS = {"zstd": ["zstd", "-q", "-d", "-c"], "xz": ["xz", "-q", "-d", "-c"]}
+
+
+def cache_nar_url(base, url):
+    """(the URL to download, None) for a narinfo's URL: line read from cache `base`, or (None, why not). A relative URL
+    (cache.nixos.org's nar/...) must stay under `base`; an absolute one must be https (Rime's narinfos name their
+    release asset on github.com absolutely, narinfo_with_url). Never file:, data:, ftp: or plain http elsewhere: the
+    bytes are checked against the signed hash, but a narinfo must not make this job read a local file or an address
+    of the runner's network."""
+    import urllib.parse
+    u = urllib.parse.urlparse(url)
+    if u.scheme or u.netloc:
+        if u.scheme != "https" or not u.netloc:
+            return None, f"narinfo URL {url!r} is neither relative to the cache nor https"
+        return url, None
+    joined = urllib.parse.urljoin(base + "/", url)
+    if urllib.parse.urlparse(joined).scheme not in ("http", "https") or not joined.startswith(base + "/"):
+        return None, f"narinfo URL {url!r} leaves the cache {base}"
+    return joined, None
+
+
+def nar_from_cache(path, dest, nar_hash, nar_size, caches):
+    """The NAR of `path` from the first binary cache of `caches` that serves it, decompressed into dest; Refused
+    unless it is exactly `nar_hash`/`nar_size`. Those come from the cosign-verified previous manifest (a base) or from
+    closure.json (a new upstream path), so the bytes are checked against what was signed, and the narinfo's own
+    signature adds nothing. This replaces `nix-store --realise` of the bases, which never gave the assemble job one
+    (every release from 2026.12.15.7 on: no-base for all but 0 to 2 paths; run 49666778804, 615 of 621)."""
+    why = []
+    for cache in caches:
+        base = cache.split("?", 1)[0].rstrip("/")
+        text = http_get(f"{base}/{os.path.basename(path)[:32]}.narinfo")
+        if text is None:
+            why.append(f"{base}: no narinfo")
+            continue
+        try:
+            ni = parse_narinfo(text.decode(errors="replace"))
+        except ValueError as e:
+            why.append(f"{base}: {e}")
+            continue
+        comp = ni.get("Compression", "none")
+        if ni.get("StorePath") != path or not ni.get("URL") or comp not in NAR_DECOMPRESS and comp != "none":
+            why.append(f"{base}: narinfo for {ni.get('StorePath')}, URL {ni.get('URL')!r}, Compression {comp!r}")
+            continue
+        url, bad = cache_nar_url(base, ni["URL"])
+        if bad:
+            why.append(f"{base}: {bad}")
+            continue
+        raw = dest + ".download"
+        try:
+            # The decompressed NAR is never written past the signed NarSize: a stream that runs past it stops there
+            # (a zstd or xz bomb would otherwise fill the runner's disk before the size check below). The compressed
+            # download may reach NarSize * 65/64 + 1 MiB (a NAR is not compressed to more than itself plus a frame's
+            # overhead); an uncompressed one, NarSize.
+            size = int(nar_size)
+            http_download(url, raw, size if comp == "none" else size + (size >> 6) + (1 << 20))
+            if comp == "none":
+                os.replace(raw, dest)
+            else:
+                # stderr to a file, not a pipe: read only after stdout ends, a full pipe would block the decompressor
+                with open(dest, "wb") as f, tempfile.TemporaryFile() as errf:
+                    d = subprocess.Popen(NAR_DECOMPRESS[comp] + [raw], stdout=subprocess.PIPE, stderr=errf)
+                    try:
+                        copy_capped(d.stdout, f, size, f"{comp} -d of {url}")
+                    except BaseException:
+                        d.kill()
+                        raise
+                    finally:
+                        d.wait()
+                        errf.seek(0)
+                        err = errf.read()
+                if d.returncode != 0:
+                    raise Refused(f"{comp} -d: {err.decode(errors='replace').strip()[-200:]}")
+        except Refused as e:
+            why.append(f"{base}: {e}")
+            if os.path.exists(dest):
+                os.remove(dest)
+            continue
+        finally:
+            if os.path.exists(raw):
+                os.remove(raw)
+        if os.path.getsize(dest) == int(nar_size) and \
+                "sha256-" + base64.b64encode(sha256_file_raw(dest)).decode() == sri(nar_hash):
+            return
+        why.append(f"{base}: the NAR it serves is not the one the manifest names")
+    raise Refused(f"{path}: " + ("; ".join(why) or "no cache to fetch it from"))
+
+
+def nar_checked(path, dest, nar_hash, nar_size, caches):
+    """The NAR of `path`, exactly `nar_hash`/`nar_size`: this host's store when it holds the path, else a cache."""
+    try:
+        dump_checked(path, dest, nar_hash, nar_size)
+    except Refused as local:
+        try:
+            nar_from_cache(path, dest, nar_hash, nar_size, caches)
+        except Refused as e:
+            raise Refused(f"{local}; {e}")
 
 
 def download_sizes(staged, split, upstream):
@@ -1747,10 +1889,9 @@ def cmd_deltas(a):
             result["skipped"].append({"path": p, "reason": "no-earlier-version",
                                       "why": "no earlier version in the previous release"})
     sizes = download_sizes(staged, split, a.upstream)
-    # The new upstream paths are realised with the bases: neither is in the assemble job's store.
-    here = realise_bases({b for bs in pairs.values() for b in bs} | {p for p in pairs if p not in staged},
-                         a.substituter, a.trusted_key)
-    bases = {b for bs in pairs.values() for b in bs if b in here}
+    # Neither the bases nor the new upstream paths are in the assemble job's store: each NAR comes from the caches
+    # (a.substituter: Rime's, then upstream), checked against the hash the signed manifest or closure.json names.
+    caches = list(a.substituter)
     big = threading.Lock()  # one window over 2^29 at a time: zstd -19 with a 1 GiB base needs several GiB
 
     def one(p):
@@ -1765,19 +1906,17 @@ def cmd_deltas(a):
                 if p in staged:
                     nar_from_stage(a.artifact, staged[p][1], new_nar, new["nar_hash"], new["nar_size"])
                 else:
-                    dump_checked(p, new_nar, new["nar_hash"], new["nar_size"])
+                    nar_checked(p, new_nar, new["nar_hash"], new["nar_size"], caches)
             except StageNarBroken as e:
                 return None, "stage-nar", f"no NAR of the new path: {e}"
             except (Refused, OSError) as e:  # this host, this path only (a full --tmp); the others still get theirs
                 return None, "local-nar" if p in staged else "store-nar", f"no NAR of the new path: {e}"
             best = None
             for b in pairs[p]:
-                if b not in bases:
-                    continue
                 be = prev_by_path[b]
                 base_nar = os.path.join(tmp, "base.nar")
                 try:
-                    dump_checked(b, base_nar, be["nar_hash"], be["nar_size"])
+                    nar_checked(b, base_nar, be["nar_hash"], be["nar_size"], caches)
                     w = delta_window_log(be["nar_size"], new["nar_size"])
                     d = os.path.join(tmp, "try.delta")
                     if w > 29:
@@ -1839,15 +1978,23 @@ def cmd_deltas(a):
 def bind_deltas(artifact, clo, prev, sizes, max_ratio=DELTA_MAX_RATIO):
     """The publish job's check of deltas.json: [entry] that are for THIS closure, against the VERIFIED previous
     manifest, and are the files on disk. Anything else is dropped with a log line (the path is then downloaded
-    whole), never a refused release."""
+    whole), never a refused release.
+    Each entry is bound on its own: its path is new against `prev`, and its base is a path of `prev` with the NAR
+    hash and size the delta was made against (a client dumps that base from its store and refuses any other bytes,
+    rimed delta.rs; it never reads `from`). So deltas made against an older release than `prev` (an older run
+    published while this one was assembling) keep every entry whose base `prev` still holds; the rest are dropped.
+    Measured on releases 2026.12.16.3 to .6 (deltas made against .3 and .4, bound to .4 and .5): 630 of 630, and
+    71 to 136 of 615 (about 4 of 524 MB of NAR), where the release in between rebuilt the same packages."""
     table = os.path.join(artifact, "deltas.json")
     if not os.path.exists(table):
         return []
     d = load_json(table)
-    if prev is None or d.get("from") != prev["release"]:
-        log(f"deltas: made against {d.get('from')}, but the channel offers "
-            f"{prev['release'] if prev else 'nothing'}; publishing without deltas")
+    if prev is None:
+        log(f"deltas: made against {d.get('from')}, but the channel offers nothing; publishing without deltas")
         return []
+    if d.get("from") != prev["release"]:
+        log(f"deltas: made against {d.get('from')}, but the channel offers {prev['release']} now (a release "
+            "published meanwhile): each is kept only if its base is still that release's")
     prev_by_path = {e["path"]: e for e in prev["paths"]}
     keep, seen = [], set()
     for e in d.get("files", []):
@@ -1928,6 +2075,33 @@ def channel_manifest(reg, channel, fulcio_root, signers, issuer):
 
 # ── the manifest ───────────────────────────────────────────────────────────────────────────────────────────────────
 
+def cache_block(cache_url_hint, cache_keys, upstream=None):
+    """The manifest's `cache`: where clients substitute from, and the keys they trust (build_manifest; `unchanged`
+    compares what edge offers with this, so a new cache URL or key is a release even when no toplevel moved)."""
+    cache = {"url_hint": cache_url_hint, "keys": list(cache_keys)}
+    if upstream is not None:
+        cache["keys"] = list(dict.fromkeys(list(cache_keys) + list(upstream["keys"])))
+        cache["upstream"] = {"url_hint": upstream["url_hint"], "keys": list(upstream["keys"])}
+    return cache
+
+
+# What a release publishes that its closure does not show (`unchanged`): the release tool that wrote the manifest
+# (its store path covers rime_nix_release.py, the delta tool and every program they run) and the bridge payload's
+# tools (the store path of .#rime-bridge-payload: nix/pkgs/rime-bridge/payload.nix and the scripts it wraps). Their
+# digest is an annotation of the manifest's OCI object, which the signature covers; clients ignore annotations.
+INPUTS_ANNOTATION = "org.rimeos.release.inputs"
+
+
+def release_inputs(tool, payload_tools):
+    """The INPUTS_ANNOTATION value: sha256 of the tool's and the payload tools' store paths."""
+    return "sha256:" + sha256_hex(canonical({"tool": tool, "payload_tools": payload_tools or None}))
+
+
+def this_tool():
+    """This program's own file, resolved: in a release job, a path in the store of the built .#rime-nix-release."""
+    return os.path.realpath(os.path.abspath(__file__))
+
+
 def build_manifest(clo, plan, sizes, *, release, previous, issued, source, cache_url_hint, cache_keys,
                    previous_manifest=None, security=(), mass_rebuild=False, upstream=None, deltas=()):
     """deltas: bind_deltas/publish_deltas entries (each with `file`), listed in delta.files.
@@ -2003,10 +2177,7 @@ def build_manifest(clo, plan, sizes, *, release, previous, issued, source, cache
                                    "file_size": e["file_size"], "window_log": e["window_log"]}
                                   for e in sorted(deltas, key=lambda e: idx[e["path"]])]
                 delta["delta_size"] = sum(by[p]["file_size"] if p in by else sizes[p] for p in new)
-    cache = {"url_hint": cache_url_hint, "keys": list(cache_keys)}
-    if upstream is not None:
-        cache["keys"] = list(dict.fromkeys(list(cache_keys) + list(upstream["keys"])))
-        cache["upstream"] = {"url_hint": upstream["url_hint"], "keys": list(upstream["keys"])}
+    cache = cache_block(cache_url_hint, cache_keys, upstream)
     return {
         "schema": 1,
         "kind": "rime-nixos-release",
@@ -2769,6 +2940,7 @@ def cmd_publish(a):
         "org.opencontainers.image.revision": a.rime_os,
         "org.rimeos.rime-shell.ref": a.rime_shell,
         "org.rimeos.product": "nixos",
+        INPUTS_ANNOTATION: release_inputs(this_tool(), getattr(a, "payload_tools", None)),
     })
     # Re-read right before the push: never overwrite a manifest tag.
     if reg.tag_state(tag):
@@ -2801,28 +2973,58 @@ def push_signed(reg, src_dir, tag, digest, test_signing):
         raise Refused(f"{tag} does not name the signed {digest}")
 
 
-def live_channels(reg, a, signers):
+def live_channels(reg, a, signers, annotations=None):
     """(document, {channel: manifest}, {digest: release}) of what the channels offer now: read and VERIFIED, never
-    trusted on its face. (None, {}, {}) before the first release."""
+    trusted on its face. (None, {}, {}) before the first release. `annotations`, a dict, gets {channel: the OCI
+    annotations of its manifest} (covered by the same signature)."""
     cur_doc, offered, entry_releases = None, {}, {}
     with tempfile.TemporaryDirectory() as w:
         if reg.tag_state(CHANNELS_TAG):
             _, data, _, _ = verify_object(reg, CHANNELS_TAG, MEDIA_CHANNELS, a.fulcio_root, signers, a.issuer, w)
             cur_doc = json.loads(data)
             for e in cur_doc.get("channels", []):
-                _, mdata, _, _ = verify_object(reg, e["digest"], MEDIA_RELEASE, a.fulcio_root, signers, a.issuer,
-                                               os.path.join(w, e["channel"]))
+                _, mdata, _, notes = verify_object(reg, e["digest"], MEDIA_RELEASE, a.fulcio_root, signers, a.issuer,
+                                                   os.path.join(w, e["channel"]))
                 offered[e["channel"]] = json.loads(mdata)
                 entry_releases[e["digest"]] = offered[e["channel"]]["release"]
+                if annotations is not None:
+                    annotations[e["channel"]] = dict(notes or {})
     return cur_doc, offered, entry_releases
 
 
+def channel_moved(channel, then, now):
+    """None when `channel` offers the same entry in `now` (the live channel document, re-read and verified) as in
+    `then` (the one this publish read when it started, which its older-source guard, release ID, `previous` and deltas
+    were all decided against), and `now` is not an older document; else why not."""
+    entry = lambda d: next((e for e in (d or {}).get("channels", []) if e["channel"] == channel), None)
+    if then is not None and (now is None or int(now["serial"]) < int(then["serial"])):
+        return (f"the live channel document is serial {now['serial'] if now else 'none'}, older than serial "
+                f"{then['serial']} this run read when it started")
+    a, b = entry(then), entry(now)
+    if a != b:  # the whole entry: a halt or a percent set meanwhile is not lifted by this offer either
+        say = lambda e: (f"{e.get('release')} ({e.get('digest')}, {e.get('percent')} %"
+                         f"{', halted' if e.get('halt') else ''})") if e else "nothing"
+        return f"{channel} offered {say(a)} when this run started and offers {say(b)} now"
+    return None
+
+
 def offer(a, reg, signers, cur_doc, entry_releases, tag, digest, release, status):
-    """The last step of a publish: the channel document offers the verified manifest `digest` on a.channel."""
+    """The last step of a publish: the channel document offers the verified manifest `digest` on a.channel.
+    The ordering guard: the live document is read and verified again here, just before the push, and the channel
+    must still offer what it offered when this run started. Another writer may have moved it since (a newer run's
+    publish, a promote): then this run's release, decided against the old entry, is not offered, and nothing is
+    overwritten. A change to another channel, or a refresh, is carried forward from the live document: the new
+    document is the live one's serial + 1, never an older document's."""
     out = a.out
-    doc = next_channels(cur_doc, a.repo, time.time(), set_entry={
+    live_doc, _, live_releases = live_channels(reg, a, signers)
+    why = channel_moved(a.channel, cur_doc, live_doc)
+    if why:
+        raise Refused(f"{why}: another writer moved it while this run was publishing, so {release} ({tag}) is not "
+                      f"offered and the channel document is left as it is. The manifest stays published; a newer "
+                      f"commit is released by its own run")
+    doc = next_channels(live_doc, a.repo, time.time(), set_entry={
         "channel": a.channel, "digest": digest, "release": release, "percent": a.percent, "halt": False},
-        entry_releases=entry_releases)
+        entry_releases={**entry_releases, **live_releases})
     dpay = canonical(doc)
     ddir = os.path.join(out, "channels-oci")
     ddigest = pack(dpay, MEDIA_CHANNELS, ddir, {"org.rimeos.product": "nixos",
@@ -2935,6 +3137,202 @@ def cmd_released(a):
     log(("released: " if released else "not released: ") + why)
     with open(a.out, "a") as f:
         f.write(f"released={'true' if released else 'false'}\n")
+    return 0
+
+
+def unchanged_problem(plan, m, cache, inputs, notes):
+    """None when a release built from `plan` would offer machines exactly what manifest `m` (verified) offers: the
+    same variant names, each variant's toplevel the same store path, the same components listed for it, and the same
+    catalogue (name, version, output, where it is built). Else the first difference found. A docs- or tests-only
+    merge, or a change to a file no closure reads, has none: its release would differ from `m` only in the commit IDs
+    and the release ID. The comparison mirrors build_manifest, which derives those fields from the plan.
+    What the closure does not show is compared too: the manifest schema, its `cache` block against `cache`
+    (cache_block of this workflow's CACHE_URL and keys), and `inputs` (release_inputs: this release tool and the
+    payload tools) against `notes`, the annotations of m's verified OCI object. A release published before that
+    annotation existed has none, so the first run after it is a release."""
+    if m.get("schema") != 1:
+        return f"edge's manifest is schema {m.get('schema')!r}; this tool writes 1"
+    if m.get("cache") != cache:
+        return "the cache URL or keys changed"
+    if (notes or {}).get(INPUTS_ANNOTATION) != inputs:
+        return "the release tool or the bridge payload's tools changed (or edge's release does not record them)"
+    paths = [e["path"] for e in m["paths"]]
+    have, want = sorted(m.get("variants") or {}), sorted(plan.get("variants") or {})
+    if not want:
+        return "the plan names no variants"
+    if have != want:
+        return f"the variant set changed ({len(have)} published, {len(want)} in the plan)"
+    refs = {e["path"]: [paths[i] for i in e["references"]] for e in m["paths"]}
+    for name in want:
+        mv, pv = m["variants"][name], plan["variants"][name]
+        top = paths[mv["toplevel"]]
+        if pv["toplevel"] != top:
+            return f"variant {name}: toplevel {pv['toplevel']}, published {top}"
+        clos = closure_of(top, refs)
+        comps = {s: sorted(p for p in ps if p in clos) for s, ps in (pv.get("components") or {}).items()}
+        comps = {s: ps for s, ps in comps.items() if ps}
+        published = {s: sorted(paths[i] for i in ix) for s, ix in (mv.get("components") or {}).items()}
+        if comps != published:
+            return f"variant {name}: its components changed"
+    cat = lambda es: sorted((e["name"], e["version"], e["out"], e.get("build", "cache")) for e in es)
+    if cat(plan.get("catalogue") or []) != cat({**e, "out": paths[e["out"]]} for e in m.get("catalogue") or []):
+        return "the catalogue changed"
+    return None
+
+
+def older_runs_in_flight(runs, run_id):
+    """The IDs of the runs in `runs` (GitHub's workflow_runs objects, every run of this workflow on main that is not
+    completed) created before run `run_id`: GitHub assigns run IDs in increasing order. `unchanged` holds only when
+    there is none: an older run still building can publish after this one is skipped (a revert merged while the change
+    it reverts is in flight would leave edge on the reverted change)."""
+    if not isinstance(runs, list) or not re.fullmatch(r"[1-9][0-9]*", str(run_id)):
+        raise Refused(f"cannot read the runs in flight ({type(runs).__name__}) or this run's ID ({run_id!r})")
+    return sorted(int(r["id"]) for r in runs if int(r["id"]) < int(run_id) and r.get("status") != "completed")
+
+
+def cmd_unchanged(a):
+    """Is there anything to release? `unchanged=true` ONLY when what a.channel offers (read and VERIFIED) is what a
+    release of this plan would offer (unchanged_problem): then a new release would ship machines nothing new, and the
+    run stops with "nothing to release". Anything else, a read error included, is `unchanged=false`: the run releases,
+    as it would have before this check existed. Writes `unchanged=true|false` to --out (GITHUB_OUTPUT).
+    --force (the dispatch input `force`, to repair a broken publish) answers false whatever the comparison says, and
+    says so."""
+    unchanged, why = False, ""
+    try:
+        older = older_runs_in_flight(load_json(a.runs), a.run_id)
+        if older:
+            raise Refused(f"older run(s) {', '.join(map(str, older))} of this workflow on main are not finished: one "
+                          "may still publish what this commit reverts or replaces, so this run releases")
+        plan = load_json(a.plan)
+        cache = cache_block(a.cache_url_hint, a.cache_pubkey,
+                            {"url_hint": a.upstream, "keys": a.upstream_key} if a.upstream else None)
+        inputs = release_inputs(this_tool(), a.payload_tools)
+        reg = Registry(a.repo, tls_verify=not a.plain_http, cosign=a.cosign)
+        notes = {}
+        _, offered, _ = live_channels(reg, a, a.signer or [NIX_SIGNER], annotations=notes)
+        m = offered.get(a.channel)
+        if m is None:
+            why = f"{a.channel} offers no release yet"
+        else:
+            problem = unchanged_problem(plan, m, cache, inputs, notes.get(a.channel))
+            if problem is None:
+                unchanged, why = True, (f"{a.channel} offers release {m['release']} (rime-os "
+                                        f"{(m.get('source') or {}).get('rime_os')}), and every one of its "
+                                        f"{len(m['variants'])} variants' toplevels, their components, the "
+                                        "catalogue, the cache and the release tools are what this commit builds: "
+                                        "nothing to release")
+            else:
+                why = f"{problem} (against {a.channel}'s release {m['release']})"
+    except Exception as e:  # noqa: BLE001 - every failure to prove "unchanged" means release (fail toward releasing)
+        why = f"cannot call it unchanged: {type(e).__name__}: {e}"
+    if getattr(a, "force", False):
+        why = f"forced by the dispatch input force, so this run releases (without it: {why})"
+        unchanged = False
+    log(("unchanged: " if unchanged else "changed: ") + why)
+    with open(a.out, "a") as f:
+        f.write(f"unchanged={'true' if unchanged else 'false'}\n")
+    return 0
+
+
+# Superseded runs. A build job's concurrency group (nix-release.yml) is of its action, ref, job and matrix key, and
+# cancel-in-progress: whichever run's job ENTERS the group last cancels the other's. Arrival is not commit order (two
+# merges a minute apart with runner pickup jitter; a push just after the schedule, whose variants job runs one more
+# step), so before any of its jobs enters a group, a run asks whether a NEWER run that builds past it is in flight,
+# and if so stops there ("superseded by run N"): only the newest run is left to cancel the others.
+#
+# Which runs build for the same action: a push or the schedule is always a release (its action is the default). The
+# runs listing does not show a dispatch's inputs, so a dispatch is told apart by its title, the workflow's run-name:
+# "nix-release <action>", with " (force)" or " (rollback)" after it when those inputs are set (RUN_TITLE_RE). A
+# verify is superseded only by a dispatch titled exactly "nix-release verify"; a dispatch with any other title, or
+# none (a run from before run-name), supersedes nothing: a promote or refresh waits in the writers' group and a
+# release dispatch builds in the release's groups, and neither checks what this verify checks. A release is never
+# superseded by a dispatch. And a run that carries an owner's intent the newer run does not (a dispatch with force
+# or rollback) is never superseded at all: the newer push would find nothing to release, or would refuse the
+# rollback, and the owner's request would end green having done nothing.
+SUPERSEDING_EVENTS = {"release": ("push", "schedule"), "verify": ("workflow_dispatch",)}
+RUN_TITLE_RE = re.compile(r"nix-release (release|verify|refresh|promote)( \(force\))?( \(rollback\))?")
+
+
+def run_title_action(title):
+    """The action a run's title (display_title, the workflow's run-name) names when it names exactly one and no owner
+    intent (force, rollback), else None."""
+    m = RUN_TITLE_RE.fullmatch(title) if isinstance(title, str) else None
+    return m.group(1) if m and not m.group(2) and not m.group(3) else None
+
+
+def superseding_run(runs, run_id, branch, action, sha, descends, intent=False):
+    """The newest run of `runs` (GitHub's workflow_runs objects) that supersedes run `run_id`, or None. It must be
+    newer (a higher ID: GitHub assigns them in creation order, and a re-run keeps its ID), not completed, of the same
+    branch, of an event that builds for the same `action` (SUPERSEDING_EVENTS: a push or the schedule for a release;
+    for a verify, a dispatch whose title says verify, run_title_action), and on `sha` itself or a commit that descends
+    from it (`descends(head_sha)`: True, False, or an exception). A candidate that cannot be shown to descend does not
+    count: this run builds. `intent` (this run is a dispatch with force or rollback): never superseded."""
+    if not isinstance(runs, list) or not re.fullmatch(r"[1-9][0-9]*", str(run_id)):
+        raise Refused(f"cannot read the runs ({type(runs).__name__}) or this run's ID ({run_id!r})")
+    if intent:
+        log("superseded: this run was dispatched with force or rollback, which no newer run carries: never superseded")
+        return None
+    events = SUPERSEDING_EVENTS.get(action, ())
+    for run in sorted((x for x in runs if isinstance(x, dict)), key=lambda x: -int(x.get("id", 0))):
+        if not (int(run["id"]) > int(run_id) and run.get("status") != "completed" and run.get("head_branch") == branch
+                and run.get("event") in events):
+            continue
+        if run.get("event") == "workflow_dispatch" and run_title_action(run.get("display_title")) != action:
+            continue
+        head = run.get("head_sha")
+        try:
+            if head == sha or descends(head):
+                return int(run["id"])
+        except Exception as e:  # noqa: BLE001 - a run that cannot be shown to build past this one does not count
+            log(f"superseded: run {run['id']} ({head}): cannot tell whether it descends from {sha}: {e}")
+    return None
+
+
+def github_json(url, token):
+    import urllib.request
+    req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}",
+                                               "X-GitHub-Api-Version": "2022-11-28"})
+    code, body = http_request(req)
+    if code != 200:
+        raise Refused(f"{url}: HTTP {code}")
+    return json.loads(body)
+
+
+def cmd_superseded(a):
+    """Writes `superseded=true|false` (and `superseded_by=N`) to --out (GITHUB_OUTPUT), and a summary line to
+    --summary. FAILS OPEN: any error (the listing, a comparison, a bad answer) is superseded=false and a warning, and
+    the run builds as if nothing newer existed. Never exits non-zero for a reason of its own."""
+    by = None
+    try:
+        token = os.environ.get("GH_TOKEN", "")
+        api = f"{a.api.rstrip('/')}/repos/{a.repository}"
+        import urllib.parse
+        listing = github_json(f"{api}/actions/workflows/{a.workflow}/runs?branch="
+                              f"{urllib.parse.quote(a.branch, safe='')}&per_page=100", token)
+        runs = listing.get("workflow_runs") if isinstance(listing, dict) else None
+
+        def descends(head):
+            if not SHA40_RE.match(str(head or "")):
+                raise Refused(f"head_sha {head!r}")
+            status = github_json(f"{api}/compare/{a.sha}...{head}", token).get("status")
+            return status in ("ahead", "identical")
+        by = superseding_run(runs, a.run_id, a.branch, a.action, a.sha, descends,
+                             intent=a.force == "true" or a.rollback == "true")
+    except Exception as e:  # noqa: BLE001 - failing open: a run that cannot tell builds
+        print(f"::warning title=superseded::cannot tell whether a newer run supersedes this one ({type(e).__name__}: "
+              f"{e}); building", flush=True)
+    with open(a.out, "a") as f:
+        f.write(f"superseded={'true' if by else 'false'}\n" + (f"superseded_by={by}\n" if by else ""))
+    if by:
+        msg = (f"superseded by run {by}: a newer run of this workflow for {a.branch} ({a.action}) builds this commit "
+               f"or one after it, so this run stops before its build jobs (it would otherwise cancel that run's jobs "
+               f"if its own reached a job's concurrency group later)")
+        print(f"::notice title=superseded::{msg}", flush=True)
+        if a.summary:
+            with open(a.summary, "a") as f:
+                f.write(f"### Superseded by run {by}\n\n{msg}.\n")
+    else:
+        log(f"superseded: no newer run of this workflow for {a.branch} ({a.action}) builds past {a.sha}")
     return 0
 
 
@@ -3121,7 +3519,8 @@ def main(argv=None):
     p.add_argument("--channel", default="edge", choices=CHANNELS)
     p.add_argument("--upstream", default="https://cache.nixos.org", help="for the upstream paths' download sizes")
     p.add_argument("--substituter", action="append", default=[], help="where the previous release's paths are")
-    p.add_argument("--trusted-key", action="append", default=[])
+    p.add_argument("--trusted-key", action="append", default=[],
+                   help="accepted and unused: a fetched NAR is checked against the signed manifest's hash")
     p.add_argument("--level", type=int, default=DELTA_LEVEL)
     p.add_argument("--max-ratio", type=float, default=DELTA_MAX_RATIO)
     p.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
@@ -3207,6 +3606,8 @@ def main(argv=None):
     p.add_argument("--public", required=True, help="the cache's public, anonymous URL")
     p.add_argument("--cache-pubkey", action="append", required=True)
     p.add_argument("--cache-url-hint", default="https://cache.rimeos.com")
+    p.add_argument("--payload-tools", help="the store path of .#rime-bridge-payload, recorded (with this tool's) in "
+                                           "the manifest's annotation INPUTS_ANNOTATION for `unchanged`")
     for k in ("rime-os", "rime-shell", "nixpkgs"):
         p.add_argument("--" + k, required=True)
     p.add_argument("--channel", default="edge", choices=CHANNELS)
@@ -3239,6 +3640,36 @@ def main(argv=None):
     p.add_argument("--cosign", default=os.environ.get("RIME_COSIGN", "cosign"))
     p.add_argument("--out", required=True)
     p.set_defaults(fn=cmd_released)
+
+    p = sub.add_parser("unchanged", help="is there nothing to release? (every variant's toplevel as published)")
+    registry_args(p)
+    p.add_argument("--plan", required=True)
+    p.add_argument("--runs", required=True, help="JSON list: this workflow's runs on main that are not completed")
+    p.add_argument("--run-id", required=True, help="this run's ID (github.run_id)")
+    p.add_argument("--channel", default="edge", choices=CHANNELS)
+    p.add_argument("--cache-url-hint", required=True, help="publish's --cache-url-hint (the workflow's CACHE_URL)")
+    p.add_argument("--cache-pubkey", action="append", required=True, help="publish's --cache-pubkey")
+    p.add_argument("--upstream", help="publish's --upstream (the GitHub backend's upstream cache)")
+    p.add_argument("--upstream-key", action="append", default=[], help="publish's --upstream-key")
+    p.add_argument("--payload-tools", help="publish's --payload-tools (the store path of .#rime-bridge-payload)")
+    p.add_argument("--force", action="store_true", help="answer false whatever the comparison says (and say so)")
+    p.add_argument("--cosign", default=os.environ.get("RIME_COSIGN", "cosign"))
+    p.add_argument("--out", required=True)
+    p.set_defaults(fn=cmd_unchanged)
+
+    p = sub.add_parser("superseded", help="is a newer run of this workflow building past this one? (fails open)")
+    p.add_argument("--api", default="https://api.github.com")
+    p.add_argument("--force", default="", help="this run's dispatch input force ('true' or empty)")
+    p.add_argument("--rollback", default="", help="this run's dispatch input rollback ('true' or empty)")
+    p.add_argument("--repository", required=True, help="owner/name")
+    p.add_argument("--workflow", default="nix-release.yml")
+    p.add_argument("--run-id", required=True)
+    p.add_argument("--branch", required=True, help="this run's branch (github.ref_name)")
+    p.add_argument("--action", required=True, help="this run's action (release or verify)")
+    p.add_argument("--sha", required=True, help="this run's commit")
+    p.add_argument("--out", required=True)
+    p.add_argument("--summary")
+    p.set_defaults(fn=cmd_superseded)
 
     p = sub.add_parser("refresh")
     registry_args(p)

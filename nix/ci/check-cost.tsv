@@ -1,0 +1,95 @@
+# What each flake check's leg costs, for the ORDER of nix.yml's check matrix (nix/ci/run-checks.sh plan): the longest
+# first, so the legs that decide a run's wall clock start before the account's 20 runners fill up. It never changes
+# which checks run (plan refuses an ordering that does), a check missing here gets RIME_CHECK_DEFAULT_SECONDS (600)
+# and starts early, and a stale line only starts a leg a little early or late.
+# <check><TAB><seconds>: the median of the "Build <check>" step of the passing legs of Nix runs 49596721725,
+# 49598289538, 49599644579, 49612133749, 49621447257, 49634653365, 49640408706 and 49645402409 (hosted ubuntu-24.04,
+# 2026-12-15). Refresh from nix/ci/ci-timings.py or the run's metrics artifact.
+# desktops-look-{cosmic,kde,gnome}: one passing leg each (Nix run 50385083007, 2026-12-18), not yet a median.
+release-unit	1300
+terminal-look	1265
+update-e2e	1112
+rimed-cargo-test	1102
+rimed-session	1060
+desktops-look-cosmic	850
+update-client	815
+desktops-look-kde	782
+desktops-look-gnome	745
+desktops-screen-reader-gnome	730
+security	665
+installer-nixos	480
+shell-kept	428
+desktops-background-gnome	425
+desktops-background-kde	422
+desktop-lock-gnome	420
+polish	405
+desktops-typing-gnome	404
+desktops-typing-gnome-gaming	394
+desktops-typing-gnome-screen-reader	394
+desktops-background-cosmic	353
+branding-surfaces	348
+desktops-screen-reader-cosmic	346
+hostgates-net	341
+update-delta	335
+desktop-lock-cosmic	304
+hostgates-disks	302
+greet-lock-edges-gnome	300
+desktops-typing-cosmic	294
+seamless-boot-luks-root	292
+desktops-typing-kde	284
+settings-app-gnome	278
+desktop-lock-kde	277
+vendor-apps	266
+activation	259
+hypr-lua	259
+settings-app-kde	245
+greet-lock-edges-cosmic	240
+greeting-vm	236
+greet-lock-edges-kde	235
+desktop	230
+luks-boot	227
+seamless-boot	218
+settings-app-cosmic	217
+greet-lock-edges	216
+hostlayer	204
+shell-start	204
+greeter-sessions	202
+release-plan	200
+hostname-default	196
+fast-login	195
+desktops-eval	192
+fedora-parity	189
+release-licences	188
+boot-loader-scan	178
+desktop-plymouth-stuck	178
+boot-microcode	172
+keymap-luks	172
+greet-retry	170
+seamless-boot-luks	167
+libexec	160
+gaming-launch	156
+release-standin	147
+size	147
+unit-docs	146
+gaming	145
+shell	143
+claude-code-npm	132
+equibop	129
+boot-esp-prune	127
+luks-tpm-rebind	121
+ci	113
+catalogue	112
+virtualization	110
+rimed	99
+terminal-migrate	99
+boot-hook-vm	89
+fwupd-esp	89
+greeting	52
+dev-vm	43
+installer-target-eval	40
+eval	36
+branding-surfaces-static	34
+libexec-pycache	28
+pkg-translate	28
+boot-hook-unit	22
+catalogue-data	22

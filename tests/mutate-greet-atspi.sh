@@ -10,7 +10,9 @@
 #  never consulted (K4), a grep that matched the guard it was meant to detect
 #  the loss of (M7). None was visible without a mutant.
 #
-#  Each mutant changes ONE arm and a NAMED assertion must go red.
+#  Each mutant changes ONE arm and a NAMED assertion must go red. One (A3) is
+#  judged by test-rime-greet-a11y.sh instead: what it changes does not reach
+#  the bus on the Qt this runs against (see A3).
 #
 #  Restores are `git checkout --`, never `cp -p` and never `mv`: it is
 #  authoritative about content and gives a fresh mtime. The whole file set is
@@ -31,6 +33,7 @@ FIXTURE="tests/greet-atspi-app.qml"
 LIB="tests/lib/atspi.sh"
 FILES="$SURFACE $FIXTURE $LIB"
 SUITE="./tests/test-rime-greet-atspi.sh"
+A11Y="./tests/test-rime-greet-a11y.sh"
 
 applied=0; noapply=0; caught=0; survived=0
 
@@ -50,11 +53,14 @@ restore() {
 }
 
 run_suite() { env -i HOME="$HOME" PATH="$PATH" USER="${USER:-$(id -un)}" \
-                  TMPDIR="${TMPDIR:-/tmp}" "$SUITE" 2>&1; }
+                  TMPDIR="${TMPDIR:-/tmp}" "${1:-$SUITE}" 2>&1; }
 
-# mutate <id> <file> <from> <to> <assertion substring that must go red>
+# mutate <id> <file> <from> <to> <assertion substring that must go red> [suite]
+# With the a11y suite, <want> is the name of a qmltestrunner test function.
 mutate() {
-    local id="$1" file="$2" from="$3" to="$4" want="$5"
+    local id="$1" file="$2" from="$3" to="$4" want="$5" suite="${6:-$SUITE}"
+    local red="^FAIL  .*$want"
+    [ "$suite" = "$A11Y" ] && red="^FAIL!  : .*::${want}\\("
 
     if ! tree_clean; then
         echo "ABORT: tree dirty BEFORE $id" >&2; exit 3
@@ -76,14 +82,14 @@ PY
     fi
     applied=$((applied + 1))
 
-    local out; out="$(run_suite)"
-    if printf '%s' "$out" | pipe_has "^FAIL  .*$want"; then
+    local out; out="$(run_suite "$suite")"
+    if printf '%s' "$out" | pipe_has -E "$red"; then
         printf '%-5s CAUGHT    %s\n' "$id" "$want"
         caught=$((caught + 1))
     else
         printf '%-5s SURVIVED  %s\n' "$id" "$want"
         printf '      ── what the suite said instead ──\n'
-        printf '%s\n' "$out" | grep -E '^(FAIL|SKIP|rime-greet-atspi)' | sed 's/^/      /'
+        printf '%s\n' "$out" | grep -E '^(FAIL|SKIP|rime-greet-)' | sed 's/^/      /'
         survived=$((survived + 1))
     fi
     restore
@@ -95,6 +101,12 @@ printf '%s\n' "$base" | grep -E '^rime-greet-atspi'
 if ! printf '%s' "$base" | pipe_has -E '^rime-greet-atspi: [0-9]+ passed, 0 failed'; then
     echo "ABORT: the suite is not green to begin with" >&2
     printf '%s\n' "$base" | grep -E '^(FAIL|SKIP)' >&2
+    exit 3
+fi
+base="$(run_suite "$A11Y")"
+printf '%s\n' "$base" | grep -E '^rime-greet-a11y'
+if ! printf '%s' "$base" | pipe_has -E '^rime-greet-a11y: [0-9]+ passed, 0 failed, 0 skipped'; then
+    echo "ABORT: the a11y suite (A3's judge) is not green to begin with" >&2
     exit 3
 fi
 
@@ -114,12 +126,16 @@ mutate A2 "$SURFACE" \
     'echoMode:            TextInput.Normal' \
     "the password never crosses the accessibility bus"
 
-# A3 — passwordEdit is what suppresses the name. Dropping it is invisible to any
-#      check that does not ask the bus.
+# A3 — the field stops declaring itself a password edit. On Qt 6.12.1 (fedora:45,
+#      measured 2026-12-18) that changes nothing on the bus: the dump is identical
+#      with passwordEdit true and false, and it is echoMode that empties the
+#      name (A2's echoMode Normal puts name='Password' on the bus with
+#      passwordEdit still true). So no bus assertion can see A3, and the a11y
+#      suite, which reads the attached property off the live field, judges it.
 mutate A3 "$SURFACE" \
     'Accessible.passwordEdit: true' \
     'Accessible.passwordEdit: false' \
-    "the bridge suppresses the password field's name"
+    test_013_password_is_marked_a_password "$A11Y"
 
 # A4 — a control a reader can see but not press. The Press action disappears
 #      while every name assertion stays green.

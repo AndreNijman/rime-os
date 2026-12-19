@@ -76,20 +76,40 @@ open("gate-mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]
         return lambda: require(a)'
   gmutant "the gate listens beyond loopback" 'u.hostname not in ("127.0.0.1", "localhost")' 'False'
 
+  # Each mutant runs the whole suite (about 7 s), so they run NIX_BUILD_CORES at once (at most 8): one at a time, the
+  # ~110 of them were most of this check's 20 minutes in run 49596721618. Each writes its own mutants/<n>.py and its
+  # verdict to mutants/<n>.result; every verdict is read after the last one finished, and a missing one fails. Controls
+  # (the tool itself, run in the same pool) must SURVIVE, so a suite that fails only because of the load is caught.
   echo "== mutants of the tool: the suite must fail against each"
+  par=''${NIX_BUILD_CORES:-1}
+  [[ "$par" =~ ^[1-9][0-9]*$ ]] || par=1
+  [ "$par" -le 8 ] || par=8
+  # The tool imports delta/rime_delta.py from beside itself: without this link every mutant failed the Deltas tests
+  # on an ImportError, so every one was "killed" whatever it changed (the controls below found it).
+  mkdir mutants
+  ln -s ../rel/delta mutants/delta
+  nmut=0
   mutant() {
-    local name="$1" old="$2" new="$3"
+    local name="$1" old="$2" new="$3" expect="''${4:-killed}"
     grep -F -- "$old" rel/rime_nix_release.py >/dev/null || { echo "FAIL: mutant $name: pattern not found"; exit 1; }
-    OLD="$old" NEW="$new" python3 -c '
+    nmut=$((nmut + 1))
+    OLD="$old" NEW="$new" OUT="mutants/$nmut.py" python3 -c '
 import os
 s = open("rel/rime_nix_release.py").read()
-open("mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))'
-    if (cd rel && RIME_NIX_RELEASE_MODULE=$PWD/../mutant.py RIME_NIX_RELEASE_SCHEMAS=$PWD \
-          python3 -m unittest test_rime_nix_release >/dev/null 2>&1); then
-      echo "FAIL: mutant '$name' survived"; exit 1
-    fi
-    echo "killed: $name"
+open(os.environ["OUT"], "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))'
+    printf '%s\n' "$name" > "mutants/$nmut.name"
+    printf '%s\n' "$expect" > "mutants/$nmut.expect"
+    while [ "$(jobs -rp | wc -l)" -ge "$par" ]; do wait -n; done
+    (
+      if (cd rel && RIME_NIX_RELEASE_MODULE=$PWD/../mutants/$nmut.py RIME_NIX_RELEASE_SCHEMAS=$PWD \
+            python3 -m unittest test_rime_nix_release >/dev/null 2>&1); then
+        echo survived > "mutants/$nmut.result"
+      else
+        echo killed > "mutants/$nmut.result"
+      fi
+    ) &
   }
+  mutant "control: the tool unchanged (first)" 'def ' 'def ' survived
   mutant "reference indices unchecked" \
     'if not isinstance(r, list) or not all(ok_index(x) for x in r):' 'if not isinstance(r, list):'
   mutant "boot path outside the closure accepted" 'elif boot[k] not in clo:' 'elif False:'
@@ -170,7 +190,15 @@ open("mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))
     'list(NIX + ["store", "verify", "--no-contents", "--store", url, "--sigs-needed", "1",'
   # transient HTTP failures of the public checks (one timed-out HEAD failed the 2026-12-14 release on main)
   mutant "a timed-out request fails the release" 'HTTP_TRIES = 5' 'HTTP_TRIES = 1'
-  mutant "a 404 is asked again" 'if (e.code == 429 or 500 <= e.code <= 599) and n < HTTP_TRIES:' 'if n < HTTP_TRIES:'
+  mutant "a 404 is asked again" '    if e.code == 429 or 500 <= e.code <= 599:' '    if True:'
+  # a 403 is asked again only when it is GitHub's rate limit, after the wait it names (capped), a bounded number of times
+  mutant "every 403 asked again" \
+    '        return None if wait is None else min(wait, HTTP_RATE_WAIT)' '        return min(wait or 1, HTTP_RATE_WAIT)'
+  mutant "a rate-limit wait without a cap" \
+    '        return None if wait is None else min(wait, HTTP_RATE_WAIT)' '        return wait'
+  mutant "a rate-limited 403 is not asked again" '    if e.code == 403:' '    if False:'
+  mutant "a rate-limited 403 fails a delta base's download at once" \
+    '            if wait is None or n == HTTP_TRIES:' '            if True:'
   mutant "the HTTP retries are unbounded" '            if n == HTTP_TRIES:
                 raise Refused(f"{url}: {why} (asked {HTTP_TRIES} times)")' '            if False:
                 pass'
@@ -253,9 +281,97 @@ open("mutant.py", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))
             code = str(e)"
   mutant "the live tag moves before the signature" \
     'got = reg.push(src_dir, PENDING_PREFIX + tag)' 'got = reg.push(src_dir, tag)'
+  # nothing to release: unchanged only when every toplevel, component and catalogue entry is what edge offers
+  mutant "unchanged ignores a moved toplevel" '        if pv["toplevel"] != top:' '        if False:'
+  mutant "unchanged ignores the components" '        if comps != published:' '        if False:'
+  mutant "unchanged ignores the catalogue" '        return "the catalogue changed"' '        return None'
+  mutant "unchanged ignores a new variant" '    if have != want:' '    if False:'
+  mutant "unchanged when the check cannot answer" \
+    '        why = f"cannot call it unchanged: {type(e).__name__}: {e}"' '        unchanged = True'
+  # the NAR URLs are asked several at once, every one of them
+  mutant "a NAR URL left unasked" \
+    '        codes = dict(zip(urls, pool.map(http_reachable, urls)))' '        codes = dict(zip(urls, pool.map(http_reachable, list(urls)[:-1])))'
+  mutant "a NAR URL that does not answer accepted" '        if codes[url] != 200:' '        if False:'
+  mutant "unchanged with an older run in flight" '        if older:' '        if False:'
+  mutant "a finished older run counts as in flight" \
+    'if int(r["id"]) < int(run_id) and r.get("status") != "completed")' 'if int(r["id"]) < int(run_id))'
+  mutant "the offer ignores a halt set meanwhile" '    if a != b:  # the whole entry' \
+    '    if (a or {}).get("digest") != (b or {}).get("digest"):  # the whole entry'
+  # delta bases fetched from the caches, checked against the signed manifest's hash
+  mutant "a fetched base accepted whatever its bytes" '        if os.path.getsize(dest) == int(nar_size) and \' \
+    '        if True or \'
+  mutant "a base this host lacks is not fetched" '            nar_from_cache(path, dest, nar_hash, nar_size, caches)' '            raise'
+  mutant "an xz NAR left compressed" \
+    'NAR_DECOMPRESS = {"zstd": ["zstd", "-q", "-d", "-c"], "xz": ["xz", "-q", "-d", "-c"]}' \
+    'NAR_DECOMPRESS = {"zstd": ["zstd", "-q", "-d", "-c"], "xz": ["cat"]}'
+  # the ordering guard: the channel document is read again just before the push (rime_nix_release.offer)
+  mutant "an older run offers after a newer one moved the channel" \
+    '    why = channel_moved(a.channel, cur_doc, live_doc)' '    why = None'
+  mutant "the channel document written from the one read at the start" \
+    '    doc = next_channels(live_doc, a.repo' '    doc = next_channels(cur_doc, a.repo'
+  mutant "an offer over an older live document" \
+    '    if then is not None and (now is None or int(now["serial"]) < int(then["serial"])):' '    if False:'
   mutant "a re-run offers a manifest without every variant" \
     '    refuse_incomplete({"variants": {n: {"toplevel": m["paths"][v["toplevel"]]["path"]}' \
     '    ({"variants": {n: {"toplevel": m["paths"][v["toplevel"]]["path"]}'
+  # a delta base's NAR only from the cache or an https URL its narinfo names, never a local file
+  mutant "a narinfo may point at a local file" '        if u.scheme != "https" or not u.netloc:' '        if False:'
+  mutant "a relative narinfo URL may leave the cache" \
+    '    if urllib.parse.urlparse(joined).scheme not in ("http", "https") or not joined.startswith(base + "/"):' \
+    '    if urllib.parse.urlparse(joined).scheme not in ("http", "https"):'
+  # deltas made against an older release than edge's (an older run published meanwhile) are bound one by one
+  mutant "every delta dropped when a release was published meanwhile" \
+    '    if d.get("from") != prev["release"]:' '    if d.get("from") != prev["release"]:
+        return []'
+  # nothing to release also compares what no closure shows, and force releases
+  mutant "unchanged ignores the cache URL and keys" '    if m.get("cache") != cache:' '    if False:'
+  mutant "unchanged ignores the release tool and the payload tools" \
+    '    if (notes or {}).get(INPUTS_ANNOTATION) != inputs:' '    if False:'
+  mutant "unchanged ignores the manifest schema" '    if m.get("schema") != 1:' '    if False:'
+  mutant "force does not release" '    if getattr(a, "force", False):' '    if False:'
+  mutant "publish records no release inputs" \
+    '        INPUTS_ANNOTATION: release_inputs(this_tool(), getattr(a, "payload_tools", None)),' '        "x": "y",'
+  mutant "publish records the tool but not the payload tools" \
+    'release_inputs(this_tool(), getattr(a, "payload_tools", None))' 'release_inputs(this_tool(), None)'
+  # superseded: by a newer, unfinished run of this branch and action on this commit or a descendant, failing open
+  mutant "a newer run on an older commit supersedes" '            if head == sha or descends(head):' '            if True:'
+  mutant "an older run supersedes a newer one" 'int(run["id"]) > int(run_id)' 'int(run["id"]) != int(run_id)'
+  mutant "a finished run supersedes" ' and run.get("status") != "completed"' ""
+  mutant "a run of another branch supersedes" ' and run.get("head_branch") == branch' ""
+  mutant "a dispatch supersedes a release" \
+    'SUPERSEDING_EVENTS = {"release": ("push", "schedule"),' 'SUPERSEDING_EVENTS = {"release": ("push", "schedule", "workflow_dispatch"),'
+  mutant "a comparison error stops the check" \
+    '        except Exception as e:  # noqa: BLE001 - a run that cannot be shown to build past this one does not count' \
+    '        except KeyError as e:  # noqa: BLE001 - a run that cannot be shown to build past this one does not count'
+  mutant "superseded fails closed on an API error" \
+    '    except Exception as e:  # noqa: BLE001 - failing open: a run that cannot tell builds' \
+    '    except KeyError as e:  # noqa: BLE001 - failing open: a run that cannot tell builds'
+  mutant "the oldest of several newer runs named" 'key=lambda x: -int(x.get("id", 0))' 'key=lambda x: int(x.get("id", 0))'
+  # a dispatch with force or rollback is never superseded; a verify only by a dispatch titled "nix-release verify"
+  mutant "a force or rollback dispatch may be superseded" '    if intent:' '    if False:'
+  mutant "superseded ignores this run's rollback" \
+    'intent=a.force == "true" or a.rollback == "true")' 'intent=a.force == "true")'
+  mutant "a verify superseded by any newer dispatch" \
+    '        if run.get("event") == "workflow_dispatch" and run_title_action(run.get("display_title")) != action:' \
+    '        if False:'
+  mutant "a dispatch with force taken for a plain one" \
+    '    return m.group(1) if m and not m.group(2) and not m.group(3) else None' '    return m.group(1) if m else None'
+  # a fetched NAR is never written past the signed NarSize
+  mutant "a decompressed NAR written past its signed size" \
+    'copy_capped(d.stdout, f, size, f"{comp} -d of {url}")' 'copy_capped(d.stdout, f, None, f"{comp} -d of {url}")'
+  mutant "an uncompressed NAR downloaded without a limit" 'size if comp == "none" else' 'None if comp == "none" else'
+  mutant "a download written past its limit" \
+    '            raise Refused(f"{what}: more than the {limit} bytes expected")' '            pass'
+  mutant "control: the tool unchanged (last)" 'def ' 'def ' survived
+  wait
+  [ "$nmut" -gt 100 ] || { echo "FAIL: only $nmut tool mutants ran"; exit 1; }
+  for i in $(seq 1 "$nmut"); do
+    name="$(cat "mutants/$i.name")"
+    [ -f "mutants/$i.result" ] || { echo "FAIL: mutant '$name' has no verdict"; exit 1; }
+    [ "$(cat "mutants/$i.result")" = "$(cat "mutants/$i.expect")" ] \
+      || { echo "FAIL: mutant '$name' $(cat "mutants/$i.result"), expected $(cat "mutants/$i.expect")"; exit 1; }
+    echo "$(cat "mutants/$i.result"): $name"
+  done
 
   echo "== the workflow's security shape"
   cp -r ${workflows} wf
@@ -301,8 +417,10 @@ open("mut.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))' 
   wmutant "signer outside the environment" "    environment: nix-release
 " ""
   wmutant "the kernel signer called off main" \
-    "if: github.ref == 'refs/heads/main' && needs.changes.outputs.action == 'release' && vars.RIME_NIX_KERNEL_HOST != '''" \
-    "if: needs.changes.outputs.action == 'release' && vars.RIME_NIX_KERNEL_HOST != '''"
+    "!cancelled() && github.ref == 'refs/heads/main' && needs.changes.result == 'success'
+      && needs.changes.outputs.action == 'release' && vars.RIME_NIX_KERNEL_HOST" \
+    "!cancelled() && needs.changes.result == 'success'
+      && needs.changes.outputs.action == 'release' && vars.RIME_NIX_KERNEL_HOST"
   # The patterns end in the job's runs-on/environment lines: the kernel-sign job's if: starts with the same text.
   wmutant "publish not restricted to main" \
     "if: always() && github.ref == 'refs/heads/main' && needs.changes.result == 'success' && needs.changes.outputs.action == 'release' && needs.assemble.result == 'success'" \
@@ -356,18 +474,107 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
   waccept "main with the operands swapped" "if: github.ref == 'refs/heads/main' &&" "if: github.event_name != 'pull_request' && 'refs/heads/main' == github.ref &&"
   wmutant "an input expanded into a script" '          case "$CHANNEL" in' '          echo "''${{ inputs.reason }}"
           case "$CHANNEL" in'
-  # The concurrency expressions hold single quotes and GitHub expressions, so they are built in single quotes.
-  cancel='cancel-in-progress: ''${{ github.ref != '"'"'refs/heads/main'"'"' }}'
-  wmutant "a run cancelled by the next" "$cancel" "cancel-in-progress: true"
-  wmutant "a release on main cancelled by the next push" "$cancel" \
-    'cancel-in-progress: ''${{ github.ref != '"'"'refs/heads/feat/nixos'"'"' }}'
-  wmutant "main in a group of its own per ref" "    && 'nix-release'
-" "    && format('nix-release-{0}', github.ref)
+  # Concurrency (check_workflow.concurrency_problems, job_concurrency_problems). The expressions hold single quotes
+  # and GitHub expressions, so they are built in single quotes.
+  wmutant "a run on main serialized as a whole (a merge waits for the older run)" \
+    "&& format('nix-release-run-{0}', github.run_id)" "&& 'nix-release-run-main'"
+  wmutant "a run on main cancelled as a whole (its publish with it)" \
+    'github.ref != '"'"'refs/heads/main'"'"' && !(' 'true || !('
+  wmutant "a superseded dry run not cancelled" \
+    'github.ref != '"'"'refs/heads/main'"'"' && !(' 'false && !('
+  wmutant "one dry-run group for every ref" "|| format('nix-release-build-{0}', github.ref)" "|| 'nix-release-build-x'"
+  wmutant "a waiting publish replaced by the next" "      group: nix-release-publish
+      cancel-in-progress: false
+      queue: max" "      group: nix-release-publish
+      cancel-in-progress: false"
+  wmutant "publish cancelled by the next" "      group: nix-release-publish
+      cancel-in-progress: false" "      group: nix-release-publish
+      cancel-in-progress: true"
+  wmutant "publish in a group other than the writers'" "      group: nix-release-publish
+" "      group: nix-release-publish-of-this-run
 "
-  wmutant "a verify on main in the release group" \
-    "github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.action == 'verify')" \
-    "github.ref == 'refs/heads/main'"
-  wmutant "one verify group for every ref" "format('nix-release-{0}-{1}'," "format('nix-release-{0}',"
+  wmutant "the payload in no group" "      group: nix-release-payload
+      cancel-in-progress: false
+      queue: max
+" ""
+  wmutant "a leg's group without its variant (the legs cancel each other)" \
+    "-variant-{2}', inputs.action || 'release', github.ref, matrix.variant)" "-variant', inputs.action || 'release', github.ref)"
+  wmutant "a verify cancels a release's build" "-base', inputs.action || 'release', github.ref)" "-base', 'release', github.ref)"
+  wmutant "an older run's assemble left running" "-assemble', inputs.action || 'release', github.ref) }}
+      cancel-in-progress: true" "-assemble', inputs.action || 'release', github.ref) }}
+      cancel-in-progress: false"
+  wmutant "a build job that ignores its cancellation (always())" \
+    "      !cancelled() && needs.changes.result == 'success' && needs.variants.result == 'success'
+      && needs.base.result" "      always() && needs.changes.result == 'success' && needs.variants.result == 'success'
+      && needs.base.result"
+  # nothing to release (rime-nix-release unchanged): only a release's legs stop, and only on the answer true of a job
+  # that SUCCEEDED (check_workflow.unchanged_gate evaluates the legs' whole if:)
+  wmutant "the legs built when there is nothing to release" \
+    "      && (needs.unchanged.result != 'success' || needs.unchanged.outputs.unchanged != 'true' || needs.changes.outputs.action != 'release')
+" ""
+  wmutant "a failed nothing-to-release check stops the release" \
+    "&& (needs.unchanged.result != 'success' || needs.unchanged" "&& needs.unchanged.result == 'success' && (needs.unchanged"
+  wmutant "a cancelled nothing-to-release check stops the release" \
+    "(needs.unchanged.result != 'success' ||" "(needs.unchanged.result == 'failure' ||"
+  wmutant "a release skipped whenever the check could not answer" \
+    "needs.unchanged.outputs.unchanged != 'true' ||" "needs.unchanged.outputs.unchanged == 'false' ||"
+  wmutant "nothing to release with an older run still in flight" \
+    "--runs \"\$t/runs.json\" --run-id \"\$GITHUB_RUN_ID\"" "--runs <(echo []) --run-id \"\$GITHUB_RUN_ID\""
+  wmutant "a failed listing taken as no run in flight" \
+    "--jq '.workflow_runs[] | {id, status}' || exit 1" "--jq '.workflow_runs[] | {id, status}'"
+  wmutant "a verify that skips the legs" \
+    "needs.unchanged.outputs.unchanged != 'true' || needs.changes.outputs.action != 'release')" \
+    "needs.unchanged.outputs.unchanged != 'true')"
+  # superseded (check_workflow.superseded_gate): a build job's group cancels by arrival, so every job in one waits
+  # for the variants job's answer, and the answer comes from one fail-open step, last before any group is entered
+  wmutant "the base job enters its group before the superseded answer" \
+    "      && needs.variants.result == 'success' && needs.variants.outputs.released != 'true'
+      && needs.variants.outputs.superseded != 'true'
+" "      && needs.variants.result == 'success' && needs.variants.outputs.released != 'true'
+"
+  wmutant "a leg enters its group before the superseded answer" \
+    "      && needs.variants.outputs.superseded != 'true'
+      && (needs.unchanged.result" "      && (needs.unchanged.result"
+  wmutant "kernel-sign enters its group before the superseded answer" \
+    "      && needs.variants.result == 'success' && needs.variants.outputs.superseded != 'true'
+" "      && needs.variants.result == 'success'
+"
+  wmutant "assemble enters its group before the superseded answer" \
+    "      && needs.changes.outputs.build == 'full'
+      && needs.variants.outputs.superseded != 'true'
+    permissions:" "      && needs.changes.outputs.build == 'full'
+    permissions:"
+  wmutant "a superseded run's build taken only on an answer false" \
+    "needs.variants.outputs.superseded != 'true'" "needs.variants.outputs.superseded == 'false'"
+  wmutant "the superseded check fails the run on an API error" \
+    "if ! timeout 120 python3 nix/release/rime_nix_release.py superseded" \
+    "timeout 120 python3 nix/release/rime_nix_release.py superseded"
+  wmutant "the superseded check without a time limit" \
+    "if ! timeout 120 python3 nix/release/rime_nix_release.py superseded" \
+    "if ! python3 nix/release/rime_nix_release.py superseded"
+  wmutant "the superseded check without this run's force and rollback" \
+    '--force "$FORCE" --rollback "$ROLLBACK" \' '\'
+  wmutant "the superseded check without the dispatch's force" \
+    "          FORCE: \''${{ inputs.force }}
+          ROLLBACK:" "          ROLLBACK:"
+  # the run's title is how `superseded` tells a verify dispatch from a promote, and a dispatch with force
+  wmutant "no run-name" \
+    "run-name: >-" "x-run-name: >-"
+  wmutant "a run title that does not say force" \
+    "inputs.force && ' (force)' || ''',"  "''',"
+  wmutant "the superseded check behind an if:" \
+    "        id: superseded
+" "        id: superseded
+        if: github.event_name == 'push'
+"
+  wmutant "the superseded check without this run's ID" '--run-id "$GITHUB_RUN_ID" --branch' '--run-id 1 --branch'
+  wmutant "the superseded check without actions: read" \
+    "      actions: read
+      contents: read
+    timeout-minutes: 30" "      contents: read
+    timeout-minutes: 30"
+  wmutant "the superseded answer not passed on" \
+    '      superseded: ''${{ steps.superseded.outputs.superseded }}' "      superseded: 'false'"
   wmutant "publish without enough disk only warns" '            echo "::error::only ''${avail} GB free in $RUNNER_TEMP; publishing the release artifact needs 8 GB"
             exit 1' '            echo "::warning::only ''${avail} GB free in $RUNNER_TEMP; publishing the release artifact needs 8 GB"'
   wmutant "the rollback override written in" '          if [ "$ROLLBACK" = true ]; then rb=(--allow-older-source); fi' '          rb=(--allow-older-source)'
@@ -390,11 +597,11 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
   # the base job keeps its fork-PR guard here, so only the token can trip the check
   wmutant "the cache token on a self-hosted base job" '    runs-on: ubuntu-24.04
     if: >-
-      always() && needs.changes.result' '    runs-on: [self-hosted, katana]
+      !cancelled() && needs.changes.result' '    runs-on: [self-hosted, katana]
     env:
       LEAK: ''${{ secrets.RIME_CACHE_TOKEN }}
     if: >-
-      always() && needs.changes.result'
+      !cancelled() && needs.changes.result'
 
   # the bridge payload job (RIME_BRIDGE_PAYLOAD_KEY): main only, in the environment, signed before the push against the
   # trusted key line, and the pulled-back copy checked
@@ -523,12 +730,12 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
   wmutant "a self-hosted leg without the fork-PR guard" \
     "    runs-on: ubuntu-24.04
     if: >-
-      always() && needs.changes.result == 'success' && needs.variants.result == 'success'
+      !cancelled() && needs.changes.result == 'success' && needs.variants.result == 'success'
       && needs.base.result == 'success' && needs.changes.outputs.build == 'full'
       && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)" \
     "    runs-on: [self-hosted, katana]
     if: >-
-      always() && needs.changes.result == 'success' && needs.variants.result == 'success'
+      !cancelled() && needs.changes.result == 'success' && needs.variants.result == 'success'
       && needs.base.result == 'success' && needs.changes.outputs.build == 'full'"
   wmutant "a leg builds rimed under the user-namespace restriction" \
     "      - name: Allow user namespaces (rimed's tests, when a leg builds it)
@@ -566,6 +773,17 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
     'rime-bridge-payload-release" "$RUNNER_TEMP/any.pub" "$RUNNER_TEMP/payload"'
   wmutant "the pulled-back payload not checked" \
     '"$t/tools/bin/rime-bridge-payload-release" --verify files/system/trust/nixos-bridge-payload.pub "$t/back"' 'true'
+  # a build job whose group is not a string (here a number) is a finding of the checker, not a traceback
+  OLD="      group: \''${{ format('nix-release-{0}-{1}-base', inputs.action || 'release', github.ref) }}" NEW="      group: 5" python3 -c '
+import os
+s = open("wf/nix-release.yml").read()
+assert os.environ["OLD"] in s
+open("wf-mut-nix-release.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))'
+  if python3 rel/check_workflow.py wf-mut-nix-release.yml > group.txt 2>&1; then echo "FAIL: a numeric group passed"; exit 1; fi
+  grep -F "job base: a build job must be in a cancel-in-progress group" group.txt >/dev/null \
+    || { echo "FAIL: a numeric group was not a finding:"; cat group.txt; exit 1; }
+  echo "killed (as a finding): a build job's group that is not a string"
+
   echo "== off main, a push is a dry-run proof in the checks job (the step's own script, nix and git stubbed)"
   python3 - wf/nix-release.yml > dry.sh <<'PY'
 import sys, yaml
@@ -670,15 +888,19 @@ PY
   echo "== actionlint"
   mkdir -p repo/.github/workflows
   cp wf/*.yml repo/.github/workflows/
+  # actionlint 1.7.12 (this nixpkgs) predates the concurrency key `queue` (GitHub: single or max), which the writer
+  # jobs use so a waiting publish, refresh or promote is never replaced by the next. That one finding is ignored by
+  # its exact text; check_workflow.py (job_concurrency_problems) is what holds queue: max on exactly those jobs.
+  queue='unexpected key "queue" for "concurrency" section'
   if [ -e repo/.github/workflows/nix-kernel-sign.yml ]; then
-    (cd repo && actionlint -shellcheck= .github/workflows/nix-release.yml)
+    (cd repo && actionlint -shellcheck= -ignore "$queue" .github/workflows/nix-release.yml)
   else
     # nix-kernel-sign.yml is written by the kernel-signing worker (another branch). Until both are merged, the one
     # finding allowed is that its file is absent; anything else fails.
     echo "nix-kernel-sign.yml is not in this tree: ignoring only 'could not read reusable workflow file'"
-    (cd repo && actionlint -shellcheck= -ignore 'could not read reusable workflow file' .github/workflows/nix-release.yml)
+    (cd repo && actionlint -shellcheck= -ignore "$queue" -ignore 'could not read reusable workflow file' .github/workflows/nix-release.yml)
   fi
-  (cd repo && actionlint .github/workflows/nix-release.yml 2>&1 | grep -E 'shellcheck' || true)
+  (cd repo && actionlint -ignore "$queue" .github/workflows/nix-release.yml 2>&1 | grep -E 'shellcheck' || true)
 
   echo "== shellcheck"
   shellcheck -s bash rel/standin.sh rel/crosscheck-rime-trust.sh rel/mint-test-signing.sh rel/free-disk.sh \

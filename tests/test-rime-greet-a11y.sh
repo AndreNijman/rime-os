@@ -53,7 +53,11 @@ ROOT="$(cd .. && pwd)"
 
 SURFACE="$ROOT/files/desktop/rime-greet/GreetSurface.qml"
 FIXTURE="$ROOT/tests/greet-a11y-test.qml"
-for f in "$SURFACE" "$FIXTURE"; do
+# The power menu's rules, which GreetContext.qml imports and the fixture tests.
+# That the shipped context really applies them is measured on the context
+# itself, by tests/test-rime-greet-context.sh.
+POWERJS="$ROOT/files/desktop/rime-greet/power.js"
+for f in "$SURFACE" "$FIXTURE" "$POWERJS"; do
     [ -f "$f" ] || { echo "FATAL: cannot find $f" >&2; exit 2; }
 done
 
@@ -85,6 +89,7 @@ trap cleanup EXIT INT TERM
 
 cp "$SURFACE" "$STAGE/GreetSurface.qml"           || exit 2
 cp "$FIXTURE" "$STAGE/tst_greet_a11y.qml"          || exit 2
+cp "$POWERJS" "$STAGE/power.js"                    || exit 2
 
 section "the staged surface is the shipped one"
 # A staging step that silently truncated, or copied an older file, would make
@@ -101,7 +106,12 @@ else
     bad "GreetSurface.qml staged byte for byte" "the staged copy differs from the shipped file"
     finish; exit 1
 fi
-
+if [ "$(sum_of "$POWERJS")" = "$(sum_of "$STAGE/power.js")" ]; then
+    ok "power.js staged byte for byte"
+else
+    bad "power.js staged byte for byte" "the staged copy differs from the shipped file"
+    finish; exit 1
+fi
 section "the accessibility and keyboard assertions"
 
 # The display is removed from the environment rather than merely ignored. Qt's
@@ -141,7 +151,7 @@ n_fail="$(printf '%s' "$totals" | sed -E 's/.*, ([0-9]+) failed.*/\1/')"
 # The count is exact rather than a floor: the QtTest total is
 # initTestCase + the assertions + cleanupTestCase, so a test function that is
 # dropped changes it, and so does one that is added without this line moving.
-EXPECT_TESTS=23
+EXPECT_TESTS=40
 n_ran=$(( n_pass + n_fail ))
 if [ "$n_ran" -eq "$EXPECT_TESTS" ]; then
     ok "all $EXPECT_TESTS fixture test functions ran"

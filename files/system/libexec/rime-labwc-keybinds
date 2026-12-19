@@ -134,6 +134,15 @@ VERBS = {
     "bluetooth-toggle": "network bluetooth",
     "vpn-toggle": "network vpn",
     "hotspot-toggle": "network hotspot",
+    # `rime shell ipc <target>` (toggle) for the actions that have no verb of
+    # their own. Where the shell ships shell-ipc.sh these run that instead,
+    # like every other entry here; the verb is the fallback for a shell
+    # without it. An action missing from this table is never bound on labwc,
+    # so the shell's shortcut sheet lists only what rc.xml binds.
+    "cheatsheet-toggle": "ipc cheatsheet-toggle",
+    "quick-toggle": "ipc quick-toggle",
+    "dashboard-agents": "ipc dashboard-agents",
+    "dashboard-phone": "ipc dashboard-phone",
 }
 
 # Hyprland config variables, resolved to what the images actually install.
@@ -197,6 +206,9 @@ KEYNAMES = {
     # stores; labwc/xkb wants the keysym name.
     "EQUAL": "equal",
     "MINUS": "minus",
+    # The shortcut sheet's SUPER+/. The keysym is `slash`; the shell's name
+    # for it, passed through as it is for unknown keys, would be `SLASH`.
+    "SLASH": "slash",
 }
 
 
@@ -264,8 +276,11 @@ def shell_defaults(shell_dir, shell_path=None):
         cm = re.search(r'command:\s*"([^"]*)"\s*\+\s*root\._shellDir\s*\+\s*"([^"]*)"', body)
         if cm:
             entry["command"] = cm.group(1) + shell_path + cm.group(2)
-        if "key" in entry and entry["key"]:
-            out[action] = entry
+        # An action the shell ships unbound (key "") stays in the model, so a
+        # user's rebind of it in keybinds.json applies here as it does on the
+        # other compositors. generate() writes nothing for it while it has no
+        # key.
+        out[action] = entry
 
     # An untyped action is a shell IPC toggle. Where the shell ships
     # src/scripts/shell-ipc.sh, the bind runs that: it writes the toggle to the
@@ -297,8 +312,22 @@ def load_overrides(path):
     return data if isinstance(data, dict) else {}
 
 
+def combo_id(mods, key):
+    """One spelling per combination: modifier order, case and CONTROL do not
+    make a different one. The rule rime-shell's KeybindService._combo uses."""
+    ms = [m.strip().upper() for m in (mods or "").split("+") if m.strip()]
+    ms = sorted({"CTRL" if m == "CONTROL" else m for m in ms})
+    return "+".join(ms) + "+" + (key or "").strip().upper()
+
+
 def resolve(defaults, overrides):
-    """Apply the user's rebinds over the defaults."""
+    """Apply the user's rebinds over the defaults.
+
+    A default the user has not set gives way (is left unbound) when an action
+    they have set holds its combination, as rime-shell's KeybindService does
+    at load: a default added in a later version must not land on a key the
+    user already uses. The user's own choices are marked `explicit`.
+    """
     out = {}
     for action, entry in defaults.items():
         merged = dict(entry)
@@ -308,7 +337,20 @@ def resolve(defaults, overrides):
                 merged["mods"] = ov["mods"]
             if ov.get("key"):
                 merged["key"] = ov["key"]
+                merged["explicit"] = True
         out[action] = merged
+
+    taken = {}
+    for action, entry in out.items():
+        if entry.get("explicit") and entry.get("key"):
+            taken.setdefault(combo_id(entry.get("mods"), entry["key"]), action)
+    for action, entry in out.items():
+        if entry.get("explicit") or not entry.get("key"):
+            continue
+        owner = taken.get(combo_id(entry.get("mods"), entry["key"]))
+        if owner is not None and owner != action:
+            entry["key"] = ""
+            entry["yielded_to"] = owner
     return out
 
 
@@ -358,13 +400,37 @@ def xml_attr(text):
                 .replace(">", "&gt;").replace('"', "&quot;"))
 
 
+def unbound(binds):
+    """The actions with no key: nothing to write, and nothing that failed."""
+    return sorted(a for a, e in binds.items() if not e.get("key"))
+
+
 def generate(binds, indent="    "):
-    """Return (block, skipped) — the <keybind> XML and what did not translate."""
+    """Return (block, skipped) — the <keybind> XML and what did not translate.
+
+    An action with no key is neither: it is in unbound(binds).
+    """
     lines = [BEGIN]
     skipped = []
 
+    # A labwc key is written once. Two actions on one combination (a swap the
+    # user staged by hand, a hand-edited keybinds.json) leave labwc to pick
+    # one silently; here the one the user set wins, then the first by name.
+    owner = {}
+    for explicit in (True, False):
+        for action in sorted(binds):
+            entry = binds[action]
+            if not entry.get("key") or bool(entry.get("explicit")) != explicit:
+                continue
+            owner.setdefault(combo_id(entry.get("mods"), entry["key"]), action)
+
     for action in sorted(binds):
         entry = binds[action]
+        if not entry.get("key"):
+            continue
+        if owner.get(combo_id(entry.get("mods"), entry["key"])) != action:
+            skipped.append(action)
+            continue
         act = action_for(action, entry)
         if act is None:
             skipped.append(action)
@@ -494,6 +560,7 @@ def do_check(shell_dir, rc_path, shell_path=None):
     block, skipped = generate(defaults)
 
     print(f"rime-labwc-keybinds: {len(defaults)} defaults, "
+          f"{len(unbound(defaults))} unbound, "
           f"{len(skipped)} without a labwc equivalent")
     for s in sorted(skipped):
         print(f"  skipped  {s}")
