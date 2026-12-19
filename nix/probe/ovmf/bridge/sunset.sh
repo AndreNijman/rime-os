@@ -171,10 +171,10 @@ step_image() {
   mkdir -p "$c" "$l/usr/bin" "$l/usr/libexec" "$l/usr/share/rime-os/trust" "$l/usr/lib/systemd/system/multi-user.target.wants"
   git -C "$TREE" archive HEAD rimed config | tar -C "$c" -xf -
   # As Containerfile.base's rime-builder stage: FROM the image, rust + cargo, CARGO_HOME in the build tree.
-  sudo -n podman run --rm $LIMITS --security-opt label=disable -v "$c:/build" -e CARGO_HOME=/build/.cargo \
+  sudo -n podman run --rm $LIMITS --security-opt label=disable -v "$c:/build" -e CARGO_HOME=/build/.cargo -e RIME_LAB_JOBS \
     -e CARGO_TARGET_DIR=/build/target --entrypoint bash "$BASE" -c 'set -eux
       dnf5 -y install --setopt=install_weak_deps=False rust cargo >/dev/null
-      cd /build/rimed && cargo build --release --locked --bin rime -j "$(nproc)"
+      cd /build/rimed && cargo build --release --locked --bin rime -j "${RIME_LAB_JOBS:-$(nproc)}"
       /build/target/release/rime --help 2>&1 | grep -w migrate' 2>&1 | tail -n 20 | tee "$ART/rime-build.log"
   sudo -n chown -R "$(id -u):$(id -g)" "$c"
   install -m755 "$c/target/release/rime" "$l/usr/bin/rime"
@@ -222,7 +222,9 @@ step_disk() {
 
 # This host is also the build box and runs other agents' VMs: every container is capped, and a heavy step waits
 # until the host has room for it rather than pushing it into swap.
-LIMITS="--memory=14g --memory-swap=14g"
+# RIME_LAB_LIMITS replaces the container limits, for a build host that must stay responsive (for example
+# "--cpuset-cpus 16-19 --cpus 3 --memory=12g --memory-swap=12g"); RIME_LAB_JOBS caps the cargo build's jobs.
+LIMITS=${RIME_LAB_LIMITS:-"--memory=14g --memory-swap=14g"}
 wait_for_memory() {
   local need_kb=$((16 * 1024 * 1024)) avail
   while avail=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo); [ "$avail" -lt "$need_kb" ]; do

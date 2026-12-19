@@ -47,7 +47,9 @@ export BASE
 TARGET=${TARGET:-ostree-unverified-registry:10.0.2.2:5000/rime-os:lab}
 OVMF_WORK=${OVMF_WORK:-/var/lab/rime-nix/artifacts/ovmf/work}
 KARGS_MEASURED="lockdown=integrity module.sig_enforce=1 intel_iommu=on iommu.passthrough=0 sysctl.kernel.kexec_load_disabled=1"
-LIMITS="--memory=14g --memory-swap=14g"
+# RIME_LAB_LIMITS replaces the container limits, for a build host that must stay responsive (for example
+# "--cpuset-cpus 16-19 --cpus 3 --memory=12g --memory-swap=12g").
+LIMITS=${RIME_LAB_LIMITS:-"--memory=14g --memory-swap=14g"}
 PROBE() { sudo -n podman run --rm $LIMITS --security-opt label=disable -v "$LAB:/lab" --entrypoint bash \
   localhost/rime-ovmf-probe -c "$1"; }
 say() { printf '>> %s\n' "$*"; }
@@ -73,9 +75,9 @@ step_tpkey() {
 
 step_resign() {
   local k
-  k=$(sudo -n podman run --rm --entrypoint sh "$BASE" -c 'ls /usr/lib/modules')
+  k=$(sudo -n podman run --rm $LIMITS --entrypoint sh "$BASE" -c 'ls /usr/lib/modules')
   [[ $k =~ ^[0-9][^[:space:]]*$ ]] || { echo "mirror: not exactly one kernel in $BASE: $k" >&2; exit 2; }
-  sudo -n podman run --rm --security-opt label=disable -v "$LAB:/lab" --entrypoint cp "$BASE" \
+  sudo -n podman run --rm $LIMITS --security-opt label=disable -v "$LAB:/lab" --entrypoint cp "$BASE" \
     "/usr/lib/modules/$k/vmlinuz" /lab/vmlinuz.rime
   PROBE "set -e; cd /lab
     sbverify --cert keys/rime-mok.pem vmlinuz.rime
