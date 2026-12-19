@@ -4,14 +4,15 @@
 #
 # server  the release stand-in of checks.desktops-install (an OCI registry and RustFS, THROWAWAY keys): one release,
 #         2026.11.10, whose variants are
-#           plain                    A, the client's own system (what it boots)
-#           plain-gaming             G, A with Rime's boot hook (rime.boot, hideMenu off) and a marker file standing
-#                                    in for Gaming's packages (the client chooses by variant name, not by content)
+#           plain                    A, the client's own system (what it boots), with Rime's boot hook
+#           plain-gaming             G, A with hideMenu off and a marker file standing in for Gaming's packages
+#                                    (the client chooses by variant name, not by content)
 #           plain-anticheat-gaming   GA, G with rime.anticheat.enable: the game entry, Universal Blue's kernel
-# client  boots A from its own disk (systemd-boot, as checks.desktops-install), so the boot filesystem is a real ESP
+# client  boots A from its own disk (systemd-boot starts it, as in checks.desktops-install), so the boot filesystem is a real ESP
 #         and systemd-boot's LoaderDevicePartUUID names it. No Secure Boot in this VM, so an entry is startable
 #         whenever the hook can list it.
 #
+# First, A's own start: hideMenu on (the default), the ESP mounted on /boot, rime-boot-good.service writes the flag.
 # The steps, each with the real verb: `rime install steam` and `rime update` (Gaming on: G, live) -> `rime anticheat enable` (the trust
 # statement first, no key enrolled; the update picks GA; the hook lists the game entry) -> `rime anticheat boot-once`
 # (EFI/rime/boot.env on the ESP) -> rime-boot-good.service with hideMenu off and the ESP mounted nowhere (a valid
@@ -122,7 +123,12 @@ let
                 }
               ];
             }).config.system.build.installBootLoader;
-          gaming = { environment.etc."rime-test-variant".text = "gaming\n"; };
+          # hideMenu off in the released systems, so rime-boot-good.service runs the path that only clears a stale
+          # one-shot; A keeps the default (on), so its start runs the path every machine runs: the flag written.
+          gaming = {
+            environment.etc."rime-test-variant".text = "gaming\n";
+            rime.boot.hideMenu = false;
+          };
         in
         {
           imports = [ self.nixosModules.default ];
@@ -133,13 +139,11 @@ let
             GA = ext [ gaming (hookModule mutant) { rime.anticheat.enable = true; } ];
           };
 
-          # Rime's boot hook, as every published system has it, with hideMenu off, so rime-boot-good.service runs
-          # the path that only clears a stale one-shot. systemd-boot's installer runs first, at the disk image's
+          # Rime's boot hook, as every published system has it. systemd-boot's installer runs first, at the disk image's
           # install only (it starts the VM once; nothing restarts it), and its kernel copies are deleted after that
           # start: the image's 256 MiB ESP holds two game entries above the hook's floor only without them. The
           # three systems carry the same bootloader paths, so going between them is not a bootloader change.
           rime.boot.enable = true;
-          rime.boot.hideMenu = false;
           boot.loader.external.installHook = lib.mkForce (
             pkgs.writeShellScript "rime-test-install-both" ''
               if [ ! -e ${config.boot.loader.efi.efiSysMountPoint}/loader/loader.conf ]; then ${sdboot} "$@"; fi
@@ -216,12 +220,12 @@ let
               client.succeed("systemctl reset-failed rime-boot-good.service || true")
               client.succeed("systemctl start rime-boot-good.service")
               result = client.succeed("systemctl show -p Result --value rime-boot-good.service").strip()
-              log = client.succeed("journalctl -b -o cat -u rime-boot-good.service")
-              print(log)
+              ulog = client.succeed("journalctl -b -o cat -u rime-boot-good.service")
+              print(ulog)
               assert result == "success", result
               client.fail("mountpoint -q /run/rime-boot/esp")  # its mount stayed in its own namespace
               client.succeed("mount /boot")
-              return log
+              return ulog
 
           start_all()
           server.wait_for_unit("docker-registry.service")
@@ -231,6 +235,14 @@ let
           server.succeed("rc bucket create local/rime-cache")
           server.succeed("rc anonymous set download local/rime-cache")
           client.wait_for_unit("multi-user.target")
+          with subtest("A's start (hideMenu on, the ESP mounted on /boot): the confined rime-boot-good.service writes the flag"):
+              client.wait_until_succeeds("systemctl show -p ActiveState --value rime-boot-good.service | grep -qx inactive"
+                                         " && test \"$(systemctl show -p ExecMainStatus --value rime-boot-good.service)\" = 0"
+                                         " && journalctl -b -o cat -u rime-boot-good.service | grep -q mark-good", timeout=300)
+              ulog = client.succeed("journalctl -b -o cat -u rime-boot-good.service")
+              print(ulog)
+              assert "the next start hides the menu" in ulog, ulog
+              assert "rime_boot_ok=1\n" in client.succeed("cat /boot/EFI/rime/boot.env"), "no flag on the ESP"
           client.wait_for_unit("growpart.service")
           client.succeed("resize2fs /dev/disk/by-label/nixos")
           print(client.succeed("find /boot -type f | sort; df -B1 /boot"))
@@ -307,10 +319,11 @@ let
 
           with subtest("rime-boot-good.service, hideMenu off, ESP mounted nowhere: confined, a valid one-shot kept"):
               print(client.succeed("systemd-analyze security --no-pager rime-boot-good.service | tail -n 1"))
-              log = good_unit_on_unmounted_esp()
-              assert "hideMenu is off" in log, log
+              flag = [l for l in boot_env().splitlines() if l.startswith("rime_boot_ok=")]
+              ulog = good_unit_on_unmounted_esp()
+              assert "hideMenu is off" in ulog, ulog
               assert "rime_oneshot=anticheat\n" in boot_env(), boot_env()
-              assert "rime_boot_ok" not in boot_env(), "hideMenu is off: nothing may hide the menu"
+              assert [l for l in boot_env().splitlines() if l.startswith("rime_boot_ok=")] == flag, "hideMenu is off: the flag was written"
 
           with subtest("rime anticheat disable: plain-gaming again, no game entry, the one-shot cleared"):
               out = client.succeed("rime anticheat disable 2>&1")
@@ -324,8 +337,8 @@ let
           with subtest("a stale one-shot, ESP mounted nowhere: rime-boot-good.service clears it"):
               b64 = base64.b64encode(envblock({"rime_oneshot": "anticheat"})).decode()
               client.succeed(f"echo {b64} | base64 -d > {ENV}")
-              log = good_unit_on_unmounted_esp()
-              assert "cleared the pending one-shot start of 'anticheat'" in log, log
+              ulog = good_unit_on_unmounted_esp()
+              assert "cleared the pending one-shot start of 'anticheat'" in ulog, ulog
               assert "rime_oneshot=\n" in boot_env(), boot_env()
 
           with subtest("the generations since Gaming went on dropped: the menu is byte for byte what it was before"):
