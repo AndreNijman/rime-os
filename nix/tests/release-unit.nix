@@ -287,6 +287,8 @@ open(os.environ["OUT"], "w").write(s.replace(os.environ["OLD"], os.environ["NEW"
   mutant "a lagging Pages deploy asked for every narinfo each pass" '            if len(todo) > 1:' '            if False:'
   mutant "the first Pages pass asks every narinfo" '            if len(todo) > 1:' '            if passes and len(todo) > 1:'
   mutant "small paths fetch inside a zstd slot" '            < small_limit' '            < 0'
+  mutant "bases skipped on a rate limit not counted" '    if transient[0]:' '    if False:'
+  mutant "a rate-limited narinfo called missing" '            if code in (404, 410):' '            if True:'
   mutant "the upstream cache asked every path's size" 'only=pairs)' 'only=None)'
   mutant "the early delta upload left running past the public check" 'early.join()  # never two' 'None  # never two'
   mutant "a served narinfo asked about again" '            todo = [p for p in todo if p in bad]' '            todo = list(rime)'

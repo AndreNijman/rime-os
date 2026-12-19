@@ -1750,9 +1750,15 @@ def nar_from_cache(path, dest, nar_hash, nar_size, caches):
     why = []
     for cache in caches:
         base = cache.split("?", 1)[0].rstrip("/")
-        text = http_get(f"{base}/{os.path.basename(path)[:32]}.narinfo")
-        if text is None:
-            why.append(f"{base}: no narinfo")
+        code, text = http_request(f"{base}/{os.path.basename(path)[:32]}.narinfo")
+        if code != 200 or text is None:
+            if code in (404, 410):
+                why.append(f"{base}: no narinfo")
+            else:
+                # still 429 or 5xx after HTTP_TRIES: not an answer about the path, so said as what it was (a base
+                # skipped this way gives its path a worse delta or none, and the job's log should show why)
+                why.append(f"{base}: narinfo HTTP {code} (asked {HTTP_TRIES} times)")
+                log(f"cache: {base}: {path}'s narinfo answered HTTP {code} after {HTTP_TRIES} tries")
             continue
         try:
             ni = parse_narinfo(text.decode(errors="replace"))
@@ -1842,6 +1848,10 @@ STAGE_BROKEN_EXIT = 3
 
 class StageBroken(Refused):
     exit_code = STAGE_BROKEN_EXIT
+
+
+# A cache's answer that says nothing about the path (rate limit, server error) after the retries ran out.
+TRANSIENT_HTTP_RE = re.compile(r"HTTP (429|5[0-9][0-9])\b")
 
 
 def cmd_deltas(a):
@@ -1945,6 +1955,9 @@ def cmd_deltas(a):
                             size = make_delta(base_nar, new_nar, new["nar_hash"], w, d, a.level)
                 except Refused as e:
                     log(f"deltas: {p} against {b}: {e}")
+                    if TRANSIENT_HTTP_RE.search(str(e)):
+                        with transient_lock:
+                            transient[0] += 1
                     continue
                 if best is None or size < best[1]:
                     keep = os.path.join(tmp, "best.delta")
@@ -1966,6 +1979,7 @@ def cmd_deltas(a):
             shutil.rmtree(tmp, ignore_errors=True)
 
     t0 = time.monotonic()
+    transient, transient_lock = [0], threading.Lock()
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, a.jobs, getattr(a, "fetch_jobs", 0) or 0)) as ex:
         for p, (entry, reason, why) in zip(sorted(pairs), ex.map(one, sorted(pairs))):
             if entry:
@@ -1981,6 +1995,9 @@ def cmd_deltas(a):
         counts[e["reason"]] = counts.get(e["reason"], 0) + 1
     log(f"deltas: {len(pairs)} paths tried in {time.monotonic() - t0:.0f} s ({max(1, a.jobs)} zstd runs and "
         f"{max(1, a.jobs, getattr(a, 'fetch_jobs', 0) or 0)} paths at once)")
+    if transient[0]:
+        log(f"deltas: {transient[0]} bases skipped because a cache answered HTTP 429 or 5xx after its retries: those "
+            "paths got a delta against another base, or none")
     log(f"deltas: {len(result['files'])} of {len(added)} new paths against {prev['release']}, "
         f"{sum(e['file_size'] for e in result['files'])} B instead of {sum(e['full_size'] for e in result['files'])} B "
         f"({saved} B saved); {len(result['skipped'])} without: "
