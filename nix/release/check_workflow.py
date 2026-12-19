@@ -56,6 +56,8 @@ Refuses, for every workflow given:
   - for nix-release.yml (plan_and_payload_sources), a job that publishes without evaluating rime-release-plan itself
     before it publishes, or that downloads the base job's nix-release-plan-* artifact; a job building the bridge
     payload that realises $top without first checking it is plain's toplevel (`-nixos-system-rime-plain-[0-9]`).
+  - for nix-release.yml (uploads_overwrite), an upload-artifact step without overwrite: true (a rerun of a failed job
+    uploads under the name its first attempt used, and would be refused).
 Exit status 1 with one line per finding.
 """
 
@@ -535,6 +537,16 @@ def substitutes_published(steps):
 
 PLAN_BUILD_RE = re.compile(r"\bnix build\b.*\.#rime-release-plan\b")
 PAYLOAD_TOPLEVEL_CHECK = '[[ "$top" =~ ^/nix/store/[0-9a-z]{32}-nixos-system-rime-plain-[0-9] ]]'
+
+
+def uploads_overwrite(steps):
+    """Every artifact upload in nix-release.yml replaces an artifact of the same name: a rerun of a failed job
+    (`gh run rerun --failed`) uploads again under the name its first attempt used, and upload-artifact v4 refuses an
+    existing name unless overwrite is true, so the rerun would die at its last step."""
+    return [f"upload-artifact step {st.get('with', {}).get('name', '?')!r} must set overwrite: true (a rerun of the "
+            "job uploads under the same name)"
+            for st in steps if "actions/upload-artifact@" in str(st.get("uses", ""))
+            and (st.get("with") or {}).get("overwrite") is not True]
 
 
 def plan_and_payload_sources(steps):
@@ -1063,6 +1075,7 @@ def check(path):
             bad += [f"{where}: {b}" for b in substitutes_published(steps)]
             bad += [f"{where}: {b}" for b in gate_wrapped(steps)]
             bad += [f"{where}: {b}" for b in plan_and_payload_sources(steps)]
+            bad += [f"{where}: {b}" for b in uploads_overwrite(steps)]
             if _trusts_gate(steps):
                 bad += [f"{where}: {b}" for b in gate_url(wf, job)]
     return bad

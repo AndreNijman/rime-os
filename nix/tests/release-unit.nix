@@ -811,6 +811,17 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
       - name: Build the release tool and the plan from this checkout'
   wmutant "the payload of any variant whose name starts with plain" \
     'nixos-system-rime-plain-[0-9] ]]' 'nixos-system-rime-plain- ]]'
+  wmutant "the base stage uploaded without overwrite (a rerun dies on the existing name)" \
+    '          name: nix-release-base-''${{ needs.changes.outputs.os }}-''${{ needs.changes.outputs.shell }}
+          path: ''${{ runner.temp }}/artifact
+          retention-days: 3
+          if-no-files-found: error
+          overwrite: true
+' '          name: nix-release-base-''${{ needs.changes.outputs.os }}-''${{ needs.changes.outputs.shell }}
+          path: ''${{ runner.temp }}/artifact
+          retention-days: 3
+          if-no-files-found: error
+'
   wmutant "the payload toplevel realised before its check" \
     '          [[ "$top" =~ ^/nix/store/[0-9a-z]{32}-nixos-system-rime-plain-[0-9] ]] || { echo "::error::not the plain toplevel ($top)"; exit 1; }
 ' ""

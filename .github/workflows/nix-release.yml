@@ -533,6 +533,7 @@ jobs:
           path: ${{ runner.temp }}/artifact
           retention-days: 3
           if-no-files-found: error
+          overwrite: true
 
       # The plan this job evaluated, for assemble's check-stage: evaluating it costs about 3 minutes (32 systems), and
       # assemble is on the release's serial path. Publish evaluates its own from its checkout, so what gates the
