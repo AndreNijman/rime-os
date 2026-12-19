@@ -1485,9 +1485,10 @@ def http_reachable(url):
 # The pace of the GitHub-backend public check (check_public_github). Its requests at 16 variants (dry run 3: 1990
 # Rime-built paths of 8017): one narinfo GET per Rime path at Pages, one HEAD per distinct NAR URL at github.com
 # (redirected to the asset host), and one narinfo GET per upstream path at cache.nixos.org. Pages answers a burst with
-# 429 (runs 44028935235, 44046948160), so its queries use PAGES_CONNECTIONS at once, not Nix's 25, and a pass that
-# finds the deploy not served yet asks ONE missing path the next time, and the rest only once that one is served: a
-# Pages deploy that takes the whole wait costs one request per pass, not 1990. Passes wait PAGES_RETRY_FIRST seconds,
+# 429 (runs 44028935235, 44046948160), so its queries use PAGES_CONNECTIONS at once, not Nix's 25, and every pass,
+# the first too, asks ONE path before the rest, and the rest only once that one is served: a Pages deploy that takes
+# the whole wait costs one request per pass, not 1990. The first pass asked every path until release 2026.12.19.8,
+# whose first pass, against a deploy not served yet, took 5.75 of the job's minutes (08:09:19 to 08:15:04). Passes wait PAGES_RETRY_FIRST seconds,
 # doubled up to PAGES_RETRY_MAX. NAR URLs are asked once per URL, NAR_URL_CONNECTIONS at once, each through
 # http_request (429 and 5xx asked again after 5 to 40 s). One at a time, release 2026.12.16.3's 2,395 Rime paths took
 # 10.3 minutes of the publish job (run 49596721618, 18:50:53 to 19:01:11), with no 429 in the log.
@@ -1529,7 +1530,7 @@ def check_public_github(closure, split, public, keys, upstream, upstream_keys, r
             info = http_get(f"{base}/nix-cache-info")
             if info is None or info.decode(errors="replace") != GH_CACHE_INFO:
                 raise Refused(f"public check: {base}/nix-cache-info is {info!r}, not {GH_CACHE_INFO!r}")
-            if passes and len(todo) > 1:  # is the deploy served yet? One path says so.
+            if len(todo) > 1:  # is the deploy served yet? One path says so, on the first pass too.
                 bad = problems(todo[:1], nix_path_info(todo[:1], store=public, connections=PAGES_CONNECTIONS))
                 if bad:
                     raise Refused("public check: " + "; ".join(bad.values()))
@@ -1817,11 +1818,12 @@ def nar_checked(path, dest, nar_hash, nar_size, caches):
             raise Refused(f"{local}; {e}")
 
 
-def download_sizes(staged, split, upstream):
+def download_sizes(staged, split, upstream, only=None):
     """What a client downloads for each path today: the staged FileSize (Rime paths), the upstream cache's (the
-    rest). The yardstick for DELTA_MAX_RATIO."""
+    rest). The yardstick for DELTA_MAX_RATIO. `only`: the paths whose size is wanted (the upstream cache is asked
+    about those alone; asking about all ~6,000 upstream paths of a release is 13 sequential `nix path-info` calls)."""
     sizes = {p: int(ni["FileSize"]) for p, (_, ni) in staged.items() if ni.get("FileSize")}
-    up = sorted(set(split["upstream"]))
+    up = sorted(set(split["upstream"]) if only is None else set(split["upstream"]) & set(only))
     if up and upstream:
         for p, i in nix_path_info(up, store=upstream).items():
             if i and i.get("file_size"):
@@ -1845,6 +1847,7 @@ class StageBroken(Refused):
 def cmd_deltas(a):
     """Build job (GitHub backend): artifact/deltas/<nix32 sha256>.delta and artifact/deltas.json."""
     import concurrent.futures
+    import contextlib
     import threading
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "delta"))
     import rime_delta  # the pairing rules G2 measured with (delta/rime_delta.py)
@@ -1888,13 +1891,28 @@ def cmd_deltas(a):
         else:
             result["skipped"].append({"path": p, "reason": "no-earlier-version",
                                       "why": "no earlier version in the previous release"})
-    sizes = download_sizes(staged, split, a.upstream)
+    sizes = download_sizes(staged, split, a.upstream, only=pairs)
     # Neither the bases nor the new upstream paths are in the assemble job's store: each NAR comes from the caches
     # (a.substituter: Rime's, then upstream), checked against the hash the signed manifest or closure.json names.
     caches = list(a.substituter)
     big = threading.Lock()  # one window over 2^29 at a time: zstd -19 with a 1 GiB base needs several GiB
+    # --jobs zstd runs at once (one thread each), as before. A path whose NARs are all under 2^DELTA_LONG (128 MiB)
+    # holds a slot only while zstd runs and fetches outside it, --fetch-jobs paths at once, so its round trips
+    # (narinfo, redirect, download) overlap the zstd runs instead of holding a slot: release 2026.12.19.8's 450 paths
+    # took 616 thread-s of fetching and 913 of zstd. At most --fetch-jobs x 2 x 128 MiB of such NARs are on disk at
+    # once. A larger path holds its slot for the whole path, fetches included, as every path did before.
+    slots = threading.BoundedSemaphore(max(1, a.jobs))
+    small_limit = 1 << DELTA_LONG
 
     def one(p):
+        small = max([int(clo["paths"][p]["nar_size"])] + [int(prev_by_path[b]["nar_size"]) for b in pairs[p]]) \
+            < small_limit
+        if small:
+            return one_path(p, slots)
+        with slots:
+            return one_path(p, contextlib.nullcontext())
+
+    def one_path(p, zstd_slot):
         new = clo["paths"][p]
         full = sizes.get(p)
         if not full:
@@ -1919,11 +1937,12 @@ def cmd_deltas(a):
                     nar_checked(b, base_nar, be["nar_hash"], be["nar_size"], caches)
                     w = delta_window_log(be["nar_size"], new["nar_size"])
                     d = os.path.join(tmp, "try.delta")
-                    if w > 29:
-                        with big:
+                    with zstd_slot:
+                        if w > 29:
+                            with big:
+                                size = make_delta(base_nar, new_nar, new["nar_hash"], w, d, a.level)
+                        else:
                             size = make_delta(base_nar, new_nar, new["nar_hash"], w, d, a.level)
-                    else:
-                        size = make_delta(base_nar, new_nar, new["nar_hash"], w, d, a.level)
                 except Refused as e:
                     log(f"deltas: {p} against {b}: {e}")
                     continue
@@ -1946,7 +1965,8 @@ def cmd_deltas(a):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, a.jobs)) as ex:
+    t0 = time.monotonic()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, a.jobs, getattr(a, "fetch_jobs", 0) or 0)) as ex:
         for p, (entry, reason, why) in zip(sorted(pairs), ex.map(one, sorted(pairs))):
             if entry:
                 result["files"].append(entry)
@@ -1959,6 +1979,8 @@ def cmd_deltas(a):
     counts = {}
     for e in result["skipped"]:
         counts[e["reason"]] = counts.get(e["reason"], 0) + 1
+    log(f"deltas: {len(pairs)} paths tried in {time.monotonic() - t0:.0f} s ({max(1, a.jobs)} zstd runs and "
+        f"{max(1, a.jobs, getattr(a, 'fetch_jobs', 0) or 0)} paths at once)")
     log(f"deltas: {len(result['files'])} of {len(added)} new paths against {prev['release']}, "
         f"{sum(e['file_size'] for e in result['files'])} B instead of {sum(e['full_size'] for e in result['files'])} B "
         f"({saved} B saved); {len(result['skipped'])} without: "
@@ -1975,7 +1997,7 @@ def cmd_deltas(a):
     return 0
 
 
-def bind_deltas(artifact, clo, prev, sizes, max_ratio=DELTA_MAX_RATIO):
+def bind_deltas(artifact, clo, prev, sizes, max_ratio=DELTA_MAX_RATIO, say=None):
     """The publish job's check of deltas.json: [entry] that are for THIS closure, against the VERIFIED previous
     manifest, and are the files on disk. Anything else is dropped with a log line (the path is then downloaded
     whole), never a refused release.
@@ -1985,15 +2007,16 @@ def bind_deltas(artifact, clo, prev, sizes, max_ratio=DELTA_MAX_RATIO):
     published while this one was assembling) keep every entry whose base `prev` still holds; the rest are dropped.
     Measured on releases 2026.12.16.3 to .6 (deltas made against .3 and .4, bound to .4 and .5): 630 of 630, and
     71 to 136 of 615 (about 4 of 524 MB of NAR), where the release in between rebuilt the same packages."""
+    say = say or log
     table = os.path.join(artifact, "deltas.json")
     if not os.path.exists(table):
         return []
     d = load_json(table)
     if prev is None:
-        log(f"deltas: made against {d.get('from')}, but the channel offers nothing; publishing without deltas")
+        say(f"deltas: made against {d.get('from')}, but the channel offers nothing; publishing without deltas")
         return []
     if d.get("from") != prev["release"]:
-        log(f"deltas: made against {d.get('from')}, but the channel offers {prev['release']} now (a release "
+        say(f"deltas: made against {d.get('from')}, but the channel offers {prev['release']} now (a release "
             "published meanwhile): each is kept only if its base is still that release's")
     prev_by_path = {e["path"]: e for e in prev["paths"]}
     keep, seen = [], set()
@@ -2027,11 +2050,46 @@ def bind_deltas(artifact, clo, prev, sizes, max_ratio=DELTA_MAX_RATIO):
         except (KeyError, TypeError, ValueError) as x:
             why = f"malformed ({x})"
         if why:
-            log(f"deltas: {p}: dropped: {why}")
+            say(f"deltas: {p}: dropped: {why}")
             continue
         seen.add(p)
         keep.append(e)
     return keep
+
+
+def staged_sizes(artifact):
+    """{path: FileSize} of the staged (Rime-built) paths: what the narinfos publish pushes say, so what the public
+    check reads back for them (it refuses a served narinfo that differs from closure.json)."""
+    _, _, staged = load_stage(artifact)
+    return {p: int(ni["FileSize"]) for p, (_, ni) in staged.items() if ni.get("FileSize")}
+
+
+class EarlyDeltaUpload:
+    """The bound deltas' release assets, uploaded on a thread while the public check waits for Pages to serve the
+    narinfos (6 to 10 minutes after the push in releases 2026.12.19.7 and .8, where the deltas' uploads then took 5
+    and 6 more). Bound against the staged sizes; a delta of an upstream path (no staged size) waits for the
+    authoritative pass. Only a head start: publish_deltas still binds against the PUBLIC sizes and puts every bound
+    delta, and put_assets skips an asset already uploaded at its size, so a failure here costs the time it saved and
+    nothing else. Runs only after gh_fill returned: two put_assets on one release at once could both open a part."""
+
+    def __init__(self, gh, release, artifact, entries):
+        import threading
+        self.error = None
+        self.files = {e["name"]: os.path.join(artifact, "deltas", e["name"]) for e in entries}
+
+        def run():
+            try:
+                if self.files:
+                    _, n = gh.put_assets(release, self.files)
+                    log(f"deltas: {n} uploaded while Pages deploys")
+            except Exception as e:  # reported; the authoritative pass uploads what is missing
+                self.error = e
+                log(f"deltas: the early upload stopped ({e}); publish uploads what is missing after the public check")
+        self.thread = threading.Thread(target=run, name="early-delta-upload", daemon=True)
+        self.thread.start()
+
+    def join(self):
+        self.thread.join()
 
 
 def publish_deltas(gh, release, artifact, entries):
@@ -2040,17 +2098,23 @@ def publish_deltas(gh, release, artifact, entries):
         return []
     files = {e["name"]: os.path.join(artifact, "deltas", e["name"]) for e in entries}
     urls, uploaded = gh.put_assets(release, files)
+
+    def reachable(url):
+        try:
+            return http_reachable(url)
+        # still unreachable after its tries: the path ships without its delta, as on a 404
+        except Refused as err:
+            return str(err)
+    # NAR_URL_CONNECTIONS at once, as the public check asks the NARs' URLs: one at a time, the 450 deltas of release
+    # 2026.12.19.8 were most of the 6 minutes between the public check and the manifest.
+    import concurrent.futures
+    with concurrent.futures.ThreadPoolExecutor(NAR_URL_CONNECTIONS) as pool:
+        codes = dict(zip([urls[e["name"]] for e in entries], pool.map(reachable, [urls[e["name"]] for e in entries])))
     out = []
     for e in entries:
         url = urls[e["name"]]
         tag = url.rsplit("/", 2)[-2]
-        try:
-            code = http_reachable(url)
-        # still unreachable after its tries: the path ships without its delta, as on a 404. Not `as e`: that would
-        # rebind the loop's entry and Python unbinds it after the block, so the log line below raised
-        # UnboundLocalError and ended publish after the NARs were on the cache and before the manifest.
-        except Refused as err:
-            code = str(err)
+        code = codes[url]
         if code != 200:
             log(f"deltas: {url} answered {code}; {e['path']} is published without its delta")
             continue
@@ -2908,8 +2972,13 @@ def cmd_publish(a):
             gh_fill(a.artifact, gh, a.gh_remote, a.secret_key_file, release, w,
                     report=os.path.join(out, "fill.json"), before_push=before_push_hook(a))
         clo, split = load_artifact(a.artifact)
-        sizes = check_public_github(clo, split, a.public, keys, a.upstream, a.upstream_key,
-                                    report=os.path.join(out, "public.json"), wait=a.public_wait)
+        early = EarlyDeltaUpload(gh, release, a.artifact, bind_deltas(
+            a.artifact, clo, prev_manifest, staged_sizes(a.artifact), say=lambda m: None))
+        try:
+            sizes = check_public_github(clo, split, a.public, keys, a.upstream, a.upstream_key,
+                                        report=os.path.join(out, "public.json"), wait=a.public_wait)
+        finally:
+            early.join()  # never two put_assets on the release at once, and never one left running
         upstream = {"url_hint": a.upstream, "keys": a.upstream_key, "paths": set(split["upstream"])}
         deltas = publish_deltas(gh, release, a.artifact, bind_deltas(a.artifact, clo, prev_manifest, sizes))
     else:
@@ -3523,7 +3592,9 @@ def main(argv=None):
                    help="accepted and unused: a fetched NAR is checked against the signed manifest's hash")
     p.add_argument("--level", type=int, default=DELTA_LEVEL)
     p.add_argument("--max-ratio", type=float, default=DELTA_MAX_RATIO)
-    p.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
+    p.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2), help="zstd runs at once")
+    p.add_argument("--fetch-jobs", type=int, default=0,
+                   help="paths at once, fetching their NARs (paths under 128 MiB only; default: --jobs)")
     p.add_argument("--tmp", help="scratch for the NARs (default: TMPDIR)")
     p.set_defaults(fn=cmd_deltas)
 

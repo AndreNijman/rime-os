@@ -975,6 +975,42 @@ class GitHubAssets(unittest.TestCase):
             r.GitHub("not a repo", "t")
         self.assertEqual(r.http_reachable(f"{self.dl}/o/n/releases/download/2026.11.01/{NAR}"), 404)
 
+    def deltas_dir(self, n=3):
+        d = self.tmp.name
+        os.makedirs(os.path.join(d, "deltas"), exist_ok=True)
+        entries = []
+        for i in range(n):
+            name = "abc"[i] * 52 + ".delta"
+            open(os.path.join(d, "deltas", name), "wb").write(b"delta %d" % i)
+            entries.append({"path": sp(i + 1, f"p{i}"), "name": name})
+        return d, entries
+
+    def test_deltas_uploaded_while_pages_deploys_are_not_sent_again(self):
+        d, entries = self.deltas_dir()
+        early = r.EarlyDeltaUpload(self.gh(), "2026.11.01", d, entries)
+        early.join()
+        self.assertIsNone(early.error)
+        before = len(self.state.data["releases"][0]["assets"])
+        logs = []
+        saved = r.log
+        r.log = logs.append
+        try:
+            out = r.publish_deltas(self.gh(), "2026.11.01", d, entries)
+        finally:
+            r.log = saved
+        self.assertEqual(before, 3)
+        self.assertEqual(len(self.state.data["releases"][0]["assets"]), 3, "an early delta was uploaded twice")
+        self.assertIn("deltas: 3 published (0 uploaded now)", logs)
+        self.assertEqual([e["file"] for e in out], [f"2026.11.01/{e['name']}" for e in entries])
+
+    def test_a_failed_early_upload_is_made_up_by_publish(self):
+        d, entries = self.deltas_dir()
+        early = r.EarlyDeltaUpload(self.gh(token="WRONG"), "2026.11.01", d, entries)
+        early.join()
+        self.assertIsInstance(early.error, r.Refused)  # reported, not raised
+        out = r.publish_deltas(self.gh(), "2026.11.01", d, entries)
+        self.assertEqual(len(out), 3)
+
     def test_a_nar_over_the_asset_limit_is_refused_before_any_upload(self):
         old = r.GH_MAX_ASSET
         r.GH_MAX_ASSET = 4  # "three" is 5 bytes: over the (scaled-down) 2 GiB limit
@@ -985,6 +1021,95 @@ class GitHubAssets(unittest.TestCase):
         finally:
             r.GH_MAX_ASSET = old
         self.assertEqual(self.state.data["releases"], [])  # nothing was created or uploaded
+
+
+class DeltaConcurrency(unittest.TestCase):
+    """cmd_deltas' pacing: zstd runs never exceed --jobs; a path whose NARs are under 2^DELTA_LONG fetches outside
+    those slots, --fetch-jobs at once; a larger one fetches inside its slot, as before --fetch-jobs."""
+
+    def run_deltas(self, nar_size, jobs, fetch_jobs, n=8):
+        import threading
+        import types
+        new = [sp(100 + i, f"pkg{i}-2.0") for i in range(n)]
+        old = [sp(200 + i, f"pkg{i}-1.0") for i in range(n)]
+        clo = {"paths": {p: {"nar_hash": nh(p), "nar_size": nar_size, "references": []} for p in new}}
+        staged = {p: ("", {"FileSize": "5000", "URL": "nar/x.nar.zst"}) for p in new}
+        prev = {"release": "2026.11.01", "paths": [{"path": p, "nar_hash": nh(p), "nar_size": nar_size} for p in old]}
+        lock, live, peak = threading.Lock(), {"fetch": 0, "zstd": 0}, {"fetch": 0, "zstd": 0}
+
+        def busy(kind, seconds):
+            with lock:
+                live[kind] += 1
+                peak[kind] = max(peak[kind], live[kind])
+            time.sleep(seconds)
+            with lock:
+                live[kind] -= 1
+
+        def fetch(path, dest, *x):
+            busy("fetch", 0.05)
+            with open(dest, "wb") as f:
+                f.write(b"nar")
+
+        def zstd(base, new_nar, h, w, dest, level=19):
+            busy("zstd", 0.02)
+            with open(dest, "wb") as f:
+                f.write(b"d")
+            return 1
+        names = ("load_stage", "validate", "nar_from_stage", "nar_checked", "make_delta", "nix_path_info")
+        saved = {k: getattr(r, k) for k in names}
+        # an upstream path with no earlier version: no delta is tried for it, so the upstream cache is not asked its size
+        r.load_stage = lambda art: (clo, {"rime": new, "upstream": [sp(300, "glibc-2.40")]}, staged)
+        r.validate = lambda m: []
+        def stage_nar(art, ni, dest, *x):
+            with open(dest, "wb") as f:
+                f.write(b"nar")
+        r.nar_from_stage = stage_nar
+        r.nar_checked = fetch
+        r.make_delta = zstd
+        r.nix_path_info = lambda *x, **k: self.fail("asked the upstream cache about paths no delta is tried for")
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                art = os.path.join(d, "art")
+                os.makedirs(art)
+                with open(os.path.join(d, "prev.json"), "w") as f:
+                    json.dump(prev, f)
+                r.cmd_deltas(types.SimpleNamespace(
+                    artifact=art, previous_manifest=os.path.join(d, "prev.json"), level=19, max_ratio=0.8,
+                    upstream="https://up", substituter=[], trusted_key=[], tmp=d, jobs=jobs, fetch_jobs=fetch_jobs))
+                with open(os.path.join(art, "deltas.json")) as f:
+                    table = json.load(f)
+        finally:
+            for k, v in saved.items():
+                setattr(r, k, v)
+        self.assertEqual(len(table["files"]), n, table["skipped"])
+        self.assertEqual([e["path"] for e in table["files"]], sorted(new))  # the order is the paths', not the pool's
+        return peak
+
+    def test_small_paths_fetch_beyond_the_zstd_slots(self):
+        peak = self.run_deltas(nar_size=1000, jobs=1, fetch_jobs=4)
+        self.assertEqual(peak["zstd"], 1)
+        self.assertGreater(peak["fetch"], 1, "small paths fetched one at a time, inside the zstd slot")
+
+    def test_a_large_path_fetches_inside_its_slot(self):
+        peak = self.run_deltas(nar_size=1 << r.DELTA_LONG, jobs=1, fetch_jobs=4)
+        self.assertEqual(peak, {"fetch": 1, "zstd": 1})
+
+    def test_without_fetch_jobs_the_pace_is_jobs(self):
+        peak = self.run_deltas(nar_size=1000, jobs=2, fetch_jobs=0)
+        self.assertLessEqual(peak["fetch"], 2)
+        self.assertLessEqual(peak["zstd"], 2)
+
+    def test_only_the_tried_paths_are_sized_upstream(self):
+        asked = []
+        saved = r.nix_path_info
+        r.nix_path_info = lambda paths, store=None: asked.append(sorted(paths)) or {p: {"file_size": 7} for p in paths}
+        try:
+            sizes = r.download_sizes({}, {"upstream": [sp(1, "a"), sp(2, "b"), sp(3, "c")]}, "https://up",
+                                     only=[sp(2, "b"), sp(9, "z")])
+        finally:
+            r.nix_path_info = saved
+        self.assertEqual(asked, [[sp(2, "b")]])
+        self.assertEqual(sizes, {sp(2, "b"): 7})
 
 
 def delta_case(d, payload=b"delta-bytes" * 3, full=100):
@@ -1067,7 +1192,7 @@ class Deltas(unittest.TestCase):
         saved = (r.dump_checked, r.download_sizes)
         r.dump_checked = dump
         if upstream_new:  # its download size from the upstream cache
-            r.download_sizes = lambda staged, split, upstream: {n["shell"]: 150000}
+            r.download_sizes = lambda staged, split, upstream, only=None: {n["shell"]: 150000}
         stdout, err = io.StringIO(), None
         try:
             with contextlib.redirect_stdout(stdout):
@@ -2779,8 +2904,8 @@ class PublicCheckPace(unittest.TestCase):
         self.assertEqual(len(sizes), self.RIME)
         passes = len(slept)
         self.assertEqual(slept[:5], [20, 40, 80, 120, 120])
-        # first pass: every path; each later pass: one path, then (once served) the rest
-        self.assertLessEqual(len(asked), 2 * self.RIME + passes, f"{len(asked)} narinfo requests in {passes} passes")
+        # every pass, the first too: one path; once it is served, the rest, once
+        self.assertEqual(len(asked), self.RIME + passes + 1, f"{len(asked)} narinfo requests in {passes} passes")
         self.assertEqual(conns, {r.PAGES_CONNECTIONS})
         self.assertLessEqual(r.PAGES_CONNECTIONS, 8)
         self.assertEqual(len(heads), self.RIME // 2, "one HEAD per NAR file, not per path")
@@ -2801,7 +2926,7 @@ class PublicCheckPace(unittest.TestCase):
         sizes, asked, _, _, slept = self.run_check(served_at=300, partial_at=0)
         self.assertEqual(len(sizes), self.RIME)
         half = self.RIME // 2
-        self.assertLessEqual(len(asked), self.RIME + half + len(slept))
+        self.assertLessEqual(len(asked), self.RIME + half + len(slept) + 1)
 
     def test_a_deploy_never_served_ends_at_the_wait(self):
         with self.assertRaisesRegex(r.Refused, "no narinfo at"):
@@ -2809,7 +2934,11 @@ class PublicCheckPace(unittest.TestCase):
         asked, slept = self.counts
         self.assertGreaterEqual(sum(slept), 1800)
         self.assertLessEqual(sum(slept), 1800 + r.PAGES_RETRY_MAX)
-        self.assertEqual(len(asked), self.RIME + len(slept), "a pass while Pages lags asks one narinfo")
+        self.assertEqual(len(asked), len(slept) + 1, "a pass while Pages lags asks one narinfo, the first pass too")
+
+    def test_a_deploy_served_already_costs_one_probe(self):
+        sizes, asked, _, _, slept = self.run_check(served_at=0)
+        self.assertEqual((len(sizes), len(asked), slept), (self.RIME, self.RIME + 1, []))
 
 
 class SourceAncestry(unittest.TestCase):
@@ -2971,6 +3100,64 @@ class SourceAncestry(unittest.TestCase):
             for k, v in saved.items():
                 setattr(r, k, v)
         self.assertEqual(calls, [])
+
+    def test_deltas_upload_during_the_public_check_and_finish_before_publish_deltas(self):
+        """The early upload starts after the fill and before the public check, and is joined before publish_deltas:
+        never two put_assets on the release at once."""
+        calls = []
+        a = self.ns(self.c2, self.c2, os_history=None, shell_history=None, nixpkgs="0" * 40,
+                    repo="localhost:5000/rime", plain_http=True, cosign="cosign", out=os.path.join(self.tmp.name, "o"),
+                    plan=os.path.join(self.tmp.name, "plan.json"), allow_test_variants=False, artifact="art",
+                    cache_pubkey=[KEY], signer=None, release=None, backend="github", bootc_release_id="",
+                    bootc_revision="", bootc_shell="", gh_repo="o/n", gh_api="http://x", gh_uploads="http://x",
+                    gh_download="http://x", gh_max_assets=1000, gh_remote="r", secret_key_file="k", public="https://c",
+                    upstream=None, upstream_key=[], public_wait=0, today="2026.12.16", next_release_id="x")
+        json.dump({"variants": {}}, open(a.plan, "w"))
+
+        class Reg:
+            def __init__(self, *x, **k):
+                pass
+
+            def tag_state(self, tag):
+                return None
+
+        class Early:
+            def __init__(self, gh, release, artifact, entries):
+                calls.append(("early", release, entries))
+
+            def join(self):
+                calls.append("join")
+
+        class Stop(Exception):
+            pass
+
+        def deltas(gh, release, artifact, entries):
+            calls.append(("publish_deltas", entries))
+            raise Stop()
+        names = ("Registry", "load_artifact", "refuse_unpublishable", "refuse_non_redistributable", "refuse_incomplete",
+                 "live_channels", "next_release_id", "gh_fill", "check_public_github", "EarlyDeltaUpload",
+                 "staged_sizes", "bind_deltas", "publish_deltas", "before_push_hook")
+        saved = {k: getattr(r, k) for k in names}
+        r.Registry = Reg
+        r.load_artifact = lambda art: ({"paths": {}}, {"upstream": [], "rime": []})
+        r.refuse_unpublishable = r.refuse_non_redistributable = r.refuse_incomplete = lambda *x: None
+        r.live_channels = lambda reg, a, signers: (None, {}, {})
+        r.next_release_id = lambda *x: "2026.12.16"
+        r.before_push_hook = lambda a: None
+        r.gh_fill = lambda *x, **k: calls.append("fill")
+        r.check_public_github = lambda *x, **k: calls.append("public check") or {"p": 9}
+        r.EarlyDeltaUpload = Early
+        r.staged_sizes = lambda art: {"p": 7}
+        r.bind_deltas = lambda art, clo, prev, sizes, **k: [("bound", sizes)]
+        r.publish_deltas = deltas
+        try:
+            with self.assertRaises(Stop):
+                r.cmd_publish(a)
+        finally:
+            for k, v in saved.items():
+                setattr(r, k, v)
+        self.assertEqual(calls, ["fill", ("early", "2026.12.16", [("bound", {"p": 7})]), "public check", "join",
+                                 ("publish_deltas", [("bound", {"p": 9})])])
 
     def test_a_resumed_release_of_older_source_is_not_offered(self):
         res = PublishResume("test_a_released_pair_is_left_alone")
