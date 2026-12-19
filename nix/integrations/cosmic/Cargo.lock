@@ -4289,6 +4289,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rime-cosmic-theme"
+version = "1.0.0"
+dependencies = [
+ "cosmic-config",
+ "cosmic-theme",
+]
+
+[[package]]
 name = "ron"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
