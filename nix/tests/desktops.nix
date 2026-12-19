@@ -9,6 +9,11 @@
 #                       and no variant has a QT_QPA_PLATFORMTHEME there at all: COSMIC's qt5ct is set by COSMIC's
 #                       session (nix/desktops), so Plasma and GNOME beside it are not themed with it;
 #                     - programs.ssh.askPassword has a value (GNOME and Plasma together both define it at mkDefault);
+#                     - the rime-apps profile `rime install` writes is in environment.profiles, and every profile's bin
+#                       directory is on /etc/set-environment's PATH (the login shell every session starts from) and on
+#                       environment.d's (the user manager's); the PATH Rime's Hyprland and labwc sessions set is the
+#                       wrappers then every profile, in order; no session's wrapper (Rime's four, GNOME's, COSMIC's)
+#                       sets a PATH of its own (Plasma's session file runs startplasma-wayland directly);
 #                     - each enabled desktop's sessionIds are in the display manager's session set, and Rime's
 #                       own sessions are still there;
 #                     - each carries exactly the desktops its name says;
@@ -89,6 +94,15 @@ let
       setEnvHasQt6ct = lib.hasInfix "qt6ct" setEnv;
       setEnvHasQtTheme = lib.hasInfix "QT_QPA_PLATFORMTHEME" setEnv;
       setEnvHasElectronHint = lib.hasInfix "ELECTRON_OZONE_PLATFORM_HINT" setEnv;
+      # Where an app `rime install` put in the rime-apps profile is found (packages-catalogue.nix): every login's PATH,
+      # the user manager's, and the PATH Rime's Hyprland and labwc sessions set; no session's wrapper sets one.
+      profiles = c.environment.profiles;
+      wrapperDir = c.security.wrapperDir;
+      setEnvPath = lib.filter (l: lib.hasPrefix "export PATH=" l) (lib.splitString "\n" setEnv);
+      systemdPath = c.environment.etc."environment.d/50-systemd-path.conf".text;
+      rimeSessionPath = c.system.build.rimeSessionPath;
+      sessionWrappers = lib.concatMap (p: map (w: { name = d w.name; text = w.text; }) (p.passthru.sessionWrappers or [ ]))
+        c.services.displayManager.sessionPackages;
       askPassword = let r = builtins.tryEval (builtins.seq c.programs.ssh.askPassword c.programs.ssh.askPassword);
         in if r.success then d r.value else null;
       sessionPackages = map nameOf c.services.displayManager.sessionPackages;

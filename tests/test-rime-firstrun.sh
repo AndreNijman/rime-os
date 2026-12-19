@@ -327,7 +327,197 @@ else
     cmp -s "${h}/.config/labwc/autostart" "${WORK}/labwc-optout.orig" \
         && ok "a commented-out rime-session-activate is not added back" \
         || bad "a commented-out rime-session-activate is not added back"
+
 fi
+
+section "labwc autostart PATH on NixOS"
+# NixOS: the PATH line its template seeded until 2026-12 had no rime-apps
+# profile, so an app `rime install` put there was not found from labwc.
+# Rime's exact earlier line becomes the template's current one; a line the
+# user changed stays. The template here is a NixOS-shaped copy (the repo's
+# is the bootc one, which nix/modules/desktop.nix rewrites at build time).
+ntmpl="${WORK}/labwc-nixos-tmpl"; cp -r "${TMPL}" "$ntmpl"
+sed -i 's|^PATH=.*$|PATH="@HOME@/.local/bin:/run/wrappers/bin:$HOME/.nix-profile/bin:/nix/var/nix/profiles/rime-apps/bin:/run/current-system/sw/bin"|' \
+    "${ntmpl}/autostart"
+sed "s|LABWC_TMPL_DIR=${TMPL}\$|LABWC_TMPL_DIR=${ntmpl}|" "${WORK}/labwc-block.sh" > "${WORK}/labwc-block-nixos.sh"
+grep -q "LABWC_TMPL_DIR=${ntmpl}" "${WORK}/labwc-block-nixos.sh" \
+    || { printf 'could not point the labwc block at the NixOS template\n' >&2; exit 1; }
+# As run_labwc, with the NixOS-shaped template (or the block given as $2), and
+# a stub labwc on PATH: the block is guarded on labwc being installed, and
+# this half needs no compositor, so it runs on every runner.
+mkdir -p "${WORK}/stub-labwc"
+printf '#!/bin/sh\nexit 0\n' > "${WORK}/stub-labwc/labwc"; chmod 0755 "${WORK}/stub-labwc/labwc"
+run_labwc_nixos() {
+    PATH="${WORK}/stub-labwc:${PATH}" HOME="$1" bash -c '
+        set -euo pipefail; log() { printf "%s\n" "$*" >> "${HOME}/firstrun.log"; }
+        KB_LAYOUT=us; KB_VARIANT=; RIME_ACCENT="#91C2DC"
+        render_hypr_tmpl() { sed -e "s|@HOME@|${HOME}|g" -e "s|@KB_LAYOUT@|${KB_LAYOUT}|g" -e "s|@KB_VARIANT@|${KB_VARIANT}|g" "$1"; }
+        source "$1"' -- "${2:-${WORK}/labwc-block-nixos.sh}"
+}
+h="${WORK}/labwc-nixos-old"; mkdir -p "${h}/.config/labwc"
+old_line="PATH=\"${h}/.local/bin:/run/wrappers/bin:${h}/.nix-profile/bin:/etc/profiles/per-user/\${USER}/bin:/nix/var/nix/profiles/default/bin:/run/current-system/sw/bin\""
+new_line="PATH=\"${h}/.local/bin:/run/wrappers/bin:\$HOME/.nix-profile/bin:/nix/var/nix/profiles/rime-apps/bin:/run/current-system/sw/bin\""
+printf '%s\n' '# seeded by Rime on NixOS' "$old_line" 'export PATH' 'awww-daemon &' \
+    '/run/current-system/sw/libexec/rime-shell-autostart &' \
+    '[ -x /usr/libexec/rime-session-activate ] && /usr/libexec/rime-session-activate &' 'my-own-thing &' \
+    > "${h}/.config/labwc/autostart"
+chmod 0755 "${h}/.config/labwc/autostart"
+cp -p "${h}/.config/labwc/autostart" "${WORK}/labwc-nixos-old.orig"
+sed "s|^PATH=.*\$|${new_line}|" "${h}/.config/labwc/autostart" > "${WORK}/labwc-nixos-old.want"
+run_labwc_nixos "$h"
+cmp -s "${h}/.config/labwc/autostart" "${WORK}/labwc-nixos-old.want" \
+    && ok "Rime's earlier NixOS PATH line becomes the template's, every other line as it was" \
+    || bad "Rime's earlier NixOS PATH line becomes the template's, every other line as it was" \
+           "$(diff "${WORK}/labwc-nixos-old.want" "${h}/.config/labwc/autostart")"
+[ -x "${h}/.config/labwc/autostart" ] && ok "the repaired autostart is still executable" \
+    || bad "the repaired autostart is still executable"
+cmp -s "${h}/.config/labwc/autostart.pre-session-path" "${WORK}/labwc-nixos-old.orig" \
+    && ok "the file as it was is kept beside it as autostart.pre-session-path" \
+    || bad "the file as it was is kept beside it as autostart.pre-session-path"
+run_labwc_nixos "$h"
+cmp -s "${h}/.config/labwc/autostart" "${WORK}/labwc-nixos-old.want" \
+    && ok "a second login changes nothing" || bad "a second login changes nothing"
+h="${WORK}/labwc-nixos-edited"; mkdir -p "${h}/.config/labwc"
+printf '%s\n' "PATH=\"${h}/.local/bin:/opt/mine/bin:/run/current-system/sw/bin\"" 'export PATH' \
+    '/run/current-system/sw/libexec/rime-shell-autostart &' \
+    '[ -x /usr/libexec/rime-session-activate ] && /usr/libexec/rime-session-activate &' \
+    > "${h}/.config/labwc/autostart"
+cp "${h}/.config/labwc/autostart" "${WORK}/labwc-nixos-edited.orig"
+run_labwc_nixos "$h"
+cmp -s "${h}/.config/labwc/autostart" "${WORK}/labwc-nixos-edited.orig" \
+    && ok "a PATH line the user wrote is left alone" || bad "a PATH line the user wrote is left alone"
+# Mutant: the same block without the repair leaves the earlier line, so the
+# first check above can fail.
+sed 's|^        if \[ -f "\${LABWC_DIR}/autostart" \] && \[ -n "\${_labwc_new_path}" \] \\$|        if false \\|' \
+    "${WORK}/labwc-block-nixos.sh" > "${WORK}/labwc-block-nopath.sh"
+if cmp -s "${WORK}/labwc-block-nixos.sh" "${WORK}/labwc-block-nopath.sh"; then
+    bad "the no-repair mutant applied (the line moved; update the sed)"
+else
+    h="${WORK}/labwc-nixos-mutant"; mkdir -p "${h}/.config/labwc"
+    old_line="PATH=\"${h}/.local/bin:/run/wrappers/bin:${h}/.nix-profile/bin:/etc/profiles/per-user/\${USER}/bin:/nix/var/nix/profiles/default/bin:/run/current-system/sw/bin\""
+    printf '%s\n' "$old_line" '/run/current-system/sw/libexec/rime-shell-autostart &' \
+        '[ -x /usr/libexec/rime-session-activate ] && /usr/libexec/rime-session-activate &' \
+        > "${h}/.config/labwc/autostart"
+    run_labwc_nixos "$h" "${WORK}/labwc-block-nopath.sh"
+    grep -qxF -- "$old_line" "${h}/.config/labwc/autostart" \
+        && ok "without the repair the earlier PATH line stays (the check can fail)" \
+        || bad "without the repair the earlier PATH line stays (the check can fail)"
+fi
+
+# A symbolic link (a dotfiles checkout, stow) stays a link and its target keeps
+# its bytes, whether the link is the file or the labwc directory; the backup is
+# made once and never overwritten. Each check has a mutant that can fail it.
+# old_autostart FILE HOME: an autostart carrying Rime's earlier line for HOME.
+old_autostart() {
+    printf '%s\n' '# seeded by Rime on NixOS' \
+        "PATH=\"$2/.local/bin:/run/wrappers/bin:$2/.nix-profile/bin:/etc/profiles/per-user/\${USER}/bin:/nix/var/nix/profiles/default/bin:/run/current-system/sw/bin\"" \
+        'export PATH' '/run/current-system/sw/libexec/rime-shell-autostart &' \
+        '[ -x /usr/libexec/rime-session-activate ] && /usr/libexec/rime-session-activate &' \
+        'my-own-thing &' > "$1"
+    chmod 0755 "$1"
+}
+# mutate SRC OUT FROM TO: SRC with its one line FROM replaced by TO, as OUT.
+mutate() {
+    FROM="$3" TO="$4" awk '$0 == ENVIRON["FROM"] { print ENVIRON["TO"]; n++; next } { print }
+        END { exit n == 1 ? 0 : 3 }' "$1" > "$2" \
+        || bad "mutant $(basename "$2") applied (the line moved; update the test)"
+}
+# link_file_home / link_dir_home NAME [BLOCK]: ${WORK}/NAME as a home whose
+# labwc autostart (or whole labwc directory) is a link into
+# ${WORK}/NAME-dotfiles, with the block run once in it.
+link_file_home() {
+    local h="${WORK}/$1" d="${WORK}/$1-dotfiles"
+    mkdir -p "${h}/.config/labwc" "$d"
+    old_autostart "${d}/autostart" "$h"; cp -p "${d}/autostart" "${d}/autostart.orig"
+    ln -s "${d}/autostart" "${h}/.config/labwc/autostart"
+    run_labwc_nixos "$h" "${2:-${WORK}/labwc-block-nixos.sh}"
+}
+link_dir_home() {
+    local h="${WORK}/$1" d="${WORK}/$1-dotfiles/labwc"
+    mkdir -p "${h}/.config" "$d"
+    old_autostart "${d}/autostart" "$h"; cp -p "${d}/autostart" "${WORK}/$1.orig"
+    ln -s "$d" "${h}/.config/labwc"
+    run_labwc_nixos "$h" "${2:-${WORK}/labwc-block-nixos.sh}"
+}
+
+link_file_home labwc-link-file
+h="${WORK}/labwc-link-file"; d="${h}-dotfiles"
+[ -L "${h}/.config/labwc/autostart" ] && cmp -s "${d}/autostart" "${d}/autostart.orig" \
+    && ok "a linked autostart stays a link and its target keeps its bytes" \
+    || bad "a linked autostart stays a link and its target keeps its bytes"
+[ ! -e "${h}/.config/labwc/autostart.pre-session-path" ] && [ ! -e "${d}/autostart.pre-session-path" ] \
+    && ok "a linked autostart gets no backup (nothing was changed)" \
+    || bad "a linked autostart gets no backup (nothing was changed)"
+grep -q 'autostart is a symbolic link, so .* was left alone' "${h}/firstrun.log" 2>/dev/null \
+    && ok "the log says a linked autostart was left alone because it is a link" \
+    || bad "the log says a linked autostart was left alone because it is a link" "$(cat "${h}/firstrun.log" 2>&1)"
+mutate "${WORK}/labwc-block-nixos.sh" "${WORK}/labwc-block-nofilelink.sh" \
+    '            elif [ -L "${LABWC_DIR}/autostart" ]; then' '            elif false; then'
+link_file_home labwc-link-file-mutant "${WORK}/labwc-block-nofilelink.sh"
+[ ! -L "${WORK}/labwc-link-file-mutant/.config/labwc/autostart" ] \
+    && ok "without the file-link check the link becomes a regular file (the check can fail)" \
+    || bad "without the file-link check the link becomes a regular file (the check can fail)"
+
+link_dir_home labwc-link-dir
+h="${WORK}/labwc-link-dir"; d="${h}-dotfiles/labwc"
+[ -L "${h}/.config/labwc" ] && cmp -s "${d}/autostart" "${WORK}/labwc-link-dir.orig" \
+    && [ ! -e "${d}/autostart.pre-session-path" ] \
+    && ok "an autostart in a linked labwc directory keeps its bytes, and no backup is made" \
+    || bad "an autostart in a linked labwc directory keeps its bytes, and no backup is made"
+grep -q 'labwc is a symbolic link, so .* was left alone' "${h}/firstrun.log" 2>/dev/null \
+    && ok "the log says a linked labwc directory was left alone because it is a link" \
+    || bad "the log says a linked labwc directory was left alone because it is a link" "$(cat "${h}/firstrun.log" 2>&1)"
+mutate "${WORK}/labwc-block-nixos.sh" "${WORK}/labwc-block-nodirlink.sh" \
+    '            if [ -L "${LABWC_DIR%/}" ]; then' '            if false; then'
+link_dir_home labwc-link-dir-mutant "${WORK}/labwc-block-nodirlink.sh"
+cmp -s "${WORK}/labwc-link-dir-mutant-dotfiles/labwc/autostart" "${WORK}/labwc-link-dir-mutant.orig" \
+    && bad "without the directory-link check the file in the linked directory is rewritten (the check can fail)" \
+    || ok "without the directory-link check the file in the linked directory is rewritten (the check can fail)"
+# The same with a trailing slash on the directory: `[ -L dir/ ]` follows the
+# link, which is what the %/ in the check is for.
+mutate "${WORK}/labwc-block-nixos.sh" "${WORK}/labwc-block-slash.sh" \
+    '    LABWC_DIR="${HOME}/.config/labwc"' '    LABWC_DIR="${HOME}/.config/labwc/"'
+link_dir_home labwc-link-slash "${WORK}/labwc-block-slash.sh"
+cmp -s "${WORK}/labwc-link-slash-dotfiles/labwc/autostart" "${WORK}/labwc-link-slash.orig" \
+    && ok "a linked labwc directory named with a trailing slash is left alone too" \
+    || bad "a linked labwc directory named with a trailing slash is left alone too"
+mutate "${WORK}/labwc-block-slash.sh" "${WORK}/labwc-block-slash-nostrip.sh" \
+    '            if [ -L "${LABWC_DIR%/}" ]; then' '            if [ -L "${LABWC_DIR}" ]; then'
+link_dir_home labwc-link-slash-mutant "${WORK}/labwc-block-slash-nostrip.sh"
+cmp -s "${WORK}/labwc-link-slash-mutant-dotfiles/labwc/autostart" "${WORK}/labwc-link-slash-mutant.orig" \
+    && bad "without the %/ a trailing slash defeats the directory-link check (the check can fail)" \
+    || ok "without the %/ a trailing slash defeats the directory-link check (the check can fail)"
+
+# A backup already there is kept, and the PATH line is still replaced.
+h="${WORK}/labwc-nixos-bak"; mkdir -p "${h}/.config/labwc"
+old_autostart "${h}/.config/labwc/autostart" "$h"
+printf 'an earlier backup\n' > "${h}/.config/labwc/autostart.pre-session-path"
+run_labwc_nixos "$h"
+[ "$(cat "${h}/.config/labwc/autostart.pre-session-path")" = 'an earlier backup' ] \
+    && ok "an existing autostart.pre-session-path is not overwritten" \
+    || bad "an existing autostart.pre-session-path is not overwritten"
+grep -q 'rime-apps/bin' "${h}/.config/labwc/autostart" \
+    && ok "with an existing backup the PATH line is still replaced" \
+    || bad "with an existing backup the PATH line is still replaced"
+mutate "${WORK}/labwc-block-nixos.sh" "${WORK}/labwc-block-bakclobber.sh" \
+    '                    && { [ -e "${_labwc_bak}" ] || [ -L "${_labwc_bak}" ] \' \
+    '                    && { false \'
+h="${WORK}/labwc-nixos-bak-mutant"; mkdir -p "${h}/.config/labwc"
+old_autostart "${h}/.config/labwc/autostart" "$h"
+printf 'an earlier backup\n' > "${h}/.config/labwc/autostart.pre-session-path"
+run_labwc_nixos "$h" "${WORK}/labwc-block-bakclobber.sh"
+[ "$(cat "${h}/.config/labwc/autostart.pre-session-path")" != 'an earlier backup' ] \
+    && ok "without the existence check the earlier backup is overwritten (the check can fail)" \
+    || bad "without the existence check the earlier backup is overwritten (the check can fail)"
+mutate "${WORK}/labwc-block-nixos.sh" "${WORK}/labwc-block-nobak.sh" \
+    '                         || cp -p -- "${LABWC_DIR}/autostart" "${_labwc_bak}"; } \' \
+    '                         || :; } \'
+h="${WORK}/labwc-nixos-nobak-mutant"; mkdir -p "${h}/.config/labwc"
+old_autostart "${h}/.config/labwc/autostart" "$h"
+run_labwc_nixos "$h" "${WORK}/labwc-block-nobak.sh"
+[ ! -e "${h}/.config/labwc/autostart.pre-session-path" ] && grep -q 'rime-apps/bin' "${h}/.config/labwc/autostart" \
+    && ok "without the copy the file is replaced with no backup (the check can fail)" \
+    || bad "without the copy the file is replaced with no backup (the check can fail)"
 
 # The shipped XML must be well-formed: labwc has no --verify-config, and a
 # malformed rc.xml makes it fall back to defaults SILENTLY — a session that
