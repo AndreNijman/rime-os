@@ -1,10 +1,10 @@
 # The anti-cheat game kernel (NixOS, experimental)
 
-**Experimental and not published.** The catalogue does not offer the `anticheat` feature (`offered = false`), so no
-Rime release builds it and `sudo rime anticheat enable` refuses with that reason. It stays that way until a real
-machine has passed `rime anticheat check` on this entry; offering it is then one reviewed line in
-`nix/catalogue/catalogue.nix` ("How the release builds it"). Everything below describes the entry as it is built and
-tested today, and what enabling does once it is offered.
+**Available, experimental, opt-in.** Rime's releases build it (the catalogue offers the `anticheat` feature) and a
+gaming machine gets it only with `sudo rime anticheat enable`. It is experimental: no game protected by Easy
+Anti-Cheat has been seen running on it, and the checker's measured-boot line has passed only in an OVMF lab with the
+firmware's dbx deleted ("What is not proven"). Switching it off for every machine is one reviewed line,
+`offered = false` in `nix/catalogue/catalogue.nix` ("How the release builds it").
 
 A second boot entry, "Rime (generation N, game kernel, anti-cheat, …)", that is built to meet what Easy Anti-Cheat
 (EAC) Linux v2 requires. It is the same system as the default entry (same users, desktop, Steam, settings), started on
@@ -47,7 +47,8 @@ already refuses unsigned modules; the parameter makes it explicit, as the bootc 
 The entry is the catalogue feature `anticheat` (`nix/catalogue/catalogue.nix`), which `requires` Gaming. It is not a
 `rime install` name: `sudo rime anticheat enable` selects it, after it has
 
-0. refused while the catalogue does not offer it (today: "experimental and not yet published");
+0. refused when the running release's catalogue does not offer it ("this release does not publish the anti-cheat
+   game entry");
 1. refused unless Gaming is switched on for this machine;
 2. refused when the filesystem holding `/nix` is below the floor of exactly the system the switches then select
    (`nix/release/floors.nix`, the same rule as `rime install steam`);
@@ -71,20 +72,24 @@ start on this machine and what is missing, and how old the pinned kernel is.
 
 ### How the release builds it
 
-**Today it does not.** `nix/release/variants.nix` builds every set of OFFERED features in which each feature's
-`requires` are present, and `anticheat` is not offered: the release is main's 32 variants and 32 legs, at no added
-cost. `checks.release-plan` proves both halves of the switch: the published plan is exactly main's 32 variants
-(written out in `release-plan-check.py`), and with `offered = true` the variant set is those 32 plus the 16 gaming
-twins (`plain-anticheat-gaming`, …), 48 (not 64: `anticheat` without Gaming is not built). The update client already picks the largest variant whose features are all
+`nix/release/variants.nix` builds every set of offered features in which each feature's `requires` are present: the
+16 sets with Gaming gain an `anticheat` twin (`plain-anticheat-gaming`, …), 48 variants in all instead of 32 (not 64:
+`anticheat` without Gaming is not built). `checks.release-plan` holds both sides, each written out in
+`release-plan-check.py` rather than derived: as shipped the plan is main's 32 variants plus those 16 twins, and with
+`offered = false` it is main's 32. The update client already picks the largest variant whose features are all
 switched on, so nothing new fetches, verifies, roots or collects the entry: it is an ordinary system closure, signed
 and served like every other, traceable to the same commit.
 
-Release cost once offered, if each twin were its own leg: from one release run of 52 jobs and 347 runner-minutes, a
-gaming variant's build leg took about 6 minutes, so 16 extra legs would add about 96 runner-minutes, and at 16 legs at
-once the matrix would run in three waves instead of two, about one leg time longer per release.
+Release cost: each twin is a leg of its own, 48 legs. From one release run of 52 jobs and 347 runner-minutes, a gaming
+variant's build leg took about 6 minutes, so the 16 extra legs add about 96 runner-minutes, and at 16 legs at once
+the matrix runs in three waves instead of two, about one leg time longer per release. The measured cost is in the
+pull request that switched it on (a `verify` run of the release workflow).
 
-**Design for switch-on day (not implemented):** build each anticheat twin inside its gaming twin's leg rather than
-in a leg of its own: 48 variants, still 32 legs and the same two waves. The twin differs from its gaming set only by
+**A cheaper layout, not implemented:** build each anticheat twin inside its gaming twin's leg rather than in a leg of
+its own: 48 variants, still 32 legs and the same two waves. It was not done with the switch-on because the release's
+"one leg per variant name" rule is enforced in three places (`check_workflow.py`'s matrix rule, the assemble job's
+leg count, `checks.release-plan`'s matrix check), each of which would have to become "every variant in exactly one
+leg" with its own tests. The twin differs from its gaming set only by
 the entry's paths, which the shared base job can build once, so the leg's added work is the twin's top-level system
 and its staging; the matrix list (`rime-release.names`) would become a list of legs each naming one or two variants,
 and `check-stage` would still refuse a stage without every variant. Their closures share everything with their twins except

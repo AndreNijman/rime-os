@@ -49,13 +49,13 @@ in
     };
     # Opt-in (docs/nixos/anticheat.md): `sudo rime anticheat enable` selects it, never `rime install`, because it
     # first says what enrolling Universal Blue's key trusts and checks the boot partition. `requires`: the release
-    # builds it only together with those features (nix/release/variants.nix), so offering it adds 16 variants, not 32.
-    # EXPERIMENTAL and not offered: no release builds it, and `enable` refuses, until a real machine has passed `rime
-    # anticheat check` on it. Offering it is this one line (checks.release-plan proves 32 variants now, 48 with it).
+    # builds it only together with those features (nix/release/variants.nix), so it adds 16 variants, not 32.
+    # EXPERIMENTAL (docs/nixos/anticheat.md "What is not proven"). Offered: checks.release-plan proves 48 variants as
+    # shipped and main's 32 with `offered = false`.
     anticheat = {
       title = "Anti-cheat game kernel (experimental)";
       option = [ "rime" "anticheat" "enable" ];
-      offered = false;
+      offered = true;
       requires = [ "gaming" ];
       # One game entry's kernel + initrd on the boot filesystem, bytes: 64 MiB against 56,346,466 measured
       # (checks.boot-esp-budget, 2026-12-19), so an initrd that grows a little does not fail that check. `rime

@@ -106,9 +106,9 @@ desktops = [f for f in inp["offered"] if inp["groups"].get(f) == "desktop"]
 check(any(all(d in name.split("-") for d in desktops) for name in expected) and len(desktops) >= 2,
       f"a variant carries every desktop together ({desktops})")
 check(sorted(plan["variants"]) == expected, f"the plan's variants {sorted(plan['variants'])} == {expected}")
-# The anti-cheat entry is experimental and not offered: the published plan is exactly the 32 variants main published
-# before it (written out here, not derived), and offering it, a one-line change in the catalogue, adds exactly the 16
-# gaming twins.
+# The anti-cheat entry is offered (experimental): the published plan is exactly the 32 variants main published before
+# it plus the 16 gaming twins (both written out here, not derived), and switching it off, a one-line change in the
+# catalogue, gives back exactly main's 32.
 MAIN_VARIANTS = [
     "plain", "plain-cosmic", "plain-cosmic-gaming", "plain-cosmic-gaming-gnome", "plain-cosmic-gaming-gnome-kde",
     "plain-cosmic-gaming-gnome-kde-virtualization", "plain-cosmic-gaming-gnome-virtualization",
@@ -121,13 +121,20 @@ MAIN_VARIANTS = [
     "plain-gnome-kde-virtualization", "plain-gnome-virtualization", "plain-kde", "plain-kde-virtualization",
     "plain-virtualization",
 ]
-if inp["anticheatOffered"]:
-    check(expected == sorted(inp["namesWithAnticheat"]), f"anticheat offered: the plan is the 48 variants ({len(expected)})")
-else:
-    check(expected == MAIN_VARIANTS, f"anticheat not offered: the plan is main's 32 variants ({len(expected)})")
-_twins = sorted("-".join(["plain"] + sorted(n.split("-")[1:] + ["anticheat"])) for n in MAIN_VARIANTS if "gaming" in n.split("-"))
-check(sorted(inp["namesWithAnticheat"]) == sorted(MAIN_VARIANTS + _twins),
-      f"offering anticheat yields main's 32 plus the 16 gaming twins ({len(inp['namesWithAnticheat'])} == 48)")
+TWINS = [
+    "plain-anticheat-cosmic-gaming", "plain-anticheat-cosmic-gaming-gnome", "plain-anticheat-cosmic-gaming-gnome-kde",
+    "plain-anticheat-cosmic-gaming-gnome-kde-virtualization", "plain-anticheat-cosmic-gaming-gnome-virtualization",
+    "plain-anticheat-cosmic-gaming-kde", "plain-anticheat-cosmic-gaming-kde-virtualization",
+    "plain-anticheat-cosmic-gaming-virtualization", "plain-anticheat-gaming", "plain-anticheat-gaming-gnome",
+    "plain-anticheat-gaming-gnome-kde", "plain-anticheat-gaming-gnome-kde-virtualization",
+    "plain-anticheat-gaming-gnome-virtualization", "plain-anticheat-gaming-kde",
+    "plain-anticheat-gaming-kde-virtualization", "plain-anticheat-gaming-virtualization",
+]
+check(inp["anticheatOffered"], "the anti-cheat entry is offered (the owner's decision: it lands switched on)")
+check(expected == sorted(MAIN_VARIANTS + TWINS),
+      f"as shipped the plan is main's 32 variants plus the 16 gaming twins ({len(expected)} == 48)")
+check(sorted(inp["namesWithoutAnticheat"]) == MAIN_VARIANTS,
+      f"switched off (offered = false) the plan is main's 32 ({len(inp['namesWithoutAnticheat'])} == 32)")
 
 # nix-release.yml builds one matrix leg per name the flake lists: the same set, or a variant is never built.
 check(sorted(inp["matrixNames"]) == expected, f"the release matrix {sorted(inp['matrixNames'])} == {expected}")

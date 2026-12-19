@@ -121,10 +121,9 @@ pub fn check_enable<'a>(
 }
 
 /// What `enable` says once the running release installed what it could.
-/// Why `enable` refuses while the catalogue does not offer the entry (no release builds it).
-pub const NOT_OFFERED: &str = "the anti-cheat game entry is experimental and not yet published: Rime's releases do \
-     not build it until a real machine has passed `rime anticheat check` on it, so there is nothing to install. \
-     Nothing was changed.";
+/// Why `enable` refuses when this system's catalogue does not offer the entry (its release does not build it).
+pub const NOT_OFFERED: &str = "this release does not publish the anti-cheat game entry (its catalogue does not offer \
+     it), so there is nothing to install. Nothing was changed.";
 
 pub fn enable_message(done: &SameRelease, left_out: bool, switch: &Path) -> String {
     let later = format!(
@@ -240,9 +239,7 @@ pub fn status_not_enabled(cat: Option<&Catalogue>) -> String {
         return "this release has no anti-cheat game entry".into();
     };
     if !f.offered && !f.in_system {
-        return "the anti-cheat game entry is not enabled: it is experimental and not yet published (Rime's releases \
-                do not build it yet)"
-            .into();
+        return "the anti-cheat game entry is not enabled: this release does not publish it".into();
     }
     if !read_list(Path::new(&f.switch)).is_empty() {
         return "the anti-cheat game entry is selected for this machine but not installed: `sudo rime update` \
@@ -373,8 +370,8 @@ mod tests {
         let mut c = cat();
         c.features.get_mut(FEATURE).unwrap().offered = false;
         let e = check_enable(&c, "plain", &s(&["gaming"]), None, None).unwrap_err();
-        assert!(e.contains("experimental and not yet published") && e.contains("Nothing was changed"), "{e}");
-        assert!(status_not_enabled(Some(&c)).contains("experimental"));
+        assert!(e.contains("does not publish") && e.contains("Nothing was changed"), "{e}");
+        assert!(status_not_enabled(Some(&c)).contains("does not publish"));
     }
 
     #[test]
