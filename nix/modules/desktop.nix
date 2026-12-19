@@ -863,7 +863,7 @@ in
       systemd.services.greetd.conflicts = lib.mkIf config.services.greetd.enable [ "kmsconvt@tty1.service" ];
 
       # ── Boot splash (Containerfile.rime:265-312; bootc kargs.d `quiet splash`) ────────────────────
-      # The theme (the Origin mark and its accents) is chosen in branding.nix.
+      # The theme (the Drift mark and its accents) is chosen in branding.nix.
       boot.plymouth.enable = true;
       # A splash that stops answering must not hold the boot. plymouth-read-write (Before=sysinit.target) has no
       # timeout of its own, plymouth-quit-wait has none at all (TimeoutSec=0) and greetd starts after it: a plymouthd
