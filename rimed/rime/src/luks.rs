@@ -29,9 +29,10 @@ const SYSTEMCTL: &str = "/run/current-system/sw/bin/systemctl";
 /// Which boot entry this start runs, when not the default one (nix/modules/anticheat.nix writes it).
 const BOOT_ENTRY: &str = "/etc/rime/boot-entry";
 
-/// The non-default boot entry this start runs, or None for the default entry.
+/// The non-default boot entry this start runs, or None for the default entry. Always the fixed path: this decides
+/// whether a root command refuses, so no environment variable may point it elsewhere (tests call `boot_entry_at`).
 fn boot_entry() -> Option<String> {
-    boot_entry_at(&std::env::var_os("RIME_BOOT_ENTRY").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(BOOT_ENTRY)))
+    boot_entry_at(std::path::Path::new(BOOT_ENTRY))
 }
 
 fn boot_entry_at(p: &std::path::Path) -> Option<String> {
