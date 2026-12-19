@@ -92,6 +92,32 @@ This layer added the `secureboot-key-not-enrolled` refusal. The payload was seed
 
 Both passed after the driver fixes.
 
+## Round 6: the key refusal on every disk, at 299ef57b4, build host
+
+The image layer was rebuilt from 299ef57b4, after the round 5 review's fixes:
+
+- the `gate-is-off` check;
+- `secureboot-unreadable`;
+- the reworded key refusal;
+- the fixed read paths.
+
+The disks were rebuilt from it. The kernel was re-signed with the ephemeral third-party key. The varstore's MokList
+holds only that key, so the Rime key is in neither MokList nor db. Every step ran confined to four efficiency cores
+(containers `--cpuset-cpus 16-19 --cpus 3 --memory=12g`, the rest pinned with `taskset` at nice 19 and idle I/O),
+one at a time, under `nvram-guard`. Each verdict was "verified".
+
+| Row | Disk | Result |
+|---|---|---|
+| `key-absent` | A | PASS: `rime update` and `check` refuse `secureboot-key-not-enrolled`, saying the lists were read and the key is absent; landmarks the same (382 lines); boots again |
+| `key-absent-L` | L, passphrase typed at each start | PASS: the same refusal and wording; landmarks the same (382 lines, /boot hashed from its ext4 partition); boots again |
+| `key-absent-T` | L bound to the TPM (PCR 7) at the first start | PASS: the root opened with no passphrase; the same refusal and wording; landmarks the same (382 lines); boots again with no passphrase |
+| `mirror` | M | PASS: `rime update` refuses `origin-not-published`; `check` names `secureboot-key-not-enrolled` and `separate-filesystem` four times; landmarks the same (389 lines); the second start's mounts, runner, extensions, TPM and pinned deployment asserted |
+
+Every row here ran with the new subvolume guard: the listing exited 0 and listed `lab-landmark`, before and after.
+
+The NixOS-side sed mutants in `nix/tests/bridge.nix` that target the bridge package were run against the same tree:
+212 mutants, none stale, none survived.
+
 ## What "the landmarks are the same" compares (key-absent, mirror)
 
 These are read in the guest before `rime update` and after `check`, and diffed line by line:
