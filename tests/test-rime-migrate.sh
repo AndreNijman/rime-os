@@ -56,6 +56,17 @@ sec "rime-migrate, the program"
 [[ "$(head -n1 "$PROG")" == '#!/usr/bin/python3 -I' ]] && ok "shebang is #!/usr/bin/python3 -I" \
     || bad "shebang" "$(head -n1 "$PROG")"
 python3 -I -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "$PROG" && ok "parses" || bad "does not parse"
+# The bootc side and the NixOS side run one program: rime-bridge.py is this file with another first line. A copy
+# that drifts is a move whose two halves were tested apart.
+NIXCOPY="$REPO/nix/pkgs/rime-bridge/rime-bridge.py"
+same_below_line1() { cmp -s <(tail -n +2 "$1") <(tail -n +2 "$2"); }
+if same_below_line1 "$PROG" "$NIXCOPY"; then
+    ok "nix/pkgs/rime-bridge/rime-bridge.py is this program below line 1"
+else
+    bad "the NixOS copy differs from rime-migrate below line 1" "$(diff <(tail -n +2 "$PROG") <(tail -n +2 "$NIXCOPY") | head -n 5)"
+fi
+{ head -n 1 "$NIXCOPY"; tail -n +2 "$NIXCOPY"; echo '# drift'; } > "$W/drifted.py"
+same_below_line1 "$PROG" "$W/drifted.py" && bad "a copy that differs below line 1 passed the comparison"     || ok "a copy that differs below line 1 is caught"
 # Standard library only: the old side has no pip and no /nix.
 nonstd="$(python3 -I - "$PROG" <<'PY'
 import ast, sys

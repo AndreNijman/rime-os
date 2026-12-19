@@ -214,7 +214,8 @@ step_oci() {
 
 step_disk() {
   wait_for_memory
-  sudo -n podman run --rm $LIMITS --privileged --security-opt label=disable -e RIME_LAB_PASS=rime-lab-OLD-1 \
+  # the disk is an image file under $LAB, never this host's; nvram-guard fails the step if the host's boot entries moved
+  "$TREE/tests/lab/nvram-guard" -- sudo -n podman run --rm $LIMITS --privileged --security-opt label=disable -e RIME_LAB_PASS=rime-lab-OLD-1 \
     -e RIME_LAB_LUKS=rimelabluks1 -e DM_DISABLE_UDEV=1 -e RIME_LAB_TARGET="$TARGET" \
     -e RIME_LAB_IMAGE="$BASE + sunset layer ($(git -C "$TREE" rev-parse --short HEAD))" \
     -v "$LAB:/lab" -v "$RIG:/rig:ro" --entrypoint bash "$BASE" /rig/mkbootc.sh "$1" 2>&1 | tee "$ART/mkbootc-$1.log"

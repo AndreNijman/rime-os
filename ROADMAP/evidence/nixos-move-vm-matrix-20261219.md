@@ -118,12 +118,25 @@ Every row here ran with the new subvolume guard: the listing exited 0 and listed
 The NixOS-side sed mutants in `nix/tests/bridge.nix` that target the bridge package were run against the same tree:
 212 mutants, none stale, none survived.
 
+## `move` at the round 6 review's head (89a3b9236), build host
+
+After the matrix, the move path changed in two commits:
+
+- 518621c41 added the `secureboot-key-not-enrolled` refusal;
+- 7b6a78d97 read the `SecureBoot` variable with a named refusal, made `esl_x509` refuse a signature size of 16 or
+  less, reworded the key refusal and fixed the read paths.
+
+The round 5 rows above cover the first. For the second, `move` was rerun on disk A from a layer built at 89a3b9236
+(every review fix included) over the same base image, with Secure Boot on and only the Rime MOK enrolled. It
+**passed**. The disk build and the guest both ran under `nvram-guard`, and both verdicts were "verified". The payload
+is the main lab's, seeded rather than rebuilt; the bridge changes are on the bootc side.
+
 ## What "the landmarks are the same" compares (key-absent, mirror)
 
 These are read in the guest before `rime update` and after `check`, and diffed line by line:
 
 - the btrfs top level's subvolume list. It must exit 0 and list the row's own `lab-landmark` subvolume (since commit
-  7c5069036). The rows above ran before that change. Their guard accepted an empty list, and disk A's top level
+  7c5069036). The 54-row matrix (71512ab5e) and the round 5 rows (012621b8c) ran before that commit. Their guard accepted an empty list, and disk A's top level
   holds no subvolume, so for them this line compared nothing.
 - the sha256 of every file under /boot and on the ESP;
 - `efibootmgr -v` inside the guest;
