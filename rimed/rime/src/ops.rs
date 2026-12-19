@@ -446,18 +446,24 @@ pub const DEVICES_ENGINE: &str = rime_paths::RIME_DEVICES;
 /// under sudo.
 pub const ANTICHEAT_ENGINES: [&str; 2] = [rime_paths::RIME_ANTICHEAT_NEXT, rime_paths::RIME_ANTICHEAT];
 
-/// Which helper `rime anticheat` runs: the next start's system's, whose menu
+/// Which helper `rime anticheat` runs. `status`, `boot-once` and `cancel`
+/// are about the next start: the next start's system's helper, whose menu
 /// the hook has written (`enable` installs a new kernel, so that system
 /// waits for the next start), else the running system's (a game entry
-/// running after `disable` installed a system without it). None: neither
-/// system has the entry.
-pub fn anticheat_engine(exists: impl Fn(&str) -> bool) -> Option<&'static str> {
-    ANTICHEAT_ENGINES.into_iter().find(|p| exists(p))
+/// running after `disable` installed a system without it). `check` judges
+/// this start against what this start's system pinned (its kernel digest,
+/// its NVIDIA release), so it takes the running system's first: after an
+/// update staged a new pin, the next system's helper would call this start
+/// wrong. None: neither system has the entry.
+pub fn anticheat_engine(args: &[String], exists: impl Fn(&str) -> bool) -> Option<&'static str> {
+    let [next, running] = ANTICHEAT_ENGINES;
+    let order = if args.first().map(String::as_str) == Some("check") { [running, next] } else { [next, running] };
+    order.into_iter().find(|p| exists(p))
 }
 
 /// `rime anticheat …`.
 pub fn anticheat(args: &[String]) -> i32 {
-    let Some(engine) = anticheat_engine(|p| std::path::Path::new(p).exists()) else {
+    let Some(engine) = anticheat_engine(args, |p| std::path::Path::new(p).exists()) else {
         eprintln!("rime: {}", anticheat_missing(crate::nixos::is_nixos()));
         return 1;
     };
@@ -1713,9 +1719,17 @@ mod tests {
     #[test]
     fn the_next_starts_helper_comes_first_then_the_running_one() {
         let [next, running] = ANTICHEAT_ENGINES;
-        assert_eq!(anticheat_engine(|_| true), Some(next));
-        assert_eq!(anticheat_engine(|p| p == running), Some(running));
-        assert_eq!(anticheat_engine(|_| false), None);
+        let argv = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for verb in [argv(&["status"]), argv(&["status", "--json"]), argv(&["boot-once"]), argv(&["cancel"])] {
+            assert_eq!(anticheat_engine(&verb, |_| true), Some(next), "{verb:?}");
+            assert_eq!(anticheat_engine(&verb, |p| p == running), Some(running), "{verb:?}");
+            assert_eq!(anticheat_engine(&verb, |_| false), None, "{verb:?}");
+        }
+        // `check` judges this start: the running system's helper first.
+        for verb in [argv(&["check"]), argv(&["check", "--json"])] {
+            assert_eq!(anticheat_engine(&verb, |p| p == running || p == next), Some(running), "{verb:?}");
+            assert_eq!(anticheat_engine(&verb, |p| p == next), Some(next), "{verb:?}");
+        }
     }
 
     const STATUS: &str = "Name:\trime\nUmask:\t0022\nState:\tR (running)\n\
