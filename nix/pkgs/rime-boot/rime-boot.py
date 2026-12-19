@@ -1342,8 +1342,18 @@ def mount_of_device(cfg, dev):
 # How mark-good mounts an ESP that is mounted nowhere (a moved machine). None here: this program is the boot hook and
 # must not be able to run a program, so it never imports ctypes (nix/tests/boot-loader-scan.py refuses it). The
 # service's own program, rime-boot-good (rime-boot-good.py), sets it to a mount(2) call before calling main().
-# MOUNT_FAT(dev, where) mounts `dev` (vfat) read-write at `where` and returns the unmount; raises OSError.
+# MOUNT_FAT(dev, where) mounts `dev` (vfat) READ-ONLY at `where` and returns the unmount; raises OSError. The unmount
+# carries `.writable()`, which remounts it read-write (raises OSError): called only when something is to be written,
+# because a read-write vfat mount marks the filesystem dirty whether or not anything is written to it.
 MOUNT_FAT = None
+
+
+def make_writable(unmount):
+    """Before a write: remount read-write what MOUNT_FAT mounted read-only. An ESP the system mounted read-write
+    (unmount None) needs nothing. Raises OSError."""
+    writable = getattr(unmount, "writable", None)
+    if writable is not None:
+        writable()
 
 
 def boot_env_esp(cfg, mount):
@@ -1380,11 +1390,12 @@ def release(unmount, what):
         log(f"{what}: could not unmount the ESP ({e}); it was mounted in this process's own namespace only")
 
 
-def clear_stale_oneshot(cfg, menu, mount):
+def clear_stale_oneshot(cfg, menu, mount, at=None):
     """Clear rime_oneshot on the ESP when the written menu has no line that would honour it. A one-shot whose entry
     was left out (no space, Secure Boot cannot start it, the feature switched off) must not wait in the file until a
-    later menu lists the entry again and start it unasked. Returns what happened, for the log, or None."""
-    esp, unmount, why = boot_env_esp(cfg, mount)
+    later menu lists the entry again and start it unasked. Returns what happened, for the log, or None. `at`: an ESP
+    the caller already found, (esp, unmount), which this leaves mounted."""
+    esp, unmount, why = boot_env_esp(cfg, mount) if at is None else (*at, None)
     if esp is None:
         return None
     try:
@@ -1399,6 +1410,7 @@ def clear_stale_oneshot(cfg, menu, mount):
         if not name or name in oneshot_names(menu):
             return None
         try:
+            make_writable(unmount)
             write_env(esp, ONESHOT_VAR, "")
         except OSError as e:
             log(f"a pending one-shot start of {name!r} could not be cleared: {e}")
@@ -1407,7 +1419,8 @@ def clear_stale_oneshot(cfg, menu, mount):
             "when a menu does")
         return name
     finally:
-        release(unmount, "oneshot")
+        if at is None:
+            release(unmount, "oneshot")
 
 
 def write_flag(esp):
@@ -1450,7 +1463,8 @@ def mark_good(cfg):
         return 0
     try:
         try:
-            clear_stale_oneshot(cfg, read_text(os.path.join(cfg["bootDir"], "grub2", MENU_FILE)), mount=False)
+            clear_stale_oneshot(cfg, read_text(os.path.join(cfg["bootDir"], "grub2", MENU_FILE)), mount=False,
+                                at=(esp, unmount))
         except OSError:
             pass
         if not hide:
@@ -1461,6 +1475,7 @@ def mark_good(cfg):
                 "stays shown")
             return 0
         try:
+            make_writable(unmount)
             what = write_flag(esp)
         except OSError as e:
             log(f"mark-good: could not write {'/'.join(GOOD_ENV_REL)} on {esp}: {e}: the menu stays shown")
@@ -1507,6 +1522,7 @@ def oneshot(cfg, name):
     try:
         if windows_boot_manager(esp):
             raise Refusal(f"the ESP {esp} holds Windows Boot Manager; Rime never writes Windows' ESP")
+        make_writable(unmount)
         write_env(esp, ONESHOT_VAR, name or "")
     finally:
         release(unmount, "oneshot")

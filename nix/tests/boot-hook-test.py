@@ -1206,6 +1206,77 @@ class OneshotTest(unittest.TestCase):
         self.assertEqual(HOOK.parse_envblock(slurp(self.env)), {"rime_oneshot": ""})
         self.assertIn("hideMenu is off", f.stderr)
 
+    def mounted_nowhere(self):
+        """The ESP mounted nowhere, and a MOUNT_FAT that mounts it read-only (its EFI/rime made unwritable) and makes
+        it writable only through `.writable()`, as rime-boot-good does. Returns the calls made."""
+        f = self.f
+        with open(f.cfg["mountinfo"], "w") as fh:
+            fh.write("24 1 0:22 / / rw - btrfs /dev/vda3 rw\n")
+        calls = []
+        rime = os.path.join(self.esp, "EFI", "rime")
+        os.makedirs(rime, exist_ok=True)
+
+        def perms(mode):
+            os.chmod(rime, mode | 0o111)
+            for n in os.listdir(rime):
+                os.chmod(os.path.join(rime, n), mode)
+
+        def fake_mount(dev, where):
+            calls.append("mount")
+            os.symlink(self.esp, where)
+            perms(0o444)
+
+            def unmount():
+                calls.append("umount")
+                perms(0o644)
+                os.unlink(where)
+
+            def writable():
+                calls.append("rw")
+                perms(0o644)
+
+            unmount.writable = writable
+            return unmount
+
+        real = HOOK.MOUNT_FAT
+        HOOK.MOUNT_FAT = fake_mount
+        self.addCleanup(setattr, HOOK, "MOUNT_FAT", real)
+        self.addCleanup(perms, 0o644)
+        return calls
+
+    def test_mark_good_mounts_read_only_and_writes_only_what_it_has_to(self):
+        # A read-write vfat mount marks the ESP dirty even when nothing is written: with hideMenu off and nothing
+        # stale, the ESP is never made writable.
+        f = self.f
+        self.assertEqual(f.run("oneshot", "anticheat"), 0, f.stderr)
+        f.cfg["hideMenu"] = False
+        calls = self.mounted_nowhere()
+        self.assertEqual(f.run("mark-good"), 0, f.stderr)
+        self.assertEqual(calls, ["mount", "umount"])
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), {"rime_oneshot": "anticheat"}, "a valid one is kept")
+        # The entry gone from the menu: the stale one-shot is cleared, and only then is the ESP made writable.
+        menu = os.path.join(f.boot, "grub2", "rime-nixos.cfg")
+        text = slurp(menu, "r")
+        with open(menu, "w") as fh:
+            fh.write(text.replace(HOOK.oneshot_line(1, "anticheat") + "        fi\n", ""))
+        calls.clear()
+        self.assertEqual(f.run("mark-good"), 0, f.stderr)
+        self.assertEqual(calls, ["mount", "rw", "umount"])
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), {"rime_oneshot": ""})
+        # hideMenu on: the flag is a write, so the ESP is made writable for it.
+        f.cfg["hideMenu"] = True
+        calls.clear()
+        self.assertEqual(f.run("mark-good"), 0, f.stderr)
+        self.assertEqual(calls, ["mount", "rw", "umount"])
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env))["rime_boot_ok"], "1")
+
+    def test_boot_once_makes_a_read_only_mount_writable_before_it_writes(self):
+        f = self.f
+        calls = self.mounted_nowhere()
+        self.assertEqual(f.run("oneshot", "anticheat"), 0, f.stderr)
+        self.assertEqual(calls, ["mount", "rw", "umount"])
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), {"rime_oneshot": "anticheat"})
+
     @unittest.skipUnless(os.environ.get("GRUB_EDITENV"), "GRUB_EDITENV not set")
     def test_grub_editenv_reads_it(self):
         import subprocess
@@ -1666,7 +1737,12 @@ class HideMenuTest(unittest.TestCase):
         def fake_mount(dev, where):
             calls.append(("mount", dev, where))
             os.makedirs(where, exist_ok=True)
-            return lambda: calls.append(("umount", where))
+
+            def unmount():
+                calls.append(("umount", where))
+
+            unmount.writable = lambda: calls.append(("rw", where))
+            return unmount
 
         HOOK.MOUNT_FAT = fake_mount
         self.addCleanup(setattr, HOOK, "MOUNT_FAT", real)
@@ -1676,7 +1752,7 @@ class HideMenuTest(unittest.TestCase):
         self.assertEqual(f.run("mark-good"), 0, f.stderr)
         run_esp = f.cfg["espMountDir"]
         dev = os.path.join(f.cfg["devDir"], self.UUID)
-        self.assertEqual(calls, [("mount", dev, run_esp), ("umount", run_esp)])
+        self.assertEqual(calls, [("mount", dev, run_esp), ("rw", run_esp), ("umount", run_esp)])
         self.assertEqual(HOOK.parse_envblock(self.flag(run_esp)), {"rime_boot_ok": "1"})
         self.assertIsNone(self.flag())
         # The mount fails (a write-protected ESP): exit 0, the menu stays shown.

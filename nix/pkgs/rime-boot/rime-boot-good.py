@@ -18,7 +18,7 @@ import importlib.util
 import os
 import sys
 
-MS_NOSUID, MS_NODEV, MS_NOEXEC = 2, 4, 8
+MS_RDONLY, MS_NOSUID, MS_NODEV, MS_NOEXEC, MS_REMOUNT = 1, 2, 4, 8, 32
 MS_REC, MS_PRIVATE = 16384, 1 << 18
 CLONE_NEWNS = 0x00020000
 
@@ -44,12 +44,15 @@ def private_namespace(libc):
 
 
 def mount_fat(dev, where):
-    """Mount `dev` (vfat) read-write at `where` (nosuid, nodev, noexec, umask 0077), in a mount namespace of this
-    process's own, and return the unmount (which raises OSError when umount2 fails)."""
+    """Mount `dev` (vfat) READ-ONLY at `where` (nosuid, nodev, noexec, umask 0077), in a mount namespace of this
+    process's own, and return the unmount (which raises OSError when umount2 fails). Its `.writable()` remounts it
+    read-write, for the hook to call only before a write: a read-write vfat mount sets the filesystem's dirty bit even
+    when nothing is written."""
     libc = ctypes.CDLL(None, use_errno=True)
     private_namespace(libc)
     os.makedirs(where, exist_ok=True)
-    if libc.mount(dev.encode(), where.encode(), b"vfat", MS_NOSUID | MS_NODEV | MS_NOEXEC, b"umask=0077") != 0:
+    flags = MS_NOSUID | MS_NODEV | MS_NOEXEC
+    if libc.mount(dev.encode(), where.encode(), b"vfat", flags | MS_RDONLY, b"umask=0077") != 0:
         e = ctypes.get_errno()
         raise OSError(e, os.strerror(e), dev)
 
@@ -58,6 +61,12 @@ def mount_fat(dev, where):
             e = ctypes.get_errno()
             raise OSError(e, os.strerror(e), where)
 
+    def writable():
+        if libc.mount(dev.encode(), where.encode(), b"vfat", flags | MS_REMOUNT, b"umask=0077") != 0:
+            e = ctypes.get_errno()
+            raise OSError(e, f"remounting read-write: {os.strerror(e)}", where)
+
+    unmount.writable = writable
     return unmount
 
 
