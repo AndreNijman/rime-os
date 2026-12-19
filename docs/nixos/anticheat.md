@@ -89,7 +89,10 @@ Release cost: each twin is a leg of its own, 48 legs. Measured on a `verify` run
 branch that switched it on (2026-12-19, while the cap was 16 legs at once), against a `verify` run of main's 32: the
 legs took 273 runner-minutes against 168 (+105; a median leg of 5.4 minutes, the twins' 7.1), and the matrix ran 25
 minutes against 21. With 32 legs at once (`max-parallel: 32`) main's 32 build in one wave and the 48 in two, 32 and
-16: about one leg time, 5 to 9 minutes, longer per release.
+16: about one leg time, 5 to 9 minutes, longer per release. The same run's shared base job took 61 minutes against 17.5, its assemble job 62
+against 19 (the deltas 51 minutes against 14: 1,274 new paths against the previous release, where main's run had
+628), and the whole run 151 minutes against 65, with a main release on the same account at the time. Those three
+also follow what the branch changed (it rebuilt rimed and the hook), so the run does not separate the twins' share.
 
 Packing several related variants into one leg (a twin in its gaming set's leg among them) is a general change to
 the release pipeline, not to this feature, and follows separately; until then the plan is a plain 48 variants, one leg
