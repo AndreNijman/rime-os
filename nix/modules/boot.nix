@@ -204,7 +204,7 @@ in
     # well: it clears a one-shot start the written menu no longer lists (rime-boot mark-good), which a system without
     # a specialisation still has to do after one was switched off with the ESP mounted nowhere.
     systemd.services.rime-boot-good = {
-      description = "Hide the boot menu at the next start (this one went well)";
+      description = "Mark this start good: clear a stale one-shot, hide the boot menu next time (hideMenu)";
       wantedBy = [ "multi-user.target" ];
       after = [ "multi-user.target" "display-manager.service" "greetd.service" ];
       unitConfig.ConditionPathExists = "/sys/firmware/efi/efivars/LoaderDevicePartUUID-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f";
