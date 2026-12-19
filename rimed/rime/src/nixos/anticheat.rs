@@ -151,7 +151,13 @@ pub fn enable(cat: &Catalogue) -> Result<(), String> {
     let path = Path::new(&f.switch);
     write_list(path, &[FEATURE.to_string()], false)?;
     say("the anti-cheat game entry is switched on for this machine; installing it from the release this machine runs");
-    let (done, waiting) = install_running_release(false)?;
+    let (done, waiting) = install_running_release(false).map_err(|e| {
+        format!(
+            "{e}\nThe anti-cheat game entry stays switched on for this machine ({}): `sudo rime update` installs it, \
+             and `sudo rime anticheat disable` switches it off again.",
+            path.display()
+        )
+    })?;
     say(enable_message(&done, left_out(&waiting, FEATURE), path));
     Ok(())
 }
@@ -185,6 +191,12 @@ pub fn disable(cat: &Catalogue) -> Result<(), String> {
              without the entry"
         ),
     });
+    if kept == Some(false) {
+        say(format!(
+            "could not keep a copy of Universal Blue's certificate in {KEPT_CERT}: if you enrolled it, copy {CERT} \
+             from an older generation before removing it with sudo mokutil --delete"
+        ));
+    }
     if kept == Some(true) {
         say(format!(
             "a Machine Owner Key you enrolled for it stays enrolled, and trusted, until you remove it: sudo mokutil \
@@ -279,6 +291,18 @@ mod tests {
                        "Rime cannot revoke it", "mokutil --delete"] {
             assert!(TRUST.contains(needle), "{needle}");
         }
+    }
+
+    #[test]
+    fn without_gaming_the_switch_waits_and_the_machine_keeps_a_released_system() {
+        // `rime remove steam` with the entry enabled: the release has no plain-anticheat, so the update picks plain
+        // and the anti-cheat switch waits until Gaming is back (variant::choose, the largest subset the release has).
+        let has = |v: &str| ["plain", "plain-gaming", "plain-anticheat-gaming"].contains(&v);
+        let c = variant::choose("plain", &s(&["anticheat"]), has).expect("a released system");
+        assert_eq!(c.chosen, "plain");
+        assert_eq!(c.waiting, s(&["anticheat"]));
+        let c = variant::choose("plain", &s(&["anticheat", "gaming"]), has).expect("a released system");
+        assert_eq!(c.chosen, "plain-anticheat-gaming");
     }
 
     #[test]
