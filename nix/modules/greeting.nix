@@ -2,7 +2,7 @@
 # from the wallpaper (docs/branding.md "Terminal greeting").
 #
 #   rime-ridge-files greeting.sh           the greeting itself, POSIX sh: files/desktop/shell/rime-greeting.sh with
-#                                          nix/branding/ridge.patch (the bootc file keeps the spark). rime-libexec
+#                                          nix/branding/ridge.patch (the bootc one prints a text logo). rime-libexec
 #                                          installs it at share/rime/shell/greeting.sh. zsh reaches it from the
 #                                          seeded ~/.zshrc; bash from here (bootc: /etc/bashrc).
 #   rime-ridge-files config.jsonc          /etc/fastfetch/config.jsonc: files/system/fastfetch/config.jsonc with the
