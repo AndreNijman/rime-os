@@ -987,6 +987,95 @@ class GitHubAssets(unittest.TestCase):
         self.assertEqual(self.state.data["releases"], [])  # nothing was created or uploaded
 
 
+class DeltaConcurrency(unittest.TestCase):
+    """cmd_deltas' pacing: zstd runs never exceed --jobs; a path whose NARs are under 2^DELTA_LONG fetches outside
+    those slots, --fetch-jobs at once; a larger one fetches inside its slot, as before --fetch-jobs."""
+
+    def run_deltas(self, nar_size, jobs, fetch_jobs, n=8):
+        import threading
+        import types
+        new = [sp(100 + i, f"pkg{i}-2.0") for i in range(n)]
+        old = [sp(200 + i, f"pkg{i}-1.0") for i in range(n)]
+        clo = {"paths": {p: {"nar_hash": nh(p), "nar_size": nar_size, "references": []} for p in new}}
+        staged = {p: ("", {"FileSize": "5000", "URL": "nar/x.nar.zst"}) for p in new}
+        prev = {"release": "2026.11.01", "paths": [{"path": p, "nar_hash": nh(p), "nar_size": nar_size} for p in old]}
+        lock, live, peak = threading.Lock(), {"fetch": 0, "zstd": 0}, {"fetch": 0, "zstd": 0}
+
+        def busy(kind, seconds):
+            with lock:
+                live[kind] += 1
+                peak[kind] = max(peak[kind], live[kind])
+            time.sleep(seconds)
+            with lock:
+                live[kind] -= 1
+
+        def fetch(path, dest, *x):
+            busy("fetch", 0.05)
+            with open(dest, "wb") as f:
+                f.write(b"nar")
+
+        def zstd(base, new_nar, h, w, dest, level=19):
+            busy("zstd", 0.02)
+            with open(dest, "wb") as f:
+                f.write(b"d")
+            return 1
+        names = ("load_stage", "validate", "nar_from_stage", "nar_checked", "make_delta", "nix_path_info")
+        saved = {k: getattr(r, k) for k in names}
+        # an upstream path with no earlier version: no delta is tried for it, so the upstream cache is not asked its size
+        r.load_stage = lambda art: (clo, {"rime": new, "upstream": [sp(300, "glibc-2.40")]}, staged)
+        r.validate = lambda m: []
+        def stage_nar(art, ni, dest, *x):
+            with open(dest, "wb") as f:
+                f.write(b"nar")
+        r.nar_from_stage = stage_nar
+        r.nar_checked = fetch
+        r.make_delta = zstd
+        r.nix_path_info = lambda *x, **k: self.fail("asked the upstream cache about paths no delta is tried for")
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                art = os.path.join(d, "art")
+                os.makedirs(art)
+                with open(os.path.join(d, "prev.json"), "w") as f:
+                    json.dump(prev, f)
+                r.cmd_deltas(types.SimpleNamespace(
+                    artifact=art, previous_manifest=os.path.join(d, "prev.json"), level=19, max_ratio=0.8,
+                    upstream="https://up", substituter=[], trusted_key=[], tmp=d, jobs=jobs, fetch_jobs=fetch_jobs))
+                with open(os.path.join(art, "deltas.json")) as f:
+                    table = json.load(f)
+        finally:
+            for k, v in saved.items():
+                setattr(r, k, v)
+        self.assertEqual(len(table["files"]), n, table["skipped"])
+        self.assertEqual([e["path"] for e in table["files"]], sorted(new))  # the order is the paths', not the pool's
+        return peak
+
+    def test_small_paths_fetch_beyond_the_zstd_slots(self):
+        peak = self.run_deltas(nar_size=1000, jobs=1, fetch_jobs=4)
+        self.assertEqual(peak["zstd"], 1)
+        self.assertGreater(peak["fetch"], 1, "small paths fetched one at a time, inside the zstd slot")
+
+    def test_a_large_path_fetches_inside_its_slot(self):
+        peak = self.run_deltas(nar_size=1 << r.DELTA_LONG, jobs=1, fetch_jobs=4)
+        self.assertEqual(peak, {"fetch": 1, "zstd": 1})
+
+    def test_without_fetch_jobs_the_pace_is_jobs(self):
+        peak = self.run_deltas(nar_size=1000, jobs=2, fetch_jobs=0)
+        self.assertLessEqual(peak["fetch"], 2)
+        self.assertLessEqual(peak["zstd"], 2)
+
+    def test_only_the_tried_paths_are_sized_upstream(self):
+        asked = []
+        saved = r.nix_path_info
+        r.nix_path_info = lambda paths, store=None: asked.append(sorted(paths)) or {p: {"file_size": 7} for p in paths}
+        try:
+            sizes = r.download_sizes({}, {"upstream": [sp(1, "a"), sp(2, "b"), sp(3, "c")]}, "https://up",
+                                     only=[sp(2, "b"), sp(9, "z")])
+        finally:
+            r.nix_path_info = saved
+        self.assertEqual(asked, [[sp(2, "b")]])
+        self.assertEqual(sizes, {sp(2, "b"): 7})
+
+
 def delta_case(d, payload=b"delta-bytes" * 3, full=100):
     """A previous release with an older rime-shell, and one delta for the new rime-shell in artifact `d`."""
     clo, plan, sizes, n = synthetic()
@@ -1067,7 +1156,7 @@ class Deltas(unittest.TestCase):
         saved = (r.dump_checked, r.download_sizes)
         r.dump_checked = dump
         if upstream_new:  # its download size from the upstream cache
-            r.download_sizes = lambda staged, split, upstream: {n["shell"]: 150000}
+            r.download_sizes = lambda staged, split, upstream, only=None: {n["shell"]: 150000}
         stdout, err = io.StringIO(), None
         try:
             with contextlib.redirect_stdout(stdout):

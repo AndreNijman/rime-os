@@ -1009,8 +1009,13 @@ jobs:
           # under --tmp and removed when its delta is made: --jobs 4 paths at a time, and one window over 2^29 (a NAR
           # over 512 MiB) at a time, so a few GB at once, never the previous release's whole ~10 GB. A runner without
           # 10 GB free in $RUNNER_TEMP skips deltas instead of failing the release. --jobs 4: zstd -19 is one thread
-          # per path; the mass rebuild's 8,262 CPU-s is ~35 min on 4 cores (delta.md §6). The time limit keeps a slow
-          # delta run from eating the job's minutes.
+          # per path; the mass rebuild's 8,262 CPU-s is ~35 min on 4 cores (delta.md §6). --fetch-jobs 8: a path
+          # whose NARs are all under 128 MiB fetches them outside the 4 zstd slots, 8 paths at once (Pages'
+          # PAGES_CONNECTIONS), so at most 8 x 2 x 128 MiB of such NARs are on disk at once. Release 2026.12.19.8's
+          # 450 paths (1,686 bases tried), replayed on one host: 388 s with fetches and zstd in the same 4 slots
+          # (616 and 913 thread-s), 272 s at 8 fetches, 255 s at 16; the same deltas.json as CI's each time. The
+          # step took 8.5 and 16.7 minutes in releases .8 and .7. The time limit keeps a slow delta run from eating
+          # the job's minutes.
           # Exit 3 (STAGE_BROKEN_EXIT): a staged NAR does not read back as closure.json says. The merged stage is
           # broken and publish would refuse it, so the job fails here. Any other failure ships without deltas.
           avail=$(df --output=avail -B1G "$t" | tail -1 | tr -d ' ')
@@ -1021,7 +1026,7 @@ jobs:
             timeout 150m "$t/tool/bin/rime-nix-release" deltas --artifact "$t/artifact" --repo "$IMAGE_REPO" \
               --fulcio-root files/system/trust/fulcio-root.pem --signer "$NIX_SIGNER" --upstream "$UPSTREAM_CACHE" \
               --substituter "$CACHE_URL" --trusted-key "$RIME_CACHE_PUBKEY" \
-              --substituter "$UPSTREAM_CACHE" --trusted-key "$UPSTREAM_KEY" --tmp "$t" --jobs 4 || rc=$?
+              --substituter "$UPSTREAM_CACHE" --trusted-key "$UPSTREAM_KEY" --tmp "$t" --jobs 4 --fetch-jobs 8 || rc=$?
             if [ "$rc" -eq 3 ]; then
               echo "::error::the merged stage is broken: a staged NAR does not match closure.json (see the log)"
               exit 1
