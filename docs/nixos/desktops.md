@@ -1292,7 +1292,7 @@ settings is written to their home and wins, and nothing here writes to a home or
 **One source.** `nix/desktops/look.nix` holds the values, each taken from what Rime's own sessions already use:
 the accent is `rime_blue` read from `files/branding/ridge/src/palette.json` (`#91C2DC`), the cursor the one Rime's
 Hyprland session exports (`Adwaita`, 24), the wallpaper Rime Shell's. `checks.desktops-eval` fails unless that
-accent equals the greeter's Origin mark in the built greeter
+accent equals the greeter's Drift mark in the built greeter
 (`rime-ridge-files`' `shell.qml`) and Rime Shell's (`RimeMark.qml` `brandAccent` in the locked rime-shell input), and
 unless the cursor equals `session.lua`'s.
 
