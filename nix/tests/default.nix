@@ -81,6 +81,8 @@
 // import ./anticheat.nix { inherit pkgs self; }
 # anticheat-update (VM, + .mutants): enable / disable through the published-variant path
 // { anticheat-update = import ./anticheat-update.nix { inherit pkgs self; }; }
+# boot-good-moved (VM, + .mutants): rime-boot-good records a good start on a machine moved from bootc
+// { boot-good-moved = import ./boot-good-moved.nix { inherit pkgs self; }; }
 # virtualization
 // { virtualization = import ./virtualization.nix { inherit pkgs self; }; }
 # vendor-verify, vendor-fetch-refuses
