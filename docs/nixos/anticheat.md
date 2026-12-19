@@ -85,10 +85,11 @@ start on this machine and what is missing, and how old the pinned kernel is.
 switched on, so nothing new fetches, verifies, roots or collects the entry: it is an ordinary system closure, signed
 and served like every other, traceable to the same commit.
 
-Release cost: each twin is a leg of its own, 48 legs. From one release run of 52 jobs and 347 runner-minutes, a gaming
-variant's build leg took about 6 minutes, so the 16 extra legs add about 96 runner-minutes, and at 16 legs at once
-the matrix runs in three waves instead of two, about one leg time longer per release. The measured cost is in the
-pull request that switched it on (a `verify` run of the release workflow).
+Release cost: each twin is a leg of its own, 48 legs. Measured on a `verify` run of the release workflow on the
+branch that switched it on (2026-12-19, while the cap was 16 legs at once), against a `verify` run of main's 32: the
+legs took 273 runner-minutes against 168 (+105; a median leg of 5.4 minutes, the twins' 7.1), and the matrix ran 25
+minutes against 21. With 32 legs at once (`max-parallel: 32`) main's 32 build in one wave and the 48 in two, 32 and
+16: about one leg time, 5 to 9 minutes, longer per release.
 
 Packing several related variants into one leg (a twin in its gaming set's leg among them) is a general change to
 the release pipeline, not to this feature, and follows separately; until then the plan is a plain 48 variants, one leg
