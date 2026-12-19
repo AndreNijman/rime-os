@@ -21,9 +21,10 @@ let
   inherit (pkgs) lib;
   rounds = 10;
   # What it catches is the hang: the daemon outliving the session until systemd's stop timeout kills it, 90 s after
-  # terminate-user (measured 90.4 to 91.5 s). A logout that ends is far below that: up to 22.5 s on an AMD laptop
-  # (systemd --user waiting on the kernel's cgroup lock), 10.1 s on an Intel one, 10.1 to 14.3 s on hosted runners
-  # (Nix run 50385083007). 60 s fails every hang and leaves a slow runner 2.7 times the slowest logout measured.
+  # terminate-user (measured 90.3 to 91.5 s). A logout that ends is far below that: up to 22.5 s on an AMD laptop
+  # (systemd --user waiting on the kernel's cgroup lock), 10.1 s on an Intel one, 5.8 to 18.4 s on hosted runners
+  # (Nix runs 50385083007 and 50432468891). A round fails above 60 s: every hang, and 2.7 times the slowest logout
+  # measured. Only terminate-user is tested, not a logout from COSMIC's own menu.
   limit = 60;
 
   extra = {
@@ -109,7 +110,8 @@ let
                 raise
 
         def daemon_pid():
-            return machine.succeed("pgrep -u rime -x .cosmic-setting || pgrep -u rime -x cosmic-settings || true").split()
+            # By its full command line: comm truncates to 15 characters, and "cosmic-settings" is also the Settings app.
+            return machine.succeed(running("cosmic-settings-daemon") + " || true").split()
 
         start_all()
         machine.wait_for_unit("multi-user.target")
