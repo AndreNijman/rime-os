@@ -43,7 +43,7 @@ let
       '';
       glyph = "${pkgs.cosmic-icons}/share/icons/Cosmic/scalable/places/start-here-symbolic.svg";
     in
-    pkgs.runCommand "rime-cosmic-session" { passthru.providedSessions = [ "cosmic" ]; } (''
+    pkgs.runCommand "rime-cosmic-session" { passthru.providedSessions = [ "cosmic" ]; passthru.sessionWrappers = [ start ]; } (''
       mkdir -p $out/share/wayland-sessions
       sed 's|^Exec=${pkgs.cosmic-session}/bin/start-cosmic$|Exec=${start}|' \
         ${pkgs.cosmic-session}/share/wayland-sessions/cosmic.desktop > $out/share/wayland-sessions/cosmic.desktop
@@ -111,7 +111,7 @@ let
         exec ${pkgs.gnome-session}/bin/gnome-session "$@"
       '';
     in
-    pkgs.runCommand "rime-gnome-session" { passthru.providedSessions = [ "gnome" ]; } (''
+    pkgs.runCommand "rime-gnome-session" { passthru.providedSessions = [ "gnome" ]; passthru.sessionWrappers = [ start ]; } (''
       mkdir -p $out/share/wayland-sessions
       src=${pkgs.gnome-session.sessions}/share/wayland-sessions/gnome.desktop
       grep -qx 'Exec=${pkgs.gnome-session}/bin/gnome-session' $src

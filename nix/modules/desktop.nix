@@ -17,7 +17,7 @@
 #   /usr/bin/<x>                   -> /run/current-system/sw/bin/<x>
 #   /usr/share/wayland-sessions    -> /etc/rime/wayland-sessions           (= the display manager's session set)
 #   PATH=...:/usr/local/bin:/usr/bin:/usr/local/sbin
-#                                  -> the NixOS PATH (wrappers, per-user profile, system profile)
+#                                  -> the NixOS PATH (the wrappers, then every environment.profiles bin dir)
 #
 # Files read in place by a running system service (the greetd config, PAM) use store paths.
 { config, lib, pkgs, ... }:
@@ -117,10 +117,23 @@ let
   orcaCondition = pkgs.writeShellScript "rime-orca-condition" screenReader.condition;
   screenReaderSession = pkgs.writeShellScript "rime-screen-reader-session" screenReader.watcher;
 
-  # The NixOS PATH, written so it can replace bootc's "/usr/local/bin:/usr/bin:/usr/local/sbin".
-  nixosPathFor = home: user:
-    "/run/wrappers/bin:${home}/.nix-profile/bin:/etc/profiles/per-user/${user}/bin"
-    + ":/nix/var/nix/profiles/default/bin:${sw}/bin";
+  # The NixOS PATH, written so it can replace bootc's "/usr/local/bin:/usr/bin:/usr/local/sbin": the setuid wrappers,
+  # then the bin directory of every entry of environment.profiles, in that order. It is the list nixpkgs builds
+  # /etc/set-environment, /etc/pam/environment and /etc/environment.d/50-systemd-path.conf from
+  # (nixos/modules/config/shells-environment.nix, system-environment.nix), so a profile another module adds is on it
+  # too. It was a hand-written copy of five of those entries, and the rime-apps profile `rime install` writes
+  # (packages-catalogue.nix) was not one of them: every app installed with it was missing from the Hyprland and labwc
+  # sessions' PATH, and from the user manager's, which is imported from the compositor when it starts.
+  # The entries name $HOME, $USER and ${XDG_STATE_HOME} as nixpkgs writes them; each place this goes expands them at
+  # run time, as a login shell does (an unset variable expands to nothing there too).
+  sessionPath = lib.concatStringsSep ":"
+    ([ config.security.wrapperDir ] ++ map (p: "${p}/bin") config.environment.profiles);
+  # The same, as a Lua expression for session.lua: $NAME and ${NAME} replaced from os.getenv. The parentheses keep only
+  # gsub's first result.
+  sessionPathLua =
+    assert lib.assertMsg (builtins.match ''.*["\\[:cntrl:]].*'' sessionPath == null)
+      "rime.desktop: a profile path holds a character a Lua string literal would need escaped: ${sessionPath}";
+    ''(("${sessionPath}"):gsub("%''${?([%w_]+)}?", function(v) return os.getenv(v) or "" end))'';
 
   # sed program applied to every text file Rime ships for the desktop: the generic FHS -> NixOS rule.
   fhsToNixos = pkgs.writeText "rime-fhs-to-nixos.sed" ''
@@ -149,10 +162,17 @@ let
     # would leave a session with no programs at all. Fails the build if the line ever changes.
     substituteInPlace $out/share/rime/hypr/rime/session.lua --replace-fail \
       'home .. "/.local/bin:/usr/local/bin:/usr/bin:/usr/local/sbin"' \
-      'home .. "/.local/bin:${nixosPathFor ''" .. home .. "'' ''" .. (os.getenv("USER") or "") .. "''}"'
+      'home .. "/.local/bin:" .. ${sessionPathLua}'
     substituteInPlace $out/share/rime/labwc/autostart --replace-fail \
       'PATH="@HOME@/.local/bin:/usr/local/bin:/usr/bin:/usr/local/sbin"' \
-      'PATH="@HOME@/.local/bin:${nixosPathFor "@HOME@" "\${USER}"}"'
+      'PATH="@HOME@/.local/bin:${sessionPath}"'
+    # Every profile's bin directory is in both, spelled as environment.profiles spells it.
+    [ "$(grep -c '^hl.env("PATH", ' $out/share/rime/hypr/rime/session.lua)" = 1 ]
+    [ "$(grep -c '^PATH=' $out/share/rime/labwc/autostart)" = 1 ]
+    for d in ${lib.escapeShellArgs (map (p: "${p}/bin") config.environment.profiles)}; do
+      grep '^hl.env("PATH", ' $out/share/rime/hypr/rime/session.lua | grep -qF ":$d"
+      grep '^PATH=' $out/share/rime/labwc/autostart | grep -qF ":$d"
+    done
 
     find $out/share/rime -type f \( -name '*.lua' -o -name '*.xml' -o -name autostart \
       -o -name environment -o -name themerc-override \) -exec sed -i -f ${fhsToNixos} {} +
@@ -192,6 +212,8 @@ let
   rimeSessions = pkgs.runCommand "rime-sessions"
     {
       passthru.providedSessions = [ "hyprland" "niri" "rime-labwc" "rime-safe-graphics" ];
+      # What each Exec= runs, for checks.desktops-eval (none of them may set PATH).
+      passthru.sessionWrappers = [ hyprlandSession niriSession labwcSession safeGraphicsSession ];
     }
     ''
       d=$out/share/wayland-sessions
@@ -636,6 +658,9 @@ in
 
       # ── Sessions ────────────────────────────────────────────────────────────────────────────────────
       services.displayManager.sessionPackages = lib.mkForce ([ rimeSessions ] ++ cfg.extraSessions);
+      # The PATH Rime's Hyprland and labwc sessions set, as written into session.lua and the labwc autostart
+      # (checks.desktops-eval reads it).
+      system.build.rimeSessionPath = sessionPath;
       services.displayManager.defaultSession = "hyprland"; # niri.nix sets "niri" at mkDefault
       environment.etc."rime/wayland-sessions".source =
         "${config.services.displayManager.sessionData.desktops}/share/wayland-sessions";
