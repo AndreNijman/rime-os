@@ -284,7 +284,17 @@ open(os.environ["OUT"], "w").write(s.replace(os.environ["OLD"], os.environ["NEW"
     'elif "secondary rate limit" in text or code == 429:' 'elif "secondary rate limit" in text or (code == 429 and "rate limit" in text):'
   mutant "rate-limit waits without a budget" '                if wait is not None and waited + wait <= RATE_LIMIT_BUDGET:' '                if wait is not None:'
   mutant "Retry-After ignored" '    if retry_after is not None and retry_after.strip().isdigit():' '    if False:'
-  mutant "a lagging Pages deploy asked for every narinfo each pass" '            if passes and len(todo) > 1:' '            if False:'
+  mutant "a lagging Pages deploy asked for every narinfo each pass" '            if len(todo) > 1:' '            if False:'
+  mutant "the first Pages pass asks every narinfo" '            if len(todo) > 1:' '            if passes and len(todo) > 1:'
+  mutant "small paths fetch inside a zstd slot" '            < small_limit' '            < 0'
+  mutant "parallel delta paths share one scratch directory" \
+    '        tmp = tempfile.mkdtemp(dir=a.tmp or None, prefix="rime-delta-")' \
+    '        tmp = os.path.join(a.tmp, "shared")
+        os.makedirs(tmp, exist_ok=True)'
+  mutant "bases skipped on a rate limit not counted" '    if transient[0]:' '    if False:'
+  mutant "a rate-limited narinfo called missing" '            if code in (404, 410):' '            if True:'
+  mutant "the upstream cache asked every path's size" 'only=pairs)' 'only=None)'
+  mutant "the early delta upload left running past the public check" 'early.join()  # never two' 'None  # never two'
   mutant "a served narinfo asked about again" '            todo = [p for p in todo if p in bad]' '            todo = list(rime)'
   mutant "Pages passes without backoff" '            pause = min(PAGES_RETRY_MAX, pause * 2)' '            pause = PAGES_RETRY_FIRST'
   mutant "Pages queried at Nix's 25 connections" '            got = nix_path_info(todo, store=public, connections=PAGES_CONNECTIONS)' '            got = nix_path_info(todo, store=public)'
@@ -320,11 +330,11 @@ open(os.environ["OUT"], "w").write(s.replace(os.environ["OLD"], os.environ["NEW"
   mutant "a malformed narinfo in merge is a traceback" 'except ValueError as e:
                 raise Refused(f"{art} stage {f}: {e}")' 'except KeyError as e:
                 raise Refused(f"{art} stage {f}: {e}")'
-  mutant "an unreachable delta's error rebinds the entry" "
+  mutant "an unreachable delta's error ends publish" "
         except Refused as err:
-            code = str(err)" "
-        except Refused as e:
-            code = str(e)"
+            return str(err)" "
+        except KeyError as err:
+            return str(err)"
   mutant "the live tag moves before the signature" \
     'got = reg.push(src_dir, PENDING_PREFIX + tag)' 'got = reg.push(src_dir, tag)'
   # nothing to release: unchanged only when every toplevel, component and catalogue entry is what edge offers
@@ -795,6 +805,32 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
 " ""
   wmutant "the dry run outside the retry wrapper" \
     'python3 nix/release/cache_gate.py retry --ensure -- nix build --dry-run' 'nix build --dry-run'
+  wmutant "publish checks against the base job's plan" \
+    '          nix build "''${o[@]}" --out-link "$RUNNER_TEMP/plan" .#rime-release-plan
+' '          gh run download "$GITHUB_RUN_ID" -n plan -D "$RUNNER_TEMP"
+'
+  wmutant "publish downloads the base job's plan too" \
+    '      - name: Build the release tool and the plan from this checkout' \
+    '      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: nix-release-plan-x
+      - name: Build the release tool and the plan from this checkout'
+  wmutant "the payload of any variant whose name starts with plain" \
+    'nixos-system-rime-plain-[0-9] ]]' 'nixos-system-rime-plain- ]]'
+  wmutant "the base stage uploaded without overwrite (a rerun dies on the existing name)" \
+    '          name: nix-release-base-''${{ needs.changes.outputs.os }}-''${{ needs.changes.outputs.shell }}
+          path: ''${{ runner.temp }}/artifact
+          retention-days: 3
+          if-no-files-found: error
+          overwrite: true
+' '          name: nix-release-base-''${{ needs.changes.outputs.os }}-''${{ needs.changes.outputs.shell }}
+          path: ''${{ runner.temp }}/artifact
+          retention-days: 3
+          if-no-files-found: error
+'
+  wmutant "the payload toplevel realised before its check" \
+    '          [[ "$top" =~ ^/nix/store/[0-9a-z]{32}-nixos-system-rime-plain-[0-9] ]] || { echo "::error::not the plain toplevel ($top)"; exit 1; }
+' ""
   wmutant "the payload toplevel realised outside the retry wrapper" \
     'python3 nix/release/cache_gate.py retry --ensure -- nix-store --realise "$top"' 'nix-store --realise "$top"'
   wmutant "a retry that does not restart the gate" \
