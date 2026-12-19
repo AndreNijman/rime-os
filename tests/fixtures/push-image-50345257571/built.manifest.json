@@ -1,0 +1,44 @@
+{
+ "schemaVersion": 2,
+ "mediaType": "application/vnd.oci.image.manifest.v1+json",
+ "config": {
+  "mediaType": "application/vnd.oci.image.config.v1+json",
+  "digest": "sha256:14adcab6136edd6b45cc525da733f07b4da602edc3c4527b1de4f44a6657e9de",
+  "size": 293
+ },
+ "layers": [
+  {
+   "mediaType": "application/vnd.oci.image.layer.v1.tar+zstd",
+   "digest": "sha256:ed1871383d3281f56cfaa1cc55ac3d2753cca2d8294d6097091e32b79f687885",
+   "size": 1314,
+   "annotations": {
+    "io.github.containers.zstd-chunked.manifest-checksum": "sha256:7b6893ca834022988df978e68a848f82e93cb06248e192f41ea05ad627d3bf95",
+    "io.github.containers.zstd-chunked.manifest-position": "366:438:1574:1",
+    "io.github.containers.zstd-chunked.tarsplit-checksum": "sha256:efc7971dbb2156c892b299c75fa11363837dae09c651e2f2196e3c93c726e351",
+    "io.github.containers.zstd-chunked.tarsplit-position": "812:430:6942"
+   }
+  },
+  {
+   "mediaType": "application/vnd.oci.image.layer.v1.tar+zstd",
+   "digest": "sha256:f886df185b82896a7b52e88c688ff09787ba2983d564744601bcd4254fb5832b",
+   "size": 4335,
+   "annotations": {
+    "io.github.containers.zstd-chunked.manifest-checksum": "sha256:6fd5cc0f3611fa64c7f0b52cb898d320990ad363b8e83a5f0701fe3e89bdaa3c",
+    "io.github.containers.zstd-chunked.manifest-position": "2477:637:4243:1",
+    "io.github.containers.zstd-chunked.tarsplit-checksum": "sha256:7ba7aee7946b90986d72eec9f3c926bc82606e8af53b231e6b7d96b00f15551a",
+    "io.github.containers.zstd-chunked.tarsplit-position": "3122:1141:17683"
+   }
+  },
+  {
+   "mediaType": "application/vnd.oci.image.layer.v1.tar+zstd",
+   "digest": "sha256:22498f7698e0f8e8fcb568e39a1650b4e91a62aaf5daba0090be59153f4aae89",
+   "size": 2438,
+   "annotations": {
+    "io.github.containers.zstd-chunked.manifest-checksum": "sha256:f7289fb0e1496ca0ffb448ef88a97f64796e0504034b0f695456e7ee9e1e8611",
+    "io.github.containers.zstd-chunked.manifest-position": "1047:487:2330:1",
+    "io.github.containers.zstd-chunked.tarsplit-checksum": "sha256:b9fdcb6129ad34a822733a6c481e90e8cbb328ba5798649bd40bb568b56fdea0",
+    "io.github.containers.zstd-chunked.tarsplit-position": "1542:824:12011"
+   }
+  }
+ ]
+}

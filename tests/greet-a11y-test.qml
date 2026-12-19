@@ -532,16 +532,17 @@ Item {
         // The key is PRESSED (Qt.Key_PowerOff, what XF86PowerOff maps to) from
         // the field that has focus, so these go through the surface's own key
         // handling and not through a call into the context.
-        function openFromPassword() {
+        function openFrom(field) {
             stubCtx.powerKeyHeld  = true
             stubCtx.powerMenuOpen = false
             stubCtx.powerActions  = []
-            surface.lastTypedAt   = 0     // nothing typed recently, unless a test types
-            var pw = fixture.named("greetPasswordField")
-            verify(pw !== null, "no item named greetPasswordField")
-            pw.forceActiveFocus()
+            surface.typedRecently = false  // nothing typed recently, unless a test types
+            var f = fixture.named(field)
+            verify(f !== null, "no item named " + field)
+            f.forceActiveFocus()
             keyClick(Qt.Key_PowerOff)
         }
+        function openFromPassword() { tc.openFrom("greetPasswordField") }
         // Past the guard a fresh open sets on Enter and Space (GreetSurface
         // powerGuardMs), read from the shipped surface rather than repeated here.
         function waitArmed() { wait(surface.powerGuardMs + 150) }
@@ -575,8 +576,9 @@ Item {
             keyClick(Qt.Key_Escape)
         }
 
-        // Focus goes back where the surface puts it on arrival: the password
-        // field for a known user, the username field when there is none.
+        // Escape puts focus where the surface puts it on arrival: the password
+        // field for a known user, even when the menu was opened from the
+        // username field, and the username field when there is none.
         function test_052_escape_closes_and_gives_focus_back() {
             stubCtx.username = "rime"
             tc.openFromPassword()
@@ -586,6 +588,11 @@ Item {
             compare(fixture.focusedName(), "greetPasswordField",
                     "focus did not come back to the password field")
             compare(stubCtx.powerActions.length, 0, "Escape did something to the machine")
+
+            tc.openFrom("greetUsernameField")
+            keyClick(Qt.Key_Escape)
+            compare(fixture.focusedName(), "greetPasswordField",
+                    "Escape put focus back in the username field of a known user")
 
             stubCtx.username = ""
             tc.openFromPassword()
@@ -761,6 +768,137 @@ Item {
             tryCompare(stubCtx, "powerSurfaces", 1, 2000, "the second surface did not unregister when it went away")
             keyClick(Qt.Key_Escape)
             stubCtx.powerMenuOpen = false
+        }
+
+        // Someone halfway through typing their USERNAME brushes the power key
+        // and types on: the letter that lands on the menu closes it and is
+        // swallowed (the menu going away is the sign), and the rest of the name
+        // goes into the username field, not hidden into the password field.
+        function test_062_typing_a_username_on_through_the_menu() {
+            stubCtx.username = ""
+            var un = fixture.named("greetUsernameField")
+            var pw = fixture.named("greetPasswordField")
+            verify(un !== null && pw !== null, "the login fields")
+            un.forceActiveFocus()
+            un.text = ""
+            pw.text = ""
+            keyClick("a"); keyClick("n")
+            compare(un.text, "an", "the fixture did not type into the username field")
+            stubCtx.powerMenuOpen = false
+            stubCtx.powerActions  = []
+            keyClick(Qt.Key_PowerOff)
+            verify(stubCtx.powerMenuOpen, "the power key did not open the menu")
+            // A capital: Shift goes down on its own first, and is not a
+            // navigation key.
+            keyPress(Qt.Key_Shift)
+            keyClick(Qt.Key_D, Qt.ShiftModifier)
+            keyRelease(Qt.Key_Shift)
+            verify(!stubCtx.powerMenuOpen, "a letter typed into the open menu did not close it")
+            compare(fixture.focusedName(), "greetUsernameField",
+                    "focus did not go back to the username field it was typed in")
+            keyClick("r"); keyClick("e")
+            compare(un.text, "anre", "the rest of the name did not reach the username field")
+            compare(pw.text, "", "the rest of the name was typed into the hidden password field")
+            compare(stubCtx.powerActions.length, 0, "typing did something to the machine")
+            un.text = ""
+        }
+
+        // The username typed, then the power key brushed, then what is typed
+        // next: returns the fields as they stand. Starts from an empty, unedited
+        // surface, as on arrival with no remembered user.
+        function typeUsernameThenPower(name) {
+            var un = fixture.named("greetUsernameField")
+            var pw = fixture.named("greetPasswordField")
+            verify(un !== null && pw !== null, "the login fields")
+            stubCtx.username = ""
+            un.forceActiveFocus()
+            un.text = ""
+            pw.text = ""
+            surface.usernameEdited = false
+            surface.initialFocusApplied = false
+            for (var i = 0; i < name.length; i++) keyClick(name[i])
+            compare(un.text, name, "the fixture did not type into the username field")
+            stubCtx.powerKeyHeld  = true
+            stubCtx.powerMenuOpen = false
+            stubCtx.powerActions  = []
+            keyClick(Qt.Key_PowerOff)
+            verify(stubCtx.powerMenuOpen, "the power key did not open the menu")
+            return { un: un, pw: pw }
+        }
+
+        // Enter after the username means "go to the password field". It lands
+        // on the menu's Cancel and closes the menu; the password typed next
+        // must go to the hidden password field, never the visible username one.
+        function test_064_enter_then_the_password_stays_hidden() {
+            var f = tc.typeUsernameThenPower("an")
+            keyClick(Qt.Key_Return)
+            verify(!stubCtx.powerMenuOpen, "Enter on Cancel did not close the menu")
+            keyClick("p"); keyClick("w")
+            compare(f.un.text, "an", "the password was typed in clear into the username field")
+            compare(f.pw.text, "pw", "the password did not reach the password field")
+            compare(fixture.focusedName(), "greetPasswordField")
+            compare(stubCtx.powerActions.length, 0, "typing did something to the machine")
+            f.un.text = ""; f.pw.text = ""
+        }
+
+        // Tab after the username means the same. It moves the menu to Suspend;
+        // the first letter of the password closes the menu and is swallowed,
+        // and the rest must go to the hidden password field.
+        function test_065_tab_then_the_password_stays_hidden() {
+            var f = tc.typeUsernameThenPower("an")
+            keyClick(Qt.Key_Tab)
+            compare(fixture.focusedName(), "greetPowerSuspend", "Tab from Cancel")
+            keyClick("x")
+            verify(!stubCtx.powerMenuOpen, "a letter after Tab did not close the menu")
+            keyClick("p"); keyClick("w")
+            compare(f.un.text, "an", "the password was typed in clear into the username field")
+            compare(f.pw.text, "pw", "the password did not reach the password field")
+            compare(stubCtx.powerActions.length, 0, "typing did something to the machine")
+            f.un.text = ""; f.pw.text = ""
+        }
+
+        // The remembered user arrives while the menu is open: with no menu the
+        // surface would have jumped to the password field, so closing it does,
+        // even on a letter typed first.
+        function test_066_a_name_arriving_under_the_menu_still_goes_to_the_password() {
+            var un = fixture.named("greetUsernameField")
+            var pw = fixture.named("greetPasswordField")
+            stubCtx.username = ""
+            un.text = ""
+            pw.text = ""
+            surface.usernameEdited = false
+            surface.initialFocusApplied = false
+            tc.openFrom("greetUsernameField")
+            verify(stubCtx.powerMenuOpen, "the power key did not open the menu")
+            stubCtx.username = "rime"
+            compare(un.text, "rime", "the remembered user did not reach the username field")
+            keyClick("x")
+            verify(!stubCtx.powerMenuOpen, "a letter did not close the menu")
+            keyClick("p"); keyClick("w")
+            compare(un.text, "rime", "typing went into the username field that shows the remembered user")
+            compare(pw.text, "pw", "typing did not reach the password field")
+            un.text = ""; pw.text = ""
+        }
+
+        // A held Enter or Space repeats; the repeats are not a choice. Qt Quick
+        // Test cannot set a key event's repeat flag, so the button's own key
+        // function is called with it; Keys.onPressed passes event.isAutoRepeat.
+        SignalSpy { id: suspendKeyChosen; signalName: "keyChosen" }
+        function test_063_held_enter_is_not_a_choice() {
+            var su = fixture.named("greetPowerSuspend")
+            verify(su !== null, "no item named greetPowerSuspend")
+            suspendKeyChosen.target = su
+            var keys = [Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space]
+            for (var i = 0; i < keys.length; i++) {
+                suspendKeyChosen.clear()
+                verify(su.chooseKey(keys[i], true), "a repeated choice key was passed on")
+                compare(suspendKeyChosen.count, 0, "a repeated key " + keys[i] + " chose Suspend")
+                verify(su.chooseKey(keys[i], false))
+                compare(suspendKeyChosen.count, 1, "a pressed key " + keys[i] + " did not choose Suspend")
+            }
+            suspendKeyChosen.clear()
+            verify(!su.chooseKey(Qt.Key_A, false), "a letter was taken as a choice key")
+            compare(suspendKeyChosen.count, 0)
         }
 
         // The rules GreetContext applies, from the shipped power.js.

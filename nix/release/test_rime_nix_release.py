@@ -5,9 +5,11 @@ deliberately broken copies and require it to fail). RIME_NEXT_RELEASE_ID points 
 """
 
 import base64
+import contextlib
 import copy
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -1008,7 +1010,8 @@ def delta_case(d, payload=b"delta-bytes" * 3, full=100):
 
 
 class Deltas(unittest.TestCase):
-    def deltas_on_a_host_without_the_release(self, d, corrupt=False, upstream_new=False):
+    def deltas_on_a_host_without_the_release(self, d, corrupt=False, upstream_new=False, base_in_store=True,
+                                              cache=None):
         """`rime-nix-release deltas` as the assemble job runs it: the release's Rime-built paths are in the merged stage
         and NOT in this host's store; the previous release's paths (the bases) are. Real NARs, real zstd."""
         import types
@@ -1040,16 +1043,29 @@ class Deltas(unittest.TestCase):
         json.dump(prev, open(os.path.join(d, "prev.json"), "w"))
         dumped = []
 
-        def dump(path, dest, nar_hash, nar_size):  # this host's store: the bases only
+        def dump(path, dest, nar_hash, nar_size):  # this host's store: the bases only (or nothing)
             dumped.append(path)
-            if path != old_shell:
+            if path != old_shell or not base_in_store:
                 raise r.Refused(f"nix-store --dump {path}: path is not valid")
             open(dest, "wb").write(old)
 
+        caches, server = [], None
+        if cache:  # a binary cache serving the base (cache(dir, path, nar bytes) writes it), over HTTP on loopback
+            import functools
+            import http.server
+            import threading
+            root = os.path.join(d, "bincache")
+            cache(root, old_shell, old)
+            handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=root)
+            handler.func.log_message = lambda *a: None
+            server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            caches = [f"http://127.0.0.1:{server.server_address[1]}"]
+
         import contextlib
         import io
-        saved = (r.dump_checked, r.realise_bases, r.download_sizes)
-        r.dump_checked, r.realise_bases = dump, (lambda want, subs, keys: {old_shell} & set(want))
+        saved = (r.dump_checked, r.download_sizes)
+        r.dump_checked = dump
         if upstream_new:  # its download size from the upstream cache
             r.download_sizes = lambda staged, split, upstream: {n["shell"]: 150000}
         stdout, err = io.StringIO(), None
@@ -1057,11 +1073,14 @@ class Deltas(unittest.TestCase):
             with contextlib.redirect_stdout(stdout):
                 r.cmd_deltas(types.SimpleNamespace(
                     artifact=art, previous_manifest=os.path.join(d, "prev.json"), level=19,
-                    max_ratio=r.DELTA_MAX_RATIO, upstream=None, substituter=[], trusted_key=[], tmp=d, jobs=2))
+                    max_ratio=r.DELTA_MAX_RATIO, upstream=None, substituter=caches, trusted_key=[], tmp=d, jobs=2))
         except r.Refused as e:
             err = e
         finally:
-            r.dump_checked, r.realise_bases, r.download_sizes = saved
+            r.dump_checked, r.download_sizes = saved
+            if server:
+                server.shutdown()
+                server.server_close()
         self.last = (stdout.getvalue(), err)
         return json.load(open(os.path.join(art, "deltas.json"))), dumped, n, old_shell
 
@@ -1072,6 +1091,43 @@ class Deltas(unittest.TestCase):
             self.assertLess(table["files"][0]["file_size"], 2000)
             self.assertNotIn(n["shell"], dumped, "the new path was asked of a store that does not hold it")
             self.assertEqual(self.last, ("", None), "a clean run warns or fails")
+
+    @staticmethod
+    def serve(compression, nar_bytes=None):
+        """A binary cache directory holding one path's narinfo and NAR (relative URL), as cache.rimeos.com or
+        cache.nixos.org serve them; nar_bytes replaces the NAR's contents (a cache serving other bytes)."""
+        def write(root, path, nar):
+            os.makedirs(os.path.join(root, "nar"), exist_ok=True)
+            body = nar if nar_bytes is None else nar_bytes
+            name = f"nar/{os.path.basename(path)[:32]}.nar" + {"zstd": ".zst", "xz": ".xz", "none": ""}[compression]
+            tool = {"zstd": ["zstd", "-q", "-c"], "xz": ["xz", "-q", "-c"]}.get(compression)
+            data = subprocess.run(tool, input=body, stdout=subprocess.PIPE, check=True).stdout if tool else body
+            open(os.path.join(root, name), "wb").write(data)
+            open(os.path.join(root, os.path.basename(path)[:32] + ".narinfo"), "w").write(
+                f"StorePath: {path}\nURL: {name}\nCompression: {compression}\nNarSize: {len(nar)}\n")
+        return write
+
+    def test_a_base_this_host_lacks_is_fetched_from_the_cache(self):
+        """The assemble job's store holds no base (realising them never worked there: 615 of 621 no-base in run
+        49666778804). The base NAR comes from the cache, zstd or xz, and the delta is made against it."""
+        for comp in ("zstd", "xz", "none"):
+            with self.subTest(comp), tempfile.TemporaryDirectory() as d:
+                table, _, n, old_shell = self.deltas_on_a_host_without_the_release(
+                    d, base_in_store=False, cache=self.serve(comp))
+                self.assertEqual([(e["path"], e["base"]) for e in table["files"]], [(n["shell"], old_shell)])
+                self.assertLess(table["files"][0]["file_size"], 2000)
+
+    def test_a_cache_serving_other_bytes_gives_no_base(self):
+        with tempfile.TemporaryDirectory() as d:
+            table, _, n, _ = self.deltas_on_a_host_without_the_release(
+                d, base_in_store=False, cache=self.serve("zstd", nar_bytes=b"not the base"))
+            self.assertEqual(table["files"], [])
+            self.assertEqual([(s["path"], s["reason"]) for s in table["skipped"]], [(n["shell"], "no-base")])
+
+    def test_without_the_base_anywhere_there_is_no_delta(self):
+        with tempfile.TemporaryDirectory() as d:
+            table, _, n, _ = self.deltas_on_a_host_without_the_release(d, base_in_store=False)
+            self.assertEqual([(s["path"], s["reason"]) for s in table["skipped"]], [(n["shell"], "no-base")])
 
     def test_a_staged_nar_that_does_not_check_fails_the_step(self):
         # the merged stage is broken: publish would refuse it, so assemble stops here, with the table written
@@ -1184,9 +1240,21 @@ class Deltas(unittest.TestCase):
             self.assertEqual(len(m["delta"]["files"]), 1)
             self.assertEqual(r.validate(m), [])
 
+    def test_deltas_made_against_an_older_release_are_bound_one_by_one(self):
+        """An older run published while this one assembled: edge now offers a newer release than the one the deltas
+        were made against. Each delta whose base that release still holds (same path, NAR hash and size) is kept;
+        one whose base it rebuilt is dropped. Before, every delta was dropped."""
+        with tempfile.TemporaryDirectory() as d:
+            clo, plan, sizes, prev, entry, n = delta_case(d)
+            newer = dict(prev, release="2026.11.05")
+            self.assertEqual([e["path"] for e in r.bind_deltas(d, clo, newer, sizes)], [n["shell"]])
+            rebuilt = dict(newer, paths=[dict(e, nar_hash=nh("rebuilt")) if e["path"] == entry["base"] else e
+                                         for e in newer["paths"]])
+            self.assertEqual(r.bind_deltas(d, clo, rebuilt, sizes), [])
+            self.assertEqual(r.bind_deltas(d, clo, None, sizes), [])
+
     def test_bind_drops_what_does_not_match(self):
         cases = {
-            "made against another release": lambda prev, e, d, sizes: prev.update(release="2026.10.31"),
             "base differs": lambda prev, e, d, sizes: e.update(base_nar_hash=nh("other")),
             "base not in the previous release": lambda prev, e, d, sizes: e.update(base=sp(21, "rime-shell")),
             "file differs": lambda prev, e, d, sizes: open(os.path.join(d, "deltas", e["name"]), "ab").write(b"x"),
@@ -1732,9 +1800,9 @@ class Matrix(unittest.TestCase):
         self.assertIn(pub, verify[0])
 
 
-class PublishResume(unittest.TestCase):
-    """A re-run of a publish that stopped after pushing the manifest tag: it never reports a manifest that does not
-    verify as released, and offers one that does only when it carries every variant of the plan."""
+class RegistryFake(unittest.TestCase):
+    """A registry, cosign and pack faked in memory, with a two-variant plan: the base of PublishResume and
+    NothingToRelease (no tests of its own)."""
 
     TAG = f"nix-{SHA_A}-{SHA_B}"
 
@@ -1745,6 +1813,7 @@ class PublishResume(unittest.TestCase):
                                   "plain-gaming": {"toplevel": self.top_b, "publishable": True}}, "catalogue": []}
         self.objects = {}   # ref -> (digest, bytes)
         self.signed = set()  # digests with a signature
+        self.notes = {}     # digest -> the OCI object's annotations
         self.pushed = []
         test = self
 
@@ -1767,13 +1836,14 @@ class PublishResume(unittest.TestCase):
             o = test.objects.get(ref) or next((v for v in test.objects.values() if v[0] == ref), None)
             if o is None or o[0] not in test.signed:
                 raise r.Refused(f"cosign: no signature for {ref}")
-            return o[0], o[1], "signer", None
+            return o[0], o[1], "signer", test.notes.get(o[0], {})
 
         self.packed = {}
 
         def pack(payload, media, out, annotations):
             d = "sha256:" + hashlib.sha256(payload).hexdigest()
             self.packed[out] = (d, payload)
+            self.notes[d] = dict(annotations)
             return d
         self.saved = (r.Registry, r.verify_object, r.pack)
         r.Registry, r.verify_object, r.pack = Reg, verify_object, pack
@@ -1788,10 +1858,12 @@ class PublishResume(unittest.TestCase):
         r.Registry, r.verify_object, r.pack = self.saved
         self.tmp.cleanup()
 
-    def put(self, ref, obj, signed=True):
+    def put(self, ref, obj, signed=True, notes=None):
         data = r.canonical(obj)
         d = "sha256:" + hashlib.sha256(data).hexdigest()
         self.objects[ref] = (d, data)
+        if notes is not None:
+            self.notes[d] = notes
         if signed:
             self.signed.add(d)
         return d
@@ -1809,6 +1881,14 @@ class PublishResume(unittest.TestCase):
 
     def state(self):
         return json.load(open(os.path.join(self.a.out, "published.json")))
+
+
+
+class PublishResume(RegistryFake):
+    """A re-run of a publish that stopped after pushing the manifest tag: it never reports a manifest that does not
+    verify as released, and offers one that does only when it carries every variant of the plan."""
+
+    TAG = f"nix-{SHA_A}-{SHA_B}"
 
     def test_a_manifest_pushed_but_never_signed_is_refused(self):
         older = self.put("sha-old", self.manifest("2026.12.13", ["plain", "plain-gaming"]))
@@ -1853,6 +1933,86 @@ class PublishResume(unittest.TestCase):
         with self.assertRaisesRegex(r.Refused, "variant plain-gaming: the plan's toplevel"):
             r.cmd_publish(self.a)
         self.assertEqual(self.pushed, [])
+
+    def moved_mid_publish(self, move):
+        """cmd_publish with `move` run right after publish's first read of the channel document: another writer
+        (a newer run's publish, a promote, a refresh) changes it while this run fills the cache."""
+        orig, calls = r.live_channels, []
+
+        def live(reg, a, signers):
+            got = orig(reg, a, signers)
+            if not calls:
+                calls.append(1)
+                move()
+            return got
+        r.live_channels = live
+        try:
+            return r.cmd_publish(self.a)
+        finally:
+            r.live_channels = orig
+
+    def test_an_older_run_never_offers_after_a_newer_one_moved_the_channel(self):
+        """The ordering guard: this run read edge = 2026.12.13 when it started; a newer run published 2026.12.15 on
+        edge meanwhile. Offering this run's 2026.12.14 now would move edge back: refused, nothing pushed."""
+        older = self.put("sha-old", self.manifest("2026.12.13", ["plain", "plain-gaming"]))
+        self.channels(older, "2026.12.13")
+        self.put(self.TAG, self.manifest("2026.12.14", ["plain", "plain-gaming"]))
+        newer = {}
+
+        def newer_run_publishes():
+            newer["digest"] = self.put("sha-newer", self.manifest("2026.12.15", ["plain", "plain-gaming"]))
+            newer["doc"] = self.channels(newer["digest"], "2026.12.15")
+        with self.assertRaisesRegex(r.Refused, r"edge offered 2026\.12\.13 .* and offers 2026\.12\.15 .* now"):
+            self.moved_mid_publish(newer_run_publishes)
+        self.assertEqual(self.pushed, [])
+        self.assertEqual(self.objects[r.CHANNELS_TAG][0], newer["doc"])
+
+    def test_an_offer_does_not_lift_a_halt_set_while_it_published(self):
+        """A promote halted edge (same release) while this run published: offering now would write halt: false."""
+        older = self.put("sha-old", self.manifest("2026.12.13", ["plain", "plain-gaming"]))
+        self.channels(older, "2026.12.13")
+        self.put(self.TAG, self.manifest("2026.12.14", ["plain", "plain-gaming"]))
+
+        def halt_edge():
+            cur = json.loads(self.objects[r.CHANNELS_TAG][1])
+            self.put(r.CHANNELS_TAG, r.next_channels(cur, self.a.repo, time.time(), set_entry={
+                "channel": "edge", "digest": older, "release": "2026.12.13", "halt": True, "reason": "broken"}))
+        with self.assertRaisesRegex(r.Refused, "halted"):
+            self.moved_mid_publish(halt_edge)
+        self.assertEqual(self.pushed, [])
+
+    def test_an_offer_is_refused_over_an_older_live_document(self):
+        """The live document went BACK to an older serial (an old signed document pushed again) with edge unchanged:
+        writing serial + 1 of it would reuse a serial clients already saw. Refused, nothing pushed."""
+        older = self.put("sha-old", self.manifest("2026.12.13", ["plain", "plain-gaming"]))
+        self.channels(older, "2026.12.13")
+        self.put(self.TAG, self.manifest("2026.12.14", ["plain", "plain-gaming"]))
+        start = json.loads(self.objects[r.CHANNELS_TAG][1])
+
+        def replay():
+            self.put(r.CHANNELS_TAG, dict(start, serial=start["serial"] - 1))
+        with self.assertRaisesRegex(r.Refused, "older than serial"):
+            self.moved_mid_publish(replay)
+        self.assertEqual(self.pushed, [])
+
+    def test_an_offer_carries_forward_what_another_writer_changed_on_another_channel(self):
+        """A promote of beta while this run published: the new document is the LIVE one's serial + 1 and keeps
+        beta; edge, which nobody moved, gets this release."""
+        older = self.put("sha-old", self.manifest("2026.12.13", ["plain", "plain-gaming"]))
+        self.channels(older, "2026.12.13")
+        d = self.put(self.TAG, self.manifest("2026.12.14", ["plain", "plain-gaming"]))
+        live = {}
+
+        def promote_beta():
+            cur = json.loads(self.objects[r.CHANNELS_TAG][1])
+            doc = r.next_channels(cur, self.a.repo, time.time(), set_entry={
+                "channel": "beta", "digest": older, "release": "2026.12.13"})
+            live["serial"] = doc["serial"]
+            self.put(r.CHANNELS_TAG, doc)
+        self.assertEqual(self.moved_mid_publish(promote_beta), 0)
+        doc = json.loads(self.objects[r.CHANNELS_TAG][1])
+        self.assertEqual(doc["serial"], live["serial"] + 1)
+        self.assertEqual(sorted((e["channel"], e["digest"]) for e in doc["channels"]), [("beta", older), ("edge", d)])
 
     def test_a_halted_channel_is_not_lifted_by_a_re_run(self):
         older = self.put("sha-old", self.manifest("2026.12.13", ["plain", "plain-gaming"]))
@@ -1945,6 +2105,444 @@ class PublishResume(unittest.TestCase):
         self.assertEqual(self.released(reg_error=ValueError("bad json")), "released=false\n")
 
 
+class NothingToRelease(RegistryFake):
+    """`unchanged`: a merge that changes no variant's toplevel (docs, tests, a file no closure reads) publishes no
+    release. True ONLY when what edge offers, verified, has every toplevel, component and catalogue entry this plan
+    would publish; anything else, an unreadable registry included, releases."""
+
+    def setUp(self):
+        super().setUp()
+        self.app = sp(5, "rime-app-1.0")
+        self.lib = sp(6, "glibc-2.40")
+        self.plan["variants"]["plain"]["components"] = {"libraries": [self.lib], "shell": [sp(9, "not-in-closure")]}
+        self.plan["catalogue"] = [{"name": "app", "version": "1.0", "out": self.app}]
+        self.write_plan()
+        # what publish is told in the workflow, and what `unchanged` is told the same way
+        self.a = argparse_ns(self.a, cache_url_hint="https://cache.rimeos.com", cache_pubkey=[KEY],
+                             upstream="https://cache.nixos.org", upstream_key=["cache.nixos.org-1:" + "A" * 43 + "="],
+                             payload_tools=sp(30, "rime-bridge-payload"), force=False)
+        self.cache = r.cache_block(self.a.cache_url_hint, self.a.cache_pubkey,
+                                   {"url_hint": self.a.upstream, "keys": self.a.upstream_key})
+        self.inputs = r.release_inputs(r.this_tool(), self.a.payload_tools)
+
+    def write_plan(self):
+        with open(self.a.plan, "w") as f:
+            json.dump(self.plan, f)
+
+    def published(self, release="2026.12.14", top_b=None, cache=None, inputs=None, schema=1):
+        paths = sorted([self.top_a, top_b or self.top_b, self.app, self.lib])
+        ix = {p: i for i, p in enumerate(paths)}
+        m = {"schema": schema, "release": release, "source": {"rime_os": SHA_A, "rime_shell": SHA_B, "nixpkgs": SHA_N},
+             "cache": cache or self.cache,
+             "paths": [{"path": p, "references": [ix[self.lib]] if p == self.top_a else []} for p in paths],
+             "variants": {"plain": {"toplevel": ix[self.top_a], "components": {"libraries": [ix[self.lib]]}},
+                          "plain-gaming": {"toplevel": ix[top_b or self.top_b], "components": {}}},
+             "catalogue": [{"name": "app", "version": "1.0", "out": ix[self.app], "class": 2}]}
+        notes = {} if inputs is False else {r.INPUTS_ANNOTATION: inputs or self.inputs}
+        self.channels(self.put("sha-edge", m, notes=notes), release)
+        return m
+
+    def unchanged(self, reg_error=None, runs=()):
+        out = os.path.join(self.tmp.name, "gh-output-unchanged")
+        if os.path.exists(out):
+            os.remove(out)
+        runs_file = os.path.join(self.tmp.name, "runs.json")
+        with open(runs_file, "w") as f:
+            json.dump([{"id": 500, "status": "in_progress"}] + list(runs), f)  # this run itself is in flight
+        a = argparse_ns(self.a, out=out, runs=runs_file, run_id="500")
+        saved = r.Registry.tag_state
+        if reg_error:
+            def boom(*_):
+                raise reg_error
+            r.Registry.tag_state = boom
+        try:
+            self.assertEqual(r.cmd_unchanged(a), 0)
+        finally:
+            r.Registry.tag_state = saved
+        return open(out).read()
+
+    def test_nothing_to_release_when_every_toplevel_is_published(self):
+        self.published()
+        self.assertEqual(self.unchanged(), "unchanged=true\n")
+        self.assertEqual(self.pushed, [])
+
+    def test_a_moved_toplevel_is_a_release(self):
+        self.published(top_b=sp(7, "nixos-system-rime-plain-gaming"))
+        self.assertEqual(self.unchanged(), "unchanged=false\n")
+
+    def test_a_new_variant_is_a_release(self):
+        self.published()
+        self.plan["variants"]["plain-kde"] = {"toplevel": sp(8, "nixos-system-rime-plain-kde"), "publishable": True}
+        self.write_plan()
+        self.assertEqual(self.unchanged(), "unchanged=false\n")
+
+    def test_a_catalogue_change_is_a_release(self):
+        self.published()
+        self.plan["catalogue"][0]["version"] = "1.1"
+        self.write_plan()
+        self.assertEqual(self.unchanged(), "unchanged=false\n")
+
+    def test_a_component_change_is_a_release(self):
+        self.published()
+        self.plan["variants"]["plain"]["components"] = {"systemd": [self.lib]}
+        self.write_plan()
+        self.assertEqual(self.unchanged(), "unchanged=false\n")
+
+    def test_an_older_run_in_flight_is_a_release(self):
+        """A revert merged while the change it reverts is still building: the older run can publish the change after
+        this one, so this run releases (a newer run, or a finished older one, does not count)."""
+        self.published()
+        self.assertEqual(self.unchanged(runs=[{"id": 499, "status": "queued"}]), "unchanged=false\n")
+        self.assertEqual(self.unchanged(runs=[{"id": 499, "status": "completed"}, {"id": 501, "status": "queued"}]),
+                         "unchanged=true\n")
+
+    def test_runs_that_cannot_be_read_are_a_release(self):
+        self.published()
+        runs_file = os.path.join(self.tmp.name, "runs.json")
+        for bad in ({"message": "Bad credentials"}, None):
+            out = os.path.join(self.tmp.name, f"out-{bad is None}")
+            with open(runs_file, "w") as f:
+                json.dump(bad, f)
+            r.cmd_unchanged(argparse_ns(self.a, out=out, runs=runs_file, run_id="500"))
+            self.assertEqual(open(out).read(), "unchanged=false\n")
+        out = os.path.join(self.tmp.name, "out-missing")
+        r.cmd_unchanged(argparse_ns(self.a, out=out, runs=os.path.join(self.tmp.name, "absent.json"), run_id="500"))
+        self.assertEqual(open(out).read(), "unchanged=false\n")
+
+    def test_no_release_yet_is_a_release(self):
+        self.assertEqual(self.unchanged(), "unchanged=false\n")
+
+    def test_a_new_cache_url_or_key_is_a_release(self):
+        """The cache block clients substitute from is not in any closure: a new CACHE_URL or key must reach them."""
+        self.published(cache=r.cache_block("https://cache.example", self.a.cache_pubkey,
+                                           {"url_hint": self.a.upstream, "keys": self.a.upstream_key}))
+        self.assertEqual(self.unchanged(), "unchanged=false\n")
+        self.published(cache=r.cache_block(self.a.cache_url_hint, ["rime-cache-2:" + "B" * 43 + "="],
+                                           {"url_hint": self.a.upstream, "keys": self.a.upstream_key}))
+        self.assertEqual(self.unchanged(), "unchanged=false\n")
+        self.published(schema=2)
+        self.assertEqual(self.unchanged(), "unchanged=false\n")
+
+    def test_a_new_release_tool_or_payload_tool_is_a_release(self):
+        """The release tool (the manifest it writes) and the bridge payload's tools (nix/pkgs/rime-bridge/payload.nix)
+        are not in any closure either; a release that does not record them (every one before this) is a release."""
+        self.published(inputs=r.release_inputs("/nix/store/" + "x" * 32 + "-rime-nix-release", self.a.payload_tools))
+        self.assertEqual(self.unchanged(), "unchanged=false\n")
+        self.published(inputs=r.release_inputs(r.this_tool(), sp(31, "rime-bridge-payload")))
+        self.assertEqual(self.unchanged(), "unchanged=false\n")
+        self.published(inputs=False)
+        self.assertEqual(self.unchanged(), "unchanged=false\n")
+        self.published()
+        self.assertEqual(self.unchanged(), "unchanged=true\n")
+
+    def test_force_releases_and_says_so(self):
+        self.published()
+        self.a = argparse_ns(self.a, force=True)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(self.unchanged(), "unchanged=false\n")
+        self.assertIn("forced by the dispatch input force", err.getvalue())
+        self.assertIn("nothing to release", err.getvalue())
+
+    def test_publish_records_what_unchanged_compares(self):
+        """The annotation publish writes is the one `unchanged` computes from the same tool and payload tools."""
+        self.assertEqual(r.release_inputs(r.this_tool(), self.a.payload_tools), self.inputs)
+        self.assertNotEqual(r.release_inputs(r.this_tool(), None), self.inputs)
+
+    def test_an_unverified_or_unreadable_channel_is_a_release(self):
+        m = self.published()
+        d = self.put("sha-unsigned", dict(m, release="2026.12.15"), signed=False)
+        self.channels(d, "2026.12.14")
+        self.assertEqual(self.unchanged(), "unchanged=false\n")
+        self.published()
+        self.assertEqual(self.unchanged(reg_error=r.Refused("cannot read")), "unchanged=false\n")
+        self.assertEqual(self.unchanged(reg_error=KeyError("channels")), "unchanged=false\n")
+
+
+class PublishThenUnchanged(RegistryFake):
+    """Round trip: what publish writes (the manifest's cache block, and the annotation recording the release tool and
+    the payload tools) is what `unchanged` reads back, so an unchanged commit after a release finds nothing to release,
+    and a new payload tool does not."""
+
+    def test_a_published_release_is_unchanged_until_its_tools_change(self):
+        base, leg_a, leg_b, plan, n = matrix_case()
+        clo = {"schema": 1, "variants": {**leg_a["variants"], **leg_b["variants"]}, "catalogue_outs": [],
+               "paths": {**leg_a["paths"], **leg_b["paths"]}}
+        art = write_artifact(self.tmp.name, "artifact", clo, set(clo["paths"]), [])
+        with open(self.a.plan, "w") as f:
+            json.dump(plan, f)
+        tools = sp(30, "rime-bridge-payload")
+        a = argparse_ns(self.a, allow_test_variants=False, artifact=art, cache_pubkey=[KEY], backend="s3",
+                        cache="s3://rime-test", secret_key_file=None, upstream=None, upstream_key=[], public=None,
+                        cache_url_hint="https://cache.rimeos.com", release="2026.12.18", next_release_id=None,
+                        today=None, bootc_release_id=None, bootc_revision=None, bootc_shell=None, issued=1,
+                        payload_tools=tools)
+        saved = (r.fill, r.check_public)
+        r.fill = lambda *x, **k: None
+        r.check_public = lambda clo, *x, **k: {p: 5 for p in clo["paths"]}
+        try:
+            self.assertEqual(r.cmd_publish(a), 0)
+        finally:
+            r.fill, r.check_public = saved
+        digest = self.objects[self.TAG][0]
+        self.assertEqual(self.notes[digest][r.INPUTS_ANNOTATION], r.release_inputs(r.this_tool(), tools))
+
+        def unchanged(**k):
+            out = os.path.join(self.tmp.name, "unchanged-out")
+            if os.path.exists(out):
+                os.remove(out)
+            runs = os.path.join(self.tmp.name, "runs.json")
+            json.dump([], open(runs, "w"))
+            r.cmd_unchanged(argparse_ns(a, out=out, runs=runs, run_id="500", force=False, **k))
+            return open(out).read()
+        self.assertEqual(unchanged(), "unchanged=true\n")
+        self.assertEqual(unchanged(payload_tools=sp(31, "rime-bridge-payload")), "unchanged=false\n")
+        self.assertEqual(unchanged(cache_url_hint="https://cache.example"), "unchanged=false\n")
+
+
+class CacheNarUrl(unittest.TestCase):
+    """A delta base's NAR is fetched from where its narinfo's URL: line says: relative under the cache
+    (cache.nixos.org), or absolute https (Rime's narinfos name their github.com release asset). Nothing else."""
+
+    def test_the_url_shapes(self):
+        base = "https://cache.nixos.org"
+        self.assertEqual(r.cache_nar_url(base, "nar/abc.nar.xz"), (base + "/nar/abc.nar.xz", None))
+        asset = "https://github.com/AndreNijman/rime-cache/releases/download/2026.12.16.6/abc.nar.zst"
+        self.assertEqual(r.cache_nar_url("https://cache.rimeos.com", asset), (asset, None))
+        for b, bad in [(base, u) for u in ("file:///etc/passwd", "http://169.254.169.254/latest", "ftp://x/nar",
+                                           "data:,x", "//evil/nar", "https:///nohost")] \
+                + [("https://example.org/cache", u) for u in ("/etc/passwd", "../outside/nar")]:
+            with self.subTest(bad):
+                url, why = r.cache_nar_url(b, bad)
+                self.assertIsNone(url)
+                self.assertTrue(why)
+
+    def test_a_nar_larger_than_its_signed_size_stops_there(self):
+        """A base's NAR is never written past the NarSize the signed manifest names: a zstd or xz stream that
+        decompresses to more (a bomb, or a narinfo for another path) stops at that size, the partial file is removed,
+        and the path has no base (no delta), instead of filling the runner's disk before the size check."""
+        bomb = bytes(16 << 20)
+        for comp, tool in (("zstd", ["zstd", "-q", "-c"]), ("xz", ["xz", "-q", "-c", "-0"]), ("none", None)):
+            with self.subTest(comp), tempfile.TemporaryDirectory() as t:
+                data = subprocess.run(tool, input=bomb, stdout=subprocess.PIPE, check=True).stdout if tool else bomb
+                text = f"StorePath: {sp(3, 'x')}\nURL: nar/x.nar\nCompression: {comp}\nNarSize: 3\n"
+                limits = []
+
+                def download(url, dest, limit=None):
+                    limits.append(limit)
+                    if limit is not None and len(data) > limit:
+                        raise r.Refused(f"{url}: more than the {limit} bytes expected")
+                    open(dest, "wb").write(data)
+                saved = (r.http_get, r.http_download)
+                r.http_get, r.http_download = (lambda url: text.encode()), download
+                dest = os.path.join(t, "nar")
+                try:
+                    with self.assertRaisesRegex(r.Refused, "more than the"):
+                        r.nar_from_cache(sp(3, "x"), dest, nh("x"), 1 << 20, ["https://cache.example"])
+                finally:
+                    r.http_get, r.http_download = saved
+                self.assertFalse(os.path.exists(dest))
+                self.assertEqual(limits, [1 << 20] if comp == "none" else [(1 << 20) + (1 << 14) + (1 << 20)])
+
+    def test_a_download_over_its_limit_is_refused_once(self):
+        """http_download with a limit stops reading at it and is not asked again."""
+        import urllib.request
+        seen = []
+
+        class Resp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def urlopen(req, timeout=None):
+            seen.append(req)
+            return Resp(bytes(3 << 20))
+        saved = urllib.request.urlopen
+        urllib.request.urlopen = urlopen
+        try:
+            with tempfile.TemporaryDirectory() as t:
+                with self.assertRaisesRegex(r.Refused, "more than the 1048576 bytes"):
+                    r.http_download("https://x/y", os.path.join(t, "f"), 1 << 20)
+                self.assertLessEqual(os.path.getsize(os.path.join(t, "f")), 1 << 20)
+                r.http_download("https://x/y", os.path.join(t, "g"), 3 << 20)
+                self.assertEqual(os.path.getsize(os.path.join(t, "g")), 3 << 20)
+        finally:
+            urllib.request.urlopen = saved
+        self.assertEqual(len(seen), 2)
+
+    def test_a_narinfo_pointing_at_a_local_file_is_not_followed(self):
+        nh32 = r.nar_hash_nix32(nh("x"))
+        text = f"StorePath: {sp(3, 'x')}\nURL: file:///etc/passwd\nCompression: none\nNarHash: {nh32}\nNarSize: 3\n"
+        saved = (r.http_get, r.http_download)
+        fetched = []
+        r.http_get = lambda url: text.encode()
+        r.http_download = lambda url, dest: fetched.append(url)
+        try:
+            with tempfile.TemporaryDirectory() as t, self.assertRaisesRegex(r.Refused, "neither relative"):
+                r.nar_from_cache(sp(3, "x"), os.path.join(t, "nar"), nh("x"), 3, ["https://cache.rimeos.com"])
+        finally:
+            r.http_get, r.http_download = saved
+        self.assertEqual(fetched, [])
+
+
+class Superseded(unittest.TestCase):
+    """`superseded`: a build job's group is cancel-in-progress, and whichever run's job enters it LAST cancels the
+    other's. So before entering any, a run stops when a newer run that builds this commit or one after it is in
+    flight. Decided by run ID (creation order) and commit ancestry, never by which job arrived first."""
+
+    def run_(self, rid, event="push", sha=SHA_A, status="in_progress", branch="main", title=None):
+        if title is None:
+            title = "nix-release verify" if event == "workflow_dispatch" else "nix-release release"
+        return {"id": rid, "event": event, "head_sha": sha, "status": status, "head_branch": branch,
+                "display_title": title}
+
+    def decide(self, runs, me=100, action="release", sha=SHA_A, branch="main", ahead=(SHA_B,), intent=False):
+        asked = []
+
+        def descends(head):
+            asked.append(head)
+            if isinstance(ahead, Exception):
+                raise ahead
+            return head in ahead
+        return r.superseding_run(runs, me, branch, action, sha, descends, intent=intent), asked
+
+    def test_the_older_run_stops_whichever_jobs_arrive_first(self):
+        """Two merges a minute apart: the older run (100) is superseded by the newer (101) whatever the order its
+        jobs reach their groups in; the newer is never superseded by the older."""
+        runs = [self.run_(100), self.run_(101, sha=SHA_B)]
+        self.assertEqual(self.decide(runs, me=100)[0], 101)
+        self.assertEqual(self.decide(runs, me=101, sha=SHA_B, ahead=())[0], None)
+
+    def test_schedule_and_push_either_way(self):
+        """The schedule's variants job runs one more step, so its jobs arrive later than a push's created after it."""
+        self.assertEqual(self.decide([self.run_(100, "schedule"), self.run_(101, "push", SHA_B)], me=100)[0], 101)
+        # a schedule created after a push builds main's head then: the same commit (no comparison asked) or later
+        got, asked = self.decide([self.run_(100, "push"), self.run_(101, "schedule", SHA_A)], me=100)
+        self.assertEqual((got, asked), (101, []))
+
+    def test_a_re_run_is_not_newer_than_itself(self):
+        """A re-run keeps its run ID: this run's own entry, or an older run re-run, never supersedes it."""
+        self.assertEqual(self.decide([self.run_(100), self.run_(99, sha=SHA_B)], me=100)[0], None)
+
+    def test_a_newer_run_of_an_older_or_diverged_commit_does_not_supersede(self):
+        self.assertEqual(self.decide([self.run_(101, sha=SHA_N)], ahead=())[0], None)
+
+    def test_only_unfinished_runs_of_this_branch_and_action_count(self):
+        self.assertEqual(self.decide([self.run_(101, sha=SHA_B, status="completed")])[0], None)
+        self.assertEqual(self.decide([self.run_(101, sha=SHA_B, branch="feat/x")])[0], None)
+        # a dispatch never supersedes a release, whatever its title: not even a plain release dispatch, which builds
+        # in the same groups (the owner chose to run it; the older run's commit is still released by this one)
+        for title in ("nix-release release", "nix-release verify", "nix-release promote"):
+            self.assertEqual(self.decide([self.run_(101, "workflow_dispatch", SHA_B, title=title)])[0], None)
+        # a verify is superseded by a newer dispatch on its branch, never by a push there (a dry run)
+        self.assertEqual(self.decide([self.run_(101, "workflow_dispatch", SHA_B, branch="feat/x")], action="verify",
+                                     branch="feat/x")[0], 101)
+        self.assertEqual(self.decide([self.run_(101, "push", SHA_B, branch="feat/x")], action="verify",
+                                     branch="feat/x")[0], None)
+        # the newest of several
+        self.assertEqual(self.decide([self.run_(101, sha=SHA_B), self.run_(103, sha=SHA_B), self.run_(102)])[0], 103)
+
+    def test_a_dispatch_with_force_or_rollback_is_never_superseded(self):
+        """The owner dispatched force (repair a broken publish) or rollback; a push or the schedule lands on that commit
+        or a later one before this run's variants job finishes. The newer run carries neither: it would find nothing
+        to release, or refuse the rollback. So this run is never superseded, whatever is newer."""
+        newer = [self.run_(101, "push"), self.run_(102, "schedule", SHA_B)]
+        self.assertEqual(self.decide(newer)[0], 102)
+        self.assertEqual(self.decide(newer, intent=True), (None, []))
+        self.assertEqual(self.decide([self.run_(101, "workflow_dispatch")], action="verify", intent=True)[0], None)
+
+    def test_a_verify_is_superseded_only_by_a_newer_verify(self):
+        """The listing does not show a dispatch's inputs; its title (run-name) does. A promote or refresh waits in the
+        writers' group, and a release dispatch builds in the release's groups: neither checks what this verify checks,
+        so neither supersedes it. Nor does a dispatch whose title cannot be read (a run from before run-name), or a
+        verify with force (its title is not exactly "nix-release verify")."""
+        def by(title):
+            run = self.run_(101, "workflow_dispatch", SHA_B, title="x")
+            if title is None:
+                del run["display_title"]
+            else:
+                run["display_title"] = title
+            return self.decide([run], action="verify")[0]
+        self.assertEqual(by("nix-release verify"), 101)
+        for title in ("nix-release promote", "nix-release refresh", "nix-release release", "nix-release release (force)",
+                      "nix-release verify (force)", "nix-release", "Fix the greeter", "", None, 7):
+            with self.subTest(title):
+                self.assertIsNone(by(title))
+        self.assertEqual([r.run_title_action(t) for t in ("nix-release verify", "nix-release release (rollback)",
+                                                          "nix-release promote", "nix-release verify x")],
+                         ["verify", None, "promote", None])
+
+    def test_an_api_error_builds(self):
+        """Fail open: a comparison that cannot be made, or a listing that cannot be read, means build."""
+        self.assertEqual(self.decide([self.run_(101, sha=SHA_B)], ahead=r.Refused("HTTP 502"))[0], None)
+        for bad in (None, {"message": "Bad credentials"}, "x"):
+            with self.assertRaises(r.Refused):
+                r.superseding_run(bad, 100, "main", "release", SHA_A, lambda h: True)
+
+    force = rollback = ""
+
+    def cmd(self, answers):
+        import types
+        calls = []
+
+        def github_json(url, token):
+            calls.append(url)
+            a = answers(url)
+            if isinstance(a, Exception):
+                raise a
+            return a
+        saved = r.github_json
+        r.github_json = github_json
+        try:
+            with tempfile.TemporaryDirectory() as t:
+                a = types.SimpleNamespace(api="https://api.github.com", repository="o/rime-os", workflow="nix-release.yml",
+                                          run_id="100", branch="main", action="release", sha=SHA_A,
+                                          out=os.path.join(t, "out"), summary=os.path.join(t, "summary"),
+                                          force=self.force, rollback=self.rollback)
+                with contextlib.redirect_stdout(io.StringIO()) as so, contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(r.cmd_superseded(a), 0)
+                summary = open(a.summary).read() if os.path.exists(a.summary) else ""
+                return open(a.out).read(), summary, so.getvalue(), calls
+        finally:
+            r.github_json = saved
+
+    def test_the_command_says_by_which_run(self):
+        def answers(url):
+            if "/actions/workflows/nix-release.yml/runs?branch=main&" in url:
+                return {"workflow_runs": [self.run_(101, sha=SHA_B), self.run_(100)]}
+            if url.endswith(f"/compare/{SHA_A}...{SHA_B}"):
+                return {"status": "ahead"}
+            raise AssertionError(url)
+        out, summary, so, _ = self.cmd(answers)
+        self.assertEqual(out, "superseded=true\nsuperseded_by=101\n")
+        self.assertIn("### Superseded by run 101", summary)
+        self.assertIn("::notice title=superseded::superseded by run 101", so)
+
+    def test_the_command_reads_this_runs_force_and_rollback(self):
+        def answers(url):
+            if "/runs?" in url:
+                return {"workflow_runs": [self.run_(101, sha=SHA_B)]}
+            return {"status": "ahead"}
+        for force, rollback, want in (("", "", "superseded=true\nsuperseded_by=101\n"),
+                                      ("true", "", "superseded=false\n"), ("", "true", "superseded=false\n"),
+                                      ("false", "false", "superseded=true\nsuperseded_by=101\n")):
+            with self.subTest(force=force, rollback=rollback):
+                self.force, self.rollback = force, rollback
+                self.assertEqual(self.cmd(answers)[0], want)
+
+    def test_the_command_fails_open(self):
+        for err in (r.Refused("HTTP 403"), ValueError("not JSON")):
+            out, summary, so, _ = self.cmd(lambda url: err)
+            self.assertEqual((out, summary), ("superseded=false\n", ""))
+            self.assertIn("::warning title=superseded::", so)
+        # a compare that fails: that run does not count
+        out, _, _, calls = self.cmd(lambda url: {"workflow_runs": [self.run_(101, sha=SHA_B)]} if "/runs?" in url
+                                    else r.Refused("HTTP 404"))
+        self.assertEqual(out, "superseded=false\n")
+        self.assertEqual(len(calls), 2)
+
+
 def argparse_ns(base, **extra):
     import types
     return types.SimpleNamespace(**{**vars(base), **extra})
@@ -1961,9 +2559,11 @@ class HttpRetry(unittest.TestCase):
         class Resp:
             def __init__(self, code):
                 self.status = code
+                self.left = b"body"
 
-            def read(self):
-                return b"body"
+            def read(self, n=-1):
+                out, self.left = self.left, b""
+                return out
 
             def __enter__(self):
                 return self
@@ -1976,11 +2576,14 @@ class HttpRetry(unittest.TestCase):
             a = answers.pop(0)
             if isinstance(a, Exception):
                 raise a
+            if isinstance(a, tuple):  # (code, headers, body)
+                raise urllib.error.HTTPError("u", a[0], "x", a[1], io.BytesIO(a[2]))
             if a >= 400:
                 raise urllib.error.HTTPError("u", a, "x", {}, None)
             return Resp(a)
         saved = (urllib.request.urlopen, r.time.sleep)
-        urllib.request.urlopen, r.time.sleep = urlopen, lambda s: None
+        urllib.request.urlopen, r.time.sleep = urlopen, lambda s: self.slept.append(s)
+        self.slept = []
         try:
             return fn(), len(seen)
         finally:
@@ -1996,6 +2599,27 @@ class HttpRetry(unittest.TestCase):
     def test_an_answer_is_not_asked_again(self):
         self.assertEqual(self.run_with([404], lambda: r.http_status("https://x/y")), (404, 1))
         self.assertEqual(self.run_with([403], lambda: r.http_get("https://x/y")), (None, 1))
+
+    def test_a_github_rate_limit_403_is_waited_out_a_bounded_number_of_times(self):
+        """A NAR URL is a github.com release asset: a secondary rate limit answers 403 (Retry-After, or a body naming
+        it). That 403 is asked again after the wait it names (at most HTTP_RATE_WAIT s); a plain 403 is an answer."""
+        limited = (403, {"Retry-After": "7"}, b"")
+        self.assertEqual(self.run_with([limited, 200], lambda: r.http_status("https://x/y")), (200, 2))
+        self.assertEqual(self.slept, [7])
+        self.assertEqual(self.run_with([(403, {}, b"You have exceeded a secondary rate limit"), 200],
+                                       lambda: r.http_get("https://x/y")), (b"body", 2))
+        self.assertEqual(self.run_with([(403, {"Retry-After": "86400"}, b""), 200],
+                                       lambda: r.http_status("https://x/y")), (200, 2))
+        self.assertEqual(self.slept, [r.HTTP_RATE_WAIT])
+        self.assertEqual(self.run_with([(403, {}, b"Resource not accessible")], lambda: r.http_status("https://x/y")),
+                         (403, 1))
+        self.assertEqual(self.run_with([limited] * r.HTTP_TRIES, lambda: r.http_status("https://x/y")),
+                         (403, r.HTTP_TRIES))
+        with tempfile.TemporaryDirectory() as t:
+            dest = os.path.join(t, "nar")
+            self.assertEqual(self.run_with([limited, 200], lambda: r.http_download("https://x/y", dest))[1], 2)
+            with self.assertRaisesRegex(r.Refused, "HTTP 403"):
+                self.run_with([(403, {}, b"no")], lambda: r.http_download("https://x/y", dest))
 
     def test_the_tries_are_bounded(self):
         import urllib.error
@@ -2115,7 +2739,7 @@ class PublicCheckPace(unittest.TestCase):
             clock[0] += t
         saved = (r.nix_path_info, r.http_get, r.http_reachable, r.verify_served_signatures, r.time.sleep, r.time.time)
         r.nix_path_info, r.http_get = path_info, (lambda u: r.GH_CACHE_INFO.encode())
-        r.http_reachable = lambda u: heads.append(u) or 200
+        r.http_reachable = lambda u: heads.append(u) or (404 if u in getattr(self, "missing", ()) else 200)
         r.verify_served_signatures = lambda *a: None
         r.time.sleep, r.time.time = sleep, (lambda: clock[0])
         self.counts = (asked, slept)
@@ -2137,6 +2761,18 @@ class PublicCheckPace(unittest.TestCase):
         self.assertEqual(conns, {r.PAGES_CONNECTIONS})
         self.assertLessEqual(r.PAGES_CONNECTIONS, 8)
         self.assertEqual(len(heads), self.RIME // 2, "one HEAD per NAR file, not per path")
+
+    def test_every_nar_url_is_asked_and_one_that_does_not_answer_is_refused(self):
+        """The NAR URLs are asked NAR_URL_CONNECTIONS at once: every one of them still, and the LAST one missing is
+        found as surely as the first."""
+        self.missing = {f"https://github.com/o/n/releases/download/r/{self.RIME // 2 - 1:052d}.nar.zst"}
+        with self.assertRaisesRegex(r.Refused, f"{self.RIME // 2 - 1:052d}.nar.zst answered 404"):
+            self.run_check(served_at=0)
+        del self.missing
+        _, _, heads, _, _ = self.run_check(served_at=0)
+        self.assertEqual(len(heads), len(set(heads)))
+        self.assertEqual(len(heads), self.RIME // 2)
+        self.assertLessEqual(r.NAR_URL_CONNECTIONS, 8)
 
     def test_a_path_once_served_is_not_asked_again(self):
         sizes, asked, _, _, slept = self.run_check(served_at=300, partial_at=0)

@@ -314,6 +314,9 @@
     <keybind key="W-C-Up">
       <action name="Execute" command="brightnessctl set 5%+"/>
     </keybind>
+    <keybind key="W-slash">
+      <action name="Execute" command="bash /usr/share/rime-shell/src/scripts/shell-ipc.sh fc068f94d8964950c5fdd9877ab89564 cheatsheet-toggle"/>
+    </keybind>
     <keybind key="W-v">
       <action name="Execute" command="bash /usr/share/rime-shell/src/scripts/shell-ipc.sh fc068f94d8964950c5fdd9877ab89564 clipboard-toggle"/>
     </keybind>
@@ -414,6 +417,9 @@
     </keybind>
     <keybind key="W-n">
       <action name="Execute" command="bash /usr/share/rime-shell/src/scripts/shell-ipc.sh fc068f94d8964950c5fdd9877ab89564 notification-toggle"/>
+    </keybind>
+    <keybind key="W-A-a">
+      <action name="Execute" command="bash /usr/share/rime-shell/src/scripts/shell-ipc.sh fc068f94d8964950c5fdd9877ab89564 quick-toggle"/>
     </keybind>
     <keybind key="W-A-s">
       <action name="Execute" command="/usr/libexec/rime-screen-reader toggle"/>

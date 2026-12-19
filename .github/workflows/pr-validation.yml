@@ -1224,6 +1224,42 @@ jobs:
         if: ${{ !cancelled() }}
         run: ./tests/check-core-rebuild-selector.sh
 
+      # build-image.yml refuses to sign or promote when a layer whose content
+      # is already published carries a new compressed blob (a download for
+      # every machine that buys nothing), and when base does not carry every
+      # core layer unchanged. This proves that gate goes red for both, runs
+      # the workflow's own gate steps (push, gate, sign in that order; the
+      # dispatch-only override recorded), and fails on unusable input.
+      - name: Published content keeps its published blobs (the gate's own test)
+        if: ${{ !cancelled() }}
+        run: ./tests/test-check-layer-reuse.sh
+
+      # The digest push-image writes is the one that gets signed and promoted.
+      # Each of its three checks (layout, upload, read-back) must refuse and
+      # leave no digest behind.
+      - name: push-image refuses a digest it cannot prove
+        if: ${{ !cancelled() }}
+        run: ./tests/test-push-image.sh
+
+      # The three suites above, proved able to fail: each mutant removes one
+      # protection from a temporary copy (serial tracked tags, retries, the
+      # read-back after a failed promotion, the override's scope, the gate's
+      # place before the signature, push-image's digest checks) and a named
+      # assertion must go red. The working tree is never written.
+      - name: The publish-path tests can fail (mutants)
+        if: ${{ !cancelled() }}
+        run: ./tests/mutate-image-publish-path.sh
+
+      # The names installed machines follow move only on main, so no branch
+      # build runs the code that moves them. This executes build-image.yml's
+      # promotion and read-back steps against a fake registry: one failed
+      # write must stop the promotion, and both read-backs must still run and
+      # name every name left behind, under both package names. In `static`
+      # because the build-image.yml path is in no other selector's scope.
+      - name: A failed promotion stops, and says which names moved
+        if: ${{ !cancelled() }}
+        run: ./tests/test-image-promotion.sh
+
       # docs/update-cost.md quotes what tools/update-cost-backtest.py prints
       # from the ledger committed in docs/update-cost/. This re-runs the report
       # offline and fails if a quoted figure moved, plus the script's fixture.
@@ -1653,6 +1689,15 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: ${{ github.workspace }}
         run: ./tests/test-rime-gaming-discord.sh
+
+      # The suite's stop assertion passes on a helper with a start-up gap
+      # unless the gap is wide: each mutant widens one (pidfile, then TERM
+      # handler, after the launch) and must turn it red, and the script fails
+      # unless all four mutants and controls ran. About 70 s.
+      - name: Run Gaming Mode Discord activity mutants
+        if: ${{ !cancelled() }}
+        working-directory: ${{ github.workspace }}
+        run: ./tests/mutate-gaming-discord.sh
 
       # sched-ext and the kernel: the verdict parser of the QEMU selftest that
       # build-image.yml runs before a core image is pushed (fed the real serial
@@ -3994,9 +4039,9 @@ jobs:
       # the runner happens to carry. Verified by running it: 22 assertions, same
       # result as on a Fedora workstation.
       #
-      # A container that cannot be pulled or a dnf that cannot resolve leaves
-      # the suite unrun and says so, rather than reddening the job over a
-      # network hiccup — the same trade the labwc step above makes.
+      # A container that cannot be pulled or a dnf that cannot resolve fails
+      # the step: a suite that did not run is not a pass (see the note above
+      # the step).
       # ── the four accessibility steps run even after an earlier failure ────
       # Not `continue-on-error`: these steps still fail the job. `!cancelled()`
       # only stops an UNRELATED red step earlier in this job from hiding them.
@@ -4013,20 +4058,47 @@ jobs:
       # nothing after it, and a unit whose whole argument is "a second machine
       # finds what a laptop cannot" cannot afford to lose the second machine to
       # somebody else's red step.
+      #
+      # These two steps used to read the container's status as
+      # `if ! docker run ...; then rc=$?`, and `$?` there is the status of the
+      # negation, always 0: a red suite exited the `if` with 0 and the step went
+      # green. The AT-SPI suite was red under it for that reason, unseen. Both
+      # now read the real status and require the suite's summary line, the way
+      # the edge step below does. Status 97 (the packages did not install) is
+      # a failure too: a suite that did not run proves nothing.
+      #
+      # The accessibility step also runs test-rime-greet-context.sh: the
+      # shipped GreetContext.qml's power-key lock and actions under
+      # qmltestrunner, against the Quickshell stand-ins in tests/greet-stubs.
+      # Same package, same container.
       - name: Run greeter accessibility assertions
         if: ${{ !cancelled() }}
         run: |
-          if ! docker run --rm -v "$PWD":/w -w /w fedora:45 bash -c '
+          set +e
+          out="$(docker run --rm -v "$PWD":/w -w /w \
+                fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c bash -c '
                 dnf -y install --setopt=install_weak_deps=False \
                     qt6-qtdeclarative-devel >/dev/null 2>&1 || exit 97
-                ./tests/test-rime-greet-a11y.sh'; then
-              rc=$?
-              if [ "$rc" -eq 97 ]; then
-                  echo "could not install Qt in the container; the greeter a11y suite did not run"
-              else
-                  exit "$rc"
-              fi
+                rc=0
+                ./tests/test-rime-greet-a11y.sh || rc=1
+                ./tests/test-rime-greet-context.sh || rc=1
+                exit $rc' 2>&1)"
+          rc=$?
+          set -e
+          printf '%s\n' "$out"
+          if [ "$rc" -eq 97 ]; then
+              echo "::error::could not install Qt in the container; the greeter a11y and context suites did not run"
+              exit 1
           fi
+          [ "$rc" -eq 0 ] || exit "$rc"
+          printf '%s\n' "$out" | grep -qE '^rime-greet-a11y: [1-9][0-9]* passed, 0 failed, 0 skipped$' || {
+              echo "::error::the greeter a11y suite did not pass in full (a SKIP is not a pass)"
+              exit 1
+          }
+          printf '%s\n' "$out" | grep -qE '^rime-greet-context: [1-9][0-9]* passed, 0 failed, 0 skipped$' || {
+              echo "::error::the greeter context suite did not pass in full (a SKIP is not a pass)"
+              exit 1
+          }
 
       # The session picker: a logo left of each session's name, the name and
       # the logo centred as one unit, the logo the size of the capitals, the
@@ -4087,26 +4159,36 @@ jobs:
       # flags are already true, which is why the old finding said Qt ignored
       # them.
       #
-      # exit 97 = the container could not resolve its packages: reported as
-      # "did not run" rather than reddening the job, the same trade the greeter
-      # a11y step makes.
+      # at-spi2-core 2.62 (Fedora 45) has no ScreenReaderEnabled any more, only
+      # IsEnabled; tests/lib/atspi.sh's atspi_status_on reads whichever the bus
+      # has. Measured in fedora:45 on 2026-12-18: 31 passed, 0 failed.
+      #
+      # exit 97 = the container could not resolve its packages: a failure, as
+      # in the step above.
       - name: Run greeter AT-SPI assertions
         if: ${{ !cancelled() }}
         run: |
-          if ! docker run --rm -v "$PWD":/w -w /w fedora:45 bash -c '
+          set +e
+          out="$(docker run --rm -v "$PWD":/w -w /w \
+                fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c bash -c '
                 dnf -y install --setopt=install_weak_deps=False \
                     qt6-qtdeclarative-devel qt6-qtwayland labwc \
                     xorg-x11-server-Xwayland mesa-dri-drivers \
                     at-spi2-core python3-gobject dbus-daemon glib2 \
                     >/dev/null 2>&1 || exit 97
-                ./tests/test-rime-greet-atspi.sh'; then
-              rc=$?
-              if [ "$rc" -eq 97 ]; then
-                  echo "could not install the accessibility stack in the container; the AT-SPI walk did not run"
-              else
-                  exit "$rc"
-              fi
+                ./tests/test-rime-greet-atspi.sh' 2>&1)"
+          rc=$?
+          set -e
+          printf '%s\n' "$out"
+          if [ "$rc" -eq 97 ]; then
+              echo "::error::could not install the accessibility stack in the container; the AT-SPI walk did not run"
+              exit 1
           fi
+          [ "$rc" -eq 0 ] || exit "$rc"
+          printf '%s\n' "$out" | grep -qE '^rime-greet-atspi: 31 passed, 0 failed, 0 skipped$' || {
+              echo "::error::the AT-SPI walk did not run all 31 assertions (a SKIP is not a pass)"
+              exit 1
+          }
 
       # The login screen's edges, read off the pixels. GreetSurface.qml blurs
       # the wallpaper over a fallback gradient whose bottom colour is the
@@ -4155,6 +4237,44 @@ jobs:
           [ "$rc" -eq 0 ] || exit "$rc"
           printf '%s\n' "$out" | grep -qE '^rime-greet-edges: 10 passed, 0 failed, 0 skipped$' || {
               echo "::error::the greeter edge suite did not run all 10 assertions (a SKIP is not a pass)"
+              exit 1
+          }
+
+      # The mutants of the greeter's power key (tests/mutate-greet-power.sh:
+      # the menu, power.js and GreetContext's lock) and of the AT-SPI walk
+      # (tests/mutate-greet-atspi.sh). Each script edits one rule, requires a
+      # named assertion to go red, and fails if any mutant survives or no
+      # longer applies. They run on a copy of the checkout (with its .git: the
+      # restores are `git checkout --`), so the workspace is never edited.
+      # Measured in fedora:45 on 2026-12-19, packages already in: 220 s for
+      # the power mutants, 69 s for the AT-SPI ones.
+      - name: Run greeter mutants
+        if: ${{ !cancelled() }}
+        run: |
+          set +e
+          out="$(docker run --rm -v "$PWD":/w:ro \
+                fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c bash -c '
+                dnf -y install --setopt=install_weak_deps=False \
+                    qt6-qtdeclarative-devel qt6-qtwayland labwc \
+                    xorg-x11-server-Xwayland mesa-dri-drivers \
+                    at-spi2-core python3-gobject dbus-daemon glib2 git python3 \
+                    >/dev/null 2>&1 || exit 97
+                cp -a /w /tmp/w && cd /tmp/w || exit 2
+                git config --global --add safe.directory /tmp/w
+                rc=0
+                ./tests/mutate-greet-power.sh || rc=1
+                ./tests/mutate-greet-atspi.sh || rc=1
+                exit $rc' 2>&1)"
+          rc=$?
+          set -e
+          printf '%s\n' "$out"
+          if [ "$rc" -eq 97 ]; then
+              echo "::error::could not install the greeter test stack in the container; the mutants did not run"
+              exit 1
+          fi
+          [ "$rc" -eq 0 ] || exit "$rc"
+          [ "$(printf '%s\n' "$out" | grep -cE '^mutants applied=[1-9][0-9]*, failed-to-apply=0, caught=[1-9][0-9]*, SURVIVED=0$')" -eq 2 ] || {
+              echo "::error::both greeter mutation scripts must report every mutant applied and caught"
               exit 1
           }
 
@@ -5303,6 +5423,7 @@ jobs:
             tests/test-rime-session-watchdog.sh \
             files/system/libexec/rime-session-watchdog \
             tests/test-rime-greet-a11y.sh tests/test-rime-greet-layout.sh \
+            tests/test-rime-greet-context.sh tests/mutate-greet-power.sh \
             tests/test-rime-greet-picker.sh \
             tests/test-rime-greet-session-bus.sh tests/test-rime-a11y-stack.sh \
             tests/test-labwc-keybind-reload.sh \

@@ -27,12 +27,15 @@
 #                      9. next boot, the greeter's VT switched away (chvt 2), as a fast user switch leaves the switch
 #                         greeter: its session is inactive, logind ignores its lock, and the press powers off.
 #
-# Mutants (passthru.mutants; each must FAIL), all edits to the shipped GreetContext.qml:
+# Mutants (passthru.mutants; each must FAIL), edits to the shipped GreetContext.qml unless named:
 #   no-inhibitor     the greeter takes an `idle` lock instead of handle-power-key: logind powers off at step 1
 #   holder-outlives  the holder ignores its pipe (`sleep infinity`): the lock outlives the greeter (step 6 or 7)
 #   no-heartbeat     the holder's read has no timeout: a stopped greeter keeps the lock (step 8)
 #   no-beat          the greeter never writes its heartbeat: the lock is lost while the greeter is fine (step 1 or 8)
 #   no-surface-gate  the lock ignores whether a window exists: it is held with every output gone (step 8)
+#   hidden-unpressable  GreetSurface.qml: a closed menu's buttons are published as static text, so the screen
+#                    reader's press never reaches Shut Down's handler. The bus still answers DoAction -> True
+#                    (measured), and nothing happens either way: only the greeter's own log line tells (step 4)
 # The menu's own rules (focus, the blind-typing guard, no wrap, a screen plugged in while it is open, power.js) are
 # tests/greet-a11y-test.qml's, with their mutants in tests/mutate-greet-power.sh.
 { pkgs, self }:
@@ -40,18 +43,19 @@
 let
   inherit (pkgs) lib;
 
-  greetMutant = name: from: to: { lib, ... }: {
+  greetMutantIn = file: name: from: to: { lib, ... }: {
     nixpkgs.overlays = lib.mkAfter [
       (_: prev: {
         rime = prev.rime // {
           rime-ridge-files = prev.runCommand "rime-ridge-files-${name}" { } ''
             cp -r ${prev.rime.rime-ridge-files} $out; chmod -R u+w $out
-            substituteInPlace $out/share/rime-greet/GreetContext.qml --replace-fail ${lib.escapeShellArg from} ${lib.escapeShellArg to}
+            substituteInPlace $out/share/rime-greet/${file} --replace-fail ${lib.escapeShellArg from} ${lib.escapeShellArg to}
           '';
         };
       })
     ];
   };
+  greetMutant = greetMutantIn "GreetContext.qml";
 
   # The holder as GreetContext.qml spells it, so a mutant that no longer applies fails to build instead of passing.
   holder = ''"bash", "-c", "echo held; while read -r -t " + (3 * ctx.powerKeyBeatMs / 1000) + " _; do :; done"]'';
@@ -63,6 +67,9 @@ let
     no-beat = greetMutant "no-beat" ''onTriggered: powerKeyLock.write("\n")'' "onTriggered: {}";
     no-surface-gate = greetMutant "no-surface-gate"
       "Power.lockWanted(ctx.powerKeyMenu, ctx.powerSurfaces)" "ctx.powerKeyMenu";
+    hidden-unpressable = greetMutantIn "GreetSurface.qml" "hidden-unpressable"
+      "Accessible.role: Accessible.Button\n        Accessible.name: choice.label"
+      "Accessible.role: choice.visible ? Accessible.Button : Accessible.StaticText\n        Accessible.name: choice.label";
   };
 
   # tests/atspi-walk.py with what it needs (Gio through PyGObject), run as the greeter's user against the greeter's
@@ -268,12 +275,18 @@ let
           wait_bus(lambda m: len(m) == 5, "the power menu did not open again")
           rc, out = walk_greeter("--do-action Cancel")
           print(out)
+          assert rc == 0 and "DoAction Cancel[0] -> True" in out, f"the press on Cancel was not delivered (rc {rc}): {out}"
           wait_log("rime-greet: power menu closed", count=2)
           wait_bus(lambda m: not m, "Cancel pressed over AT-SPI left the menu shown")
           # Still published, hidden: the node a reader (or anything on that bus) can still press.
           assert any(n.get("name") == "Shut Down" for n in a11y_nodes()), "the closed menu's Shut Down is not on the bus"
           rc, out = walk_greeter("--do-action 'Shut Down'")
           print(rc, out)
+          # Delivered, or "does nothing" below would pass for a press that never arrived: the bus took it, and the
+          # greeter's own handler ran and refused it. The log line is the part that counts: with the hidden button
+          # published as static text (mutant hidden-unpressable) the bus still answered True and the handler never ran.
+          assert rc == 0 and "DoAction Shut Down[0] -> True" in out, f"the press on Shut Down was not delivered (rc {rc}): {out}"
+          wait_log("rime-greet: power menu: 'Shut Down' pressed while the menu is closed, ignored")
           machine.sleep(5)
           still_running()
           assert "power action" not in greeter_log(), greeter_log()

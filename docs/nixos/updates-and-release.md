@@ -621,7 +621,8 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   the release-ID pattern and naming a manifest that exists and verifies, percent an integer 0-100, halt a boolean) and
   reach shell steps only through `env:`, never as `${{ inputs.* }}` inside a `run:` script, so the free-text `reason`
   cannot become a command.
-- **Concurrency.** One group, `nix-release`, `cancel-in-progress: false`. It never shares `build-image.yml`'s group.
+- **Concurrency.** Two layers, never shared with `build-image.yml`: the run, which on main and for a verify is in a
+  group of its own run ID, and the jobs ("Who waits for whom" below).
 - **Legs at once.** The `variant` matrix runs at most 16 legs at once (`max-parallel: 16`; `check_workflow.py` refuses
   none, or one at or above the account's 20 hosted jobs). The 48 variants (desktops.md D3, plus the 16 opt-in
   anti-cheat twins of the gaming sets, anticheat.md) build in three waves of 16, the same three waves 20 would take,
@@ -649,10 +650,23 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   FileHash/FileSize that narinfo states; the same name with other bytes is refused, naming both stages. Dry run
   49315656345 died on the first case (two narinfos of the base stage, one NAR: the hard link failed, and so did the
   copy fallback, onto itself). `publish` already uploads a shared NAR once (release assets are keyed by name).
-- **Deltas come from the stage.** The assemble job never builds or substitutes the release's own paths: its store
-  holds the tool, the plan and the previous release's paths it realises as bases. So `deltas` reads each new Rime
-  path's NAR from the merged stage (decompressed, checked against closure.json's narHash and size), realises a new
-  upstream path with the bases, and skips a path whose NAR it cannot get instead of failing every delta. Before this,
+- **Deltas come from the stage and the caches.** The assemble job never builds or substitutes the release's own
+  paths, nor the bases. `deltas` reads each new Rime path's NAR from the merged stage (decompressed, checked against
+  closure.json's narHash and size), and fetches each base, and each new upstream path, from Rime's cache or
+  cache.nixos.org by its narinfo (zstd, xz or none), checked against the narHash and size the cosign-verified
+  previous manifest (or closure.json) names. It skips a path whose NAR it cannot get instead of failing every delta.
+  It used to `nix-store --realise` the bases first; on the runner that gave none (run 49666778804: 615 of 621 new
+  paths `no-base`, and every release from 2026.12.15.7 shipped 0 to 2 deltas), and the step hid why. A narinfo's
+  URL is followed only relative to its cache or as https (Rime's narinfos name their github.com asset absolutely),
+  never `file:` or another scheme. A fetched NAR is never written past the NarSize the signed manifest names: the
+  download stops there (plus a compressed frame's overhead), and so does its decompression, so a zstd or xz bomb gives
+  that path no base instead of filling the runner's disk. Publish binds each delta on its own (`bind_deltas`): its path new against what
+  edge offers when publish starts, its base one of that release's paths with the NAR hash and size it was made
+  against (a client checks exactly that, delta.rs). So when an older run published while this one assembled, only
+  the deltas whose base that release rebuilt are dropped, not all of them; measured on releases 2026.12.16.3 to .6,
+  630 of 630 were kept in one case and 71 to 136 of 615 (about 4 of 524 MB of NAR) in the other, where the release
+  in between rebuilt the same packages. They are not made again in publish: that job can sign as the release
+  identity, and zstd -19 there would hold the writers' group for about 10 minutes (35 for a mass rebuild). Before this,
   every new path failed `nix-store --dump` on that runner, and the step's fallback would have shipped each matrix
   release without deltas. Measured on a rig of the whole assemble path in a fresh store (base stage with two paths
   sharing a NAR, two legs sharing a NAR name, a previous release as a signed cache): merge, `check-stage`, deltas
@@ -661,7 +675,7 @@ NAR means no client ever sees a narinfo whose NAR is gone.
 - **Why a path has no delta, and when that fails the job.** `deltas.json` gives every skipped path a `reason`. Two
   are expected: `no-earlier-version` (nothing in the previous release to pair with) and `over-ratio` (the delta would
   be over 80 % of the whole download). Five are failures: `no-download-size`, `store-nar` (a new upstream path this
-  host could not get), `no-base` (no base could be realised or dumped), `local-nar` (this host could not unpack a
+  host could not get), `no-base` (no base could be dumped or fetched), `local-nar` (this host could not unpack a
   staged NAR whose source tests sound with `zstd -t`, such as a full `--tmp`) and `stage-nar` (a staged NAR that is
   missing, not valid zstd, or not the bytes closure.json names). The log prints the count per reason and one line per failed path; any failure adds a
   `::warning::` annotation to the job, so a systematic failure does not pass as a low count. A `stage-nar` failure,
@@ -671,17 +685,68 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   2026.12.15, 52.5 MB instead of 156 MB; 899 without", with no split by reason.
 - **A dry run of the whole release.** `gh workflow run nix-release.yml --ref <branch> -f action=verify` runs every job
   up to and including `assemble` on any ref, with no secret: publish and payload need `main` and `action=release`.
-  It runs in a group of its own, `nix-release-verify-<ref>`, on main too.
-- **Who waits for whom.** On main, the runs that can publish or move a channel share the group `nix-release` and are
-  never cancelled: a push, the daily schedule, and a dispatch of `release`, `refresh` or `promote`. GitHub keeps ONE
-  pending run per group: when a third run is queued behind a running one, it replaces the run already pending, which
-  is cancelled before it starts, even with `cancel-in-progress: false`. A verify therefore has its own group (it would
-  otherwise replace a queued push release and publish nothing). A push release that another queued run of the group
-  replaces is not lost work: the replacing push, or the next push or daily schedule, builds HEAD, which contains the
-  displaced commit (the schedule's early exit builds whenever HEAD's pair is not on `edge`). A `refresh` or `promote`
-  that replaces a queued push release delays it to the next push or schedule. Off main, every ref has its own groups
-  and the next run there cancels the dry run still running. `check_workflow.py` evaluates the concurrency block for
-  every trigger, ref and action and refuses any other arrangement.
+  Its jobs are in groups of action `verify`, never a release's, on main too.
+- **Who waits for whom.** A run on main, or a verify, is not serialized: its run-level group is its own run ID, so a
+  merge never waits for an older run to finish. The jobs are. Every job that builds or checks (base, the legs, the
+  checks, `unchanged`, `assemble`, kernel-sign) is in a group of its action, ref, job and matrix key with
+  `cancel-in-progress: true`, and an older run cancelled before `assemble` never reaches publish. Those jobs use
+  `!cancelled()`, not `always()`, in their if: GitHub does not cancel a running job whose if: is `always()`. The jobs
+  that write (publish, refresh, promote) share ONE group, `nix-release-publish`, never cancelled, with `queue: max`:
+  one at a time, and none replaces another while it waits (GitHub's default keeps one pending job per group and
+  cancels it for the next; under the old single run-level group this cancelled run 49656577082, a schedule, while it
+  waited behind a push). GitHub does not document in which order queued jobs start, and nothing here depends on it:
+  the older-source guard refuses a release whose commits do not descend from what edge offers, and the ordering guard
+  (below) re-reads the channel just before offering. The bridge payload has a group of its own the same way, so the
+  next release's publish does not wait for an older payload. Off main, a push is a dry-run proof in a group of its
+  ref, and the next push there cancels it. `check_workflow.py` evaluates both layers for every trigger, ref, action
+  and matrix key and refuses any other arrangement.
+- **Superseded runs.** GitHub cancels by arrival: whichever run's job enters a group LAST cancels the other's, which
+  is not always the newer commit (two merges a minute apart and runner pickup jitter; a push just after the 02:23
+  schedule, whose variants job runs one more step). So the variants job's last step, `rime-nix-release superseded`
+  (run from the checkout with the runner's python3, no Nix build), lists this workflow's runs and stops this run when
+  a NEWER one (a higher run ID; a re-run keeps its ID) that is not finished, of the same branch, and that builds for
+  the same action is on this commit or one that descends from it (the compare API). For a release, that is a push or
+  the schedule, never a dispatch. For a verify, it is a dispatch titled exactly "nix-release verify": the runs listing
+  does not show a dispatch's inputs, so the workflow's `run-name` gives every run the title "nix-release <action>",
+  with " (force)" or " (rollback)" when those are set, and a promote, refresh, release dispatch or untitled run never
+  supersedes a verify. A dispatch with `force` or `rollback` is never superseded at all: no newer run carries that
+  intent (a push after it would find nothing to release, or refuse the rollback). Being exempt, it races a newer push
+  in the cancel-in-progress groups by arrival: usually the push's jobs arrive later and cancel the dispatch's (visible
+  as a cancelled run; dispatch again), and occasionally the dispatch's jobs cancel the push's, and that commit waits
+  for the next push or the daily schedule. Every job in a cancel-in-progress
+  group needs the variants job and carries `needs.variants.outputs.superseded != 'true'`, so a superseded run's build
+  jobs never enter a group: the run ends green with a "Superseded by run N" summary and a notice, and the newer run
+  builds. It fails open: an API error, or a check that takes over 2 minutes (`timeout 120`), is a warning and the run
+  builds (and may then cancel by arrival, as before). A newer run created only after an older run's check is not
+  seen; the older run builds, and its jobs normally reach each group first and are cancelled by the newer run's. If
+  the newer run fails, the older commit is not released by the superseded run; the next push or the schedule
+  releases. Re-running only the failed jobs of a run keeps its variants job's answer from the first attempt.
+  `check_workflow.superseded_gate` and `run_name_problems` hold the step, every job's term and the titles; the
+  decision is unit-tested.
+- **An older run never offers after a newer one.** The writer group runs publishes one at a time, but an older run
+  can still reach publish after a newer one (its legs finished first). publish decides the release ID, `previous`
+  and the deltas' binding against the channel document it reads when it starts; `offer` reads and verifies the live document
+  again just before the push and refuses when the channel no longer offers what it offered then (another writer
+  moved it) or when the live document is an older serial. A change to another channel (a promote) is carried
+  forward: the new document is the live one's serial + 1. The older-source guard (`refuse_older_source`) still
+  refuses a commit that does not descend from what the channel offers.
+- **Nothing to release.** `rime-nix-release unchanged` compares the plan with the manifest edge offers (read and
+  verified with cosign): the same variant set, each variant's toplevel, the components in its closure, and the
+  catalogue; and what no closure shows: the manifest's schema, its `cache` block (the workflow's `CACHE_URL`,
+  `RIME_CACHE_PUBKEY` and the upstream cache and key), and the annotation `org.rimeos.release.inputs` that publish
+  writes on the manifest's OCI object (covered by its signature; clients ignore annotations): a digest of the release
+  tool's store path (rime_nix_release.py, the delta tool and every program they run, so the manifest's format) and
+  of `.#rime-bridge-payload`'s (nix/pkgs/rime-bridge/payload.nix and the scripts it wraps). A release published
+  before that annotation existed has none, so the first run after it releases. When every one matches, the release
+  would differ from edge's only in its commit IDs (release 2026.12.16.4 carried 0 new paths), so on a release run the
+  legs stop and assemble, publish and the payload are skipped, with a "Nothing to release" summary. The legs stop ONLY
+  when the job succeeded and answered `true`: any difference and any error is `unchanged=false`, and a failed,
+  cancelled or skipped job (the Nix install, a build, its 12-minute limit) releases too
+  (`check_workflow.unchanged_gate` evaluates the legs' if: for every result, answer and action). The dispatch input
+  `force` releases whatever the check finds, to repair a broken publish, and the summary says so; it needs a new
+  commit, since the same rime-os + rime-shell pair is resumed by publish (`resume_existing`), not published again. A
+  change to the workflow's own publish or payload steps is not compared: release it with `force`. The job runs beside
+  the base job, so it adds nothing to a real release's time; a verify builds every leg and prints the decision.
 - **A re-run finishes or refuses.** When the manifest tag of the commit pair exists, `publish` does not report
   "released" on its face: it verifies the manifest's signature, checks it names this pair and carries every variant
   of the plan, and offers it on the channel if the channel offers an older release and is not halted (a run that
@@ -1599,7 +1664,8 @@ read them with this list.
   full build). So what the release fetches (17.1 GiB = 18.4 GB unpacked, build inputs included) fits with more than
   60 GB to spare. Not sized (verification, 11-03): the outputs of the 762 derivations the same dry run said it would
   build (`these 762 derivations will be built`); no figure for them was printed, so "fits" rests on that margin;
-  the stage and the delta bases (skipped below 25 GB free) come out of that margin. Measured 2026-12-14 (run
+  the stage and the delta NARs (fetched one path at a time into `$RUNNER_TEMP`; skipped below 10 GB free there)
+  come out of that margin. Measured 2026-12-14 (run
   49252810996, the single build job on `main`): **114 GB available** on `/` after "Free disk for the closure"; that
   job built 586 derivations and fetched 2,186 paths (4.9 GiB download, 14.2 GiB unpacked); release 2026.12.14.5's
   manifest lists 1,636 Rime paths (0.91 GB of zstd files). Since the matrix (§7) each hosted job holds one variant's
