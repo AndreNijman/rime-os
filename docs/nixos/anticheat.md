@@ -344,11 +344,23 @@ ESP.
   not this start's, a missing initrd measurement, a kernel file GRUB loaded that is not the vendor's, a MOK whose
   subject names Fedora but is not Fedora's certificate, the trust statement before the import command, and `status`).
   Mutants `lockdown-state-only`, `moks-ignored`, `moks-by-subject` and `cmdline-not-compared` each fail it.
-- The menu and the one-shot (`checks.boot-hook-unit`, 71 cases): `fallback` is set with the one-shot; an entry shim
-  would refuse is not listed under Secure Boot and is listed with its certificate in the MOK list or db, or with
-  Secure Boot off; a pending one-shot the written menu leaves out is cleared by `install` and by `mark-good`; a menu
-  without an entry ends with the hidden-menu block byte for byte as `main` wrote it. Mutants `keeps-stale-oneshot`,
-  `no-fallback` and `lists-unstartable` each fail it.
+- The menu and the one-shot (`checks.boot-hook-unit`): `fallback` is set with the one-shot; an entry shim would
+  refuse is not listed under Secure Boot and is listed with its certificate in the MOK list or db, or with Secure Boot
+  off; a pending one-shot the written menu leaves out is cleared by `install` and by `mark-good` (hideMenu on or off);
+  an ESP `mark-good` mounts is mounted read-only and made writable only before a write; on seven fixtures without a
+  listed entry (one and two generations, an unmarked specialisation, custom.cfg, LUKS kernel parameters, the MOK
+  certificate, microcode) every menu, loader and certificate file is byte for byte what `main`'s hook writes
+  (`MainParityTest`). Mutants `keeps-stale-oneshot`, `keeps-stale-oneshot-at-mark-good`, `writes-read-only-mount`,
+  `no-fallback`, `lists-unstartable` and `block-without-entry` each fail it.
+- `enable` and `disable` through the published-variant path (`checks.anticheat-update`, VM): a release with
+  plain-gaming and its twin; `rime install steam`, then `rime anticheat enable` prints the trust statement before it
+  installs, enrols nothing, and the update picks the twin live; the hook lists the game entry and the one-shot block;
+  `boot-once` writes the ESP systemd-boot named; `rime-boot-good.service` (hideMenu off, confined) mounts an ESP
+  mounted nowhere, keeps a valid one-shot and clears a stale one; `disable` goes back to plain-gaming, the menu has
+  no game entry, the one-shot is cleared and the certificate copy kept; with the generations since Gaming went on
+  dropped, the hook's files are byte for byte what they were before `enable`. Mutant `entry-in-every-generation`
+  fails it. Test systems stand in for the real variants (a marker file for Gaming's packages); no shim, GRUB or Secure
+  Boot, so the one-shot starting the entry and GRUB's fallback are the OVMF lab's below.
 - `rime anticheat enable` refuses without Gaming, below the opted-in floor and on a boot filesystem that cannot hold
   two game entries; `rime luks rebind` refuses in the game entry and `rime doctor` suggests no re-bind there
   (`checks.rimed-cargo-test`).
@@ -409,8 +421,8 @@ are most of PCR 8) is the remaining lever, and is not done here.
 - That an EAC-protected game runs. Nobody has launched one on this entry.
 - That the measured-boot line passes on a real machine, or in OVMF with the full dbx (above).
 - Anything on real hardware: the full NixOS entry has only booted in OVMF.
-- `rime anticheat enable` and `disable` end to end (switch file, install from the running release, live switch): the
-  refusals are unit-tested; the install is the path `rime install <desktop>` uses, not run here for this feature.
+- `enable`, `disable` and `boot-once` against the real published variants, and the one-shot started by a published
+  twin through shim and GRUB: the VM test uses stand-in systems, and the OVMF lab boots an extendModules system.
 - The key move on real firmware, and the LUKS prompt after it.
 - Epic's setup and service on NixOS.
 - NVIDIA 620.85.02 on real NVIDIA hardware under this entry.
