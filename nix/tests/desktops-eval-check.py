@@ -20,14 +20,17 @@ def check(ok, what):
 WALLPAPER = "/run/current-system/sw/share/backgrounds/rime/default.jpg"
 RIME_SESSIONS = {"hyprland", "niri", "rime-labwc", "rime-safe-graphics"}
 plain = variants["plain"]
-# The opt-in anti-cheat entry (docs/nixos/anticheat.md) `requires` gaming: only the two gaming bases get a twin.
+# The opt-in anti-cheat entry (docs/nixos/anticheat.md) `requires` gaming: only the two gaming bases get a twin, and
+# none while the catalogue does not offer it (experimental).
 plain_sets = {n: v for n, v in variants.items() if "anticheat" not in n.split("-")}
 twins = sorted(n for n in variants if "anticheat" in n.split("-"))
 check(len(plain_sets) == 4 * 2 ** len(inp["ids"]),
       f"{len(plain_sets)} release variants without the anti-cheat entry (4 bases x every combination of "
       f"{len(inp['ids'])} desktops)")
-check(len(twins) == 2 * 2 ** len(inp["ids"]),
-      f"{len(twins)} anti-cheat twins (the 2 gaming bases x every combination of {len(inp['ids'])} desktops)")
+want_twins = 2 * 2 ** len(inp["ids"]) if inp["anticheatOffered"] else 0
+check(len(twins) == want_twins,
+      f"{len(twins)} anti-cheat twins == {want_twins} (offered: {inp['anticheatOffered']}; the 2 gaming bases x every "
+      f"combination of {len(inp['ids'])} desktops when offered)")
 check(all("gaming" in n.split("-") and "-".join(p for p in n.split("-") if p != "anticheat") in plain_sets
           for n in twins),
       "every anti-cheat variant carries gaming and is the twin of a variant without it")

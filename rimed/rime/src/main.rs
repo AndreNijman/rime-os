@@ -590,9 +590,11 @@ enum Cmd {
         #[arg(value_enum)]
         area: Option<DeviceArea>,
     },
-    /// The anti-cheat game kernel: a second boot entry for games whose
-    /// anti-cheat (Easy Anti-Cheat Linux v2) checks the kernel.
+    /// Experimental anti-cheat game kernel: a second boot entry for games
+    /// whose anti-cheat (Easy Anti-Cheat Linux v2) checks the kernel.
     ///
+    /// EXPERIMENTAL and not published yet: Rime's releases do not build it,
+    /// and `enable` refuses, until a real machine has passed `check` on it.
     /// NixOS, with gaming on, and off unless `enable` is run: a machine that
     /// has not enabled it downloads nothing of it and its boot menu is as
     /// before. Enabled, the entry starts the same system on Universal Blue's
@@ -1604,7 +1606,8 @@ struct BatteryArgs {
 pub enum AnticheatCmd {
     /// Add the game entry to this machine (needs Gaming). Requires root.
     ///
-    /// Refused when the disk or the boot filesystem cannot hold it and the
+    /// Experimental: refused while Rime's releases do not build it. Refused
+    /// when the disk or the boot filesystem cannot hold it and the
     /// next update. Prints what enrolling the vendor's certificate trusts.
     Enable,
     /// Remove the game entry from this machine. Requires root.

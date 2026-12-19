@@ -67,8 +67,16 @@ let
 
   plainEtc = release.variants.plain.system.config.environment.etc;
 
+  # The release with the experimental anti-cheat entry offered: the one-line switch-on, read for its variant names
+  # only (no system is evaluated).
+  offeringAnticheat = catalogue // {
+    features = catalogue.features // { anticheat = catalogue.features.anticheat // { offered = true; }; };
+  };
+  namesWithAnticheat = lib.attrNames (import ../release/variants.nix { inherit self lib; catalogue = offeringAnticheat; });
+
   input = pkgs.writeText "release-plan-input.json" (builtins.toJSON {
-    inherit offered expectedVariants carried redist groups requires;
+    inherit offered expectedVariants carried redist groups requires namesWithAnticheat;
+    anticheatOffered = catalogue.features.anticheat.offered;
     # nix-release.yml's matrix is this list (the flake's legacyPackages.x86_64-linux.rime-release.names).
     matrixNames = release.matrix.names;
     entries = catalogue.entries;
