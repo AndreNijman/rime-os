@@ -66,7 +66,7 @@ still be removed with `mokutil --delete`. If installing fails after the switch w
 `disable` say which state the switch is in and that `sudo rime update` finishes the job. Switching Gaming off (`sudo
 rime remove steam` taking the last name out of its switch) switches the entry off too and says so: Gaming coming back
 does not bring the entry back without `enable`, which prints the trust statement again
-(`pkg::clear_dependents`). `rime anticheat status` says whether the entry is enabled, whether it can
+(`pkg::clear_dependents`). It keeps the certificate copy `disable` keeps. `rime anticheat status` says whether the entry is enabled, whether it can
 start on this machine and what is missing, and how old the pinned kernel is.
 
 ### How the release builds it
@@ -391,11 +391,11 @@ machine it has never been run in the game entry.
 
 One real laptop running Rime's default entry (without this block) had a 61,643-byte log with `kernel_cmdline:` present
 (read 2026-12-19). In the lab a game-entry start logs 2,975 B more than a start of a menu with no game entry (45,925
-against 42,950 B, above). Added to that laptop's 61,643 B that is about 64,618 B: 918 B under 64 KiB, closer than the
-lab's own overflow, which stopped at 65,096 B when the next event no longer fitted. If that firmware's log area is 64
-KiB, the game entry's initrd events would be at the edge of it or past it; its ACPI TPM2 table is 52 bytes and
-carries no log-area length, so the size of its area is not known, and that laptop's own events will not match OVMF's
-byte for byte. Whether a machine's firmware has room for the game entry's events is therefore not known until it is
+against 42,950 B, above). Added to that laptop's 61,643 B that is about 64,618 B: 918 B under 64 KiB, by that
+arithmetic. It is not a margin to rely on: the lab's log reached 65,096 B when the next event no longer fitted, so the
+last events written before an area is full can carry it past 64 KiB, and that laptop's own events will not match
+OVMF's byte for byte. If that firmware's log area is 64 KiB, the game entry's initrd events may not fit. Its ACPI TPM2
+table is 52 bytes and carries no log-area length, so the size of its area is not known. Whether a machine's firmware has room for the game entry's events is therefore not known until it is
 run there; the check reports it either way. Measuring fewer GRUB commands (bootupd's static configuration and `blscfg`
 are most of PCR 8) is the remaining lever, and is not done here.
 
