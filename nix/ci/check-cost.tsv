@@ -6,11 +6,14 @@
 # 49598289538, 49599644579, 49612133749, 49621447257, 49634653365, 49640408706 and 49645402409 (hosted ubuntu-24.04,
 # 2026-12-15). Refresh from nix/ci/ci-timings.py or the run's metrics artifact.
 # desktops-look-{cosmic,kde,gnome}: one passing leg each (Nix run 50385083007, 2026-12-18), not yet a median.
+# desktops-cosmic-logout: not yet measured on a hosted runner; its test script took 700 s on an i7-12700H (2026-12-19),
+# the VM build not counted.
 release-unit	1300
 terminal-look	1265
 update-e2e	1112
 rimed-cargo-test	1102
 rimed-session	1060
+desktops-cosmic-logout	900
 desktops-look-cosmic	850
 update-client	815
 desktops-look-kde	782
