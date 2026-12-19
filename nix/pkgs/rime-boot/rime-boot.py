@@ -1440,15 +1440,22 @@ def write_flag(esp):
 
 def mark_good(cfg):
     """rime-boot-good.service: this start went well. Never fails the unit over a missing piece (exit 0 and a log
-    line saying why the menu will be shown); every way out leaves the menu shown at the next start."""
-    if not cfg.get("hideMenu"):
-        log("mark-good: hideMenu is off; nothing to do")
-        return 0
+    line saying why the menu will be shown); every way out leaves the menu shown at the next start. First, whether or
+    not the menu is hidden, a one-shot start the written menu does not list is cleared: the hook cannot mount, so on
+    a machine whose ESP is mounted nowhere this is where it goes."""
+    hide = bool(cfg.get("hideMenu"))
     esp, unmount, why = boot_env_esp(cfg, mount=True)
     if esp is None:
-        log(f"mark-good: {why}: the menu stays shown")
+        log(f"mark-good: {why}" + (": the menu stays shown" if hide else ""))
         return 0
     try:
+        try:
+            clear_stale_oneshot(cfg, read_text(os.path.join(cfg["bootDir"], "grub2", MENU_FILE)), mount=False)
+        except OSError:
+            pass
+        if not hide:
+            log("mark-good: hideMenu is off; the menu is not hidden")
+            return 0
         if windows_boot_manager(esp):
             log(f"mark-good: the ESP {esp} holds Windows Boot Manager; Rime never writes Windows' ESP: the menu "
                 "stays shown")
@@ -1459,12 +1466,6 @@ def mark_good(cfg):
             log(f"mark-good: could not write {'/'.join(GOOD_ENV_REL)} on {esp}: {e}: the menu stays shown")
             return 0
         log(f"mark-good: {'/'.join(GOOD_ENV_REL)} on {esp}: {GOOD_VAR}=1 ({what}); the next start hides the menu")
-        # The hook cannot mount; a moved machine's ESP is mounted nowhere, so a one-shot its menu left out is
-        # cleared here, at the first good start after it.
-        try:
-            clear_stale_oneshot(cfg, read_text(os.path.join(cfg["bootDir"], "grub2", MENU_FILE)), mount=False)
-        except OSError:
-            pass
         return 0
     finally:
         release(unmount, "mark-good")

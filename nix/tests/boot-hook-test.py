@@ -1193,6 +1193,19 @@ class OneshotTest(unittest.TestCase):
         self.assertEqual(f.run("mark-good"), 0, f.stderr)
         self.assertEqual(HOOK.parse_envblock(slurp(self.env)), {"rime_boot_ok": "1", "rime_oneshot": ""})
 
+    def test_mark_good_clears_a_stale_one_shot_with_the_menu_not_hidden(self):
+        # hideMenu off: no flag is written, but a one-shot the menu left out is still cleared at the good start.
+        f = self.f
+        self.assertEqual(f.run("oneshot", "anticheat"), 0, f.stderr)
+        menu = os.path.join(f.boot, "grub2", "rime-nixos.cfg")
+        text = slurp(menu, "r")
+        with open(menu, "w") as fh:
+            fh.write(text.replace(HOOK.oneshot_line(1, "anticheat") + "        fi\n", ""))
+        f.cfg["hideMenu"] = False
+        self.assertEqual(f.run("mark-good"), 0, f.stderr)
+        self.assertEqual(HOOK.parse_envblock(slurp(self.env)), {"rime_oneshot": ""})
+        self.assertIn("hideMenu is off", f.stderr)
+
     @unittest.skipUnless(os.environ.get("GRUB_EDITENV"), "GRUB_EDITENV not set")
     def test_grub_editenv_reads_it(self):
         import subprocess

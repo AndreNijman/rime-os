@@ -180,8 +180,10 @@ one-shot"). `rime-boot oneshot --clear` withdraws it. Nothing writes NVRAM, and 
 it lives in the grubenv next to `grub.cfg`, which on a migrated machine is on btrfs, where GRUB cannot write.
 
 A pending one-shot the written menu cannot honour (its entry left out, or the feature switched off) is cleared: by
-`install` when the ESP is mounted, and otherwise by `mark-good` at the next good start. It never waits for a later
-menu that lists the entry again.
+`install` when the ESP is mounted, and otherwise by `mark-good` at the next good start, which mounts the ESP itself
+when it is mounted nowhere and clears the variable whether or not `hideMenu` is on (`rime-boot-good.service` runs
+when `hideMenu` is on or the system has a specialisation). It never waits for a later menu that lists the entry
+again.
 
 With an entry listed, the one-shot block and the hidden-menu block share one search for the ESP and one `load_env`
 (GRUB measures every command into PCR 8). A menu with no such entry ends with the hidden-menu block exactly as before
