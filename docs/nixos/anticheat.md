@@ -90,15 +90,9 @@ variant's build leg took about 6 minutes, so the 16 extra legs add about 96 runn
 the matrix runs in three waves instead of two, about one leg time longer per release. The measured cost is in the
 pull request that switched it on (a `verify` run of the release workflow).
 
-**A cheaper layout, not implemented:** build each anticheat twin inside its gaming twin's leg rather than in a leg of
-its own: 48 variants, still 32 legs and the same two waves. It was not done with the switch-on because the release's
-"one leg per variant name" rule is enforced in three places (`check_workflow.py`'s matrix rule, the assemble job's
-leg count, `checks.release-plan`'s matrix check), each of which would have to become "every variant in exactly one
-leg" with its own tests. The twin differs from its gaming set only by
-the entry's paths, which the shared base job can build once, so the leg's added work is the twin's top-level system
-and its staging; the matrix list (`rime-release.names`) would become a list of legs each naming one or two variants,
-and `check-stage` would still refuse a stage without every variant. Their closures share everything with their twins except
-the entry (below), so the cache grows by the entry's paths once, plus each variant's small top-level paths.
+Packing several related variants into one leg (a twin in its gaming set's leg among them) is a general change to
+the release pipeline, not to this feature, and follows separately; until then the plan is a plain 48 variants, one leg
+each. The twins' closures share everything with their gaming sets except the entry (below), so the cache grows by the entry's paths once, plus each variant's small top-level paths.
 
 The alternative weighed and not taken: one separately published, signed "game closure" per gaming variant, fetched
 and rooted by the client next to the system. It adds no build legs, but it needs a second fetch, verify, root and
