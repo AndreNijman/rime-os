@@ -7,13 +7,18 @@
 #                           the stale file is removed and the backup is unchanged. Left alone: Rime's file with one
 #                           line more, a file qt6ct or the user wrote that names the same /usr/share palette, a
 #                           symlink to a stale copy, an empty file in a symlinked qt6ct directory, a stale copy under
-#                           a symlinked ~/.config, a home with no file.
+#                           a symlinked ~/.config, an empty file under a symlinked ~/.config named with a trailing
+#                           slash or a final /. in XDG_CONFIG_HOME, a relative XDG_CONFIG_HOME, a home with no file.
+#                           Repaired as any other: a home under a symlinked parent directory (/home -> /var/home).
 #
 # Mutants (passthru.mutants; each must FAIL):
 #   loose     any file naming /usr/share/qt6ct/colors matches (not the exact bytes)
 #   filelink  no guard against a symlinked qt6ct.conf
 #   dirlink   no guard against a symlinked qt6ct directory
 #   cfglink   no guard against a symlinked config directory
+#   slash     no stripping of XDG_CONFIG_HOME's trailing slashes
+#   dot       an XDG_CONFIG_HOME ending in /. is not refused
+#   relative  a relative XDG_CONFIG_HOME is not refused
 #   anysize   any file is removed as if it were empty
 { pkgs, self }:
 
@@ -60,6 +65,18 @@ let
       nobackup
       cfglink() { rm -r $HOME/.config; mkdir -p $TMPDIR/dots-cfg/qt6ct; cp ${repair.current} $TMPDIR/dots-cfg/qt6ct/qt6ct.conf; ln -s $TMPDIR/dots-cfg $HOME/.config; }
       case_ cfglink cfglink;                          kept ${repair.current}; nobackup
+      # A ~/.config that is a symlink into a dotfiles checkout holding an empty qt6ct.conf, named three ways.
+      dots() { rm -r $HOME/.config; mkdir -p $TMPDIR/dots-$name/qt6ct; : > $TMPDIR/dots-$name/qt6ct/qt6ct.conf; ln -s $TMPDIR/dots-$name $HOME/.config; }
+      indots() { [ -f $TMPDIR/dots-$name/qt6ct/qt6ct.conf ] || no "$name: the file in the dotfiles checkout is gone"; }
+      case_ slash 'dots; export XDG_CONFIG_HOME=$HOME/.config/';     indots
+      case_ slashes 'dots; export XDG_CONFIG_HOME=$HOME/.config//';  indots
+      case_ dot 'dots; export XDG_CONFIG_HOME=$HOME/.config/.';      indots
+      # Relative: resolved against the working directory, which here holds an empty file.
+      case_ relative 'mkdir -p $HOME/rel/qt6ct; : > $HOME/rel/qt6ct/qt6ct.conf; cd $HOME; export XDG_CONFIG_HOME=rel'
+      cd $TMPDIR; [ -f $HOME/rel/qt6ct/qt6ct.conf ] || no "$name: the file under the relative XDG_CONFIG_HOME is gone"
+      # A home under a symlinked parent (as /home -> /var/home): still repaired.
+      case_ symparent 'mkdir -p $TMPDIR/var-homes; mv $HOME $TMPDIR/var-homes/u; ln -s $TMPDIR/var-homes $TMPDIR/homes; export HOME=$TMPDIR/homes/u; d=$HOME/.config/qt6ct; f=$d/qt6ct.conf; cp ${repair.current} $f'
+      gone; backup ${repair.current}
       case_ none true;                                gone; nobackup
       taken() { cp ${repair.current} $f; printf 'older\n' > $f.pre-rime; }
       case_ taken taken;                              gone; [ "$(cat $f.pre-rime)" = older ] || no "$name: the earlier backup was replaced"
@@ -73,6 +90,6 @@ let
 in
 {
   desktops-qt6ct-repair = check { name = ""; } // {
-    mutants = lib.genAttrs [ "loose" "filelink" "dirlink" "cfglink" "anysize" ] (m: check { name = "mutant-${m}"; mutant = m; });
+    mutants = lib.genAttrs [ "loose" "filelink" "dirlink" "cfglink" "slash" "dot" "relative" "anysize" ] (m: check { name = "mutant-${m}"; mutant = m; });
   };
 }

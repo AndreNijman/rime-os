@@ -1596,9 +1596,11 @@ compositor:
 - a file byte-identical to either version of `files/system/qt6ct/qt6ct.conf` the repository ever had is moved to
   `qt6ct.conf.pre-rime`, or removed if that name is taken;
 - an empty file is removed;
-- anything else stays: one byte more, a file qt6ct or the user wrote, and anything reached through a symlink (the
-  file, `~/.config/qt6ct`, or the config directory itself), so nothing outside the home's own files is moved or
-  removed.
+- anything else stays: one byte more, a file qt6ct or the user wrote, and the file whenever it, the `qt6ct`
+  directory or the config directory is itself a symlink (a dotfiles checkout). Trailing slashes are stripped from
+  `XDG_CONFIG_HOME` first, since `[ -L link/ ]` is false; one ending in `/.` or `/..`, or not absolute, makes the
+  script do nothing. Directories above the config directory are not examined, so a home under a symlinked parent
+  (`/home` to `/var/home`) is repaired as any other.
 
 It is not a one-time migration: it runs at every login of Rime's sessions, by design, because COSMIC writes the empty
 file again at every COSMIC login. So an empty `qt6ct.conf` a user made on purpose is removed at each of those logins,
@@ -1630,9 +1632,12 @@ update that brings it, measured in a VM with three users who logged in to Plasma
 - `checks.desktops-qt6ct-repair` (a build, no VM): the script run twice in a scratch home for each case: both shipped
   versions (each checked against its pinned sha256) moved to `.pre-rime`, an empty file removed, an existing backup
   kept; left alone: Rime's file with one line more, a file naming the same palette that qt6ct wrote, a symlinked
-  file, an empty file in a symlinked `qt6ct` directory, a stale copy under a symlinked `~/.config`, and no file;
+  file, an empty file in a symlinked `qt6ct` directory, a stale copy under a symlinked `~/.config`, an empty file
+  under a symlinked `~/.config` named as `XDG_CONFIG_HOME` with one or two trailing slashes or a final `/.`, a
+  relative `XDG_CONFIG_HOME`, and no file; repaired: a stale copy in a home under a symlinked parent directory;
   `XDG_CONFIG_HOME` honoured. Each mutant fails it: `loose` (any file naming the `/usr/share` palette), `filelink`,
-  `dirlink` and `cfglink` (each symlink guard removed), `anysize` (any file removed as if empty).
+  `dirlink` and `cfglink` (each symlink guard removed), `slash` (no stripping), `dot` and `relative` (those refusals
+  removed), `anysize` (any file removed as if empty).
 - `desktops-look-cosmic` now asserts that a Qt app in Hyprland after COSMIC is dark (§12.17 only printed it).
 - `checks.desktops-plasma-upgrade` (VM): three users log in to Plasma's own look (no `/etc/xdg/kdeglobals`); one
   picks Breeze Light (then the default), one Breeze Classic. A specialisation brings Rime's `kdeglobals` back, the homes kept. Asserted with

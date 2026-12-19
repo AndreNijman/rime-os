@@ -13,10 +13,12 @@
 # qt6ct.conf a user made on purpose is removed at each of those logins, with no backup: it cannot be told from
 # COSMIC's. The user is told only through the journal (tag rime-qt6ct-repair) and the release note.
 #
-# Anything else is left alone: a file the user or qt6ct wrote, one byte more, and any path through a symlink (the
-# file, the qt6ct directory, or the config directory itself), so nothing outside the home's own files is moved or
-# removed. With the file gone, qt6ct copies the current default at the next Qt app. A failure never stops the
-# session: the script always exits 0.
+# Anything else is left alone: a file the user or qt6ct wrote, one byte more, and the file whenever it, the qt6ct
+# directory or the config directory is itself a symlink (a dotfiles checkout). Trailing slashes are stripped from
+# XDG_CONFIG_HOME before that test, since `[ -L link/ ]` is false; one ending in /. or /.., or not absolute, makes the
+# script do nothing. Directories above the config directory are not examined: a home under a symlinked /home is
+# repaired as any other. With the file gone, qt6ct copies the current default at the next Qt app. A failure never
+# stops the session: the script always exits 0.
 #
 # The match is pinned by sha256: an edit of files/system/qt6ct/qt6ct.conf stops evaluation here, so a new shipped
 # version becomes a third matched case deliberately, or not at all.
@@ -26,6 +28,9 @@
 #   filelink  the guard against a symlinked file is gone;
 #   dirlink   the guard against a symlinked qt6ct directory is gone;
 #   cfglink   the guard against a symlinked config directory is gone;
+#   slash     trailing slashes are not stripped from XDG_CONFIG_HOME;
+#   dot       an XDG_CONFIG_HOME ending in /. or /.. is not refused;
+#   relative  a relative XDG_CONFIG_HOME is not refused;
 #   anysize   any file is treated as empty and removed.
 { pkgs, mutant ? "" }:
 
@@ -33,10 +38,13 @@ let
   inherit (pkgs) lib;
   currentSha256 = "a6d72d85ed8f6751b76287fbd8599314c3e94a5095e0b91f59b2278288e36ab5";
   current =
-    let f = ../../files/system/qt6ct/qt6ct.conf;
-    in assert lib.assertMsg (builtins.hashFile "sha256" f == currentSha256) ''
-      files/system/qt6ct/qt6ct.conf is not the file rime-qt6ct-repair matches (sha256 ${currentSha256}). Keep that
-      version's bytes in nix/desktops/qt6ct-repair.nix as a pinned case if homes may hold a copy, then update the pin.
+    let
+      f = ../../files/system/qt6ct/qt6ct.conf;
+      got = builtins.hashFile "sha256" f;
+    in assert lib.assertMsg (got == currentSha256) ''
+      files/system/qt6ct/qt6ct.conf has sha256 ${got}; rime-qt6ct-repair matches ${currentSha256}. Homes may hold a
+      copy of the pinned version, so keep its bytes in nix/desktops/qt6ct-repair.nix as a matched case before moving
+      the pin. `before` is derived from `current` by one substitution, so it has to be kept as its own bytes too.
     ''; f;
   # The version before the rename (git show aad7fe5d9:files/system/qt6ct/qt6ct.conf): one comment line differs.
   before = pkgs.runCommand "qt6ct.conf-before-rename" { } ''
@@ -50,10 +58,14 @@ let
   fileLink = lib.optionalString (mutant != "filelink") ''[ ! -L "$f" ] || exit 0'';
   dirLink = lib.optionalString (mutant != "dirlink") ''[ ! -L "$d" ] || exit 0'';
   cfgLink = lib.optionalString (mutant != "cfglink") ''[ ! -L "$c" ] || exit 0'';
+  strip = lib.optionalString (mutant != "slash") ''while [ "$c" != / ] && [ "''${c%/}" != "$c" ]; do c="''${c%/}"; done'';
   empty = if mutant == "anysize" then "true" else ''[ ! -s "$f" ]'';
 in
 (pkgs.writeShellScript "rime-qt6ct-repair" ''
   c="''${XDG_CONFIG_HOME:-$HOME/.config}"
+  ${strip}
+  ${lib.optionalString (mutant != "relative") ''case "$c" in /*) ;; *) exit 0 ;; esac''}
+  ${lib.optionalString (mutant != "dot") ''case "$c" in */. | */..) exit 0 ;; esac''}
   d="$c/qt6ct"
   f="$d/qt6ct.conf"
   log() { ${pkgs.util-linux}/bin/logger -t rime-qt6ct-repair -- "$*" 2>/dev/null || true; }
