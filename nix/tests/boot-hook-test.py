@@ -249,11 +249,40 @@ def _parity_custom_cfg(f):
     return _parity_run(f, "install")
 
 
+def _parity_luks_params(f):
+    # A LUKS machine's host.toml kernel parameters (the installer writes rd.luks.uuid and the console keymap).
+    f.host_toml('[boot]\nkernel_params = ["rd.luks.uuid=0b1c", "rd.vconsole.keymap=gb"]\n')
+    return _parity_run(f, "install", f.generation(1))
+
+
+def _parity_mok_cert(f):
+    # The Rime MOK certificate placed on the ESP, with the "Enrol the Rime OS Secure Boot key" block.
+    cert = os.path.join(f.root, "rime-mok.der")
+    with open(cert, "wb") as fh:
+        fh.write(FAKE_DER)
+    f.cfg["mokCert"] = cert
+    mm = os.path.join(f.boot, "EFI", "fedora", "mmx64.efi")
+    os.makedirs(os.path.dirname(mm), exist_ok=True)
+    with open(mm, "wb") as fh:
+        fh.write(b"MZ mokmanager")
+    return _parity_run(f, "install", f.generation(1))
+
+
+def _parity_microcode(f):
+    # Early microcode as separate initrd lines (org.rimeos.microcode.v1), two generations sharing it.
+    uc = {"intel": b"INTEL-UCODE", "amd": b"AMD-UCODE"}
+    f.generation(1, current=False, kernel=b"K1", initrd=b"I1", ucode=uc)
+    return _parity_run(f, "install", f.generation(2, kernel=b"K2", initrd=b"I2", ucode=uc))
+
+
 PARITY_SCENARIOS = {
     "plain": _parity_plain,
     "unmarked-specialisation": _parity_unmarked_specialisation,
     "two-generations": _parity_two_generations,
     "custom-cfg": _parity_custom_cfg,
+    "luks-params": _parity_luks_params,
+    "mok-cert": _parity_mok_cert,
+    "microcode": _parity_microcode,
 }
 
 
@@ -262,7 +291,7 @@ def written_files(f):
     out = {}
     for d, _, names in os.walk(f.boot):
         for n in names:
-            if n.endswith((".conf", ".cfg", ".env")):
+            if n.endswith((".conf", ".cfg", ".env", ".der")):
                 p = os.path.join(d, n)
                 out[os.path.relpath(p, f.boot)] = hashlib.sha256(
                     slurp(p).replace(f.root.encode(), b"ROOT")).hexdigest()
@@ -305,6 +334,34 @@ MAIN_WRITES = {
             "f21e4284ae6348ddaf72ff3c7b2fcaef6f9f6dae872a1d5e08801ed19ab0f9d2",
         "loader.1/entries/ostree-1.conf":
             "08bd4807a3b28d75ad4d9fb3db7dbcc1918c3414418335371c64ecb1d4c7e3f7",
+    },
+    "luks-params": {
+        "grub2/custom.cfg":
+            "e832a32038622553eedc1056a12bbad76687baf9b266310c9e49ae23ab57b186",
+        "grub2/rime-nixos.cfg":
+            "003dbaa5e364025ba0a0bf047b5aeba272c0704dd8c89433d299650e39efac31",
+        "loader/entries/rime-generation-1.conf":
+            "8b423b5c435d9cdd0afd9667228b4cce55bb67d792b00c513334871d18481a7d",
+    },
+    "mok-cert": {
+        "EFI/rime/rime-mok.der":
+            "30418c478829cc005f22f1de5d8d6529292c4319b2e38118e944bd0fd3b1059f",
+        "grub2/custom.cfg":
+            "cf422431d24fb7894c773c2bdfb37868b5a6c14a0447a0708e3c35c409e21a0d",
+        "grub2/rime-nixos.cfg":
+            "003dbaa5e364025ba0a0bf047b5aeba272c0704dd8c89433d299650e39efac31",
+        "loader/entries/rime-generation-1.conf":
+            "ec78a099a5873686883b7d94784c6aeaa26e3f650e8fb54d9a70e284848421b2",
+    },
+    "microcode": {
+        "grub2/custom.cfg":
+            "e832a32038622553eedc1056a12bbad76687baf9b266310c9e49ae23ab57b186",
+        "grub2/rime-nixos.cfg":
+            "fea801da4796b630ff8259019d209959a47053cf2cad44f862c35f9a6b8955c9",
+        "loader/entries/rime-generation-1.conf":
+            "97ed9c1d6d4d231e2d614bff38c2951cc2e805b558567dc1b308336a5fadff6e",
+        "loader/entries/rime-generation-2.conf":
+            "eabe53b6398fef237cfb1357bc1bda0a1c9abc9341d0821b72ee800d92239f97",
     },
 }
 
