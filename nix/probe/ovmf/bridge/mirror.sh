@@ -28,8 +28,11 @@
 #           accept it under the tp key and refuse it under the Rime MOK
 #   oci     sunset.sh oci with this LAB
 #   vars    fw/vars-mirror.fd: Fedora's enrolled SB varstore + MokList = [tp key] (no Rime MOK)
-#   disk-A, disk-M   mkbootc.sh with RIME_LAB_KARGS = the measured machine's extra kernel arguments
-#   run ROW  mirror-drive.py ROW in localhost/rime-ovmf-tpm under tests/lab/nvram-guard; evidence in $ART/ROW
+#   disk-A, disk-M, disk-L   mkbootc.sh with RIME_LAB_KARGS = the measured machine's extra kernel arguments (disk-L
+#           needs the host's dm_crypt module loaded, as sunset.sh disk-L does; this script never loads it)
+#   key-absent, mirror   mirror-drive.py ROW in localhost/rime-ovmf-tpm under tests/lab/nvram-guard; evidence in
+#           $ART/ROW
+#   key-absent-L, key-absent-T   key-absent on disk L, the passphrase typed (L) or the root bound to the TPM first (T)
 set -euo pipefail
 RIG=$(cd "$(dirname "$0")" && pwd)
 TREE=$(cd "$RIG/../../../.." && pwd)
@@ -100,17 +103,18 @@ step_vars() {
 
 step_disk() {
   sudo -n podman run --rm $LIMITS --privileged --security-opt label=disable -e RIME_LAB_PASS=rime-lab-OLD-1 \
-    -e DM_DISABLE_UDEV=1 -e RIME_LAB_TARGET="$TARGET" -e RIME_LAB_KARGS="$KARGS_MEASURED" \
+    -e RIME_LAB_LUKS=rimelabluks1 -e DM_DISABLE_UDEV=1 -e RIME_LAB_TARGET="$TARGET" -e RIME_LAB_KARGS="$KARGS_MEASURED" \
     -e RIME_LAB_IMAGE="$BASE + sunset layer + re-signed kernel ($(git -C "$TREE" rev-parse --short HEAD))" \
     -v "$LAB:/lab" -v "$RIG:/rig:ro" --entrypoint bash "$BASE" /rig/mkbootc.sh "$1" 2>&1 | tee "$ART/mkbootc-$1.log"
 }
 
 step_run() {
-  local row=$1
-  mkdir -p "$ART/$row"
+  local row=$1 kind=${2:-A} art=$1${2:+-$2}
+  mkdir -p "$ART/$art"
   "$TREE/tests/lab/nvram-guard" -- sudo -n podman run --rm $LIMITS --device /dev/kvm --security-opt label=disable \
-    -v "$LAB:/lab" -v "$ART/$row:/art" -v "$OVMF_WORK:/ovmf:ro" -v "$RIG:/rig:ro" \
-    --entrypoint python3 localhost/rime-ovmf-tpm -u /rig/mirror-drive.py "$row" 2>&1 | tee "$ART/$row/driver.log"
+    -v "$LAB:/lab" -v "$ART/$art:/art" -v "$OVMF_WORK:/ovmf:ro" -v "$RIG:/rig:ro" \
+    --entrypoint python3 localhost/rime-ovmf-tpm -u /rig/mirror-drive.py "$row" --kind "$kind" 2>&1 \
+    | tee "$ART/$art/driver.log"
   return "${PIPESTATUS[0]}"
 }
 
@@ -121,7 +125,11 @@ for s in "$@"; do
     image|oci) "$RIG/sunset.sh" "$s" ;;
     disk-A) step_disk A ;;
     disk-M) step_disk M ;;
+    disk-L) [[ -d /sys/module/dm_crypt ]] || { echo "mirror: disk-L needs the host's dm_crypt module" >&2; exit 2; }
+            step_disk L ;;
     key-absent|mirror) step_run "$s" ;;
+    key-absent-L) step_run key-absent L ;;
+    key-absent-T) step_run key-absent T ;;
     *) echo "mirror: unknown step $s" >&2; exit 2 ;;
   esac
 done

@@ -39,8 +39,10 @@ RIME_CN = "APEX-OS Secure Boot key"   # the Rime MOK certificate's subject (nix/
 LANDMARKS = "; ".join([
     "echo LM-$((40+2))-BEGIN",
     "r=$(findmnt -no SOURCE /sysroot | sed 's/\\[.*//'); mkdir -p /run/lm; mount -o ro,subvolid=5 \"$r\" /run/lm",
-    "btrfs subvolume list /run/lm | sort",
-    "(cd /run/lm/boot && find . -type f | sort | xargs sha256sum)",
+    "btrfs subvolume list /run/lm | sort; echo SUBVOL-LIST-RC=${PIPESTATUS[0]}",
+    # /boot: a directory of the top level on disk A and M, its own ext4 partition on disk L (and T)
+    "b=/run/lm/boot; [ \"$(findmnt -no FSTYPE /boot)\" = ext4 ] && b=/boot",
+    "(cd \"$b\" && find . -type f | sort | xargs sha256sum)",
     "umount /run/lm",
     "e=$(lsblk -lnpo NAME,PARTTYPE | awk 'tolower($2)==\"c12a7328-f81f-11d2-ba4b-00a0c93ec93b\"{print $1; exit}')",
     "mkdir -p /run/lm-esp; mount -o ro \"$e\" /run/lm-esp",
@@ -62,8 +64,10 @@ def landmarks(vm, name):
     if not m:
         raise Timeout(f"[{vm.name}] the landmarks were not read ({name})")
     body = m.group(1).strip()
-    if "subvolume" in body and not re.search(r"^ID \d+ ", body, re.M):
-        raise Timeout(f"[{vm.name}] the landmarks list no subvolume ({name})")
+    # The lab disks' root is the btrfs top level itself, which holds no subvolume of its own: sentinel() makes one,
+    # so a listing that failed, or a parse that read nothing, cannot pass as "no subvolume, before and after".
+    if not re.search(r"^SUBVOL-LIST-RC=0$", body, re.M) or not re.search(r"^ID \d+ .* path lab-landmark$", body, re.M):
+        raise Timeout(f"[{vm.name}] the landmarks list no subvolume, or the listing failed ({name})")
     for want in ("vmlinuz", "EFI/fedora/shimx64.efi", "ostree"):
         if want not in body:
             raise Timeout(f"[{vm.name}] the landmarks lack {want!r} ({name}): nothing to compare")
@@ -130,7 +134,16 @@ def refusals(vm, name):
     return got, out
 
 
+def sentinel(vm):
+    """A subvolume of the lab's own in the top level (made once; the disk keeps it between starts), so the landmarks'
+    subvolume list is never empty."""
+    record(vm, "landmark-subvolume", "set -e; r=$(findmnt -no SOURCE /sysroot | sed 's/\\[.*//'); mkdir -p /run/lms;"
+           " mount -o subvolid=5 \"$r\" /run/lms; [ -d /run/lms/lab-landmark ] || btrfs subvolume create"
+           " /run/lms/lab-landmark; umount /run/lms", ok=True)
+
+
 def refused_untouched(a, vm, want_update, want_check):
+    sentinel(vm)
     before = landmarks(vm, "landmarks-before")
     rc, out = S.run_update(vm, "rime-update", timeout=3600)
     if S.MOVED in out or f"REFUSED [{want_update}]" not in out:
@@ -138,7 +151,10 @@ def refused_untouched(a, vm, want_update, want_check):
     if want_update == "secureboot-key-not-enrolled" and (
             "mokutil --import /usr/share/rime-os/secureboot/rime-mok.der" not in out or "turn Secure Boot off" not in out):
         raise Timeout(f"[{vm.name}] the refusal does not tell the user the two ways out")
-    got, _ = refusals(vm, "check")
+    got, ctext = refusals(vm, "check")
+    if "secureboot-key-not-enrolled" in want_check and not re.search(
+            r"^- secureboot-key-not-enrolled .*were read, and the key is in neither .*\(rime_key: absent\)", ctext, re.M):
+        raise Timeout(f"[{vm.name}] the key refusal does not say the lists were read and the key is absent")
     missing = [n for n in want_check if n not in got]
     if missing:
         raise Timeout(f"[{vm.name}] rime-migrate check did not name {missing} (it named {got})")
@@ -150,12 +166,12 @@ def refused_untouched(a, vm, want_update, want_check):
     return got
 
 
-def again(a, w, extra=""):
+def again(a, w, check_state=None):
     vm = VM(a, "bootc2", w)
-    out = S.bootc_up(a, vm)
+    S.bootc_up(a, vm)
     measured(a, vm)
-    if extra:
-        record(vm, "bootc2-state", extra, ok=True)
+    if check_state:
+        check_state(vm, "bootc2-state")
     D.poweroff(vm)
 
 
@@ -163,6 +179,9 @@ def row_key_absent(a):
     w = S.fresh_work(a, "key-absent")
     vm = S.first_vm(a, w)
     S.bootc_up(a, vm, prep=True)
+    if a.tpm:
+        # T: the installer's binding of the LUKS root to the TPM (PCR 7), then a start that must not ask
+        vm = S.tpm_bind(a, vm)
     out = measured(a, vm)
     if '"transport": "registry"' not in out:
         raise Timeout("[key-absent] the origin is not the lab registry")
@@ -189,34 +208,43 @@ def row_mirror(a):
     if '"transport": "containers-storage"' not in out or "localhost/rime-local:latest" not in out \
             or '"transport": "registry"' not in out:
         raise Timeout("[mirror] not a local origin with a registry rollback")
-    rc, st = record(vm, "state", MIRROR_STATE, ok=True)
+    mirror_state(vm, "state")
+    S.network(vm)
+    listed_gate(vm)
+    refused_untouched(a, vm, "origin-not-published", ["separate-filesystem", "secureboot-key-not-enrolled"])
+    D.poweroff(vm)
+    again(a, w, mirror_state)
+
+
+def mirror_state(vm, name):
+    """The measured machine's mounts, runner, extensions, TPM and pinned deployment, from output lines."""
+    rc, st = record(vm, name, MIRROR_STATE, ok=True)
     # matched against output lines: the echoed command holds every path and marker name too
     for want in (r"/var/home/alex/Games /dev/vd\w+ ext4 ", r"^/var/home/alex/Projects/work /dev/vd\w+ ext4 ",
                  r"^/var/lab /dev/vd\w+ ext4 ", r"^lab-anticheat\s*$", r"^lab-user\s*$", r"^/dev/tpmrm0\s*$",
                  r"^\s+Pinned: yes\s*$"):
         if not re.search(want, st, re.M):
-            raise Timeout(f"[mirror] the machine is not as measured: no {want!r}")
+            raise Timeout(f"[{vm.name}] the machine is not as measured: no {want!r}")
     if not re.search(r"^active\s*$", st, re.M):
-        raise Timeout("[mirror] the CI runner unit is not active")
-    S.network(vm)
-    listed_gate(vm)
-    refused_untouched(a, vm, "origin-not-published", ["separate-filesystem", "secureboot-key-not-enrolled"])
-    D.poweroff(vm)
-    again(a, w, MIRROR_STATE)
+        raise Timeout(f"[{vm.name}] the CI runner unit is not active")
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("row", choices=["key-absent", "mirror"])
+    ap.add_argument("--kind", choices=["A", "L", "T"], default="A",
+                    help="key-absent only: disk A, disk L with the passphrase typed, or disk L bound to a TPM (T)")
     ap.add_argument("--lab", default="/lab")
     ap.add_argument("--logs", default="/art")
     ap.add_argument("--code", default="/ovmf/code-secboot.raw")
     a = ap.parse_args()
     a.scenario, a.mutant, a.trust, a.trace_recover = a.row, None, False, False
-    a.kind = "A" if a.row == "key-absent" else "M"
-    a.tpm = a.row == "mirror"
+    if a.row == "mirror" and a.kind != "A":
+        ap.error("--kind is for key-absent")
+    a.tpm = a.row == "mirror" or a.kind == "T"
+    a.suffix = "" if a.kind == "A" else f"-{a.kind}"
+    a.kind = "M" if a.row == "mirror" else "L" if a.kind == "T" else a.kind
     a.tpm_bound = False
-    a.suffix = ""
     a.payload, a.no_backup, a.nic = None, True, "user,model=virtio-net-pci"
     a.mem = 4096
     a.sb = True
@@ -236,10 +264,11 @@ def main():
         return args
     a.vm_extra = extra
     os.makedirs(a.logs, exist_ok=True)
-    say(f"mirror {a.row}: Secure Boot ON (MokList = [{TP_CN}] only), disk {a.kind}, TPM {'on' if a.tpm else 'off'}")
+    say(f"mirror {a.row}{a.suffix}: Secure Boot ON (MokList = [{TP_CN}] only), disk {a.kind},"
+        f" TPM {'on' if a.tpm else 'off'}")
     S.registry(a)
     {"key-absent": row_key_absent, "mirror": row_mirror}[a.row](a)
-    say(f"MIRROR {a.row}: PASS")
+    say(f"MIRROR {a.row}{a.suffix}: PASS")
 
 
 if __name__ == "__main__":
