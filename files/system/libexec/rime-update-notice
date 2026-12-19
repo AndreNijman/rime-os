@@ -11,6 +11,11 @@
 #  Once per digest: a notification that repeats at every login gets muted. A
 #  newer release after the user ignored one is a new digest and is announced.
 #
+#  While the automatic move to Rime OS on NixOS is on, it says what the next
+#  `sudo rime update` does about it, before it happens: that it moves the
+#  computer (the download and the restart), or why it cannot, what to do, and
+#  the last day this system gets security updates. Once per answer.
+#
 #  It also says, once per transaction, what the last live update did
 #  (/run/rime-live/status.json, written by `rime update`): applied, undone,
 #  or failed. Deferred and planned transactions are not announced: the
@@ -23,6 +28,7 @@ SEEN_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/rime"
 SEEN="$SEEN_DIR/update-notice.seen"
 LIVE="${RIME_LIVE_STATUS:-/run/rime-live/status.json}"
 LIVE_SEEN="$SEEN_DIR/live-notice.seen"
+MOVE_SEEN="$SEEN_DIR/move-notice.seen"
 
 log() { printf 'rime-update-notice: %s\n' "$*" >&2; }
 
@@ -51,6 +57,51 @@ available() {
     notify "A new Rime update is available" "Run: sudo rime update" || return 0
     mkdir -p "$SEEN_DIR"
     printf '%s\n' "$digest" > "$SEEN"
+}
+
+today() { printf '%s\n' "${RIME_TODAY:-$(date +%F)}"; }
+
+# The move (rime-update-check's move_* keys), once per answer.
+move() {
+    [[ -r "$STATE" ]] || return 0
+    local ms="" mn="" mu="" mp="" mt="" mf="" k v title body
+    while IFS='=' read -r k v; do
+        case "$k" in
+            move_state) ms="$v" ;;
+            move_name) mn="$v" ;;
+            move_until) mu="$v" ;;
+            move_payload) mp="$v" ;;
+            move_text) mt="$v" ;;
+            move_fix) mf="$v" ;;
+        esac
+    done < "$STATE"
+    case "$ms" in
+        moves)
+            title="The next update moves this computer to Rime OS on NixOS, if it can"
+            body="Run: sudo rime update. It first checks that this computer can move; then it downloads about 4.5 GB and asks for a restart. Your files, accounts, Wi-Fi and settings come with it; this system stays in the boot menu until the new one has started well." ;;
+        started)
+            # H2: the move is installed beside this system. Until the restart this system gets no updates, and what
+            # is saved meanwhile is copied over only at the new system's first start, before anyone logs in there.
+            title="Restart now to finish the move to Rime OS on NixOS"
+            body="Rime OS on NixOS is installed beside this system. Until you restart, this system gets no updates. Files you save before restarting are copied over when the new system first starts; once you have logged in there, nothing more is copied from here." ;;
+        refused|failed)
+            title="This computer is not moving to Rime OS on NixOS"
+            body="${mt:-The move did not run}. What to do: ${mf:-run sudo rime migrate check --explain}."
+            if [[ -n "$mu" && "$(today)" > "$mu" ]]; then
+                body+=" This system's security updates ended on $mu: it gets no more updates until it moves or Rime OS is installed again."
+            elif [[ -n "$mu" ]]; then
+                body+=" This system gets security updates until $mu; after that, only Rime OS on NixOS is updated."
+            fi ;;
+        *) return 0 ;;
+    esac
+    # past the date the same answer is a new notice: the updates have ended
+    local ended="" key
+    [[ -n "$mu" && "$(today)" > "$mu" ]] && ended=ended
+    key="$ms|$mp|$mn|$mu|$ended"
+    [[ -f "$MOVE_SEEN" && "$(cat "$MOVE_SEEN")" == "$key" ]] && return 0
+    notify "$title" "$body" || return 0
+    mkdir -p "$SEEN_DIR"
+    printf '%s\n' "$key" > "$MOVE_SEEN"
 }
 
 # What the last live update did, once per transaction, in the engine's own
@@ -85,5 +136,6 @@ print("%s\t%s\t%d\t%s" % (d.get("txn",""), d.get("state",""), n, s))' "$LIVE" 2>
 }
 
 available
+move
 live
 exit 0

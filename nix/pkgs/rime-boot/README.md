@@ -68,9 +68,15 @@ whose new generation does
 not boot restarts and picks the previous one; `rime rollback` (or `nix-env --switch-generation` + `rime-boot install`)
 then makes it the default. Proven in OVMF for both layouts, Secure Boot on and off (`nix/probe/ovmf/boothook/`).
 
-There is no automatic fallback (boot counting) in v1, as D3 and D9 say. bootupd's static config ships none of
-Fedora's `grub.d` counting scripts. D3's later step (MOK-signed systemd-boot + UKI, `+N` boot counting written by this
-hook) is where automatic fallback belongs.
+This hook does no automatic fallback between NixOS generations (boot counting) in v1, as D3 and D9 say. bootupd's
+static config ships none of Fedora's `grub.d` counting scripts. D3's later step (MOK-signed systemd-boot + UKI, `+N`
+boot counting written by this hook) is where that belongs.
+
+A machine moved from bootc has one fallback, and it is the bridge's, not this hook's: `rime migrate start` puts two
+blocks of its own around the include block in `custom.cfg` (this hook replaces its own block in place and keeps
+everything else byte for byte) and counts starts in `EFI/rime/boot.env` next to `rime_boot_ok`. Two starts that never
+reached `mark-good` and GRUB starts the bootc system again, where `rime migrate recover` takes the move back. Once
+`mark-good` has run, the count stops for good (`files/system/libexec/rime-migrate`, "The automatic fallback").
 
 ## Hiding the menu (`rime.boot.hideMenu`, default on)
 

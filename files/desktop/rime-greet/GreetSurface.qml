@@ -200,8 +200,8 @@ Item {
         spacing: 14
         transform: Translate { x: root.shakeOffset }
 
-        // Spark logo, centred above the username. Tinted to the user's accent
-        // when one is published; drawn as-is (the edition spark) otherwise.
+        // Drift logo, centred above the username. Tinted to the user's accent
+        // when one is published; drawn as-is (the edition colour) otherwise.
         // Wrapped in an Item because the Column positions its children and
         // MultiEffect must overlay the Image rather than sit below it.
         Item {

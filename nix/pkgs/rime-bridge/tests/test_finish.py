@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -92,6 +93,9 @@ class FakeSystem(F.System):
         self.boot_id = os.path.join(root, "boot_id")
         self.booted_system = os.path.join(root, "booted-system")
         self.self_pid = 1
+        self.system_top = top
+        self.home = os.path.join(top, "@home")
+        self.var = os.path.join(top, "@nixos/var")
         self.subs = {"@pre-nixos": "u-pre", "@nixos": "u-nixos", "@nix": "u-nix", "@home": "u-home",
                      "ostree/deploy/default/var/lib/containers/storage/btrfs/subvolumes/aaa": "u-c1",
                      "ostree/deploy/default/var/lib/containers/storage/btrfs/subvolumes/aaa/inner": "u-c2"}
@@ -129,6 +133,8 @@ class FakeSystem(F.System):
         w(os.path.join(top, "@nixos/etc/NIXOS"))
         w(os.path.join(top, "@nixos/var/lib/rime/boot-migrate/phase"), "failed\n")
         w(os.path.join(top, "user-subvol-left-alone/data"), "mine")
+        # the resync ran after the old side was last written (H2)
+        w(os.path.join(self.state, "resync.json"), json.dumps({"at": F.now(), "copied": 0}))
         # /boot
         b = self.boot
         w(os.path.join(b, "grub2/grub.cfg"), STATIC)
@@ -698,6 +704,211 @@ class FinishTest(unittest.TestCase):
         for word in ("bootctl", "efibootmgr", "grub2-install", "grub-install", "NIXOS_LUSTRATE", "grub2-reboot",
                      "grub2-mkconfig", "cryptsetup luksFormat", "luksKillSlot", "luksRemoveKey"):
             self.assertNotIn(f'"{word}"', text)
+
+
+class AfterTheMove(unittest.TestCase):
+    """H2, H3 and M3 (2026-12-16) on the NixOS side: the resync of what the old system changed after `start`, the
+    first login that blesses the start, finish refusing an old home that holds what this one lacks, the way back,
+    and a start record a cut left past its commit point."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="finish-after-")
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.sx = FakeSystem(self.tmp)
+        self.old = os.path.join(self.sx.top, "ostree/deploy/default/var")
+        os.unlink(os.path.join(self.sx.state, "resync.json"))
+        # cp is the one program the resync runs: here, a copy with times kept (what `cp -a` does)
+        self.real_run = F.run
+        F.run = self.fake_run
+        self.addCleanup(setattr, F, "run", self.real_run)
+
+    def fake_run(self, cmd, check=True, **kw):
+        if cmd[0] == "cp":
+            src, dst = cmd[-2], cmd[-1]
+            if os.path.isdir(src) and not os.path.islink(src):
+                shutil.copytree(src, dst, symlinks=True)
+            else:
+                shutil.copy2(src, dst, follow_symlinks=False)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        if cmd[0] == "sync":
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        if cmd[0] == "systemctl":
+            self.started.append(list(cmd))
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        return self.real_run(cmd, check=check, **kw)
+
+    def test_resync_copies_what_changed_and_deletes_nothing(self):
+        home = self.sx.home
+        w(os.path.join(home, "alex/only-here.txt"), "nixos side\n")          # NixOS only: kept
+        w(os.path.join(self.old, "home/alex/after-start.txt"), "written after start\n")
+        w(os.path.join(self.old, "home/alex/new-dir/deep/x.txt"), "x")       # a whole new directory
+        os.utime(os.path.join(self.old, "home/alex/notes.txt"), (2000000000, 2000000000))   # changed on the old side
+        rc, out = run(self.sx, "--resync")
+        self.assertEqual(rc, 0, out)
+        with open(os.path.join(home, "alex/after-start.txt")) as f:
+            self.assertEqual(f.read(), "written after start\n")
+        with open(os.path.join(home, "alex/notes.txt")) as f:
+            self.assertEqual(f.read(), "old notes\n")
+        self.assertTrue(os.path.isfile(os.path.join(home, "alex/new-dir/deep/x.txt")))
+        self.assertTrue(os.path.isfile(os.path.join(home, "alex/only-here.txt")))
+        self.assertEqual(sorted(os.listdir(os.path.join(home, "alex"))),
+                         ["after-start.txt", "new-dir", "notes.txt", "only-here.txt"])   # no temporary left
+        self.assertIn("copied 3", out)
+        self.assertEqual(jload(os.path.join(self.sx.state, "resync.json"))["copied"], 3)
+        # idempotent: run again (a power cut after the copies, before the record), nothing more to copy
+        rc, out = run(self.sx, "--resync")
+        self.assertIn("copied 0", out)
+
+    def test_a_temporary_left_by_a_cut_is_replaced(self):
+        w(os.path.join(self.old, "home/alex/after-start.txt"), "whole\n")
+        w(os.path.join(self.sx.home, "alex/.rime-resync.after-start.txt"), "ha")   # a copy the power took
+        rc, out = run(self.sx, "--resync")
+        self.assertEqual(rc, 0, out)
+        with open(os.path.join(self.sx.home, "alex/after-start.txt")) as f:
+            self.assertEqual(f.read(), "whole\n")
+        self.assertFalse(os.path.lexists(os.path.join(self.sx.home, "alex/.rime-resync.after-start.txt")))
+
+    def test_no_resync_after_the_first_login(self):
+        w(os.path.join(self.sx.state, "first-login.json"), "{}")
+        w(os.path.join(self.old, "home/alex/after-start.txt"), "old side\n")
+        rc, out = run(self.sx, "--resync")
+        self.assertEqual(rc, 0)
+        self.assertIn("logged in", out)
+        self.assertFalse(os.path.exists(os.path.join(self.sx.home, "alex/after-start.txt")))
+
+    def test_a_name_it_cannot_copy_fails_and_records_no_resync(self):
+        w(os.path.join(self.old, "home/alex/after-start.txt"), "x")
+        os.makedirs(os.path.join(self.sx.home, "alex/after-start.txt"))   # a directory where a file must go
+        rc, out = run(self.sx, "--resync")
+        self.assertEqual(rc, F.EXIT_FAILED, out)
+        self.assertFalse(os.path.exists(os.path.join(self.sx.state, "resync.json")))
+
+    def sessions(self, *rows):
+        def fake(sx):
+            return [dict(zip(("id", "uid", "name", "class", "service", "remote", "state"), r)) for r in rows]
+        F.login_sessions, saved = fake, F.login_sessions
+        self.addCleanup(setattr, F, "login_sessions", saved)
+
+    def test_sessions_are_read_from_loginctl_as_systemd_prints_them(self):
+        """The lab's first run with the login blessing never blessed: `loginctl list-sessions -o json` prints the
+        table (systemd 262: -o is the journal's output mode), so no session was ever read. This stand-in answers the
+        way systemd 262 does: JSON only for --json=, the table otherwise."""
+        fake = os.path.join(self.tmp, "loginctl")
+        with open(fake, "w") as f:
+            f.write(f"#!{sys.executable} -I\nimport json, sys\na = sys.argv[1:]\n"
+                    "if a[0] == 'list-sessions':\n"
+                    "    if any(x.startswith('--json=') for x in a):\n"
+                    "        print(json.dumps([{'session': '3', 'uid': 1000, 'user': 'alex', 'seat': 'seat0', "
+                    "'leader': 6203, 'class': 'user', 'tty': 'tty1', 'idle': False, 'since': None}]))\n"
+                    "    else:\n"
+                    "        print('    3 1000 alex seat0 6203 user tty1 no -')\n"
+                    "elif a[0] == 'show-session' and a[1] == '3':\n"
+                    "    print('User=1000\\nName=alex\\nRemote=no\\nService=greetd\\nClass=user\\nState=active')\n"
+                    "else:\n"
+                    "    sys.exit(1)\n")
+        os.chmod(fake, 0o755)
+        self.sx.loginctl = fake
+        got = F.login_sessions(self.sx)
+        self.assertEqual(got, [{"id": "3", "uid": 1000, "name": "alex", "class": "user", "service": "greetd",
+                                "remote": "no", "state": "active"}])
+        self.assertEqual(F.person_logged_in(got)["name"], "alex")
+
+    def test_a_login_on_a_text_console_stops_the_resync_but_does_not_bless(self):
+        """A person who logs in on a text console (the greeter did not come up) may change a file the old home also
+        has: from then on the resync must not put the old one back over it. The blessing still waits for the
+        greeter."""
+        self.started = []
+        self.sessions(("c2", 1000, "alex", "user", "login", "no", "active"))
+        rc, out = run(self.sx, "--await-login")
+        self.assertEqual(rc, F.EXIT_FAILED)
+        self.assertFalse(os.path.exists(os.path.join(self.sx.state, "first-login.json")))
+        self.assertEqual(jload(os.path.join(self.sx.state, "any-login.json"))["service"], "login")
+        self.assertEqual(self.started, [])
+        w(os.path.join(self.old, "home/alex/edited.txt"), "old")
+        w(os.path.join(self.sx.home, "alex/edited.txt"), "edited on NixOS")
+        rc, out = run(self.sx, "--resync")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("nothing copied", out)
+        with open(os.path.join(self.sx.home, "alex/edited.txt")) as f:
+            self.assertEqual(f.read(), "edited on NixOS")
+
+    def test_only_a_person_at_the_greeter_is_a_first_login(self):
+        self.sessions(("c1", 976, "greeter", "greeter", "greetd", "no", "active"),     # the greeter itself
+                      ("c2", 1000, "alex", "user", "login", "no", "active"),           # a text console
+                      ("c3", 1000, "alex", "user", "sshd", "yes", "active"),           # over ssh
+                      ("c4", 0, "root", "user", "greetd", "no", "active"))             # root
+        rc, out = run(self.sx, "--await-login")
+        self.assertEqual(rc, F.EXIT_FAILED)
+        self.assertFalse(os.path.exists(os.path.join(self.sx.state, "first-login.json")))
+        self.started = []
+        self.sessions(("c5", 1000, "alex", "user", "greetd", "no", "active"))
+        rc, out = run(self.sx, "--await-login")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(jload(os.path.join(self.sx.state, "first-login.json"))["user"], "alex")
+        self.assertEqual(self.started, [["systemctl", "start", "--no-block", "rime-boot-good.service"]])
+
+    def test_finish_refuses_an_old_home_with_what_this_one_lacks(self):
+        w(os.path.join(self.sx.state, "resync.json"), json.dumps({"at": "2000-01-01T00:00:00+00:00"}))
+        rc, out = run(self.sx, "--dry-run")
+        self.assertEqual(rc, 3, out)
+        self.assertIn("REFUSED [old-home-changed]", out)       # written after the last copy (its ctime)
+        w(os.path.join(self.sx.state, "resync.json"), json.dumps({"at": F.now()}))
+        w(os.path.join(self.old, "home/alex/gone-here.txt"), "")
+        os.utime(os.path.join(self.old, "home/alex/gone-here.txt"))
+        w(os.path.join(self.sx.state, "resync.json"), json.dumps({"at": F.now()}))
+        rc, out = run(self.sx, "--dry-run")
+        self.assertIn("REFUSED [old-home-not-carried]", out)
+        self.assertIn("alex/gone-here.txt", out)
+        rc, out = run(self.sx, "--dry-run", "--discard-unsynced")
+        self.assertEqual(rc, 0, out)
+        os.unlink(os.path.join(self.sx.state, "resync.json"))
+        rc, out = run(self.sx, "--dry-run")
+        self.assertIn("REFUSED [resync-missing]", out)
+
+    def test_back_asks_the_old_side_first_then_renames_the_menu(self):
+        menu = os.path.join(self.sx.boot, "grub2/rime-nixos.cfg")
+        rc, out = run(self.sx, "--back")
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(os.path.exists(menu), "a plan changes nothing")
+        order = []
+        real_replace = F.os.replace
+
+        def replace(a, b):
+            order.append(("rename", os.path.basename(a), os.path.exists(os.path.join(
+                self.old, "lib/rime/nixos-bridge/back-request.json"))))
+            return real_replace(a, b)
+        F.os.replace = replace
+        self.addCleanup(setattr, F.os, "replace", real_replace)
+        rc, out = run(self.sx, "--back", "--confirm")
+        self.assertEqual(rc, 0, out)
+        self.assertIn(("rename", "rime-nixos.cfg", True), order)
+        self.assertFalse(os.path.exists(menu))
+        self.assertTrue(os.path.exists(menu + ".back"))
+        for k in ("@nixos", "@nix", "@home"):
+            self.assertTrue(os.path.isdir(os.path.join(self.sx.top, k)))
+
+    def test_back_needs_the_old_system(self):
+        shutil.rmtree(os.path.join(self.sx.top, "ostree"))
+        rc, out = run(self.sx, "--back", "--confirm")
+        self.assertEqual(rc, 3)
+        self.assertIn("REFUSED [no-old-system]", out)
+
+    def test_a_record_cut_past_the_commit_point_is_completed_by_a_good_boot(self):
+        rec = os.path.join(self.old, "lib/rime/nixos-bridge/state.json")
+        cut = dict(DONE, done=None)
+        cut["steps"] = DONE["steps"][:-2]
+        w(rec, json.dumps(cut))
+        w(self.sx.mountinfo, mountinfo(GOOD_MOUNTS))
+        rc, out = run(self.sx, "--record-boot")
+        self.assertEqual(rc, 0, out)
+        got = jload(rec)
+        self.assertIsNotNone(got["done"])
+        self.assertIn("did not run", got["completed_after_cut"])
+        # a record that rolled back is never completed
+        rolled = dict(cut, failed="x")
+        w(rec, json.dumps(rolled))
+        run(self.sx, "--record-boot")
+        self.assertIsNone(jload(rec)["done"])
 
 
 if __name__ == "__main__":

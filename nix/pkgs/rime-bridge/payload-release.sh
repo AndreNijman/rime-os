@@ -24,12 +24,16 @@ want=$(cat -- "$pub") || die "$pub: cannot read"
 
 verify() {
   python3 -I -B - "$here/rime-migrate" "$pub" "$dir" <<'PY'
-import importlib.machinery, importlib.util, sys
+import importlib.machinery, importlib.util, os, sys
 prog, pub, d = sys.argv[1:]
 loader = importlib.machinery.SourceFileLoader("rime_migrate", prog)
 spec = importlib.util.spec_from_loader("rime_migrate", loader)
 b = importlib.util.module_from_spec(spec)
 loader.exec_module(b)
+# The release checks the bytes and the signature of what it built, as the user that built it. That a payload file is
+# root's and writable by nobody else (H1) is a property of the download on a machine, where rime-nixos-move writes it
+# as root; it says nothing about a release directory.
+b.PAYLOAD_OWNER = os.getuid()
 try:
     man = b.verify_payload(d, b.payload_keys(pub))
 except b.Refused as e:

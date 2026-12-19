@@ -13,6 +13,14 @@
 #             (\EFI\systemd\, \EFI\Linux\, \loader\ on Rime's ESP, /composefs and /state in the top level,
 #             /var/lib/rime/boot-migrate with phase=failed, /var/lib/apex -> rime), and a second "Windows" disk whose
 #             ESP holds \EFI\Microsoft\ and the legacy \EFI\APEX\ shim + GRUB that boots the machine (topology D).
+#   KIND = M  a machine as measured on 2026-12-19 (mirror.sh): the A layout with TWO deployments of the image, the
+#             default one following a LOCAL image (containers-storage localhost/rime-local:latest) and pinned, the
+#             first one following the lab registry as its rollback; a second disk (data.raw) with three ext4
+#             partitions in /etc/fstab with nofail, two mounted under the home directory and one at /var/lab; a
+#             system user and a unit standing in for a self-hosted CI runner with its files on /var/lab; two
+#             directory system extensions under /var/lib/extensions. mirror.sh makes the image's kernel one signed
+#             by another key and sets RIME_LAB_KARGS.
+#   RIME_LAB_KARGS  extra kernel arguments for every deployment (space-separated), on any KIND
 #
 # Runs INSIDE the published Rime image (podman run --privileged, no --pid=host, an empty tmpfs over /sys/firmware,
 # so nothing here can reach the host's NVRAM). Neither bootc install nor bootupctl runs: ostree deploys the image
@@ -23,13 +31,16 @@ set -euo pipefail
 KIND=$1
 L=/lab
 W=$L/disks/$KIND
-IMGREF_TARGET=ostree-unverified-registry:ghcr.io/andrenijman/rime-os:rime
+# The origin the deployment records. RIME_LAB_TARGET overrides it (sunset.sh: an unresolvable name, so a guest with a
+# network never finds the published :rime "newer" than the lab's layered image and defers the move to it).
+IMGREF_TARGET=${RIME_LAB_TARGET:-ostree-unverified-registry:ghcr.io/andrenijman/rime-os:rime}
 case $KIND in
   A) ROOT_UUID=3a7d2c10-7b4e-4a51-8d1c-a1a1a1a1a1a1 ;;
   L) ROOT_UUID=0c0c0c0c-7b4e-4a51-8d1c-c1c1c1c1c1c1 LUKS_UUID=0d0d0d0d-7b4e-4a51-8d1c-d1d1d1d1d1d1
      BOOT_UUID=0e0e0e0e-7b4e-4a51-8d1c-e1e1e1e1e1e1 LUKS_PASS=${RIME_LAB_LUKS:?the TEST LUKS passphrase} ;;
   E) ROOT_UUID=0b0b0b0b-5e1f-4c1a-9b77-0e0e0e0e0e0e ;;
-  *) echo "mkbootc: KIND is A, L or E" >&2; exit 2 ;;
+  M) ROOT_UUID=4b4b4b4b-7b4e-4a51-8d1c-b1b1b1b1b1b1 ;;
+  *) echo "mkbootc: KIND is A, L, E or M" >&2; exit 2 ;;
 esac
 LABEL=$( [[ $KIND == E ]] && echo apex-root || echo rime-root )
 USER_NAME=alex
@@ -129,13 +140,26 @@ ostree --repo="$T/ostree/repo" config set sysroot.bootloader none
 ostree --repo="$T/ostree/repo" config set sysroot.bootprefix true
 ostree --repo="$T/ostree/repo" config set sysroot.readonly true
 ostree admin stateroot-init --sysroot="$T" default
+KARGS=(--karg "root=UUID=$ROOT_UUID" --karg rw --karg rootflags=subvol=/
+  --karg rd.driver.blacklist=nouveau --karg modprobe.blacklist=nouveau
+  --karg console=tty0 --karg "console=ttyS0,115200")
+[[ -z ${LUKS_UUID:-} ]] || KARGS+=(--karg "rd.luks.uuid=$LUKS_UUID" --karg "rd.luks.name=$LUKS_UUID=luks-$LUKS_UUID"
+  --karg plymouth.enable=0 --karg rd.plymouth=0)
+read -r -a extra <<< "${RIME_LAB_KARGS:-}"
+for k in "${extra[@]}"; do KARGS+=(--karg "$k"); done
 ostree container image deploy --sysroot "$T" --stateroot default \
-  --imgref ostree-unverified-image:oci:/lab/oci --target-imgref "$IMGREF_TARGET" \
-  --karg "root=UUID=$ROOT_UUID" --karg rw --karg rootflags=subvol=/ \
-  --karg rd.driver.blacklist=nouveau --karg modprobe.blacklist=nouveau \
-  --karg console=tty0 --karg console=ttyS0,115200 \
-  ${LUKS_UUID:+--karg rd.luks.uuid=$LUKS_UUID --karg rd.luks.name=$LUKS_UUID=luks-$LUKS_UUID --karg plymouth.enable=0 --karg rd.plymouth=0}
+  --imgref ostree-unverified-image:oci:/lab/oci --target-imgref "$IMGREF_TARGET" "${KARGS[@]}"
 D=$(ls -d "$T"/ostree/deploy/default/deploy/*.0 | head -1)
+if [[ $KIND == M ]]; then
+  say "M: a second deployment, following a LOCAL image (containers-storage), pinned; the first is its rollback"
+  ostree container image deploy --sysroot "$T" --stateroot default \
+    --imgref ostree-unverified-image:oci:/lab/oci \
+    --target-imgref ostree-unverified-image:containers-storage:localhost/rime-local:latest "${KARGS[@]}"
+  ostree admin pin --sysroot="$T" 0
+  ostree admin status --sysroot="$T"
+  D=$(ls -d "$T"/ostree/deploy/default/deploy/*.1)
+  [[ -d $D ]] || { echo "mkbootc: M: no second deployment" >&2; exit 2; }
+fi
 SR=$T/ostree/deploy/default
 say "deployment: ${D#"$T"}"
 ls "$T/boot/loader/entries/"; cat "$T"/boot/loader/entries/*.conf
@@ -151,7 +175,15 @@ say "GRUB: bootupd's static config in /boot/grub2, shim + GRUB in \\EFI\\fedora 
 mkdir -p "$T/boot/grub2"
 static_inner > "$T/boot/grub2/grub.cfg"
 printf 'set BOOT_UUID="%s"\n' "${BOOT_UUID:-$ROOT_UUID}" > "$T/boot/grub2/bootuuid.cfg"
-cp -r /boot/grub2/fonts "$T/boot/grub2/"; cp /boot/grub2/grubenv "$T/boot/grub2/grubenv"
+if [[ -d /boot/grub2/fonts ]]; then
+  cp -r /boot/grub2/fonts "$T/boot/grub2/"; cp /boot/grub2/grubenv "$T/boot/grub2/grubenv"
+else
+  # Images from 2026-12 on carry no /boot/grub2 (measured on the 2026-12-14 image): the font from GRUB's package
+  # and an empty environment block, which is what a fresh bootupd install has before its first boot.
+  say "no /boot/grub2 in this image: font from /usr/share/grub, a new empty grubenv"
+  mkdir -p "$T/boot/grub2/fonts"; cp /usr/share/grub/unicode.pf2 "$T/boot/grub2/fonts/"
+  grub2-editenv "$T/boot/grub2/grubenv" create
+fi
 E=$W/esp; mkdir -p "$E"; mnt -o umask=0077 "$ESP" "$E"
 loaders "$E" fedora
 cp /usr/lib/efi/shim/*/EFI/fedora/BOOTX64.CSV "$E/EFI/fedora/"
@@ -183,9 +215,51 @@ chown -R 1000:1000 "$H"; chmod 700 "$H"
 cp "$H/.rime-lab/sums" "$W/home.sums"
 # What a machine whose owner has logged in through the greeter has: rime-greet's last user (the carry moves it).
 mkdir -p "$SR/var/lib/rime-greet"; echo "$USER_NAME" > "$SR/var/lib/rime-greet/last-user"
+if [[ $KIND == M ]]; then
+  say "M: data.raw, three ext4 partitions with nofail: two under the home directory, one at /var/lab"
+  truncate -s 3G "$W/data.raw"
+  sfdisk -q "$W/data.raw" <<'GPT'
+label: gpt
+start=2048, size=2097152, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="lab-games"
+start=2099200, size=2097152, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="lab-projects"
+start=4196352, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="lab-lab"
+GPT
+  i=0
+  for n in games:"$H/Games" projects:"$H/Projects/work" lab:"$SR/var/lab"; do
+    i=$((i + 1)); read -r o s < <(part "$W/data.raw" "$i")
+    dev=$(attach "$W/data.raw" "$o" "$s")
+    mkfs.ext4 -q -F -L "lab-${n%%:*}" "$dev"
+    mkdir -p "${n#*:}"; mnt "$dev" "${n#*:}"
+    echo "on the lab-${n%%:*} partition" > "${n#*:}/README.lab"
+  done
+  chown -R 1000:1000 "$H/Games" "$H/Projects"
+  printf '%s\n' "LABEL=lab-games /var/home/$USER_NAME/Games ext4 defaults,noatime,nofail 0 0" \
+    "LABEL=lab-projects /var/home/$USER_NAME/Projects/work ext4 defaults,noatime,nofail 0 0" \
+    "LABEL=lab-lab /var/lab ext4 defaults,noatime,nofail 0 0" >> "$D/etc/fstab"
+  say "M: a system user and a unit standing in for a self-hosted CI runner, its files on /var/lab"
+  chroot "$D" useradd -r -M -d /var/lab/runner -s /sbin/nologin ghrunner
+  mkdir -p "$SR/var/lab/runner/actions-runner"
+  chown -R "$(chroot "$D" id -u ghrunner):$(chroot "$D" id -g ghrunner)" "$SR/var/lab/runner"
+  printf '%s\n' "[Unit]" "Description=Lab stand-in for a self-hosted CI runner" "RequiresMountsFor=/var/lab" "" \
+    "[Service]" "User=ghrunner" "WorkingDirectory=/var/lab/runner/actions-runner" "ExecStart=/usr/bin/sleep infinity" "" \
+    "[Install]" "WantedBy=multi-user.target" > "$D/etc/systemd/system/lab-ci-runner.service"
+  ln -s ../lab-ci-runner.service "$D/etc/systemd/system/multi-user.target.wants/lab-ci-runner.service"
+  say "M: two directory system extensions under /var/lib/extensions, merged at boot"
+  for n in lab-anticheat lab-user; do
+    x=$SR/var/lib/extensions/$n
+    mkdir -p "$x/usr/lib/extension-release.d" "$x/usr/share/$n"
+    echo "ID=_any" > "$x/usr/lib/extension-release.d/extension-release.$n"
+    echo "$n" > "$x/usr/share/$n/marker"
+  done
+  mkdir -p "$D/etc/systemd/system/sysinit.target.wants"
+  ln -sf /usr/lib/systemd/system/systemd-sysext.service "$D/etc/systemd/system/sysinit.target.wants/"
+  cat "$D/etc/fstab"
+fi
 FC=$D/etc/selinux/targeted/contexts/files/file_contexts
 if command -v setfiles >/dev/null && [[ -f $FC ]]; then
   setfiles -F -r "$SR" "$FC" "$SR/var/home" "$SR/var/lib/rime-greet"
+  [[ $KIND != M ]] || setfiles -F -r "$SR" "$FC" "$SR/var/home/$USER_NAME/Games" "$SR/var/home/$USER_NAME/Projects/work" \
+    "$SR/var/lab" "$SR/var/lib/extensions"
   setfiles -F -r "$D" "$FC" "$D/etc"
   say "SELinux labels set (setfiles)"
 else

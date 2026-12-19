@@ -1,8 +1,8 @@
-# The Origin boot splash: rime-os (the default, the mark in Rime Blue) and rime-os-accent-00..23 (the mark in
+# The Drift boot splash: rime-os (the default, the mark in Rime Blue) and rime-os-accent-00..23 (the mark in
 # the owner's accent bucket), generated at build time from rime-branding's adaptive lockup template
 # (files/branding/plymouth/ridge/make-ridge-themes.py). Nothing raster is committed for these.
 #
-#   $out/share/plymouth/themes/rime-os/                 lockup-base (wordmark), lockup-core/ring/coat, bullet, prompt, script
+#   $out/share/plymouth/themes/rime-os/                 lockup-base (wordmark), lockup-bottom, lockup-top-0..5, bullet, prompt, script
 #   $out/share/plymouth/themes/rime-os-accent-NN/       the accent images + script; neutral images link to ../rime-os
 #   $out/share/rime/splash/<theme>{,-hd}.png            each theme's settled frame, for the login screen's first frame
 #
@@ -49,7 +49,7 @@ stdenvNoCC.mkDerivation {
   passthru.defaultTheme = "rime-os";
 
   meta = {
-    description = "Rime OS boot splash (the Origin mark) and its 24 per-owner accent themes";
+    description = "Rime OS boot splash (the Drift mark) and its 24 per-owner accent themes";
     platforms = lib.platforms.linux;
   };
 }

@@ -7,10 +7,10 @@ Primary on the Windows ESP, Boot0006 the trial's systemd-boot, phase=failed). Wh
 katana snapshot, its real boot-migrate state files are read at runtime too (never copied into the repo).
 """
 
-import copy
 import importlib.machinery
 import importlib.util
 import os
+import pathlib
 import shutil
 import struct
 import subprocess
@@ -30,6 +30,8 @@ def load():
 
 
 B = load()
+# Payload files must be root's (Payload, H1); the suite's own files are the uid that runs it.
+B.PAYLOAD_OWNER = os.getuid()
 GB = 10**9
 ROOT_UUID = "0b0b0b0b-0000-4000-8000-000000000001"
 RIME_ESP = "11111111-1111-4111-8111-111111111111"
@@ -717,6 +719,192 @@ class FirstActivation(unittest.TestCase):
         self.assertEqual(self.host(), ["/usr/sbin/modprobe\n", "\n"])
 
 
+def blk(name, typ, pk=None, fstype=None, uuid=None, parttype="", partuuid=""):
+    return {"name": name, "kname": name, "type": typ, "pkname": pk, "fstype": fstype, "uuid": uuid,
+            "parttype": parttype, "partuuid": partuuid, "mountpoints": []}
+
+
+class Layout(unittest.TestCase):
+    """M8 and H4 (2026-12-16): every root layout, ESP and filesystem the matrix does not cover is refused by name
+    before any write, and an ESP inside an attached image file is never a candidate."""
+
+    def refused(self, f):
+        return names(B.evaluate(f)[1])
+
+    def chain(self, *devs):
+        rdev = devs[0]
+        return B.root_chain(list(devs), rdev)
+
+    def test_the_covered_chains_pass(self):
+        part = blk("/dev/vda3", "part", "/dev/vda", "btrfs", ROOT_UUID)
+        disk = blk("/dev/vda", "disk")
+        f = base_facts()
+        f["root"]["chain"] = B.root_chain([part, disk], part)
+        self.assertEqual([c["type"] for c in f["root"]["chain"]], ["part", "disk"])
+        self.assertEqual(B.layout_refusals(f), [])
+        crypt = blk("/dev/mapper/luks-x", "crypt", "/dev/vda3", "btrfs", ROOT_UUID)
+        part["fstype"] = "crypto_LUKS"
+        f["root"]["chain"] = B.root_chain([crypt, part, disk], crypt)
+        self.assertEqual(B.layout_refusals(f), [])
+
+    def test_lvm_md_bcache_and_loop_roots_are_refused(self):
+        disk = blk("/dev/sda", "disk")
+        cases = {
+            "root-lvm": [blk("/dev/mapper/vg-root", "lvm", "/dev/sda2", "btrfs", ROOT_UUID),
+                         blk("/dev/sda2", "part", "/dev/sda", "LVM2_member"), disk],
+            "root-md-raid": [blk("/dev/md127", "raid1", "/dev/sda2", "btrfs", ROOT_UUID),
+                             blk("/dev/sda2", "part", "/dev/sda", "linux_raid_member"), disk],
+            "root-bcache": [blk("/dev/bcache0", "disk", "/dev/sda2", "btrfs", ROOT_UUID),
+                            blk("/dev/sda2", "part", "/dev/sda", "bcache"), disk],
+            "root-loop": [blk("/dev/loop0p3", "part", "/dev/loop0", "btrfs", ROOT_UUID), blk("/dev/loop0", "loop")],
+            "root-layout-untested": [blk("/dev/mapper/luks-x", "crypt", "/dev/mapper/vg-root", "btrfs", ROOT_UUID),
+                                     blk("/dev/mapper/vg-root", "crypt", "/dev/sda2"),
+                                     blk("/dev/sda2", "part", "/dev/sda"), disk],
+        }
+        for name, devs in cases.items():
+            f = base_facts()
+            f["root"]["chain"] = B.root_chain(devs, devs[0])
+            self.assertIn(name, self.refused(f), (name, f["root"]["chain"]))
+
+    def test_a_disk_named_for_check_may_be_an_image_file(self):
+        devs = [blk("/dev/loop0p3", "part", "/dev/loop0", "btrfs", ROOT_UUID), blk("/dev/loop0", "loop"),
+                blk("/dev/loop0p1", "part", "/dev/loop0", "vfat", parttype=B.ESP_TYPE)]
+        f = base_facts()
+        f["root"]["chain"] = B.root_chain(devs, devs[0])
+        self.assertIn("root-loop", self.refused(f))
+        f["mode"] = "disk"
+        self.assertNotIn("root-loop", self.refused(f))
+        self.assertEqual(B.machine_esps(devs), [])
+        self.assertEqual([d["name"] for d in B.machine_esps(devs, named=True)], ["/dev/loop0p1"])
+
+    def test_a_multi_device_btrfs_is_refused(self):
+        devs = [blk("/dev/vda3", "part", "/dev/vda", "btrfs", ROOT_UUID),
+                blk("/dev/vdb1", "part", "/dev/vdb", "btrfs", ROOT_UUID), blk("/dev/vda", "disk")]
+        self.assertEqual(B.btrfs_devices(devs, devs[0]), 2)
+        f = base_facts()
+        f["root"]["btrfs_devices"] = 2
+        self.assertIn("root-multi-device", self.refused(f))
+
+    def test_an_esp_in_an_attached_image_is_never_a_candidate(self):
+        devs = [blk("/dev/vda1", "part", "/dev/vda", "vfat", parttype=B.ESP_TYPE, partuuid=RIME_ESP),
+                blk("/dev/vda", "disk"), blk("/dev/loop3", "loop"),
+                blk("/dev/loop3p1", "part", "/dev/loop3", "vfat", parttype=B.ESP_TYPE, partuuid=RIME_ESP)]
+        self.assertEqual([d["name"] for d in B.machine_esps(devs)], ["/dev/vda1"])
+        saved = B.lsblk, B.loader_partuuid
+        self.addCleanup(lambda: (setattr(B, "lsblk", saved[0]), setattr(B, "loader_partuuid", saved[1])))
+        B.lsblk = lambda *a: list(reversed(devs))          # the image's ESP listed first
+        B.loader_partuuid = lambda: RIME_ESP
+        self.assertEqual(B.loader_esp()["name"], "/dev/vda1")
+
+    def test_which_esp_directories_hold_an_os_loader(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        for rel in ("EFI/BOOT/BOOTX64.EFI", "EFI/fedora/shimx64.efi", "EFI/ubuntu/grubx64.efi",
+                    "EFI/Microsoft/Boot/bootmgfw.efi", "EFI/Dell/BiosUpdate.rcv",
+                    "EFI/HP/DEVFW/diag.efi", "EFI/systemd/systemd-bootx64.efi"):
+            os.makedirs(os.path.dirname(os.path.join(d, rel)), exist_ok=True)
+            pathlib.Path(d, rel).write_text("x")
+        f = B.esp_facts({"name": "/dev/vda1", "partuuid": RIME_ESP}, d, "/dev/vda")
+        self.assertEqual(f["os_loaders"], ["Microsoft", "fedora", "systemd", "ubuntu"])
+
+    def test_two_esps_with_the_loaders_partuuid_are_ambiguous(self):
+        f = base_facts()
+        f["esps"].append(esp("/dev/vdb1", "/dev/vdb", RIME_ESP, ["BOOT", "fedora"], {"fedora": fedora_grub()}))
+        f["loader_esp"] = {"partuuid": RIME_ESP}
+        self.assertIn("esp-ambiguous", self.refused(f))
+        f["esps"].pop()
+        self.assertNotIn("esp-ambiguous", self.refused(f))
+
+    def test_another_os_on_the_loaders_esp_is_refused(self):
+        f = base_facts()
+        f["loader_esp"] = {"partuuid": RIME_ESP}
+        self.assertNotIn("esp-shared", self.refused(f))
+        f["esps"][0]["dirs"] = ["BOOT", "fedora", "rime", "ubuntu", "Dell"]
+        f["esps"][0]["os_loaders"] = ["BOOT", "fedora"]
+        self.assertNotIn("esp-shared", self.refused(f))     # a firmware vendor's directory is not an OS
+        f["esps"][0]["os_loaders"] = ["BOOT", "fedora", "ubuntu"]
+        r = B.evaluate(f)[1]
+        self.assertIn("esp-shared", names(r))
+        self.assertIn("EFI/ubuntu", dict(r)["esp-shared"])
+        self.assertNotIn("EFI/Dell", dict(r)["esp-shared"])
+        k = topo_e_katana()                     # the trial's systemd and Linux are E's, which repair-e archives
+        k["loader_esp"] = {"partuuid": RIME_ESP}
+        k["esps"][0]["os_loaders"] = ["BOOT", "fedora", "systemd"]
+        self.assertNotIn("esp-shared", self.refused(k))
+
+    MOUNTINFO = ("22 1 0:30 /ostree/deploy/default/deploy/abc.0 / ro,relatime - overlay composefs ro\n"
+                 "95 22 0:35 /ostree/deploy/default/var /var rw,relatime shared:4 - btrfs /dev/vda3 rw,subvolid=5\n"
+                 "96 22 252:2 / /boot rw,relatime - ext4 /dev/vda2 rw\n")
+    ROOTS = {"/dev/vda3"}
+    VAR = "/ostree/deploy/default/var"
+
+    def test_the_stock_layout_has_no_separate_filesystem(self):
+        self.assertEqual(B.carried_mounts(self.MOUNTINFO, "UUID=x /boot ext4 defaults 1 2\n", {}, self.ROOTS,
+                                          self.VAR), [])
+
+    def test_a_separate_home_is_refused_with_a_plain_message(self):
+        mi = self.MOUNTINFO + "120 95 252:17 / /var/home rw,relatime shared:60 - ext4 /dev/vdb1 rw,seclabel\n"
+        f = base_facts()
+        f["carried_mounts"] = B.carried_mounts(mi, "", {}, self.ROOTS, self.VAR)
+        r = dict(B.evaluate(f)[1])
+        self.assertIn("separate-filesystem", r)
+        self.assertIn("/var/home is mounted from /dev/vdb1 (ext4)", r["separate-filesystem"])
+        self.assertIn("Nothing was changed", r["separate-filesystem"])
+
+    def test_every_way_a_filesystem_reaches_a_carried_path(self):
+        mi = self.MOUNTINFO + ("130 95 0:50 / /var/lib rw - xfs /dev/vdc1 rw\n"          # over /var/lib/containers
+                               "131 95 0:51 / /var/home/alex/nas rw - nfs4 srv:/x rw\n"  # inside home
+                               "132 95 0:52 /home /var/home rw - btrfs /dev/vda3 rw\n"  # a subvolume of the root
+                               "133 22 0:53 / /var rw - ext4 /dev/vdd1 rw\n")            # a /var of its own
+        got = B.carried_mounts(mi, "LABEL=data /var/home/alex/data ext4 noauto 0 0\n# /var/home x\n",
+                               {"/etc/systemd/system/var-lib-libvirt.mount": "[Mount]\nWhat=/dev/vde1\n"
+                                "Where=/var/lib/libvirt\n"}, self.ROOTS, self.VAR)
+        self.assertEqual([(m["where"], m["how"]) for m in got],
+                         [("/var/lib", "mounted"), ("/var/home/alex/nas", "mounted"), ("/var/home", "mounted"),
+                          ("/var", "mounted"), ("/var/home/alex/data", "/etc/fstab"),
+                          ("/var/lib/libvirt", "var-lib-libvirt.mount")])
+        self.assertEqual(B.carried_mounts("200 22 0:9 / /var/tmp rw - tmpfs tmpfs rw\n", "", {}, self.ROOTS,
+                                          self.VAR), [])
+        # what a running machine has under carried paths and that holds no data of its own, or is the root's own
+        quiet = self.MOUNTINFO + (
+            "140 95 0:35 /ostree/deploy/default/var/lib/containers/storage/overlay "
+            "/var/lib/containers/storage/overlay rw - btrfs /dev/vda3 rw\n"          # podman's self-bind
+            "141 140 0:60 / /var/lib/containers/storage/overlay/abc/merged rw - overlay overlay rw,lowerdir=x\n"
+            "142 95 0:61 / /var/lib/containers/storage/overlay-containers/abc/userdata/shm rw - tmpfs shm rw\n"
+            "143 95 0:62 / /var/home/alex/.cache/ram rw - tmpfs tmpfs rw\n")
+        self.assertEqual(B.carried_mounts(quiet, "tmpfs /var/home/alex/t tmpfs defaults 0 0\n", {}, self.ROOTS,
+                                          self.VAR), [])
+        # a bind of the root btrfs from somewhere else is not its own place: refused
+        moved = self.MOUNTINFO + "150 95 0:35 /data /var/lib/libvirt rw - btrfs /dev/vda3 rw\n"
+        self.assertEqual([m["where"] for m in B.carried_mounts(moved, "", {}, self.ROOTS, self.VAR)],
+                         ["/var/lib/libvirt"])
+        with self.assertRaises(B.Failed):
+            B.carried_mounts("x - y\n", "", {}, self.ROOTS, self.VAR)
+
+    def test_power(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+
+        def supply(n, **kv):
+            os.makedirs(os.path.join(d, n), exist_ok=True)
+            for k, v in kv.items():
+                pathlib.Path(d, n, k).write_text(v + "\n")
+        self.assertEqual(B.power_facts(d), {"battery": False, "ac": False, "capacity": None})
+        supply("BAT0", type="Battery", capacity="80")
+        supply("hidpp_battery_0", type="Battery", scope="Device", capacity="5")   # a mouse: not the system's
+        f = base_facts()
+        f["power"] = B.power_facts(d)
+        self.assertEqual(f["power"], {"battery": True, "ac": False, "capacity": 80})
+        self.assertIn("on-battery", self.refused(f))
+        supply("AC", type="Mains", online="1")
+        f["power"] = B.power_facts(d)
+        self.assertNotIn("on-battery", self.refused(f))
+        self.assertNotIn("battery-low", self.refused(f))
+        supply("BAT0", type="Battery", capacity="12")
+        f["power"] = B.power_facts(d)
+        self.assertIn("battery-low", self.refused(f))
+
+
 class Containment(unittest.TestCase):
     """H8: the bridge may add its own GRUB block and files; any other change to ostree's /boot or an ESP fails."""
 
@@ -743,6 +931,83 @@ class Containment(unittest.TestCase):
         block = "### BEGIN rime-boot ###\nsource $prefix/rime-nixos.cfg\n### END rime-boot ###\n"
         self.assertEqual(B.custom_outside_block(user + block), B.custom_outside_block(user))
         self.assertNotEqual(B.custom_outside_block(user + "set timeout=0\n" + block), B.custom_outside_block(user))
+
+    def test_the_fallback_blocks_are_ours_too(self):
+        user = "if true; then echo user; fi\n"
+        armed = B.custom_with_fallback(user)
+        self.assertEqual(B.custom_outside_block(armed), B.custom_outside_block(user))
+        self.assertNotEqual(B.custom_outside_block(armed.replace("set timeout=5", "set timeout=0")),
+                            B.custom_outside_block(user) + "x")
+        self.assertNotEqual(B.custom_outside_block(armed + "set timeout=0\n"), B.custom_outside_block(user))
+
+    def test_the_fallback_count_is_the_one_esp_file_the_move_writes(self):
+        d = tempfile.mkdtemp()
+        saved = B.lsblk, B.Mounts, B.deployment_dirs
+        try:
+            os.makedirs(os.path.join(d, "boot", "grub2"))
+            os.makedirs(os.path.join(d, "esp", "EFI", "fedora"))
+            pathlib.Path(d, "esp", "EFI", "fedora", "grub.cfg").write_text("c")
+
+            class M:
+                def ro(self, dev, fstype, *opts):
+                    return os.path.join(d, "esp")
+
+                def close(self):
+                    pass
+            B.Mounts = M
+            B.lsblk = lambda: [{"name": "/dev/vda2", "parttype": B.ESP_TYPE, "fstype": "vfat"}]
+            B.deployment_dirs = lambda top: []
+            facts = {"boot": {"kind": "top-level-dir"}}
+            before = B.containment_snapshot(d, facts)
+            os.makedirs(os.path.join(d, "esp", "EFI", "rime"))
+            pathlib.Path(d, "esp", "EFI", "rime", "boot.env").write_bytes(B.envblock({"rime_move": "armed"}))
+            self.assertEqual(B.containment_diff(before, B.containment_snapshot(d, facts)), {})
+            pathlib.Path(d, "esp", "EFI", "rime", "other.efi").write_bytes(b"x")
+            self.assertEqual(B.containment_diff(before, B.containment_snapshot(d, facts)),
+                             {"esp:/dev/vda2": ["EFI/rime/other.efi"]})
+        finally:
+            B.lsblk, B.Mounts, B.deployment_dirs = saved
+            shutil.rmtree(d)
+
+
+    def esp_snapshot(self, d, devs, ro):
+        saved = B.lsblk, B.Mounts, B.deployment_dirs
+        self.addCleanup(lambda: (setattr(B, "lsblk", saved[0]), setattr(B, "Mounts", saved[1]),
+                                 setattr(B, "deployment_dirs", saved[2])))
+
+        class M:
+            error = "mount: would change RO state"
+
+            def ro(self, dev, fstype, *opts):
+                return ro
+
+            def close(self):
+                pass
+        B.Mounts = M
+        B.lsblk = lambda: devs
+        B.deployment_dirs = lambda top: []
+        os.makedirs(os.path.join(d, "boot", "grub2"), exist_ok=True)
+        return B.containment_snapshot(d, {"boot": {"kind": "top-level-dir"}})
+
+    def test_an_esp_it_cannot_read_is_a_refusal_not_a_skip(self):
+        # LOW (2026-12-16): an ESP that could not be mounted read-only was recorded as None before and after, and
+        # None == None read as "unchanged"
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        with self.assertRaises(B.Refused) as cm:
+            self.esp_snapshot(d, [{"name": "/dev/vda2", "parttype": B.ESP_TYPE, "fstype": "vfat"}], None)
+        self.assertEqual(cm.exception.name, "esp-unreadable")
+        self.assertIn("would change RO state", str(cm.exception))
+
+    def test_an_esp_already_mounted_is_read_where_it_is(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        held = os.path.join(d, "boot-efi")
+        os.makedirs(os.path.join(held, "EFI", "fedora"))
+        pathlib.Path(held, "EFI", "fedora", "shimx64.efi").write_text("s")
+        snap = self.esp_snapshot(d, [{"name": "/dev/vda2", "parttype": B.ESP_TYPE, "fstype": "vfat",
+                                      "mountpoints": [held]}], None)
+        self.assertIn("EFI/fedora/shimx64.efi", snap["esp:/dev/vda2"])
 
 
 class LoadOption(unittest.TestCase):
@@ -815,6 +1080,37 @@ class UndoBoot(unittest.TestCase):
             B.undo_boot(b, None, had)
             self.assertEqual(sorted(os.listdir(b)), ["grub2"])
             self.assertEqual(os.listdir(os.path.join(b, "grub2")), [])
+
+    def test_custom_cfg_is_put_back_atomically_and_durably(self):
+        # LOW (2026-12-16): the rollback rewrote custom.cfg in place, unsynced: a power cut could leave half a file
+        with tempfile.TemporaryDirectory() as b:
+            os.makedirs(os.path.join(b, "grub2"))
+            had = B.boot_had(b)
+            self.hook_writes(b)
+            seen, synced = [], []
+            real_replace, real_fsync = B.os.replace, B.os.fsync
+
+            def replace(src, dst):
+                with open(src) as f:
+                    seen.append((os.path.basename(src), os.path.basename(dst), f.read(), list(synced)))
+                return real_replace(src, dst)
+
+            def fsync(fd):
+                synced.append(os.readlink(f"/proc/self/fd/{fd}"))
+                return real_fsync(fd)
+            B.os.replace, B.os.fsync = replace, fsync
+            try:
+                B.undo_boot(b, "user entry\n", had)
+            finally:
+                B.os.replace, B.os.fsync = real_replace, real_fsync
+            self.assertEqual(len(seen), 1, seen)
+            src, dst, text, before = seen[0]
+            self.assertEqual((dst, text), ("custom.cfg", "user entry\n"))
+            self.assertNotEqual(src, "custom.cfg")
+            self.assertTrue(any(p.endswith(src) for p in before), "the new file is fsynced before the rename")
+            self.assertIn(os.path.join(b, "grub2"), synced, "and the directory after it")
+            with open(os.path.join(b, "grub2/custom.cfg")) as f:
+                self.assertEqual(f.read(), "user entry\n")
 
     def test_what_was_there_stays(self):
         with tempfile.TemporaryDirectory() as b:

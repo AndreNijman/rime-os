@@ -128,6 +128,9 @@ fixed_paths! {
     /// The bootc -> NixOS bridge, `rime migrate` on bootc (bootc only; on NixOS only `finish` runs, from
     /// /run/current-system).
     RIME_MIGRATE = "/usr/libexec/rime-migrate";
+    /// The automatic move to NixOS that `rime update` runs first on bootc (bootc only; off unless the image's
+    /// /usr/share/rime-os/nixos-move.json turns it on).
+    RIME_NIXOS_MOVE = "/usr/libexec/rime-nixos-move";
     /// The per-session live-update helper (bootc only).
     RIME_LIVE_SESSION = "/usr/libexec/rime-live-session";
     /// The compositor adapter for project windows.

@@ -1,10 +1,17 @@
-# Rime OS boot splash -- "Focus"
+# Rime OS boot splash -- "Drift"
 #
-# The spark comes into focus out of a soft glow of its own light, a halo blooms
-# behind it and settles, the wordmark fades in, and the halo breathes while the
-# machine boots. Shutdown and reboot show the settled state from the first frame.
+# The Drift mark's bottom plate fades in, the top plate slides into place along
+# the cut, the wordmark fades in, and while the machine boots a slow wave dims
+# the two plates in turn. Shutdown and reboot show the settled state from the
+# first frame.
 #
-# WHY IT IS BUILT LIKE THIS, because the "Convergence" animation it replaces
+# The slide moves nothing: the top plate is six still images along its path
+# (plate-top-0, displaced, to plate-top-5, at rest), all on one canvas with the
+# bottom plate, placed once at the same pixel. The script crossfades each
+# neighbouring pair, so plymouth only ever changes opacities.
+#
+# WHY IT IS BUILT LIKE THIS, because the "Convergence" animation (two splashes
+# before this one; "Focus", the spark coming into focus, came between)
 # was choppy for reasons no amount of easing could fix, all measured in a real
 # plymouthd (x11 renderer, private Xvfb) with an LD_PRELOAD frame probe:
 #
@@ -77,18 +84,13 @@ fun expn (x) {
   return local.y;
 }
 
-# critically damped spring, 0 -> 1: starts at rest, never overshoots
-fun spring (t, wn) {
-  if (t <= 0) return 0;
-  local.x = wn * t;
-  return 1 - (1 + local.x) * expn(local.x);
-}
-
-# a smooth hump: 0 at rest, peak 1 at t = tp, back toward 0 after
-fun bump (t, tp) {
-  if (t <= 0) return 0;
-  local.u = t / tp;
-  return 7.3890561 * local.u * local.u * expn(2 * local.u);
+# the wave's dip: a gaussian of d, a phase difference taken round the cycle
+# (d and d + 1 are the same moment), 1 at d = 0, width 0.14 of a cycle
+fun dip (d) {
+  local.x = d;
+  if (local.x > 0.5) local.x = local.x - 1;
+  if (local.x < -0.5) local.x = local.x + 1;
+  return expn((local.x * local.x) / (0.14 * 0.14));
 }
 
 # ── layout ─────────────────────────────────────────────────────────────────
@@ -101,17 +103,45 @@ if (h > 1500) { hd = 1; }
 cx = Math.Int(w / 2);
 cy = Math.Int(h * 0.46);
 
-S = odd(short * 0.18);                 # the spark's box; the star fills 68% of its height
+S = odd(short * 0.18);                 # the mark's box, the size the spark's was
 if (S < 61) { S = 61; }
-B = odd(S * 1.25);                     # the blurred sparks are drawn on a 1.25x canvas
-HALO = odd(S * 2.3);
+MH = Math.Int(S * 0.62 + 0.5);         # the mark's height; its width is 44/36.194 of that
+
+# Every plate image is one canvas (make-splash-art.sh, drift-art.py): PLATE_W x
+# PLATE_H master units around the 44 x 36.194 mark, room for the displaced top
+# plate, with the mark's centre PLATE_CY units from the canvas's top.
+PLATE_W = 46; PLATE_H = 40.694; PLATE_CY = 21.597; MARK_H = 36.194;
+PU = MH / MARK_H;                      # px per master unit
+PW = Math.Int(PLATE_W * PU + 0.5);
+PH = Math.Int(PLATE_H * PU + 0.5);
+PX = cx - Math.Int(PW / 2);
+PY = cy - Math.Int(PLATE_CY * PU + 0.5);
+NTOP = 6;                              # plate-top-0 .. plate-top-5
 
 # ── images, each scaled exactly once ──────────────────────────────────────
-if (S > 300) { spark_src = Image("spark-hd.png"); } else { spark_src = Image("spark.png"); }
-spark_img = spark_src.Scale(S, S);
-blur_img = Image("spark-blur.png").Scale(B, B);
-soft_img = Image("spark-soft.png").Scale(B, B);
-halo_img = Image("halo.png").Scale(HALO, HALO);
+if (S > 300) {
+  bottom_src = Image("plate-bottom-hd.png");
+  top_src[0] = Image("plate-top-0-hd.png");
+  top_src[1] = Image("plate-top-1-hd.png");
+  top_src[2] = Image("plate-top-2-hd.png");
+  top_src[3] = Image("plate-top-3-hd.png");
+  top_src[4] = Image("plate-top-4-hd.png");
+  top_src[5] = Image("plate-top-5-hd.png");
+} else {
+  bottom_src = Image("plate-bottom.png");
+  top_src[0] = Image("plate-top-0.png");
+  top_src[1] = Image("plate-top-1.png");
+  top_src[2] = Image("plate-top-2.png");
+  top_src[3] = Image("plate-top-3.png");
+  top_src[4] = Image("plate-top-4.png");
+  top_src[5] = Image("plate-top-5.png");
+}
+bottom_img = bottom_src.Scale(PW, PH);
+k = 0;
+while (k < NTOP) {
+  top_img[k] = top_src[k].Scale(PW, PH);
+  k++;
+}
 
 # Fixed-size masters are drawn 1:1 on a 1200-line (hd: 2400-line) screen and
 # scaled once to the screen's height otherwise.
@@ -134,26 +164,22 @@ if (hd) {
   prompt_fallback = fit(Image("prompt.png"), 1200);
 }
 
-# ── sprites (z: halo < blurred sparks < spark < wordmark < prompt) ────────
-halo = Sprite(halo_img);
-halo.SetPosition(cx - (HALO - 1) / 2, cy - (HALO - 1) / 2, 1);
-halo.SetOpacity(0);
+# ── sprites (z: bottom plate < top plate < wordmark < prompt) ─────────────
+bottom = Sprite(bottom_img);
+bottom.SetPosition(PX, PY, 2);
+bottom.SetOpacity(0);
 
-blur = Sprite(blur_img);
-blur.SetPosition(cx - (B - 1) / 2, cy - (B - 1) / 2, 2);
-blur.SetOpacity(0);
+k = 0;
+while (k < NTOP) {
+  top_spr[k] = Sprite(top_img[k]);
+  top_spr[k].SetPosition(PX, PY, 3);
+  top_spr[k].SetOpacity(0);
+  k++;
+}
 
-soft = Sprite(soft_img);
-soft.SetPosition(cx - (B - 1) / 2, cy - (B - 1) / 2, 3);
-soft.SetOpacity(0);
-
-spark = Sprite(spark_img);
-spark.SetPosition(cx - (S - 1) / 2, cy - (S - 1) / 2, 4);
-spark.SetOpacity(0);
-
-# the wordmark sits a fixed distance under the star's lowest point (84% down its box)
-star_bottom = cy - (S - 1) / 2 + Math.Int(S * 0.84);
-wm_y = star_bottom + Math.Int(h * 0.036);
+# the wordmark sits a fixed distance under the mark's lowest point
+mark_bottom = cy - Math.Int(MH / 2) + MH;
+wm_y = mark_bottom + Math.Int(h * 0.036);
 wordmark = Sprite(wm_img);
 wordmark.SetPosition(cx - Math.Int(wm_img.GetWidth() / 2), wm_y, 5);
 wordmark.SetOpacity(0);
@@ -236,6 +262,22 @@ fun advance_clock () {
 
 T0 = 0.12;                             # a beat of black after the firmware hands over
 
+# the slide: position 0..NTOP-1 along the path; the two images either side of
+# it share the top plate's opacity a, every other one is off
+fun set_top (slide, a) {
+  local.pos = slide * (NTOP - 1);
+  local.i = Math.Int(Math.Min(local.pos, NTOP - 2));
+  local.fr = local.pos - local.i;
+  local.k = 0;
+  while (local.k < NTOP) {
+    local.w = 0;
+    if (local.k == local.i) local.w = 1 - local.fr;
+    if (local.k == local.i + 1) local.w = local.fr;
+    top_spr[local.k].SetOpacity(local.w * a);
+    local.k++;
+  }
+}
+
 # ── the frame ─────────────────────────────────────────────────────────────
 fun refresh () {
   advance_clock();
@@ -244,18 +286,24 @@ fun refresh () {
 
   if (intro) { local.t = global.clock - T0; } else { local.t = global.clock + 10; }
 
-  # focus pull: a wide glow of the spark's light, then a closer one, then the
-  # spark itself, sharp
-  local.a_blur = 0.85 * smooth(local.t / 0.5) * (1 - smooth((local.t - 0.35) / 0.6));
-  local.a_soft = 0.9 * smooth((local.t - 0.15) / 0.45) * (1 - smooth((local.t - 0.75) / 0.5));
-  local.a_spark = smooth((local.t - 0.35) / 0.7);
+  # the bottom plate fades in; the top plate fades in at the start of its
+  # path and slides along the cut into place; then the wordmark
+  local.a_bottom = smooth(local.t / 0.6);
+  local.a_top = smooth((local.t - 0.35) / 0.5);
+  local.slide = smooth((local.t - 0.35) / 0.8);
+  local.a_wm = 0.92 * smooth((local.t - 0.9) / 0.6);
 
-  # halo (a half-strength image): blooms to a peak at 0.8 s, settles, then
-  # breathes on a 5.2 s period, eased in so the breath starts from rest
-  local.a_halo = 0.34 * spring(local.t, 3.2) + 0.3 * bump(local.t, 0.8);
-  local.a_halo = local.a_halo + 0.07 * Math.Sin(2 * Math.Pi * (local.t - 2.0) / 5.2) * smooth((local.t - 2.0) / 1.6);
-
-  local.a_wm = 0.92 * smooth((local.t - 0.95) / 0.75);
+  # the wave: from 2.2 s, eased in, each plate dims by up to 45% in turn
+  # (top, then bottom) once every 2.4 s. The distance to each plate's moment
+  # is taken round the cycle, so it is continuous where the phase wraps.
+  local.wave = smooth((local.t - 2.2) / 0.6);
+  local.phase = 0;
+  if (local.t > 2.2) {
+    local.cyc = (local.t - 2.2) / 2.4;
+    local.phase = local.cyc - Math.Int(local.cyc);
+  }
+  local.a_top = local.a_top * (1 - 0.45 * local.wave * dip(local.phase - 0.3));
+  local.a_bottom = local.a_bottom * (1 - 0.45 * local.wave * dip(local.phase - 0.6));
 
   # password prompt, over 0.4 s either way: the splash dims, the wordmark goes
   # in the first half and the prompt comes in the second (they share a line)
@@ -266,11 +314,9 @@ fun refresh () {
   local.pw = smooth(global.pw_p);
   local.g = 1 - 0.3 * local.pw;
 
-  halo.SetOpacity(local.a_halo * (1 - 0.5 * local.pw));
-  blur.SetOpacity(local.a_blur * local.g);
-  soft.SetOpacity(local.a_soft * local.g);
+  bottom.SetOpacity(local.a_bottom * local.g);
 
-  spark.SetOpacity(local.a_spark * local.g);
+  set_top(local.slide, local.a_top * local.g);
 
   wordmark.SetOpacity(local.a_wm * (1 - smooth(global.pw_p / 0.5)));
   prompt_sprite.SetOpacity(smooth((global.pw_p - 0.4) / 0.6));

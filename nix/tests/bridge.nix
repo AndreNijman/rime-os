@@ -53,9 +53,61 @@ let
     [ "wait-on-finished-oneshot" "rime-bridge.py" ''s/in ("activating", "deactivating", "reloading")/in ("active", "activating", "deactivating", "reloading")/'' "start hangs on a RemainAfterExit unit that finished" ]
     [ "chroot-by-name" "rime-bridge.py" ''s/\[shutil.which("chroot") or "\/usr\/sbin\/chroot", t/["chroot", t/'' "chroot looked up in the target's PATH" ]
     [ "containment-names-only" "rime-bridge.py" ''s/if before\[k\]\[x\] != after\[k\]\[x\]})/if False})/'' "H8: a changed file whose name stayed is not seen" ]
-    [ "containment-all-custom" "rime-bridge.py" ''s/return hashlib.sha256(re.sub(r"### BEGIN rime-boot.*?### END rime-boot ###\\n?", "", text,/return hashlib.sha256(re.sub(r".*", "", text,/'' "H8: custom.cfg outside the block not compared" ]
+    [ "containment-all-custom" "rime-bridge.py" ''s/    return hashlib.sha256(text.encode()).hexdigest()/    return hashlib.sha256(b"").hexdigest()/'' "H8: custom.cfg outside the block not compared" ]
     [ "backup-same-disk" "rime-bridge.py" ''s/elif b.get("disk") and b.get("disk") == root.get("disk"):/elif False:/'' "backup on the migrated disk" ]
     [ "rollback-keeps-kernels" "rime-bridge.py" ''s/if not had.get("rime") and os.path.isdir(kdir)/if False and os.path.isdir(kdir)/'' "H8 rollback leaves the hook's kernels on /boot" ]
+    # H1 (2026-12-16): the payload is installed from the descriptors verify_payload hashed, opened without following a
+    # link, and only from files root alone can write.
+    [ "payload-tar-by-path" "rime-bridge.py" ''s/        run(\["tar", "--zstd", "-xpf", "-", "-C", t\], capture=False, stdin=pf.fd(man\["store"\]\["file"\]))/        run(["tar", "--zstd", "-xpf", os.path.join(a.payload, man["store"]["file"]), "-C", t], capture=False)/'' "H1: the store re-read by path after it was verified" ]
+    [ "payload-reg-by-path" "rime-bridge.py" ''s/        chroot(t, f"{nix}\/bin\/nix-store", "--load-db", stdin=pf.fd(man\["registration"\]\["file"\]))/        chroot(t, f"{nix}\/bin\/nix-store", "--load-db", stdin=open(os.path.join(a.payload, man["registration"]["file"])))/'' "H1: the registration re-read by path" ]
+    [ "payload-follows-links" "rime-bridge.py" ''s/os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC/os.O_RDONLY | os.O_CLOEXEC/'' "H1: a payload file opened through a link" ]
+    [ "payload-any-owner" "rime-bridge.py" ''s/            elif st.st_uid != PAYLOAD_OWNER or st.st_mode \& 0o022:/            elif False:/'' "H1: a payload file another user can rewrite after the hash" ]
+    [ "esp-unreadable-skipped" "rime-bridge.py" ''s/^            if not p:$/            if False:/'' "H8: an ESP the containment check cannot read compared as None on both sides" ]
+    [ "esp-not-read-where-held" "rime-bridge.py" ''s/            p = held\[0\] if held else m.ro(d\["name"\], "vfat")/            p = m.ro(d["name"], "vfat")/'' "H8: an ESP held read-write mounted again read-only (refused by the kernel)" ]
+    [ "rollback-custom-in-place" "rime-bridge.py" ''s/        with open(p + ".rime-rollback", "w") as f:/        with open(p, "w") as f:/'' "the rollback rewrites custom.cfg in place" ]
+    # M8 and H4 (2026-12-16): the layouts, ESPs, filesystems and power states the matrix does not cover, refused by name.
+    [ "layout-any-chain" "rime-bridge.py" ''s/        if types not in ROOT_CHAINS:/        if False:/'' "M8: an LVM, md, bcache or loop root accepted" ]
+    [ "layout-multi-device-ok" "rime-bridge.py" ''s/    if int(root.get("btrfs_devices") or 1) > 1:/    if False:/'' "M8: a multi-device btrfs accepted" ]
+    [ "layout-loop-esp-candidate" "rime-bridge.py" ''s/            and (named or not on_loop(devs, d))\]/            ]/'' "M8: an ESP in an attached image file taken for the machine's" ]
+    [ "layout-esp-ambiguous-ok" "rime-bridge.py" ''s/        if len(same) > 1:/        if False:/'' "M8: two ESPs with the loader's PARTUUID accepted" ]
+    [ "layout-esp-shared-ok" "rime-bridge.py" ''s/            if other:/            if False:/'' "M8: another operating system's loader on Rime's ESP accepted" ]
+    [ "layout-mounts-ignored" "rime-bridge.py" ''s/    for m in facts.get("carried_mounts") or \[\]:/    for m in []:/'' "H4: a separate filesystem at /var/home accepted" ]
+    [ "layout-mount-over-ok" "rime-bridge.py" ''s/ or (p != "\/" and c.startswith(p + "\/"))\]/]/'' "H4: a filesystem mounted over /var/lib accepted" ]
+    [ "layout-fstab-ignored" "rime-bridge.py" ''s/        if under_carried(where):$/        if False:/'' "H4: an fstab line under a carried path not read" ]
+    [ "layout-units-ignored" "rime-bridge.py" ''s/        if m and under_carried(m.group(1)):/        if False:/'' "H4: a mount unit under a carried path not read" ]
+    [ "layout-battery-low-ok" "rime-bridge.py" ''s/        elif pw.get("capacity") is not None and pw\["capacity"\] < BATTERY_FLOOR:/        elif False:/'' "M8: a nearly empty battery accepted" ]
+    [ "layout-on-battery-ok" "rime-bridge.py" ''s/        if not pw.get("ac"):/        if False:/'' "M8: a start on battery accepted" ]
+    [ "layout-mountinfo-lenient" "rime-bridge.py" ''s/            raise Failed(f"\/proc\/self\/mountinfo: a line/            continue; Failed(f"\/proc\/self\/mountinfo: a line/'' "H4: a mountinfo line not understood read as no mount" ]
+    [ "layout-esp-any-dir-shared" "rime-bridge.py" ''s/            other = \[n for n in same\[0\].get("os_loaders", \[\]) if n.lower() not in own\]/            other = [n for n in same[0].get("dirs", []) if n.lower() not in own]/'' "M8: a firmware vendor's ESP directory read as another operating system" ]
+    [ "layout-esp-loader-one-level" "rime-bridge.py" ''s/        if os.path.isdir(os.path.join(top, x)) and not os.path.islink(os.path.join(top, x)):/        if False:/'' "M8: Windows Boot Manager one directory down not seen" ]
+    [ "layout-disk-mode-loop-refused" "rime-bridge.py" ''s/        if facts.get("mode") == "disk" and types and types\[-1\] == "loop":/        if False:/'' "M8: check --disk on an image file refused as a loop root" ]
+    [ "layout-self-bind-any-path" "rime-bridge.py" ''s/                and fsroot.rstrip("\/") == var_fsroot.rstrip("\/") + where\[len("\/var"):\].rstrip("\/")):/                ):/'' "H4: a bind of the root btrfs from elsewhere taken for its own /var" ]
+    [ "layout-no-data-fs-refused" "rime-bridge.py" ''s/^        if fstype in NO_DATA_FS:$/        if False:/'' "H4: a running container's overlay refused as a separate filesystem" ]
+    # M2 (2026-12-16): everything the new system needs is on disk before the menu file that commits the move.
+    [ "commit-not-synced" "rime-bridge.py" ''s/^        run(\["btrfs", "filesystem", "sync", top\])$/        pass/'' "M2: the boot entry written before the new system is on disk" ]
+    # H3, M3, M4, M5 (2026-12-16) on the old side: the way back, a cut past the commit point, cleanup, no walk at boot.
+    [ "rollback-unchecked" "rime-bridge.py" ''s/^        left = \[s for s in made if os.path.lexists(os.path.join(top, s))\]$/        left = []/'' "M4: a start records rolled back over a subvolume its rollback could not delete" ]
+    [ "fallback-walks-home" "rime-bridge.py" ''s/^        if fallback or back:$/        if False:/'' "M5: the fallback at boot walks the whole of @home" ]
+    [ "fallback-ignores-login" "rime-bridge.py" ''s/^                if os.path.lexists(login):$/                if False:/'' "M5: the fallback deletes a home someone logged in to on NixOS" ]
+    [ "back-deletes" "rime-bridge.py" ''s/^        if back:$/        if False:/'' "H3: the way back deletes what NixOS wrote" ]
+    [ "back-request-ignored" "rime-bridge.py" ''s/^        if os.path.lexists(back_request_path()):$/        if False:/'' "H3: the old system ignores NixOS's request to go back" ]
+    [ "back-before-commit" "rime-bridge.py" ''s/^            if menu_gone():$/            if True:/'' "H3: a way back that stopped before its commit is taken back all the same" ]
+    [ "back-request-kept" "rime-bridge.py" ''s/^            os.unlink(req)   # answered/            pass   # answered/'' "H3: an answered request to go back answered again" ]
+    [ "committed-refused" "rime-bridge.py" ''s/^            return COMPLETED$/            raise Refused("committed", "x")/'' "M3: a start cut past its commit point fails recover at every boot" ]
+    [ "committed-no-count" "rime-bridge.py" ''s/^        return cmd_recover(a)   # now a finished move/        return EXIT_OK   # now a finished move/'' "M3: a completed record's start never counted (a pick from the menu not given back)" ]
+    [ "cleanup-live-move" "rime-bridge.py" ''s/^        if why is not None:$/        if False:/'' "M4: cleanup deletes the subvolumes of a move that stands" ]
+    [ "cleanup-unverified" "rime-bridge.py" ''s/^        left = \[t for t in targets if os.path.lexists(os.path.join(top, t))\]$/        left = []/'' "M4: cleanup records cleaned over a delete that did not take" ]
+    [ "cleanup-no-plan" "rime-bridge.py" ''/run again with --yes to delete them/{n;s/return EXIT_OK/pass/}'' "M4: cleanup without --yes deletes" ]
+    # M7 (2026-12-16): a start that a stop signal, a closed terminal or a suspend must not leave half done.
+    [ "start-signal-ignored" "rime-bridge.py" ''s/^            raise Interrupted(f"stopped by {name} before the commit point")$/            return/'' "M7: a stop signal before the commit point is ignored" ]
+    [ "start-signal-after-commit-rolls-back" "rime-bridge.py" ''s/^        sig.phase = "committing"$/        pass/'' "M7: a stop signal after the commit point rolls the start back" ]
+    [ "start-rollback-interruptible" "rime-bridge.py" ''s/^        sig.phase = "rolling back"   # M7.*$/        pass/'' "M7: a signal during a rollback stops it halfway" ]
+    [ "start-no-inhibitor" "rime-bridge.py" ''s/^    sig.inhibitor = take_inhibitor()$/    sig.inhibitor = None/'' "M7: a start with no lock against sleep and shutdown" ]
+    [ "start-output-breaks" "rime-bridge.py" ''s/^    sys.stdout, sys.stderr = Unbreakable(out), Unbreakable(err)$/    pass/'' "M7: a closed terminal stops the start" ]
+    [ "inhibitor-unchecked" "rime-bridge.py" ''s/^        if r.returncode == 0 and INHIBIT_WHY in r.stdout:$/        if True:/'' "M7: a lock logind never listed counts as held" ]
+    [ "inhibitor-not-released" "rime-bridge.py" ''s/^                release_inhibitor(sig.inhibitor)$/                pass/'' "M7: the lock outlives the start" ]
+    [ "start-handlers-left" "rime-bridge.py" ''s/^            signal.signal(n, h)$/            pass/'' "M7: the start's signal handlers outlive it" ]
+    [ "good-boots-without-login" "rime-bridge.py" ''s/^        if not os.path.isfile(os.path.join(nb, "first-login.json")):$/        if False:/'' "H3: the fallback blesses a NixOS nobody could log in to" ]
     # bridge2 (D2 completion): the LUKS-A layout, the boot table, grub.cfg shapes, the signed payload, the preview,
     # key-export and the repair-e archive.
     [ "boot-partition-refused" "rime-bridge.py" ''s/if b.get("fstype") not in BOOT_PART_FSTYPES or not b.get("uuid"):/if True:/'' "the installer's LUKS layout refused again" ]
@@ -83,7 +135,7 @@ let
     [ "repair-e-exdev-unchecked" "rime-bridge.py" ''s/            if tree_sums(src) != tree_sums(dst):/            if False:/; s/            run(\["cp", "-a", "--reflink=auto", src, dst\])/            os.makedirs(dst)/'' "an archive copy removed the original unverified" ]
     [ "trial-top-not-pending" "rime-bridge.py" ''s/        m\["trial_top"\] = \[n for n in TRIAL_TOP if os.path.lexists(os.path.join(top, n))\]/        m["trial_top"] = []/; s/"top": list((facts.get("migration") or {}).get("trial_top", \[\]))/"top": []/'' "start runs with the trial's trees still in the top level" ]
     # verify-bridge2: the commands call their gates (not only the helpers), and the verifier compares x as well as y.
-    [ "start-unverified" "rime-bridge.py" ''s/^    man = verify_payload(a.payload)$/    man = json.load(open(os.path.join(a.payload, "manifest.json")))/'' "start installs an unsigned or tampered payload" ]
+    [ "start-unverified" "rime-bridge.py" ''s/^    man = verify_payload(pf)$/    man = json.load(open(os.path.join(a.payload, "manifest.json")))/'' "start installs an unsigned or tampered payload" ]
     [ "payload-boot-unchecked" "rime-bridge.py" ''s/^        if "\/" + "\/".join(p for p in where.split("\/") if p not in ("", ".")) == "\/boot":$/        if False:/'' "a payload whose system mounts a fresh install's /boot is started (the L16, 2026-11-11)" ]
     [ "payload-boot-literal" "rime-bridge.py" ''s/^        if "\/" + "\/".join(p for p in where.split("\/") if p not in ("", ".")) == "\/boot":$/        if where == "\/boot":/'' "a payload whose fstab spells it /boot/ is started" ]
     [ "installed-boot-unchecked" "rime-bridge.py" ''s/^        installed_boot_from_build(t, man\["toplevel"\])$/        pass/'' "start activates an installed system that mounts /boot from its build (the preview said otherwise)" ]
@@ -92,7 +144,7 @@ let
     [ "undo-shallow-first" "rime-bridge.py" ''s/key=lambda p: (-p.count("\/"), p)/key=lambda p: (p.count("\/"), p)/'' "undo deletes @nixos before the subvolumes a NixOS boot nested in it (btrfs refuses)" ]
     [ "undo-plan-writes" "rime-bridge.py" ''s/"subvolid=5" if a.yes else "ro,subvolid=5"/"subvolid=5"/'' "undo without --yes mounts the top level read-write" ]
     [ "undo-ignores-good-boots" "rime-bridge.py" ''s/^        if boots:$/        if False:/'' "undo deletes a NixOS that has been used" ]
-    [ "undo-ignores-home-changes" "rime-bridge.py" ''s/^            if changed:$/            if False:/'' "undo deletes a NixOS home written after the move" ]
+    [ "undo-ignores-home-changes" "rime-bridge.py" ''s/^                if changed:$/                if False:/'' "undo deletes a NixOS home written after the move" ]
     [ "undo-flips-early" "rime-bridge.py" ''s/^        step("undo")$/        rec["done"] = None\n        step("undo")/'' "an undo stopped half way reads as not moved (the bootc verbs run over a half-deleted move)" ]
     [ "undo-strips-secureboot" "rime-bridge.py" ''s/^    b, e = begins\[0\], ends\[0\]$/    b, e = begins[0], len(lines) - 1/'' "undo removes custom.cfg's Secure Boot key entry with the hook's block" ]
     [ "undo-no-unmask" "rime-bridge.py" ''s/^            unmask_old_side(rec, start_timers=False)$/            rec.setdefault("old_side_left", [])/'' "undo leaves the old side's updates masked" ]
@@ -106,7 +158,7 @@ let
     [ "undo-reads-1mib" "rime-bridge.py" ''s/^    old = read_whole(p)$/    old = read(p)/'' "undo rewrites custom.cfg from its first MiB only" ]
     [ "undo-stray-empty-line" "rime-bridge.py" ''s/^        end += 1$/        pass/'' "undo leaves the empty line the Secure Boot writer put after the hook's block" ]
     [ "undo-label-none-kept" "rime-bridge.py" ''s/("relabelled_from" in rec$/(rec.get("relabelled_from")/'' "undo leaves rime-root on a filesystem that had no label" ]
-    [ "start-without-preview" "rime-bridge.py" ''s/^    rc, text = carry_preview(a.payload, man)$/    rc, text = carry_preview(a.payload, man) if "preview" in man else (0, "")/'' "start begins without showing the left-behind report" ]
+    [ "start-without-preview" "rime-bridge.py" ''s/^    rc, text = carry_preview(pf, man)$/    rc, text = carry_preview(pf, man) if "preview" in man else (0, "")/'' "start begins without showing the left-behind report" ]
     [ "check-carry-refusal-dropped" "rime-bridge.py" ''s/                if rc:$/                if False:/'' "check says bridgeable when the carry plan fails" ]
     [ "key-export-same-disk" "rime-bridge.py" ''s/    if b.get("disk") and b\["disk"\] == (facts.get("root") or {}).get("disk"):/    if False:/'' "key-export writes the keys onto the disk they unlock" ]
     [ "manifest-paths-unchecked" "rime-bridge.py" ''s/    if not re.fullmatch(r"\/nix\/store\/\[0-9a-z\]{32}-\[^\/\]+", man\["toplevel"\]) or not re.fullmatch(/    if False and not re.fullmatch(/'' "a signed toplevel outside /nix/store chrooted into" ]
@@ -184,6 +236,25 @@ let
     [ "finish-claims-a-backup" "rime-migrate-finish.py" ''s/^                if rec.get("backup") else$/                if True else/'' "finish points at an off-disk backup start never took" ]
     [ "boot-autofs-unchecked" "rime-migrate-finish.py" ''s/    if vis and vis\["fstype"\] == "autofs":/    if False:/'' "a bare /boot automount in finish's namespace reported as a missing NixOS menu (the L16, 2026-11-13)" ]
     [ "dry-run-measures-first" "rime-migrate-finish.py" ''s/^        p = plan(sx, facts, measure=False)$/        p = plan(sx, facts)/'' "the dry run measures the whole disk (hours) before it prints its plan" ]
+    # H2, H3, M3 (2026-12-16): the resync, the first login, the old home finish keeps, the way back, a cut record.
+    [ "resync-deletes-nothing-check" "rime-migrate-finish.py" ''s/^                    if dt is not None and stat_kind(dt) == stat_kind(st) and dt.st_size == st.st_size \\$/                    if dt is not None and \\/'' "H2: the resync skips a file the old system changed" ]
+    [ "resync-in-place" "rime-migrate-finish.py" ''s/^    os.replace(tmp, dst)$/    os.replace(tmp, dst) if False else None/'' "H2: the resync leaves its copy under a temporary name" ]
+    [ "resync-after-login" "rime-migrate-finish.py" ''s/^        if os.path.exists(os.path.join(sx.state, marker)):$/        if False:/'' "H2: the old home copied over NixOS's after someone logged in there" ]
+    [ "resync-errors-ignored" "rime-migrate-finish.py" ''s/^    if counts\["errors"\]:$/    if False:/'' "H2: a resync that could not copy a file recorded as complete" ]
+    [ "login-any-session" "rime-migrate-finish.py" ''s/^        if x\["class"\] == "user" and x\["remote"\] == "no" and 1000 <= x\["uid"\] < 60000 \\$/        if True or \\/'' "H3: the greeter's own session, root or ssh counted as a first login" ]
+    [ "login-any-service" "rime-migrate-finish.py" ''s/                and x\["service"\] in LOGIN_SERVICES and/                and/'' "H3: a text-console login counted as a login at the greeter" ]
+    [ "unsynced-ignored" "rime-migrate-finish.py" ''s/^    refusals += unsynced_refusals(sx, top, facts)$/    pass/'' "H2: finish deletes an old home holding what this one lacks" ]
+    [ "unsynced-no-ctime" "rime-migrate-finish.py" ''s/^                if st.st_ctime > since:$/                if False:/'' "H2: a file the old system changed after the last copy deleted by finish" ]
+    [ "unsynced-no-missing" "rime-migrate-finish.py" ''s/^                elif not os.path.lexists(os.path.join(dst, rel)):$/                elif False:/'' "H2: a file only the old home has deleted by finish" ]
+    [ "resync-record-optional" "rime-migrate-finish.py" ''s/^    if not rs or not rs.get("at"):$/    if not rs:\n        return []\n    if not rs.get("at"):/'' "H2: finish runs with no resync ever done" ]
+    [ "back-menu-first" "rime-migrate-finish.py" ''s/^    write_json(os.path.join(var, "lib\/rime\/nixos-bridge", BACK_REQUEST), {"at": now(), "from": "nixos"})$/    pass/'' "H3: the way back renames the menu without asking the old side to take the move back" ]
+    [ "back-without-old" "rime-migrate-finish.py" ''s/^        raise Refused("no-old-system"/        return 0 or Refused("no-old-system"/'' "H3: the way back takes the menu away with no old system to start" ]
+    [ "committed-never-completed" "rime-migrate-finish.py" ''s/^        completed = complete_committed(sx.system_top)$/        completed = None/'' "M3: a record cut past the commit point never completed" ]
+    [ "committed-over-failed" "rime-migrate-finish.py" ''s/^    if not rec or rec.get("done") is not None or "failed" in rec:$/    if not rec or rec.get("done") is not None:/'' "M3: a rolled-back record marked done" ]
+    [ "any-login-not-written" "rime-migrate-finish.py" ''s/^        if anyone and not os.path.exists(anywhere):$/        if False:/'' "H2: a login on a text console never stops the resync, which then reverts what the person changed" ]
+    [ "resync-ignores-any-login" "rime-migrate-finish.py" ''s/^    for marker in (FIRST_LOGIN, ANY_LOGIN):$/    for marker in (FIRST_LOGIN,):/'' "H2: the resync copies the old home over one a person has used on a text console" ]
+    [ "loginctl-table" "rime-migrate-finish.py" ''s/"list-sessions", "--no-pager", "--json=short"\]/"list-sessions", "--no-legend", "--no-pager", "-o", "json"]/'' "H3: the sessions read as loginctl's table, so no login is ever seen (the lab's first run)" ]
+    [ "login-not-blessed" "rime-migrate-finish.py" ''s/^            r = run(\["systemctl", "start", "--no-block", "rime-boot-good.service"\], check=False)$/            r = B.subprocess.CompletedProcess([], 0)/'' "H3: the first login recorded and the start never blessed" ]
   ];
   runFinishMutant = m:
     let
@@ -414,7 +485,10 @@ in
     { printf '\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00'; cut -d: -f2 nixos-bridge-payload.pub | base64 -d; } > pub.der
     cut -d: -f2 pl/manifest.json.sig | base64 -d > sig.bin
     openssl pkeyutl -verify -pubin -keyform DER -inkey pub.der -rawin -in pl/manifest.json -sigfile sig.bin
-    sed "s|^PAYLOAD_KEY_FILE = .*|PAYLOAD_KEY_FILE = \"$PWD/nixos-bridge-payload.pub\"|" ${bridge}/bin/rime-migrate > img-bridge.py
+    # the build user owns pl/ here; on a machine the payload is root's (H1, payload-not-root-owned)
+    sed -e "s|^PAYLOAD_KEY_FILE = .*|PAYLOAD_KEY_FILE = \"$PWD/nixos-bridge-payload.pub\"|" \
+        -e "s|^PAYLOAD_OWNER = 0$|PAYLOAD_OWNER = $(id -u)|" ${bridge}/bin/rime-migrate > img-bridge.py
+    grep -qx "PAYLOAD_OWNER = $(id -u)" img-bridge.py
     python3 -I -c 'import importlib.machinery as m; b = m.SourceFileLoader("b", "img-bridge.py").load_module(); print("payload-sign.sh payload, bridge verifier:", b.verify_payload("pl")["signed_by"])'
     cp pl/manifest.json manifest.orig
     printf ' ' >> pl/manifest.json
