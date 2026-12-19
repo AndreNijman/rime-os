@@ -117,6 +117,9 @@
 # desktops-cosmic-logout (VM: ten COSMIC logouts, none lasting 60 s, the length of a hang; .diag, + .mutants;
 # docs/nixos/desktops.md §12.19)
 // import ./desktops-cosmic-logout.nix { inherit pkgs self; }
+# desktops-qt6ct-repair (rime-qt6ct-repair against a scratch home: only Rime's old qt6ct.conf and an empty one are
+# cleared; + .mutants; docs/nixos/desktops.md §12.20)
+// import ./desktops-qt6ct-repair.nix { inherit pkgs self; }
 # greeter-sessions, greeter-sessions-desktops (VM: the session picker's list, names and logos; + .mutants)
 // import ./greeter-sessions.nix { inherit pkgs self; }
 # greet-lock-edges{,-gnome,-kde,-cosmic} (VM: no light frame round the greeter and the lock; + .mutants), -pin

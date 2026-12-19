@@ -744,12 +744,11 @@ let
             print("Hyprland:", json.dumps(hyprland))
             print("Hyprland qt6ct.conf:", machine.succeed("ls -la /home/rime/.config/qt6ct; cat /home/rime/.config/qt6ct/qt6ct.conf || true"))
             machine.screenshot("${id}-then-hyprland")
+            # After COSMIC too: it leaves an empty qt6ct.conf in the home, which Rime's session clears before Hyprland
+            # starts (rime-qt6ct-repair, desktops.md §12.20).
             if ID == "cosmic":
-                # Measured, not asserted (desktops.md §12.17, Not covered): COSMIC left an empty qt6ct.conf in the
-                # home, which qt6ct reads instead of Rime's default.
-                print("Hyprland after COSMIC, Qt window luminance:", hqt["windowLuminance"])
-            else:
-                assert hqt["windowLuminance"] < 0.1, f"a Qt app in Rime's Hyprland is light: {hqt}"
+                print("rime-qt6ct-repair:", machine.succeed("journalctl -b -q -t rime-qt6ct-repair --no-pager -o cat || true"))
+            assert hqt["windowLuminance"] < 0.1, f"a Qt app in Rime's Hyprland is light: {hqt}"
       '';
     };
 

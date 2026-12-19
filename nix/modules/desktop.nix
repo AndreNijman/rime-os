@@ -175,8 +175,13 @@ let
   # rime-greet hands it `sh -lc <Exec>`, so `sh -lc` takes the first word of a longer Exec as its script and the rest
   # become $0, $1 (an `env VAR=x compositor` Exec ran a bare `env`: no session; checks.desktop). So each session's
   # Exec is a wrapper that sets the environment and execs the real command with its arguments.
+  # Before it, a qt6ct.conf in the home that keeps Qt apps light is cleared, in the two exact cases
+  # nix/desktops/qt6ct-repair.nix names (a copy of Rime's earlier file, or an empty one). It always exits 0, and the
+  # wrapper has no `set -e`: a failure there never keeps a session from starting.
+  qt6ctRepair = import ../desktops/qt6ct-repair.nix { inherit pkgs; };
   rimeSessionWrapper = id: cmd: pkgs.writeShellScript "rime-session-${id}" ''
     export QT_QPA_PLATFORMTHEME=qt6ct ELECTRON_OZONE_PLATFORM_HINT=auto
+    ${qt6ctRepair}
     exec ${cmd} "$@"
   '';
   hyprlandSession = rimeSessionWrapper "hyprland" "${hyprland}/bin/start-hyprland";
