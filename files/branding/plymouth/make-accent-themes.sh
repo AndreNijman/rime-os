@@ -16,7 +16,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 SRC=rime-os-chartreuse
 SRC_HUE=80.9
-COLOURED="spark spark-hd spark-blur spark-soft halo bullet bullet-hd"
+COLOURED="plate-bottom plate-bottom-hd plate-top-0 plate-top-0-hd plate-top-1 plate-top-1-hd plate-top-2 plate-top-2-hd
+          plate-top-3 plate-top-3-hd plate-top-4 plate-top-4-hd plate-top-5 plate-top-5-hd bullet bullet-hd"
 NEUTRAL="wordmark wordmark-hd prompt prompt-hd"
 for n in $(seq 0 23); do
     nn=$(printf '%02d' "$n"); name="rime-os-accent-$nn"

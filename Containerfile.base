@@ -704,19 +704,19 @@ COPY files/system/fastfetch/rime-logo.txt /etc/fastfetch/rime-logo.txt
 
 # Distro logo icon for os-release LOGO=rime-os-logo (replaces fedora-logo-icon).
 # Anything that resolves LOGO through the icon theme (GNOME About, Bazaar,
-# fastfetch's icon lookups) then gets the Rime spark instead of the Fedora F.
-COPY files/branding/logos/chartreuse/rime-spark-chartreuse-16.png  /usr/share/icons/hicolor/16x16/apps/rime-os-logo.png
-COPY files/branding/logos/chartreuse/rime-spark-chartreuse-32.png  /usr/share/icons/hicolor/32x32/apps/rime-os-logo.png
-COPY files/branding/logos/chartreuse/rime-spark-chartreuse-64.png  /usr/share/icons/hicolor/64x64/apps/rime-os-logo.png
-COPY files/branding/logos/chartreuse/rime-spark-chartreuse-128.png /usr/share/icons/hicolor/128x128/apps/rime-os-logo.png
-COPY files/branding/logos/chartreuse/rime-spark-chartreuse-256.png /usr/share/icons/hicolor/256x256/apps/rime-os-logo.png
-COPY files/branding/logos/chartreuse/rime-spark-chartreuse-512.png /usr/share/icons/hicolor/512x512/apps/rime-os-logo.png
-COPY files/branding/logos/chartreuse/rime-spark-chartreuse.svg     /usr/share/icons/hicolor/scalable/apps/rime-os-logo.svg
+# fastfetch's icon lookups) then gets the Rime Drift mark instead of the Fedora F.
+COPY files/branding/logos/chartreuse/rime-drift-chartreuse-16.png  /usr/share/icons/hicolor/16x16/apps/rime-os-logo.png
+COPY files/branding/logos/chartreuse/rime-drift-chartreuse-32.png  /usr/share/icons/hicolor/32x32/apps/rime-os-logo.png
+COPY files/branding/logos/chartreuse/rime-drift-chartreuse-64.png  /usr/share/icons/hicolor/64x64/apps/rime-os-logo.png
+COPY files/branding/logos/chartreuse/rime-drift-chartreuse-128.png /usr/share/icons/hicolor/128x128/apps/rime-os-logo.png
+COPY files/branding/logos/chartreuse/rime-drift-chartreuse-256.png /usr/share/icons/hicolor/256x256/apps/rime-os-logo.png
+COPY files/branding/logos/chartreuse/rime-drift-chartreuse-512.png /usr/share/icons/hicolor/512x512/apps/rime-os-logo.png
+COPY files/branding/logos/chartreuse/rime-drift-chartreuse.svg     /usr/share/icons/hicolor/scalable/apps/rime-os-logo.svg
 
 # Rebuild the caches that the two COPY blocks above seeded. Both HAVE to run
 # after the copies, which is why they are not in core's hardening layer:
 #   - gtk-update-icon-cache: os-release says LOGO=rime-os-logo, and that name
-#     only resolves once the spark PNGs/SVG are in the hicolor theme.
+#     only resolves once the Drift PNGs/SVG are in the hicolor theme.
 #   - dconf update: compiles /etc/dconf/db/local.d/00-rime-dark (prefer-dark)
 #     into the local database the freedesktop appearance portal reads.
 RUN set -eux; \
