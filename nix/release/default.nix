@@ -101,13 +101,21 @@ let
   # What nix-release.yml's matrix is made of (flake.nix: legacyPackages.<system>.rime-release, which CI's per-output
   # evaluation does not walk). `names` is the variant set itself: the workflow's matrix is `names` as JSON, never a
   # list written in the workflow, and checks.release-plan compares it with its own count of the feature subsets.
-  # Reading `names` evaluates no system (attrNames of variants.nix). `toplevel.<name>` is what one matrix leg
-  # builds; `drvPaths` is every toplevel's derivation, from which the base job works out what two or more legs would
+  # Reading `names` or `legs` evaluates no system (attrNames of variants.nix). `toplevel.<name>` is what a matrix leg
+  # builds for each of its variants; `drvPaths` is every toplevel's derivation, from which the base job works out what two or more legs would
   # otherwise each build (rime-nix-release shared). `base` is the variant with no feature, which every other one
   # extends: the base job stages its Rime paths once, so a leg does not stage again, at zstd 19, what Rime's cache
   # already served unchanged (the dry run lists only what is BUILT, not what is fetched).
   matrix = {
     names = lib.attrNames variants;
+    # The legs: which variants each matrix leg builds together (legs.nix). The estimates come from floors.nix; a
+    # variant without one fails the evaluation, so the workflow's `variants` job, before any leg runs.
+    legs = import ./legs.nix {
+      inherit lib;
+      names = lib.attrNames variants;
+      unpacked = n: (import ./floors.nix).floors.${n}.unpacked
+        or (throw "nix/release/floors.nix has no closure estimate for ${n}: legs.nix cannot size its leg");
+    };
     base = variants.plain.system.config.system.build.toplevel;
     toplevel = lib.mapAttrs (_: v: v.withSystem (s: s.config.system.build.toplevel)) variants;
     drvPaths = lib.mapAttrs (_: v: v.withSystem (s: str s.config.system.build.toplevel.drvPath)) variants;

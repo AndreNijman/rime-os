@@ -85,6 +85,8 @@ let
   onDiskEstimate = unpacked: ceilDiv (unpacked * ratioPermille) 1000;
 
   floor = m: rec {
+    # The closure's NAR size (measured, or estimated as above): what a release leg holds (legs.nix).
+    inherit (m) unpacked;
     storeBytes = m.onDisk + onDiskEstimate m.unpacked + reserve + home;
     diskBytes = storeBytes + espBytes + gptBytes;
     diskGB = ceilDiv diskBytes GB;

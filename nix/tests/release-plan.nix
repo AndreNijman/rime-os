@@ -18,6 +18,12 @@
 #      Mutants (passthru, must FAIL): "publish-vendor-apps" (an empty list and a rule that allows everything: the
 #      vendor apps are published as built outputs) and "unlisted" (the list emptied: the rule still keeps them off the
 #      cache, but nothing records why).
+#   5. The legs (nix/release/legs.nix, nix-release.yml's matrix): every variant in exactly one leg, no more legs than
+#      maxLegs, no leg over maxLegBytes, each leg keyed and titled by its sorted variants. Today's 32 variants are 16
+#      twin pairs along virtualization. Also evaluated: the 48 variants of the anti-cheat game entry offered (each
+#      gaming variant's twin with it, 2.69 GB more, measured), which must be 24 pairs; a budget just under the largest
+#      pair, which must split that pair and nothing else (17 legs); and a budget under the largest variant alone,
+#      which must refuse to evaluate rather than build a leg that does not fit.
 { pkgs, self, redistributable ? null, mutant ? null }:
 
 let
@@ -62,10 +68,33 @@ let
 
   plainEtc = release.variants.plain.system.config.environment.etc;
 
+  # 5. The legs, real and synthetic (legs.nix is pure: names and sizes in, legs out).
+  legsOf = args: import ../release/legs.nix ({ inherit lib; } // args);
+  unpackedOf = n: floors.floors.${n}.unpacked;
+  featuresOf = n: lib.tail (lib.splitString "-" n);
+  withAnticheat = n: lib.concatStringsSep "-" ([ "plain" ] ++ lib.sort (a: b: a < b) (featuresOf n ++ [ "anticheat" ]));
+  names48 = release.matrix.names ++ map withAnticheat (lib.filter (n: lib.elem "gaming" (featuresOf n)) release.matrix.names);
+  unpacked48 = n: if lib.elem "anticheat" (featuresOf n)
+    then unpackedOf (lib.concatStringsSep "-" (lib.remove "anticheat" (lib.splitString "-" n))) + 2690000000
+    else unpackedOf n;
+  largest = lib.foldl' lib.max 0 (map unpackedOf release.matrix.names);
+  scenario = expect: names: plan: { inherit expect names; inherit (plan) legs maxLegs maxLegBytes; };
+  legsInput = {
+    real = scenario 16 release.matrix.names release.matrix.legs;
+    anticheat = scenario 24 names48 (legsOf { names = names48; unpacked = unpacked48; });
+    # the largest variant's pair is largest + pairOverhead: one byte under it, only that pair is not made
+    tight = scenario 17 release.matrix.names (legsOf {
+      names = release.matrix.names; unpacked = unpackedOf; maxLegBytes = largest + release.matrix.legs.pairOverhead - 1;
+    });
+    refusesTooBig = !(builtins.tryEval (builtins.deepSeq
+      (legsOf { names = release.matrix.names; unpacked = unpackedOf; maxLegBytes = largest - 1; }).legs true)).success;
+  };
+
   input = pkgs.writeText "release-plan-input.json" (builtins.toJSON {
     inherit offered expectedVariants carried redist groups;
     # nix-release.yml's matrix is this list (the flake's legacyPackages.x86_64-linux.rime-release.names).
     matrixNames = release.matrix.names;
+    legs = legsInput;
     entries = catalogue.entries;
     floors = {
       inherit (floors) ratioPermille reserve home espBytes gptBytes GB published publishedPartition;
