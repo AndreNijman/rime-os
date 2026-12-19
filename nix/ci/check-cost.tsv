@@ -7,11 +7,13 @@
 # 2026-12-15). Refresh from nix/ci/ci-timings.py or the run's metrics artifact.
 # desktops-look-{cosmic,kde,gnome}: one passing leg each (Nix run 50385083007, 2026-12-18), not yet a median.
 # desktops-cosmic-logout: one passing leg (Nix run 50432468891, 2026-12-19), not yet a median.
+# desktops-plasma-upgrade, desktops-qt6ct-repair: one passing leg each (Nix run 50463856984, 2026-12-19), not yet a median.
 release-unit	1300
 terminal-look	1265
 update-e2e	1112
 rimed-cargo-test	1102
 rimed-session	1060
+desktops-plasma-upgrade	902
 desktops-cosmic-logout	884
 desktops-look-cosmic	850
 update-client	815
@@ -91,6 +93,7 @@ dev-vm	43
 installer-target-eval	40
 eval	36
 branding-surfaces-static	34
+desktops-qt6ct-repair	31
 libexec-pycache	28
 pkg-translate	28
 boot-hook-unit	22
