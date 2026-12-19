@@ -216,13 +216,13 @@ in
         PrivateNetwork = true;
         # It now runs on every machine and writes the ESP, so it gets exactly what that needs: mount(2) and
         # unshare(CLONE_NEWNS) (CAP_SYS_ADMIN, mount namespaces only), the block device (no PrivateDevices), and
-        # write access to where an ESP is mounted (/boot, /efi) and to its own mount point (espMountDir,
-        # /run/rime-boot/esp, kept: `rime anticheat boot-once` uses it too). An ESP mounted anywhere else is left
-        # unwritten and logged. The hook mounts it read-only and remounts it read-write only to write.
+        # write access to where an ESP is mounted (/boot, /efi, rime.boot.mountPoint) and to its own mount point
+        # (espMountDir, /run/rime-boot/esp, kept: `rime anticheat boot-once` uses it too). An ESP mounted anywhere
+        # else is read-only here: the write fails, is logged, and the menu stays shown. The hook mounts it read-only and remounts it read-write only to write.
         CapabilityBoundingSet = [ "CAP_SYS_ADMIN" ];
         NoNewPrivileges = true;
         ProtectSystem = "strict";
-        ReadWritePaths = [ "-/boot" "-/efi" ];
+        ReadWritePaths = lib.unique [ "-/boot" "-/efi" "-${cfg.mountPoint}" ];
         RuntimeDirectory = "rime-boot";
         RuntimeDirectoryPreserve = "yes";
         ProtectHome = true;
