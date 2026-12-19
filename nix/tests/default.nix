@@ -149,6 +149,9 @@
 # hypr-lua (Hyprland driven in Lua only; display scale snap, XKB refusal, the Shell's eval writes and config probe;
 # nix/tests/hypr-lua.nix)
 // { hypr-lua = import ./hypr-lua.nix { inherit pkgs self; }; }
+# installed-app-launch (VM: the first `rime install` of an app, then its bare name from the running Hyprland session's
+# user manager, compositor, an open terminal and Rime Shell's launcher; + .mutants; nix/tests/installed-app-launch.nix)
+// { installed-app-launch = import ./installed-app-launch.nix { inherit pkgs self; }; }
 # shell-start (the Shell starts at login despite IPC clients naming its config; a dead start is retried, then
 # reported; + .mutants; nix/tests/shell-start.nix)
 // { shell-start = import ./shell-start.nix { inherit pkgs self; }; }
