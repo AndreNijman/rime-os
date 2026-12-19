@@ -40,8 +40,8 @@ Refuses, for every workflow given:
   - for nix-release.yml, a release that leaves the class 2 catalogue out: no `closure --catalogue-out`, no build of
     .#rime-release-catalogue, or no run of checks.release-plan;
   - for nix-release.yml, a variant matrix that is not exactly the flake's variant set: a matrix other than
-    MATRIX_FROM_FLAKE, fail-fast not false, max-parallel other than LEGS_AT_ONCE, no job evaluating VARIANT_NAMES, a
-    variant name written in the workflow (outside comments), or a publish that can run without a job that merged every leg and ran `check-stage`;
+    MATRIX_FROM_FLAKE, fail-fast not false, max-parallel other than LEGS_AT_ONCE, no job evaluating VARIANT_NAMES and
+    VARIANT_LEGS, a variant name written in the workflow (outside comments), or a publish that can run without a job that merged every leg and ran `check-stage`;
   - for nix-release.yml, release checks that can be left out (release_checks): the flake not evaluated in one matrix
     of shards [1..N] by `eval-each.sh --shard ${{ matrix.shard }}/${{ strategy.job-total }}`, the shards not merged
     (`eval-each.sh --merge`) by a job that needs them, release-unit, release-plan or rimed-cargo-test not built in an
@@ -90,6 +90,7 @@ CONCURRENCY_RUNS = (("push", None), ("schedule", None), ("workflow_dispatch", "r
                     ("workflow_dispatch", "promote"))
 # The variant matrix comes from the flake (nix/release/variants.nix) and from nowhere else.
 VARIANT_NAMES = ".#legacyPackages.x86_64-linux.rime-release.names"
+VARIANT_LEGS = ".#legacyPackages.x86_64-linux.rime-release.legs"  # which variants each leg builds (nix/release/legs.nix)
 MATRIX_FROM_FLAKE = "${{ fromJSON(needs.variants.outputs.matrix) }}"
 # Hosted jobs the account runs at once (GitHub Pro: 40), shared by the release matrix and every PR's checks.
 HOSTED_CONCURRENCY = 40
@@ -279,7 +280,11 @@ def _matrix_keys(job):
         return [{}]
     if isinstance(m, dict) and set(m) == {"shard"}:
         return [{"matrix.shard": 1}, {"matrix.shard": 2}]
-    return [{"matrix.variant": "plain"}, {"matrix.variant": "plain-gaming"}]
+    # a release leg (nix/release/legs.nix): keyed by its first variant, building one or two
+    return [{"matrix.leg": "plain", "matrix.variants": "plain plain-virtualization",
+             "matrix.title": "plain + plain-virtualization"},
+            {"matrix.leg": "plain-gaming", "matrix.variants": "plain-gaming plain-gaming-virtualization",
+             "matrix.title": "plain-gaming + plain-gaming-virtualization"}]
 
 
 def job_concurrency_problems(jobs):
@@ -841,6 +846,9 @@ def matrix_shape(text, jobs):
     if not any(VARIANT_NAMES in ln and "nix eval" in ln and "--json" in ln
                for r in runs.values() for ln in _logical_lines(r)):
         bad.append(f"no job reads the variant set from the flake (nix eval --json {VARIANT_NAMES})")
+    if not any(VARIANT_LEGS in ln and "nix eval" in ln and "--json" in ln
+               for r in runs.values() for ln in _logical_lines(r)):
+        bad.append(f"no job reads the legs from the flake (nix eval --json {VARIANT_LEGS})")
     legs = [n for n, j in jobs.items() if (j.get("strategy") or {}).get("matrix") is not None and not _shard_job(j)]
     if not legs:
         bad.append("no job builds the variants as a matrix")
