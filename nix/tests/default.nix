@@ -120,6 +120,9 @@
 # desktops-qt6ct-repair (rime-qt6ct-repair against a scratch home: only Rime's old qt6ct.conf and an empty one are
 # cleared; + .mutants; docs/nixos/desktops.md §12.20)
 // import ./desktops-qt6ct-repair.nix { inherit pkgs self; }
+# desktops-plasma-upgrade (VM: Plasma users from before Rime's look, after the update that brings it; + .mutants;
+# docs/nixos/desktops.md §12.20)
+// import ./desktops-plasma-upgrade.nix { inherit pkgs self; }
 # greeter-sessions, greeter-sessions-desktops (VM: the session picker's list, names and logos; + .mutants)
 // import ./greeter-sessions.nix { inherit pkgs self; }
 # greet-lock-edges{,-gnome,-kde,-cosmic} (VM: no light frame round the greeter and the lock; + .mutants), -pin
