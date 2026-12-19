@@ -176,8 +176,9 @@ Nothing in Rime enrols, deletes or moves a key. These are the steps, each starte
    Key Management → Append/Enroll db key from file" (DER, from a FAT USB stick or the ESP; Rime places it at
    `EFI/rime/rime-mok.der`). A firmware that cannot add a db key cannot run both entries with only well-known MOKs.
 2. Enrol Universal Blue's certificate as a MOK:
-   `sudo mokutil --import /etc/rime/anticheat/ub-kernel-signing.der`, then confirm in
-   MokManager at the next start.
+   `sudo mokutil --import /etc/rime/anticheat/ub-kernel-signing.der` (before the first start after `enable`, the same
+   file under `/nix/var/nix/profiles/system`; `rime anticheat status` prints the command with the path that exists),
+   then confirm in MokManager at the next start.
 3. Only after the default entry has booted with step 1 in place: remove Rime's key from the MOK list with
    `sudo mokutil --delete <Rime's certificate>` and confirm in MokManager.
 
@@ -343,7 +344,7 @@ ESP.
 
 - The vendor artifacts, read out of the built packages (`checks.anticheat-artifacts`, mutants `image-byte`,
   `kmod-unsigned`, `nvidia-skew`, `rime-initrd` each fail it).
-- The checker against fake machines (`checks.anticheat-checker`: 29 cases, including the measured command line that is
+- The checker against fake machines (`checks.anticheat-checker`: 31 cases, including the measured command line that is
   not this start's, a missing initrd measurement, a kernel file GRUB loaded that is not the vendor's, a MOK whose
   subject names Fedora but is not Fedora's certificate, the trust statement before the import command, and `status`).
   Mutants `lockdown-state-only`, `moks-ignored`, `moks-by-subject` and `cmdline-not-compared` each fail it.
