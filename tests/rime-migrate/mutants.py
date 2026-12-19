@@ -14,6 +14,25 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PROG = os.path.join(HERE, "..", "..", "files", "system", "libexec", "rime-migrate")
 
 MUTANTS = [
+    # round 5 review (2026-12-19): an unreadable SecureBoot variable, a malformed list and the read paths
+    ("an unreadable SecureBoot variable skips the key check",
+     "        sb, out[\"secure_boot_error\"] = None, f\"{os.path.join(EFIVARS, 'SecureBoot-' + EFI_GLOBAL)}: {e}\"\n",
+     "        sb = None\n"),
+    ("an empty SecureBoot variable reads as no Secure Boot",
+     "    if sb is not None and len(sb) < 1:\n",
+     "    if False:\n"),
+    ("secureboot-unreadable never refused",
+     "    if nv.get(\"secure_boot_error\"):\n",
+     "    if False:\n"),
+    ("a signature size of zero parsed",
+     "if body < 0 or i + lsize > len(data) or ssize <= 16 or body % ssize:",
+     "if body < 0 or i + lsize > len(data) or (body and (ssize <= 16 or body % ssize)):"),
+    ("the efivars path taken from the environment",
+     "EFIVARS = \"/sys/firmware/efi/efivars\"",
+     "EFIVARS = os.environ.get(\"RIME_MIGRATE_EFIVARS\", \"/sys/firmware/efi/efivars\")"),
+    ("absent and unreadable read the same",
+     "        why = (\"this computer's MokListRT and db were read, and the key is in neither\" if nv.get(\"rime_key\") == \"absent\"\n",
+     "        why = (\"this computer's MokListRT and db were read, and the key is in neither\" if True\n"),
     # 2026-12-19: Secure Boot on and the Rime key trusted by neither MokListRT nor db is refused before any write
     ("Secure Boot key refusal removed",
      "    if nv.get(\"secure_boot\") is True and nv.get(\"rime_key\") != \"enrolled\":\n",

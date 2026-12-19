@@ -93,7 +93,9 @@ RUN_DIR = "/run/rime-migrate"  # start's mount points (tests point it at a tempo
 BOOT_MIGRATE_DIRS = ("var/lib/rime/boot-migrate", "var/lib/apex/boot-migrate")
 ESP_TYPE = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
 EFI_GLOBAL = "8be4df61-93ca-11d2-aa0d-00e098032b8c"
-EFIVARS = os.environ.get("RIME_MIGRATE_EFIVARS", "/sys/firmware/efi/efivars")
+# Fixed paths, never from the environment: what check reads here decides whether a Secure Boot machine is refused
+# (the tests set the module attributes)
+EFIVARS = "/sys/firmware/efi/efivars"
 ACCEPTED = ("A", "E")
 SUBVOLS = ("@nixos", "@nix", "@home")
 ROOT_LABEL = "rime-root"
@@ -508,7 +510,7 @@ def efivar(name):
 SHIM_GUID = "605dab50-e046-4300-abb6-3dd810dd8b23"
 DB_GUID = "d719b2cb-3d3a-4596-a3bc-dad00e67656f"
 CERT_X509 = bytes.fromhex("a159c0a5e494a74a87b5ab155c2bf072")   # EFI_CERT_X509_GUID as stored (little-endian)
-MOK_VARIABLES = os.environ.get("RIME_MIGRATE_MOK_VARIABLES", "/sys/firmware/efi/mok-variables")
+MOK_VARIABLES = "/sys/firmware/efi/mok-variables"
 
 
 def esl_x509(data):
@@ -520,7 +522,9 @@ def esl_x509(data):
         typ = data[i:i + 16]
         lsize, hsize, ssize = struct.unpack_from("<III", data, i + 16)
         body = lsize - 28 - hsize
-        if body < 0 or i + lsize > len(data) or (body and (ssize <= 16 or body % ssize)):
+        # a signature is its owner GUID (16 bytes) and at least one byte: a size of 16 or less never parses, even in
+        # a list with no entries (range() with a step of 0 raises)
+        if body < 0 or i + lsize > len(data) or ssize <= 16 or body % ssize:
             return None
         if typ == CERT_X509:
             for j in range(i + 28 + hsize, i + lsize, ssize):
@@ -582,8 +586,16 @@ def nvram_facts():
         out["boot_current"] = "%04X" % struct.unpack_from("<H", cur)[0]
     order = efivar("BootOrder") or b""
     out["boot_order"] = ["%04X" % struct.unpack_from("<H", order, i)[0] for i in range(0, len(order) - 1, 2)]
-    sb = efivar("SecureBoot")
-    out["secure_boot"] = bool(sb[0]) if sb else None
+    # SecureBoot absent: firmware without Secure Boot, nothing to check. Present but unreadable (or empty): whether
+    # Secure Boot is on is unknown, and check refuses (secureboot-unreadable) rather than skip the key check.
+    try:
+        sb = efivar_of("SecureBoot", EFI_GLOBAL)
+    except OSError as e:
+        sb, out["secure_boot_error"] = None, f"{os.path.join(EFIVARS, 'SecureBoot-' + EFI_GLOBAL)}: {e}"
+    if sb is not None and len(sb) < 1:
+        out["secure_boot_error"] = "the SecureBoot variable holds no value"
+        sb = None
+    out["secure_boot"] = bool(sb[0]) if sb is not None else None
     out["rime_key"] = rime_key_state() if out["secure_boot"] else None
     for fn in sorted(os.listdir(EFIVARS)):
         m = re.fullmatch(r"Boot([0-9A-F]{4})-" + EFI_GLOBAL, fn)
@@ -1502,12 +1514,19 @@ def evaluate(facts, backup=None):
         refusals.append(("luks-keymap", f"LUKS with the console keymap {facts.get('keymap')}: not proven to unlock "
                          "under NixOS yet (D2)"))
     nv = facts.get("nvram") or {}
+    if nv.get("secure_boot_error"):
+        refusals.append(("secureboot-unreadable", f"whether Secure Boot is on cannot be read ({nv['secure_boot_error']}),"
+                         " so whether this computer would start Rime OS on NixOS's kernel cannot be checked; nothing was "
+                         "changed. Check `mokutil --sb-state`, then check again"))
     if nv.get("secure_boot") is True and nv.get("rime_key") != "enrolled":
+        why = ("this computer's MokListRT and db were read, and the key is in neither" if nv.get("rime_key") == "absent"
+               else "this computer's MokListRT and db could not be read (no list, or a list that does not parse), so "
+               "the key cannot be found in them")
         refusals.append(("secureboot-key-not-enrolled", "Secure Boot is on and the Rime OS signing key "
-                         f"({MOK_CERT}) is not trusted by this computer (MokListRT and db: {nv.get('rime_key')}): its "
-                         "firmware would refuse to start Rime OS on NixOS. Enrol the key yourself (`sudo mokutil "
-                         f"--import {MOK_CERT}`, restart and confirm it in the blue MOK screen) or turn Secure Boot off, "
-                         "then check again"))
+                         f"({MOK_CERT}) is not known to be trusted by this computer: {why} "
+                         f"(rime_key: {nv.get('rime_key')}). Its firmware would refuse to start Rime OS on NixOS. Enrol "
+                         f"the key yourself (`sudo mokutil --import {MOK_CERT}`, restart and confirm it in the blue MOK "
+                         "screen) or turn Secure Boot off, then check again"))
     if not (facts.get("signer") or {}).get("renamed_known"):
         refusals.append(("renamed-signer", "this system never took the release that knows the renamed signer "
                          f"{RENAMED_SIGNER} ({(facts.get('signer') or {}).get('evidence')}); update bootc first"))

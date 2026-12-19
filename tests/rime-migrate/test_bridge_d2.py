@@ -251,6 +251,53 @@ class SecureBootKey(unittest.TestCase):
         self.assertEqual(B.rime_key_state(), "absent")
         self.assertTrue(self.refused())
 
+    def test_an_unreadable_secure_boot_variable_is_refused_by_name(self):
+        # round 5 review: an efivarfs whose SecureBoot variable cannot be read must not skip the key check
+        os.mkdir(os.path.join(self.efi, f"SecureBoot-{B.EFI_GLOBAL}"))    # open() raises IsADirectoryError
+        self.var("MokListRT", B.SHIM_GUID, esl(self.OTHER))
+        nv = B.nvram_facts()
+        self.assertIsNone(nv["secure_boot"])
+        self.assertIn("SecureBoot", nv["secure_boot_error"])
+        f = dict(luks_a(), nvram=nv)
+        got = dict(B.evaluate(f)[1])
+        self.assertIn("secureboot-unreadable", got)
+        self.assertIn("mokutil --sb-state", got["secureboot-unreadable"])
+        os.rmdir(os.path.join(self.efi, f"SecureBoot-{B.EFI_GLOBAL}"))
+        self.var("SecureBoot", B.EFI_GLOBAL, b"")                          # the attributes and no value
+        self.assertIn("secureboot-unreadable", names(B.evaluate(dict(luks_a(), nvram=B.nvram_facts()))[1]))
+        os.unlink(os.path.join(self.efi, f"SecureBoot-{B.EFI_GLOBAL}"))   # absent: no Secure Boot to check
+        nv = B.nvram_facts()
+        self.assertNotIn("secure_boot_error", nv)
+        self.assertNotIn("secureboot-unreadable", names(B.evaluate(dict(luks_a(), nvram=nv))[1]))
+
+    def test_a_signature_size_of_zero_is_unreadable_not_a_crash(self):
+        self.sb(True)
+        for ssize in (0, 16):
+            empty = B.CERT_X509 + struct.pack("<III", 28, 0, ssize)            # a list with no entries
+            self.assertIsNone(B.esl_x509(empty), ssize)
+            self.var("MokListRT", B.SHIM_GUID, empty + esl(self.RIME))
+            self.assertEqual(B.rime_key_state(), "unreadable", ssize)
+            self.assertTrue(self.refused())
+
+    def test_absent_and_unreadable_say_different_things(self):
+        self.sb(True)
+        self.var("MokListRT", B.SHIM_GUID, esl(self.OTHER))
+        absent = dict(B.evaluate(dict(luks_a(), nvram=B.nvram_facts()))[1])["secureboot-key-not-enrolled"]
+        self.var("MokListRT", B.SHIM_GUID, esl(self.OTHER)[:-3])
+        unreadable = dict(B.evaluate(dict(luks_a(), nvram=B.nvram_facts()))[1])["secureboot-key-not-enrolled"]
+        self.assertIn("were read, and the key is in neither", absent)
+        self.assertIn("could not be read", unreadable)
+        self.assertNotIn("could not be read", absent)
+        self.assertNotIn("were read, and the key is in neither", unreadable)
+
+    def test_the_paths_read_are_never_taken_from_the_environment(self):
+        env = dict(os.environ, RIME_MIGRATE_EFIVARS=self.efi, RIME_MIGRATE_MOK_VARIABLES=self.tab)
+        r = subprocess.run(["python3", "-I", "-c", "import importlib.machinery as m, importlib.util as u, sys; "
+                            "l = m.SourceFileLoader('b', sys.argv[1]); s = u.spec_from_loader('b', l); "
+                            "b = u.module_from_spec(s); l.exec_module(b); print(b.EFIVARS); print(b.MOK_VARIABLES)",
+                            PROG], env=env, capture_output=True, text=True, check=True)
+        self.assertEqual(r.stdout.split(), ["/sys/firmware/efi/efivars", "/sys/firmware/efi/mok-variables"])
+
     def test_secure_boot_off_is_not_refused(self):
         self.sb(False)
         self.var("MokListRT", B.SHIM_GUID, esl(self.OTHER))
