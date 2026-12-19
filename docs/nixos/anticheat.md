@@ -1,4 +1,10 @@
-# The anti-cheat game kernel (NixOS)
+# The anti-cheat game kernel (NixOS, experimental)
+
+**Experimental and not published.** The catalogue does not offer the `anticheat` feature (`offered = false`), so no
+Rime release builds it and `sudo rime anticheat enable` refuses with that reason. It stays that way until a real
+machine has passed `rime anticheat check` on this entry; offering it is then one reviewed line in
+`nix/catalogue/catalogue.nix` ("How the release builds it"). Everything below describes the entry as it is built and
+tested today, and what enabling does once it is offered.
 
 A second boot entry, "Rime (generation N, game kernel, anti-cheat, …)", that is built to meet what Easy Anti-Cheat
 (EAC) Linux v2 requires. It is the same system as the default entry (same users, desktop, Steam, settings), started on
@@ -10,6 +16,10 @@ On a machine that opts in, the default entry's kernel, initrd, modules and comma
 gains the game entry and the one-shot block ("The TPM event log"). Code: `nix/modules/anticheat.nix`,
 `nix/pkgs/anticheat-kernel`, `nix/pkgs/rime-anticheat`, `nix/pkgs/rime-boot` (menu entry and one-shot start),
 `rime anticheat` in `rimed/rime` (`src/nixos/anticheat.rs` for `enable` and `disable`).
+
+`checks.boot-hook-unit` holds the "byte for byte" claim: on fixtures without a listed specialisation it compares the
+SHA-256 of every menu and loader file this hook writes with the values main's hook wrote (`MainParityTest`; mutant
+`block-without-entry` fails it).
 
 Nobody has played an EAC-protected game on this entry yet. What is measured is listed in "What is proven" below.
 
@@ -37,6 +47,7 @@ already refuses unsigned modules; the parameter makes it explicit, as the bootc 
 The entry is the catalogue feature `anticheat` (`nix/catalogue/catalogue.nix`), which `requires` Gaming. It is not a
 `rime install` name: `sudo rime anticheat enable` selects it, after it has
 
+0. refused while the catalogue does not offer it (today: "experimental and not yet published");
 1. refused unless Gaming is switched on for this machine;
 2. refused when the filesystem holding `/nix` is below the floor of exactly the system the switches then select
    (`nix/release/floors.nix`, the same rule as `rime install steam`);
@@ -51,20 +62,32 @@ Then it writes the switch file and installs the system with it from the release 
 verified again, the previous generation stays in the menu). `sudo rime anticheat disable` removes the switch and
 installs the system without it; the next menu has no game entry, and a pending one-shot start is cleared by the hook
 ("Choosing the entry"). It keeps a copy of the certificate in `/var/lib/rime/anticheat/` so a key enrolled from it can
-still be removed with `mokutil --delete`. `rime anticheat status` says whether the entry is enabled, whether it can
+still be removed with `mokutil --delete`. If installing fails after the switch was written or removed, `enable` and
+`disable` say which state the switch is in and that `sudo rime update` finishes the job. Switching Gaming off (`sudo
+rime remove steam` taking the last name out of its switch) switches the entry off too and says so: Gaming coming back
+does not bring the entry back without `enable`, which prints the trust statement again
+(`pkg::clear_dependents`). `rime anticheat status` says whether the entry is enabled, whether it can
 start on this machine and what is missing, and how old the pinned kernel is.
 
 ### How the release builds it
 
-`nix/release/variants.nix` builds every set of offered features in which each feature's `requires` are present: the
-16 sets with Gaming gain an `anticheat` twin (`plain-anticheat-gaming`, …), 48 variants in all instead of 32 (not 64:
-`anticheat` without Gaming is not built). The update client already picks the largest variant whose features are all
+**Today it does not.** `nix/release/variants.nix` builds every set of OFFERED features in which each feature's
+`requires` are present, and `anticheat` is not offered: the release is main's 32 variants and 32 legs, at no added
+cost. `checks.release-plan` proves both halves of the switch: the published plan is exactly main's 32 variants
+(written out in `release-plan-check.py`), and with `offered = true` the variant set is those 32 plus the 16 gaming
+twins (`plain-anticheat-gaming`, …), 48 (not 64: `anticheat` without Gaming is not built). The update client already picks the largest variant whose features are all
 switched on, so nothing new fetches, verifies, roots or collects the entry: it is an ordinary system closure, signed
 and served like every other, traceable to the same commit.
 
-Release cost, from one release run of 52 jobs and 347 runner-minutes: a gaming variant's build leg took about 6
-minutes, so the 16 extra legs add about 96 runner-minutes, and at 16 legs at once the matrix runs in three waves
-instead of two, so a release takes about one leg time longer. Their closures share everything with their twins except
+Release cost once offered, if each twin were its own leg: from one release run of 52 jobs and 347 runner-minutes, a
+gaming variant's build leg took about 6 minutes, so 16 extra legs would add about 96 runner-minutes, and at 16 legs at
+once the matrix would run in three waves instead of two, about one leg time longer per release.
+
+**Design for switch-on day (not implemented):** build each anticheat twin inside its gaming twin's leg rather than
+in a leg of its own: 48 variants, still 32 legs and the same two waves. The twin differs from its gaming set only by
+the entry's paths, which the shared base job can build once, so the leg's added work is the twin's top-level system
+and its staging; the matrix list (`rime-release.names`) would become a list of legs each naming one or two variants,
+and `check-stage` would still refuse a stage without every variant. Their closures share everything with their twins except
 the entry (below), so the cache grows by the entry's paths once, plus each variant's small top-level paths.
 
 The alternative weighed and not taken: one separately published, signed "game closure" per gaming variant, fetched
@@ -363,10 +386,17 @@ menu and loader files as `main`, byte for byte (compared with main's hook on the
   initrd command in PCR 8"), the only line that fails.
 - The chain lab's one-entry GRUB configuration measured 2,196 bytes into PCR 8 and fit with the full dbx.
 
+**The measured-boot line has passed only in the OVMF lab, and only with the varstore's dbx deleted.** On a real
+machine it has never been run in the game entry.
+
 One real laptop running Rime's default entry (without this block) had a 61,643-byte log with `kernel_cmdline:` present
-(read 2026-12-19). Its ACPI TPM2 table is 52 bytes and carries no log-area length, so the room left is not known
-either. Whether a machine's firmware has room for the game entry's events is therefore not known until it is run
-there; the check reports it either way. Measuring fewer GRUB commands (bootupd's static configuration and `blscfg`
+(read 2026-12-19). In the lab a game-entry start logs 2,975 B more than a start of a menu with no game entry (45,925
+against 42,950 B, above). Added to that laptop's 61,643 B that is about 64,618 B: 918 B under 64 KiB, closer than the
+lab's own overflow, which stopped at 65,096 B when the next event no longer fitted. If that firmware's log area is 64
+KiB, the game entry's initrd events would be at the edge of it or past it; its ACPI TPM2 table is 52 bytes and
+carries no log-area length, so the size of its area is not known, and that laptop's own events will not match OVMF's
+byte for byte. Whether a machine's firmware has room for the game entry's events is therefore not known until it is
+run there; the check reports it either way. Measuring fewer GRUB commands (bootupd's static configuration and `blscfg`
 are most of PCR 8) is the remaining lever, and is not done here.
 
 ## What is not proven

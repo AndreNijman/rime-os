@@ -854,15 +854,18 @@ report and the stop). Once it has been read attached, a later
 `disabled` is an ejection and is acted on at once. Neither budget has been
 measured on hardware.
 
-## 5i. The anti-cheat game kernel entry (NixOS, 2026-12-19)
+## 5i. The anti-cheat game kernel entry (NixOS, 2026-12-19, experimental)
 
-A gaming system on NixOS can add a second boot entry, "game kernel, anti-cheat", built for Easy Anti-Cheat Linux v2:
+**Experimental and not published:** no Rime release builds it yet, and `enable` refuses, until a real machine has
+passed `rime anticheat check` on it (docs/nixos/anticheat.md). Once offered, a gaming system on NixOS can add a second
+boot entry, "game kernel, anti-cheat", built for Easy Anti-Cheat Linux v2:
 Universal Blue's signed kernel and modules, unmodified, with `lockdown=integrity`, `module.sig_enforce=1`, kexec
 disabled and the IOMMU on, on that entry only. It is off unless the machine opts in; a machine that does not
 downloads nothing of it and its boot menu is unchanged. The commands:
 
 - `sudo rime anticheat enable` / `sudo rime anticheat disable`: add or remove the entry (needs Gaming; refused
-  when the disk or the boot filesystem cannot hold it and the next update). `enable` prints what enrolling Universal Blue's key trusts.
+  while it is not published, and when the disk or the boot filesystem cannot hold it and the next update). `enable`
+  prints what enrolling Universal Blue's key trusts. Switching Gaming off switches the entry off too.
 - `rime anticheat status`: whether the entry can start on this machine, what is missing, and the pinned kernel's age.
 - `rime anticheat check` (`--json` for a machine): each EAC v2 requirement as PASS, FAIL or unknown on the running
   entry.
