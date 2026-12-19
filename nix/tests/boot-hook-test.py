@@ -269,7 +269,7 @@ def written_files(f):
     return out
 
 
-# What origin/main's nix/pkgs/rime-boot/rime-boot.py (unchanged since c34748b9d) writes for each scenario, generated
+# What main's nix/pkgs/rime-boot/rime-boot.py (as of d28c08d60) writes for each scenario, generated
 # by running that hook on these fixtures. A change to an opted-out machine's menu has to change this table on purpose.
 MAIN_WRITES = {
     "plain": {

@@ -21,6 +21,13 @@
 let
   inherit (pkgs) lib;
   hook = pkgs.rime.rime-boot;
+  # A system with hideMenu off and no specialisation (the anti-cheat entry switched off again): rime-boot-good must
+  # still be in it, or a one-shot the hook could not clear (ESP mounted nowhere) is never cleared.
+  hideMenuOff = (pkgs.nixos {
+    imports = [ self.nixosModules.default ];
+    rime.boot.enable = true;
+    rime.boot.hideMenu = false;
+  }).config;
   # A throwaway TEST certificate (its key is discarded here) standing in for the Rime MOK in boot-hook-vm: PEM for
   # rime.boot.mokCertificate, and the DER openssl makes of it, which the hook must put on the ESP byte for byte.
   testMok = pkgs.runCommand "rime-boot-test-mok" { nativeBuildInputs = [ pkgs.openssl ]; } ''
@@ -34,6 +41,8 @@ in
   boot-hook-unit = pkgs.runCommand "rime-boot-hook-unit"
     {
       nativeBuildInputs = [ pkgs.python3 ];
+      goodUnitWithoutHideMenu = builtins.toJSON (hideMenuOff.specialisation == { }
+        && hideMenuOff.systemd.services ? rime-boot-good);
       # Each mutant is the shipped hook with one line taken out; the unit tests must fail on it (the build of a
       # mutant succeeds only when they do). `nix build .#checks.x86_64-linux.boot-hook-unit.mutants.<name>`.
       passthru.mutants = lib.mapAttrs (name: m: pkgs.runCommand "rime-boot-hook-unit-mutant-${name}"
@@ -56,6 +65,12 @@ in
           from = "    clear_stale_oneshot(cfg, read_text(os.path.join(grub2, MENU_FILE)), mount=False)\n";
           to = "";
         };
+        # mark-good no longer clears a one-shot the menu left out (with hideMenu off, the only place that can when
+        # the ESP was mounted nowhere at hook time).
+        keeps-stale-oneshot-at-mark-good = {
+          from = "            clear_stale_oneshot(cfg, read_text(os.path.join(cfg[\"bootDir\"], \"grub2\", MENU_FILE)), mount=False)\n";
+          to = "            pass\n";
+        };
         # No GRUB fallback: a refused kernel stops at "Press any key".
         no-fallback = {
           from = "            f'          set fallback={ENTRY_PREFIX}{number}\\n')";
@@ -74,6 +89,8 @@ in
         };
       };
     } ''
+    [ "$goodUnitWithoutHideMenu" = true ] \
+      || { echo "FAIL: rime-boot-good.service is missing from a system with hideMenu off and no specialisation" >&2; exit 1; }
     export GRUB_EDITENV=${pkgs.grub2}/bin/grub-editenv
     python3 -I -W error::ResourceWarning ${./boot-hook-test.py} ${hook}/bin/rime-boot > $out 2>&1 \
       || { cat $out; exit 1; }

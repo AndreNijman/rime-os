@@ -200,9 +200,10 @@ in
 
     # The menu stays hidden at the next start once this one went well (hideMenu; nix/pkgs/rime-boot README "Hiding
     # the menu"). Ordered after multi-user.target and the greeter, wanted by nothing that has to wait for it: it
-    # never holds up a start, and a failure here only means the menu is shown next time. With a specialisation it
-    # also runs when hideMenu is off: it clears a one-shot start the written menu no longer lists (rime-boot mark-good).
-    systemd.services.rime-boot-good = lib.mkIf (cfg.hideMenu || config.specialisation != { }) {
+    # never holds up a start, and a failure here only means the menu is shown next time. It runs with hideMenu off as
+    # well: it clears a one-shot start the written menu no longer lists (rime-boot mark-good), which a system without
+    # a specialisation still has to do after one was switched off with the ESP mounted nowhere.
+    systemd.services.rime-boot-good = {
       description = "Hide the boot menu at the next start (this one went well)";
       wantedBy = [ "multi-user.target" ];
       after = [ "multi-user.target" "display-manager.service" "greetd.service" ];
