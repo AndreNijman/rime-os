@@ -637,9 +637,10 @@ jobs:
         run: nix/release/free-disk.sh wait
 
       # One `nix build` for the leg's variants, so Nix builds what each needs in parallel. --keep-going: a variant that
-      # fails does not stop its twin's build, so the log names every failure. Its out-links are toplevel, toplevel-1,
-      # ... in the order given; each must be the system of the variant it was asked for (its name carries the variant,
-      # as checks.release-plan asserts), or the leg fails before anything is staged under the wrong name.
+      # fails does not stop its twin's build, so the log names every failure. Its out-links (toplevel, toplevel-1, ...)
+      # are matched to the variants by the system's name, not by their order: each variant must be exactly one link's
+      # system (nixos-system-rime-<variant>- and the version, as checks.release-plan asserts), and there must be as
+      # many links as variants, or the leg fails before anything is staged under the wrong name.
       - name: Build this leg's toplevels
         env:
           VARIANTS: ${{ matrix.variants }}
@@ -654,13 +655,20 @@ jobs:
           done
           o=(--override-input rime-shell "github:AndreNijman/rime-shell/$SHELL_SHA")
           python3 nix/release/cache_gate.py retry --ensure -- nix build "${o[@]}" -L --keep-going --out-link "$t/toplevel" "${vs[@]/#/.#legacyPackages.x86_64-linux.rime-release.toplevel.}"
+          shopt -s nullglob
+          links=("$t/toplevel" "$t"/toplevel-*)
+          [ "${#links[@]}" -eq "${#vs[@]}" ] || { echo "::error::${#links[@]} out-links for ${#vs[@]} variants"; exit 1; }
           : > "$t/variants.txt"
-          for i in "${!vs[@]}"; do
-            v=${vs[$i]}
-            link="$t/toplevel"
-            [ "$i" -eq 0 ] || link="$t/toplevel-$i"
-            top=$(readlink -f "$link")
-            [[ "$top" =~ ^/nix/store/[0-9a-z]{32}-nixos-system-rime-"$v"-[0-9] ]] || { echo "::error::$link is $top, not $v's system"; exit 1; }
+          for v in "${vs[@]}"; do
+            top=""
+            for link in "${links[@]}"; do
+              x=$(readlink -f "$link")
+              if [[ "$x" =~ ^/nix/store/[0-9a-z]{32}-nixos-system-rime-"$v"-[0-9] ]]; then
+                [ -z "$top" ] || { echo "::error::two out-links are $v's system"; exit 1; }
+                top=$x
+              fi
+            done
+            [ -n "$top" ] || { echo "::error::no out-link is $v's system (${links[*]})"; exit 1; }
             printf '%s=%s\n' "$v" "$top" >> "$t/variants.txt"
             {
               echo "### $v"
