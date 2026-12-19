@@ -798,6 +798,21 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
 " ""
   wmutant "the dry run outside the retry wrapper" \
     'python3 nix/release/cache_gate.py retry --ensure -- nix build --dry-run' 'nix build --dry-run'
+  wmutant "publish checks against the base job's plan" \
+    '          nix build "''${o[@]}" --out-link "$RUNNER_TEMP/plan" .#rime-release-plan
+' '          gh run download "$GITHUB_RUN_ID" -n plan -D "$RUNNER_TEMP"
+'
+  wmutant "publish downloads the base job's plan too" \
+    '      - name: Build the release tool and the plan from this checkout' \
+    '      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: nix-release-plan-x
+      - name: Build the release tool and the plan from this checkout'
+  wmutant "the payload of any variant whose name starts with plain" \
+    'nixos-system-rime-plain-[0-9] ]]' 'nixos-system-rime-plain- ]]'
+  wmutant "the payload toplevel realised before its check" \
+    '          [[ "$top" =~ ^/nix/store/[0-9a-z]{32}-nixos-system-rime-plain-[0-9] ]] || { echo "::error::not the plain toplevel ($top)"; exit 1; }
+' ""
   wmutant "the payload toplevel realised outside the retry wrapper" \
     'python3 nix/release/cache_gate.py retry --ensure -- nix-store --realise "$top"' 'nix-store --realise "$top"'
   wmutant "a retry that does not restart the gate" \
