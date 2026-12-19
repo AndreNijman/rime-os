@@ -411,6 +411,18 @@ in
                 unpatched = prev.cosmic-initial-setup;
               };
             });
+            # cosmic-settings-daemon restarts itself on SIGHUP. A logout sends it SIGHUP (the session's terminal hangs
+            # up) and SIGTERM, milliseconds apart in either order, and about one logout in five it outlived the session
+            # until systemd killed it 90 s later; that it took the SIGHUP, re-executed itself and missed the SIGTERM is
+            # inferred (docs/nixos/desktops.md §12.19). Patched so SIGTERM and SIGINT win, and a SIGHUP restarts it
+            # only if neither follows within a second.
+            cosmic-settings-daemon = prev.cosmic-settings-daemon.overrideAttrs (o: {
+              patches = (o.patches or [ ]) ++ [ ./cosmic-settings-daemon-logout.patch ];
+              passthru = (o.passthru or { }) // {
+                rimeLogoutPatch = true;
+                unpatched = prev.cosmic-settings-daemon;
+              };
+            });
           })
         ];
         # rimed owns the CPU policy (scx, cpusets, tiers); system76-scheduler would fight it.

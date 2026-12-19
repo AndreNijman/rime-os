@@ -41,9 +41,11 @@ KDEGLOBALS = (f"[General]\nAccentColor={ACCENT_RGB}\naccentColorFromWallpaper=fa
               "[KDE]\nLookAndFeelPackage=org.rimeos.desktop\n")
 RIME_SESSIONS = {"hyprland", "niri", "rime-labwc", "rime-safe-graphics"}
 plain = variants["plain"]
-check(len(variants) == 4 * 2 ** len(inp["ids"]),
-      f"{len(variants)} release variants (4 bases x every combination of {len(inp['ids'])} desktops)")
-check(any(sorted(v["desktops"]) == sorted(inp["ids"]) for v in variants.values()), "a variant carries every desktop")
+# A mutant (desktops.nix) evaluates only the variants it names; the checks on the whole set are left to the real run.
+if not inp.get("subset"):
+    check(len(variants) == 4 * 2 ** len(inp["ids"]),
+          f"{len(variants)} release variants (4 bases x every combination of {len(inp['ids'])} desktops)")
+    check(any(sorted(v["desktops"]) == sorted(inp["ids"]) for v in variants.values()), "a variant carries every desktop")
 for name, v in sorted(variants.items()):
     check(f"-nixos-system-rime-{name}-" in v["toplevel"], f"{name}: evaluates to its own toplevel")
     check(v["desktops"] == v["wanted"], f"{name}: carries exactly the desktops its name says ({v['desktops']} == {v['wanted']})")
@@ -128,6 +130,9 @@ for name, v in sorted(variants.items()):
               f"{name}: COSMIC's session is Rime's wrapper, which sets its Qt theme ({v['sessionPackages']})")
         check(v["cosmicSetup"] != [] and all(v["cosmicSetup"]),
               f"{name}: COSMIC Initial Setup is Rime's (it does not turn the screen reader on): {v['cosmicSetup']}")
+        check(v["cosmicSettingsDaemon"] != [] and all(v["cosmicSettingsDaemon"]),
+              f"{name}: COSMIC's settings daemon is Rime's (a logout's SIGTERM ends it, desktops.md §12.19): "
+              f"{v['cosmicSettingsDaemon']}")
 
 print(f"desktops-eval: {passed} passed, {len(failures)} failed")
 if failures:

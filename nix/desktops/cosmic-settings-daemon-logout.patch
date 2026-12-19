@@ -1,0 +1,26 @@
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -465,10 +465,21 @@
+             };
+ 
+             tokio::select! {
+-                _ = sigint.recv() => {}
++                biased;
+                 _ = sigterm.recv() => {}
++                _ = sigint.recv() => {}
+                 _ = sighup.recv() => {
+-                    restart_signal.store(true, Ordering::Relaxed);
++                    // A logout hangs up the session's terminal, which sends SIGHUP, and then terminates the
++                    // session with SIGTERM. Restart only if no SIGTERM or SIGINT follows within a second:
++                    // restarting on that SIGHUP left a daemon that outlived the session.
++                    tokio::select! {
++                        biased;
++                        _ = sigterm.recv() => {}
++                        _ = sigint.recv() => {}
++                        _ = tokio::time::sleep(Duration::from_secs(1)) => {
++                            restart_signal.store(true, Ordering::Relaxed);
++                        }
++                    }
+                 }
+             }
+         }
