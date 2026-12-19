@@ -8,6 +8,7 @@
 # desktops-look-{cosmic,kde,gnome}: one passing leg each (Nix run 50385083007, 2026-12-18), not yet a median.
 # desktops-cosmic-logout: one passing leg (Nix run 50432468891, 2026-12-19), not yet a median.
 # desktops-plasma-upgrade, desktops-qt6ct-repair: one passing leg each (Nix run 50463856984, 2026-12-19), not yet a median.
+# installed-app-launch: one passing leg (Nix run 50497293944, 2026-12-19), not yet a median.
 release-unit	1300
 terminal-look	1265
 update-e2e	1112
@@ -69,6 +70,7 @@ desktop-plymouth-stuck	178
 boot-microcode	172
 keymap-luks	172
 greet-retry	170
+installed-app-launch	170
 seamless-boot-luks	167
 libexec	160
 gaming-launch	156
