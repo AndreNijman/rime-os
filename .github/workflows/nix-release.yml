@@ -1308,6 +1308,7 @@ jobs:
           top="$(python3 nix/release/cache_gate.py retry --ensure -- nix eval --raw "${o[@]}" .#legacyPackages.x86_64-linux.rime-release.toplevel.plain.outPath)"
           [[ "$top" =~ ^/nix/store/[0-9a-z]{32}-nixos-system-rime-plain-[0-9] ]] || { echo "::error::not the plain toplevel ($top)"; exit 1; }
           nix/release/free-disk.sh wait
+          df -h / "$RUNNER_TEMP" | tee -a "$GITHUB_STEP_SUMMARY"
           # An output path, not a derivation: realised by substitution only, so the payload is the published closure.
           python3 nix/release/cache_gate.py retry --ensure -- nix-store --realise "$top" >/dev/null
           python3 nix/release/cache_gate.py retry --ensure -- nix build "${o[@]}" --out-link "$t/closure" .#rime-bridge-payload-closure
