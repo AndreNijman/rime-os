@@ -16,7 +16,7 @@
 # Anything else is left alone: a file the user or qt6ct wrote, one byte more, and the file whenever it, the qt6ct
 # directory or the config directory is itself a symlink (a dotfiles checkout). Trailing slashes are stripped from
 # XDG_CONFIG_HOME before that test, since `[ -L link/ ]` is false; one ending in /. or /.., or not absolute, makes the
-# script do nothing. Directories above the config directory are not examined: a home under a symlinked /home is
+# script do nothing, with one journal line saying why. Directories above the config directory are not examined: a home under a symlinked /home is
 # repaired as any other. With the file gone, qt6ct copies the current default at the next Qt app. A failure never
 # stops the session: the script always exits 0.
 #
@@ -62,13 +62,13 @@ let
   empty = if mutant == "anysize" then "true" else ''[ ! -s "$f" ]'';
 in
 (pkgs.writeShellScript "rime-qt6ct-repair" ''
+  log() { ${pkgs.util-linux}/bin/logger -t rime-qt6ct-repair -- "$*" 2>/dev/null || true; }
   c="''${XDG_CONFIG_HOME:-$HOME/.config}"
   ${strip}
-  ${lib.optionalString (mutant != "relative") ''case "$c" in /*) ;; *) exit 0 ;; esac''}
-  ${lib.optionalString (mutant != "dot") ''case "$c" in */. | */..) exit 0 ;; esac''}
+  ${lib.optionalString (mutant != "relative") ''case "$c" in /*) ;; *) log "did nothing: XDG_CONFIG_HOME=$c is not absolute"; exit 0 ;; esac''}
+  ${lib.optionalString (mutant != "dot") ''case "$c" in */. | */..) log "did nothing: XDG_CONFIG_HOME=$c ends in . or .., so a symlink cannot be seen"; exit 0 ;; esac''}
   d="$c/qt6ct"
   f="$d/qt6ct.conf"
-  log() { ${pkgs.util-linux}/bin/logger -t rime-qt6ct-repair -- "$*" 2>/dev/null || true; }
   ${cfgLink}
   ${dirLink}
   ${fileLink}
