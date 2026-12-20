@@ -40,8 +40,8 @@ Refuses, for every workflow given:
   - for nix-release.yml, a release that leaves the class 2 catalogue out: no `closure --catalogue-out`, no build of
     .#rime-release-catalogue, or no run of checks.release-plan;
   - for nix-release.yml, a variant matrix that is not exactly the flake's variant set: a matrix other than
-    MATRIX_FROM_FLAKE, fail-fast not false, max-parallel other than LEGS_AT_ONCE, no job evaluating VARIANT_NAMES, a
-    variant name written in the workflow (outside comments), or a publish that can run without a job that merged every leg and ran `check-stage`;
+    MATRIX_FROM_FLAKE, fail-fast not false, max-parallel other than LEGS_AT_ONCE, no job evaluating VARIANT_NAMES and
+    VARIANT_LEGS, a variant name written in the workflow (outside comments), or a publish that can run without a job that merged every leg and ran `check-stage`;
   - for nix-release.yml, release checks that can be left out (release_checks): the flake not evaluated in one matrix
     of shards [1..N] by `eval-each.sh --shard ${{ matrix.shard }}/${{ strategy.job-total }}`, the shards not merged
     (`eval-each.sh --merge`) by a job that needs them, release-unit, release-plan or rimed-cargo-test not built in an
@@ -58,6 +58,8 @@ Refuses, for every workflow given:
     payload that realises $top without first checking it is plain's toplevel (`-nixos-system-rime-plain-[0-9]`).
   - for nix-release.yml (uploads_overwrite), an upload-artifact step without overwrite: true (a rerun of a failed job
     uploads under the name its first attempt used, and would be refused).
+  - for nix-release.yml (downloads_uploaded), a download-artifact step whose name (or pattern) no upload-artifact step
+    in a job it needs, directly or through another, can produce: the download fails, and only when that job runs.
 Exit status 1 with one line per finding.
 """
 
@@ -95,6 +97,7 @@ CONCURRENCY_RUNS = (("push", None), ("schedule", None), ("workflow_dispatch", "r
                     ("workflow_dispatch", "promote"))
 # The variant matrix comes from the flake (nix/release/variants.nix) and from nowhere else.
 VARIANT_NAMES = ".#legacyPackages.x86_64-linux.rime-release.names"
+VARIANT_LEGS = ".#legacyPackages.x86_64-linux.rime-release.legs"  # which variants each leg builds (nix/release/legs.nix)
 MATRIX_FROM_FLAKE = "${{ fromJSON(needs.variants.outputs.matrix) }}"
 # Hosted jobs the account runs at once (GitHub Pro: 40), shared by the release matrix and every PR's checks.
 HOSTED_CONCURRENCY = 40
@@ -285,7 +288,11 @@ def _matrix_keys(job):
         return [{}]
     if isinstance(m, dict) and set(m) == {"shard"}:
         return [{"matrix.shard": 1}, {"matrix.shard": 2}]
-    return [{"matrix.variant": "plain"}, {"matrix.variant": "plain-gaming"}]
+    # a release leg (nix/release/legs.nix): keyed by its first variant, building one or two
+    return [{"matrix.leg": "plain", "matrix.variants": "plain plain-virtualization",
+             "matrix.title": "plain + plain-virtualization"},
+            {"matrix.leg": "plain-gaming", "matrix.variants": "plain-gaming plain-gaming-virtualization",
+             "matrix.title": "plain-gaming + plain-gaming-virtualization"}]
 
 
 def job_concurrency_problems(jobs):
@@ -538,6 +545,43 @@ def substitutes_published(steps):
 
 PLAN_BUILD_RE = re.compile(r"\bnix build\b.*\.#rime-release-plan\b")
 PAYLOAD_TOPLEVEL_CHECK = '[[ "$top" =~ ^/nix/store/[0-9a-z]{32}-nixos-system-rime-plain-[0-9] ]]'
+
+
+def downloads_uploaded(jobs):
+    """Every artifact a nix-release.yml job downloads is uploaded by a job it needs (directly or transitively). The
+    names are compared as written, `${{ }}` expressions included; a `pattern:` matches with fnmatch. A merge that
+    drops an upload step leaves the download looking for an artifact no run makes, and nothing fails until assemble."""
+    import fnmatch
+
+    def needs(j):
+        n = (jobs.get(j) or {}).get("needs") or []
+        return [n] if isinstance(n, str) else list(n)
+
+    def upstream(j):
+        seen, todo = set(), needs(j)
+        while todo:
+            n = todo.pop()
+            if n not in seen:
+                seen.add(n)
+                todo += needs(n)
+        return seen
+
+    def uploads(j):
+        return {str((st.get("with") or {}).get("name"))
+                for st in ((jobs.get(j) or {}).get("steps") or []) if "actions/upload-artifact@" in str(st.get("uses", ""))}
+
+    bad = []
+    for j, job in jobs.items():
+        made = set().union(*[uploads(u) for u in upstream(j)])
+        for st in (job or {}).get("steps") or []:
+            if "actions/download-artifact@" not in str(st.get("uses", "")):
+                continue
+            w = st.get("with") or {}
+            if "name" in w and str(w["name"]) not in made:
+                bad.append(f"jobs.{j}: downloads artifact {w['name']!r}, which no job it needs uploads")
+            elif "pattern" in w and not any(fnmatch.fnmatchcase(m, str(w["pattern"])) for m in made):
+                bad.append(f"jobs.{j}: downloads pattern {w['pattern']!r}, which no upload of a job it needs matches")
+    return bad
 
 
 def uploads_overwrite(steps):
@@ -889,6 +933,9 @@ def matrix_shape(text, jobs):
     if not any(VARIANT_NAMES in ln and "nix eval" in ln and "--json" in ln
                for r in runs.values() for ln in _logical_lines(r)):
         bad.append(f"no job reads the variant set from the flake (nix eval --json {VARIANT_NAMES})")
+    if not any(VARIANT_LEGS in ln and "nix eval" in ln and "--json" in ln
+               for r in runs.values() for ln in _logical_lines(r)):
+        bad.append(f"no job reads the legs from the flake (nix eval --json {VARIANT_LEGS})")
     legs = [n for n, j in jobs.items() if (j.get("strategy") or {}).get("matrix") is not None and not _shard_job(j)]
     if not legs:
         bad.append("no job builds the variants as a matrix")
@@ -972,6 +1019,7 @@ def check(path):
     if path.endswith("nix-release.yml"):
         bad += concurrency_problems(wf.get("concurrency") or {})
         bad += job_concurrency_problems(wf.get("jobs") or {})
+        bad += downloads_uploaded(wf.get("jobs") or {})
         # The class 2 catalogue ships with the release (§3.1): the closure step names every app build, and the
         # build step runs checks.release-plan, which fails when a buildable catalogue app has no build.
         runs = [str(st.get("run", "")) for job in (wf.get("jobs") or {}).values() for st in (job.get("steps") or [])]

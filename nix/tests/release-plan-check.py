@@ -206,6 +206,38 @@ for name in expected:
 check(abs(update.get("on_disk_ratio", 1.0) - fl["ratioPermille"] / 1000) < 1e-9,
       f"/etc/rime/update.toml on_disk_ratio {update.get('on_disk_ratio')} == {fl['ratioPermille'] / 1000}")
 
+# 5. The legs: nix-release.yml's matrix (legs.nix), today's and the anti-cheat entry's, and a budget that must split.
+lg = inp["legs"]
+for name in ("real", "without", "tight"):
+    sc = lg[name]
+    legs, names = sc["legs"], sc["names"]
+    held = [v for leg in legs for v in leg["variants"]]
+    check(sorted(held) == sorted(names) and len(held) == len(set(held)),
+          f"legs {name}: every one of the {len(names)} variants in exactly one leg")
+    check(len(legs) == sc["expect"], f"legs {name}: {len(legs)} legs == {sc['expect']}")
+    check(len(legs) <= sc["maxLegs"], f"legs {name}: {len(legs)} legs <= maxLegs {sc['maxLegs']}")
+    check(all(leg["bytes"] <= sc["maxLegBytes"] for leg in legs),
+          f"legs {name}: no leg over {sc['maxLegBytes']} bytes (largest {max(leg['bytes'] for leg in legs)})")
+    check(all(leg["variants"] == sorted(leg["variants"]) and leg["leg"] == leg["variants"][0]
+              and leg["title"] == " + ".join(leg["variants"]) for leg in legs),
+          f"legs {name}: each leg keyed by its first variant and titled by all of them, sorted")
+    check([leg["leg"] for leg in legs] == sorted(leg["leg"] for leg in legs), f"legs {name}: in order of their key")
+    check(len({leg["leg"] for leg in legs}) == len(legs), f"legs {name}: no two legs share a key")
+
+
+def virt_pair(vs):
+    return len(vs) == 2 and vs[1].split("-")[1:] == sorted(vs[0].split("-")[1:] + ["virtualization"])
+
+
+for name in ("real", "without"):
+    check(all(virt_pair(leg["variants"]) for leg in lg[name]["legs"]),
+          f"legs {name}: every leg is a variant and its virtualization twin")
+tight = lg["tight"]["legs"]
+check(sum(len(leg["variants"]) == 1 for leg in tight) == 2 and all(
+    virt_pair(leg["variants"]) for leg in tight if len(leg["variants"]) == 2),
+      "legs tight: only the largest pair is split; every other leg is still a virtualization pair")
+check(lg["refusesTooBig"], "legs: a variant over maxLegBytes on its own fails the evaluation")
+
 print(f"release-plan: {passed} passed, {len(failures)} failed")
 if failures:
     for f in failures:

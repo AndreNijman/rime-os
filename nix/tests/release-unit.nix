@@ -554,7 +554,7 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
       queue: max
 " ""
   wmutant "a leg's group without its variant (the legs cancel each other)" \
-    "-variant-{2}', inputs.action || 'release', github.ref, matrix.variant)" "-variant', inputs.action || 'release', github.ref)"
+    "-variant-{2}', inputs.action || 'release', github.ref, matrix.leg)" "-variant', inputs.action || 'release', github.ref)"
   wmutant "a verify cancels a release's build" "-base', inputs.action || 'release', github.ref)" "-base', 'release', github.ref)"
   wmutant "an older run's assemble left running" "-assemble', inputs.action || 'release', github.ref) }}
       cancel-in-progress: true" "-assemble', inputs.action || 'release', github.ref) }}
@@ -711,9 +711,9 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
         run:" "      - name: Rime's cache gate (Nix asks Pages only about what the cache holds)
         if: runner.debug == '1'
         run:"
-  wmutant "a variant's toplevel built outside the retry wrapper" \
-    'python3 nix/release/cache_gate.py retry --ensure -- nix build "''${o[@]}" -L --out-link "$t/toplevel"' \
-    'nix build "''${o[@]}" -L --out-link "$t/toplevel"'
+  wmutant "a leg's toplevels built outside the retry wrapper" \
+    'python3 nix/release/cache_gate.py retry --ensure -- nix build "''${o[@]}" -L --keep-going --out-link "$t/toplevel"' \
+    'nix build "''${o[@]}" -L --keep-going --out-link "$t/toplevel"'
   wmutant "the shared builds outside the retry wrapper" \
     'python3 nix/release/cache_gate.py retry --ensure -- nix build -L --no-link --print-out-paths "''${rime_release_shared[@]}"' \
     'nix build -L --no-link --print-out-paths "''${rime_release_shared[@]}"'
@@ -731,7 +731,7 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
   wmutant "a hand-written matrix" \
     'matrix: ''${{ fromJSON(needs.variants.outputs.matrix) }}' 'matrix:
         variant: [plain, plain-gaming]'
-  wmutant "a variant named in the workflow" 'name: build ''${{ matrix.variant }}' 'name: build plain-gaming'
+  wmutant "a variant named in the workflow" 'name: build ''${{ matrix.title }}' 'name: build plain-gaming'
   wmutant "the first failing leg cancels the rest" "fail-fast: false" "fail-fast: true"
   wmutant "the legs take every hosted slot" "max-parallel: 32" "max-parallel: 40"
   wmutant "the legs leave under 8 slots" "max-parallel: 32" "max-parallel: 33"
@@ -740,6 +740,8 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
 " ""
   wmutant "the variant set not read from the flake" \
     'nix eval --json .#legacyPackages.x86_64-linux.rime-release.names' "echo '[\"plain\"]'"
+  wmutant "the legs not read from the flake" \
+    'nix eval --json .#legacyPackages.x86_64-linux.rime-release.legs' "echo '{}'"
   wmutant "the merged stage never checked against the plan" \
     '"$t/tool/bin/rime-nix-release" check-stage --artifact "$t/artifact" --plan "$t/plan"' 'true'
   wmutant "assemble does not wait for every leg" \
@@ -828,6 +830,15 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
           retention-days: 3
           if-no-files-found: error
 '
+  wmutant "the base job's plan never uploaded (assemble downloads an artifact no job makes)" \
+    '      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nix-release-plan-''${{ needs.changes.outputs.os }}-''${{ needs.changes.outputs.shell }}
+          path: ''${{ runner.temp }}/plan-artifact/plan.json
+          retention-days: 3
+          if-no-files-found: error
+          overwrite: true
+' ""
   wmutant "the payload toplevel realised before its check" \
     '          [[ "$top" =~ ^/nix/store/[0-9a-z]{32}-nixos-system-rime-plain-[0-9] ]] || { echo "::error::not the plain toplevel ($top)"; exit 1; }
 ' ""

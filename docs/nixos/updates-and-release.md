@@ -622,9 +622,9 @@ NAR means no client ever sees a narinfo whose NAR is gone.
 | Job | Runner | Secrets | Does |
 |---|---|---|---|
 | `changes` | hosted | none | path filter: `nix/**`, `flake.nix`, `flake.lock`, `rimed/**`, `files/**`, `config/**`; resolves rime-shell `main` |
-| `variants` | hosted | none | `nix eval --json .#legacyPackages.x86_64-linux.rime-release.names`: the variant set of `nix/release/variants.nix`, emitted as the matrix (non-empty, unique, at most 256, each `plain(-feature)*`) |
+| `variants` | hosted | none | `nix eval --json` of `.#legacyPackages.x86_64-linux.rime-release.names` (the variant set of `nix/release/variants.nix`: non-empty, unique, each `plain(-feature)*`) and `.legs` (`nix/release/legs.nix`), emitted as the matrix: one entry per leg, refused unless the legs hold every variant exactly once and number no more than `maxLegs` |
 | `base` | hosted, fork-PR guard | `GITHUB_TOKEN` read | evaluates every toplevel's derivation, asks `nix build --dry-run` what it would build, builds once what two or more variants need (`rime-nix-release shared`) and the catalogue, stages the Rime-built paths among them |
-| `variant` (matrix, one job per variant, `fail-fast: false`) | hosted, fork-PR guard | `GITHUB_TOKEN` read | builds that variant's toplevel, substituting the base job's stage (signed on the runner by a key made there, `rime-nix-release substituter`), stages only what the base did not (`stage --skip-staged`) |
+| `variant` (matrix, one job per leg, `fail-fast: false`) | hosted, fork-PR guard | `GITHUB_TOKEN` read | builds the leg's toplevels (a twin pair, or one variant) in one `nix build --keep-going`, each checked to be its variant's system, substituting the base job's stage (signed on the runner by a key made there, `rime-nix-release substituter`), stages only what the base did not (`stage --skip-staged`) |
 | `checks-eval` (matrix, 8 shards, `fail-fast: false`) | hosted, fork-PR guard | `GITHUB_TOKEN` read | every flake output evaluated, one evaluator per attribute (`nix/ci/eval-each.sh --shard K/N`), beside `base` |
 | `checks-release` | hosted, fork-PR guard | `GITHUB_TOKEN` read | `release-unit`, then `release-plan`, beside `base` |
 | `checks-rimed` | hosted, fork-PR guard | `GITHUB_TOKEN` read | `rimed-cargo-test`, beside `base` |
@@ -643,12 +643,30 @@ NAR means no client ever sees a narinfo whose NAR is gone.
 - **Concurrency.** Two layers, never shared with `build-image.yml`: the run, which on main and for a verify is in a
   group of its own run ID, and the jobs ("Who waits for whom" below).
 - **Legs at once.** The `variant` matrix runs at most 32 legs at once (`max-parallel: 32`, `LEGS_AT_ONCE` in
-  `check_workflow.py`, which refuses any other number). The account (GitHub Pro) runs 40 hosted jobs at once, so the
-  48 variants (desktops.md D3, plus the 16 opt-in anti-cheat twins of the gaming sets, anticheat.md) build in two
-  waves, 32 and 16, and 8 slots stay free for the run's own check jobs and PR validation. A release's wall time is
-  about the base job plus two leg times plus assemble and publish. Until 2026-12-19 the cap was 16, taken from a
-  20-job account. A leg queued for a slot is not running, and
+  `check_workflow.py`, which refuses any other number). The account (GitHub Pro) runs 40 hosted jobs at once, shared
+  with PR validation. The 48 variants (desktops.md D3, plus the 16 opt-in anti-cheat twins of the gaming sets,
+  anticheat.md) are 24 legs, so they build in one wave and leave 16 slots for the run's own check jobs and the PRs;
+  `maxLegs` (24) keeps any plan inside one wave. A release's wall time is about the base job plus one leg time plus
+  assemble and publish. Until 2026-12-19 the cap was 16, taken from a 20-job account: two waves, and releases peaked
+  at 16 to 17 concurrent jobs. The legs of release run 50470953377 (32, one per variant) waited up to 6 minutes for a
+  slot (median 3) while the account ran 40 jobs. A leg queued for a slot is not running, and
   `timeout-minutes` counts only running time, so a queue does not time a leg out.
+- **Legs: twin pairs.** A leg builds two variants that differ by one feature, chosen by `nix/release/legs.nix` from the
+  variant names alone (no system is evaluated): for each feature of `packBy` in order (virtualization, GNOME, gaming,
+  KDE, COSMIC, the anti-cheat game entry), every variant still alone is paired with its twin carrying that feature,
+  if that twin is still alone and the pair fits. The smaller twin's closure is nearly all inside the larger one's:
+  measured on release b109a41c6's 32 leg closures, a pair's union is at most 22 MB over the larger twin along
+  virtualization and at most 92 MB along any feature. Every variant has a virtualization twin, so the 32 variants
+  are 16 legs, and the 48 of the anti-cheat entry offered are 24, both all along virtualization; the rest of `packBy`
+  pairs only what a future `requires` leaves without a virtualization twin. A leg's size is estimated as its largest
+  variant's closure (`floors.nix`, `unpacked`: measured, or a measured base plus desktop deltas, which errs high) plus
+  128 MB per other variant. A pair over `maxLegBytes` (40 GB; the largest variant's leg held 18.3 GB with 92 GB of
+  the runner still free) is not made, and both variants build alone. A variant over it on its own fails the
+  evaluation, because no grouping makes it fit. A plan of more than `maxLegs` (24) legs is refused by the `variants`
+  job and by `checks.release-plan`, which also holds the 16, the 24, and a budget that splits only the largest pair.
+  A leg's artifact, concurrency group and job name are keyed by its first variant (`matrix.leg`). A failed variant
+  fails its leg. A rerun of that leg starts on a fresh runner: what its twin built is not in any cache until
+  publish, so it is built again, and everything else is substituted from the caches and this run's base stage.
 - **All or nothing.** A release carries every variant `nix/release/variants.nix` names. The matrix is generated from
   that file through the flake, never written in the workflow (`check_workflow.py` refuses a variant name there, a
   matrix other than `fromJSON(needs.variants.outputs.matrix)`, `fail-fast` not false, and a publish that does not wait
