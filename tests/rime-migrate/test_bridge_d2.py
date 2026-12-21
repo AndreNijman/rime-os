@@ -963,6 +963,7 @@ class ArchiveTrialTop(unittest.TestCase):
         self.assertEqual(B.trial_leftovers(f)["top"], ["composefs", "state"])
         c, refusals, notes = B.evaluate(f)
         self.assertEqual(c["topology"], "E")
+        self.assertIn("e-repair-pending", [n for n, _ in refusals])
         self.assertTrue(any("/composefs (btrfs top level)" in n and "/state" in n for n in notes), notes)
 
 
@@ -1800,6 +1801,78 @@ class StartRecord(unittest.TestCase):
             got = B.record_refusal(rec)
             self.assertIsNotNone(got, rec)
             self.assertEqual(got[0], name, rec)
+
+
+class NoCowHome(unittest.TestCase):
+    """start makes the No_COW (chattr +C) entries of the old home in @home first (prepare_nocow): btrfs refuses to clone
+    between files whose No_COW flags differ, and the first real move of katana stopped at the home copy on its Steam
+    library (2026-12-21). The flags are faked here; the real ioctls are exercised on btrfs by hand."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.src, self.dst = os.path.join(self.d, "home"), os.path.join(self.d, "new")
+        for p in ("u/steam/apps", "u/avd", "u/plain", "u/steam/cowdir"):
+            os.makedirs(os.path.join(self.src, p))
+        os.makedirs(self.dst)
+        for p in ("u/steam/apps/game.bin", "u/steam/cow.txt", "u/avd/snap.pb", "u/avd/cfg.ini", "u/plain/a.txt"):
+            pathlib.Path(self.src, p).write_text("x")
+        os.link(os.path.join(self.src, "u/avd/snap.pb"), os.path.join(self.src, "u/plain/snap-link.pb"))
+        self.nocow = {os.path.join(self.src, p)
+                      for p in ("u/steam", "u/steam/apps", "u/steam/apps/game.bin", "u/avd/snap.pb", "u/plain/snap-link.pb")}
+        self.set = {}
+
+    def tearDown(self):
+        shutil.rmtree(self.d)
+
+    def flags(self, p):
+        return B.FS_NOCOW_FL if p in self.nocow else 0
+
+    def setflag(self, p, on):
+        self.set[os.path.relpath(p, self.dst)] = on
+
+    def test_only_entries_that_would_inherit_the_wrong_flag_are_made(self):
+        n = B.prepare_nocow(self.src, self.dst, self.flags, self.setflag)
+        # u/steam is No_COW under a COW home and its COW children are the exceptions; u/steam/apps inherits; the lone
+        # No_COW file is made once though it has two names (cp links the second).
+        made = set(self.set)
+        self.assertEqual(n, 4)
+        self.assertEqual({k: v for k, v in self.set.items() if not k.endswith(".pb")},
+                         {"u/steam": True, "u/steam/cow.txt": False, "u/steam/cowdir": False})
+        self.assertEqual(len(made & {"u/avd/snap.pb", "u/plain/snap-link.pb"}), 1)
+        self.assertTrue(os.path.isdir(os.path.join(self.dst, "u/steam/cowdir")))
+        self.assertFalse(os.path.exists(os.path.join(self.dst, "u/steam/apps")))
+        for k in made:
+            if k.endswith(".pb"):
+                self.assertEqual(os.path.getsize(os.path.join(self.dst, k)), 0)
+
+    def test_a_home_without_no_cow_is_left_alone(self):
+        self.nocow = set()
+        self.assertEqual(B.prepare_nocow(self.src, self.dst, self.flags, self.setflag), 0)
+        self.assertEqual(os.listdir(self.dst), [])
+
+    def test_a_no_cow_target_gets_the_cow_entries(self):
+        self.nocow.add(self.dst)
+        B.prepare_nocow(self.src, self.dst, self.flags, self.setflag)
+        self.assertIs(self.set["u"], False)
+        self.assertIs(self.set["u/steam"], True)
+        self.assertNotIn("u/avd", self.set)
+
+    def test_symlinks_and_other_files_are_skipped(self):
+        os.symlink("/etc", os.path.join(self.src, "u/steam/link"))
+        os.mkfifo(os.path.join(self.src, "u/steam/fifo"))
+        B.prepare_nocow(self.src, self.dst, self.flags, self.setflag)
+        self.assertFalse(os.path.lexists(os.path.join(self.dst, "u/steam/link")))
+        self.assertFalse(os.path.lexists(os.path.join(self.dst, "u/steam/fifo")))
+
+    def test_a_missing_source_makes_nothing(self):
+        self.assertEqual(B.prepare_nocow(os.path.join(self.d, "gone"), self.dst, self.flags, self.setflag), 0)
+
+    def test_start_and_flatpak_prepare_before_the_copy(self):
+        src = pathlib.Path(PROG).read_text()
+        self.assertLess(src.index('n = prepare_nocow(src_home, os.path.join(top, "@home"))'),
+                        src.index('"--one-file-system", src_home + "/."'))
+        self.assertLess(src.index("        prepare_nocow(src, dst)\n"),
+                        src.index('"--one-file-system", src + "/.", dst]'))
 
 
 class FlatpakCarry(unittest.TestCase):

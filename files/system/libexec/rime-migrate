@@ -1505,6 +1505,12 @@ def evaluate(facts, backup=None):
     if t not in ACCEPTED:
         refusals.append((f"topology-{t}", f"topology {t} ({TOPOLOGY_TEXT[t]}) is not bridged in v1 (PLAN.md A10): "
                          "back up and reinstall"))
+    if t == "E":
+        # In check too, not only in start: rime-nixos-move downloads the payload once check passes, and a refusal in
+        # start is recorded as a failed attempt that is not tried again.
+        lo = trial_leftovers(facts)
+        if lo["files"] or lo["nvram"] or lo["top"]:
+            refusals.append(("e-repair-pending", "run `rime migrate repair-e --confirm` first (D3)"))
     root = facts.get("root") or {}
     if root.get("locked"):
         refusals.append(("root-locked", "the root is inside LUKS and was not opened (--disk mode)"))
@@ -2668,6 +2674,93 @@ def first_activation(t, toplevel, root="/"):
     return r
 
 
+# FS_IOC_GETFLAGS / FS_IOC_SETFLAGS and FS_NOCOW_FL (linux/fs.h); the kernel reads and writes an int.
+FS_IOC_GETFLAGS, FS_IOC_SETFLAGS, FS_NOCOW_FL = 0x80086601, 0x40086602, 0x00800000
+
+
+def fs_flags(path):
+    """The inode flags of PATH (a directory or regular file, never followed), 0 when they cannot be read."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC)
+    except OSError:
+        return 0
+    try:
+        return struct.unpack("i", fcntl.ioctl(fd, FS_IOC_GETFLAGS, struct.pack("i", 0)))[0]
+    except OSError:
+        return 0
+    finally:
+        os.close(fd)
+
+
+def set_nocow(path, on):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC)
+    try:
+        cur = struct.unpack("i", fcntl.ioctl(fd, FS_IOC_GETFLAGS, struct.pack("i", 0)))[0]
+        new = cur | FS_NOCOW_FL if on else cur & ~FS_NOCOW_FL
+        if new != cur:
+            fcntl.ioctl(fd, FS_IOC_SETFLAGS, struct.pack("i", new))
+    finally:
+        os.close(fd)
+
+
+def prepare_nocow(src, dst, flags=fs_flags, setflag=set_nocow):
+    """Make `cp -a --reflink=always --one-file-system SRC/. DST` work when SRC holds No_COW (chattr +C) entries.
+
+    btrfs clones only between files whose No_COW flags match (EINVAL otherwise), and cp neither copies the flag nor
+    sets it: a new file takes its directory's flag when it is created, a new directory its parent's. Steam libraries
+    and VM images are No_COW, so a plain copy of such a home fails. Here every directory and regular file whose flag
+    differs from what it would inherit in DST is created first, empty, with SRC's flag (only an empty file takes the
+    flag); cp then copies into it, owner, mode and times included. A second hard link is left to cp, which links it.
+    Returns how many entries were made."""
+    made, seen = 0, set()
+    try:
+        dev = os.lstat(src).st_dev
+    except OSError:
+        return 0
+    inherit = {src: bool(flags(dst) & FS_NOCOW_FL)}   # what a new entry in each directory gets in DST
+    for d, dirs, files in os.walk(src):
+        here = inherit.pop(d, False)
+        rel = os.path.relpath(d, src)
+        keep = []
+        for n in dirs:
+            q = os.path.join(d, n)
+            try:
+                st = os.lstat(q)
+            except OSError:
+                continue
+            if not stat.S_ISDIR(st.st_mode) or st.st_dev != dev:
+                continue
+            want = bool(flags(q) & FS_NOCOW_FL)
+            if want != here:
+                t = os.path.normpath(os.path.join(dst, rel, n))
+                os.makedirs(t, exist_ok=True)
+                setflag(t, want)
+                made += 1
+            inherit[q] = want
+            keep.append(n)
+        dirs[:] = keep
+        for n in files:
+            q = os.path.join(d, n)
+            try:
+                st = os.lstat(q)
+            except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            if st.st_nlink > 1:
+                if (st.st_dev, st.st_ino) in seen:
+                    continue
+                seen.add((st.st_dev, st.st_ino))
+            want = bool(flags(q) & FS_NOCOW_FL)
+            if want != here:
+                t = os.path.normpath(os.path.join(dst, rel, n))
+                os.makedirs(os.path.dirname(t), exist_ok=True)
+                os.close(os.open(t, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600))
+                setflag(t, want)
+                made += 1
+    return made
+
+
 def carry_flatpak(src, dst):
     """Reflink-copy the old system's Flatpak installation (apps, runtimes, the Flathub remote, the exported launchers)
     into the new system, and say what happened. A copy that fails is removed and the move goes on: a half-copied
@@ -2679,6 +2772,7 @@ def carry_flatpak(src, dst):
         return f"not carried: {dst} already exists on the new system"
     os.makedirs(dst, mode=0o755, exist_ok=True)
     try:
+        prepare_nocow(src, dst)
         run(["cp", "-a", "--reflink=always", "--one-file-system", src + "/.", dst])
     except (Failed, OSError) as e:
         log(f"the Flatpak apps were not carried: {e}")
@@ -2859,10 +2953,6 @@ def start(a, sig):
     c, refusals, notes = evaluate(facts, facts.get("backup"))
     if facts.get("mode") != "live":
         raise Refused("not-live", "start runs on the booted bootc system only")
-    if c["topology"] == "E":
-        lo = trial_leftovers(facts)
-        if lo["files"] or lo["nvram"] or lo["top"]:
-            refusals.append(("e-repair-pending", "run `rime migrate repair-e --confirm` first (D3)"))
     if record_refusal(start_record()):
         refusals.append(record_refusal(start_record()))
     if refusals:
@@ -2938,6 +3028,9 @@ def start(a, sig):
             state["relabelled_from"] = root.get("label")
         step("home (reflink copy)")
         src_home = os.path.join(top, facts["var_fsroot"].lstrip("/"), "home")
+        n = prepare_nocow(src_home, os.path.join(top, "@home"))
+        if n:
+            print(f"home: {n} No_COW (chattr +C) entries made first, so they can be cloned", flush=True)
         run(["cp", "-a", "--reflink=always", "--one-file-system", src_home + "/.", os.path.join(top, "@home")])
         step("install closure")
         t = os.path.join(RUN_DIR, "target")

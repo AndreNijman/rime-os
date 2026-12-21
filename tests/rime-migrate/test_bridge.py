@@ -120,6 +120,15 @@ def topo_e_katana():
     return f
 
 
+def topo_e_katana_repaired():
+    """katana after `rime migrate repair-e --confirm`: phase=failed kept, the trial's files and NVRAM entry gone."""
+    f = topo_e_katana()
+    f["esps"][0]["dirs"] = ["BOOT", "fedora"]
+    f["esps"][0]["top"] = ["EFI"]
+    del f["nvram"]["entries"]["0006"]
+    return f
+
+
 def topo_f():
     f = base_facts()
     f["ostree"]["composefs_native"] = True
@@ -157,11 +166,18 @@ class Classify(unittest.TestCase):
         self.assertEqual(c["topology"], "D")
         self.assertIn("topology-D", names(r))
 
-    def test_e_katana_accepted_with_repair_pending(self):
+    def test_e_katana_refused_until_repaired(self):
+        # check refuses too, not only start: the automatic move downloads the payload once check passes and does not
+        # try again after start refuses.
         c, r, notes = B.evaluate(topo_e_katana())
         self.assertEqual((c["topology"], c["base"]), ("E", "D"))
-        self.assertEqual(r, [])
+        self.assertEqual(names(r), ["e-repair-pending"])
         self.assertTrue(any("repair pending" in n and "Boot0006" in n for n in notes), notes)
+
+    def test_e_katana_accepted_once_repaired(self):
+        c, r, _ = B.evaluate(topo_e_katana_repaired())
+        self.assertEqual(c["topology"], "E")
+        self.assertEqual(r, [])
 
     def test_f_refused_by_name(self):
         c, r, _ = B.evaluate(topo_f())
@@ -272,7 +288,7 @@ class Refusals(unittest.TestCase):
         self.assertEqual(names(B.evaluate(f)[1]), ["boot-chain-unverified"])
 
     def test_katana_apex_chain_must_read_root(self):
-        f = topo_e_katana()
+        f = topo_e_katana_repaired()
         del f["esps"][1]["grub"]["apex"]
         self.assertEqual(names(B.evaluate(f)[1]), ["boot-chain-unverified"])
 
