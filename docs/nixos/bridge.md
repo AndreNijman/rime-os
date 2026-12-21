@@ -280,8 +280,8 @@ above and nothing is written. Running `rime migrate check --explain` on katana a
 **Decision.** `repair-e --confirm` moves the trial's top-level `/composefs` and `/state` (with its ESP files and NVRAM
 entry, as before) into `/var/lib/rime/boot-migrate/archive-<time>/` on the same btrfs, by `rename`. Across
 filesystems it copies (`cp -a --reflink=auto`), compares every file's sha256, then removes the original; a destination
-that exists already is refused. Its manifest records each move, and `start` refuses (`e-repair-pending`) while either
-tree is still in the top level.
+that exists already is refused. Its manifest records each move, and `check` and `start` refuse (`e-repair-pending`)
+while either tree is still in the top level, or the trial's ESP files or NVRAM entry are still there.
 
 **Why.** `/state` is the trial's `/var` and may hold writes made while it ran (a user who logged in to the trial).
 Deleting it is the one step that cannot be undone, and a rename on one filesystem costs no space and no time. The
