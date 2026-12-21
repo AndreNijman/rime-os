@@ -707,6 +707,9 @@ def esp_facts(dev, path, disk):
     le = find_ci(path, "loader/entries")
     if le:
         f["loader_entries"] = sorted(os.listdir(le))
+    ld = find_ci(path, "loader")
+    if ld and os.path.isdir(ld):
+        f["loader"] = sorted(os.listdir(ld))
     f["top"] = sorted(os.listdir(path))
     return f
 
@@ -1229,7 +1232,12 @@ def trial_leftovers(facts):
             if rel.startswith("EFI/") and has_dir(e, rel.split("/")[1]):
                 files.append({"esp": e["device"], "path": rel})
             elif rel == "loader" and any(n.lower() == top for n in e.get("top", [])):
-                files.append({"esp": e["device"], "path": rel})
+                # \loader\credentials\ is Rime's own (the splash accent; the unlock keymap on an encrypted install),
+                # written again at every boot: what else is in \loader\ is the trial's.
+                if "loader" not in e:
+                    files.append({"esp": e["device"], "path": rel})
+                files += [{"esp": e["device"], "path": f"{rel}/{n}"} for n in e.get("loader", [])
+                          if n.lower() != "credentials"]
     nv = facts.get("nvram") or {}
     entries = [k for k, v in (nv.get("entries") or {}).items()
                if (v.get("path") or "").lower().replace("/", "\\").startswith("\\efi\\systemd\\")]
