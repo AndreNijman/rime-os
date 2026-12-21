@@ -629,6 +629,21 @@ class TrialLeftovers(unittest.TestCase):
         self.assertEqual(sorted(x["path"] for x in lo["files"]), ["EFI/Linux", "EFI/systemd", "loader"])
         self.assertTrue(all(x["esp"] == "/dev/vda2" for x in lo["files"]))
 
+    def test_loader_credentials_are_not_the_trials(self):
+        # Rime writes \loader\credentials\rime.accent.cred at every boot (and an encrypted install keeps its unlock
+        # keymap there): katana was refused again after its repair, on that alone (2026-12-21).
+        f = topo_e_katana_repaired()
+        f["esps"][0]["top"] = ["EFI", "loader"]
+        f["esps"][0]["loader"] = ["credentials"]
+        self.assertEqual(B.trial_leftovers(f)["files"], [])
+        self.assertEqual(B.evaluate(f)[1], [])
+
+    def test_only_the_trials_part_of_loader_is_listed(self):
+        f = topo_e_katana()
+        f["esps"][0]["loader"] = ["Credentials", "entries", "loader.conf", "random-seed"]
+        got = sorted(x["path"] for x in B.trial_leftovers(f)["files"])
+        self.assertEqual(got, ["EFI/Linux", "EFI/systemd", "loader/entries", "loader/loader.conf", "loader/random-seed"])
+
     def test_windows_esp_never_listed(self):
         f = topo_e_katana()
         f["esps"][1]["dirs"].append("systemd")
