@@ -250,10 +250,11 @@ MOVE="$REPO/files/system/libexec/rime-nixos-move"
 GATEF="$REPO/files/system/nixos-move/nixos-move.json"
 [[ -x "$MOVE" && "$(head -n1 "$MOVE")" == '#!/usr/bin/python3 -I' ]] && ok "rime-nixos-move shipped, #!/usr/bin/python3 -I" \
     || bad "rime-nixos-move" "$(head -n1 "$MOVE" 2>&1)"
-if "$MOVE" gate-is-off "$GATEF" >"$W/gate-off.out" 2>&1; then
-    ok "the gate ships OFF: $(cat "$W/gate-off.out")"
+# This release's gate is on for exactly one machine (the first real move). Anything else in the file fails here.
+if python3 -I -c 'import json,sys; g=json.load(open(sys.argv[1])); sys.exit(g != {"automatic": True, "payload": "ghcr.io/andrenijman/rime-os-nixos-payload@sha256:d9bf141b6e3a2aa451e9ca7027717e15824f95b20e6395cb84b7dcb36fefe0c1", "serial": 1, "machines": ["eafc7c3c7dc74771b3bed4171d894f41"]})' "$GATEF"; then
+    ok "the gate ships on for one listed machine only: $(tr -d '\n' < "$GATEF")"
 else
-    bad "the gate is not off" "$(cat "$W/gate-off.out"; cat "$GATEF")"
+    bad "the gate is not the one-machine gate" "$(cat "$GATEF")"
 fi
 # The check itself, on the shapes that matter: the off gate that turns a move off again (a serial) passes, and
 # anything that could turn a machine on, or that is not a gate, fails.
@@ -271,8 +272,8 @@ for g in '{"automatic": true, "payload": "r/p@sha256:'"$(printf '0%.0s' $(seq 64
     "$MOVE" gate-is-off "$W/gate-try.json" >/dev/null 2>&1 && bad "a gate that is not off would ship" "$g" || ok "not shippable: $g"
 done
 pipe_has -F 'files/system/nixos-move/nixos-move.json /usr/share/rime-os/nixos-move.json' "$REPO/Containerfile.base" \
-    && pipe_has -F '/usr/libexec/rime-nixos-move gate-is-off /usr/share/rime-os/nixos-move.json; \' "$REPO/Containerfile.base" \
-    && ok "Containerfile.base installs the gate and asserts it off in the image" || bad "Containerfile.base gate assertion"
+    && pipe_has -F '"machines": ["eafc7c3c7dc74771b3bed4171d894f41"]})'"'"' /usr/share/rime-os/nixos-move.json; \' "$REPO/Containerfile.base" \
+    && ok "Containerfile.base installs the gate and asserts it in the image" || bad "Containerfile.base gate assertion"
 if PYTHONDONTWRITEBYTECODE=1 RIME_NIXOS_MOVE_PROG="$MOVE" python3 -I -W error::ResourceWarning \
         "$REPO/tests/rime-nixos-move/test_nixos_move.py" >"$W/move.log" 2>&1; then
     ok "rime-nixos-move unit suite: $(grep -E '^Ran [0-9]+ tests' "$W/move.log")"

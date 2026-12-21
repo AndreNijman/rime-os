@@ -1863,12 +1863,12 @@ RUN set -eux; \
     systemctl enable rime-nixos-move-serial.service; \
     test -L /etc/systemd/system/multi-user.target.wants/rime-nixos-move-serial.service; \
     /usr/libexec/rime-nixos-move --help >/dev/null; \
-    /usr/libexec/rime-nixos-move gate-is-off /usr/share/rime-os/nixos-move.json; \
+    python3 -I -c 'import json,sys; g=json.load(open(sys.argv[1])); sys.exit(g != {"automatic": True, "payload": "ghcr.io/andrenijman/rime-os-nixos-payload@sha256:d9bf141b6e3a2aa451e9ca7027717e15824f95b20e6395cb84b7dcb36fefe0c1", "serial": 1, "machines": ["eafc7c3c7dc74771b3bed4171d894f41"]})' /usr/share/rime-os/nixos-move.json; \
     rc=0; /usr/libexec/rime-nixos-move status > /tmp/nixos-move-status || rc=$?; \
     test "$rc" = 10; \
-    grep -qx 'the automatic move to Rime OS on NixOS is off in this release' /tmp/nixos-move-status; \
+    grep -qE 'cannot be matched against the gate|is not on for this computer' /tmp/nixos-move-status; \
     rm -f /tmp/nixos-move-status; \
-    echo "rime-nixos-move installed, automatic move OFF"
+    echo "rime-nixos-move installed, automatic move on for one listed machine only"
 
 # ── shared-machine recipes: guest disposability and kiosk (P2-016) ──────────
 #

@@ -1,4 +1,6 @@
 {
-  "automatic": false,
-  "payload": ""
+  "automatic": true,
+  "payload": "ghcr.io/andrenijman/rime-os-nixos-payload@sha256:d9bf141b6e3a2aa451e9ca7027717e15824f95b20e6395cb84b7dcb36fefe0c1",
+  "serial": 1,
+  "machines": ["eafc7c3c7dc74771b3bed4171d894f41"]
 }
