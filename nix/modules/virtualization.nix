@@ -15,7 +15,7 @@ in
     type = lib.types.bool;
     default = false;
     description = ''
-      QEMU/KVM, libvirt, OVMF, swtpm and virtiofsd. Off by default, like gaming (A4): it is several hundred MB of
+      QEMU/KVM, libvirt, OVMF, swtpm and virtiofsd, and podman. Off by default, like gaming (A4): it is several hundred MB of
       closure most machines never use, and `rime install qemu` (or libvirt, edk2-ovmf, swtpm, virtiofsd) selects it.
     '';
   };
@@ -30,6 +30,14 @@ in
       };
     };
     environment.systemPackages = [ pkgs.virtiofsd pkgs.swtpm ];
+    # Containers: the bootc image shipped podman (bootc itself needs it), and development on a moved machine depends on
+    # it (rootless toolboxes, the kernel build's self-hosted runner). Rootless podman needs the setuid newuidmap and
+    # newgidmap wrappers and the subordinate ids rime-hostlayer carries (/etc/subuid, /etc/subgid); dockerCompat puts
+    # a `docker` command on PATH that runs podman.
+    virtualisation.podman = {
+      enable = true;
+      dockerCompat = true;
+    };
     # libvirt finds virtiofsd for <filesystem type='mount'><driver type='virtiofs'/> through the qemu firmware/vhost
     # descriptors QEMU ships; the binary is also on PATH for rime vm's direct QEMU path.
   };

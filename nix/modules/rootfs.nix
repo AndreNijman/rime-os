@@ -144,6 +144,12 @@ in
       serviceConfig = {
         Type = "oneshot";
         ExecStart = "${pkgs.rime.rime-bridge}/bin/rime-migrate-finish --resync --top ${cfg.topMount}";
+        # The greeter waits for this, and on katana it took two minutes (120 changed names, 7.9 GB read) behind a
+        # splash that said nothing: say why the start is slow, and clear it after. `-`: no splash is no failure.
+        ExecStartPre = lib.optional config.boot.plymouth.enable
+          "-${config.boot.plymouth.package}/bin/plymouth display-message --text=\"Bringing over what changed on the old system...\"";
+        ExecStartPost = lib.optional config.boot.plymouth.enable
+          "-${config.boot.plymouth.package}/bin/plymouth hide-message --text=\"Bringing over what changed on the old system...\"";
         # A failure leaves the greeter to start all the same (Before= is order, not a requirement): finish then
         # refuses (resync-missing) until a later start copied everything, or the person says to go on without it.
         TimeoutStartSec = "30min";

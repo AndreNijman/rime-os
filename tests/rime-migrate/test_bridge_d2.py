@@ -1951,7 +1951,7 @@ class VarCarry(unittest.TestCase):
                        ("lib/docker", "x"), ("lib/tailscale", "state"), ("lib/AccountsService/icons", "alex"),
                        ("lib/dnf", "history"), ("lib/flatpak/app", "x"), ("lib/bluetooth/70:1A", "settings"),
                        ("lib/rime/channel", "edge"), ("lib/rime/lid", "x"), ("lib/rime/nixos-bridge", "state.json"),
-                       ("lib/rime/pkg", "state.json")):
+                       ("lib/rime/pkg", "state.json"), ("lib/rime/secureboot-key", "stamp")):
             os.makedirs(os.path.join(self.old, rel), exist_ok=True)
             pathlib.Path(self.old, rel, f).write_text(rel)
         os.makedirs(os.path.join(self.old, "lib/empty"))
@@ -1990,6 +1990,47 @@ class VarCarry(unittest.TestCase):
                      "/var/lib/bluetooth: pairings carried by rime-hostlayer", "dnf"):
             self.assertIn(line, text)
 
+    CATALOGUE = {
+        "aliases": {"obs": "obs-studio", "qemu-kvm": "qemu"},
+        "features": {"gaming": {"offered": True, "switch": "/var/lib/rime/switch/rime-feature@gaming.target.on"},
+                     "virtualization": {"offered": True,
+                                        "switch": "/var/lib/rime/switch/rime-feature@virtualization.target.on"},
+                     "anticheat": {"offered": False, "switch": "/var/lib/rime/switch/rime-feature@anticheat.target.on"}},
+        "entries": {"steam": {"kind": "toggle", "feature": "gaming"},
+                    "gamescope": {"kind": "toggle", "feature": "gaming"},
+                    "qemu": {"kind": "toggle", "feature": "virtualization"},
+                    "ac-kernel": {"kind": "toggle", "feature": "anticheat"},
+                    "obs-studio": {"kind": "flatpak", "id": "com.obsproject.Studio"},
+                    "wine": {"kind": "nix", "attrs": ["wine"]},
+                    "helium": {"kind": "refuse", "reason": "Helium is in neither nixpkgs nor Flathub"}},
+    }
+
+    def test_rime_install_names_become_features_and_one_install_line(self):
+        # katana (2026-12-22): steam came over as a name in a report, and Gaming Mode was missing until someone typed
+        # `rime install steam` and updated again.
+        plan = B.package_plan(["steam", "gamescope", "qemu-kvm", "obs", "obs-studio", "wine", "helium", "ac-kernel",
+                               "blender-nightly"], self.CATALOGUE)
+        self.assertEqual(sorted(plan["features"]), ["gaming", "virtualization"])
+        self.assertEqual(plan["features"]["gaming"]["names"], ["steam", "gamescope"])
+        self.assertEqual(plan["install"], ["obs-studio", "wine"])
+        self.assertEqual(plan["none"], ["helium: Helium is in neither nixpkgs nor Flathub",
+                                        "ac-kernel: not installable on NixOS", "blender-nightly: not in Rime's catalogue"])
+        t = os.path.join(self.d, "target")
+        B.switch_features(t, plan)
+        self.assertTrue(os.path.isfile(os.path.join(t, "var/lib/rime/switch/rime-feature@gaming.target.on")))
+        self.assertTrue(os.path.isfile(os.path.join(t, "var/lib/rime/switch/rime-feature@virtualization.target.on")))
+        self.assertFalse(os.path.exists(os.path.join(t, "var/lib/rime/switch/rime-feature@anticheat.target.on")))
+        r = B.carry_var(self.old, self.new)
+        r["package_plan"] = plan
+        text = B.var_report(r)
+        self.assertIn("switched on: the gaming system (steam, gamescope)", text)
+        self.assertIn("install them again: sudo rime update && sudo rime install obs-studio wine", text)
+        self.assertIn("not available: blender-nightly", text)
+
+    def test_no_catalogue_names_every_package_as_unknown(self):
+        plan = B.package_plan(["steam"], {})
+        self.assertEqual(plan, {"features": {}, "install": [], "none": ["steam: not in Rime's catalogue"]})
+
     def test_a_tree_with_subvolumes_inside_is_not_copied_in_part(self):
         nested = os.path.join(self.old, "lib/containers/storage/btrfs/subvolumes/abc")
         B.nested_mounts = lambda p: [nested] if p.endswith("lib/containers") else []
@@ -2023,7 +2064,11 @@ class VarCarry(unittest.TestCase):
         B.run = failing
         r = B.carry_var(self.old, self.new)
         self.assertTrue(all(v.startswith("not carried:") for v in r["carried"].values()), r["carried"])
-        self.assertEqual(os.listdir(os.path.join(self.new, "lib")), [])
+        # the parent a nested tree is copied into (lib/rime) may stay, empty; no half copy does
+        left = [os.path.join(d, n) for d, _, fs in os.walk(os.path.join(self.new, "lib")) for n in fs]
+        self.assertEqual(left, [])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.new, "lib"))), ["rime"])
+        self.assertEqual(os.listdir(os.path.join(self.new, "lib/rime")), [])
 
     def test_an_existing_tree_on_the_new_system_is_not_overwritten(self):
         os.makedirs(os.path.join(self.new, "lib/libvirt"))

@@ -45,7 +45,7 @@ in
       title = "Virtual machines";
       option = [ "rime" "virtualization" "enable" ];
       offered = true;
-      summary = "QEMU/KVM, libvirt, OVMF, swtpm and virtiofsd for rime vm (nix/modules/virtualization.nix)";
+      summary = "QEMU/KVM, libvirt, OVMF, swtpm and virtiofsd for rime vm, and podman for containers (nix/modules/virtualization.nix)";
     };
     # Opt-in (docs/nixos/anticheat.md): `sudo rime anticheat enable` selects it, never `rime install`, because it
     # first says what enrolling Universal Blue's key trusts and checks the boot partition. `requires`: the release
@@ -87,6 +87,7 @@ in
     edk2-ovmf = { kind = "toggle"; feature = "virtualization"; summary = "UEFI firmware for virtual machines"; };
     swtpm = { kind = "toggle"; feature = "virtualization"; summary = "software TPM for virtual machines"; };
     virtiofsd = { kind = "toggle"; feature = "virtualization"; summary = "shared folders for virtual machines"; };
+    podman = { kind = "toggle"; feature = "virtualization"; summary = "podman, rootless containers (and a docker command)"; };
 
     # ── Flathub (A4: blender, chromium, libreoffice, obs move to Flathub; the curated bootc table) ───────────────
     blender = { kind = "flatpak"; id = "org.blender.Blender"; summary = "Blender"; why = "Rime ships Blender from Flathub"; };
@@ -170,6 +171,8 @@ in
     swtpm-tools = "swtpm";
     ovmf = "edk2-ovmf";
     claude = "claude-code";
+    docker = "podman";
+    podman-docker = "podman";
   };
 
   # Bare names that are part of the operating system (rime-pkg REFUSE_RE), as globs (`*` at either end).
