@@ -125,16 +125,12 @@ in
     equibop = { kind = "nix"; attrs = [ "rime.rime-equibop" ]; summary = "Equibop, a Discord client (Rich Presence in Gaming Mode)"; };
     # Vendor apps (D5): Rime derivations that keep the pinned vendor-key check of rime-pkg (vendor_fetch_*):
     # nix/pkgs/rime-vendor-apps (one pinned version each, verified in the build; pins.nix says how to bump). nixpkgs'
-    # chatgpt is not used as it is because it takes OpenAI's deb on its sha256 alone; claude-desktop and helium are not
-    # in nixpkgs.
+    # chatgpt is not used as it is because it takes OpenAI's deb on its sha256 alone; claude-desktop is not in nixpkgs.
     chatgpt = { kind = "nix"; attrs = [ "rime.rime-chatgpt" ]; summary = "ChatGPT desktop app"; };
     claude-desktop = { kind = "nix"; attrs = [ "rime.rime-claude-desktop" ]; summary = "Claude Desktop"; };
-    helium = {
-      kind = "nix";
-      attrs = [ ];
-      summary = "Helium browser";
-      pending = "Helium is in neither nixpkgs nor Flathub, and Rime's own build of it does not exist yet; Firefox stays the browser";
-    };
+    # Helium is in neither nixpkgs nor Flathub: Rime's build packages upstream's signed release tarball
+    # (nix/pkgs/rime-vendor-apps/helium.nix).
+    helium = { kind = "nix"; attrs = [ "rime.rime-helium" ]; summary = "Helium browser"; };
 
     # ── per-user ──────────────────────────────────────────────────────────────────────────────────────────────────
     claude-code = { kind = "user-npm"; package = "@anthropic-ai/claude-code"; summary = "Claude Code, into your own ~/.local"; };

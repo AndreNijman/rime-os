@@ -50,7 +50,7 @@ let
     blender = "carried"; # already a system Flatpak on the machine
     chromium = "flatpak";
     wine = "kept";
-    "helium-bin" = "pending";
+    "helium-bin" = "kept";
     "libgcc.i686" = "refused";
     "glib2.i686" = "refused";
     "local:mytool" = "refused";
