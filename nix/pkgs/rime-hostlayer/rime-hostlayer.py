@@ -982,6 +982,9 @@ def sha256(data):
 # Configuration directories whose files NixOS builds from the system configuration: a file written there on the
 # old machine cannot be carried as a file (on NixOS /etc/udev/rules.d is one store directory). The report says so
 # and names the option to port it to.
+# The machine's own udev rules: a carried /etc/udev/rules.d/*.rules lands here, and hostlayer.nix loads them.
+UDEV_RULES_DIR = "var/lib/rime/udev/rules.d"
+
 HOST_LOCAL_WHY = {
     "etc/udev/rules.d": "a udev rule written on this machine: not carried (NixOS builds /etc/udev/rules.d from "
                         "the system configuration; port it there, services.udev)",
@@ -1552,6 +1555,12 @@ class Carry:
                         pass
                 why = "differs from the image default" if img else "no image default to compare with"
                 host_local = next((w for d, w in HOST_LOCAL_WHY.items() if rel_dir == d), None)
+                if shipped is None and rel_dir == "etc/udev/rules.d" and fn.endswith(".rules") \
+                        and stat.S_ISREG(st.st_mode):
+                    # udev reads /run/udev/rules.d too; hostlayer.nix copies this directory there before coldplug.
+                    # A name the system ships is left behind ("differs" below): its /etc file would hide this one.
+                    self.put_file(rel, f"{UDEV_RULES_DIR}/{fn}", 0o644)
+                    continue
                 if shipped == "differs":
                     why = "the new system ships its own file of this name; this machine's version is not carried"
                 elif host_local and stat.S_ISREG(st.st_mode):

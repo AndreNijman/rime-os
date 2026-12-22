@@ -472,6 +472,8 @@ class CarryTest(Fixture):
     def test_host_local_tuning_is_reported_or_matched_to_the_system(self):
         e = f"{self.src}/etc"
         write(f"{e}/udev/rules.d/60-bfq-nvme.rules", 'ACTION=="add", KERNEL=="nvme0n1", ATTR{queue/scheduler}="bfq"\n')
+        write(f"{e}/udev/rules.d/70-shipped.rules", 'KERNEL=="sda", OPTIONS+="mine"\n')
+        write(f"{self.sys}/etc/udev/rules.d/70-shipped.rules", 'KERNEL=="sda", OPTIONS+="rime"\n')
         write(f"{e}/sysctl.d/90-writeback.conf", "# old comment\nvm.dirty_bytes = 1073741824\n")
         write(f"{e}/sysctl.d/91-edited.conf", "vm.swappiness = 10\n")
         # The new system ships 90-writeback.conf with the same setting (another comment) and its own 91-edited.conf.
@@ -481,12 +483,15 @@ class CarryTest(Fixture):
         rep = json.loads(self.read("var/lib/rime/carry/report.json"))
         left = {e["path"]: e["why"] for e in rep["left_behind"]}
         checked = {c["path"]: c["result"] for c in rep["checked"]}
-        self.assertIn("NixOS builds /etc/udev/rules.d", left["/etc/udev/rules.d/60-bfq-nvme.rules"])
+        carried = {c["from"]: c["to"] for c in rep["carried"]}
+        self.assertEqual(carried["/etc/udev/rules.d/60-bfq-nvme.rules"], "/var/lib/rime/udev/rules.d/60-bfq-nvme.rules")
+        self.assertNotIn("/etc/udev/rules.d/60-bfq-nvme.rules", left)
+        self.assertIn('ATTR{queue/scheduler}="bfq"', self.read("var/lib/rime/udev/rules.d/60-bfq-nvme.rules"))
+        self.assertIn("ships its own file of this name", left["/etc/udev/rules.d/70-shipped.rules"])
         self.assertIn("the new system ships the same settings", checked["/etc/sysctl.d/90-writeback.conf"])
         self.assertNotIn("/etc/sysctl.d/90-writeback.conf", left)
         self.assertIn("ships its own file of this name", left["/etc/sysctl.d/91-edited.conf"])
-        self.assertIn("/etc/udev/rules.d/60-bfq-nvme.rules: a udev rule written on this machine",
-                      self.read("var/lib/rime/carry/report.txt"))
+
 
     def test_plan_writes_nothing(self):
         r = self.carry("--plan", check=0)
