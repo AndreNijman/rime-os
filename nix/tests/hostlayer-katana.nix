@@ -133,7 +133,7 @@ pkgs.testers.runNixOSTest {
         left = {l["path"]: l["why"] for l in rep["left_behind"]}
 
         with subtest("H10: katana's host-local files are matched to the system or left behind with a reason"):
-            host_local_report(checked, left)
+            host_local_report(checked, left, {c["from"]: c["to"] for c in rep["carried"]}, machine)
             with_image = machine.execute("test -d /mnt/katanart/usr-etc")[0] == 0
             nodefault = [p for p, w in left.items() if w == "no image default to compare with"]
             print("image /usr/etc given:", with_image, "| left behind:", len(left),
