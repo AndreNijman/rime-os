@@ -37,7 +37,7 @@
         inherit (pkgs.rime) rimed rime-shell rime-libexec rime-kernel rime-kernel-config rime-scx rime-branding rime-plymouth rime-greeting rime-terminal;
         rime-anticheat-kernel = pkgs.rime.rime-anticheat.kernel;
         rime-anticheat-kernel-config = pkgs.rime.rime-anticheat.config;
-        inherit (pkgs.rime) rime-hostlayer rime-bridge rime-bridge-payload rime-equibop rime-chatgpt rime-claude-desktop;
+        inherit (pkgs.rime) rime-hostlayer rime-bridge rime-bridge-payload rime-equibop rime-chatgpt rime-claude-desktop rime-helium;
         inherit (import ./nix/release { inherit pkgs self; }) rime-nix-release rime-release-plan rime-release-toplevels rime-release-catalogue rime-release-standin rime-bridge-payload-closure;
       };
 

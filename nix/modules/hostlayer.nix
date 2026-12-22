@@ -126,6 +126,32 @@ in
     # which pulls rpcbind in. checks.hostgates-net: idle at boot, then an NFSv3 mount takes a lock (mutant: off).
     systemd.services.rpcbind = lib.mkIf config.services.rpcbind.enable { wantedBy = lib.mkForce [ ]; };
 
+    # The machine's own udev rules (/var/lib/rime/udev/rules.d: carried from the old /etc/udev/rules.d, or written
+    # there by hand). /etc/udev/rules.d is the store's, but udev also reads /run/udev/rules.d; the copy lands there
+    # before coldplug, so the "add" events of the boot see them. A name the system ships wins (/etc before /run).
+    systemd.services.rime-host-udev-rules = {
+      description = "Load this machine's own udev rules";
+      wantedBy = [ "sysinit.target" ];
+      before = [ "systemd-udev-trigger.service" "sysinit.target" ];
+      after = [ "local-fs.target" ];
+      unitConfig = {
+        DefaultDependencies = false;
+        RequiresMountsFor = "/var/lib/rime";
+        ConditionDirectoryNotEmpty = "/var/lib/rime/udev/rules.d";
+      };
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+      };
+      script = ''
+        ${pkgs.coreutils}/bin/mkdir -p /run/udev/rules.d
+        for f in /var/lib/rime/udev/rules.d/*.rules; do
+          [ -f "$f" ] && ${pkgs.coreutils}/bin/install -m 0644 "$f" /run/udev/rules.d/
+        done
+        ${config.systemd.package}/bin/udevadm control --reload || true
+      '';
+    };
+
     system.activationScripts.rimeHostlayerApply = lib.stringAfter [ "etc" "users" ] "${hl} apply";
 
     # ── subordinate ids ─────────────────────────────────────────────────────

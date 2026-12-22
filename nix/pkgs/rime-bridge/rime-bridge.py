@@ -125,6 +125,9 @@ VAR_CARRY = (
     ("lib/rime-secretd", "credentials kept by rime-secretd"),
     ("lib/fprint", "fingerprint enrolments"),
     ("lib/rime-backup", "`rime backup` keys and settings"),
+    # The bootc Secure Boot helper's stamp: without it the NixOS boot hook, which cannot reach the ESP, cannot tell
+    # the certificate there is current and warns on every update.
+    ("lib/rime/secureboot-key", "the record of the Secure Boot certificate on the ESP"),
 )
 # The old system's own bookkeeping, which NixOS keeps its own of: reported as such, never as data.
 VAR_OLD_SYSTEM = ("alternatives", "authselect", "dnf", "rpm", "rpm-state", "selinux", "systemd", "os-prober",
@@ -136,7 +139,7 @@ VAR_CARRIED_ELSEWHERE = {"flatpak": "carried with the system Flatpak apps", "blu
                          "rime-hostlayer"}
 # /var/lib/rime: the move writes host.toml and carries boot-migrate; pkg is the `rime install` list (named below);
 # the bridge's and the automatic move's own records stay with the old system.
-RIME_VAR_OWN = ("boot-migrate", "pkg", "nixos-bridge", "nixos-move", "host.toml")
+RIME_VAR_OWN = ("boot-migrate", "pkg", "nixos-bridge", "nixos-move", "host.toml", "secureboot-key")
 # Where the move reads the owner's data from the root btrfs (cp from the top level's var, the reflink copy of home):
 # a separate filesystem mounted at or under any of them, or over one of them, holds files the move never sees (H4).
 CARRIED_PATHS = ("/var/home", "/home", "/var/" + FLATPAK_REL) + tuple("/var/" + rel for rel, _ in VAR_CARRY)
@@ -2863,6 +2866,43 @@ def carry_var(old_var, new_var):
     return out
 
 
+def package_plan(packages, catalogue):
+    """What each old `rime install` name (an RPM name) is on NixOS, from the new system's catalogue
+    (/etc/rime/catalogue.json): a prebuilt system feature to switch on (steam -> gaming), a name `rime install` takes
+    on NixOS (a Flatpak or a catalogue app), or nothing (with the catalogue's reason)."""
+    plan = {"features": {}, "install": [], "none": []}
+    entries = catalogue.get("entries") or {}
+    features = catalogue.get("features") or {}
+    for name in packages:
+        resolved = (catalogue.get("aliases") or {}).get(name, name)
+        e = entries.get(resolved)
+        if not isinstance(e, dict):
+            plan["none"].append(f"{name}: not in Rime's catalogue")
+            continue
+        kind = e.get("kind")
+        f = features.get(e.get("feature")) if kind == "toggle" else None
+        if isinstance(f, dict) and f.get("offered") and f.get("switch"):
+            plan["features"].setdefault(e["feature"], {"switch": f["switch"], "names": []})["names"].append(name)
+        elif kind in ("flatpak", "nix"):
+            if resolved not in plan["install"]:
+                plan["install"].append(resolved)
+        else:
+            plan["none"].append(f"{name}: {e.get('reason') or 'not installable on NixOS'}")
+    return plan
+
+
+def switch_features(t, plan):
+    """Write the switch of every feature PLAN names into the target T: the first `rime update` on NixOS then
+    installs the system that carries it, as `rime install steam` would have asked for."""
+    for name, f in sorted(plan["features"].items()):
+        p = in_root(t, f["switch"])
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p + ".tmp", "w") as fh:
+            fh.write(f"{datetime.datetime.now(datetime.timezone.utc).isoformat()} carried from rime install: {' '.join(f['names'])}\n")
+        os.chmod(p + ".tmp", 0o644)
+        os.replace(p + ".tmp", p)
+
+
 def var_report(r):
     """The carry report's /var half, the text start prints and leaves on the new system (0644: names only)."""
     lines = ["Rime OS on NixOS: what came over from the old system's /var", ""]
@@ -2871,7 +2911,19 @@ def var_report(r):
     for n, how in VAR_CARRIED_ELSEWHERE.items():
         lines.append(f"  /var/lib/{n}: {how}")
     lines.append("")
-    if r["packages"]:
+    plan = r.get("package_plan")
+    if r["packages"] and plan:
+        lines.append("Installed with `rime install` on the old system (RPM packages), on NixOS:")
+        for name, f in sorted(plan["features"].items()):
+            lines.append(f"  switched on: the {name} system ({', '.join(f['names'])}); the first `sudo rime update` "
+                         "installs it")
+        if plan["install"]:
+            # The moved system has no release manifest yet (it came from the payload, not an update), so `rime install`
+            # does not know where the builds are until the first update writes /var/lib/rime/nix/catalogue-outs.json.
+            lines.append(f"  install them again: sudo rime update && sudo rime install {' '.join(plan['install'])}")
+        lines += [f"  not available: {n}" for n in plan["none"]]
+        lines.append("")
+    elif r["packages"]:
         lines.append("NOT carried, installed with `rime install` on the old system (RPM packages; install the NixOS "
                      "ones with `rime install`):")
         lines += [f"  {n}" for n in r["packages"]]
@@ -3095,6 +3147,16 @@ def start(a, sig):
                                                  os.path.join(t, "var", FLATPAK_REL))
         print(f"flatpak: {state['flatpak_carried']}", flush=True)
         state["var_carried"] = carry_var(os.path.join(top, facts["var_fsroot"].lstrip("/")), os.path.join(t, "var"))
+        if state["var_carried"]["packages"]:
+            r = chroot(t, f"{man['toplevel']}/sw/bin/sh", "-c", f"exec {man['toplevel']}/sw/bin/cat "
+                       f"{man['toplevel']}/etc/rime/catalogue.json", quiet=True, check=False)
+            try:
+                catalogue = json.loads(r.stdout) if r.returncode == 0 else {}
+            except ValueError:
+                catalogue = {}
+            plan = package_plan(state["var_carried"]["packages"], catalogue if isinstance(catalogue, dict) else {})
+            switch_features(t, plan)
+            state["var_carried"]["package_plan"] = plan
         text = var_report(state["var_carried"])
         rp = os.path.join(t, "var", VAR_REPORT_REL)
         os.makedirs(os.path.dirname(rp), exist_ok=True)

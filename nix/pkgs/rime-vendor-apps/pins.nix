@@ -59,4 +59,15 @@
     file = "pool/main/c/claude-desktop/claude-desktop_4.4212.0_amd64.deb";
     sha256 = "4fcf658e0fc895390ab82593287281dfbce261b0ec3ea90060e82d8bfbfd7a84";
   };
+
+  helium = {
+    version = "0.23.4.1";
+    repo = "https://github.com/imputnet/helium-linux";
+    file = "helium-0.23.4.1-x86_64_linux.tar.xz";
+    sha256 = "05ecfa04c5a3297046156afccb72c3962d2108fa46d9566399e03a763d3fd3fa";
+    # Upstream's detached signature of `file`, and its signing key (helium-linux's pubkey.asc) by fingerprint.
+    signature = ./helium/helium-0.23.4.1-x86_64_linux.tar.xz.asc;
+    key = ./helium/pubkey.asc;
+    fingerprint = "BE677C1989D35EAB2C5F26C9351601AD01D6378E";
+  };
 }

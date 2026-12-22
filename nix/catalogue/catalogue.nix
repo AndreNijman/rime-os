@@ -45,7 +45,7 @@ in
       title = "Virtual machines";
       option = [ "rime" "virtualization" "enable" ];
       offered = true;
-      summary = "QEMU/KVM, libvirt, OVMF, swtpm and virtiofsd for rime vm (nix/modules/virtualization.nix)";
+      summary = "QEMU/KVM, libvirt, OVMF, swtpm and virtiofsd for rime vm, and podman for containers (nix/modules/virtualization.nix)";
     };
     # Opt-in (docs/nixos/anticheat.md): `sudo rime anticheat enable` selects it, never `rime install`, because it
     # first says what enrolling Universal Blue's key trusts and checks the boot partition. `requires`: the release
@@ -87,6 +87,7 @@ in
     edk2-ovmf = { kind = "toggle"; feature = "virtualization"; summary = "UEFI firmware for virtual machines"; };
     swtpm = { kind = "toggle"; feature = "virtualization"; summary = "software TPM for virtual machines"; };
     virtiofsd = { kind = "toggle"; feature = "virtualization"; summary = "shared folders for virtual machines"; };
+    podman = { kind = "toggle"; feature = "virtualization"; summary = "podman, rootless containers (and a docker command)"; };
 
     # ── Flathub (A4: blender, chromium, libreoffice, obs move to Flathub; the curated bootc table) ───────────────
     blender = { kind = "flatpak"; id = "org.blender.Blender"; summary = "Blender"; why = "Rime ships Blender from Flathub"; };
@@ -124,16 +125,12 @@ in
     equibop = { kind = "nix"; attrs = [ "rime.rime-equibop" ]; summary = "Equibop, a Discord client (Rich Presence in Gaming Mode)"; };
     # Vendor apps (D5): Rime derivations that keep the pinned vendor-key check of rime-pkg (vendor_fetch_*):
     # nix/pkgs/rime-vendor-apps (one pinned version each, verified in the build; pins.nix says how to bump). nixpkgs'
-    # chatgpt is not used as it is because it takes OpenAI's deb on its sha256 alone; claude-desktop and helium are not
-    # in nixpkgs.
+    # chatgpt is not used as it is because it takes OpenAI's deb on its sha256 alone; claude-desktop is not in nixpkgs.
     chatgpt = { kind = "nix"; attrs = [ "rime.rime-chatgpt" ]; summary = "ChatGPT desktop app"; };
     claude-desktop = { kind = "nix"; attrs = [ "rime.rime-claude-desktop" ]; summary = "Claude Desktop"; };
-    helium = {
-      kind = "nix";
-      attrs = [ ];
-      summary = "Helium browser";
-      pending = "Helium is in neither nixpkgs nor Flathub, and Rime's own build of it does not exist yet; Firefox stays the browser";
-    };
+    # Helium is in neither nixpkgs nor Flathub: Rime's build packages upstream's signed release tarball
+    # (nix/pkgs/rime-vendor-apps/helium.nix).
+    helium = { kind = "nix"; attrs = [ "rime.rime-helium" ]; summary = "Helium browser"; };
 
     # ── per-user ──────────────────────────────────────────────────────────────────────────────────────────────────
     claude-code = { kind = "user-npm"; package = "@anthropic-ai/claude-code"; summary = "Claude Code, into your own ~/.local"; };
@@ -170,6 +167,8 @@ in
     swtpm-tools = "swtpm";
     ovmf = "edk2-ovmf";
     claude = "claude-code";
+    docker = "podman";
+    podman-docker = "podman";
   };
 
   # Bare names that are part of the operating system (rime-pkg REFUSE_RE), as globs (`*` at either end).

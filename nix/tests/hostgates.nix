@@ -32,7 +32,8 @@
 #   H8  fsck containment: with one disk corrupt beyond what `fsck -a` may repair, its fsck fails, it is not
 #       mounted, and the boot still completes with / read-write and no emergency/rescue shell;
 #   H10 katana's three host-local files: two match what the system now ships (tuning.nix) and the report says so,
-#       the third is in the "left behind" report with how to port it; the carried kernel arguments.
+#       the third (a udev rule) is carried to /var/lib/rime/udev/rules.d and loaded at boot; the carried kernel
+#       arguments.
 # hostgates-wifi-eval  no VM: a Rime system outside qemu-vm.nix has NetworkManager's wpa_supplicant (the VM tests
 #       must turn it back on, so H2 in a VM alone cannot show it), with the qemu-vm.nix evaluation as its mutant.
 { pkgs, self }:
@@ -81,7 +82,7 @@ let
       with subtest("H10: katana's host-local files are matched to the system or left behind with a reason"):
           checked = {c["path"]: c["result"] for c in report["checked"]}
           left = {l["path"]: l["why"] for l in report["left_behind"]}
-          host_local_report(checked, left)
+          host_local_report(checked, left, {c["from"]: c["to"] for c in report["carried"]}, machine)
           # What the system ships in their place, live.
           machine.succeed("grep LIBINPUT_IGNORE_DEVICE /etc/udev/rules.d/99-dualsense-touchpad.rules")
           assert machine.succeed("sysctl -n vm.dirty_bytes").strip() == "1073741824"

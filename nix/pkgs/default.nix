@@ -26,6 +26,7 @@
   rime-vendor-sources = callPackage ./rime-vendor-apps/sources.nix { inherit (pkgs.rime) rime-vendor; };
   rime-chatgpt = callPackage ./rime-vendor-apps/chatgpt.nix { sources = pkgs.rime.rime-vendor-sources; };
   rime-claude-desktop = callPackage ./rime-vendor-apps/claude-desktop.nix { sources = pkgs.rime.rime-vendor-sources; };
+  rime-helium = callPackage ./rime-vendor-apps/helium.nix { };
   # Not callPackage: that would wrap the kernel's own .override, which NixOS's boot.kernelPackages calls
   # (linuxPackagesFor -> kernel.override { features, randstructSeed, ... }).
   rime-kernel = import ./kernel { inherit pkgs; };

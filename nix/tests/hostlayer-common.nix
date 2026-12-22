@@ -515,16 +515,19 @@ in
                 new -= stalled
             assert not new, f"the bad disk's failure spread to: {sorted(new)}"
 
-    def host_local_report(checked, left):
+    def host_local_report(checked, left, carried, m):
         """H10: katana's host-local files. Two match what the system ships (nix/modules/tuning.nix), so the report
-        says nothing needs carrying; the I/O scheduler rule is left behind with how to port it."""
+        says nothing needs carrying; the I/O scheduler rule is carried to /var/lib/rime/udev/rules.d, and
+        rime-host-udev-rules has loaded it into /run/udev/rules.d for this boot."""
         same = "the new system ships the same settings: nothing to carry"
         for p in ("/etc/udev/rules.d/99-dualsense-touchpad.rules", "/etc/sysctl.d/90-desktop-writeback.conf"):
             print(p, "->", checked.get(p), "|", left.get(p))
             assert checked.get(p) == same, f"{p}: {checked.get(p)!r} / left behind: {left.get(p)!r}"
         p = "/etc/udev/rules.d/60-bfq-nvme.rules"
-        print(p, "->", left.get(p))
-        assert p in left and "services.udev" in left[p], left.get(p)
+        print(p, "->", carried.get(p), "|", left.get(p))
+        assert p not in left and carried.get(p) == "/var/lib/rime/udev/rules.d/60-bfq-nvme.rules", (carried.get(p), left.get(p))
+        m.succeed("systemctl is-active rime-host-udev-rules.service")
+        m.succeed("grep -F 'ATTR{queue/scheduler}=\"bfq\"' /run/udev/rules.d/60-bfq-nvme.rules")
 
     def greeter_login(m, user, password):
         # The carried last-user is prefilled, so the greeter focuses the password field (GreetSurface.qml).

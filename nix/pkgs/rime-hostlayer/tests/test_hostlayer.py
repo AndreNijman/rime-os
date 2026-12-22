@@ -118,7 +118,7 @@ class Fixture(unittest.TestCase):
         write(f"{e}/fstab",
               "UUID=a41f / btrfs subvol=root 0 0\n"
               "UUID=f1a70001 /var/home/andre/Games ext4 defaults,noatime,nofail 0 2\n"
-              "UUID=8c87 /var/lab ext4 defaults,noatime,nofail 0 2\n"
+              "UUID=8c87 /var/lab ext4 defaults,noatime,nofail,context=unconfined_u:object_r:user_home_t:s0 0 2\n"
               "/dev/zram0 none swap defaults 0 0\n")
         write(f"{e}/NetworkManager/system-connections/Home Wi-Fi.nmconnection", "[connection]\nid=Home Wi-Fi\n",
               0o600)
@@ -219,6 +219,11 @@ class CarryTest(Fixture):
         self.assertEqual(host["keyboard"], {"console": "uk", "xkb_layout": "gb", "xkb_variant": "extd"})
         self.assertEqual([m["where"] for m in host["mount"]], ["/var/home/andre/Games", "/var/lab"])
         self.assertEqual(host["mount"][0]["options"], "defaults,noatime,nofail")
+        # The SELinux label is dropped (NixOS's ext4 refuses context=), and the report says so.
+        self.assertEqual(host["mount"][1]["options"], "defaults,noatime,nofail")
+        with open(f"{self.dest}/var/lib/rime/carry/report.json") as f:
+            checked = {c["path"]: c["result"] for c in json.load(f)["checked"]}
+        self.assertIn("context=unconfined_u:object_r:user_home_t:s0", checked["/etc/fstab /var/lab"])
         run("host", "validate", "--file", f"{self.dest}/var/lib/rime/host.toml", check=0)
 
     def test_files_and_state_move_where_nixos_reads_them(self):
@@ -467,6 +472,8 @@ class CarryTest(Fixture):
     def test_host_local_tuning_is_reported_or_matched_to_the_system(self):
         e = f"{self.src}/etc"
         write(f"{e}/udev/rules.d/60-bfq-nvme.rules", 'ACTION=="add", KERNEL=="nvme0n1", ATTR{queue/scheduler}="bfq"\n')
+        write(f"{e}/udev/rules.d/70-shipped.rules", 'KERNEL=="sda", OPTIONS+="mine"\n')
+        write(f"{self.sys}/etc/udev/rules.d/70-shipped.rules", 'KERNEL=="sda", OPTIONS+="rime"\n')
         write(f"{e}/sysctl.d/90-writeback.conf", "# old comment\nvm.dirty_bytes = 1073741824\n")
         write(f"{e}/sysctl.d/91-edited.conf", "vm.swappiness = 10\n")
         # The new system ships 90-writeback.conf with the same setting (another comment) and its own 91-edited.conf.
@@ -476,12 +483,15 @@ class CarryTest(Fixture):
         rep = json.loads(self.read("var/lib/rime/carry/report.json"))
         left = {e["path"]: e["why"] for e in rep["left_behind"]}
         checked = {c["path"]: c["result"] for c in rep["checked"]}
-        self.assertIn("NixOS builds /etc/udev/rules.d", left["/etc/udev/rules.d/60-bfq-nvme.rules"])
+        carried = {c["from"]: c["to"] for c in rep["carried"]}
+        self.assertEqual(carried["/etc/udev/rules.d/60-bfq-nvme.rules"], "/var/lib/rime/udev/rules.d/60-bfq-nvme.rules")
+        self.assertNotIn("/etc/udev/rules.d/60-bfq-nvme.rules", left)
+        self.assertIn('ATTR{queue/scheduler}="bfq"', self.read("var/lib/rime/udev/rules.d/60-bfq-nvme.rules"))
+        self.assertIn("ships its own file of this name", left["/etc/udev/rules.d/70-shipped.rules"])
         self.assertIn("the new system ships the same settings", checked["/etc/sysctl.d/90-writeback.conf"])
         self.assertNotIn("/etc/sysctl.d/90-writeback.conf", left)
         self.assertIn("ships its own file of this name", left["/etc/sysctl.d/91-edited.conf"])
-        self.assertIn("/etc/udev/rules.d/60-bfq-nvme.rules: a udev rule written on this machine",
-                      self.read("var/lib/rime/carry/report.txt"))
+
 
     def test_plan_writes_nothing(self):
         r = self.carry("--plan", check=0)
@@ -607,6 +617,29 @@ class GeneratorTest(unittest.TestCase):
         self.assertTrue(os.path.islink(f"{out}/remote-fs.target.wants/mnt-iscsi.mount"))
         self.assertFalse(os.path.exists(f"{out}/local-fs.target.wants"))
         self.assertFalse(os.path.exists(f"{out}/local-fs.target.requires"))
+
+    def test_selinux_options_are_dropped_from_the_unit(self):
+        # katana (2026-12-22): the Fedora fstab's context= made ext4 on NixOS refuse the mount ("Unknown parameter
+        # 'context'") and /var/mnt/kvmctf stayed empty.
+        out = self.generate('[[mount]]\nwhat = "UUID=ca2d"\nwhere = "/var/mnt/kvmctf"\ntype = "ext4"\n'
+                            'options = "defaults,noatime,nofail,context=unconfined_u:object_r:user_home_t:s0"\n')
+        unit = open(f"{out}/var-mnt-kvmctf.mount").read()
+        self.assertIn("Options=defaults,noatime,nofail\n", unit)
+        self.assertNotIn("context", unit)
+
+    def test_x_systemd_automount_mounts_at_first_access(self):
+        # katana: twelve NAS shares with x-systemd.automount were mounted (and failed) at boot instead of on access.
+        out = self.generate('[[mount]]\nwhat = "//nas/media"\nwhere = "/var/mnt/nas/media"\ntype = "cifs"\n'
+                            'options = "credentials=/etc/c,nofail,_netdev,x-systemd.automount,'
+                            'x-systemd.idle-timeout=600,x-systemd.mount-timeout=20"\n')
+        mount = open(f"{out}/var-mnt-nas-media.mount").read()
+        self.assertIn("Options=credentials=/etc/c,nofail,_netdev\n", mount)
+        self.assertIn("TimeoutSec=20\n", mount)
+        auto = open(f"{out}/var-mnt-nas-media.automount").read()
+        self.assertIn("Where=/var/mnt/nas/media\n", auto)
+        self.assertIn("TimeoutIdleSec=600\n", auto)
+        self.assertIn("Before=remote-fs.target", auto)
+        self.assertEqual(os.listdir(f"{out}/remote-fs.target.wants"), ["var-mnt-nas-media.automount"])
 
     def test_a_broken_host_toml_writes_nothing_and_exits_0(self):
         out = self.generate("[[mount\n")
