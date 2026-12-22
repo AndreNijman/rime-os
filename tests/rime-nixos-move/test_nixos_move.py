@@ -25,8 +25,8 @@ GATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..",
                          "nixos-move.json")
 SHIPPED_GATE = {"automatic": True,
                 "payload": "ghcr.io/andrenijman/rime-os-nixos-payload@sha256:"
-                           "d9bf141b6e3a2aa451e9ca7027717e15824f95b20e6395cb84b7dcb36fefe0c1",
-                "serial": 1, "machines": ["eafc7c3c7dc74771b3bed4171d894f41"]}
+                           "301d5586d0fad94db8bec78026977545ec75501c1b7c916395ebc13573a8503c",
+                "bootc_until": "2027-01-21", "serial": 2}
 
 
 def load():
@@ -236,15 +236,20 @@ class Base(unittest.TestCase):
 
 
 class Gate(Base):
-    def test_the_shipped_gate_is_off(self):
-        # This release ships the gate on for one listed machine only; every other machine reads it as off.
+    def test_the_shipped_gate_is_on_for_every_machine(self):
+        # This release ships the gate on for every machine: no machine list, the payload by digest, the end date.
         with open(GATE_FILE) as f:
             self.assertEqual(json.load(f), SHIPPED_GATE)
         self.assertFalse(self.m.gate_is_off(GATE_FILE)[0])
         self.m.GATE = GATE_FILE
         on, ref, why = self.m.read_gate()
-        self.assertFalse(on)
-        self.assertEqual(self.m.main(["status"]), self.m.EXIT_OFF)
+        self.assertTrue(on, why)
+        self.assertEqual(ref, SHIPPED_GATE["payload"])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = self.m.main(["status"])
+        self.assertEqual(rc, self.m.EXIT_MOVED, out.getvalue())
+        self.assertIn("moves it to Rime OS on NixOS", out.getvalue())
 
     def test_off_does_nothing_at_all(self):
         self.gate(automatic=False, payload="")

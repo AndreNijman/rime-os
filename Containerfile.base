@@ -1863,12 +1863,13 @@ RUN set -eux; \
     systemctl enable rime-nixos-move-serial.service; \
     test -L /etc/systemd/system/multi-user.target.wants/rime-nixos-move-serial.service; \
     /usr/libexec/rime-nixos-move --help >/dev/null; \
-    python3 -I -c 'import json,sys; g=json.load(open(sys.argv[1])); sys.exit(g != {"automatic": True, "payload": "ghcr.io/andrenijman/rime-os-nixos-payload@sha256:d9bf141b6e3a2aa451e9ca7027717e15824f95b20e6395cb84b7dcb36fefe0c1", "serial": 1, "machines": ["eafc7c3c7dc74771b3bed4171d894f41"]})' /usr/share/rime-os/nixos-move.json; \
+    python3 -I -c 'import json,sys; g=json.load(open(sys.argv[1])); sys.exit(g != {"automatic": True, "payload": "ghcr.io/andrenijman/rime-os-nixos-payload@sha256:301d5586d0fad94db8bec78026977545ec75501c1b7c916395ebc13573a8503c", "bootc_until": "2027-01-21", "serial": 2})' /usr/share/rime-os/nixos-move.json; \
     rc=0; /usr/libexec/rime-nixos-move status > /tmp/nixos-move-status || rc=$?; \
-    test "$rc" = 10; \
-    grep -qE 'cannot be matched against the gate|is not on for this computer' /tmp/nixos-move-status; \
+    cat /tmp/nixos-move-status; \
+    test "$rc" = 0; \
+    grep -qF 'moves it to Rime OS on NixOS' /tmp/nixos-move-status; \
     rm -f /tmp/nixos-move-status; \
-    echo "rime-nixos-move installed, automatic move on for one listed machine only"
+    echo "rime-nixos-move installed, automatic move on for every machine"
 
 # ── shared-machine recipes: guest disposability and kiosk (P2-016) ──────────
 #
