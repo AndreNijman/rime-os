@@ -1557,7 +1557,7 @@ class Carry:
                 host_local = next((w for d, w in HOST_LOCAL_WHY.items() if rel_dir == d), None)
                 if shipped is None and rel_dir == "etc/udev/rules.d" and fn.endswith(".rules") \
                         and stat.S_ISREG(st.st_mode):
-                    # udev reads /run/udev/rules.d too; hostlayer.nix copies this directory there before coldplug.
+                    # udev reads /run/udev/rules.d too; hostlayer.nix copies this directory there after coldplug and replays it.
                     # A name the system ships is left behind ("differs" below): its /etc file would hide this one.
                     self.put_file(rel, f"{UDEV_RULES_DIR}/{fn}", 0o644)
                     continue
