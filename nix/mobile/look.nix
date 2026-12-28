@@ -123,11 +123,27 @@ in
   };
 
   # GTK reads custom colours only from the user's own folder. These links appear at login where there is no file yet,
-  # so a file the user puts there wins.
+  # so a file the user puts there wins. They lead to a fixed place, so each new version of Rime brings its own look.
   systemd.user.tmpfiles.rules = [
-    "L %h/.config/gtk-4.0/gtk.css - - - - ${gtk4}"
-    "L %h/.config/gtk-3.0/gtk.css - - - - ${gtk3}"
+    "L %h/.config/gtk-4.0/gtk.css - - - - /etc/xdg/rime-gtk/gtk4.css"
+    "L %h/.config/gtk-3.0/gtk.css - - - - /etc/xdg/rime-gtk/gtk3.css"
   ];
+  # The first versions linked to their own copy in the store, which a later version left in place.
+  systemd.user.services.rime-gtk-old-links = {
+    description = "Remove the links to an earlier version's look";
+    wantedBy = [ "basic.target" ];
+    before = [ "systemd-tmpfiles-setup.service" "basic.target" ];
+    unitConfig.DefaultDependencies = false;
+    serviceConfig.Type = "oneshot";
+    script = ''
+      for version in 3 4; do
+        link="$HOME/.config/gtk-$version.0/gtk.css"
+        case "$(readlink "$link")" in
+          /nix/store/*-gtk"$version".css) rm "$link" ;;
+        esac
+      done
+    '';
+  };
   environment.etc = {
     # GTK 4 learns the desktop's settings from the portal alone. With no answer it falls back on this file, and without
     # the file on a PC's three window buttons.
@@ -144,5 +160,7 @@ in
       gtk-font-name=${font}
     '';
     "xdg/kdeglobals".text = kdeglobals;
+    "xdg/rime-gtk/gtk4.css".source = gtk4;
+    "xdg/rime-gtk/gtk3.css".source = gtk3;
   };
 }

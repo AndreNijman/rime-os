@@ -39,6 +39,14 @@ pkgs.testers.runNixOSTest {
       uid = 1000;
       password = "2580";
     };
+    # What an earlier version left there, and a file the user wrote.
+    systemd.tmpfiles.rules = [
+      "d /home/alice/.config 0755 alice users"
+      "d /home/alice/.config/gtk-4.0 0755 alice users"
+      "d /home/alice/.config/gtk-3.0 0755 alice users"
+      "L /home/alice/.config/gtk-4.0/gtk.css - - - - /nix/store/00000000000000000000000000000000-rime-gtk4.css"
+      "f /home/alice/.config/gtk-3.0/gtk.css 0644 alice users - mine"
+    ];
     # Root's own manager runs beside the user's, as when someone logs in over the cable. It must take nothing of theirs.
     users.users.root.linger = true;
     # pamtester asks PAM what the lock screen asks it; secret-tool asks the keyring what Mail asks it.
@@ -128,6 +136,10 @@ pkgs.testers.runNixOSTest {
         assert {"Name=alice", "Type=wayland", "Class=user"} == set(shown.split()), shown
         machine.succeed("busctl get-property org.freedesktop.login1 /org/freedesktop/login1 "
                         "org.freedesktop.login1.Manager HandlePowerKey | grep ignore")
+
+    with subtest("GTK apps have this version's look, unless the user wrote their own"):
+        assert machine.succeed("readlink -e ~alice/.config/gtk-4.0/gtk.css") == machine.succeed("readlink -e /etc/xdg/rime-gtk/gtk4.css")
+        assert machine.succeed("cat ~alice/.config/gtk-3.0/gtk.css").strip() == "mine"
 
     with subtest("the user's units know there is a screen"):
         user = "systemctl --user --machine=alice@ "
