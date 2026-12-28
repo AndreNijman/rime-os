@@ -39,6 +39,7 @@ release, nor a PC a phone's.
 | Check | What it proves |
 | --- | --- |
 | `mobile-boot` | The system boots on an emulated Cortex-A76 (ARMv8.2, as the Tensor G2's cores are). `rimed` answers root and a user, the helper daemons, `rime-buds`, NetworkManager, sshd (keys only) and the firewall run, the phone's shell comes up locked and PAM takes the right PIN only, and no unit failed |
+| `mobile-bt-address` | The Bluetooth controller gets the bootloader's address, or a random one made once, and the same one at every later start. It is readable by root only and not in the log |
 | `mobile-closure` | No PC-only package is in the closure. `init` is the stage 2 script. Seven altered lists must each be refused |
 | `mobile-earbuds` | PipeWire has the LDAC, AAC and SBC plugins, and a copy without LDAC is refused. WirePlumber opens the music and the call profile together and switches to the call one for a recording. `rime-buds` and `mpris-proxy` start with the session ([earbuds.md](earbuds.md)) |
 | `mobile-power-rescue` | The script for the first firmware sleeps refuses what it should, and always leaves a way back |

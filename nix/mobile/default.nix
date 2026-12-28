@@ -10,6 +10,7 @@
 
 {
   imports = [
+    ./bluetooth
     ./power
     ./session.nix
   ];
