@@ -1,0 +1,143 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andre Nijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 15:41:35 +0000
+Subject: [PATCH 2/4] media: s5p-mfc: hold MFC v15 to its SysMMUs
+
+The MFC v15 firmware is closed, parses whatever video an application hands
+it, and without a SysMMU can reach all memory below 4 GiB, the kernel's
+included. Where the device tree names SysMMUs for the block, start only once
+they are there and translating. A SysMMU that is switched off, not loaded or
+in passthrough now means no video device instead of an unprotected one.
+
+The firmware also rejects every buffer below its own base. I/O virtual
+addresses are handed out from the top of the range down, so the firmware's
+region, allocated first, would land above all later buffers. Allocate it
+below 512 MiB.
+
+With the SysMMUs the buffers no longer have to be contiguous, so no reserved
+pool is needed. Nothing changes for a device tree without iommus.
+
+Compile-tested only.
+
+Signed-off-by: Andre Nijman <130520983+AndreNijman@users.noreply.github.com>
+---
+ .../bindings/media/samsung,s5p-mfc.yaml       | 12 ++++++
+ .../platform/samsung/s5p-mfc/regs-mfc-v15.h   |  2 +
+ .../media/platform/samsung/s5p-mfc/s5p_mfc.c  | 42 +++++++++++++++++++
+ 3 files changed, 56 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/media/samsung,s5p-mfc.yaml b/Documentation/devicetree/bindings/media/samsung,s5p-mfc.yaml
+index 338eb66af..b7d1a6e6f 100644
+--- a/Documentation/devicetree/bindings/media/samsung,s5p-mfc.yaml
++++ b/Documentation/devicetree/bindings/media/samsung,s5p-mfc.yaml
+@@ -59,6 +59,18 @@ properties:
+       - const: left
+       - const: right
+ 
++  samsung,iommu-group:
++    $ref: /schemas/types.yaml#/definitions/phandle
++    description:
++      The samsung,sysmmu-group node of the SysMMUs in iommus, where those are
++      samsung,sysmmu-v8.
++
++  samsung,iommu-reserved-map:
++    $ref: /schemas/types.yaml#/definitions/uint32-matrix
++    description:
++      Ranges of I/O virtual addresses, as address and size, in which nothing
++      may be mapped for the MFC.
++
+   power-domains:
+     maxItems: 1
+ 
+diff --git a/drivers/media/platform/samsung/s5p-mfc/regs-mfc-v15.h b/drivers/media/platform/samsung/s5p-mfc/regs-mfc-v15.h
+index e4a98f3f5..b1fbfc204 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/regs-mfc-v15.h
++++ b/drivers/media/platform/samsung/s5p-mfc/regs-mfc-v15.h
+@@ -50,6 +50,8 @@
+  * firmware at its start.
+  */
+ #define MFC_MEM_SIZE_V15		(64 * SZ_1M)
++/* Behind a SysMMU, that region goes below 512 MiB */
++#define MFC_IOVA_MASK_V15		DMA_BIT_MASK(29)
+ 
+ /* MFC v16.6 of Google zuma: runs on the v15 support, only the IP differs */
+ #define MFC_HW_VERSION_V16		0x16060000
+diff --git a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc.c b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc.c
+index c87f0b4b3..7275de864 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc.c
++++ b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc.c
+@@ -10,6 +10,7 @@
+ #include <linux/delay.h>
+ #include <linux/interrupt.h>
+ #include <linux/io.h>
++#include <linux/iommu.h>
+ #include <linux/module.h>
+ #include <linux/platform_device.h>
+ #include <linux/sched.h>
+@@ -1248,6 +1249,27 @@ static void s5p_mfc_unconfigure_2port_memory(struct s5p_mfc_dev *mfc_dev)
+ 	vb2_dma_contig_clear_max_seg_size(mfc_dev->mem_dev[BANK_R_CTX]);
+ }
+ 
++/*
++ * The v15 firmware is closed and parses whatever video an application hands
++ * it. A board that names the MFC's SysMMUs wants it held to the buffers this
++ * driver maps, so never start it with them missing or passing accesses through.
++ */
++static int s5p_mfc_check_iommu(struct device *dev)
++{
++	struct iommu_domain *domain;
++
++	if (!of_property_present(dev->of_node, "iommus"))
++		return 0;
++
++	domain = iommu_get_domain_for_dev(dev);
++	if (!domain)
++		return dev_err_probe(dev, -EPROBE_DEFER, "waiting for the SysMMUs\n");
++	if (!iommu_is_dma_domain(domain))
++		return dev_err_probe(dev, -EPERM, "the SysMMUs do not translate, not starting\n");
++
++	return 0;
++}
++
+ static int s5p_mfc_configure_common_memory(struct s5p_mfc_dev *mfc_dev)
+ {
+ 	struct device *dev = &mfc_dev->plat_dev->dev;
+@@ -1281,8 +1303,22 @@ static int s5p_mfc_configure_common_memory(struct s5p_mfc_dev *mfc_dev)
+ 	if (!mfc_dev->mem_bitmap)
+ 		return -ENOMEM;
+ 
++	/*
++	 * Behind a SysMMU, addresses are handed out from the top down and the
++	 * firmware rejects buffers below its own base. Keep the firmware's
++	 * region low, so that every later buffer lands above it.
++	 */
++	if (IS_MFCV15(mfc_dev) && device_iommu_mapped(dev)) {
++		ret = dma_set_coherent_mask(dev, MFC_IOVA_MASK_V15);
++		if (ret) {
++			bitmap_free(mfc_dev->mem_bitmap);
++			return ret;
++		}
++	}
+ 	mfc_dev->mem_virt = dma_alloc_coherent(dev, mem_size,
+ 					       &mfc_dev->mem_base, GFP_KERNEL);
++	if (IS_MFCV15(mfc_dev))
++		dma_set_coherent_mask(dev, DMA_BIT_MASK(32));
+ 	if (!mfc_dev->mem_virt) {
+ 		bitmap_free(mfc_dev->mem_bitmap);
+ 		if (IS_MFCV15(mfc_dev))
+@@ -1379,6 +1415,12 @@ static int s5p_mfc_probe(struct platform_device *pdev)
+ 	}
+ 	dev->dynamic_dpb = IS_MFCV15(dev);
+ 
++	if (IS_MFCV15(dev)) {
++		ret = s5p_mfc_check_iommu(&pdev->dev);
++		if (ret)
++			return ret;
++	}
++
+ 	dev->regs_base = devm_platform_ioremap_resource(pdev, 0);
+ 	if (IS_ERR(dev->regs_base))
+ 		return PTR_ERR(dev->regs_base);
+-- 
+2.43.0
+
