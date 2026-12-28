@@ -39,6 +39,8 @@
   unit-docs = import ./unit-docs.nix { inherit pkgs self; };
   rimed-session = import ./rimed-session.nix { inherit pkgs self; };
   earbuds = import ./earbuds.nix { inherit pkgs; system = self.nixosConfigurations.rime-vm.config; };
+  # VM with two emulated Bluetooth controllers: the LE Audio switch, off as shipped.
+  le-audio = import ./le-audio.nix { inherit pkgs; };
   # rimed's cargo test (nix/pkgs/rimed.nix cargoTest; the packages rimed is only compiled). nix-release builds it too.
   rimed-cargo-test = pkgs.rime.rimed.cargoTest;
 }
