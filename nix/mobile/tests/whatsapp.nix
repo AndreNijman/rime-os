@@ -1,10 +1,11 @@
-# mobile-whatsapp: the launcher, the policy and the phone layout of the WhatsApp app. No account and no network, so it
+# mobile-whatsapp: the launcher, the policy, the phone layout and the call inhibitor of the WhatsApp app. No account and no network, so it
 # cannot see WhatsApp change its page.
 { pkgs, self }:
 
 let
   phone = self.nixosConfigurations.rime-mobile.config;
   package = pkgs.callPackage ../whatsapp/package.nix { };
+  bridge = pkgs.callPackage ../whatsapp/inhibit-bridge.nix { };
   # The launcher with a stand-in for Chromium that prints its arguments.
   probe = pkgs.callPackage ../whatsapp/package.nix {
     chromium = pkgs.writeShellScriptBin "chromium" ''printf '%s\n' "$@"'' // { meta.mainProgram = "chromium"; };
@@ -12,7 +13,7 @@ let
 in
 pkgs.runCommand "rime-mobile-whatsapp"
   {
-    nativeBuildInputs = [ (pkgs.python3.withPackages (p: [ p.playwright ])) pkgs.jq pkgs.desktop-file-utils ];
+    nativeBuildInputs = [ (pkgs.python3.withPackages (p: [ p.playwright p.dbus-next ])) pkgs.jq pkgs.desktop-file-utils pkgs.dbus pkgs.labwc pkgs.iproute2 pkgs.util-linux ];
     policy = builtins.toJSON phone.programs.chromium.extraOpts;
     passAsFile = [ "policy" ];
     FONTCONFIG_FILE = pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; };
@@ -47,5 +48,26 @@ pkgs.runCommand "rime-mobile-whatsapp"
     jq -e '.permissions == ["background"] and (has("host_permissions") | not)
       and .content_scripts[0].matches == ["https://web.whatsapp.com/*"]' "$extension/manifest.json"
     python3 ${./whatsapp.py} ${pkgs.lib.getExe pkgs.chromium} "$extension"
+
+    # A call keeps the phone awake. The outer bus is the system one.
+    export XDG_RUNTIME_DIR=$PWD/run XDG_CURRENT_DESKTOP=labwc:wlroots
+    mkdir -m 700 run
+    WLR_BACKENDS=headless WLR_RENDERER=pixman labwc > labwc.log 2>&1 &
+    for _ in $(seq 100); do [ -S run/wayland-0 ] && break; sleep 0.1; done
+    [ -S run/wayland-0 ] || { cat labwc.log; exit 1; }
+    # WebRTC wants an address that is not loopback and a default route. The build sandbox has neither, so the call
+    # gets a network of its own.
+    cat > in-session <<'EOF'
+    set -e
+    ip link add call type veth peer name far
+    ip addr add 192.0.2.1/24 dev call
+    ip link set lo up; ip link set call up; ip link set far up
+    ip route add default via 192.0.2.2
+    session="dbus-run-session --config-file=${pkgs.dbus}/share/dbus-1/session.conf --"
+    exec $session sh -c "DBUS_SYSTEM_BUS_ADDRESS=\$DBUS_SESSION_BUS_ADDRESS exec $session \
+      python3 ${./inhibit.py} ${pkgs.lib.getExe pkgs.chromium} ${pkgs.lib.getExe bridge}"
+    EOF
+    WAYLAND_DISPLAY=wayland-0 unshare --map-root-user --net sh in-session
+    kill %1
     touch $out
   ''

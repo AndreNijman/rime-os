@@ -3,6 +3,7 @@
 
 let
   package = pkgs.callPackage ./package.nix { };
+  bridge = pkgs.callPackage ./inhibit-bridge.nix { };
   origin = [ "https://web.whatsapp.com" ];
 in
 {
@@ -23,11 +24,23 @@ in
       };
     };
 
+    # A call must hold off the phone's sleep. Chromium looks for this service once, so it starts first.
+    systemd.user.services.rime-inhibit-bridge = {
+      description = "Keep the phone awake while an app asks for it";
+      partOf = [ "graphical-session.target" ];
+      wantedBy = [ "graphical-session.target" ];
+      serviceConfig = {
+        Type = "notify";
+        ExecStart = lib.getExe bridge;
+        Restart = "on-failure";
+      };
+    };
+
     # Calls and notifications reach a phone on which nobody has opened the app since it started.
     systemd.user.services.rime-whatsapp = {
       description = "WhatsApp, waiting for messages";
       partOf = [ "graphical-session.target" ];
-      after = [ "graphical-session.target" ];
+      after = [ "graphical-session.target" "rime-inhibit-bridge.service" ];
       wantedBy = [ "graphical-session.target" ];
       serviceConfig = {
         ExecStart = "${lib.getExe package} --background";
