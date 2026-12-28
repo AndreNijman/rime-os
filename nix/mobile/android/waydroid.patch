@@ -1,6 +1,6 @@
 diff -ru '--exclude=__pycache__' a/tools/actions/app_manager.py b/tools/actions/app_manager.py
---- a/tools/actions/app_manager.py	2026-12-28 08:07:16.152979428 +0000
-+++ b/tools/actions/app_manager.py	2026-12-28 08:07:31.281066554 +0000
+--- a/tools/actions/app_manager.py	2026-12-28 18:39:06.550023896 +0000
++++ b/tools/actions/app_manager.py	2026-12-28 18:39:06.580011411 +0000
 @@ -3,7 +3,10 @@
  import logging
  import os
@@ -24,17 +24,22 @@ diff -ru '--exclude=__pycache__' a/tools/actions/app_manager.py b/tools/actions/
 -        if session["state"] == "FROZEN":
 -            cm.Unfreeze()
 -
--        tmp_dir = tools.config.session_defaults["waydroid_data"] + "/waydroid_tmp"
--        if not os.path.exists(tmp_dir):
--            os.makedirs(tmp_dir)
 +    def notify(text):
 +        print(text)
 +        if which("notify-send"):
 +            tools.helpers.run.user(args, ["notify-send", "--app-name=Android", "Android", text], check=False)
- 
--        shutil.copyfile(args.PACKAGE, tmp_dir + "/base.apk")
++
 +    def installNow():
-         platformService = IPlatform.get_service(args)
++        platformService = IPlatform.get_service(args)
++        if not platformService:
++            notify("Android did not answer, so nothing was installed.")
++            return
+         tmp_dir = tools.config.session_defaults["waydroid_data"] + "/waydroid_tmp"
+-        if not os.path.exists(tmp_dir):
+-            os.makedirs(tmp_dir)
+-
+-        shutil.copyfile(args.PACKAGE, tmp_dir + "/base.apk")
+-        platformService = IPlatform.get_service(args)
 -        if platformService:
 -            platformService.installApp("/data/waydroid_tmp/base.apk")
 -        else:
@@ -45,10 +50,6 @@ diff -ru '--exclude=__pycache__' a/tools/actions/app_manager.py b/tools/actions/
 -            cm.Freeze()
 -    except (dbus.DBusException, KeyError):
 -        logging.error("WayDroid session is stopped")
-+        if not platformService:
-+            notify("Android did not answer, so nothing was installed.")
-+            return
-+        tmp_dir = tools.config.session_defaults["waydroid_data"] + "/waydroid_tmp"
 +        os.makedirs(tmp_dir, exist_ok=True)
 +        apps = lambda: {app["packageName"]: app["name"] for app in platformService.getAppsInfo() or []}
 +        before = apps()
@@ -101,9 +102,43 @@ diff -ru '--exclude=__pycache__' a/tools/actions/app_manager.py b/tools/actions/
  
  def launch(args):
      def justLaunch():
+@@ -77,14 +98,8 @@
+         if platformService:
+             platformService.setprop("waydroid.active_apps", args.PACKAGE)
+             platformService.launchApp(args.PACKAGE)
+-            multiwin = platformService.getprop(
+-                "persist.waydroid.multi_windows", "false")
+-            if multiwin == "false":
+-                platformService.settingsPutString(
+-                    2, "policy_control", "immersive.status=*")
+-            else:
+-                platformService.settingsPutString(
+-                    2, "policy_control", "immersive.full=*")
++            # No bars of Android's: Rime has a status bar, and a swipe for back.
++            platformService.settingsPutString(2, "policy_control", "immersive.full=*")
+         else:
+             logging.error("Failed to access IPlatform service")
+     maybeLaunchLater(args, justLaunch)
+@@ -140,14 +155,8 @@
+                 return
+             pkg = ret if ret != "android" else "Waydroid"
+             platformService.setprop("waydroid.active_apps", pkg)
+-            multiwin = platformService.getprop(
+-                "persist.waydroid.multi_windows", "false")
+-            if multiwin == "false":
+-                platformService.settingsPutString(
+-                    2, "policy_control", "immersive.status=*")
+-            else:
+-                platformService.settingsPutString(
+-                    2, "policy_control", "immersive.full=*")
++            # No bars of Android's: Rime has a status bar, and a swipe for back.
++            platformService.settingsPutString(2, "policy_control", "immersive.full=*")
+         else:
+             logging.error("Failed to access IPlatform service")
+     maybeLaunchLater(args, justLaunch)
 diff -ru '--exclude=__pycache__' a/tools/helpers/gpu.py b/tools/helpers/gpu.py
---- a/tools/helpers/gpu.py	2026-12-28 08:07:16.153250337 +0000
-+++ b/tools/helpers/gpu.py	2026-12-28 08:07:16.187463208 +0000
+--- a/tools/helpers/gpu.py	2026-12-28 18:39:06.550324812 +0000
++++ b/tools/helpers/gpu.py	2026-12-28 18:39:06.565593386 +0000
 @@ -40,6 +40,7 @@
          "xe": "intel",
          "amdgpu": "radeon",
@@ -113,8 +148,8 @@ diff -ru '--exclude=__pycache__' a/tools/helpers/gpu.py b/tools/helpers/gpu.py
          "msm_dpu": "freedreno",
          "vc4": "broadcom",
 diff -ru '--exclude=__pycache__' a/tools/helpers/images.py b/tools/helpers/images.py
---- a/tools/helpers/images.py	2026-12-28 08:07:16.153273931 +0000
-+++ b/tools/helpers/images.py	2026-12-28 08:07:16.200999611 +0000
+--- a/tools/helpers/images.py	2026-12-28 18:39:06.550348272 +0000
++++ b/tools/helpers/images.py	2026-12-28 18:39:06.565711822 +0000
 @@ -9,6 +9,7 @@
  import tools.config
  from contextlib import suppress
@@ -165,3 +200,41 @@ diff -ru '--exclude=__pycache__' a/tools/helpers/images.py b/tools/helpers/image
  
      def add_prop(key, cfg_key):
          value = cfg[cfg_key]
+diff -ru '--exclude=__pycache__' a/tools/services/user_manager.py b/tools/services/user_manager.py
+--- a/tools/services/user_manager.py	2026-12-28 18:39:06.550657866 +0000
++++ b/tools/services/user_manager.py	2026-12-28 18:39:06.580160746 +0000
+@@ -16,7 +16,7 @@
+ def start(args, session, unlocked_cb=None):
+ 
+     apps_dir = Path(session["xdg_data_home"]) / "applications"
+-    apps_dir.mkdir(0o700, exist_ok=True)
++    apps_dir.mkdir(0o700, parents=True, exist_ok=True)
+ 
+     waydroid_user_state_dir = Path(session["waydroid_user_state"])
+     waydroid_data_icons_dir = Path(session["waydroid_data"]) / "icons"
+@@ -30,7 +30,9 @@
+         "com.android.email",
+         "com.android.gallery3d",
+         "com.android.inputmethod.latin",
+-        "com.android.settings",
++        "com.android.messaging",
++        "com.google.android.contacts",
++        "com.google.android.dialer",
+         "com.google.android.gms",
+         "org.lineageos.aperture",
+         "org.lineageos.eleven",
+@@ -115,7 +117,13 @@
+             desktop_file.load_from_file(str(desktop_file_path), flags)
+ 
+         desktop_file.set_string("Desktop Entry", "Type", "Application")
+-        desktop_file.set_string("Desktop Entry", "Name", appInfo["name"])
++        name = appInfo["name"]
++        if packageName == "com.android.settings":
++            # Rime has a Settings of its own. A file from before this hid Android's.
++            name = "Android Settings"
++            with suppress(GLib.GError):
++                desktop_file.remove_key("Desktop Entry", "NoDisplay")
++        desktop_file.set_string("Desktop Entry", "Name", name)
+         desktop_file.set_string("Desktop Entry", "Exec", f"waydroid app launch {packageName}")
+         desktop_file.set_string("Desktop Entry", "Icon", str(waydroid_data_icons_dir / f"{packageName}.png"))
+         glib_key_file_prepend_string_list(desktop_file, "Desktop Entry", "Categories", ["X-WayDroid-App"])
