@@ -12,6 +12,7 @@
   imports = [
     ./android
     ./graphics
+    ./modem/module.nix
     ./power
     ./roblox
     ./session.nix
@@ -30,6 +31,11 @@
     # A TPM2 unlock needs a TPM.
     luksTpm.enable = false;
     android.enable = true;
+    # Installed, but it waits for a person until it has been proven on the phone.
+    modem = {
+      enable = true;
+      startAtBoot = false;
+    };
     roblox.enable = true;
     webApps.enable = true;
     whatsapp.enable = true;
