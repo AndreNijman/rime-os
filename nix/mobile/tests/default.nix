@@ -4,7 +4,9 @@
 {
   mobile-apps = import ./apps.nix { inherit pkgs self; };
   mobile-boot = import ./boot.nix { inherit pkgs self; };
+  mobile-bt-address = import ./bt-address.nix { inherit pkgs; system = self.nixosConfigurations.rime-mobile.config; };
   mobile-closure = import ./closure.nix { inherit pkgs self; };
+  mobile-earbuds = import ../../tests/earbuds.nix { inherit pkgs; system = self.nixosConfigurations.rime-mobile.config; };
   mobile-web-apps = import ./web-apps.nix { inherit pkgs self; };
   mobile-android = import ./android.nix { inherit pkgs self; };
   mobile-graphics = import ./graphics.nix { inherit pkgs self; };

@@ -235,6 +235,12 @@ pub enum Request {
     /// Whether links another computer offers are shown here as cards. A
     /// person at this machine only.
     ComputerHandoffSwitch { computer: String, on: bool },
+    /// Where the earbuds are, or bring them here (earbuds.rs). A person at
+    /// this machine only: it pauses other computers.
+    Earbuds { action: crate::earbuds::Action },
+    /// Whether another computer may move the earbuds. A person at this
+    /// machine only.
+    ComputerEarbuds { computer: String, on: bool },
     /// What another computer may do with this computer's agent sessions:
     /// `off`, `view` or `control` (M4). A person at this machine only;
     /// lowering it ends that computer's live attachments here.
@@ -387,6 +393,17 @@ pub enum Reply {
         clipboard_receive: bool,
         files: bool,
         handoff: bool,
+        earbuds: bool,
+    },
+    /// The earbuds this computer follows: whether they are connected here
+    /// now, why `here` failed, and what each other computer said.
+    Earbuds {
+        address: String,
+        name: String,
+        connected: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+        computers: Vec<crate::earbuds::At>,
     },
     /// Whether another computer showed a link as a card, or why not:
     /// `off`, `busy`, `offline` or `unsupported`.
@@ -463,7 +480,7 @@ fn is_zero(n: &usize) -> bool {
 }
 
 impl Reply {
-    fn error(message: impl Into<String>) -> Reply {
+    pub(crate) fn error(message: impl Into<String>) -> Reply {
         Reply::Error {
             message: message.into(),
         }
@@ -627,6 +644,10 @@ fn dispatch(req: Request, fds: Vec<OwnedFd>, peer: Option<crate::peer::Peer>, st
         Request::ComputerHandoffSwitch { computer, on } => {
             crate::computers::share(state, &computer, |store, c| store.set_computer_handoff(c, on))
         }
+        Request::Earbuds { action } => crate::earbuds::run(state, action),
+        Request::ComputerEarbuds { computer, on } => {
+            crate::computers::share(state, &computer, |store, c| store.set_computer_earbuds(c, on))
+        }
         Request::ComputerGrant { computer, agents } => crate::agents::grant(state, &computer, &agents),
         Request::ComputerAgents { computer } => crate::agents::agents_of(state, &computer),
         Request::ComputerAgentPeek { computer, id, bytes } => crate::agents::peek_of(state, &computer, id, bytes),
@@ -754,9 +775,12 @@ fn authorized_by(
         // What is shared with another computer, and from it: a person's
         // decision, like pairing. An agent could otherwise turn a computer's
         // clipboard into a feed.
-        Request::ComputerClipboard { .. } | Request::ComputerFiles { .. } | Request::ComputerHandoffSwitch { .. } => {
-            computers_caller(peer, observe, may_share)
-        }
+        Request::ComputerClipboard { .. }
+        | Request::ComputerFiles { .. }
+        | Request::ComputerHandoffSwitch { .. }
+        | Request::ComputerEarbuds { .. } => computers_caller(peer, observe, may_share),
+        // It pauses other computers and takes the sound from them.
+        Request::Earbuds { .. } => computers_caller(peer, observe, may_move_earbuds),
         // A card on another computer is a person's offer: an agent could
         // otherwise put links in front of the person there.
         Request::ComputerHandoff { .. } => computers_caller(peer, observe, may_offer_link),
@@ -857,7 +881,7 @@ pub fn may_share(origin: RequestOrigin) -> Result<(), String> {
     }
     Err(format!(
         "a {origin} request cannot change what is shared with another computer: only a person at this \
-         machine may. Run `rime remote computers clipboard`, `files` or `handoff` from a terminal"
+         machine may. Run `rime remote computers clipboard`, `files`, `handoff` or `earbuds` from a terminal"
     ))
 }
 
@@ -906,6 +930,18 @@ pub fn may_offer_link(origin: RequestOrigin) -> Result<(), String> {
     Err(format!(
         "a {origin} request cannot offer a link to another computer: only a person at this machine may. \
          Run `rime remote computers open` from a terminal"
+    ))
+}
+
+/// `earbuds`' rule over a value: it pauses the person's other computers, so
+/// only a person here does it.
+pub fn may_move_earbuds(origin: RequestOrigin) -> Result<(), String> {
+    if MAY_PAIR.contains(&origin) {
+        return Ok(());
+    }
+    Err(format!(
+        "a {origin} request cannot move the earbuds between computers: only a person at this machine may. \
+         Run `rime remote earbuds` from a terminal (`rime remote computers earbuds` chooses who else may)"
     ))
 }
 
@@ -1985,6 +2021,8 @@ pub(crate) mod tests {
             Request::ComputerSend { computer: "desk".into(), name: "a.txt".into(), via: None },
             Request::ComputerHandoff { computer: "desk".into(), url: "https://example.com".into(), title: None },
             Request::ComputerHandoffSwitch { computer: "desk".into(), on: true },
+            Request::ComputerEarbuds { computer: "desk".into(), on: true },
+            Request::Earbuds { action: crate::earbuds::Action::Here },
             Request::ComputerGrant { computer: "desk".into(), agents: "control".into() },
             Request::ComputerAgents { computer: "desk".into() },
             Request::ComputerAgentPeek { computer: "desk".into(), id: 1, bytes: None },
@@ -2061,7 +2099,15 @@ pub(crate) mod tests {
                     rime_agent_core::origin::observe_pid(me.pid).is_ok_and(|o| may_allow(o).is_ok()),
                     "{req:?} stopped asking the origin rule"
                 ),
-                Request::ComputerClipboard { .. } | Request::ComputerFiles { .. } | Request::ComputerHandoffSwitch { .. } => {
+                Request::Earbuds { .. } => assert_eq!(
+                    verdict.is_ok(),
+                    rime_agent_core::origin::observe_pid(me.pid).is_ok_and(|o| may_move_earbuds(o).is_ok()),
+                    "{req:?} stopped asking the origin rule"
+                ),
+                Request::ComputerClipboard { .. }
+                | Request::ComputerFiles { .. }
+                | Request::ComputerHandoffSwitch { .. }
+                | Request::ComputerEarbuds { .. } => {
                     assert_eq!(
                         verdict.is_ok(),
                         rime_agent_core::origin::observe_pid(me.pid).is_ok_and(|o| may_share(o).is_ok()),
@@ -2121,6 +2167,8 @@ pub(crate) mod tests {
             Request::ComputerHandoffSwitch { computer: "desk".into(), on: true },
             Request::ComputerHandoffSwitch { computer: "desk".into(), on: false },
             Request::ComputerHandoff { computer: "desk".into(), url: "https://example.com".into(), title: None },
+            Request::ComputerEarbuds { computer: "desk".into(), on: false },
+            Request::Earbuds { action: crate::earbuds::Action::Where },
         ];
         for o in RequestOrigin::ALL {
             for req in &switches {
@@ -2148,6 +2196,7 @@ pub(crate) mod tests {
             serde_json::to_string(&switches[6]).unwrap(),
             r#"{"cmd":"computer_handoff","computer":"desk","url":"https://example.com"}"#
         );
+        assert_eq!(serde_json::to_string(&switches[8]).unwrap(), r#"{"cmd":"earbuds","action":"where"}"#);
         let off = Reply::ComputerHandoff { id: "i".into(), name: "Desk".into(), shown: false, why: Some("busy".into()) };
         assert_eq!(
             serde_json::to_string(&off).unwrap(),

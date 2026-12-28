@@ -70,8 +70,10 @@ release, nor a PC a phone's.
 | Check | What it proves |
 | --- | --- |
 | `mobile-apps` | Every app opens under labwc at 1080x2400, scale 2.5, and its window fits the 432x888 between the shell's bars and the 432x654 above the keyboard. Files open in the app meant for them. A window that is too wide must be refused. The run's `mobile-apps` artifact holds a picture of each |
-| `mobile-boot` | The system boots on an emulated Cortex-A76 (ARMv8.2, as the Tensor G2's cores are). `rimed` answers root and a user, the helper daemons, NetworkManager, sshd (keys only) and the firewall run, the phone's shell comes up locked and PAM takes the right PIN only, the PIN opens the keyring and a wrong one does not, the map server starts on a request and leaves when idle, text is in Rime's fonts, and no unit failed |
+| `mobile-boot` | The system boots on an emulated Cortex-A76 (ARMv8.2, as the Tensor G2's cores are). `rimed` answers root and a user, the helper daemons, `rime-buds`, NetworkManager, sshd (keys only) and the firewall run, the phone's shell comes up locked and PAM takes the right PIN only, the PIN opens the keyring and a wrong one does not, the map server starts on a request and leaves when idle, text is in Rime's fonts, and no unit failed |
+| `mobile-bt-address` | The Bluetooth controller gets the bootloader's address, or a random one made once, and the same one at every later start. It is readable by root only and not in the log |
 | `mobile-closure` | No PC-only package is in the closure. `init` is the stage 2 script. Seven altered lists must each be refused |
+| `mobile-earbuds` | PipeWire has the LDAC, AAC and SBC plugins, and a copy without LDAC is refused. WirePlumber opens the music and the call profile together and switches to the call one for a recording. `rime-buds` and `mpris-proxy` start with the session ([earbuds.md](earbuds.md)) |
 | `mobile-web-apps` | The web apps' launcher, menu entries and browser policy, and Chromium's Widevine module ([web-apps.md](web-apps.md)) |
 | `mobile-android` | Android is not started at boot, the firewall opens for it only while it runs, and Rime's changes to Waydroid work ([android-apps.md](android-apps.md)) |
 | `mobile-graphics` | the phone's OpenGL and Vulkan drivers accept the 7a's GPU, simulated ([android-apps.md](android-apps.md#speed)) |
