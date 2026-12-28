@@ -10,6 +10,7 @@ owner=/lib/firmware/updates
 wifi=ath11k/WCN6855/hw2.1
 
 aoc_online() { grep -qs '^Services : [1-9]' "$aoc/services"; }
+loaded() { grep -qs "^$1 " "$root/proc/modules"; }
 # exists PATHS...: whether a glob matched. This shell has no compgen.
 exists() { [[ -e $1 ]]; }
 interface() { exists "$root"/sys/class/net/*/phy80211; }
@@ -42,6 +43,11 @@ fi
 # The GSA refuses a second firmware load, and the AoC has no reset.
 if [[ -e $tried ]] && ! aoc_online; then
   log "the AoC was started since the last restart and is not online. Restart the phone to try again."
+  exit 1
+fi
+# The chip's boot ROM can stall while Bluetooth sets up its half, and a chip that stalled stays that way until a restart.
+if loaded hci_uart || loaded pcie_gs201; then
+  log "the Wi-Fi chip is already in use since the last restart. Restart the phone to try again."
   exit 1
 fi
 

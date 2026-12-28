@@ -16,6 +16,7 @@ r=$RIME_START_ROOT aoc=$RIME_START_ROOT/sys/bus/platform/devices/181d0000.aoc
 echo "$1" >> "$r/loaded"
 [ "$1" = "${BREAK:-}" ] && exit 1
 [ "$1" = "${HANG:-}" ] && kill -9 "$PPID"
+echo "$1 16384 0 - Live 0x0" >> "$r/proc/modules"
 case $1 in
   trusty_virtio) mkdir -p "$r/dev"; touch "$r/dev/trusty-ipc-dev0" ;;
   gsa) mkdir -p "$r/sys/module/gsa" ;;
@@ -50,7 +51,7 @@ phone() {
 restart() {
   local gone=$root/before-restart
   mkdir "$gone"
-  mv "$root/run" "$aoc/services" "$aoc/firmware" "$gone"
+  mv "$root/run" "$root/proc/modules" "$aoc/services" "$aoc/firmware" "$gone"
   : > "$root/loaded"
 }
 # check NAME WANTED_EXIT WANTED_TEXT COMMAND...
@@ -105,6 +106,14 @@ check "is not started twice" 1 "Restart the phone" bash "$wifi"
 
 phone
 NO_WLAN=1 check "no interface" 1 "no Wi-Fi interface" bash "$wifi"
+check "a chip that stalled needs a restart" 1 "Restart the phone" bash "$wifi" --retry
+restart
+check "and then starts" 0 "up" bash "$wifi"
+
+phone
+echo "hci_uart 16384 0 - Live 0x0" > "$root/proc/modules"
+check "a chip that Bluetooth has is left alone" 1 "already in use" bash "$wifi"
+expect "and nothing loads" no test -s "$root/loaded"
 
 phone "$hw/amss.bin"
 check "missing firmware is named" 1 "$hw/amss.bin" bash "$wifi"

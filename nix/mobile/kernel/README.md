@@ -1,8 +1,8 @@
 # Rime Mobile's kernel (Pixel 7a, `lynx`)
 
 One pinned OmaMobile commit (7.3-rc6), built with nixpkgs' `linuxManualConfig`, clang and lld. It produces the uncompressed
-arm64 `Image`, the modules and the 7a's device tree. Build 1 started Rime on a 7a on 2026-12-28. No later build has run on a
-phone yet.
+arm64 `Image`, the modules and the 7a's device tree. Builds 1, 4 and 6 have run Rime on a 7a (2026-12-28).
+With build 6 Wi-Fi came up and scanned, next to Bluetooth; it has not joined a network there yet.
 
 | File | What it is |
 |---|---|
@@ -58,7 +58,8 @@ needs the built kernel (`nix/ci/checks-not-in-ci.txt`).
   has to be tried on the phone before it becomes the default.
 - **Wi-Fi needs the AoC first.** The WCN6855's boot ROM stalls unless the audio and sensor processor runs its firmware, so
   `pcie_gs201` defers until then. The nodes stay off: they go on with `../images/overlays/wifi.dtso`, together with the
-  start service in `../wifi`. Bluetooth shares the chip's power sequencer and does not wait.
+  start service in `../wifi`. Nothing in the kernel holds Bluetooth back, but it is on the same chip, and side by
+  side Wi-Fi stalled on one of two starts, so `../wifi` starts it second.
 - **The Wi-Fi chip can reach all of RAM.** `pcie_1_sysmmu` is off, as in the only setup that has connected on a 7a, and a
   restricted DMA pool is too small for ath11k's buffers. Close this before daily use.
 - **Firmware sleep is refused while Wi-Fi's link is up,** because nothing trains the link again. s2idle with Wi-Fi up has
