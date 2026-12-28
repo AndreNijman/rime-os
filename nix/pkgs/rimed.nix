@@ -1,4 +1,5 @@
-# The rimed Cargo workspace: rimed, rime, rime-agentd, rime-aid, rime-secretd, rime-remoted, rime-kernel-btf-gate.
+# The rimed Cargo workspace: rimed, rime, rime-agentd, rime-aid, rime-secretd, rime-remoted, rime-computers,
+# rime-kernel-btf-gate.
 #
 # Paths. The bootc image runs a few programs by fixed absolute path on purpose (bwrap is the sandbox boundary, the
 # rime-* engines do privileged work) and those paths live in ONE crate, rimed/rime-paths, chosen at compile time from
@@ -254,6 +255,7 @@ let
       "a_peer_offering_a_bad_name_a_wrong_hash_or_half_a_file_leaves_nothing_behind"
       "a_peer_with_control_reaches_no_approval_nex_spawn_or_kill_and_hostile_requests_are_refused"
       "a_phone_introduces_two_computers_and_neither_may_remove_others_or_bring_a_phone_until_allowed"
+      "a_phone_pairs_answers_types_and_points_and_is_cut_off_by_revoke"
       "a_phone_registers_for_push_over_the_real_session_and_the_key_lands_in_its_own_file"
       "a_phone_reports_its_battery_rings_over_its_link_and_revoke_forgets_both"
       "a_phone_that_allows_control_gets_each_call_on_its_events_channel_and_nothing_it_did_not_allow"
@@ -403,7 +405,7 @@ let
   # The workspace's third-party crates, compiled for `cargo build` and for `cargo test` from the real manifests and
   # lock with an empty body in every member (nix/pkgs/rimed-deps.py). Its source is only the Cargo.toml files and
   # Cargo.lock, so a change to Rime's own code leaves this derivation as it was: the packages job takes it from the
-  # dev cache and rimed compiles only its 13 members. What rimed ships is unchanged: its binaries are still compiled
+  # dev cache and rimed compiles only its 14 members. What rimed ships is unchanged: its binaries are still compiled
   # from the real source in rimed's own derivation, against the third-party artifacts it would have compiled itself.
   deps = rustPlatform.buildRustPackage (common // {
     pname = "rimed-deps";

@@ -33,9 +33,7 @@ let
   # Options in OmaMobile's fragment that the pinned tree cannot give. The check also fails when one of these is set
   # after all, so the list cannot go stale.
   expectedDrops = [
-    # The panel drivers of the 7a (S6E3FC5) and the 9 Pro are not on OmaMobile's branch yet. Until the 7a's is, the
-    # display is the framebuffer the bootloader leaves running (simpledrm).
-    "CONFIG_DRM_PANEL_SAMSUNG_S6E3FC5"
+    # The 9 Pro's panel driver is not on OmaMobile's branch yet.
     "CONFIG_DRM_PANEL_GOOGLE_CM4"
     # Excluded by DRM_SIMPLEDRM=y, which drives the same framebuffer.
     "CONFIG_FB_SIMPLE"
