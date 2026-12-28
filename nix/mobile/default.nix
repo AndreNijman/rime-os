@@ -9,6 +9,8 @@
 { config, lib, ... }:
 
 {
+  imports = [ ./power ];
+
   nixpkgs.hostPlatform = "aarch64-linux";
 
   # No hostName: host.toml names the machine at activation, as on every Rime system. This names the toplevel.
