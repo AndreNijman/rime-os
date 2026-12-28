@@ -13,7 +13,6 @@ in
   mobile-closure = import ./closure.nix { inherit pkgs self; };
   mobile-earbuds = import ../../tests/earbuds.nix { inherit pkgs; system = self.nixosConfigurations.rime-mobile.config; };
   mobile-image-boot = import ./boot-image.nix { inherit pkgs self images kernel; };
-  mobile-charging = import ./charging.nix { inherit pkgs self; };
   mobile-web-apps = import ./web-apps.nix { inherit pkgs self; };
   mobile-android = import ./android.nix { inherit pkgs self; };
   mobile-graphics = import ./graphics.nix { inherit pkgs self; };
