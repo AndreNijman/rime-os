@@ -58,4 +58,6 @@
   # The phone's maps without internet: the app, and the server that draws, searches and routes from downloaded maps.
   mobile-pure-maps = callPackage ./mobile-pure-maps { };
   mobile-osmscout-server = callPackage ./mobile-osmscout-server { };
+  # The Pixel 7a's firmware, backup and flashing tool, run on the owner's computer (nix/mobile/provision/README.md).
+  rime-mobile-provision = callPackage ../mobile/provision { };
 }
