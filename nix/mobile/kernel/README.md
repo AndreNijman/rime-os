@@ -1,7 +1,8 @@
 # Rime Mobile's kernel (Pixel 7a, `lynx`)
 
 One pinned OmaMobile commit (7.3-rc6), built with nixpkgs' `linuxManualConfig`, clang and lld. It produces the uncompressed
-arm64 `Image`, the modules and the 7a's device tree. It has not run on a phone yet.
+arm64 `Image`, the modules and the 7a's device tree. Build 1 started Rime on a 7a on 2026-12-28. No later build has run on a
+phone yet.
 
 | File | What it is |
 |---|---|
@@ -9,6 +10,7 @@ arm64 `Image`, the modules and the 7a's device tree. It has not run on a phone y
 | `series.nix` | Rime's patches (`patches/`) and config fragments, in order |
 | `patches/tpu/`, `tpu.config` | the Tensor G2's TPU driver and its options (`../tpu/README.md`) |
 | `patches/display/` | the 7a's panel driver, its 90 Hz mode and the GPU's node |
+| `patches/wifi/` | the 7a's Wi-Fi chip on PCIe, held back until the AoC's firmware runs |
 | `rime.config` | Rime's options: reproducible module signing, NixOS's needs, boot drivers built in |
 | `patches/sleep/` | firmware sleep for the Tensor G2 |
 | `gen-gs201-sleep.py` | writes the register tables in `patches/sleep/0003-gs201-sleep.patch` from Google's published sources; `--check` compares |
@@ -54,6 +56,13 @@ needs the built kernel (`nix/ci/checks-not-in-ci.txt`).
 - **The panel starts at 60 Hz and can switch to 90 Hz.** The link timers were read on a 7a and worked out from Google's
   formula. With the screen off the panel shows black but stays awake; `gs_decon.screen_off=2` puts it to sleep, which
   has to be tried on the phone before it becomes the default.
+- **Wi-Fi needs the AoC first.** The WCN6855's boot ROM stalls unless the audio and sensor processor runs its firmware, so
+  `pcie_gs201` defers until then. The nodes stay off: they go on with `../images/overlays/wifi.dtso`, together with the
+  start service in `../wifi`. Bluetooth shares the chip's power sequencer and does not wait.
+- **The Wi-Fi chip can reach all of RAM.** `pcie_1_sysmmu` is off, as in the only setup that has connected on a 7a, and a
+  restricted DMA pool is too small for ath11k's buffers. Close this before daily use.
+- **Firmware sleep is refused while Wi-Fi's link is up,** because nothing trains the link again. s2idle with Wi-Fi up has
+  not been tried.
 - **clang from nixpkgs, where OmaMobile's releases use Android's clang build.** GCC does not compile this tree.
 - **No DWARF, BTF or ftrace.** `CONFIG_BPF_LSM` needs ftrace's events, so the `bpf` entry NixOS puts in `lsm=` has no
   effect here.
