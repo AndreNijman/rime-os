@@ -4,4 +4,5 @@
 {
   mobile-boot = import ./boot.nix { inherit pkgs self; };
   mobile-closure = import ./closure.nix { inherit pkgs self; };
+  mobile-whatsapp = import ./whatsapp.nix { inherit pkgs self; };
 }
