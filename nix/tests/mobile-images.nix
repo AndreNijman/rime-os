@@ -109,6 +109,7 @@ let
         grep -q 'shell 42 pid1 init' /answer && { echo "TEST rescue shell answers" > /dev/kmsg; break; }
       done
       echo "TEST tools $(ls /tools 2>/dev/null)" > /dev/kmsg
+      grep -q ' /sys/fs/pstore pstore ' /proc/mounts && echo "TEST crash log mounted" > /dev/kmsg
       # The way out of rescue, typed on the same shell. The kernel logs the word it was given.
       echo 'reboot-to bootloader' > /dev/ttyACM0
       sleep 20

@@ -249,6 +249,8 @@ start_rime
 # Only reached when Rime did not start. PID 1 must not exit, or the kernel panics.
 ( while :; do guard_pass; sleep 0.2; done ) &
 usb_start 150 2>/dev/null
+# The last kernel's crash log, if the restart kept it. It is in memory, not on a disk.
+mount -t pstore pstore /sys/fs/pstore 2>/dev/null
 say "staying in rescue: connect USB and open the serial port for a root shell"
 # Only a rescue image can hold it, and only one built for a phone with nobody beside it does (alone.sh).
 [ ! -f /tools/alone.sh ] || sh /tools/alone.sh &
