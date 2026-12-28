@@ -268,6 +268,49 @@ class Sound(unittest.TestCase):
             speakers.check(9)
 
 
+class Turns(unittest.TestCase):
+    """The guard's loop, with what wakes it given by hand."""
+
+    def setUp(self):
+        for name in ("log", "os.read"):
+            patch = mock.patch(f"rime_sound.{name}")
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.phone = FakePhone()
+        self.phone.log = "log"
+        self.speakers = Speakers(self.phone, "quiet")
+        self.speakers.start()
+        self.guard = object.__new__(rime_sound.Guard)
+        self.guard.__dict__.update(phone=self.phone, speakers=self.speakers, server="server", opened="opened", in_use=False)
+
+    def turn(self, *ready, asked=None):
+        self.guard.answer = lambda: self.speakers.switch(asked)
+        with mock.patch("rime_sound.select.select", return_value=(ready, [], [])) as select:
+            self.guard.turn()
+        return select.call_args.args[3]
+
+    def test_the_earpiece_ends_with_the_call(self):
+        self.assertIsNone(self.turn("server", asked="earpiece"))
+        self.phone.state = "running"
+        self.turn("opened")
+        self.assertEqual(self.turn(), rime_sound.CHECK)
+        # The kernel tells of the close before it closes.
+        self.turn("opened")
+        self.assertEqual(self.speakers.route, "earpiece")
+        self.phone.state = "closed"
+        self.turn()
+        self.assertEqual(self.speakers.route, "speaker")
+        self.assertIsNone(self.turn())
+
+    def test_the_next_call_keeps_its_earpiece(self):
+        self.phone.state = "running"
+        self.turn("opened")
+        self.phone.state = "closed"
+        self.turn("server", asked="earpiece")
+        self.turn("log")
+        self.assertEqual(self.speakers.route, "earpiece")
+
+
 class Calibration(unittest.TestCase):
     def test_good(self):
         found = parse_calibration(record(5000) + record(6000, ambient=31))

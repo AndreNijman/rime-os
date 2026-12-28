@@ -444,6 +444,7 @@ class Guard:
         node = phone.pcm_node(speakers.card, speakers.pcm)
         if self.opened < 0 or libc.inotify_add_watch(self.opened, os.fsencode(node), self.IN_OPEN | self.IN_CLOSE) < 0:
             raise Stop(f"cannot watch {node}")
+        self.in_use = True  # until a look says otherwise
 
     def answer(self):
         connection, _ = self.server.accept()
@@ -466,17 +467,18 @@ class Guard:
     def turn(self):
         """Waits for one thing and deals with it."""
         speakers = self.speakers
-        guarded = speakers.level != "off" and not speakers.muted_for
-        playing = guarded and self.phone.pcm_state(speakers.card, speakers.pcm) != "closed"
-        ready, _, _ = select.select([self.server, self.opened, self.phone.log], [], [], CHECK if playing else None)
+        ready, _, _ = select.select([self.server, self.opened, self.phone.log], [], [], CHECK if self.in_use else None)
         if self.opened in ready:
             os.read(self.opened, 4096)
+            self.in_use = True
+        # The kernel tells of a close just before it closes, so this may take another turn to be seen.
+        if self.in_use and self.phone.pcm_state(speakers.card, speakers.pcm) == "closed":
+            self.in_use = False
             # The call is over. An alarm after it must not come out of the earpiece.
-            if speakers.route == "earpiece" and self.phone.pcm_state(speakers.card, speakers.pcm) == "closed":
-                speakers.switch("speaker")
+            speakers.switch("speaker")
         if self.server in ready:
             self.answer()
-        if guarded and not speakers.muted_for:
+        if speakers.level != "off" and not speakers.muted_for:
             try:
                 speakers.check(time.monotonic())
             except Stop as problem:
