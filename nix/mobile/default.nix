@@ -14,6 +14,7 @@
     ./apps.nix
     ./bluetooth
     ./display
+    ./claude-code.nix
     ./graphics
     ./login.nix
     ./look.nix
@@ -38,6 +39,7 @@
     luksTpm.enable = false;
     earbuds.enable = true;
     android.enable = true;
+    claudeCode.enable = true;
     roblox.enable = true;
     webApps.enable = true;
     whatsapp.enable = true;

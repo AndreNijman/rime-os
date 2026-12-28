@@ -9,6 +9,7 @@ in
   mobile-apps = import ./apps.nix { inherit pkgs self; };
   mobile-boot = import ./boot.nix { inherit pkgs self; };
   mobile-bt-address = import ./bt-address.nix { inherit pkgs; system = self.nixosConfigurations.rime-mobile.config; };
+  mobile-claude-code = import ./claude-code.nix { inherit pkgs self; };
   mobile-closure = import ./closure.nix { inherit pkgs self; };
   mobile-earbuds = import ../../tests/earbuds.nix { inherit pkgs; system = self.nixosConfigurations.rime-mobile.config; };
   mobile-image-boot = import ./boot-image.nix { inherit pkgs self images kernel; };

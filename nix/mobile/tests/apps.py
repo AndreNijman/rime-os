@@ -73,6 +73,11 @@ def launch(path):
     return [w for w in shlex.split(line[5:]) if not re.fullmatch("%[a-zA-Z]", w)]
 
 
+def tool(name):
+    """One of the check's own programs, which the phone may not have."""
+    return shutil.which(name) or name
+
+
 def windows(log):
     """The app's windows from its Wayland messages: app id, size asked of it, size drawn, smallest size it accepts."""
     surfaces, found = {}, {}
@@ -119,7 +124,8 @@ class Phone:
         login = subprocess.run(["bash", "-c", ". /etc/set-environment; env -0"], env=base, capture_output=True, check=True).stdout
         self.env = dict(v.split("=", 1) for v in login.decode().split("\0") if "=" in v)
         self.env |= {
-            "PATH": f"{base['PATH']}:/run/current-system/sw/bin",
+            # Only what the phone has, so that an app whose launcher needs more fails here too. tool() finds the check's own.
+            "PATH": "/run/wrappers/bin:/run/current-system/sw/bin",
             "XDG_DATA_DIRS": "/run/current-system/sw/share",
             "XDG_CURRENT_DESKTOP": "labwc:wlroots",
             "XDG_SESSION_TYPE": "wayland",
@@ -137,14 +143,14 @@ class Phone:
         if not (home / ".config/gtk-4.0/gtk.css").exists():
             raise RuntimeError(f"no GTK colours after login: {done.stderr}")
         self.started = []
-        self.start(["labwc", "-C", str(rc)], self.dir / "labwc.log")
+        self.start([tool("labwc"), "-C", str(rc)], self.dir / "labwc.log")
         sockets = lambda: next((p.name for p in run.glob("wayland-*") if p.suffix != ".lock"), None)
         self.env["WAYLAND_DISPLAY"] = self.until(sockets, 20)
         self.until(lambda: self.screen(HEIGHT), 20)
         # An app the bus starts writes to the bus's log, so both share one.
         self.env["WAYLAND_DEBUG"] = "client"
         bus = f"unix:path={run}/bus"
-        self.start(["dbus-daemon", "--config-file=/etc/dbus-1/session.conf", "--nofork", f"--address={bus}"], self.log)
+        self.start([tool("dbus-daemon"), "--config-file=/etc/dbus-1/session.conf", "--nofork", f"--address={bus}"], self.log)
         self.env["DBUS_SESSION_BUS_ADDRESS"] = bus
         self.until((run / "bus").exists, 10)
         # A login unlocks the keyring; Mail will not start without one.
@@ -173,7 +179,7 @@ class Phone:
 
     def run(self, *command):
         quiet = {k: v for k, v in self.env.items() if k != "WAYLAND_DEBUG"}
-        return subprocess.run(command, env=quiet, capture_output=True, timeout=30)
+        return subprocess.run([tool(command[0]), *command[1:]], env=quiet, capture_output=True, timeout=30)
 
     @staticmethod
     def until(what, seconds):
@@ -215,15 +221,17 @@ def blank(picture):
     return len(app.resize((270, 500)).getcolors(1 << 20)) < 4
 
 
-def check(name, command, files, out):
+def check(name, command, files, out, launcher=None):
     problems, sizes = [], {}
     phone = Phone(name, files)
     try:
-        phone.start(command, phone.log)
         try:
+            phone.start(command, phone.log)
             phone.until(lambda: any(w["drawn"][0] for w in phone.windows()), 60)
         except TimeoutError:
             problems.append("no window in 60 s")
+        except FileNotFoundError:
+            problems.append(f"the phone has no {command[0]}, which its launcher runs")
         for state in ("open", "keyboard"):
             if problems:
                 break
@@ -239,6 +247,9 @@ def check(name, command, files, out):
                 problems.append(f"{state}: the window closed by itself")
                 break
             SEEN.update(w["id"] for w in left)
+            # The shell finds an open app's name and icon by looking for a launcher called what its window is.
+            if launcher and state == "open" and launcher not in [w["id"] for w in left]:
+                problems.append(f"its window is called {left[0]['id']}, and its launcher {launcher}")
             # The smallest size is what the app says it needs; the drawn one is what it did.
             for w in left:
                 sizes[state] = {"id": w["id"], "given": w["asked"], "drawn": w["drawn"], "min": w["min"]}
@@ -260,24 +271,68 @@ def check(name, command, files, out):
     return name, sizes, problems
 
 
+def buttons(files):
+    """GTK's window buttons, of which the phone has none, also for an app that gets no settings from the portal."""
+    phone = Phone("buttons", files)
+    try:
+        problems = []
+        for program in ("gtk4-query-settings", "gtk-query-settings"):
+            for portals in ("portals", "no-portals"):
+                phone.env["GDK_DEBUG"] = portals
+                said = phone.run(program, "gtk-decoration-layout").stdout.decode().strip()
+                if said.split(":", 1)[-1].strip() != '"appmenu:"':
+                    problems.append(f"{program} with {portals}: {said or 'no answer'}")
+        return "buttons", {}, problems
+    finally:
+        phone.close()
+
+
+def reopened(files):
+    """Firefox after it was closed abruptly many times, which it takes for crashes."""
+    phone = Phone("reopened", files)
+    try:
+        for count in (0, 20):
+            before = phone.log.read_text(errors="replace").count(".get_toplevel(") if phone.log.exists() else 0
+            firefox = phone.start(["firefox"], phone.log)
+            try:
+                phone.until(lambda: phone.log.read_text(errors="replace").count(".get_toplevel(") > before, 60)
+            except TimeoutError:
+                return "reopened", {}, [f"no window after {count} abrupt ends"]
+            time.sleep(3)
+            # To ask about Safe Mode it starts itself again, and the first process ends.
+            if firefox.poll() is not None:
+                return "reopened", {}, [f"asks about Safe Mode after {count} abrupt ends"]
+            os.killpg(firefox.pid, signal.SIGTERM)
+            firefox.wait(20)
+            # Firefox reads the count only where it also finds when it last stayed open.
+            for profile in pathlib.Path(phone.env["HOME"]).glob(".config/mozilla/firefox/*.default*"):
+                with (profile / "prefs.js").open("a") as f:
+                    f.write('user_pref("toolkit.startup.recent_crashes", 20);\n')
+                    f.write(f'user_pref("toolkit.startup.last_success", {int(time.time()) - 3600});\n')
+        return "reopened", {}, []
+    finally:
+        phone.close()
+
+
 def main():
     apps = json.loads(pathlib.Path(sys.argv[1]).read_text())
     files, out = pathlib.Path(sys.argv[2]).resolve(), pathlib.Path(sys.argv[3])
     (files / "page.html").write_text(PAGE)
     (files / "page.pdf").write_bytes(pdf("Rime Mobile"))
-    jobs = [(job, launch(f"/run/current-system/sw/share/applications/{name}.desktop")) for job, name in apps.items()]
+    jobs = [(job, launch(f"/run/current-system/sw/share/applications/{name}.desktop"), name) for job, name in apps.items()]
     jobs += [(f"{job}-file", ["gio", "open", str(files / f)]) for job, f in OPENS.items()]
     # What an app gets when it asks for a file (zenity only asks).
-    jobs.append(("file-picker", ["zenity", "--file-selection"]))
+    jobs.append(("file-picker", [tool("zenity"), "--file-selection"]))
     # GTK's own picker, which is wider than the phone. If this one is let through, no other result means anything.
-    jobs.append(("too-wide", ["env", "GDK_DEBUG=no-portals", "zenity", "--file-selection"]))
+    jobs.append(("too-wide", ["env", "GDK_DEBUG=no-portals", tool("zenity"), "--file-selection"]))
     only = os.environ.get("ONLY", "").split()
     jobs = [j for j in jobs if not only or j[0] in only]
     with concurrent.futures.ThreadPoolExecutor(max(2, (os.cpu_count() or 2) - 1)) as pool:
-        results = list(pool.map(lambda j: check(*j, files, out), jobs))
+        results = list(pool.map(lambda j: check(*j[:2], files, out, *j[2:]), jobs))
     refused = next((p for n, _, p in results if n == "too-wide"), None)
     results = [r for r in results if r[0] != "too-wide"]
     if not only:
+        results += [buttons(files), reopened(files)]
         results += [("back keys", {}, [f"no app's window is called {i}"]) for i in sorted(BACK.keys() - SEEN)]
     lines = []
     for name, sizes, problems in results:

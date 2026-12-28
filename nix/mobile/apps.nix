@@ -11,6 +11,17 @@ let
   # GNOME's dialogs close on Escape and ignore Alt+Left; their pages answer both.
   gnome = package: desktop: app package desktop // { backKey = "Escape"; };
 
+  # KDE's phone apps take their colours from kdeglobals (look.nix) anywhere, but their font only where the desktop says
+  # it is KDE.
+  kde = package: desktop: app
+    (pkgs.symlinkJoin {
+      inherit (package) name;
+      paths = [ package ];
+      nativeBuildInputs = [ pkgs.makeBinaryWrapper ];
+      postBuild = "wrapProgram $out/bin/${package.pname} --set XDG_CURRENT_DESKTOP KDE --set KDE_SESSION_VERSION 6";
+    })
+    desktop;
+
   # nixpkgs leaves its programs unwrapped, so the file picker aborts for want of its GSettings schema. It must not ask
   # the portal for its own settings either: the portal is waiting for it to start, and both sit out a 25 s timeout.
   # Wrapped as it comes from nixpkgs' cache: compiled again, it is an hour under emulation.
@@ -52,11 +63,11 @@ in
       messages = gnome pkgs.chatty "sm.puri.Chatty";
       browser = app config.programs.firefox.finalPackage "firefox";
       camera = gnome pkgs.snapshot "org.gnome.Snapshot";
-      photos = app pkgs.kdePackages.koko "org.kde.koko";
+      photos = kde pkgs.kdePackages.koko "org.kde.koko";
       clock = gnome pkgs.gnome-clocks "org.gnome.clocks";
       calendar = gnome pkgs.gnome-calendar "org.gnome.Calendar";
       contacts = gnome pkgs.rime.mobile-contacts "org.gnome.Contacts";
-      mail = app pkgs.geary "org.gnome.Geary";
+      mail = app pkgs.rime.mobile-geary "org.gnome.Geary";
       music = gnome pkgs.gapless "com.github.neithern.g4music";
       videos = gnome pkgs.showtime "org.gnome.Showtime";
       # Escape closes its dialogs too, but only Alt+Left goes up out of a folder.
@@ -68,7 +79,7 @@ in
       passwords = gnome pkgs.gnome-secrets "org.gnome.World.Secrets";
       weather = gnome pkgs.gnome-weather "org.gnome.Weather";
       calculator = gnome pkgs.gnome-calculator "org.gnome.Calculator";
-      recorder = app pkgs.kdePackages.krecorder "org.kde.krecorder";
+      recorder = kde pkgs.kdePackages.krecorder "org.kde.krecorder";
     };
 
     # Rime Shell merges every file here: window's app id to key. The launcher's name is that id for each app with a
@@ -83,6 +94,7 @@ in
       pkgs.adwaita-icon-theme
       pkgs.kdePackages.breeze-icons # Photos and Recorder name their icons after it
       pkgs.kdePackages.kio-extras # Photos' thumbnails
+      pkgs.glib.bin # gapplication, which Weather's launcher runs
     ];
 
     # Chatty links libolm for Matrix, and libolm is unmaintained with known side-channel flaws. SMS never reaches that
@@ -95,8 +107,17 @@ in
       policies = firefoxPolicies // {
         OverrideFirstRunPage = "";
         UserMessaging.SkipOnboarding = true;
+        # No paid shortcuts or stories on the start page. The user can still turn them on.
+        FirefoxHome = { SponsoredTopSites = false; SponsoredStories = false; SponsoredPocket = false; };
       };
       autoConfigFiles = [ pkgs.rime.mobile-config-firefox.autoconfig ];
+      # A phone closes apps without asking, and Firefox takes that for a crash when it comes soon after the start. After a
+      # few it opens on a question instead: start in Safe Mode, or "Refresh Firefox", which removes the user's add-ons
+      # and settings. So it never asks, and it brings the open pages back without a question too.
+      autoConfig = ''
+        defaultPref("toolkit.startup.max_resumed_crashes", -1);
+        defaultPref("browser.sessionstore.max_resumed_crashes", 5);
+      '';
       # The file picker comes from the portal below; Firefox's own is wider than the phone.
       preferences."widget.use-xdg-desktop-portal.file-picker" = 1;
       preferencesStatus = "default";

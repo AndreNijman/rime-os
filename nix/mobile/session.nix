@@ -28,6 +28,9 @@ let
   # With LABWC_RENDER_BUDGET_MS set, it puts a frame together that long before the refresh, so a touch is seen a refresh
   # sooner. Unset here: the number depends on how long the 7a's GPU takes, which is not measured yet.
   labwc = pkgs.labwc.overrideAttrs (old: { patches = (old.patches or [ ]) ++ [ ./labwc/late-frame.patch ]; });
+  # pam_systemd gives a session on a screen CAP_WAKE_ALARM, and every app would inherit it. The portal has no such
+  # capability, so the kernel keeps it out of the app's /proc and it turns the app away: no settings, no file picker.
+  withoutCapabilities = "${lib.getExe' pkgs.util-linux "setpriv"} --inh-caps=-all --ambient-caps=-all";
 in
 {
   options.rime.mobile.session = {
@@ -98,7 +101,7 @@ in
         # Without a screen after all, labwc says so and is started again.
         ExecStartPre = "-+${waitForScreen}";
         # A login shell, for the environment every other login on Rime gets.
-        ExecStart = "${pkgs.runtimeShell} -lc ${lib.escapeShellArg "exec ${lib.getExe labwc} -C ${labwcDir} -s ${started}"}";
+        ExecStart = "${pkgs.runtimeShell} -lc ${lib.escapeShellArg "exec ${withoutCapabilities} ${lib.getExe labwc} -C ${labwcDir} -s ${started}"}";
         WorkingDirectory = "~";
         User = cfg.uid;
         PAMName = "rime-phone";
