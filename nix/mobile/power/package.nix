@@ -3,6 +3,6 @@
 
 pkgs.writeShellApplication {
   name = "rime-power";
-  runtimeInputs = with pkgs; [ coreutils gawk ];
+  runtimeInputs = with pkgs; [ coreutils gawk systemd ];
   text = builtins.readFile ./rime-power.sh;
 }

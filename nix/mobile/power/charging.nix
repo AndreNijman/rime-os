@@ -35,7 +35,9 @@ in
   systemd.services.rime-usb-data = {
     description = "Connect the USB data lines";
     serviceConfig = {
-      Type = "oneshot";
+      # Not oneshot: that counts as starting for as long as the script's slow checks take, and the whole system with it.
+      # A second start while it runs still does nothing.
+      Type = "exec";
       ExecStart = lib.getExe usb-data;
     };
     # A limit would miss a replug. Each start lasts half a minute, so they can't pile up.
