@@ -321,6 +321,36 @@ def reopened(files):
         phone.close()
 
 
+def settings(files):
+    """The first app on a new session's bus asks for the settings, and waits for every portal to start. A portal that
+    is on the bus before it listens costs it 25 s, but only now and then: 2 in 100 on a busy machine."""
+    phone = Phone("settings", files)
+    ask = ["dbus-send", "--session", "--print-reply", "--reply-timeout=5000", "--dest=org.freedesktop.portal.Desktop",
+           "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings.Read",
+           "string:org.gnome.desktop.interface", "string:icon-theme"]
+
+    def first(n):
+        address = f"unix:path={phone.dir}/bus{n}"
+        env = phone.env | {"DBUS_SESSION_BUS_ADDRESS": address}
+        env.pop("WAYLAND_DEBUG")
+        bus = subprocess.Popen([tool("dbus-daemon"), "--config-file=/etc/dbus-1/session.conf", "--nofork", f"--address={address}"],
+                               env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            phone.until((phone.dir / f"bus{n}").exists, 10)
+            answer = subprocess.run([tool(ask[0]), *ask[1:]], env=env, capture_output=True, text=True)
+            return "" if "Rime" in answer.stdout else answer.stderr.strip() or answer.stdout
+        finally:
+            os.killpg(bus.pid, signal.SIGKILL)
+            bus.wait()
+
+    try:
+        with concurrent.futures.ThreadPoolExecutor(2 * (os.cpu_count() or 2)) as pool:
+            wrong = [a for a in pool.map(first, range(400)) if a]
+        return "settings", {}, [f"{len(wrong)} of 400 first questions failed: {wrong[0]}"] if wrong else []
+    finally:
+        phone.close()
+
+
 def main():
     apps = json.loads(pathlib.Path(sys.argv[1]).read_text())
     files, out = pathlib.Path(sys.argv[2]).resolve(), pathlib.Path(sys.argv[3])
@@ -339,7 +369,7 @@ def main():
     refused = next((p for n, _, p in results if n == "too-wide"), None)
     results = [r for r in results if r[0] != "too-wide"]
     if not only:
-        results += [buttons(files), reopened(files)]
+        results += [buttons(files), reopened(files), settings(files)]
         results += [("back keys", {}, [f"no app's window is called {i}"]) for i in sorted(BACK.keys() - SEEN)]
     lines = []
     for name, sizes, problems in results:
