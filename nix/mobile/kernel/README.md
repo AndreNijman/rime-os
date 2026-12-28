@@ -6,7 +6,7 @@ arm64 `Image`, the modules and the 7a's device tree. It has not run on a phone y
 | File | What it is |
 |---|---|
 | `pin.nix` | the commit, its hash, OmaMobile's config fragment and Rime's build number |
-| `series.nix` | Rime's patches and config fragments, in order (no patches yet) |
+| `series.nix` | Rime's patches (`patches/`) and config fragments, in order |
 | `rime.config` | Rime's options: reproducible module signing, NixOS's needs, boot drivers built in |
 | `config.nix` | generates the .config: arm64 defconfig, OmaMobile's fragment, then `series.nix`'s |
 | `config` | the generated .config, committed; the kernel is built from THIS file |
@@ -39,8 +39,9 @@ needs the built kernel (`nix/ci/checks-not-in-ci.txt`).
 
 ## What to know about this kernel
 
-- **The device tree is the pinned commit's, unmodified.** It carries symbols, and its bring-up nodes (Trusty, GSA, AoC,
-  PCIe, torch) stay off. The boot image builder turns nodes on with overlays.
+- **The device tree has one Rime change:** suspend defaults to s2idle, because the phone cannot wake from firmware
+  sleep yet. It carries symbols, and its bring-up nodes (Trusty, GSA, AoC, PCIe, torch) stay off. The boot image
+  builder turns nodes on with overlays.
 - **There is no driver for the 7a's panel at this commit.** The picture comes from simpledrm on the framebuffer the
   bootloader leaves running. `config.nix` lists the option as an expected drop and fails when it starts to exist.
 - **clang from nixpkgs, where OmaMobile's releases use Android's clang build.** GCC does not compile this tree.

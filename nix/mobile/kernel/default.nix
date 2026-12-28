@@ -2,7 +2,7 @@
 # nixpkgs' linuxManualConfig. `pkgs` is an aarch64-linux package set, native or cross.
 #
 # Layout (nixpkgs' own): $out/Image, $out/dtbs/exynos/google/gs201-lynx.dtb, $modules/lib/modules/<modDirVersion>.
-# The device tree is the pinned commit's, unmodified and with symbols; overlays belong to the boot image builder.
+# The device tree carries symbols and is not overlaid; overlays belong to the boot image builder.
 #
 # Called with `import`, not callPackage, for the reason nix/pkgs/kernel/default.nix gives.
 { pkgs }:

@@ -63,6 +63,8 @@ def main(kernel, dev, modules, release, committed):
 
     dtb = kernel / "dtbs/exynos/google/gs201-lynx.dtb"
     expect(run("fdtget", dtb, "/", "compatible") == "google,gs201-lynx google,gs201", "device tree is the 7a's")
+    bootargs = run("fdtget", dtb, "/chosen", "bootargs").split()
+    expect("mem_sleep_default=s2idle" in bootargs, "suspend defaults to s2idle, not to firmware sleep")
     symbols = run("fdtget", "-p", dtb, "/__symbols__").splitlines()
     expect(len(symbols) > 100, f"device tree carries {len(symbols)} symbols for overlays")
     for node in DISABLED_NODES:
