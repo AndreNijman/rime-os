@@ -614,6 +614,7 @@ class Check:
             self.frames.append((what, frame_summary(seen)))
             if not works:
                 self.row("touch", "BROKEN", f"{what}. The shell says {json.dumps(self.link('status'))}")
+                self.swipe((0.5, 0.995), (0.5, 0.55), 120)  # so that the next one starts from home
                 continue
             self.row("touch", "slow" if tries else "works", what + (", only at the second try" if tries else ""))
             if picture:

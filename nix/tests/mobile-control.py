@@ -107,12 +107,17 @@ with subtest("a crash and a hang both end in a running phone, with the last word
     tool("crashlog --out /tmp/crash")
     computer.succeed("grep -rl 'rime-phone: crashing on purpose' /tmp/crash")
 
-with subtest("the guard restarts a phone nobody spoke to"):
-    boot = phone.succeed("cat /proc/sys/kernel/random/boot_id")
+with subtest("the guard restarts a phone nobody spoke to, and only then"):
+    boot = json.loads(tool("state"))["boot"]
     tool("guard 5")
     tool("guard 0")
-    phone.sleep(12)
-    assert phone.succeed("cat /proc/sys/kernel/random/boot_id") == boot
+    computer.sleep(12)
+    assert json.loads(tool("state"))["boot"] == boot
+    tool("guard 5")
+    computer.wait_until_succeeds(f"rime-phone --host {ADDRESS} --identity /root/.ssh/id_ed25519 state | grep '\"boot\"' | grep -v {boot}", timeout=900)
+    # The driver's own shell on the phone went away with each restart.
+    phone.connected = False
+    phone.connect()
 
 with subtest("unpairing takes root away"):
     tool("unpair")
