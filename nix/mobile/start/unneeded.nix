@@ -10,4 +10,7 @@
   systemd.services.logrotate-checkconf.enable = false;
   # Network drives of the NFS kind: a mount and two services at every start, for a drive nobody opens on a phone.
   boot.supportedFilesystems.nfs = lib.mkForce false;
+  # Loads a keyboard layout and a font for text consoles, which the phone never shows. It failed at one start of a 7a.
+  systemd.services.systemd-vconsole-setup.enable = false;
+  systemd.services.reload-systemd-vconsole-setup.enable = false;
 }
