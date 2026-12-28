@@ -1,12 +1,13 @@
 """rime_phone.py's fastboot half, with a stand-in fastboot that writes down what it is asked."""
-import hashlib
 import base64
+import hashlib
 import json
 import os
 import pathlib
 import subprocess
 import sys
 import tempfile
+import types
 
 TOOL = sys.argv[1]
 work = pathlib.Path(tempfile.mkdtemp())
@@ -152,3 +153,29 @@ rime_phone.SYS = str(work / "sys")
 log.write_text("")
 assert rime_phone.ensure_address("172.16.42.1") is None and not log.read_text(), "it touched a network with no Rime phone"
 print("the cable's address: put back after each restart, and nothing else touched")
+
+
+# A phone that isn't paired refuses root. sshd shuts out a computer that keeps trying, so it is asked once.
+class FakeLink:
+    tried, paired = [], False
+
+    def __init__(self, options, user):
+        self.tried.append(user)
+        if user == "root" and not self.paired:
+            raise rime_phone.Failed("root@phone: Permission denied (publickey).")
+
+    def close(self):
+        pass
+
+
+rime_phone.Link = FakeLink
+options = types.SimpleNamespace(host="phone", port=22, identity=None, user="phone", as_user=False, state=work)
+for _ in range(5):
+    rime_phone.connect(options)
+assert FakeLink.tried == ["root"] + ["phone"] * 5, FakeLink.tried
+FakeLink.paired = True
+rime_phone.connect(options, root=True)
+FakeLink.tried.clear()
+rime_phone.connect(options)
+assert FakeLink.tried == ["root"], FakeLink.tried
+print("a phone that refuses root is asked once")

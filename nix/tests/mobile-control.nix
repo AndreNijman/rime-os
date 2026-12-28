@@ -47,6 +47,9 @@ in
       };
       # The harder case for pairing. The test turns it on again at the end.
       rime.security.passwordlessSudo = false;
+      # sshd shuts out a computer it refuses too often. Here the third refusal does it however slow this machine is, not
+      # only when they come quickly: before pairing, root is refused twice in this test.
+      services.openssh.settings.PerSourcePenalties = "authfail:1000s min:2500s max:3600s";
       users.users.phone = {
         isNormalUser = true;
         uid = 1000;

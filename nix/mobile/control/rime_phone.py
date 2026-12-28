@@ -173,15 +173,22 @@ def ssh(options, user):
 
 
 def connect(options, root=False):
-    """As root where that is set up, or as the phone's user."""
+    """As root where that is set up, or as the phone's user. A refusal of root is remembered: sshd shuts out a computer
+    that is refused a few times in a row (PerSourcePenalties)."""
     problem = ensure_address(options.host)
     why = [problem] if problem else []
-    for user in ("root", options.user) if not options.as_user or root else (options.user,):
+    login = hashlib.sha256(f"{options.host} {options.port} {options.identity}".encode()).hexdigest()[:16]
+    no_root = options.state / f"no-root-{login}"
+    for user in ("root", options.user) if root or not (options.as_user or no_root.exists()) else (options.user,):
         try:
             link = Link(options, user)
         except Failed as error:
             why.append(f"{user}: {error}")
+            if user == "root" and "Permission denied" in str(error):
+                no_root.touch()
             continue
+        if user == "root":
+            no_root.unlink(missing_ok=True)
         if root and user != "root":
             link.close()
             raise Failed("this needs root on the phone. Run `rime-phone pair` once. " + "; ".join(why))
