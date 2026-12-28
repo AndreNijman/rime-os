@@ -15,6 +15,7 @@
     ./graphics
     ./power
     ./session.nix
+    ./wifi
   ];
 
   nixpkgs.hostPlatform = "aarch64-linux";
