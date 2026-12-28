@@ -9,7 +9,7 @@
 { config, lib, ... }:
 
 {
-  imports = [ ./earbuds ];
+  imports = [ ./earbuds ./power ];
 
   nixpkgs.hostPlatform = "aarch64-linux";
 
