@@ -972,7 +972,7 @@ key too, until a person here runs `rime remote devices allow`.
 
 | | allowed |
 | --- | --- |
-| control verbs | `remote_hello`, `phone_report`, `ring_ack`, `offer_ack`, `offer_done`, `phone_notification`, `phone_notification_removed`, `phone_media`, `messages_reply`, `messages_changed`, `call_state`, `call_done`, `call_history_reply` |
+| control verbs | `remote_hello`, `phone_report`, `ring_ack`, `offer_ack`, `offer_done`, `phone_notification`, `phone_notification_removed`, `phone_media`, `messages_reply`, `messages_changed`, `call_state`, `call_done`, `call_history_reply`, `phone_health` |
 | channels (`Open`) | `device_events`, `take_offer` |
 
 Everything else is refused, whatever it is: `push_register` and
@@ -2480,6 +2480,41 @@ rime remote devices grant <phone> input on|off [--yes]
 rime remote devices touchpad [--json]
 rime remote devices touchpad stop [<phone>]
 ```
+
+### 2.17 Health: the phone's own record, kept on the computers the person picked
+
+Feature `phone_health`. A watch hands its readings to its own app on the phone,
+and that app shares them with the phone's health store (Health Connect on
+Android). The phone reads that store and sends each calendar day whole:
+
+```json
+{"cmd":"phone_health","day":"2026-12-28","steps":8123,"metres":6010.5,"kcal":2210.0,"heart":[48,71,162],"sleep":[{"start":1798381800000,"end":1798410600000,"stages":[[1798381800000,1798385400000,"light"]]}],"exercise":[{"start":1798416400000,"end":1798420000000,"kind":"running"}],"oxygen":[[1798389000000,96.0]],"weight":[[1798412400000,70.4]],"fat":[[1798412400000,15.2]]}
+```
+
+- `day` is the phone's calendar day; every time is unix milliseconds. Every
+  other field may be absent. `heart` is lowest, average and highest. A night
+  belongs to the day it ended on. A stage is `awake`, `light`, `deep`, `rem`
+  or `asleep` (asleep, stage not known). `kind` is one lower-case word.
+- **A day replaces the one before it.** A watch delivers late and a person
+  corrects a night, so there is no "new since" that would stay right. The
+  phone looks when it connects and every 30 minutes while connected, over the
+  last 30 days, and sends only the days that differ from what this computer
+  took. A day emptied on the phone, or a kind of reading no longer allowed
+  there, is empty here too.
+- Replies: `{"reply":"ok"}` only once the day is on storage, otherwise the
+  usual `bad_request`. At most 2000 entries in a list. A day must fit one frame
+  (60,000 bytes); the phone thins blood oxygen to the lowest reading in each
+  span until it does.
+- Kept in `~/.local/share/rime/health/phone/<device id>/<day>.json`, 0600 in a
+  0700 directory, for whatever wants to show it. Turning a computer off, or
+  revoking the phone, leaves the files: they are the person's to delete.
+
+**The phone's side.** Off until the person turns it on, for one computer at a
+time: a night's sleep belongs on the machine they picked, not on all of them.
+Android asks which kinds of reading the app may see; read only. A companion
+session (§2.10) may send it, because a night is recorded while the phone is
+locked. Not covered: blood pressure and ECG results, which Samsung's own app
+keeps to itself, and anything older than 30 days.
 
 ## 3. The phone
 

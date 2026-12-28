@@ -101,6 +101,8 @@ pub struct State {
     /// The photos requests waiting on phones and the thumbnails written for
     /// the Shell (contract §2.13).
     pub photos: Arc<crate::photos::Photos>,
+    /// Where the days of health readings a phone sends are kept (contract §2.17).
+    pub health: crate::health::Store,
     /// How often an open connection is measured.
     pub ping_interval: std::time::Duration,
     /// The presence each paired computer last gave (§2.15). Memory only.
@@ -202,6 +204,7 @@ impl State {
             messages: crate::messages::Messages::default(),
             calls: crate::calls::Calls::default(),
             photos: Arc::new(crate::photos::Photos::default()),
+            health: crate::health::Store::default(),
             ping_interval,
             presence: crate::presence::Board::default(),
             refresh: crate::presence::Wake::default(),
