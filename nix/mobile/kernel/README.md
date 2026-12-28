@@ -1,8 +1,8 @@
 # Rime Mobile's kernel (Pixel 7a, `lynx`)
 
 One pinned OmaMobile commit (7.3-rc6), built with nixpkgs' `linuxManualConfig`, clang and lld. It produces the uncompressed
-arm64 `Image`, the modules and the 7a's device tree. Build 1 started Rime on a 7a on 2026-12-28. No later build has run on a
-phone yet.
+arm64 `Image`, the modules and the 7a's device tree. Builds 1, 4 and 6 have run Rime on a 7a (2026-12-28).
+With build 6 Wi-Fi came up and scanned, next to Bluetooth; it has not joined a network there yet.
 
 | File | What it is |
 |---|---|
