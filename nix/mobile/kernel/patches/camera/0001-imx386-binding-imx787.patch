@@ -1,0 +1,119 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: AndreNijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 19:57:08 +0000
+Subject: [PATCH] dt-bindings: media: sony,imx386: add the IMX787 and board
+ power-up order
+
+The Pixel 7a's main camera is an IMX787, with the IMX386's register map and
+a C-PHY output. Its cameras also power up in an order of their own: a wait
+after each supply, the analog supply before the digital one, and reset
+released before the clock starts.
+---
+ .../bindings/media/i2c/sony,imx386.yaml       | 52 +++++++++++++++++--
+ 1 file changed, 49 insertions(+), 3 deletions(-)
+
+diff --git a/Documentation/devicetree/bindings/media/i2c/sony,imx386.yaml b/Documentation/devicetree/bindings/media/i2c/sony,imx386.yaml
+index 5452de077..04a1ca5fe 100644
+--- a/Documentation/devicetree/bindings/media/i2c/sony,imx386.yaml
++++ b/Documentation/devicetree/bindings/media/i2c/sony,imx386.yaml
+@@ -4,7 +4,7 @@
+ $id: http://devicetree.org/schemas/media/i2c/sony,imx386.yaml#
+ $schema: http://devicetree.org/meta-schemas/core.yaml#
+ 
+-title: Sony IMX386 and IMX712 image sensors
++title: Sony IMX386, IMX712 and IMX787 image sensors
+ 
+ maintainers:
+   - Derek Ross <derekross@gmail.com>
+@@ -12,8 +12,9 @@ maintainers:
+ description:
+   Sony IMX386 12 MP Bayer CMOS sensor with a MIPI CSI-2 D-PHY output,
+   controlled over I2C, and the IMX712 (the Pixel 9a's ultrawide and front
+-  cameras), which has the same register map. Their initialisation and
+-  readout modes are loaded from a data file named by firmware-name.
++  cameras), which has the same register map. The IMX787 (the Pixel 7a's main
++  camera) has it too, with a C-PHY output. Their initialisation and readout
++  modes are loaded from a data file named by firmware-name.
+ 
+ allOf:
+   - $ref: /schemas/media/video-interface-devices.yaml#
+@@ -23,6 +24,7 @@ properties:
+     enum:
+       - sony,imx386
+       - sony,imx712
++      - sony,imx787
+ 
+   reg:
+     maxItems: 1
+@@ -43,6 +45,19 @@ properties:
+   vana-supply:
+     description: Analog supply.
+ 
++  vana2-supply:
++    description: Second analog supply (IMX787).
++
++  vm-supply:
++    description:
++      Supply of the lens and stabiliser motors in the same module, part of
++      the module's power-up order (IMX787).
++
++  vaf-supply:
++    description:
++      Analog supply of the lens driver in the same module, part of the
++      module's power-up order (IMX787).
++
+   vbb-supply:
+     description:
+       Board supply feeding the module's analog regulator, to be switched on
+@@ -62,6 +77,21 @@ properties:
+       - description: wait after the clock starts
+       - description: wait after reset is released
+ 
++  sony,supply-delay-us:
++    description: Wait after each supply is switched on or off. None if absent.
++
++  sony,analog-supply-first:
++    type: boolean
++    description:
++      The board's power-up order has vana-supply before vdig-supply
++      (IMX386 and IMX712).
++
++  sony,reset-before-clock:
++    type: boolean
++    description:
++      The board's power-up order releases reset before the clock starts, and
++      stops the clock before asserting it.
++
+   sony,max-line-throughput:
+     $ref: /schemas/types.yaml#/definitions/uint32
+     description:
+@@ -82,6 +112,10 @@ properties:
+         unevaluatedProperties: false
+ 
+         properties:
++          bus-type:
++            enum:
++              - 1 # MEDIA_BUS_TYPE_CSI2_CPHY
++              - 4 # MEDIA_BUS_TYPE_CSI2_DPHY
+           data-lanes:
+             minItems: 2
+             maxItems: 4
+@@ -102,6 +136,18 @@ required:
+   - firmware-name
+   - port
+ 
++if:
++  properties:
++    compatible:
++      const: sony,imx787
++then:
++  required:
++    - vana2-supply
++    - vm-supply
++    - vaf-supply
++  properties:
++    sony,analog-supply-first: false
++
+ unevaluatedProperties: false
+ 
+ examples:

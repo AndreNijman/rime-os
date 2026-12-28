@@ -1,0 +1,431 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: AndreNijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 19:57:08 +0000
+Subject: [PATCH] media: i2c: imx386: support the IMX787 and the Pixel 7a's
+ power-up order
+
+Describe each model in a table: chip ID, bus type, supplies in power-up
+order, and whether one digital gain register covers all channels. Add the
+IMX787, which has a C-PHY output and shares its supplies with the lens and
+stabiliser.
+
+Take the board's power-up order from new properties, switch the clock pin
+to its sleep state while the camera is off, and keep the lens powered while
+streaming. Boards without the new properties power up as before.
+---
+ drivers/media/i2c/imx386.c | 234 ++++++++++++++++++++++++++++++-------
+ 1 file changed, 190 insertions(+), 44 deletions(-)
+
+diff --git a/drivers/media/i2c/imx386.c b/drivers/media/i2c/imx386.c
+index c82b51add..ad2f7113f 100644
+--- a/drivers/media/i2c/imx386.c
++++ b/drivers/media/i2c/imx386.c
+@@ -22,6 +22,8 @@
+ #include <linux/i2c.h>
+ #include <linux/math64.h>
+ #include <linux/module.h>
++#include <linux/of.h>
++#include <linux/pinctrl/consumer.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/property.h>
+ #include <linux/regulator/consumer.h>
+@@ -42,6 +44,7 @@
+ #define IMX386_REG_CHIP_ID		CCI_REG16(0x0016)
+ #define IMX386_CHIP_ID			0x0386
+ #define IMX712_CHIP_ID			0x0712
++#define IMX787_CHIP_ID			0x0787
+ #define IMX386_REG_EXPOSURE		CCI_REG16(0x0202)
+ #define IMX386_REG_ANALOG_GAIN		CCI_REG16(0x0204)
+ /* per colour channel: Gr, R, B, Gb (CCS) */
+@@ -128,13 +131,44 @@ struct imx386_mode {
+ 	unsigned int num_regs;
+ };
+ 
+-static const char * const imx386_supply_names[] = {
+-	/* board supplies feeding the module's regulators, first (optional) */
+-	"vbb", "vbuck",
+-	"vif", "vdig", "vana",
++#define IMX386_MAX_SUPPLIES	8
++/* The first two feed the module's regulators from the board: optional */
++#define IMX386_NUM_BOARD_SUPPLIES	2
++
++struct imx386_model {
++	u16 chip_id;
++	enum v4l2_mbus_type bus_type;
++	bool global_dgain;	/* one digital gain register for all channels */
++	unsigned int num_supplies;
++	const char *supplies[IMX386_MAX_SUPPLIES];	/* in power-up order */
++};
++
++static const struct imx386_model imx386_model = {
++	.chip_id = IMX386_CHIP_ID,
++	.bus_type = V4L2_MBUS_CSI2_DPHY,
++	.num_supplies = 5,
++	.supplies = { "vbb", "vbuck", "vif", "vdig", "vana" },
+ };
+ 
+-#define IMX386_NUM_SUPPLIES	ARRAY_SIZE(imx386_supply_names)
++/* Pixel 9a: same CCS-style register map, own init and modes in its data file */
++static const struct imx386_model imx712_model = {
++	.chip_id = IMX712_CHIP_ID,
++	.bus_type = V4L2_MBUS_CSI2_DPHY,
++	.num_supplies = 5,
++	.supplies = { "vbb", "vbuck", "vif", "vdig", "vana" },
++};
++
++/*
++ * Pixel 7a main camera. The lens and its stabiliser share the module, whose
++ * supplies all come up in this order, theirs (vm, vaf) before the sensor's.
++ */
++static const struct imx386_model imx787_model = {
++	.chip_id = IMX787_CHIP_ID,
++	.bus_type = V4L2_MBUS_CSI2_CPHY,
++	.global_dgain = true,
++	.num_supplies = 8,
++	.supplies = { "vbb", "vbuck", "vif", "vm", "vaf", "vana", "vana2", "vdig" },
++};
+ 
+ static const u32 imx386_mbus_codes[] = {
+ 	MEDIA_BUS_FMT_SRGGB10_1X10, MEDIA_BUS_FMT_SGRBG10_1X10,
+@@ -154,9 +188,13 @@ struct imx386 {
+ 
+ 	struct clk *mclk;
+ 	struct gpio_desc *reset;
+-	u16 chip_id;	/* IMX386 (Pixel 7 Pro) or IMX712 (Pixel 9a), from the compatible */
+-	struct regulator *supplies[IMX386_NUM_SUPPLIES];
++	const struct imx386_model *model;	/* from the compatible */
++	const char *supply_names[IMX386_MAX_SUPPLIES];
++	struct regulator *supplies[IMX386_MAX_SUPPLIES];
++	u32 supply_delay_us;	/* after each supply, on and off */
+ 	u32 delays_us[3];	/* after the last supply, after MCLK, after reset */
++	bool reset_first;	/* the board releases reset before MCLK starts */
++	struct device *lens;	/* held on while streaming */
+ 	u32 max_line_mbps;	/* receiver's line throughput, MB/s; 0: none */
+ 
+ 	struct v4l2_ctrl_handler ctrls;
+@@ -300,7 +338,7 @@ static int imx386_load_data(struct imx386 *s)
+ 	h = (const void *)s->fw->data;
+ 	if (le32_to_cpu(h->magic) != IMX386_FW_MAGIC ||
+ 	    le16_to_cpu(h->version) != IMX386_FW_VERSION ||
+-	    le16_to_cpu(h->chip_id) != s->chip_id)
++	    le16_to_cpu(h->chip_id) != s->model->chip_id)
+ 		goto bad;
+ 
+ 	s->num_modes = le16_to_cpu(h->num_modes);
+@@ -364,7 +402,7 @@ static int imx386_load_data(struct imx386 *s)
+ static int imx386_check_link_freqs(struct imx386 *s)
+ {
+ 	struct fwnode_handle *ep;
+-	struct v4l2_fwnode_endpoint bus = { .bus_type = V4L2_MBUS_CSI2_DPHY };
++	struct v4l2_fwnode_endpoint bus = { .bus_type = s->model->bus_type };
+ 	unsigned int i, j;
+ 	int ret;
+ 
+@@ -442,37 +480,88 @@ static unsigned int imx386_link_freq_index(struct imx386 *s, s64 freq)
+  * Power
+  */
+ 
++static void imx386_supplies_off(struct imx386 *s, unsigned int n)
++{
++	while (n--) {
++		if (!s->supplies[n])
++			continue;
++		regulator_disable(s->supplies[n]);
++		fsleep(s->supply_delay_us);
++	}
++}
++
++static int imx386_mclk_on(struct imx386 *s)
++{
++	int ret;
++
++	ret = pinctrl_pm_select_default_state(s->dev);
++	if (ret)
++		return ret;
++
++	ret = clk_prepare_enable(s->mclk);
++	if (ret) {
++		pinctrl_pm_select_sleep_state(s->dev);
++		return ret;
++	}
++	fsleep(s->delays_us[1]);
++
++	return 0;
++}
++
++static void imx386_mclk_off(struct imx386 *s)
++{
++	clk_disable_unprepare(s->mclk);
++	pinctrl_pm_select_sleep_state(s->dev);
++	fsleep(1000);
++}
++
++static void imx386_reset_release(struct imx386 *s)
++{
++	gpiod_set_value_cansleep(s->reset, 0);
++	fsleep(s->delays_us[2]);
++}
++
++static void imx386_reset_assert(struct imx386 *s)
++{
++	gpiod_set_value_cansleep(s->reset, 1);
++	fsleep(1000);
++}
++
+ static int imx386_power_on(struct device *dev)
+ {
+ 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
+ 	struct imx386 *s = to_imx386(sd);
+-	int i, ret;
++	unsigned int i;
++	int ret;
+ 
+ 	gpiod_set_value_cansleep(s->reset, 1);
+ 
+-	for (i = 0; i < IMX386_NUM_SUPPLIES; i++) {
++	for (i = 0; i < s->model->num_supplies; i++) {
+ 		if (!s->supplies[i])
+ 			continue;
+ 		ret = regulator_enable(s->supplies[i]);
+ 		if (ret)
+ 			goto err_supplies;
++		fsleep(s->supply_delay_us);
+ 	}
+ 	fsleep(s->delays_us[0]);
+ 
+-	ret = clk_prepare_enable(s->mclk);
+-	if (ret)
++	if (s->reset_first)
++		imx386_reset_release(s);
++
++	ret = imx386_mclk_on(s);
++	if (ret) {
++		gpiod_set_value_cansleep(s->reset, 1);
+ 		goto err_supplies;
+-	fsleep(s->delays_us[1]);
++	}
+ 
+-	gpiod_set_value_cansleep(s->reset, 0);
+-	fsleep(s->delays_us[2]);
++	if (!s->reset_first)
++		imx386_reset_release(s);
+ 
+ 	return 0;
+ 
+ err_supplies:
+-	while (--i >= 0)
+-		if (s->supplies[i])
+-			regulator_disable(s->supplies[i]);
++	imx386_supplies_off(s, i);
+ 	return ret;
+ }
+ 
+@@ -480,16 +569,16 @@ static int imx386_power_off(struct device *dev)
+ {
+ 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
+ 	struct imx386 *s = to_imx386(sd);
+-	int i;
+-
+-	gpiod_set_value_cansleep(s->reset, 1);
+-	fsleep(1000);
+-	clk_disable_unprepare(s->mclk);
+-	fsleep(1000);
+ 
+-	for (i = IMX386_NUM_SUPPLIES - 1; i >= 0; i--)
+-		if (s->supplies[i])
+-			regulator_disable(s->supplies[i]);
++	/* the reverse of power-up */
++	if (s->reset_first) {
++		imx386_mclk_off(s);
++		imx386_reset_assert(s);
++	} else {
++		imx386_reset_assert(s);
++		imx386_mclk_off(s);
++	}
++	imx386_supplies_off(s, s->model->num_supplies);
+ 
+ 	return 0;
+ }
+@@ -527,8 +616,10 @@ static int imx386_set_ctrl(struct v4l2_ctrl *ctrl)
+ 		cci_write(s->regmap, IMX386_REG_ANALOG_GAIN, ctrl->val, &ret);
+ 		break;
+ 	case V4L2_CID_DIGITAL_GAIN:
+-		/* the mode lists set all four; one gain for all of them */
+ 		cci_write(s->regmap, IMX386_REG_DIGITAL_GAIN_GR, ctrl->val, &ret);
++		if (s->model->global_dgain)
++			break;
++		/* the mode lists set all four; one gain for all of them */
+ 		cci_write(s->regmap, IMX386_REG_DIGITAL_GAIN_R, ctrl->val, &ret);
+ 		cci_write(s->regmap, IMX386_REG_DIGITAL_GAIN_B, ctrl->val, &ret);
+ 		cci_write(s->regmap, IMX386_REG_DIGITAL_GAIN_GB, ctrl->val, &ret);
+@@ -620,7 +711,7 @@ static int imx386_init_controls(struct imx386 *s)
+ 		s->link_freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
+ 
+ 	s->pixel_rate = v4l2_ctrl_new_std(hdl, &imx386_ctrl_ops,
+-					  V4L2_CID_PIXEL_RATE, 1, INT_MAX, 1,
++					  V4L2_CID_PIXEL_RATE, 1, U32_MAX, 1,
+ 					  m->pixel_rate);
+ 	s->hblank = v4l2_ctrl_new_std(hdl, &imx386_ctrl_ops, V4L2_CID_HBLANK,
+ 				      0, 0xffff, 1, 0);
+@@ -687,6 +778,47 @@ static int imx386_write_table(struct imx386 *s, const struct imx386_reg *regs,
+ 	return ret;
+ }
+ 
++/*
++ * Keep the focus driver powered while streaming: it sits in the same module
++ * and shares its supplies, and a lens that powers down between two focus
++ * steps drops back to rest. Without a lens, or its driver, nothing happens.
++ */
++static void imx386_lens_get(struct imx386 *s)
++{
++	struct device_node *np;
++	struct i2c_client *client;
++	int ret;
++
++	np = of_parse_phandle(s->dev->of_node, "lens-focus", 0);
++	if (!np)
++		return;
++	client = of_find_i2c_device_by_node(np);
++	of_node_put(np);
++	if (!client)
++		return;
++	if (!client->dev.driver) {
++		put_device(&client->dev);
++		return;
++	}
++	ret = pm_runtime_resume_and_get(&client->dev);
++	if (ret) {
++		dev_warn(s->dev, "lens %s didn't power up: %d\n",
++			 dev_name(&client->dev), ret);
++		put_device(&client->dev);
++		return;
++	}
++	s->lens = &client->dev;
++}
++
++static void imx386_lens_put(struct imx386 *s)
++{
++	if (!s->lens)
++		return;
++	pm_runtime_put(s->lens);
++	put_device(s->lens);
++	s->lens = NULL;
++}
++
+ static int imx386_enable_streams(struct v4l2_subdev *sd,
+ 				 struct v4l2_subdev_state *state, u32 pad,
+ 				 u64 streams_mask)
+@@ -698,6 +830,7 @@ static int imx386_enable_streams(struct v4l2_subdev *sd,
+ 	if (ret)
+ 		return ret;
+ 
++	imx386_lens_get(s);
+ 	ret = imx386_write_table(s, s->init_regs, s->num_init_regs);
+ 	if (!ret)
+ 		ret = imx386_write_table(s, s->mode->regs, s->mode->num_regs);
+@@ -709,6 +842,7 @@ static int imx386_enable_streams(struct v4l2_subdev *sd,
+ 		ret = cci_write(s->regmap, IMX386_REG_MODE_SELECT,
+ 				IMX386_MODE_STREAMING, NULL);
+ 	if (ret) {
++		imx386_lens_put(s);
+ 		pm_runtime_put(s->dev);
+ 		return ret;
+ 	}
+@@ -748,6 +882,7 @@ static int imx386_disable_streams(struct v4l2_subdev *sd,
+ 	cci_read(s->regmap, IMX386_REG_FRAME_COUNT, &fc, NULL);
+ 	dev_info(s->dev, "stopping: frame_count %llu\n", fc);
+ 	cci_write(s->regmap, IMX386_REG_MODE_SELECT, IMX386_MODE_STANDBY, NULL);
++	imx386_lens_put(s);
+ 	pm_runtime_put(s->dev);
+ 
+ 	return 0;
+@@ -900,10 +1035,10 @@ static int imx386_identify(struct imx386 *s)
+ 	if (ret)
+ 		return dev_err_probe(s->dev, ret, "chip ID read failed\n");
+ 
+-	if (id != s->chip_id)
++	if (id != s->model->chip_id)
+ 		return dev_err_probe(s->dev, -ENODEV,
+ 				     "chip ID 0x%04llx, expected 0x%04x\n",
+-				     id, s->chip_id);
++				     id, s->model->chip_id);
+ 
+ 	dev_info(s->dev, "model 0x%04llx\n", id);
+ 
+@@ -922,7 +1057,9 @@ static int imx386_probe(struct i2c_client *client)
+ 		return -ENOMEM;
+ 
+ 	s->dev = dev;
+-	s->chip_id = (uintptr_t)device_get_match_data(dev) ?: IMX386_CHIP_ID;
++	s->model = device_get_match_data(dev);
++	if (!s->model)
++		return -ENODEV;
+ 	v4l2_i2c_subdev_init(&s->sd, client, &imx386_subdev_ops);
+ 	s->sd.internal_ops = &imx386_internal_ops;
+ 
+@@ -930,22 +1067,29 @@ static int imx386_probe(struct i2c_client *client)
+ 	if (IS_ERR(s->regmap))
+ 		return PTR_ERR(s->regmap);
+ 
+-	for (i = 0; i < IMX386_NUM_SUPPLIES; i++) {
+-		const char *name = imx386_supply_names[i];
++	memcpy(s->supply_names, s->model->supplies, sizeof(s->supply_names));
++	if (device_property_read_bool(dev, "sony,analog-supply-first")) {
++		/* "vana" is the last of the sensors that have this choice */
++		i = s->model->num_supplies - 1;
++		if (strcmp(s->supply_names[i], "vana"))
++			return dev_err_probe(dev, -EINVAL, "bad sony,analog-supply-first\n");
++		swap(s->supply_names[i], s->supply_names[i - 1]);
++	}
++
++	for (i = 0; i < s->model->num_supplies; i++) {
++		const char *name = s->supply_names[i];
+ 
+-		/* vbb and vbuck are optional; the module's own are not */
+-		if (i < 2)
++		if (i < IMX386_NUM_BOARD_SUPPLIES)
+ 			s->supplies[i] = devm_regulator_get_optional(dev, name);
+ 		else
+ 			s->supplies[i] = devm_regulator_get(dev, name);
+ 		if (IS_ERR(s->supplies[i])) {
+ 			ret = PTR_ERR(s->supplies[i]);
+-			if (i < 2 && ret == -ENODEV) {
++			if (i < IMX386_NUM_BOARD_SUPPLIES && ret == -ENODEV) {
+ 				s->supplies[i] = NULL;
+ 				continue;
+ 			}
+-			return dev_err_probe(dev, ret, "%s supply\n",
+-					     imx386_supply_names[i]);
++			return dev_err_probe(dev, ret, "%s supply\n", name);
+ 		}
+ 	}
+ 
+@@ -955,6 +1099,8 @@ static int imx386_probe(struct i2c_client *client)
+ 	s->delays_us[2] = 10000;
+ 	device_property_read_u32_array(dev, "sony,power-delays-us",
+ 				       s->delays_us, ARRAY_SIZE(s->delays_us));
++	device_property_read_u32(dev, "sony,supply-delay-us", &s->supply_delay_us);
++	s->reset_first = device_property_read_bool(dev, "sony,reset-before-clock");
+ 	device_property_read_u32(dev, "sony,max-line-throughput", &s->max_line_mbps);
+ 
+ 	s->mclk = devm_clk_get(dev, NULL);
+@@ -1046,9 +1192,9 @@ static DEFINE_RUNTIME_DEV_PM_OPS(imx386_pm_ops, imx386_power_off,
+ 				 imx386_power_on, NULL);
+ 
+ static const struct of_device_id imx386_of_match[] = {
+-	{ .compatible = "sony,imx386", .data = (void *)IMX386_CHIP_ID },
+-	/* Pixel 9a ultrawide: same CCS-style register map, own init and modes in its data file */
+-	{ .compatible = "sony,imx712", .data = (void *)IMX712_CHIP_ID },
++	{ .compatible = "sony,imx386", .data = &imx386_model },
++	{ .compatible = "sony,imx712", .data = &imx712_model },
++	{ .compatible = "sony,imx787", .data = &imx787_model },
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(of, imx386_of_match);
+@@ -1064,5 +1210,5 @@ static struct i2c_driver imx386_driver = {
+ };
+ module_i2c_driver(imx386_driver);
+ 
+-MODULE_DESCRIPTION("Sony IMX386 and IMX712 sensor driver");
++MODULE_DESCRIPTION("Sony IMX386, IMX712 and IMX787 sensor driver");
+ MODULE_LICENSE("GPL");

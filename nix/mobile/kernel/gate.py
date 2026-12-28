@@ -27,7 +27,8 @@ pwrseq_qcom_wcn ath11k_pci
 max77759_charger max17042_battery cs40l26_vibra leds_lm3644 snd_soc_cs35l41_spi bcm4775x_gnss goodix_fp
 trusty_core trusty_log trusty_ipc trusty_virtio gsa
 gs201_aoc_rails gs201_aoc_sysmmu mailbox_wc aoc_core aoc_channel_dev aoc_alsa_dev aoc_char_dev
-phy_gs201_pcie pci_pwrctrl_pwrseq pcie_gs201 pcie_gs201_cp janeiro samsung_iommu samsung_iommu_group
+phy_gs201_pcie pci_pwrctrl_pwrseq pcie_gs201 pcie_gs201_cp cpif shm_ipc janeiro samsung_iommu samsung_iommu_group
+imx386 lc898129 slg51002_regulator gpio_s2mpg13 gs201_csis phy_gs201_mipi_dcphy_rx
 """.split()
 
 # What gs201-lynx-tpu.dtbo turns on, and nothing else.
@@ -45,6 +46,9 @@ DISABLED_NODES = """
 /soc@0/janeiro@1ce00000 /soc@0/sysmmu@1cc40000 /sysmmu-group
 /soc@0/system-controller@18060000/power-domain@2900
 /soc@0/dsi@1c2c0000 /soc@0/display-controller@1c240000
+/firmware/power-management/pmic-2 /soc@0/csis@1a440000 /soc@0/csis@1a450000 /soc@0/csis@1a480000 /soc@0/phy@1a4f0000
+/soc@0/usi@109000c0/i2c@10900000/camera@1a /soc@0/usi@109100c0/i2c@10910000/camera@1a
+/soc@0/usi@109200c0/i2c@10920000/camera@1a /soc@0/usi@109700c0/i2c@10970000/pmic@75
 """.split()
 
 # Bluetooth loads the first at boot. Neither may bring the AoC with it: only the Wi-Fi start service starts that.

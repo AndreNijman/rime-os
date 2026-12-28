@@ -32,7 +32,15 @@ in
   # The 7a's Wi-Fi chip on PCIe, which has to wait for the AoC's firmware. Off until an overlay turns it on.
   ++ directory "wifi" ./patches/wifi
   # The video decoder, held behind its SysMMUs. Off until an overlay turns it on.
-  ++ directory "video" ./patches/video;
+  ++ directory "video" ./patches/video
+  # What a deep sleep takes away with the whole system up: the storage's coherency, and the resets' levels.
+  ++ directory "resume" ./patches/resume
+  # The charger: no false events, and an advertised limit obeyed.
+  ++ directory "charging" ./patches/charging
+  # The speakers start muted, until the service that protects them has run.
+  ++ directory "sound" ./patches/sound
+  # The three cameras. Off until an overlay turns them on.
+  ++ directory "camera" ./patches/camera;
 
   # Config fragments, merged after OmaMobile's. Every option they name must survive olddefconfig (./config.nix).
   fragments = [
