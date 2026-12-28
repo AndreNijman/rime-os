@@ -33,7 +33,8 @@ links at `~/.config/gtk-4.0/gtk.css` and `gtk-3.0/gtk.css`, made at login where 
 - **File pickers** come from Phosh's portal. GTK's own needs 554 px and puts its Open button off the screen.
 - **Messages** (Chatty) links libolm for Matrix, which is unmaintained and has known side-channel flaws. SMS does not
   use it. The phone's configuration permits that one package by name; the PC's does not.
-- **Mail** needs the login keyring unlocked, so the phone's login has to run `pam_gnome_keyring`.
+- **Passwords that apps save**, such as Mail's, go in the user's GNOME keyring. The PIN at the lock screen opens it
+  (`nix/mobile/login.nix`), and a new PIN set with `passwd` becomes the keyring's too.
 
 Waydroid is not installed.
 
@@ -55,6 +56,8 @@ session of class `user` and type `wayland`.
   anything else, and the PIN is the account's password. The configuration ships no account and no PIN.
 - It starts after `rime-display.service`, the unit that loads the phone's display driver, if the system has one.
 - An update does not restart it. The new shell starts at the next boot.
+- Once labwc is up, its environment goes to the user's services and `graphical-session.target` starts, again after a
+  crash of labwc.
 
 ## Updates
 
@@ -67,7 +70,7 @@ release, nor a PC a phone's.
 | Check | What it proves |
 | --- | --- |
 | `mobile-apps` | Every app opens under labwc at 1080x2400, scale 2.5, and its window fits the 432x888 between the shell's bars and the 432x654 above the keyboard. Files open in the app meant for them. A window that is too wide must be refused. The run's `mobile-apps` artifact holds a picture of each |
-| `mobile-boot` | The system boots on an emulated Cortex-A76 (ARMv8.2, as the Tensor G2's cores are). `rimed` answers root and a user, the helper daemons, NetworkManager, sshd (keys only) and the firewall run, the map server starts on a request and leaves when idle, text is in Rime's fonts, the phone's shell comes up locked and PAM takes the right PIN only, and no unit failed |
+| `mobile-boot` | The system boots on an emulated Cortex-A76 (ARMv8.2, as the Tensor G2's cores are). `rimed` answers root and a user, the helper daemons, NetworkManager, sshd (keys only) and the firewall run, the phone's shell comes up locked and PAM takes the right PIN only, the PIN opens the keyring and a wrong one does not, the map server starts on a request and leaves when idle, text is in Rime's fonts, and no unit failed |
 | `mobile-closure` | No PC-only package is in the closure. `init` is the stage 2 script. Seven altered lists must each be refused |
 | `mobile-power-rescue` | The script for the first firmware sleeps refuses what it should, and always leaves a way back |
 | `mobile-power-sleep` | With the screen off, logind puts the phone to sleep and back to sleep after each wake. A call holds it awake |

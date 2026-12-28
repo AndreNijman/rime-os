@@ -149,8 +149,9 @@ in
     }
   ];
 
-  # Qt's Material style, for the Qt apps that are not KDE's (Maps).
-  environment.sessionVariables = {
+  # Qt's Material style, for the Qt apps that are not KDE's (Maps). Not sessionVariables: those go through pam_env too,
+  # which takes the # of a colour for a comment.
+  environment.variables = {
     QT_QUICK_CONTROLS_MATERIAL_THEME = "Dark";
     QT_QUICK_CONTROLS_MATERIAL_ACCENT = role.accent;
     QT_QUICK_CONTROLS_MATERIAL_PRIMARY = role.background;
