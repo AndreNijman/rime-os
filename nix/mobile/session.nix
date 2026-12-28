@@ -86,7 +86,15 @@ in
     services.logind.settings.Login.HandlePowerKey = lib.mkDefault "ignore";
 
     # The shell reaches these over D-Bus or by command (labwc's key bindings run rime-shell-mobile).
-    environment.systemPackages = [ pkgs.labwc ];
+    environment.systemPackages = [
+      pkgs.labwc
+      # The wallpaper the shell shows until the user picks one, under the name the desktop has it by.
+      (pkgs.runCommand "rime-wallpaper" { } ''
+        install -Dm644 ${../../files/branding/wallpapers/rime-wallpaper-default.jpg} \
+          $out/share/backgrounds/rime/default.jpg
+      '')
+    ];
+    environment.pathsToLink = [ "/share/backgrounds" ];
     hardware.graphics.enable = lib.mkDefault true;
     hardware.bluetooth.enable = lib.mkDefault true;
     networking.modemmanager.enable = lib.mkDefault true;
