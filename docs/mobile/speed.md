@@ -40,10 +40,19 @@ start, a switch on the running phone and a changed `host.toml` all bring the ful
 `checks.aarch64-linux.mobile-settled` goes through those cases. `rm /var/lib/rime/settled` asks for a full one by hand.
 
 **Swap comes after the session.** Its device waits for udev, and `/tmp` waited for swap, and every service for `/tmp`.
-Nothing needs swap while the phone starts, so `nix/mobile/start/swap.nix` sets it up once the session has begun.
+Nothing needs swap while the phone starts, so `nix/mobile/start/swap.nix` sets it up once the session has begun. It also
+reads one page at a time instead of eight, because compressed memory has no disk head to save a trip for.
 
 **The session doesn't wait for the network.** Only accounts that log in need `systemd-user-sessions.service`, which comes
 after the network manager. The session waits for what it uses: the display driver, the GPU, and the screen being known to
 udev, which now takes the screen first out of some 3,000 devices. Before that, the compositor failed until udev got there
 and lost a second or more at each try. The touchscreen and the buttons may come later; the compositor takes them as they
 appear.
+
+**Fewer services at the start.** `nix/mobile/start/unneeded.nix` leaves out what only a PC needs: the lid watcher, the
+NVIDIA check and a second look at a file that was checked when the system was built.
+
+## Before the kernel
+
+Two parts of the bootloader's 22 s, from its own `androidboot.boottime`: 10 s is Google's warning that the bootloader is
+unlocked, which has a fixed length, and 11 s is memory training.

@@ -8,6 +8,9 @@
 {
   zramSwap.enable = lib.mkForce false;
 
+  # One page at a time. Linux reads eight, for a disk that has to seek; here the other seven are unpacked for nothing.
+  boot.kernel.sysctl."vm.page-cluster" = 0;
+
   systemd.services.rime-swap = {
     description = "Set up compressed memory";
     wantedBy = [ "multi-user.target" ];
