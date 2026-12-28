@@ -10,12 +10,26 @@ video, and starting Android itself.
 ## Off until opened
 
 Nothing starts at boot. Opening Waydroid asks D-Bus for `id.waydro.Container`, and D-Bus starts the container service.
-The first time, Waydroid asks which Android image to download; choose GAPPS for Google Play. When Android goes idle
-Waydroid freezes the container: it keeps its memory and gets no CPU time, so an app reopens without starting Android
-again. A frozen Android receives no messages either. **Stop Waydroid**, in the app icon's menu, ends it.
+The first time, Waydroid asks which Android image to download; choose GAPPS for Google Play. **Stop Waydroid**, in the app
+icon's menu, ends it.
 
 While the service runs, Rime's firewall answers address and name requests on Waydroid's own link (`waydroid0`) and on
 no other. The rule is removed when the service stops.
+
+## Paused when nobody uses it
+
+`rime-android-rest` freezes Android 5 seconds after its last window closes, and 15 seconds after you go home or the screen
+turns off with an app still open. A frozen Android keeps its memory and gets no CPU time, and going back to the app wakes
+it. It receives no messages either.
+
+An app that works in the background keeps Android awake if it shows a lasting notice, which Android requires for playing
+music, recording a trip or a Play Store download. So does an APK that is being installed.
+
+Waydroid's own pause is off. It waited 126 seconds after the last app closed on the 7a, never came while an app was open,
+and does not ask what an app does in the background.
+
+Rime's shell says which app is in front, in `$XDG_RUNTIME_DIR/rime-mobile/front`. With a shell that does not write that
+file, an open Android window keeps Android awake.
 
 ## Installing apps
 
@@ -64,11 +78,12 @@ Tap to pay needs a certified device.
 ## State
 
 Android first ran on a Pixel 7a on 29 December 2026: started in 25 seconds, drawn by the GPU (Mali-G710, Panfrost), Settings
-opening in 355 ms by Android's own count. That was in desktop mode. The phone mode above has not run on a phone yet, and
-there is no battery figure.
+opening in 355 ms by Android's own count. That was in desktop mode. The phone mode and the pausing above have not run on a phone
+yet, and there is no battery figure.
 
 - `checks.aarch64-linux.mobile-android`: nothing starts it at boot, D-Bus can, the unit's own firewall commands open
-  and close the link on Rime's real policy, and Rime's changes to Waydroid work, with stand-ins for Android.
+  and close the link on Rime's real policy, Rime's changes to Waydroid work, and Android is paused and woken when it
+  should be. Android itself is a stand-in.
 - `checks.aarch64-linux.mobile-graphics`: Rime's OpenGL and Vulkan drivers accept the G710's id from a stand-in for the
   kernel driver. It does not show that they draw correctly on the real GPU.
 

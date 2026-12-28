@@ -7,6 +7,7 @@ let
   waydroid = phone.virtualisation.waydroid.package;
   python = pkgs.python3.withPackages (_: waydroid.propagatedBuildInputs);
   unit = phone.systemd.units."waydroid-container.service".unit;
+  rest = phone.systemd.units."rime-android-rest.service".unit;
 in
 pkgs.runCommand "rime-mobile-android" { nativeBuildInputs = [ pkgs.nftables pkgs.util-linux ]; } ''
   unit=${unit}/waydroid-container.service
@@ -35,6 +36,12 @@ pkgs.runCommand "rime-mobile-android" { nativeBuildInputs = [ pkgs.nftables pkgs
 
   HOME=$NIX_BUILD_TOP GI_TYPELIB_PATH=${pkgs.glib.out}/lib/girepository-1.0 PYTHONPATH=${waydroid}/lib/waydroid \
     ${python}/bin/python3 ${./android.py} ${phone.environment.etc."rime/android.prop".source}
+
+  # Android is paused by the program its own start brings, as root, for the phone's user.
+  grep -E '^ExecStart=.*/python3 .*/rime_android_rest.py ${toString phone.rime.mobile.session.uid}$' ${rest}/rime-android-rest.service
+  grep -Fx 'BindsTo=waydroid-container.service' ${rest}/rime-android-rest.service
+  if grep '^User=' ${rest}/rime-android-rest.service; then echo "FAIL: only root can pause Android"; exit 1; fi
+  ${pkgs.python3}/bin/python3 -B ${./android_rest.py} ${../android/rest}
 
   # Opening an APK offers to install it. The program it names is there.
   installer=$(sed -n 's/^Exec=\(.*\) %f$/\1/p' ${waydroid}/share/applications/waydroid.app.install.desktop)
