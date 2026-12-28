@@ -32,3 +32,18 @@ once and a small Qt plugin hands them over. On a PC the phone shell loads in 0.2
 processor time over its first seconds. The package's own check starts Quickshell and fails if one file is read from source.
 A checkout run with `RIME_SHELL_DIR` is not affected: only the packaged entry files ask for the plugin.
 `QML_DISABLE_DISK_CACHE=1` turns it off for a comparison, and `QT_LOGGING_RULES=rime.qmlcache.debug=true` lists what it gave.
+
+**A system is set up once, not at every start.** NixOS writes its `/etc`, accounts and links again each time. That was
+1.75 s, and it is still on the disk from the last start. `nix/mobile/start/activation.nix` skips it for a system that has
+settled: one that was set up without an error, started fully and reached the disk. An update, a failed or interrupted
+start, a switch on the running phone and a changed `host.toml` all bring the full setup back for one start.
+`checks.aarch64-linux.mobile-settled` goes through those cases. `rm /var/lib/rime/settled` asks for a full one by hand.
+
+**Swap comes after the session.** Its device waits for udev, and `/tmp` waited for swap, and every service for `/tmp`.
+Nothing needs swap while the phone starts, so `nix/mobile/start/swap.nix` sets it up once the session has begun.
+
+**The session doesn't wait for the network.** Only accounts that log in need `systemd-user-sessions.service`, which comes
+after the network manager. The session waits for what it uses: the display driver, the GPU, and the screen being known to
+udev, which now takes the screen first out of some 3,000 devices. Before that, the compositor failed until udev got there
+and lost a second or more at each try. The touchscreen and the buttons may come later; the compositor takes them as they
+appear.
