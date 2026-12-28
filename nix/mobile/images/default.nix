@@ -145,6 +145,8 @@ rec {
       };
       boot = mkBootSet boot;
       bootDisplay = mkBootSet (boot // { overlays = [ "display" ]; });
+      # The same with the modem described, for a system whose modem drivers wait for a person (nix/mobile/modem).
+      bootModem = mkBootSet (boot // { overlays = [ "display" "modem" ]; });
     };
 
   # The set for a NixOS configuration (nixosConfigurations.rime-mobile) and the phone kernel (nix/mobile/kernel). The
