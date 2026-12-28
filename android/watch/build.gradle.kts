@@ -85,11 +85,15 @@ abstract class BuildFaces : DefaultTask() {
             val work = File(temporaryDir, face.name).apply { deleteRecursively(); mkdirs() }
             run(File(bin, "aapt2"), "compile", "--dir", File(from, "common/res"), "-o", File(work, "common.zip"))
             run(File(bin, "aapt2"), "compile", "--dir", File(face, "res"), "-o", File(work, "face.zip"))
+            val name = "${app.get()}.watchfacepush.${face.name}"
             run(File(bin, "aapt2"), "link", "-I", sdk.get().file("platforms/android-36/android.jar"),
                 "--manifest", File(from, "AndroidManifest.xml"),
-                "--rename-manifest-package", "${app.get()}.watchfacepush.${face.name}",
+                // Both: the watch looks its files up under the package's name, and finds none if only the first is renamed.
+                "--rename-manifest-package", name, "--rename-resources-package", name,
                 "--version-code", version.get(), "--version-name", version.get(),
                 "-o", File(work, "linked.apk"), File(work, "common.zip"), File(work, "face.zip"))
+            val inside = run(File(bin, "aapt2"), "dump", "resources", File(work, "linked.apk"))
+            if ("Package name=$name " !in inside) throw GradleException("the watch would find nothing in $name:\n$inside")
             val apk = File(to, "${face.name}.apk")
             run(File(bin, "zipalign"), "-f", "4", File(work, "linked.apk"), apk)
             run(File(bin, "apksigner"), "sign", "--v4-signing-enabled", "false", "--ks", store, "--ks-pass", "pass:android", apk)
