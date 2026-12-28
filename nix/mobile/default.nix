@@ -9,7 +9,7 @@
 { config, lib, pkgs, ... }:
 
 {
-  imports = [ ./web-apps ];
+  imports = [ ./android ./web-apps ];
 
   nixpkgs.hostPlatform = "aarch64-linux";
 
@@ -21,6 +21,7 @@
     security.enable = true;
     # A TPM2 unlock needs a TPM.
     luksTpm.enable = false;
+    android.enable = true;
     webApps.enable = true;
   };
 
