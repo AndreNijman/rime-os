@@ -9,7 +9,7 @@
 { config, lib, pkgs, ... }:
 
 {
-  imports = [ ./android ./graphics ./roblox ./web-apps ];
+  imports = [ ./android ./graphics ./power ./roblox ./web-apps ];
 
   nixpkgs.hostPlatform = "aarch64-linux";
 
