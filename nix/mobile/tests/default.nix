@@ -9,6 +9,7 @@ in
   mobile-image-boot = import ./boot-image.nix { inherit pkgs self images kernel; };
   mobile-boot = import ./boot.nix { inherit pkgs self; };
   mobile-closure = import ./closure.nix { inherit pkgs self; };
+  mobile-graphics = import ./graphics.nix { inherit pkgs self; };
   mobile-power-rescue = import ./power-rescue.nix { inherit pkgs; };
   mobile-power-sleep = import ./power-sleep.nix { inherit pkgs; };
   mobile-power-tool = import ./power-tool.nix { inherit pkgs; };
