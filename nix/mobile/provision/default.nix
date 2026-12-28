@@ -10,6 +10,7 @@
   fetchurl,
   python3,
   makeWrapper,
+  runCommand,
   android-tools,
   e2fsprogs,
   erofs-utils,
@@ -22,10 +23,14 @@
 
 let
   # The camera settings extractor, one MIT-licensed file. It needs an ARM emulator and an ELF reader.
-  cameraExtractor = fetchurl {
-    url = "https://raw.githubusercontent.com/omamobile/omamobile/076dd8cf4b34422b65f761f1c19601bff4c16c7d/tools/extract-camera-data";
-    hash = "sha256-Wtg6aiAsqCHwV34z45u3tCF5AK3XjHD8wfiXvuk25Cc=";
-  };
+  # The patch lets it read December 2026's camera software, where some of the main sensor's modes don't pass its checks.
+  # The mode Rime uses still has to match to the register.
+  cameraExtractor = runCommand "extract-camera-data" {
+    src = fetchurl {
+      url = "https://raw.githubusercontent.com/omamobile/omamobile/076dd8cf4b34422b65f761f1c19601bff4c16c7d/tools/extract-camera-data";
+      hash = "sha256-Wtg6aiAsqCHwV34z45u3tCF5AK3XjHD8wfiXvuk25Cc=";
+    };
+  } "patch --fuzz=0 -o $out $src ${./camera-extractor.patch}";
   python = python3.withPackages (p: [
     p.pyelftools
     p.unicorn

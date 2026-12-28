@@ -120,7 +120,7 @@ come from the files' own link tables, and one that is missing stops the command.
 installs it adds the links that Android has in `/system/bin` and `/system/lib64` to its linker and C library.
 
 The cameras' settings, `kernel/rime/camera/`, are made and not copied. Google's camera software builds the sensors' and
-the receiver's register lists with its own code, so OmaMobile's extractor (MIT, pinned in `default.nix`) runs that code in
+the receiver's register lists with its own code, so OmaMobile's extractor (MIT, pinned and patched in `default.nix`) runs that code in
 an ARM emulator and writes the lists down. It knows one mode of each sensor, by its exact timing. If a build's camera
 software gives anything else, the command says that it left the files out and why, and writes the rest. The files have
 not been made from a factory image yet, and no camera has used them.

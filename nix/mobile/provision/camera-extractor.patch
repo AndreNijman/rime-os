@@ -1,0 +1,45 @@
+--- a/extract-camera-data	2026-12-28 20:16:13.214339831 +0000
++++ b/extract-camera-data	2026-12-28 20:16:13.236242022 +0000
+@@ -912,13 +912,23 @@
+     return None
+ 
+ 
++def samsung_gapped_layout(recs):
++    """November's spacing with records missing in between or at the ends:
++    lists that fail the register checks. Every list must sit at the same
++    place in its record, and two records must be neighbours."""
++    gaps = [b[0] - a[0] for a, b in zip(recs, recs[1:])]
++    if SAMSUNG_NOVEMBER_REC_SIZE in gaps and not any(g % SAMSUNG_NOVEMBER_REC_SIZE for g in gaps):
++        return SAMSUNG_NOVEMBER_REC_SIZE, recs
++    return None
++
++
+ def samsung_mode_layout(size, recs, rec_size):
+     """Select a supported record stride and its register lists."""
+     if rec_size != SAMSUNG_REC_SIZE or size % SAMSUNG_NOVEMBER_REC_SIZE:
+         # The older HAL and parts with their own layout use consecutive lists.
+         if recs and all(b[0] - a[0] == rec_size for a, b in zip(recs, recs[1:])):
+             return rec_size, recs
+-        return None
++        return samsung_gapped_layout(recs) if rec_size == SAMSUNG_REC_SIZE else None
+ 
+     # November's vector size identifies it even if just one list survives
+     # the register checks, or if a partial series looks like July's spacing.
+@@ -934,6 +944,8 @@
+         for offset, group in groups.items():
+             if offset + 24 <= stride and [off for off, _ in group] == list(range(offset, size, stride)):
+                 complete.append((stride, group))
++    if not complete:
++        return samsung_gapped_layout(recs)
+     return complete[0] if len(complete) == 1 else None
+ 
+ 
+@@ -2050,7 +2062,7 @@
+         for _, rows in records:
+             rd = {r: v for r, v, _ in rows}
+             size = r16(rd, 0x034C), r16(rd, 0x034E)
+-            if size == LYNX_MODES[chip][:2]:
++            if size == LYNX_MODES[chip][:2] and (init, rows) not in matches:
+                 matches.append((init, rows))
+     if len(matches) != 1:
+         die(f"expected exactly one lynx IMX{chip:x} mode, found {len(matches)}")
