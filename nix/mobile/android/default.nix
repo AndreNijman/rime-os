@@ -22,8 +22,11 @@ in
       "ro.sf.lcd_density" = 400;
       # OpenGL ES 3.1, what Mesa supports on this GPU. Waydroid would claim 3.2.
       "ro.opengles.version" = 196609;
-      # A window for each app, so each is its own card in Rime.
-      "persist.waydroid.multi_windows" = "true";
+      # A phone, not a desktop: each app fills the screen and is its own card in Rime. "true" floats every app in a small
+      # window with a title bar.
+      "persist.waydroid.multi_windows" = "false";
+      # An app's picture goes to Rime as it is, without Android copying it into a picture of the whole screen first.
+      "persist.waydroid.use_subsurface" = "true";
     };
 
     systemd.services.waydroid-container = {

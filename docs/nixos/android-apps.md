@@ -19,7 +19,9 @@ no other. The rule is removed when the service stops.
 
 ## Installing apps
 
-Each installed app gets its own entry in the launcher and its own window. With a GAPPS image, install from Google Play.
+Each installed app gets its own entry in the launcher and its own window. Android's own calculator, clock, phone and the
+like stay out of the list, because Rime has its own. **Android Settings** is there. With a GAPPS image, install from
+Google Play.
 Otherwise open an APK file: Rime asks before installing it, starts Android if it is off, and says whether the app
 arrived. Android does not report why it refuses a file. Apps handed out as several APKs in one archive (`.xapk`,
 `.apkm`) are not supported.
@@ -40,8 +42,13 @@ fail. Mesa's main branch has since added the model, with the values of the Mali-
   `waydroid.patch` adds it.
 
 **Settings.** `/etc/rime/android.prop` holds the phone's settings for Android, applied each time it starts: a density
-that matches Rime's scale, OpenGL ES 3.1 and a window for each app. `[properties]` in `/var/lib/waydroid/waydroid.cfg`
-wins over it.
+that matches Rime's scale, OpenGL ES 3.1, and Android as a phone rather than a desktop. `[properties]` in
+`/var/lib/waydroid/waydroid.cfg` wins over it.
+
+**Windows.** `persist.waydroid.multi_windows` stays `false`. `true` is Waydroid's desktop mode, where every app floats in a
+small window with a title bar. With `false` each app still has its own window, but fills the screen. Android's status and navigation bars are
+hidden, since Rime has a status bar and a swipe for back. `persist.waydroid.use_subsurface` hands an app's picture to
+the compositor without first copying it into a picture of Android's whole screen.
 
 **Video.** Android's image decodes video on the CPU only.
 
@@ -56,8 +63,9 @@ Tap to pay needs a certified device.
 
 ## State
 
-Android has not been started on this system or on a phone, so there is no speed or battery figure yet. The 7a kernel's
-configuration has binder, binderfs and the network options Waydroid needs.
+Android first ran on a Pixel 7a on 29 December 2026: started in 25 seconds, drawn by the GPU (Mali-G710, Panfrost), Settings
+opening in 355 ms by Android's own count. That was in desktop mode. The phone mode above has not run on a phone yet, and
+there is no battery figure.
 
 - `checks.aarch64-linux.mobile-android`: nothing starts it at boot, D-Bus can, the unit's own firewall commands open
   and close the link on Rime's real policy, and Rime's changes to Waydroid work, with stand-ins for Android.
