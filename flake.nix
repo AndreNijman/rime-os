@@ -54,6 +54,8 @@
         inherit (import ./nix/release { inherit pkgs self; }) rime-nix-release rime-release-plan rime-release-toplevels rime-release-catalogue rime-release-standin rime-bridge-payload-closure;
         # The Pixel 7a's boot and root image checker, and its early-boot ramdisk (nix/mobile/images, docs/mobile/images.md).
         inherit (import ./nix/mobile/images { inherit pkgs; hostPkgs = import nixpkgs { system = "aarch64-linux"; }; }) rime-mobile-image-check rime-mobile-stage1;
+        # Drives and tests a phone from the computer it is plugged in to (nix/mobile/control, docs/mobile/control.md).
+        rime-phone = import ./nix/mobile/control { inherit pkgs; };
       };
 
       packages.${mobileSystem} = {

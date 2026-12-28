@@ -47,6 +47,8 @@
 // import ./kernel-sign.nix { inherit pkgs self; }
 # mobile-images, mobile-stage1 (the Pixel 7a's boot and root images)
 // import ./mobile-images.nix { inherit pkgs self; }
+# mobile-control, mobile-control-refuses (rime-phone, which drives a phone from the computer)
+// import ./mobile-control.nix { inherit pkgs self; }
 # boot-hook-unit, boot-hook-vm
 // import ./boot.nix { inherit pkgs self; }
 # catalogue, catalogue-data
