@@ -50,6 +50,8 @@ pkgs.runCommand "rime-mobile-web-apps"
       entry=${package}/share/applications/rime-web-$id.desktop
       desktop-file-validate "$entry"
       grep -Fx "Exec=rime-web-app $id" "$entry" > /dev/null
+      # The drawer's search reads these; an app without them is found by its name only.
+      grep -E '^Keywords=.+' "$entry" > /dev/null || { echo "FAIL: $id has no keywords"; exit 1; }
       xmllint --noout ${package}/share/icons/hicolor/scalable/apps/rime-web-$id.svg
       $run "$id" > log
       grep -Fx -- "--app=$url" log > /dev/null

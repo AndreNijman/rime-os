@@ -1,8 +1,8 @@
 # Web apps on the phone (`nix/mobile/web-apps`)
 
 `rime.webApps.enable` installs services that have no Linux app for a phone as their own web clients. Each has a menu
-entry and an icon, and opens in its own window without browser controls. `apps.nix` is the list; `rime.webApps.apps`
-narrows it.
+entry and an icon, and opens in its own window without browser controls. `apps.nix` is the list, with the words the
+drawer's search finds each one by; `rime.webApps.apps` narrows it.
 
 ## How it works
 

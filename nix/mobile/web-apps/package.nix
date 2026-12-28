@@ -73,6 +73,7 @@ let
           Literature = [ "Education" ];
           Engineering = [ "Education" "Science" ];
         }.${app.category} or [ ];
+        keywords = lib.splitString " " app.keywords;
         startupWMClass = appId app.url;
       };
       icon =
