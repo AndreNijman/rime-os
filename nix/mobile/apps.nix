@@ -111,6 +111,12 @@ in
         FirefoxHome = { SponsoredTopSites = false; SponsoredStories = false; SponsoredPocket = false; };
       };
       autoConfigFiles = [ pkgs.rime.mobile-config-firefox.autoconfig ];
+      # Firefox counts a start that is cut short as a crash. After a few it starts in troubleshooting mode, which
+      # exits here, at every start from then on.
+      autoConfig = ''
+        defaultPref("toolkit.startup.max_resumed_crashes", -1);
+        defaultPref("browser.sessionstore.max_resumed_crashes", 5);
+      '';
       # The file picker comes from the portal below; Firefox's own is wider than the phone.
       preferences."widget.use-xdg-desktop-portal.file-picker" = 1;
       preferencesStatus = "default";
