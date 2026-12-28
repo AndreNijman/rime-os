@@ -39,8 +39,9 @@ in
     };
   };
 
-  # Bluetooth is the other half of the Wi-Fi chip. On the 7a the Wi-Fi half stalled when Bluetooth had the chip first
-  # and came up when it did not, so Bluetooth waits until Wi-Fi is up, has failed or is not in this image.
+  # Bluetooth is the other half of the Wi-Fi chip. Started side by side on a 7a, Wi-Fi came up once and stalled once,
+  # when its boot image load met the end of Bluetooth's setup. So Bluetooth waits until Wi-Fi is up, has failed or is
+  # not in this image.
   systemd.services.rime-bluetooth = {
     description = "Start Bluetooth";
     wantedBy = [ "multi-user.target" ];

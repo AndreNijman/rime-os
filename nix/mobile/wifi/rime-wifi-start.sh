@@ -45,7 +45,7 @@ if [[ -e $tried ]] && ! aoc_online; then
   log "the AoC was started since the last restart and is not online. Restart the phone to try again."
   exit 1
 fi
-# The chip's boot ROM stalls when Bluetooth has the chip first, and a chip that stalled stays that way until a restart.
+# The chip's boot ROM can stall while Bluetooth sets up its half, and a chip that stalled stays that way until a restart.
 if loaded hci_uart || loaded pcie_gs201; then
   log "the Wi-Fi chip is already in use since the last restart. Restart the phone to try again."
   exit 1

@@ -58,8 +58,8 @@ needs the built kernel (`nix/ci/checks-not-in-ci.txt`).
   has to be tried on the phone before it becomes the default.
 - **Wi-Fi needs the AoC first.** The WCN6855's boot ROM stalls unless the audio and sensor processor runs its firmware, so
   `pcie_gs201` defers until then. The nodes stay off: they go on with `../images/overlays/wifi.dtso`, together with the
-  start service in `../wifi`. Nothing in the kernel holds Bluetooth back, but it is on the same chip and Wi-Fi stalled
-  when it went first, so `../wifi` starts it second.
+  start service in `../wifi`. Nothing in the kernel holds Bluetooth back, but it is on the same chip, and side by
+  side Wi-Fi stalled on one of two starts, so `../wifi` starts it second.
 - **The Wi-Fi chip can reach all of RAM.** `pcie_1_sysmmu` is off, as in the only setup that has connected on a 7a, and a
   restricted DMA pool is too small for ath11k's buffers. Close this before daily use.
 - **Firmware sleep is refused while Wi-Fi's link is up,** because nothing trains the link again. s2idle with Wi-Fi up has
