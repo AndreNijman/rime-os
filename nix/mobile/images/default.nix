@@ -26,6 +26,7 @@ rec {
   rime-mobile-image-check = checker;
   rime-mobile-stage1 = stage1;
   rime-mobile-set-owner = setOwner;
+  rime-mobile-update = updater;
 
   # The checker as a command, and as a Python module at share/rime-mobile/rime_mobile_images.py.
   checker = pkgs.runCommand "rime-mobile-image-check" {
@@ -47,6 +48,20 @@ rec {
     makeWrapper ${lib.getExe pkgs.python3} $out/bin/rime-mobile-set-owner \
       --add-flags "-B $out/share/rime-mobile/set_owner.py" \
       --prefix PATH : ${lib.makeBinPath [ pkgs.e2fsprogs pkgs.mkpasswd ]}
+  '';
+
+  # Updates a phone over ssh (nix/mobile/update).
+  updater = pkgs.runCommand "rime-mobile-update" {
+    nativeBuildInputs = [ pkgs.makeWrapper pkgs.shellcheck-minimal ];
+    meta.mainProgram = "rime-mobile-update";
+  } ''
+    shellcheck -s bash ${../update/phone.sh}
+    install -Dm644 ${../update/rime_mobile_update.py} $out/share/rime-mobile/rime_mobile_update.py
+    install -m644 ${../update/phone.sh} $out/share/rime-mobile/phone.sh
+    install -m644 ${sources}/rime_mobile_images.py ${sources}/lynx.json -t $out/share/rime-mobile
+    makeWrapper ${lib.getExe pkgs.python3} $out/bin/rime-mobile-update \
+      --add-flags "-B $out/share/rime-mobile/rime_mobile_update.py" \
+      --prefix PATH : ${lib.makeBinPath [ pkgs.openssh pkgs.zstd ]}
   '';
 
   stage1 = import ../stage1 { inherit pkgs hostPkgs; };
@@ -79,7 +94,10 @@ rec {
   # tests that need nothing mounted. tools are files for the ramdisk's /tools.
   mkRescueSet = { tools ? [ ], ... }@args: build "rescue" "--rescue ${lib.concatStringsSep " " tools}" (removeAttrs args [ "tools" ]);
 
-  build = kind: contents: { kernelImage, dtb, ramdisk ? "${stage1}/initrd", sourceRevision ? null }:
+  # Boot images only, for a phone that runs Rime already (nix/mobile/update).
+  mkBootSet = build "boot" "--boot";
+
+  build = kind: contents: { kernelImage, dtb, overlays ? [ ], ramdisk ? "${stage1}/initrd", sourceRevision ? null }:
     pkgs.runCommand "rime-mobile-${kind}-${device.codename}" {
       nativeBuildInputs = [ pkgs.python3 pkgs.android-tools pkgs.dtc pkgs.lz4 pkgs.openssl ];
       # Reading a root image into the store twice is the cost; scanning it for references would only add to that.
@@ -88,11 +106,46 @@ rec {
     } ''
       base64 -d ${testKey} > key.pem
       python3 -B ${sources}/build_images.py --kernel ${kernelImage} --dtb ${dtb} --ramdisk ${ramdisk} \
-        ${contents} --avb-key key.pem \
+        ${contents} \
+        ${lib.concatMapStringsSep " " (name: "--overlay ${name}") overlays} --avb-key key.pem \
         --source-revision ${if sourceRevision == null then lib.fixedWidthString 40 "0" "" else sourceRevision} \
         --out set
       mv set $out
     '';
+
+  # A system as rime-mobile-update takes it. bases are systems the phone has already; their paths are left out.
+  mkSystemBundle = { toplevel, kernelRelease, bases ? [ ] }:
+    pkgs.runCommand "rime-mobile-system" { nativeBuildInputs = [ pkgs.nix pkgs.zstd pkgs.jq ]; } ''
+      export NIX_STATE_DIR=$PWD/state NIX_REMOTE=
+      nix-store --load-db < ${pkgs.closureInfo { rootPaths = [ toplevel ]; }}/registration
+      sort ${pkgs.closureInfo { rootPaths = [ toplevel ]; }}/store-paths > all
+      sort ${pkgs.closureInfo { rootPaths = bases; }}/store-paths > there
+      mkdir $out
+      comm -23 all there | xargs nix-store --export | zstd -T0 -10 -q -o $out/system.nar.zst
+      jq -n --arg system ${toplevel} --arg kernel ${kernelRelease} \
+        --arg sha256 "$(sha256sum < $out/system.nar.zst | cut -d ' ' -f 1)" \
+        '{ format: "rime-mobile-system", version: 1, system: $system, kernel: $kernel, sha256: $sha256 }' > $out/system.json
+    '';
+
+  # What changes a phone from any earlier version to this one: the system, the boot images, and a second pair of boot
+  # images that start the 7a's own display driver instead of the bootloader's framebuffer.
+  forUpdate = { nixosSystem, kernel, sourceRevision ? null, bases ? [ ] }:
+    let
+      boot = {
+        kernelImage = "${kernel}/Image";
+        dtb = "${kernel}/dtbs/${device.dtb}";
+        inherit sourceRevision;
+      };
+    in
+    {
+      system = mkSystemBundle {
+        inherit ((withRoot { inherit nixosSystem kernel; }).config.system.build) toplevel;
+        kernelRelease = kernel.modDirVersion;
+        inherit bases;
+      };
+      boot = mkBootSet boot;
+      bootDisplay = mkBootSet (boot // { overlays = [ "display" ]; });
+    };
 
   # The set for a NixOS configuration (nixosConfigurations.rime-mobile) and the phone kernel (nix/mobile/kernel). The
   # system gets that kernel's modules, so both sides come from one build.

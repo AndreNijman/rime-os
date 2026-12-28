@@ -102,13 +102,41 @@ The first write on a phone is a test of its own, with fastboot within reach. It 
 `mkRescueSet { kernelImage, dtb, tools, sourceRevision }` builds the five boot images alone, for a test that needs a
 kernel and nothing mounted. Their ramdisk always opens the USB root shell, even with Rime on userdata, and leaves every
 partition read-only. `tools` are files for its `/tools`. The manifest's format is `rime-mobile-rescue`, so the flasher
-and the checker refuse it as a system; check it with `rime-mobile-image-check --rescue DIR`.
+and the checker refuse it as a system; check it with `rime-mobile-image-check --kind rescue DIR`.
 
 They are written to slot B like any others, so the slot's own five images have to be written back afterwards. There is
 no root image and userdata is not part of it.
 
 `reboot-to bootloader` in any rescue shell restarts into fastboot. The kernel must have the `nvmem-reboot-mode` driver
 (kernels after `rime1`); with an older one hold Volume Down and Power. BusyBox's `reboot` can hang on the 7a.
+
+## Updating a phone that runs Rime
+
+`rime-mobile-update` (`nix/mobile/update`) changes a phone over ssh. userdata is not rewritten, so accounts, the PIN and
+files stay, and so does firmware in `/lib/firmware/updates`.
+
+`forUpdate { nixosSystem, kernel, sourceRevision, bases }` builds its three inputs: `system`, the new Rime without the
+paths that `bases` hold already; `boot`, the boot images for its kernel; and `bootDisplay`, the same with the 7a's own
+display driver instead of the bootloader's framebuffer.
+
+```
+rime-mobile-update phone@172.16.42.1 --system system --boot boot
+rime-mobile-update phone@172.16.42.1 --boot bootDisplay
+rime-mobile-update phone@172.16.42.1 --back
+```
+
+It checks everything before it writes. The system is added beside the running one, only the boot images that differ are
+written, each is read back from the storage, and the system profile changes last. What it replaces is kept on the phone
+in `/var/lib/rime-mobile-update`, so `--back` undoes the newest update, and again the one before it. A step that fails
+undoes the whole update. Nothing changes until the phone restarts.
+
+`rime-display.service` starts the display driver before the session. It leaves a marker while the driver loads, so a
+driver that hangs the phone is skipped at the next start. `rime-gpu.service` gives the GPU 10 seconds; without it the
+session draws in software.
+
+Boot images for a kernel that the system was not made for still start it, and ssh over USB works because the kernel has
+USB built in. Its modules do not load, so touch does not work. That is the way in when a new kernel is bad: write the
+old boot images in fastboot, start, then use `--back`.
 
 ## What has been verified
 

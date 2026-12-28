@@ -150,7 +150,7 @@ def main():
             whole_system(work)
             return
         rescue = sys.argv[5]
-        images.check_set(rescue, rescue=True)
+        images.check_set(rescue, kind="rescue")
         unpack_ramdisk(rescue, os.path.join(work, "rescue-initrd"))
         root = os.path.join(SET, images.ROOT_FILE)
         android = os.path.join(work, "android")

@@ -126,15 +126,15 @@ in
 {
   mobile-images = pkgs.runCommand "rime-mobile-images-check" {
     nativeBuildInputs = [ pkgs.python3 pkgs.android-tools pkgs.lz4 pkgs.openssl pkgs.e2fsprogs mobile.checker ];
-    passthru = { inherit set; };
+    passthru = { inherit set rescue phone; kernelRelease = kernel.modDirVersion; };
   } ''
     rime-mobile-image-check ${set}
-    rime-mobile-image-check --rescue ${rescue}
+    rime-mobile-image-check --kind rescue ${rescue}
     [ ! -e ${rescue}/rootfs.img ]
     # Neither kind passes for the other.
     if rime-mobile-image-check ${rescue} 2> refused; then echo "a rescue set passes for a system"; exit 1; fi
     grep "is not rime-mobile-images version" refused
-    if rime-mobile-image-check --rescue ${set} 2> refused; then echo "a system passes for a rescue set"; exit 1; fi
+    if rime-mobile-image-check --kind rescue ${set} 2> refused; then echo "a system passes for a rescue set"; exit 1; fi
     grep "is not rime-mobile-rescue version" refused
     if rime-mobile-image-check ${set} --stock-rollback-index boot=1 --stock-rollback-index init_boot=1 2> refused; then
       echo "the command accepts a rollback index above stock's"; exit 1

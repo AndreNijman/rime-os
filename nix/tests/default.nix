@@ -49,6 +49,8 @@
 // import ./mobile-images.nix { inherit pkgs self; }
 # mobile-first-start (the phone owner's account, and the way in over USB)
 // import ./mobile-first-start.nix { inherit pkgs self; }
+# mobile-update (updating a phone over ssh, and undoing it)
+// import ./mobile-update.nix { inherit pkgs self; }
 # boot-hook-unit, boot-hook-vm
 // import ./boot.nix { inherit pkgs self; }
 # catalogue, catalogue-data
