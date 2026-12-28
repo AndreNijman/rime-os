@@ -121,6 +121,11 @@ kernel(frozen=0)            # a tap wakes Android before the app has a window
 windows.now(NATIVE)
 stays(0, 0.8)
 becomes(1, 1)
+shell(APP)                  # a tap on its icon: Android wakes before there is a window, and waits for a slow one
+becomes(0, 0.3)
+stays(0, 1.5)
+shell("")                   # the start was given up
+becomes(1, 1)
 print("Android sleeps after its app closes, at home and in the dark, and wakes for it")
 
 shell(APP)

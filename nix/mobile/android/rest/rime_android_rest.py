@@ -6,8 +6,8 @@ locked in a pocket. That is off here (persist.waydroid.suspend). Android runs wh
 screen, and is frozen seconds after that ends. An app at work in the background, such as one that plays music or records a
 trip, has to show a lasting notice (Android calls it a foreground service), and keeps Android awake until it is done.
 
-What is in front comes from Rime's shell, in $XDG_RUNTIME_DIR/rime-mobile/front: an app id, or nothing at home, in the
-switcher, behind the lock and with the screen off. Without that file any open Android window counts as in front.
+What is in front comes from Rime's shell, in $XDG_RUNTIME_DIR/rime-mobile/front: an app id, from the tap on its icon
+on, or nothing at home, in the switcher, behind the lock and with the screen off. Without that file any open Android window counts as in front.
 
 Waydroid starts it with Android's container, and it ends with that. It waits on the kernel and never polls, except while an
 app is at work.
@@ -135,7 +135,7 @@ class Rest:
     def in_use(self):
         """Whether an Android app is in front, and whether one is open at all."""
         opened, front = bool(self.windows.named(of_android)), self.front.read()
-        return opened and (front is None or of_android(front)), opened
+        return opened if front is None else of_android(front), opened
 
     def turn(self):
         """One wait and what follows from it. False once Android is off."""
