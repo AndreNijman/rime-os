@@ -11,7 +11,7 @@ rec {
 
   version = "7.3-rc6";
   # Bumped when Rime's patches or config change and `rev` does not.
-  build = "9";
+  build = "8";
   # `uname -r` names the Rime build and the exact upstream commit.
   localVersion = "-rime${build}-g${builtins.substring 0 12 rev}";
   modDirVersion = "7.3.0-rc6${localVersion}";
