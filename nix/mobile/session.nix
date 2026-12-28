@@ -7,6 +7,14 @@
 let
   cfg = config.rime.mobile.session;
   uid = toString cfg.uid;
+  # logind hands out a screen only once udev knows it, and labwc gives up without one: a second lost, or several.
+  waitForScreen = pkgs.writeShellScript "rime-phone-wait-for-screen" ''
+    for _ in {1..50}; do
+      cards=(/dev/dri/card*)
+      if [ -e "''${cards[0]}" ]; then exec ${pkgs.systemd}/bin/udevadm wait --timeout=5 "''${cards[@]}"; fi
+      ${pkgs.coreutils}/bin/sleep 0.1
+    done
+  '';
   labwcDir = "${config.rime.desktop.shell.package.shellDir}/dots-extra/mobile/labwc";
 in
 {
@@ -36,13 +44,20 @@ in
     users.mutableUsers = true;
 
     systemd.defaultUnit = "graphical.target";
+    # udev goes through some 3,000 devices at a start. The screen first: the session waits for it, and little else does.
+    systemd.services.systemd-udev-trigger.serviceConfig.ExecStart = [
+      ""
+      "${config.systemd.package}/bin/udevadm trigger --type=all --action=add --prioritized-subsystem=drm,module,block,tpmrm,net,tty,input"
+    ];
+
     systemd.services.rime-phone = {
       description = "Rime's phone session";
       wantedBy = [ "graphical.target" ];
       before = [ "graphical.target" ];
       wants = [ "dbus.socket" "systemd-logind.service" ];
+      # Not systemd-user-sessions.service, which waits for the network manager. It lifts /run/nologin, and the session's
+      # PAM stack does not look at that.
       after = [
-        "systemd-user-sessions.service"
         "systemd-logind.service"
         "getty@tty1.service"
         # Loads the display driver that takes over from the bootloader's framebuffer, where the kernel has one. The DRM
@@ -55,6 +70,8 @@ in
 
       environment = {
         RIME_SHELL_START_LOCKED = "1";
+        # Come up before udev has reached the touchscreen and the buttons, and take them when it has.
+        WLR_LIBINPUT_NO_DEVICES = "1";
         # pam_systemd reads these three: a screen session in logind's eyes, which automatic sleep waits for.
         XDG_SESSION_TYPE = "wayland";
         XDG_SESSION_CLASS = "user";
@@ -64,6 +81,8 @@ in
       path = lib.mkForce [ ];
       serviceConfig = {
         ExecCondition = "+${lib.getExe pkgs.getent} passwd ${uid}";
+        # Without a screen after all, labwc says so and is started again.
+        ExecStartPre = "-+${waitForScreen}";
         # A login shell, for the environment every other login on Rime gets.
         ExecStart = "${pkgs.runtimeShell} -lc ${lib.escapeShellArg "exec ${lib.getExe pkgs.labwc} -C ${labwcDir}"}";
         WorkingDirectory = "~";
