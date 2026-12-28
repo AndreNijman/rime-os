@@ -1,4 +1,5 @@
-# mobile-boot: the rime-mobile system boots on an emulated ARM CPU and Rime's services answer.
+# mobile-boot: the rime-mobile system boots on an emulated ARM CPU, Rime's services answer, and the phone's shell comes
+# up locked.
 #
 # No KVM: GitHub's hosted ARM runners offer none.
 { pkgs, self }:
@@ -29,17 +30,21 @@ pkgs.testers.runNixOSTest {
       qemu.options = [
         "-machine accel=tcg"
         "-cpu cortex-a76"
+        "-device virtio-gpu-pci,xres=1080,yres=2400"
       ];
     };
-    # Its user manager runs from boot, so the user units start without a login.
+    # The phone's user. No linger: the session is what starts the user manager, as on a phone.
     users.users.alice = {
       isNormalUser = true;
       uid = 1000;
-      linger = true;
+      password = "2580";
     };
+    # Asks PAM what the lock screen asks it.
+    environment.systemPackages = [ pkgs.pamtester ];
   };
 
   testScript = ''
+    import json
     from datetime import timedelta
 
     slow = timedelta(minutes=10)
@@ -78,6 +83,37 @@ pkgs.testers.runNixOSTest {
         assert "passwordauthentication no" in cfg and "kbdinteractiveauthentication no" in cfg, cfg
         machine.wait_for_unit("rime-firewall.service", timeout=slow)
         machine.succeed("nft list table inet rime | grep 'policy drop'")
+
+    def in_session(command):
+        return (
+            "runuser -u alice -- env XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 "
+            f"/run/current-system/sw/bin/{command}"
+        )
+
+    with subtest("the phone's shell is up, and locked"):
+        try:
+            machine.wait_until_succeeds(
+                in_session("rime-shell-mobile ipc call mobile status") + " | jq -e .ready", timeout=slow
+            )
+            status = json.loads(machine.succeed(in_session("rime-shell-mobile ipc call mobile status")))
+            print(status)
+            assert status["locked"] is True, status
+            machine.wait_until_succeeds(
+                in_session("rime-shell-mobile ipc call mobile status") + " | jq -e .secure", timeout=slow
+            )
+        finally:
+            print(machine.execute("journalctl -b -u rime-phone --no-pager")[1])
+        machine.screenshot("lock-screen")
+        machine.succeed("echo 2580 | runuser -u alice -- pamtester system-auth alice authenticate")
+        machine.fail("echo 1111 | runuser -u alice -- pamtester system-auth alice authenticate")
+        machine.wait_until_succeeds("pgrep -u alice hypridle", timeout=slow)
+
+    with subtest("logind sees a screen session, and leaves the power key to the shell"):
+        session = machine.succeed("loginctl show-seat seat0 -p ActiveSession --value").strip()
+        shown = machine.succeed(f"loginctl show-session {session} -p Name -p Type -p Class")
+        assert {"Name=alice", "Type=wayland", "Class=user"} == set(shown.split()), shown
+        machine.succeed("busctl get-property org.freedesktop.login1 /org/freedesktop/login1 "
+                        "org.freedesktop.login1.Manager HandlePowerKey | grep ignore")
 
     with subtest("nothing failed on the way up"):
         machine.wait_until_succeeds("! systemctl is-system-running | grep starting", timeout=slow)

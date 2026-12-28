@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: MIT
+// The rear flash LED: the LM3644 driver at 0x63 on USI15's I2C bus. The base tree leaves the bus off.
+// From OmaMobile's device/lynx/overlays/torch.dtso, where it lit on a Pixel 7a. Paths, not labels.
+/dts-v1/;
+/plugin/;
+
+&{/soc@0/usi@10da00c0} {
+	status = "okay";
+};
+
+&{/soc@0/usi@10da00c0/i2c@10da0000} {
+	status = "okay";
+};
