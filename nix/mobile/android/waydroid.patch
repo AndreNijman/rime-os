@@ -1,0 +1,167 @@
+diff -ru '--exclude=__pycache__' a/tools/actions/app_manager.py b/tools/actions/app_manager.py
+--- a/tools/actions/app_manager.py	2026-12-28 08:07:16.152979428 +0000
++++ b/tools/actions/app_manager.py	2026-12-28 08:07:31.281066554 +0000
+@@ -3,7 +3,10 @@
+ import logging
+ import os
+ import shutil
++import threading
+ import time
++from contextlib import suppress
++from shutil import which
+ import tools.config
+ import tools.helpers.props
+ import tools.helpers.ipc
+@@ -12,30 +15,48 @@
+ import dbus
+ 
+ def install(args):
+-    try:
+-        tools.helpers.ipc.DBusSessionService()
+-
+-        cm = tools.helpers.ipc.DBusContainerService()
+-        session = cm.GetSession()
+-        if session["state"] == "FROZEN":
+-            cm.Unfreeze()
+-
+-        tmp_dir = tools.config.session_defaults["waydroid_data"] + "/waydroid_tmp"
+-        if not os.path.exists(tmp_dir):
+-            os.makedirs(tmp_dir)
++    def notify(text):
++        print(text)
++        if which("notify-send"):
++            tools.helpers.run.user(args, ["notify-send", "--app-name=Android", "Android", text], check=False)
+ 
+-        shutil.copyfile(args.PACKAGE, tmp_dir + "/base.apk")
++    def installNow():
+         platformService = IPlatform.get_service(args)
+-        if platformService:
+-            platformService.installApp("/data/waydroid_tmp/base.apk")
+-        else:
+-            logging.error("Failed to access IPlatform service")
+-        os.remove(tmp_dir + "/base.apk")
+-
+-        if session["state"] == "FROZEN":
+-            cm.Freeze()
+-    except (dbus.DBusException, KeyError):
+-        logging.error("WayDroid session is stopped")
++        if not platformService:
++            notify("Android did not answer, so nothing was installed.")
++            return
++        tmp_dir = tools.config.session_defaults["waydroid_data"] + "/waydroid_tmp"
++        os.makedirs(tmp_dir, exist_ok=True)
++        apps = lambda: {app["packageName"]: app["name"] for app in platformService.getAppsInfo() or []}
++        before = apps()
++        shutil.copyfile(package, tmp_dir + "/base.apk")
++        try:
++            if platformService.installApp("/data/waydroid_tmp/base.apk") is None:
++                notify("Android refused the file, so nothing was installed.")
++                return
++            for _ in range(30):
++                new = [name for key, name in apps().items() if key not in before]
++                if new:
++                    notify(", ".join(new) + " is installed.")
++                    return
++                time.sleep(1)
++            notify("No new app appeared. An update to an app you already have shows no other sign; "
++                   "anything else was refused by Android.")
++        finally:
++            os.remove(tmp_dir + "/base.apk")
++            if frozen:
++                with suppress(dbus.DBusException):
++                    tools.helpers.ipc.DBusContainerService().Freeze()
++
++    package = os.path.abspath(args.PACKAGE)
++    if not os.path.isfile(package):
++        logging.error("No such file: " + package)
++        return
++    frozen = False
++    with suppress(dbus.DBusException, KeyError):
++        frozen = tools.helpers.ipc.DBusContainerService().GetSession()["state"] == "FROZEN"
++    # In its own thread: a session that this starts calls back from the thread that adds new apps to the launcher.
++    maybeLaunchLater(args, lambda: threading.Thread(target=installNow).start(), background=True)
+ 
+ def remove(args):
+     try:
+@@ -59,7 +80,7 @@
+     except dbus.DBusException:
+         logging.error("WayDroid session is stopped")
+ 
+-def maybeLaunchLater(args, launchNow):
++def maybeLaunchLater(args, launchNow, background=False):
+     try:
+         tools.helpers.ipc.DBusSessionService()
+         try:
+@@ -69,7 +90,7 @@
+         launchNow()
+     except dbus.DBusException:
+         logging.error("Starting waydroid session")
+-        tools.actions.session_manager.start(args, launchNow, background=False)
++        tools.actions.session_manager.start(args, launchNow, background=background)
+ 
+ def launch(args):
+     def justLaunch():
+diff -ru '--exclude=__pycache__' a/tools/helpers/gpu.py b/tools/helpers/gpu.py
+--- a/tools/helpers/gpu.py	2026-12-28 08:07:16.153250337 +0000
++++ b/tools/helpers/gpu.py	2026-12-28 08:07:16.187463208 +0000
+@@ -40,6 +40,7 @@
+         "xe": "intel",
+         "amdgpu": "radeon",
+         "panfrost": "panfrost",
++        "panthor": "panfrost",
+         "msm": "freedreno",
+         "msm_dpu": "freedreno",
+         "vc4": "broadcom",
+diff -ru '--exclude=__pycache__' a/tools/helpers/images.py b/tools/helpers/images.py
+--- a/tools/helpers/images.py	2026-12-28 08:07:16.153273931 +0000
++++ b/tools/helpers/images.py	2026-12-28 08:07:16.200999611 +0000
+@@ -9,6 +9,7 @@
+ import tools.config
+ from contextlib import suppress
+ from tools import helpers
++from tools.helpers import mali_g710
+ from shutil import which
+ 
+ # takes an open file object
+@@ -75,6 +76,7 @@
+                 logging.info("Extracting to " + args.images_path)
+                 with zipfile.ZipFile(f, 'r') as zip_ref:
+                     zip_ref.extractall(args.images_path)
++            mali_g710.add(args.images_path + "/vendor.img")
+             cfg["waydroid"]["vendor_datetime"] = str(vendor_response['datetime'])
+             tools.config.save(args, cfg)
+             os.remove(images_zip)
+@@ -113,6 +115,7 @@
+             if validate(args, "vendor_ota", f):
+                 with zipfile.ZipFile(f, 'r') as zip_ref:
+                     zip_ref.extractall(args.images_path)
++                mali_g710.add(args.images_path + "/vendor.img")
+                 cfg["waydroid"]["vendor_datetime"] = str(vendor_time)
+             else:
+                 logging.warning("Failed to validate update vendor image, ignoring")
+@@ -126,6 +129,17 @@
+     if os.path.isdir(tools.config.defaults["overlay_work"]):
+         shutil.rmtree(tools.config.defaults["overlay_work"])
+ 
++# The phone's own settings, which win over Waydroid's guesses. [properties] in waydroid.cfg wins over both.
++def add_phone_props(args, props, phone_props="/etc/rime/android.prop"):
++    if not os.path.isfile(phone_props):
++        return props
++    chosen = tools.config.load(args)["properties"]
++    with open(phone_props) as f:
++        phone = dict(line.split("=", 1) for line in f.read().splitlines() if "=" in line)
++    phone = {key: value for key, value in phone.items() if key not in chosen}
++    return [prop for prop in props if prop.split("=", 1)[0] not in phone] + \
++        [key + "=" + value for key, value in phone.items()]
++
+ def make_prop(args, cfg, full_props_path):
+     if not os.path.isfile(args.work + "/waydroid_base.prop"):
+         raise RuntimeError("waydroid_base.prop Not found")
+@@ -133,6 +147,7 @@
+         props = f.read().splitlines()
+     if not props:
+         raise RuntimeError("waydroid_base.prop is broken!!?")
++    props = add_phone_props(args, props)
+ 
+     def add_prop(key, cfg_key):
+         value = cfg[cfg_key]

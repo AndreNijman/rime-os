@@ -1,0 +1,44 @@
+# mobile-android: Android stays off until it is opened, the firewall opens for it only while it runs, and Rime's changes
+# to Waydroid do what they say (android.py). It starts no Android: the images are a download, and a build has no network.
+{ pkgs, self }:
+
+let
+  phone = self.nixosConfigurations.rime-mobile.config;
+  waydroid = phone.virtualisation.waydroid.package;
+  python = pkgs.python3.withPackages (_: waydroid.propagatedBuildInputs);
+  unit = phone.systemd.units."waydroid-container.service".unit;
+in
+pkgs.runCommand "rime-mobile-android" { nativeBuildInputs = [ pkgs.nftables pkgs.util-linux ]; } ''
+  unit=${unit}/waydroid-container.service
+  units=${phone.system.build.etc}/etc/systemd/system
+  test -e $units/waydroid-container.service
+  if find $units/ -path '*.wants/*' -o -path '*.requires/*' | grep waydroid; then echo "FAIL: started at boot"; exit 1; fi
+
+  # Opening Android is what starts it: D-Bus hands the container's name to the unit.
+  grep -Fx 'SystemdService=waydroid-container.service' \
+    ${waydroid}/share/dbus-1/system-services/id.waydro.Container.service
+
+  # The unit's own firewall commands, on Rime's real policy, in a network namespace.
+  add=$(sed -n 's/^ExecStartPre=//p' $unit); remove=$(sed -n 's/^ExecStopPost=//p' $unit)
+  [ "''${add% waydroid0}" = "/run/current-system/sw/libexec/rime-firewall hotspot add" ]
+  [ "''${remove% waydroid0}" = "/run/current-system/sw/libexec/rime-firewall hotspot remove" ]
+  export add remove
+  unshare --user --map-root-user --net ${pkgs.runtimeShell} -eu <<'EOF'
+    firewall() { bash ${../../../files/system/libexec/rime-firewall} "''${@:2}"; }
+    open() { nft list set inet rime hotspot_ifaces | grep -F '"waydroid0"' > /dev/null; }
+    nft -f ${../../../files/system/nftables/rime.nft}
+    if open; then echo "FAIL: open before Android runs"; exit 1; fi
+    firewall $add; open || { echo "FAIL: Android gets no address"; exit 1; }
+    firewall $remove; if open; then echo "FAIL: left open after Android stopped"; exit 1; fi
+    echo "the firewall opened for waydroid0 and shut again"
+  EOF
+
+  HOME=$NIX_BUILD_TOP GI_TYPELIB_PATH=${pkgs.glib.out}/lib/girepository-1.0 PYTHONPATH=${waydroid}/lib/waydroid \
+    ${python}/bin/python3 ${./android.py} ${phone.environment.etc."rime/android.prop".source}
+
+  # Opening an APK offers to install it. The program it names is there.
+  installer=$(sed -n 's/^Exec=\(.*\) %f$/\1/p' ${waydroid}/share/applications/waydroid.app.install.desktop)
+  grep -Fx 'MimeType=application/vnd.android.package-archive' ${waydroid}/share/applications/waydroid.app.install.desktop
+  test -x "$installer"
+  touch $out
+''
