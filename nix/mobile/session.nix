@@ -16,6 +16,10 @@ let
     dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE QT_QPA_PLATFORM
     systemctl --user start rime-phone-session.target
   '';
+
+  # With LABWC_RENDER_BUDGET_MS set, it puts a frame together that long before the refresh, so a touch is seen a refresh
+  # sooner. Unset here: the number depends on how long the 7a's GPU takes, which is not measured yet.
+  labwc = pkgs.labwc.overrideAttrs (old: { patches = (old.patches or [ ]) ++ [ ./labwc/late-frame.patch ]; });
 in
 {
   options.rime.mobile.session = {
@@ -75,7 +79,7 @@ in
       serviceConfig = {
         ExecCondition = "+${lib.getExe pkgs.getent} passwd ${uid}";
         # A login shell, for the environment every other login on Rime gets.
-        ExecStart = "${pkgs.runtimeShell} -lc ${lib.escapeShellArg "exec ${lib.getExe pkgs.labwc} -C ${labwcDir} -s ${started}"}";
+        ExecStart = "${pkgs.runtimeShell} -lc ${lib.escapeShellArg "exec ${lib.getExe labwc} -C ${labwcDir} -s ${started}"}";
         WorkingDirectory = "~";
         User = cfg.uid;
         PAMName = "rime-phone";
@@ -109,7 +113,7 @@ in
     services.logind.settings.Login.HandlePowerKey = lib.mkDefault "ignore";
 
     # The shell reaches these over D-Bus or by command (labwc's key bindings run rime-shell-mobile).
-    environment.systemPackages = [ pkgs.labwc ];
+    environment.systemPackages = [ labwc ];
     hardware.graphics.enable = lib.mkDefault true;
     hardware.bluetooth.enable = lib.mkDefault true;
     networking.modemmanager.enable = lib.mkDefault true;

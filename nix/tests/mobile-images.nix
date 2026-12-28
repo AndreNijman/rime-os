@@ -73,6 +73,9 @@ let
 
   rescue = mobile.mkRescueSet (phone // { tools = [ "${../mobile/power}/rescue-sleep.sh" ]; });
 
+  # For a phone with nobody beside it.
+  alone = mobile.mkRescueSet (phone // { tools = [ "${../mobile/stage1}/alone.sh" ]; });
+
   # The nixpkgs kernel has the disk and USB drivers as modules; the phone's has them built in. dummy_hcd is a USB
   # controller cabled to itself, so the machine is both the phone and the computer it is plugged into. /test-init loads it and then
   # runs the ramdisk's own /init. In rescue nothing else can report, so a watcher does.
@@ -84,6 +87,14 @@ let
     for m in $(cat /test-modules/order); do insmod /test-modules/$m; done
     (
       until dmesg 2>/dev/null | grep -q 'rime: staying in rescue'; do sleep 1; done
+      # Nobody at the cable, and then a kernel that hangs as well.
+      if grep -q rime.test=silent /proc/cmdline; then exit; fi
+      if grep -q rime.test=hang /proc/cmdline; then
+        until dmesg | grep -q 'rime: left alone, this'; do sleep 1; done
+        sleep 8
+        echo "TEST hanging the kernel" > /dev/kmsg
+        echo c > /proc/sysrq-trigger
+      fi
       sleep 1
       for p in /sys/block/vd*/vd*; do
         echo "TEST ro $(sed -n 's/^PARTNAME=//p' $p/uevent) $(cat $p/ro)" > /dev/kmsg
@@ -109,7 +120,7 @@ let
     mkdir -p root/test-modules root${sh}
     cp ${testInit} root/test-init
     cp -a ${sh}/. root${sh}/
-    for m in virtio_pci virtio_blk ext4 libcomposite usb_f_ncm usb_f_acm cdc_acm dummy_hcd; do
+    for m in virtio_pci virtio_blk ext4 libcomposite usb_f_ncm usb_f_acm cdc_acm dummy_hcd i6300esb; do
       modprobe -d ${kernel.modules} -S ${kernel.modDirVersion} --show-depends $m
     done | awk '$1 == "insmod" && !seen[$2]++ { print $2 }' > paths
     while read -r path; do
@@ -162,7 +173,7 @@ in
     nativeBuildInputs = [ pkgs.python3 pkgs.qemu pkgs.dtc pkgs.util-linux ];
     passthru = { inherit testCpio; };
   } ''
-    python3 -B ${./mobile-stage1.py} ${set} ${tools} ${kernel}/Image ${testCpio} ${rescue}
+    python3 -B ${./mobile-stage1.py} ${set} ${tools} ${kernel}/Image ${testCpio} ${rescue} ${alone}
     touch $out
   '';
 }
