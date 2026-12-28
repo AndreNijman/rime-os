@@ -1,0 +1,124 @@
+"""Rime's changes to Waydroid, called as Waydroid calls them. Nothing here starts Android: its services are stand-ins."""
+import struct
+import sys
+import tempfile
+import threading
+import types
+from pathlib import Path
+from unittest import mock
+
+import dbus
+import tools.config
+from tools import helpers
+from tools.actions import app_manager
+from tools.helpers import gpu, images, mali_g710
+
+work = Path(tempfile.mkdtemp())
+args = types.SimpleNamespace(work=str(work), config=str(work / "waydroid.cfg"), log=str(work / "log"))
+
+
+def table(product, bits):
+    pointers = b"\x11" * (8 if bits == 32 else 4 + 16)
+    return struct.pack("<III", product << 16, 0xFF0F0000, 0) + pointers + struct.pack("<6I", 0, 32768, 16384, 4, 8, 64)
+
+
+def image(*parts):
+    path = work / "vendor.img"
+    path.write_bytes((b"\0" * 5000).join((b"", *parts, b"")))
+    return path
+
+
+# The GPU's entry, in every copy and in both word sizes, and nothing else in the file.
+old = image(table(0xA807, 32), b"\0Mali-G610\0", table(0xA807, 64), b"\0Mali-G610\0")
+before = old.read_bytes()
+assert mali_g710.add(old) == 2
+after = old.read_bytes()
+assert after.count(table(0xA802, 32)) == after.count(table(0xA802, 64)) == 1
+assert after.count(b"\0Mali-G710\0") == 2 and b"G610" not in after
+assert len(after) == len(before) and sum(a != b for a, b in zip(before, after)) == 4
+assert mali_g710.add(old) == 0 and old.read_bytes() == after, "changed twice"
+# An image it does not know is left as it was: another layout, or a table without its name.
+for parts in ([b"\0Mali-G610\0"], [table(0xA807, 64)],
+              [table(0xA807, 64).replace(struct.pack("<I", 64), struct.pack("<I", 65)), b"\0Mali-G610\0"]):
+    other = image(*parts)
+    before = other.read_bytes()
+    assert mali_g710.add(other) == 0 and other.read_bytes() == before, parts
+print("the Android image's Mesa knows the Mali-G710, and an unknown image is untouched")
+
+with mock.patch.object(gpu, "getKernelDriver", return_value="panthor"):
+    assert gpu.getVulkanDriver(args, "renderD128") == "panfrost"
+print("Vulkan is on for panthor")
+
+# The phone's settings replace Waydroid's, and the owner's own replace both.
+cfg = tools.config.load(args)
+cfg["properties"] = {"persist.waydroid.multi_windows": "false"}
+tools.config.save(args, cfg)
+(work / "waydroid_base.prop").write_text("ro.opengles.version=196610\npersist.waydroid.multi_windows=false\nkeep=1\n")
+session = dict.fromkeys(("user_name", "user_id", "group_id", "waydroid_data", "background_start"), "x")
+phone = sys.argv[1]
+with mock.patch.object(images.add_phone_props, "__defaults__", (phone,)):
+    images.make_prop(args, {**session, "lcd_density": "0"}, str(work / "waydroid.prop"))
+props = (work / "waydroid.prop").read_text().splitlines()
+assert props.count("ro.opengles.version=196609") == 1 and "ro.opengles.version=196610" not in props, props
+assert "ro.sf.lcd_density=400" in props and "keep=1" in props
+assert [p for p in props if "multi_windows" in p] == ["persist.waydroid.multi_windows=false"]
+print("the phone's Android settings apply")
+
+
+class Android:
+    def __init__(self, answer, new):
+        self.answer, self.new, self.calls = answer, new, []
+        self.apps = [{"packageName": "org.example.old", "name": "Old"}]
+
+    def getAppsInfo(self):
+        return self.apps
+
+    def installApp(self, path):
+        self.calls.append((data / "waydroid_tmp/base.apk").read_bytes())
+        if self.new:
+            self.apps = self.apps + [{"packageName": "org.example.new", "name": "New"}]
+        return self.answer
+
+
+def install(android, running, frozen=False):
+    """Returns what the user is told, whether a session was started, and whether Android was put back to sleep."""
+    container, started, said = mock.Mock(), [], []
+    container.GetSession.return_value = {"state": "FROZEN" if frozen else "RUNNING"} if running else {}
+    session_service = mock.Mock(side_effect=None if running else dbus.DBusException("no session"))
+
+    def start(args, ready, background):
+        assert background, "Android's own screen would open"
+        started.append(True)
+        ready()
+
+    def run(args, command, **_):
+        said.append(command[-1])
+
+    with mock.patch.object(helpers.ipc, "DBusContainerService", return_value=container), \
+         mock.patch.object(helpers.ipc, "DBusSessionService", session_service), \
+         mock.patch.object(app_manager.IPlatform, "get_service", return_value=android), \
+         mock.patch.object(tools.actions.session_manager, "start", start), \
+         mock.patch.object(app_manager, "which", return_value="notify-send"), \
+         mock.patch.object(helpers.run, "user", run), \
+         mock.patch.object(app_manager.time, "sleep"), \
+         mock.patch.dict(tools.config.session_defaults, waydroid_data=str(data)):
+        app_manager.install(types.SimpleNamespace(PACKAGE=str(apk)))
+        for t in threading.enumerate():
+            if t is not threading.current_thread():
+                t.join()
+    assert not (data / "waydroid_tmp/base.apk").exists(), "the copy was left behind"
+    return said, bool(started), container.Freeze.called
+
+
+data, apk = work / "data", work / "app.apk"
+data.mkdir()
+apk.write_bytes(b"an app")
+android = Android(0, new=True)
+assert install(android, running=False) == (["New is installed."], True, False)
+assert android.calls == [b"an app"]
+assert install(Android(0, new=True), running=True, frozen=True) == (["New is installed."], False, True)
+said, *_ = install(Android(None, new=False), running=True)
+assert said == ["Android refused the file, so nothing was installed."], said
+said, *_ = install(Android(0, new=False), running=True)
+assert said[0].startswith("No new app appeared."), said
+print("an APK installs whether Android is off, asleep or awake, and a refusal is reported")
