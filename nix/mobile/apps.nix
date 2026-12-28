@@ -115,6 +115,23 @@ in
       preferences."widget.use-xdg-desktop-portal.file-picker" = 1;
       preferencesStatus = "default";
     };
+    # The folders that the apps look in: without Pictures, Photos opens on an error. No Desktop, Templates or Public.
+    environment.etc."xdg/user-dirs.defaults".text = ''
+      DOWNLOAD=Downloads
+      DOCUMENTS=Documents
+      MUSIC=Music
+      PICTURES=Pictures
+      VIDEOS=Videos
+    '';
+    systemd.user.services.rime-user-dirs = {
+      description = "The owner's folders";
+      wantedBy = [ "default.target" ];
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${pkgs.xdg-user-dirs}/bin/xdg-user-dirs-update";
+      };
+    };
+
     programs.calls.enable = true;
     programs.dconf.enable = true;
 
