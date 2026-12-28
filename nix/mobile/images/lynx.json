@@ -10,7 +10,7 @@
   "overlays": ["torch"],
   "dtbo": { "source": "lynx-board.dts", "id": "0x30506", "rev": "0x10000", "page_size": "0x1000" },
   "vendor_page_size": "0x800",
-  "cmdline": "console=tty0 earlycon=exynos4210,0x10A00000 clk_ignore_unused pd_ignore_unused printk.devkmsg=on bootconfig",
+  "cmdline": "console=tty0 earlycon=exynos4210,0x10A00000 clk_ignore_unused pd_ignore_unused clk_acpm.gs201_gpu_max_khz=572000 printk.devkmsg=on bootconfig",
   "os_version": "17.0.0",
   "os_patch_level": "2026-07",
   "avb": {
