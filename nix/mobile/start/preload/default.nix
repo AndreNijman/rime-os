@@ -6,7 +6,9 @@
 { config, lib, pkgs, ... }:
 
 let
-  apps = lib.mapAttrsToList (_: a: a.package) (config.rime.mobile.apps or { });
+  # Signal and what else comes with it are plain packages (nix/mobile/default.nix).
+  others = lib.filter (p: lib.elem (lib.getName p) [ "signal-desktop" "localsend" "proton-authenticator" ]) config.environment.systemPackages;
+  apps = lib.mapAttrsToList (_: a: a.package) (config.rime.mobile.apps or { }) ++ others;
   files = pkgs.runCommand "rime-app-files" { nativeBuildInputs = [ (pkgs.python3.withPackages (p: [ p.pyelftools ])) ]; } ''
     python3 -I ${./files.py} ${lib.escapeShellArgs apps} > $out
     test -s $out
