@@ -20,6 +20,7 @@ nix/modules/gaming.nix       rime.gaming    Steam, gamescope Gaming Mode, NTSYNC
 nix/modules/security.nix     rime.security  firewall, sudo, PAM/keyring, sshd, Secure Boot hooks
 nix/modules/packages-catalogue.nix  rime.catalogue  `rime install` catalogue and the default package set
 nix/hosts/vm.nix             nixosConfigurations.rime-vm (QEMU; test user rime/rime lives ONLY here)
+nix/mobile/                  nixosConfigurations.rime-mobile, the aarch64 phone edition (docs/nixos/mobile.md)
 nix/tests/default.nix        checks.x86_64-linux.<name>, one file per test
 nix/tests/vm-boot.nix        the full system test: rime-vm + Rime's kernel, greeter login, Shell, rimed, sshd, firewall
 nix/mobile/images/           the Pixel 7a's boot and root images: builder, checker, ramdisk (docs/mobile/images.md)
@@ -29,6 +30,10 @@ nix/dev/                     the persistent development VM: apps.dev-vm, checks.
 Outputs: `packages.x86_64-linux.{rimed,rime-shell,rime-libexec,rime-kernel}`, `overlays.default`,
 `nixosModules.{default,base,desktop,services,kernel,gaming,security,packages-catalogue}`,
 `nixosConfigurations.rime-vm`, `checks.x86_64-linux.{eval,vm-boot,rimed,libexec,desktop,shell,gaming,security,kernel-*}`.
+
+For aarch64: `nixosConfigurations.rime-mobile`,
+`packages.aarch64-linux.{rimed,rime-libexec,rime-hostlayer,rime-branding}`,
+`checks.aarch64-linux.{mobile-boot,mobile-closure,rimed-cargo-test}`.
 
 Rules for the per-area modules:
 

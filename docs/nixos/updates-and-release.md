@@ -221,7 +221,7 @@ fails:
 
 - `schema` is 1 (a higher major is refused with "this release needs a newer `rime`"; unknown fields in schema 1 are
   ignored, so additions do not need a new major);
-- `kind` is `rime-nixos-release`, `system` is `x86_64-linux`, `store_dir` is `/nix/store`;
+- `kind` is `rime-nixos-release`, `system` is the one the client was compiled for (every published release is `x86_64-linux`), `store_dir` is `/nix/store`;
 - `release` parses as a release ID;
 - every `path` is a syntactically valid store path under `/nix/store`, and no path appears twice;
 - every index is in range;

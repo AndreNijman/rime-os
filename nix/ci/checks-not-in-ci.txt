@@ -38,3 +38,4 @@ desktops-together-install does not fit a hosted runner's disk: six release syste
 desktops-together-login does not fit a hosted runner's disk: one system with all three desktops (plain +5.8 GB, 16.3 GB of store paths)
 greeter-sessions-desktops does not fit a hosted runner's disk: one system with all three desktops (desktops-together-login's, 16.3 GB of store paths); greeter-sessions runs the same script on Rime's own sessions in CI
 kernel-panic        needs the Rime binary cache (TODO(handover) R2): it boots the Rime kernel and panics it
+mobile-kernel-gate  needs the Rime binary cache (TODO(handover) R2): it reads the built phone kernel
