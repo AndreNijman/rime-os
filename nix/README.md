@@ -23,6 +23,7 @@ nix/hosts/vm.nix             nixosConfigurations.rime-vm (QEMU; test user rime/r
 nix/mobile/                  nixosConfigurations.rime-mobile, the aarch64 phone edition (docs/nixos/mobile.md)
 nix/tests/default.nix        checks.x86_64-linux.<name>, one file per test
 nix/tests/vm-boot.nix        the full system test: rime-vm + Rime's kernel, greeter login, Shell, rimed, sshd, firewall
+nix/mobile/images/           the Pixel 7a's boot and root images: builder, checker, ramdisk (docs/mobile/images.md)
 nix/dev/                     the persistent development VM: apps.dev-vm, checks.dev-vm (docs/nixos/dev-vm.md)
 ```
 

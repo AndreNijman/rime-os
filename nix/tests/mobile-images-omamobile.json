@@ -1,0 +1,99 @@
+{
+  "boot": {
+    "avb": {
+      "descriptors": [
+        "hash",
+        "property",
+        "property"
+      ],
+      "flags": 0,
+      "key_sha1": "2597c218aae470a130f61162feaae70afd97f011",
+      "partition_size": 67108864,
+      "partitions": [
+        "boot"
+      ],
+      "props": {
+        "com.android.build.boot.os_version": "17",
+        "com.android.build.boot.security_patch": "2026-07-05"
+      },
+      "rollback_index": 1783209600
+    },
+    "cmdline": "",
+    "header": "boot v4",
+    "kernel": "lz4-legacy",
+    "os": null,
+    "ramdisk": null,
+    "signature_size": 0,
+    "trailing_bytes": 0
+  },
+  "dtbo": {
+    "avb": null,
+    "boards": [
+      "0x30306 0x10000"
+    ],
+    "header": "dtbo v0",
+    "page_size": 4096
+  },
+  "init_boot": {
+    "avb": {
+      "descriptors": [
+        "hash",
+        "property",
+        "property"
+      ],
+      "flags": 0,
+      "key_sha1": "2597c218aae470a130f61162feaae70afd97f011",
+      "partition_size": 8388608,
+      "partitions": [
+        "init_boot"
+      ],
+      "props": {
+        "com.android.build.init_boot.os_version": "17",
+        "com.android.build.init_boot.security_patch": "2026-07-05"
+      },
+      "rollback_index": 1783209600
+    },
+    "cmdline": "",
+    "header": "boot v4",
+    "kernel": null,
+    "os": {
+      "patch_level": "2026-07",
+      "version": "17.0.0"
+    },
+    "ramdisk": "cpio",
+    "signature_size": 0,
+    "trailing_bytes": 0
+  },
+  "vendor_boot": {
+    "avb": null,
+    "bootconfig_size": 0,
+    "cmdline": "console=tty0 earlycon=exynos4210,0x10A00000 clk_ignore_unused pd_ignore_unused printk.devkmsg=on bootconfig",
+    "device_trees": 0,
+    "header": "vendor_boot v4",
+    "page_size": 2048,
+    "ramdisks": [
+      {
+        "name": "",
+        "packing": "cpio",
+        "type": 1
+      }
+    ],
+    "trailing_bytes": 0
+  },
+  "vendor_kernel_boot": {
+    "avb": null,
+    "bootconfig_size": 0,
+    "cmdline": "",
+    "device_trees": 2,
+    "header": "vendor_boot v4",
+    "page_size": 2048,
+    "ramdisks": [
+      {
+        "name": "",
+        "packing": "lz4-legacy",
+        "type": 1
+      }
+    ],
+    "trailing_bytes": 0
+  }
+}
