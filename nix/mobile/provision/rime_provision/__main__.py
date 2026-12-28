@@ -27,6 +27,8 @@ def parser():
     p.add_argument("images", help="the image set's directory")
     p.add_argument("--stock", required=True, help="stock.json from the firmware command")
     p.add_argument("--backup", required=True, help="this phone's backup")
+    p.add_argument("--backup-is-current", action="store_true",
+                   help="stock Android has not started since the backup was taken or last passed verify --phone")
     p.add_argument("--serial", required=True, help="the phone's serial, as fastboot devices shows it")
     p.add_argument("--slot-b-bootloader", metavar="VERSION", help="the bootloader version you read from slot b")
     p.add_argument("--reinstall", action="store_true", help="slot b is in use and holds Rime")
@@ -52,7 +54,7 @@ def main(argv=None):
         else:
             flasher.flash(
                 args.images, args.stock, args.backup, args.serial, slot_b_bootloader=args.slot_b_bootloader,
-                reinstall=args.reinstall, keep_userdata=args.keep_userdata, write=args.write,
+                reinstall=args.reinstall, backup_is_current=args.backup_is_current, keep_userdata=args.keep_userdata, write=args.write,
             )
     except Refused as error:
         print(f"refused: {error}", file=sys.stderr)

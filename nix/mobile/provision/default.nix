@@ -12,6 +12,7 @@
   e2fsprogs,
   erofs-utils,
   openssh,
+  busybox,
 }:
 
 let
@@ -48,7 +49,8 @@ stdenvNoCC.mkDerivation {
 
   checkPhase = ''
     runHook preCheck
-    PYTHONPATH=$PWD python3 -m unittest discover -s tests -v
+    # busybox goes last, so its applets never stand in for the build's own tools: the suite calls it by name.
+    PATH=$PATH:${busybox}/bin PYTHONPATH=$PWD python3 -m unittest discover -s tests -v
     runHook postCheck
   '';
 

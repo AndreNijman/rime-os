@@ -121,13 +121,20 @@ def check_phone(variables, stock, image_set, serial, slot_b_bootloader, reinstal
 
 
 def flash(images_dir, stock_file, backup_dir, serial, *, slot_b_bootloader=None, reinstall=False,
-          keep_userdata=False, write=False, ask=input):
+          backup_is_current=False, keep_userdata=False, write=False, ask=input):
     phone = Fastboot(serial, write)
     stock = firmware.load_stock(stock_file)
     image_set = images.load_set(images_dir, stock["rollback_index"])
     saved = backup.verify(backup_dir)
     if saved["serial"] != serial:
         raise Refused(f"the backup is of phone {saved['serial']}, not {serial}")
+    if not backup_is_current:
+        # Fastboot can't read these partitions back, so only the owner can say this.
+        raise Refused(
+            f"the backup is from {saved['taken']}, and stock Android rewrites efs, persist and modem_userdata whenever "
+            "it starts. Pass --backup-is-current only if stock has not started since the backup was taken or last "
+            "passed verify --phone; otherwise take a new one"
+        )
     phone.check_connected()
     check_phone(phone.variables(), stock, image_set, serial, slot_b_bootloader, reinstall)
 

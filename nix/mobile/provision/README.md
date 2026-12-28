@@ -1,14 +1,15 @@
 # rime-mobile-provision
 
-Prepares a Pixel 7a (`lynx`) for Rime Mobile from the owner's computer. No command has been run against a real phone or
-a real Google factory image yet: the tests use made-up images, a made-up partition tree and a stand-in `fastboot`.
+Prepares a Pixel 7a (`lynx`) for Rime Mobile from the owner's computer. No command has been run against a real phone:
+the tests use made-up images, a made-up partition tree and a stand-in `fastboot`. `firmware` has run on one real factory
+image, CP4A.261205.008.B2 (2026-12-28).
 
 ```
 nix run .#rime-mobile-provision -- firmware lynx-…-factory-1a2b3c4d.zip ~/rime-7a/firmware
 nix run .#rime-mobile-provision -- backup root@ADDRESS ~/rime-7a/backup
 nix run .#rime-mobile-provision -- verify ~/rime-7a/backup [--phone root@ADDRESS]
 nix run .#rime-mobile-provision -- flash IMAGES --stock ~/rime-7a/firmware/stock.json --backup ~/rime-7a/backup \
-    --serial SERIAL --slot-b-bootloader VERSION [--keep-userdata] [--reinstall] [--write]
+    --serial SERIAL --slot-b-bootloader VERSION --backup-is-current [--keep-userdata] [--reinstall] [--write]
 ```
 
 `firmware` and `backup` only create new directories. They refuse one that exists or is inside a git work tree.
@@ -30,7 +31,9 @@ checks, and refuse when an answer is missing:
   is hashed again just before it is sent.
 - No image's AVB rollback index is above stock's. A higher one could make the bootloader refuse stock Android for good.
   Stock's values come from `stock.json`, which counts only if the phone's bootloader version is that factory image's.
-- The backup is of this phone, is complete, and matches its checksums.
+- The backup is of this phone, is complete, and matches its checksums. Fastboot can't show whether it is still current,
+  so the owner says so with `--backup-is-current`: stock Android has not started since it was taken or last passed
+  `verify --phone`.
 - Exactly one phone is in fastboot mode. It has the given serial, is a `lynx`, is unlocked, and is not in fastbootd.
 - Both slots have the same bootloader version. The phone reports only the current slot's, so the owner reads slot b's
   and gives it with `--slot-b-bootloader`.
@@ -43,7 +46,13 @@ A failed write stops the run before the slot switch. The tool never restarts the
 
 `backup` needs Linux running on the phone, reachable over SSH as root, with every partition except the six above set
 read-only (`blockdev --setro`). Stock Android can't be used: it gives no root shell and keeps `efs` and `persist`
-mounted for writing. The first backup is therefore taken from the OmaMobile control boot, before Rime is written.
+mounted for writing.
+
+Take it from OmaMobile's RAM rescue: a local OmaMobile build with `INITRAMFS_ROOT_MODE=ram-rescue`, of which only slot
+b's five boot images are flashed. It sets the protected partitions read-only and serves SSH from memory at
+`root@172.16.42.1`. A full OmaMobile install is too late for the first backup, because it erases `userdata` and its
+boot-success service writes `devinfo`. The rescue has only busybox's tools, so the suite also runs every backup test
+with nothing else on the phone's side.
 
 It copies every partition that has a GPT name except the six above and `super`, not just the known radio ones, because a
 missed calibration partition can't be downloaded again. It refuses if any is writable, mounted or in use, or if one of

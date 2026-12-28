@@ -1,6 +1,6 @@
 """Runs the real tools against made-up images, a made-up phone file tree and a stand-in fastboot.
 
-Needs mke2fs, debugfs, mkfs.erofs, fsck.erofs, img2simg, simg2img and ssh: a missing one fails the run, never skips it.
+Needs mke2fs, debugfs, mkfs.erofs, fsck.erofs, img2simg, simg2img, busybox and ssh: a missing one fails the run, never skips it.
 """
 
 import contextlib
@@ -132,7 +132,7 @@ class FlashCase(Case):
         return manifest
 
     def flash(self, **options):
-        options = {"slot_b_bootloader": BOOTLOADER, "ask": lambda _prompt: SERIAL, **options}
+        options = {"slot_b_bootloader": BOOTLOADER, "backup_is_current": True, "ask": lambda _prompt: SERIAL, **options}
         os.environ["FAKE_VARS"] = json.dumps(self.vars)
         return flasher.flash(self.set, self.stock, self.backup, SERIAL, **options)
 
@@ -194,7 +194,8 @@ class Flashing(FlashCase):
     def test_command_line_default_is_a_dry_run(self):
         os.environ["FAKE_VARS"] = json.dumps(self.vars)
         status, _ = quiet(main, ["flash", str(self.set), "--stock", str(self.stock), "--backup", str(self.backup),
-                                 "--serial", SERIAL, "--slot-b-bootloader", BOOTLOADER])
+                                 "--serial", SERIAL, "--slot-b-bootloader", BOOTLOADER,
+                                 "--backup-is-current"])
         self.assertEqual((status, self.writes()), (0, []))
 
     def test_write_sends_exactly_the_plan(self):
@@ -257,6 +258,10 @@ class PhoneState(FlashCase):
     def test_slot_b_bootloader(self):
         self.refused_flash("--slot-b-bootloader", slot_b_bootloader=None)
         self.refused_flash("they must match", slot_b_bootloader="lynx-16.0-1")
+
+    def test_owner_must_say_the_backup_is_current(self):
+        self.refused_flash("--backup-is-current", backup_is_current=False)
+        self.refused_flash("--backup-is-current", backup_is_current=False, keep_userdata=True)
 
     def test_reinstall_from_slot_b(self):
         self.vars["current-slot"] = "b"
@@ -343,12 +348,11 @@ class LocalPhone(backup.Phone):
 
     def __init__(self, root):
         super().__init__("unused", root=str(root), kind="file")
-        self.scripts = []
         self.after = None
+        self.shell = ["sh", "-c"]
 
     def command(self, script):
-        self.scripts.append(script)
-        return ["sh", "-c", script]
+        return [*self.shell, script]
 
     def run(self, script):
         data = super().run(script)
@@ -506,6 +510,19 @@ class Backup(Case):
         command = phone.command("true")
         phone._control.cleanup()
         self.assertEqual((command[0], command[-3:]), ("ssh", ["--", "-oProxyCommand=x", "true"]))
+
+
+class BusyboxBackup(Backup):
+    """The same suite with nothing but busybox on the phone's side, as in the RAM rescue the README describes."""
+
+    def setUp(self):
+        super().setUp()
+        busybox = shutil.which("busybox")
+        self.assertIsNotNone(busybox, "busybox is not on PATH")
+        applets = self.tmp / "applets"
+        applets.mkdir()
+        subprocess.run([busybox, "--install", "-s", str(applets)], check=True)
+        self.phone.shell = [shutil.which("env"), "-i", f"PATH={applets}", busybox, "sh", "-c"]
 
 
 class Firmware(Case):
