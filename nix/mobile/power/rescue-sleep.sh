@@ -11,6 +11,7 @@ sys=$root/sys
 alarm=$sys/class/rtc/rtc0/wakealarm
 tries=$sys/module/gs201_sleep/parameters/deep_tries
 answer=$root/run/awake
+stopped=$root/run/display-stopped
 
 say() { echo "rescue-sleep: $*" > "$root/dev/kmsg"; }
 die() { echo "rescue-sleep: $*" >&2; exit 1; }
@@ -29,6 +30,7 @@ case $seconds in '' | *[!0-9]* | 0*) die "seconds must be a whole number" ;; esa
 
 if [ "$3" != detached ]; then
   # Everything that can be refused is refused here, while there is still somebody to tell.
+  grep -q 'google,gs201-lynx' "$root/proc/device-tree/compatible" || die "not a Pixel 7a"
   if grep -q '^/dev/' "$root/proc/mounts"; then die "a disk is mounted, not sleeping"; fi
   if [ "$mode" = deep ]; then
     [ -w "$tries" ] || die "this kernel has no firmware sleep driver"
@@ -46,6 +48,14 @@ echo 0 > "$alarm"
 echo "+$seconds" > "$alarm"
 [ -n "$(cat "$alarm")" ] || { say "the clock shows no alarm, not sleeping"; exit 1; }
 if [ "$mode" = deep ]; then echo 1 > "$tries"; fi
+
+# The display controller still sends the bootloader's picture to the panel and reads memory for it. Mask its trigger, as
+# the bootloader leaves it (TRIG_CON 0x3070); the panel holds its last picture. Once in a start, before
+# the first sleep: a firmware sleep may cut the block's power, and touching it after that hangs the chip.
+if [ ! -e "$stopped" ]; then
+  devmem 0x1c240030 32 0x3070 || { say "couldn't stop the display, not sleeping"; exit 1; }
+  echo > "$stopped"
+fi
 
 say "before $mode: $(counters)"
 if echo mem > "$sys/power/state"; then result=woke; else result=refused; fi

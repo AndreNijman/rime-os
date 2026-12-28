@@ -34,6 +34,16 @@ Off until the 7a has proven them:
 A program that must run with the screen off (a call, music, navigation, a download) holds a block inhibitor for
 `idle`, as `systemd-inhibit --what=idle` does.
 
+## Charging
+
+`nix/mobile/power/charging.nix` tells the charger's driver to stay on, at 500 mA and only between 0 and 55 °C. Without
+that, the driver turns charging off when it loads and the phone drains on the cable. 500 mA is what an
+ordinary USB 2 port can give, so charging is slow while the screen is on. The driver takes at most 900 mA this way.
+
+The chip also cuts the USB data lines when the cable leaves. `rime-usb-data` connects them again when power returns, so
+that SSH over the cable survives a replug. Only the step from no power to power starts it: with the screen on, the phone
+takes all 500 mA, and the charger's driver then sends several events a second.
+
 ## Measuring
 
 `rime-power snapshot` prints the gauge and the sleep counters. `rime-power measure awake|s2idle|deep [minutes]` prints
@@ -57,13 +67,17 @@ below uses one, so answer the script after each sleep, and set the slot active a
    a file system. Check `grep '^/dev/' /proc/mounts` prints nothing.
 2. Write `nix/mobile/power/rescue-sleep.sh` to `/run/rescue-sleep.sh`, and run `sh /run/rescue-sleep.sh s2idle 60`.
    The phone must wake after a minute. This proves the clock's alarm, which every later step relies on. Answer with
-   `echo > /run/awake`.
+   `echo > /run/awake`. The script stops the display controller first, so the screen holds its last picture from here
+   on. That is expected, and lasts until the next start.
 3. Run `sh /run/rescue-sleep.sh deep 60`. Three outcomes:
    - The shell comes back, or the phone restarts by itself about three minutes after the start: it woke. Read
      `dmesg | grep sleep` where there is a shell.
    - `refused` in the log: the kernel turned it down before anything stopped. The line before it says why.
    - Nothing for five minutes: it didn't wake, or it woke and the restart hung. Hold Power. Keep what
      `/sys/fs/pstore` has after the restart, which can tell the two apart.
+   If it never wakes, add `initcall_blacklist=max77759_i2c_driver_init,max77759_nvmem_driver_init` to the kernel
+   command line and try once more. That leaves out the charging chip's driver, the one part that starts by itself in
+   rescue and isn't needed there.
 4. Read the counters. `sleeps` must have gone up by one; `turned_down` going up means that the firmware found a wake
    source pending and never slept. `mif_downs` going up means that the memory went to self-refresh. Without that
    the current stays high, and `mif_request` says which part of the chip still asks for it.
