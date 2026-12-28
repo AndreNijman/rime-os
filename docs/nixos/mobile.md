@@ -36,7 +36,14 @@ links at `~/.config/gtk-4.0/gtk.css` and `gtk-3.0/gtk.css`, made at login where 
 - **Passwords that apps save**, such as Mail's, go in the user's GNOME keyring. The PIN at the lock screen opens it
   (`nix/mobile/login.nix`), and a new PIN set with `passwd` becomes the keyring's too.
 
-Waydroid is not installed.
+## Claude Code
+
+`claude` in the terminal is Anthropic's own ARM build, from nixpkgs (`nix/mobile/claude-code.nix`). Type `claude` and
+follow the sign-in: the browser opens at Claude's page. Nothing about an account is in the image. Its self-update is
+off, because the program is part of the system; a new version comes with a system update.
+
+A published release cannot carry it (`nix/redistributable.nix`): Anthropic's licence has not been checked for
+redistribution. `rime.claudeCode.enable = false` leaves it out.
 
 ## The contract with a boot image
 
@@ -72,6 +79,7 @@ release, nor a PC a phone's.
 | `mobile-apps` | Every app opens under labwc at 1080x2400, scale 2.5, and its window fits the 432x888 between the shell's bars and the 432x654 above the keyboard. Files open in the app meant for them. A window that is too wide must be refused. The run's `mobile-apps` artifact holds a picture of each |
 | `mobile-boot` | The system boots on an emulated Cortex-A76 (ARMv8.2, as the Tensor G2's cores are). `rimed` answers root and a user, the helper daemons, `rime-buds`, NetworkManager, sshd (keys only) and the firewall run, the phone's shell comes up locked and PAM takes the right PIN only, the PIN opens the keyring and a wrong one does not, the map server starts on a request and leaves when idle, text is in Rime's fonts, and no unit failed |
 | `mobile-bt-address` | The Bluetooth controller gets the bootloader's address, or a random one made once, and the same one at every later start. It is readable by root only and not in the log |
+| `mobile-claude-code` | `claude` starts in a terminal of the phone's size, Shift+Tab changes its mode, and the programs it calls are there. No sign-in |
 | `mobile-closure` | No PC-only package is in the closure. `init` is the stage 2 script. Seven altered lists must each be refused |
 | `mobile-earbuds` | PipeWire has the LDAC, AAC and SBC plugins, and a copy without LDAC is refused. WirePlumber opens the music and the call profile together and switches to the call one for a recording. `rime-buds` and `mpris-proxy` start with the session ([earbuds.md](earbuds.md)) |
 | `mobile-image-boot` | The phone's own kernel, ramdisk and root image start Rime in the emulator (docs/mobile/images.md) |
