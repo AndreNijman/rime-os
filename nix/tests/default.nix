@@ -56,6 +56,8 @@
 // import ./mobile-first-start.nix { inherit pkgs self; }
 # mobile-update (updating a phone over ssh, and undoing it)
 // import ./mobile-update.nix { inherit pkgs self; }
+# mobile-control, mobile-control-refuses (rime-phone, which drives a phone from the computer)
+// import ./mobile-control.nix { inherit pkgs self; }
 # boot-hook-unit, boot-hook-vm
 // import ./boot.nix { inherit pkgs self; }
 # catalogue, catalogue-data
