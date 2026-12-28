@@ -12,7 +12,9 @@ nix run path:.#rime-phone -- check
 
 It logs in over ssh on the cable and sends its other half (`nix/mobile/control/agent.py`) along each time. **No phone
 image contains any of it**, so nothing here changes what a normal Rime phone allows. The computer needs an address in
-`172.16.42.0/24` on the phone's network interface (`docs/mobile/images.md`). `--host`, `--user` and `--identity`, or
+`172.16.42.0/24` on the phone's network interface, and that interface is new after every restart of the phone. So
+`rime-phone` looks before each login, and gives it `172.16.42.2` with `sudo -n` when it has none, taking that one
+interface away from NetworkManager until the cable is next unplugged. `--host`, `--user` and `--identity`, or
 `RIME_PHONE_HOST`, `RIME_PHONE_USER` and `RIME_PHONE_IDENTITY`, say which phone, account and key.
 
 ## What needs root, and how it gets it

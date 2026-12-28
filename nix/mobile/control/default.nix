@@ -11,7 +11,7 @@ pkgs.stdenvNoCC.mkDerivation {
     install -Dm644 ${./agent.py} $out/lib/rime-phone/agent.py
     makeWrapper ${pkgs.python3.interpreter} $out/bin/rime-phone \
       --add-flags "$out/lib/rime-phone/rime_phone.py" \
-      --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.openssh pkgs.android-tools ]}
+      --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.openssh pkgs.android-tools pkgs.iproute2 ]}
   '';
   meta.mainProgram = "rime-phone";
 }

@@ -68,6 +68,41 @@ def under_phone(pattern):
     return [hit for path, ids in usb_devices() if ids == RIME_USB for hit in glob.glob(path + pattern)]
 
 
+def ensure_address(host):
+    """This computer's own address on the cable. Its network interface is new after every restart of the phone and has
+    none, so each login looks first. Says what is wrong, or None."""
+    try:
+        phone = ipaddress.ip_address(host)
+    except ValueError:
+        return None  # a name, so not the cable's fixed address
+    interfaces = [os.path.basename(path) for path in under_phone("/*/net/*")]
+    if phone.version != 4 or len(interfaces) != 1:
+        return None
+    interface, network = interfaces[0], ipaddress.ip_network(f"{host}/24", strict=False)
+    asked = subprocess.run(["ip", "-j", "-4", "addr", "show", "dev", interface], capture_output=True, text=True, check=False, timeout=10)
+    if asked.returncode:
+        return f"{interface} went away"
+    shown = [a for link in json.loads(asked.stdout or "[]") for a in link.get("addr_info", [])]
+    if any(ipaddress.ip_address(a["local"]) in network for a in shown if "local" in a):
+        return None
+    mine = next(a for a in network.hosts() if a.packed[-1] >= 2 and a != phone)
+    root = [] if os.geteuid() == 0 else ["sudo", "-n"]
+    # NetworkManager would ask the phone for an address, get none, and take ours away again.
+    for command, needed in ((["nmcli", "device", "set", interface, "managed", "no"], False),
+                            (["ip", "link", "set", interface, "up"], True),
+                            (["ip", "addr", "replace", f"{mine}/24", "dev", interface], True)):
+        try:
+            # In full, as sudo may look somewhere else.
+            done = subprocess.run([*root, shutil.which(command[0]) or command[0], *command[1:]], stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, timeout=15)
+            error = done.stderr.strip() if done.returncode else ""
+        except (OSError, subprocess.TimeoutExpired) as failure:
+            error = str(failure)
+        if error and needed:
+            return f"this computer has no address on the cable, and `{' '.join(command)}` failed: {error}"
+    say(f"gave {interface} the address {mine}")
+    return None
+
+
 class Link:
     """One ssh login with the agent at the other end."""
 
@@ -139,7 +174,8 @@ def ssh(options, user):
 
 def connect(options, root=False):
     """As root where that is set up, or as the phone's user."""
-    why = []
+    problem = ensure_address(options.host)
+    why = [problem] if problem else []
     for user in ("root", options.user) if not options.as_user or root else (options.user,):
         try:
             link = Link(options, user)
@@ -148,7 +184,7 @@ def connect(options, root=False):
             continue
         if root and user != "root":
             link.close()
-            raise Failed("this needs root on the phone. Run `rime-phone pair` once. " + why[0])
+            raise Failed("this needs root on the phone. Run `rime-phone pair` once. " + "; ".join(why))
         return link
     raise Failed(f"no login on {options.host} ({'; '.join(why)}). The cable shows: {cable()}")
 
@@ -304,6 +340,7 @@ def cmd_unpair(options):
 
 def change_root_keys(options, then):
     # The file is replaced in one step, and a key somebody else put there stays.
+    ensure_address(options.host)
     script = ("set -e; umask 077; mkdir -p /root/.ssh; f=/root/.ssh/authorized_keys; touch $f; "
               f"{{ grep -v ' {KEY_COMMENT}$' $f || test $? = 1; }} > $f.new; mv $f.new $f; {then}")
     try:

@@ -1,6 +1,7 @@
 """rime_phone.py's fastboot half, with a stand-in fastboot that writes down what it is asked."""
 import hashlib
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -92,3 +93,46 @@ assert agent["kept_crashes"](str(kept.parent)) == []
 (kept / "dmesg-ramoops-0").write_text("Oops#1 Part1\n")
 assert len(agent["kept_crashes"](str(kept.parent))) == 2
 print("the check's judgements: right")
+
+# A phone that restarted: its network interface on this computer is new and has no address.
+gadget = work / "cable/bus/usb/devices/3-1"
+(gadget / "3-1:1.0/net/usb7").mkdir(parents=True)
+(gadget / "idVendor").write_text("1d6b\n")
+(gadget / "idProduct").write_text("0104\n")
+rime_phone.SYS = str(work / "cable")
+state = work / "address"
+for name in ("ip", "nmcli", "sudo"):
+    (work / "bin" / name).write_text(f"""#!{sys.executable}
+import os, sys
+words = [os.path.basename(sys.argv[0]), *sys.argv[1:]]
+while words[0] == "sudo":
+    words = words[2:] if words[1] == "-n" else sys.exit("a password")
+words[0] = os.path.basename(words[0])
+if words[1] == "-j":
+    print(open({str(state)!r}).read())
+    sys.exit()
+open({str(work / 'log')!r}, "a").write(" ".join(words) + "\\n")
+if words[1:3] == ["addr", "replace"]:
+    open({str(state)!r}, "w").write('[{{"addr_info": [{{"local": "172.16.42.2"}}]}}]')
+sys.exit(os.environ.get("REFUSE") == words[1] and "not allowed")
+""")
+    (work / "bin" / name).chmod(0o755)
+os.environ["PATH"] = str(work / "bin")
+log = work / "log"
+want = ["nmcli device set usb7 managed no", "ip link set usb7 up", "ip addr replace 172.16.42.2/24 dev usb7"]
+for start in range(2):  # twice, as after two restarts
+    state.write_text('[{"addr_info": []}]')
+    log.write_text("")
+    assert rime_phone.ensure_address("172.16.42.1") is None
+    assert log.read_text().splitlines() == want, log.read_text()
+    assert rime_phone.ensure_address("172.16.42.1") is None
+    assert log.read_text().splitlines() == want, "it did it again with the address there"
+state.write_text('[{"addr_info": []}]')
+os.environ["REFUSE"] = "link"
+assert "no address on the cable" in rime_phone.ensure_address("172.16.42.1")
+log.write_text("")
+assert rime_phone.ensure_address("10.0.0.5") and rime_phone.ensure_address("phone.lan") is None
+rime_phone.SYS = str(work / "sys")
+log.write_text("")
+assert rime_phone.ensure_address("172.16.42.1") is None and not log.read_text(), "it touched a network with no Rime phone"
+print("the cable's address: put back after each restart, and nothing else touched")
