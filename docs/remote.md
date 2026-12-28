@@ -205,6 +205,15 @@ pairing, the same origin `claude-remote-control`, and the same limits below.
 It is paired by pasting the line `rime remote pair --text` prints. It lists agents and starts
 them, answers approvals, and has the terminal and the touchpad.
 
+That makes it a phone of this computer. It can also be one of your
+[other Rime computers](#rime-remote-computers-your-other-rime-computers), which
+is what earbuds, copies and files go between: run
+`rime remote computers add --show-code` here and type the six digits into the
+app, on the same network. The app hands them to the phone's own `rime-remoted`,
+which pairs exactly as `rime remote computers add` does and keeps that pairing
+itself. Removing the computer from the app does not undo it;
+`rime remote computers remove` does.
+
 Its keys are kept differently, and that matters. The Android app's keys can only
 be used through the phone's security hardware, after a fingerprint or PIN.
 Linux cannot reach that hardware on these phones, so here a **passcode** of at

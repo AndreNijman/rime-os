@@ -86,8 +86,8 @@ fn one_line(socket: &Path, line: &Value) -> Value {
 }
 
 impl Desk {
-    fn start() -> Desk {
-        let root = std::env::temp_dir().join(format!("rime-computers-live-{}", std::process::id()));
+    fn start(name: &str) -> Desk {
+        let root = std::env::temp_dir().join(format!("rime-computers-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         for d in ["run/rime-remote", "state", "input", "home"] {
             std::fs::create_dir_all(root.join(d)).expect("mkdir");
@@ -166,7 +166,8 @@ impl Desk {
             return None;
         }
         let mut o = PairingOffer::decode(r["qr"].as_str().expect("qr")).expect("offer");
-        o.lan = vec![format!("127.0.0.1:{}", self.port)];
+        // Nothing listens on the first, as when a computer has moved.
+        o.lan = vec!["127.0.0.1:1".into(), format!("127.0.0.1:{}", self.port)];
         o.relay = None;
         Some(o.encode())
     }
@@ -191,10 +192,15 @@ impl Phone {
     /// The app's other half, with the data directory `root/phone`.
     fn start(root: &Path) -> Phone {
         std::fs::create_dir_all(root.join("phone-run")).expect("mkdir");
+        Phone::beside(root, &root.join("phone-run"))
+    }
+
+    /// The same, with the runtime directory `run`.
+    fn beside(root: &Path, run: &Path) -> Phone {
         let mut child = Command::new(env!("CARGO_BIN_EXE_rime-computers-link"))
             .args(["--name", "test phone"])
             .env("XDG_DATA_HOME", root.join("phone"))
-            .env("XDG_RUNTIME_DIR", root.join("phone-run"))
+            .env("XDG_RUNTIME_DIR", run)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -245,7 +251,7 @@ impl Phone {
 
 #[test]
 fn a_phone_pairs_answers_types_and_points_and_is_cut_off_by_revoke() {
-    let desk = Desk::start();
+    let desk = Desk::start("live");
     let Some(code) = desk.code() else { return };
     let agentd = desk.root.join("run/rime-agentd/control.sock");
     let run = |program: &str| {
@@ -336,6 +342,51 @@ fn a_phone_pairs_answers_types_and_points_and_is_cut_off_by_revoke() {
     let r = desk.remoted(json!({"cmd": "revoke", "device": device["id"]}));
     assert_ne!(r["reply"], "error", "{r}");
     p.until("being cut off", |v| v["ev"] == "state" && v["computers"][0]["phase"] == "refused");
+}
+
+/// The six digits, typed into the app, pair the phone's own `rime-remoted`
+/// with the computer's: what earbuds, copies and files go over.
+#[test]
+fn six_digits_make_the_phone_one_of_the_computers() {
+    let desk = Desk::start("desk");
+    let Some(code) = desk.code() else { return };
+    let own = Desk::start("own");
+    let mut p = Phone::beside(&own.root, &own.root.join("run"));
+    p.until("the first state", |v| v["ev"] == "state" && v["vault"] == "none");
+    assert_eq!(p.ask(json!({"do": "create", "passcode": "correct horse"}))["ok"], true);
+    let r = p.ask(json!({"do": "pair", "code": code}));
+    assert_eq!(r["ok"], true, "{r}");
+    let id = r["computer"].clone();
+    p.tell(json!({"do": "look_here"}));
+    p.until("that it is not one yet", |v| v["ev"] == "state" && v["computers"][0]["joined"] == false);
+
+    // The computer shows a code for as long as this connection is open.
+    let show = |desk: &Desk| {
+        let mut s = UnixStream::connect(desk.root.join("run/rime-remoted/control.sock")).expect("connect");
+        s.set_read_timeout(Some(WAIT)).expect("timeout");
+        writeln!(s, "{}", json!({"cmd": "computer_show"})).expect("write");
+        let mut lines = BufReader::new(s);
+        let mut l = String::new();
+        lines.read_line(&mut l).expect("read");
+        let v: Value = serde_json::from_str(&l).expect("json");
+        (v["code"].as_str().unwrap_or_else(|| panic!("{v}")).to_string(), lines)
+    };
+    let (right, screen) = show(&desk);
+    let wrong = if right == "000000" { "111111" } else { "000000" };
+    let r = p.ask(json!({"do": "join", "computer": id, "code": wrong}));
+    assert!(r["ok"] == false && r["message"].as_str().expect("message").contains("used up"), "{r}");
+    let r = p.ask(json!({"do": "join", "computer": id, "code": right}));
+    assert_eq!(r["ok"], false, "a code worked after a wrong one was typed: {r}");
+    drop(screen);
+
+    let (right, _screen) = show(&desk);
+    let r = p.ask(json!({"do": "join", "computer": id, "code": right}));
+    assert_eq!(r["ok"], true, "{r}");
+    p.until("that it is one", |v| v["ev"] == "state" && v["computers"][0]["joined"] == true);
+    for d in [&desk, &own] {
+        let r = d.remoted(json!({"cmd": "computers"}));
+        assert_eq!(r["computers"].as_array().map(Vec::len), Some(1), "{r}");
+    }
 }
 
 /// No other program of this user can look into the one that holds the keys.
