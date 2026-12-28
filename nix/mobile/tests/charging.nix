@@ -12,8 +12,12 @@ pkgs.runCommand "rime-mobile-charging" { } ''
     'blacklist gpio_max77759'; do
     grep -RqxF "$line" ${toplevel}/etc/modprobe.d/ || { echo "missing: $line"; exit 1; }
   done
-  grep -Rq 'max77759-charger.*rime-usb-data.service' ${toplevel}/etc/udev/rules.d/
+  # Only from no power to power: the charger's driver sends events all the time while the phone is at the port's limit.
+  grep -Rq 'max77759-charger", IMPORT{db}="RIME_CABLE_WAS"' ${toplevel}/etc/udev/rules.d/
+  grep -Rq 'max77759-charger".*ENV{RIME_CABLE_WAS}!="1".*rime-usb-data.service' ${toplevel}/etc/udev/rules.d/
   test -e ${toplevel}/etc/systemd/system/rime-usb-data.service
+  # And after a sleep, which may have hidden a replug.
+  grep -qF 'systemctl --no-block start rime-usb-data.service' "$(sed -n 's/^ExecStop=//p' ${toplevel}/etc/systemd/system/sleep-actions.service)"
   SCRIPT=${../power/usb-data.sh} bash ${./usb-data.sh}
   touch $out
 ''

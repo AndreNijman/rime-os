@@ -20,6 +20,7 @@ in
   mobile-settled = import ./settled.nix { inherit pkgs self; };
   mobile-power-rescue = import ./power-rescue.nix { inherit pkgs; };
   mobile-power-sleep = import ./power-sleep.nix { inherit pkgs; };
+  mobile-charging = import ./charging.nix { inherit pkgs self; };
   mobile-power-tool = import ./power-tool.nix { inherit pkgs; };
   mobile-start-guards = import ./start-guards.nix { inherit pkgs; };
   mobile-whatsapp = import ./whatsapp.nix { inherit pkgs self; };

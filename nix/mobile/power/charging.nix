@@ -23,17 +23,22 @@ in
   boot.blacklistedKernelModules = [ "tcpci_maxim" "gpio_max77759" ];
 
   # The chip cuts the USB data lines when the cable leaves, and without its Type-C driver nothing connects them again.
-  # The charger's driver sends an event when power comes or goes, so nothing has to poll.
+  # The charger's driver sends an event when power comes, so nothing has to poll. It also sends several a second while the
+  # phone takes all that the port gives, so only the step from no power to power counts: udev keeps the last state.
   services.udev.extraRules = ''
-    SUBSYSTEM=="power_supply", KERNEL=="max77759-charger", ATTR{online}=="1", RUN+="${pkgs.systemd}/bin/systemctl --no-block start rime-usb-data.service"
+    SUBSYSTEM=="power_supply", KERNEL=="max77759-charger", IMPORT{db}="RIME_CABLE_WAS"
+    SUBSYSTEM=="power_supply", KERNEL=="max77759-charger", ENV{POWER_SUPPLY_ONLINE}=="1", ENV{RIME_CABLE_WAS}!="1", RUN+="${pkgs.systemd}/bin/systemctl --no-block start rime-usb-data.service"
+    SUBSYSTEM=="power_supply", KERNEL=="max77759-charger", ENV{POWER_SUPPLY_ONLINE}=="?*", ENV{RIME_CABLE_WAS}="$env{POWER_SUPPLY_ONLINE}"
   '';
+  # A cable that left and came back during sleep looks like no change at all.
+  powerManagement.resumeCommands = "${pkgs.systemd}/bin/systemctl --no-block start rime-usb-data.service";
   systemd.services.rime-usb-data = {
     description = "Connect the USB data lines";
     serviceConfig = {
       Type = "oneshot";
       ExecStart = lib.getExe usb-data;
     };
-    # Several events come with one plug.
+    # A limit would miss a replug. Each start lasts half a minute, so they can't pile up.
     startLimitIntervalSec = 0;
   };
 }
