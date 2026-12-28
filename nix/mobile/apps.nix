@@ -8,6 +8,8 @@ let
   cfg = config.rime.mobile;
   firefoxPolicies = (lib.importJSON ../../files/system/firefox/policies.json).policies;
   app = package: desktop: { inherit package desktop; };
+  # GNOME's dialogs close on Escape and ignore Alt+Left; their pages answer both.
+  gnome = package: desktop: app package desktop // { backKey = "Escape"; };
 
   # nixpkgs leaves its programs unwrapped, so the file picker aborts for want of its GSettings schema. It must not ask
   # the portal for its own settings either: the portal is waiting for it to start, and both sit out a 25 s timeout.
@@ -23,32 +25,47 @@ in
       options = {
         package = lib.mkOption { type = lib.types.package; description = "The package."; };
         desktop = lib.mkOption { type = lib.types.str; description = "Its launcher's name, without .desktop."; };
+        backKey = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          description = "What Rime Shell's back swipe sends it, for an app that wants something other than Alt+Left.";
+        };
       };
     });
   };
 
   config = {
     rime.mobile.apps = {
-      phone = app pkgs.calls "org.gnome.Calls";
-      messages = app pkgs.chatty "sm.puri.Chatty";
+      phone = gnome pkgs.calls "org.gnome.Calls";
+      messages = gnome pkgs.chatty "sm.puri.Chatty";
       browser = app config.programs.firefox.finalPackage "firefox";
-      camera = app pkgs.snapshot "org.gnome.Snapshot";
+      camera = gnome pkgs.snapshot "org.gnome.Snapshot";
       photos = app pkgs.kdePackages.koko "org.kde.koko";
-      clock = app pkgs.gnome-clocks "org.gnome.clocks";
-      calendar = app pkgs.gnome-calendar "org.gnome.Calendar";
-      contacts = app pkgs.rime.mobile-contacts "org.gnome.Contacts";
+      clock = gnome pkgs.gnome-clocks "org.gnome.clocks";
+      calendar = gnome pkgs.gnome-calendar "org.gnome.Calendar";
+      contacts = gnome pkgs.rime.mobile-contacts "org.gnome.Contacts";
       mail = app pkgs.geary "org.gnome.Geary";
-      music = app pkgs.gapless "com.github.neithern.g4music";
-      videos = app pkgs.showtime "org.gnome.Showtime";
+      music = gnome pkgs.gapless "com.github.neithern.g4music";
+      videos = gnome pkgs.showtime "org.gnome.Showtime";
+      # Escape closes its dialogs too, but only Alt+Left goes up out of a folder.
       files = app pkgs.nautilus "org.gnome.Nautilus";
-      notes = app pkgs.folio "com.toolstack.Folio";
-      documents = app pkgs.papers "org.gnome.Papers";
+      notes = gnome pkgs.folio "com.toolstack.Folio";
+      documents = gnome pkgs.papers "org.gnome.Papers";
+      # A program in the terminal needs Escape for itself.
       terminal = app pkgs.gnome-console "org.gnome.Console";
-      passwords = app pkgs.gnome-secrets "org.gnome.World.Secrets";
-      weather = app pkgs.gnome-weather "org.gnome.Weather";
-      calculator = app pkgs.gnome-calculator "org.gnome.Calculator";
+      passwords = gnome pkgs.gnome-secrets "org.gnome.World.Secrets";
+      weather = gnome pkgs.gnome-weather "org.gnome.Weather";
+      calculator = gnome pkgs.gnome-calculator "org.gnome.Calculator";
       recorder = app pkgs.kdePackages.krecorder "org.kde.krecorder";
     };
+
+    # Rime Shell merges every file here: window's app id to key. The launcher's name is that id for each app with a
+    # backKey; nix/mobile/tests/apps.py checks it. "GTK Application" is the file picker, which sets no id of its own,
+    # and xdg-desktop-portal-gtk asks the permission questions, such as Camera's: Escape closes one without granting it.
+    environment.etc."xdg/rime-shell/mobile-back.d/10-rime-apps.json".text = builtins.toJSON (
+      { "GTK Application" = "Escape"; "xdg-desktop-portal-gtk" = "Escape"; }
+      // lib.mapAttrs' (_: a: lib.nameValuePair a.desktop a.backKey) (lib.filterAttrs (_: a: a.backKey != null) cfg.apps)
+    );
 
     environment.systemPackages = lib.mapAttrsToList (_: a: a.package) cfg.apps ++ [
       pkgs.adwaita-icon-theme

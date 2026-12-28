@@ -32,7 +32,7 @@ let
       --ro-bind ${pkgs.mesa} /run/opengl-driver \
       --ro-bind ${config.system.path} /run/current-system/sw \
       --ro-bind ${pkgs.gnome-keyring}/bin /run/wrappers/bin \
-      --setenv PATH ${lib.makeBinPath (with pkgs; [ labwc grim wlr-randr zenity dbus glib.bin coreutils bash ])} \
+      --setenv PATH ${lib.makeBinPath (with pkgs; [ labwc grim wlr-randr wtype zenity dbus glib.bin coreutils bash ])} \
       ${pkgs.python3.withPackages (p: [ p.pillow ])}/bin/python3 ${./apps.py} "$appsPath" files $out
   '';
 in

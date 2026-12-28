@@ -25,6 +25,13 @@ SCALE, WIDTH, HEIGHT = 2.5, 1080, 2400
 # Rime Shell's bars and on-screen keyboard, in logical pixels.
 TOP, BOTTOM, KEYBOARD = 42, 30, 234
 
+# Rime Shell's list of what its back swipe sends each app, by window id (apps.nix). Anything else gets Alt+Left.
+BACK = {}
+for f in sorted(pathlib.Path("/etc/xdg/rime-shell/mobile-back.d").glob("*.json")):
+    BACK |= json.loads(f.read_text())
+# Every window id that turned up. The permission question comes late or not at all, so nothing waits for it.
+SEEN = {"xdg-desktop-portal-gtk"}
+
 # Files opened by type, which also proves the type goes to the app of that job.
 OPENS = {"photos": "photo.png", "videos": "clip.webm", "music": "song.flac", "documents": "page.pdf", "browser": "page.html"}
 
@@ -152,6 +159,13 @@ class Phone:
         if not self.screen(HEIGHT - int(KEYBOARD * SCALE)):
             raise RuntimeError("the screen did not change size")
 
+    def back(self, app):
+        """The back swipe. The first key a new keyboard sends is lost if the app has not seen that keyboard yet."""
+        *held, key = BACK.get(app, "Alt+Left").split("+")
+        press = [a for m in held for a in ("-M", m.lower())] + ["-k", key] + [a for m in held for a in ("-m", m.lower())]
+        if self.run("wtype", "-s", "300", *press).returncode:
+            raise RuntimeError(f"could not press {key}")
+
     def start(self, command, log):
         p = subprocess.Popen(command, env=self.env, stdout=open(log, "ab"), stderr=subprocess.STDOUT, start_new_session=True)
         self.started.append(p)
@@ -195,6 +209,12 @@ class Phone:
         shutil.rmtree(self.dir, ignore_errors=True)
 
 
+def blank(picture):
+    """Nothing drawn between the shell's bars."""
+    app = picture.crop((0, int(TOP * SCALE), WIDTH, picture.height - int(BOTTOM * SCALE)))
+    return len(app.resize((270, 500)).getcolors(1 << 20)) < 4
+
+
 def check(name, command, files, out):
     problems, sizes = [], {}
     phone = Phone(name, files)
@@ -209,20 +229,31 @@ def check(name, command, files, out):
                 break
             if state == "keyboard":
                 phone.keyboard()
-            picture = phone.picture(out / f"{name}-{state}.png")
+            # Maps shows an empty window while it loads, which on a busy machine outlasts one picture.
+            for _ in range(5):
+                picture = phone.picture(out / f"{name}-{state}.png")
+                if not blank(picture):
+                    break
             left = phone.windows()
             if not left:
                 problems.append(f"{state}: the window closed by itself")
                 break
+            SEEN.update(w["id"] for w in left)
             # The smallest size is what the app says it needs; the drawn one is what it did.
             for w in left:
                 sizes[state] = {"id": w["id"], "given": w["asked"], "drawn": w["drawn"], "min": w["min"]}
                 need = [max(a, b) for a, b in zip(w["drawn"], w["min"])]
                 if need[0] > phone.space[0] or need[1] > phone.space[1]:
                     problems.append(f"{state}: needs {need[0]}x{need[1]}, has {phone.space[0]}x{phone.space[1]}")
-            app = picture.crop((0, int(TOP * SCALE), WIDTH, picture.height - int(BOTTOM * SCALE)))
-            if len(app.resize((270, 500)).getcolors(1 << 20)) < 4:
+            if blank(picture):
                 problems.append(f"{state}: the window is blank")
+            # Back on an app's first page must leave the app open. A file picker is a page further on, so it closes.
+            if state == "open" and name != "file-picker":
+                phone.back(left[-1]["id"])
+                time.sleep(1.5)
+                if left[0]["id"] not in [w["id"] for w in phone.windows()]:
+                    problems.append("back closed the app from its first page")
+                    break
         shutil.copy(phone.log, out / f"{name}.log")
     finally:
         phone.close()
@@ -246,6 +277,8 @@ def main():
         results = list(pool.map(lambda j: check(*j, files, out), jobs))
     refused = next((p for n, _, p in results if n == "too-wide"), None)
     results = [r for r in results if r[0] != "too-wide"]
+    if not only:
+        results += [("back keys", {}, [f"no app's window is called {i}"]) for i in sorted(BACK.keys() - SEEN)]
     lines = []
     for name, sizes, problems in results:
         size = "  ".join(f"{s}: {v['drawn'][0]}x{v['drawn'][1]} (min {v['min'][0]}x{v['min'][1]})" for s, v in sizes.items())

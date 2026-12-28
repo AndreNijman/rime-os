@@ -24,9 +24,12 @@ links at `~/.config/gtk-4.0/gtk.css` and `gtk-3.0/gtk.css`, made at login where 
   internet, download a region in **Offline Maps** (Australia is 2.7 GB), then choose the Offline profile in Maps' menu:
   the map, search and directions then all come from the phone. The server is a socket-activated user unit. It starts on
   the first request and leaves after two minutes without one.
-- **Back**: the shell's side swipe reaches an app as Alt+Left, which GNOME's and KDE's page stacks already answer.
-  Contacts' editor and both map apps did not, and carry a small patch each (`nix/pkgs/mobile-*`). A GNOME app's
-  dialogs, such as Clocks' Add World Clock, still ignore it: that needs a change in libadwaita.
+- **Back**: the shell's side swipe reaches an app as Alt+Left unless the app is listed in
+  `/etc/xdg/rime-shell/mobile-back.d/*.json` (window's app id to key). `10-rime-apps.json` there comes from `backKey` in
+  `nix/mobile/apps.nix` and gives GNOME's apps Escape, which closes their dialogs as well as their pages. Files keeps
+  Alt+Left, because Escape does not go up a folder, so back does not close Files' own dialogs. Console keeps it
+  because programs in a terminal need Escape. Contacts and both map apps carry a small patch each for back
+  (`nix/pkgs/mobile-*`).
 - **File pickers** come from Phosh's portal. GTK's own needs 554 px and puts its Open button off the screen.
 - **Messages** (Chatty) links libolm for Matrix, which is unmaintained and has known side-channel flaws. SMS does not
   use it. The phone's configuration permits that one package by name; the PC's does not.
