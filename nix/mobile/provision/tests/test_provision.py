@@ -822,10 +822,14 @@ class Firmware(Case):
         for source in firmware.FIRMWARE:
             name = source.rsplit("/", 1)[-1]
             data = b"plain"
-            if name.endswith(".wmfw"):
+            if name.startswith("cs35l41"):
+                data = b"WMFW" + bytes(6) + b"\x04" + b"FIRMWARE_HALO_CSPL CAL_CHECKSUM"
+            elif name.endswith(".wmfw"):
                 data = b"WMFW" + bytes(6) + b"\x04" + b"FIRMWARE_CS40L26"
             elif name.startswith("cs40l26"):
                 data = b"WMDR data"
+            if name.endswith("spk-prot.bin"):
+                data = b"WMDR " + name.encode()
             elif name in ("amss20.bin", "m3.bin", "bdwlan.elf"):
                 data = b"\x7fELF QC_IMAGE_VERSION_STRING=WLAN.HSP.1.1" + bytes(9000)
             self.put(source, data)
@@ -1114,6 +1118,15 @@ class Firmware(Case):
                 self.put("firmware/m3.bin", b"not elf")
                 self.refused_extract("m3.bin is not the kind", self.factory(kind))
                 self.put("firmware/m3.bin", b"\x7fELF")
+
+    def test_speaker_tunings(self):
+        # Each speaker is held to its own limits, so the files must not trade places or be the same one twice.
+        cirrus = self.extract(self.factory()) / "kernel/cirrus"
+        for which, name in ("top", b"cs35l41"), ("bottom", b"R-cs35l41"):
+            self.assertEqual((cirrus / f"cs35l41-dsp1-spk-prot-lynx-{which}.bin").read_bytes().split(b" ")[1],
+                             name + b"-dsp1-spk-prot.bin")
+        self.put("firmware/R-cs35l41-dsp1-spk-prot.bin", (self.vendor / "firmware/cs35l41-dsp1-spk-prot.bin").read_bytes())
+        self.refused_extract("the same tuning", self.factory())
 
     def test_links_out_of_the_image(self):
         secret = self.tmp / "secret"
