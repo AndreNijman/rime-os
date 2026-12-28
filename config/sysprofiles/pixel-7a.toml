@@ -1,0 +1,31 @@
+# Rime OS system profile: pixel-7a
+#
+# Google Pixel 7a (lynx, Tensor G2), known by its device tree. The chip has no energy_performance_preference and no
+# platform_profile: the kernel's schedutil picks the clocks, and it alone decides in every tier but performance.
+id = "pixel-7a"
+kind = "device"
+description = "Google Pixel 7a"
+
+[defaults]
+ac = "balanced"
+battery = "balanced"
+
+[tiers.performance]
+governor = "performance"
+cpu_min_freq = "cpuinfo_min"
+
+[tiers.balanced]
+governor = "schedutil"
+cpu_min_freq = "cpuinfo_min"
+
+[tiers.power-saver]
+governor = "schedutil"
+cpu_min_freq = "cpuinfo_min"
+
+# schedutil raises the clock only as fast as the load shows. Measured on the phone over an app's first 4 s, with the clocks
+# up for 1.2 s: Computers opens in 0.87 s instead of 1.05 and Calendar in 0.85 s instead of 1.18, for 1.2 % and 0.1 % more
+# energy. Without the little cores half of that is lost; 100 % costs 3 % for another 0.06 s. Not in power-saver.
+[ui_boost]
+enabled = true
+tiers = ["balanced"]
+cpu_floor = { big = 80, little = 80 }

@@ -9,7 +9,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-from . import avb
+from . import avb, tpu
 from .common import (
     Refused, is_count, is_digest, load_json, need_space, need_tool, new_directory, sha256_file,
 )
@@ -70,25 +70,27 @@ def _magic(path, offset, length):
         return file.read(length)
 
 
-class _Vendor:
-    """Reads files out of a vendor image without mounting it."""
+class _Image:
+    """Reads files out of a file system image without mounting it. `root` is where Android mounts it."""
 
-    def __init__(self, image, work):
-        self.work = work
+    def __init__(self, image, root):
+        self.root = root
+        self.work = image.with_suffix(".files")
+        self.work.mkdir()
         if _magic(image, 0, 4) == b"\x3a\xff\x26\xed":
             need_tool("simg2img")
-            _tool("simg2img", image.name, "vendor.raw", cwd=work)
-            image = work / "vendor.raw"
+            _tool("simg2img", image, "raw", cwd=self.work)
+            image = self.work / "raw"
         self.image = image
         self.tree = None
         if _magic(image, 1080, 2) == b"\x53\xef":
             need_tool("debugfs")
         elif _magic(image, 1024, 4) == b"\xe2\xe1\xf5\xe0":
             need_tool("fsck.erofs")
-            self.tree = work / "vendor"
-            _tool("fsck.erofs", "--extract=vendor", "--no-preserve", image.name, cwd=work)
+            self.tree = self.work / "tree"
+            _tool("fsck.erofs", "--extract=tree", "--no-preserve", image, cwd=self.work)
         else:
-            raise Refused("the vendor image is neither ext4 nor EROFS")
+            raise Refused(f"the image of {root or '/'} is neither ext4 nor EROFS")
 
     def _in_tree(self, path):
         """The extracted file, refusing a link anywhere on the way: it could point at this computer's files."""
@@ -96,26 +98,34 @@ class _Vendor:
         for part in path.split("/"):
             current = current / part
             if current.is_symlink():
-                raise Refused(f"/vendor/{path} goes through a symbolic link")
+                raise Refused(f"{self.root}/{path} goes through a symbolic link")
         return current
 
-    def read(self, path):
+    def _size(self, path):
+        """The size of a regular file, or None if there is no such file."""
         if self.tree is not None:
             source = self._in_tree(path)
-            if not source.is_file():
-                raise Refused(f"/vendor/{path} is not in this factory image")
-            return source.read_bytes()
-        # debugfs exits 0 when a file is missing or short, so its size is asked for first and compared.
-        info = _tool("debugfs", "-R", f"stat /{path}", self.image.name, cwd=self.work)
+            return source.stat().st_size if source.is_file() else None
+        info = _tool("debugfs", "-R", f"stat /{path}", self.image, cwd=self.work)
         size = re.search(r"\bSize: (\d+)", info)
-        if not re.search(r"\bType: regular\b", info) or not size:
-            raise Refused(f"/vendor/{path} is not in this factory image")
+        return int(size[1]) if size and re.search(r"\bType: regular\b", info) else None
+
+    def has(self, path):
+        return self._size(path) is not None
+
+    def read(self, path):
+        # debugfs exits 0 when a file is missing or short, so its size is asked for first and compared.
+        size = self._size(path)
+        if size is None:
+            raise Refused(f"{self.root}/{path} is not in this factory image")
+        if self.tree is not None:
+            return self._in_tree(path).read_bytes()
         out = self.work / "dump"
         out.unlink(missing_ok=True)
-        _tool("debugfs", "-R", f"dump /{path} dump", self.image.name, cwd=self.work)
+        _tool("debugfs", "-R", f"dump /{path} dump", self.image, cwd=self.work)
         data = out.read_bytes() if out.is_file() else b""
-        if len(data) != int(size[1]):
-            raise Refused(f"/vendor/{path} could not be read whole")
+        if len(data) != size:
+            raise Refused(f"{self.root}/{path} could not be read whole")
         return data
 
     def copy_directory(self, path, target):
@@ -124,18 +134,31 @@ class _Vendor:
             source = self._in_tree(path)
         else:
             parent = self.work / "rdump"
+            shutil.rmtree(parent, ignore_errors=True)
             parent.mkdir()
-            _tool("debugfs", "-R", f"rdump /{path} rdump", self.image.name, cwd=self.work)
+            _tool("debugfs", "-R", f"rdump /{path} rdump", self.image, cwd=self.work)
             source = parent / path.rsplit("/", 1)[-1]
         files = [p for p in sorted(source.rglob("*")) if p.is_symlink() or not p.is_dir()] if source.is_dir() else []
         if not files:
-            raise Refused(f"/vendor/{path} is not in this factory image")
+            raise Refused(f"{self.root}/{path} is not in this factory image")
         for file in files:
             if file.is_symlink() or not file.is_file():
-                raise Refused(f"/vendor/{path} holds something that is not a regular file: {file.name}")
+                raise Refused(f"{self.root}/{path} holds something that is not a regular file: {file.name}")
             destination = target / file.relative_to(source)
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(file.read_bytes())
+
+
+def _runtime(system, work):
+    """The image inside Android's runtime package, which holds its C library and dynamic linker."""
+    package = work / "runtime.apex"
+    package.write_bytes(system.read(tpu.RUNTIME_APEX))
+    try:
+        with zipfile.ZipFile(package) as archive:
+            image = _unpack(archive, r"apex_payload\.img", work / "runtime.img")
+    except (zipfile.BadZipFile, NotImplementedError) as error:
+        raise Refused(f"/{tpu.RUNTIME_APEX} is damaged: {error}") from None
+    return _Image(image, f"/{tpu.RUNTIME}")
 
 
 def _board_file(board):
@@ -215,11 +238,12 @@ def extract(factory, directory, sha256=None):
                         raise Refused(f"stock {name}.img has no AVB footer, so its rollback index is unknown")
                     rollback[name] = index or 0
                 _unpack(inner, r"vendor\.img", work / "vendor.img")
+                _unpack(inner, r"system\.img", work / "system.img")
         except (zipfile.BadZipFile, NotImplementedError) as error:
             raise Refused(f"{factory.name} is damaged: {error}") from None
         (work / "image.zip").unlink()
 
-        vendor = _Vendor(work / "vendor.img", work)
+        vendor = _Image(work / "vendor.img", "/vendor")
         properties = _properties(vendor.read("build.prop").decode(errors="replace"))
         if properties.get("ro.product.vendor.device") != CODENAME:
             raise Refused(f"the vendor image is for {properties.get('ro.product.vendor.device')!r}, not {CODENAME}")
@@ -238,6 +262,10 @@ def extract(factory, directory, sha256=None):
         if len({(staging / f"kernel/{SPEAKERS}-{which}.bin").read_bytes() for which in ("top", "bottom")}) != 2:
             raise Refused("both speakers have the same tuning in this factory image")
         vendor.copy_directory(SENSORS, staging / "sensors/registry")
+        with_tpu = tpu.accepted(vendor)
+        if with_tpu:
+            system = _Image(work / "system.img", "")
+            tpu.extract(vendor, system, _runtime(system, work), staging)
 
         stock = {
             "format": STOCK_FORMAT, "version": 1, "device": CODENAME, "build": build, "factory_sha256": digest,
@@ -248,6 +276,8 @@ def extract(factory, directory, sha256=None):
         files = sorted(p for p in staging.rglob("*") if p.is_file())
         (staging / "SHA256SUMS").write_text("".join(f"{sha256_file(p)}  {p.relative_to(staging)}\n" for p in files))
     print(f"{build}: {len(files)} files")
+    if not with_tpu:
+        print("The TPU's files are left out: Rime has not checked the versions in this build.")
     return stock
 
 

@@ -108,6 +108,9 @@ pub struct Fingerprint {
     pub product_name: String,
     pub product_family: String,
     pub product_version: String,
+    /// The device tree's `compatible` strings (phones and ARM boards), most
+    /// exact first. Empty on a PC.
+    pub device_tree: Vec<String>,
     pub has_ac: bool,
     pub batteries: Vec<String>,
 }
@@ -156,6 +159,7 @@ impl Fingerprint {
             product_name: dmi("product_name").unwrap_or_default(),
             product_family: dmi("product_family").unwrap_or_default(),
             product_version: dmi("product_version").unwrap_or_default(),
+            device_tree: read_device_tree(sys_root),
             has_ac,
             batteries,
         }
@@ -168,6 +172,16 @@ fn read_trim(path: &Path) -> Option<String> {
 
 fn read_dmi(sys_root: &Path, field: &str) -> Option<String> {
     read_trim(&sys_root.join("class/dmi/id").join(field))
+}
+
+/// The board's `compatible` strings, most exact first. Empty without a device
+/// tree, which is every PC.
+fn read_device_tree(sys_root: &Path) -> Vec<String> {
+    let raw = std::fs::read(sys_root.join("firmware/devicetree/base/compatible")).unwrap_or_default();
+    raw.split(|b| *b == 0)
+        .filter(|s| !s.is_empty())
+        .map(|s| String::from_utf8_lossy(s).into_owned())
+        .collect()
 }
 
 fn detect_cpu(proc_root: &Path, sys_root: &Path) -> CpuInfo {
