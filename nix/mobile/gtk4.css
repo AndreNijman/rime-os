@@ -1,0 +1,78 @@
+/* Rime Mobile, GNOME's ready-made apps (GTK 4 with libadwaita 1.9). Units are the app's own, 432 across the 7a's screen. */
+:root {
+  --window-bg-color: #eeece7; --window-fg-color: #1d1c1a;
+  --view-bg-color: #eeece7; --view-fg-color: #1d1c1a;
+  --headerbar-bg-color: #eeece7; --headerbar-fg-color: #1d1c1a; --headerbar-backdrop-color: #eeece7; --headerbar-shade-color: transparent; --headerbar-darker-shade-color: transparent;
+  --sidebar-bg-color: #eeece7; --sidebar-fg-color: #1d1c1a; --sidebar-backdrop-color: #eeece7; --sidebar-shade-color: transparent; --sidebar-border-color: transparent;
+  --secondary-sidebar-bg-color: #eeece7; --secondary-sidebar-fg-color: #1d1c1a; --secondary-sidebar-backdrop-color: #eeece7;
+  --card-bg-color: #ffffff; --card-fg-color: #1d1c1a; --card-shade-color: #e9e6df;
+  --dialog-bg-color: #eeece7; --dialog-fg-color: #1d1c1a; --popover-bg-color: #ffffff; --popover-fg-color: #1d1c1a;
+  --overview-bg-color: #dfdcd5; --overview-fg-color: #1d1c1a; --thumbnail-bg-color: #ffffff; --thumbnail-fg-color: #1d1c1a;
+  --accent-bg-color: #1d1c1a; --accent-fg-color: #ffffff; --accent-color: #1d1c1a;
+  --rime-raised: #e9e6df; --rime-outline: #c6c1b7; --rime-nav: #1d1c1a; --rime-second: #615d56;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --window-bg-color: #151515; --window-fg-color: #ffffff;
+    --view-bg-color: #151515; --view-fg-color: #ffffff;
+    --headerbar-bg-color: #151515; --headerbar-fg-color: #ffffff; --headerbar-backdrop-color: #151515;
+    --sidebar-bg-color: #151515; --sidebar-fg-color: #ffffff; --sidebar-backdrop-color: #151515;
+    --secondary-sidebar-bg-color: #151515; --secondary-sidebar-fg-color: #ffffff; --secondary-sidebar-backdrop-color: #151515;
+    --card-bg-color: #222222; --card-fg-color: #ffffff; --card-shade-color: #323232;
+    --dialog-bg-color: #151515; --dialog-fg-color: #ffffff; --popover-bg-color: #2d2d2d; --popover-fg-color: #ffffff;
+    --overview-bg-color: #0b0b0b; --overview-fg-color: #ffffff; --thumbnail-bg-color: #222222; --thumbnail-fg-color: #ffffff;
+    --accent-bg-color: #ffffff; --accent-fg-color: #151515; --accent-color: #ffffff;
+    --rime-raised: #343434; --rime-outline: #4a4a4a; --rime-nav: #080808; --rime-second: #a3a3a3;
+  }
+}
+
+/* Cards and rows */
+.card, list.boxed-list, list.boxed-list-separate > row { border-radius: 32px; box-shadow: none; }
+list.boxed-list > row:first-child { border-top-left-radius: 32px; border-top-right-radius: 32px; }
+list.boxed-list > row:last-child { border-bottom-left-radius: 32px; border-bottom-right-radius: 32px; }
+list.boxed-list > row { min-height: 60px; }
+row .subtitle, .dim-label, .dimmed { color: var(--rime-second); opacity: 1; }
+
+/* Buttons */
+button.text-button:not(.flat), button.suggested-action, button.destructive-action, button.pill { border-radius: 999px; min-height: 44px; padding-left: 20px; padding-right: 20px; font-weight: 500; }
+button.text-button.flat { border-radius: 999px; }
+button.pill { min-height: 56px; padding-top: 0; padding-bottom: 0; }
+button.image-button:not(.pill), button.circular { border-radius: 999px; }
+headerbar { min-height: 60px; }
+headerbar > windowhandle > box { padding: 0 8px; }
+headerbar button.image-button, headerbar menubutton > button.image-button { min-width: 44px; min-height: 44px; padding: 0; margin-top: 8px; margin-bottom: 8px; }
+headerbar button.image-button:not(.suggested-action):not(:checked), headerbar menubutton > button.image-button { background: none; box-shadow: inset 0 0 0 1px var(--rime-outline); }
+/* Room above and below, or the bar stretches them into circles */
+headerbar box > button.text-button:not(.flat) { margin-top: 8px; margin-bottom: 8px; padding-top: 0; padding-bottom: 0; }
+headerbar .title { font-weight: 600; }
+
+/* Fields */
+entry, searchbar entry { border-radius: 999px; min-height: 48px; padding-left: 18px; padding-right: 18px; background: var(--card-bg-color); outline-color: transparent; }
+
+/* The tab bar floats as one dark pill, and the open tab is white */
+viewswitcherbar > actionbar > revealer > box { background: var(--rime-nav); color: #ffffff; border-radius: 38px; margin: 6px 12px 12px; padding: 8px; box-shadow: none; }
+viewswitcherbar > actionbar { background: none; box-shadow: none; }
+viewswitcher.narrow button.toggle { border-radius: 30px; min-height: 58px; color: #ffffff; background: none; }
+viewswitcher.narrow button.toggle:checked { background: #ffffff; color: #151515; }
+
+/* Switches */
+switch { min-width: 48px; min-height: 26px; padding: 3px; border-radius: 16px; background: var(--rime-raised); }
+switch:checked { background: var(--accent-bg-color); }
+switch > slider { min-width: 26px; min-height: 26px; border-radius: 13px; box-shadow: none; }
+switch:checked > slider { background: var(--accent-fg-color); }
+
+popover > contents { border-radius: 28px; }
+toast { border-radius: 28px; }
+
+/* Text Editor and other code views: their colour scheme brings its own ground */
+textview.view, textview.view > text, textview.view > border { background-color: var(--view-bg-color); }
+.display-scrolled textview, .display-scrolled textview > text { background: none; }
+
+/* Calendar: days are round and keep the row's height */
+datechooser button.text-button:not(.flat), datechooser button.suggested-action, datechooser button { min-width: 32px; min-height: 32px; padding: 0; border-radius: 999px; }
+datechooser button.current-week, datechooser .current-week { border-radius: 999px; }
+/* Documents: a page keeps its corners */
+.card.document-page { border-radius: 0; }
+/* Calculator: room for "f(x)" beside its arrow. Its history and number are one sheet, square at the foot */
+.math-buttons grid > menubutton > button.text-button:not(.flat) { padding-left: 4px; padding-right: 4px; }
+.display-container { border-radius: 32px 32px 0 0; }
