@@ -81,6 +81,8 @@ in
 
       with subtest("ssh over the cable"):
           phone.wait_until_succeeds("ip -4 addr show usb0 | grep 172.16.42.1/24", timeout=60)
+          # Not after waiting for an address from the computer first.
+          phone.fail("journalctl -b -u NetworkManager | grep 'usb0.*failed for connection'")
           pc = phone.succeed("ls /sys/bus/usb/drivers/cdc_ncm/*/net | grep -v : | grep . | head -n 1").strip()
           phone.succeed(f"ip netns add pc && ip link set {pc} netns pc && ip -n pc addr add 172.16.42.2/24 dev {pc} && ip -n pc link set {pc} up")
           phone.succeed("install -m 600 ${keys}/id /tmp/id")

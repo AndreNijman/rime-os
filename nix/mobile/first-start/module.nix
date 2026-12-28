@@ -63,6 +63,10 @@ in
     ipv6.method = "link-local";
   };
 
+  # Without this NetworkManager makes a profile of its own for usb0 before it has read the one above, and the phone stays
+  # out of reach for 45 s while that one asks for an address nobody gives out.
+  networking.networkmanager.settings.main.no-auto-default = "interface-name:usb0";
+
   # NetworkManager's own rules leave the device end of a USB cable alone.
   # The port's login starts only when the port exists: a unit wanted at every start would hold it up for 90 s without one.
   services.udev.extraRules = ''
