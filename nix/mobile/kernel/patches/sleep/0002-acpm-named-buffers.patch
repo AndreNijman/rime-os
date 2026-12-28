@@ -1,0 +1,192 @@
+From 6d717de9f4ef5153a2234ce943e73f59de89c026 Mon Sep 17 00:00:00 2001
+From: Andre Nijman <andre.perth.2010@gmail.com>
+Date: Mon, 28 Dec 2026 07:06:13 +0000
+Subject: [PATCH 2/3] firmware: exynos-acpm: let drivers read the firmware's
+ named buffers
+
+The power management firmware lists buffers in its SRAM by name, among them
+FLEXPMU_DBG with the counts of system sleeps. Follow the list, with every
+offset checked against the SRAM, so that a driver can find one.
+
+The structures follow Google's acpm/fw_header/framework.h.
+---
+ drivers/firmware/samsung/exynos-acpm.c        | 126 +++++++++++++++++-
+ .../firmware/samsung/exynos-acpm-protocol.h   |   2 +
+ 2 files changed, 126 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/firmware/samsung/exynos-acpm.c b/drivers/firmware/samsung/exynos-acpm.c
+index dfac2a004..21fbc78b3 100644
+--- a/drivers/firmware/samsung/exynos-acpm.c
++++ b/drivers/firmware/samsung/exynos-acpm.c
+@@ -47,6 +47,11 @@
+ 
+ /* Sanity limit for the channel count read from SRAM. */
+ #define ACPM_MAX_CHANS			64
++/* Sanity limits for the plugins and the buffers that each one names. */
++#define ACPM_MAX_PLUGINS		64
++#define ACPM_MAX_BUFFERS		32
++/* Firmware from this major version on lists its plugins' buffers. */
++#define ACPM_PLUGIN_MAJOR_BUFFERS	1
+ 
+ static bool dump_chans;
+ module_param(dump_chans, bool, 0444);
+@@ -54,18 +59,62 @@ MODULE_PARM_DESC(dump_chans, "Print the raw SRAM channel table at probe");
+ 
+ /**
+  * struct acpm_shmem - shared memory configuration information.
+- * @reserved:	unused fields.
++ * @plugins:	offset to array of struct acpm_plugin_shmem.
++ * @num_plugins: number of plugins.
+  * @chans:	offset to array of struct acpm_chan_shmem.
+  * @reserved1:	unused fields.
+  * @num_chans:	number of channels.
+  */
+ struct acpm_shmem {
+-	u32 reserved[2];
++	u32 plugins;
++	u32 num_plugins;
+ 	u32 chans;
+ 	u32 reserved1[3];
+ 	u32 num_chans;
+ };
+ 
++/**
++ * struct acpm_plugin_shmem - descriptor of a part of the firmware.
++ * @reserved:	unused fields.
++ * @ops:	offset to a struct acpm_plugin_ops_shmem, or 0.
++ * @reserved1:	unused fields.
++ */
++struct acpm_plugin_shmem {
++	u32 reserved[3];
++	u32 ops;
++	u32 reserved1[8];
++};
++
++/**
++ * struct acpm_plugin_ops_shmem - what a part of the firmware offers.
++ * @reserved:	unused fields.
++ * @version:	version string, zero terminated if @major is there.
++ * @major:	major version of this structure.
++ * @minor:	minor version of this structure.
++ * @buffers:	offset to the first struct acpm_buffer_shmem, or 0.
++ */
++struct acpm_plugin_ops_shmem {
++	u32 reserved[4];
++	char version[48];
++	u8 major;
++	u8 minor;
++	u32 buffers;
++};
++
++/**
++ * struct acpm_buffer_shmem - a named buffer in the SRAM.
++ * @size:	size of the buffer.
++ * @addr:	offset to the buffer.
++ * @next:	offset to the next struct acpm_buffer_shmem, or 0.
++ * @name:	name, zero terminated unless it fills the field.
++ */
++struct acpm_buffer_shmem {
++	u32 size;
++	u32 addr;
++	u32 next;
++	char name[12];
++};
++
+ /**
+  * struct acpm_chan_shmem - descriptor of a shared memory channel.
+  *
+@@ -972,6 +1021,79 @@ struct acpm_handle *devm_acpm_get_by_phandle(struct device *dev)
+ }
+ EXPORT_SYMBOL_GPL(devm_acpm_get_by_phandle);
+ 
++/* Pointer to @len bytes at @offset in the SRAM, or NULL if they aren't in it. */
++static void __iomem *acpm_sram_ptr(struct acpm_info *acpm, u32 offset,
++				   size_t len)
++{
++	if (!offset || !IS_ALIGNED(offset, 4) || len > acpm->sram_size ||
++	    offset > acpm->sram_size - len)
++		return NULL;
++
++	return acpm->sram_base + offset;
++}
++
++/**
++ * acpm_get_buffer() - find a buffer that the firmware shows by name.
++ * @handle:	ACPM handle.
++ * @name:	name of the buffer.
++ * @size:	set to the size of the buffer.
++ *
++ * The firmware keeps some of its state in the SRAM for others to read. The
++ * buffer stays valid as long as the handle does. It isn't locked: the firmware
++ * may write to it at any time.
++ *
++ * Return: the buffer, or ERR_PTR(-ENOENT) if the firmware doesn't show it.
++ */
++void __iomem *acpm_get_buffer(struct acpm_handle *handle, const char *name,
++			      size_t *size)
++{
++	struct acpm_info *acpm = handle_to_acpm_info(handle);
++	struct acpm_plugin_shmem __iomem *plugins;
++	unsigned int i, j, num;
++	u32 next;
++
++	num = readl(&acpm->shmem->num_plugins);
++	if (num > ACPM_MAX_PLUGINS)
++		return IOMEM_ERR_PTR(-ENOENT);
++	plugins = acpm_sram_ptr(acpm, readl(&acpm->shmem->plugins),
++				num * sizeof(*plugins));
++	if (!plugins)
++		return IOMEM_ERR_PTR(-ENOENT);
++
++	for (i = 0; i < num; i++) {
++		struct acpm_plugin_ops_shmem __iomem *ops;
++
++		ops = acpm_sram_ptr(acpm, readl(&plugins[i].ops), sizeof(*ops));
++		/* Older structures have build strings where the version is. */
++		if (!ops || readb(&ops->version[sizeof(ops->version) - 1]) ||
++		    readb(&ops->major) < ACPM_PLUGIN_MAJOR_BUFFERS)
++			continue;
++
++		next = readl(&ops->buffers);
++		for (j = 0; next && j < ACPM_MAX_BUFFERS; j++) {
++			struct acpm_buffer_shmem __iomem *buf;
++			char found[sizeof(buf->name) + 1] = {};
++			void __iomem *data;
++
++			buf = acpm_sram_ptr(acpm, next, sizeof(*buf));
++			if (!buf)
++				break;
++
++			memcpy_fromio(found, buf->name, sizeof(buf->name));
++			if (!strcmp(found, name)) {
++				*size = readl(&buf->size);
++				data = acpm_sram_ptr(acpm, readl(&buf->addr),
++						     *size);
++				return data ?: IOMEM_ERR_PTR(-ENOENT);
++			}
++			next = readl(&buf->next);
++		}
++	}
++
++	return IOMEM_ERR_PTR(-ENOENT);
++}
++EXPORT_SYMBOL_GPL(acpm_get_buffer);
++
+ static const struct acpm_match_data acpm_gs101 = {
+ 	.initdata_base = ACPM_GS101_INITDATA_BASE,
+ 	.acpm_clk_dev_name = "gs101-acpm-clk",
+diff --git a/include/linux/firmware/samsung/exynos-acpm-protocol.h b/include/linux/firmware/samsung/exynos-acpm-protocol.h
+index c6b35c0ff..9f10c30e5 100644
+--- a/include/linux/firmware/samsung/exynos-acpm-protocol.h
++++ b/include/linux/firmware/samsung/exynos-acpm-protocol.h
+@@ -70,5 +70,7 @@ struct device;
+ struct acpm_handle *devm_acpm_get_by_node(struct device *dev,
+ 					  struct device_node *np);
+ struct acpm_handle *devm_acpm_get_by_phandle(struct device *dev);
++void __iomem *acpm_get_buffer(struct acpm_handle *handle, const char *name,
++			      size_t *size);
+ 
+ #endif /* __EXYNOS_ACPM_PROTOCOL_H */
+-- 
+2.43.0
+

@@ -38,7 +38,10 @@ in
   config = lib.mkIf cfg.enable {
     rime.desktop.shell = {
       enable = true;
-      package = pkgs.rime.rime-shell.override { hyprlandTools = [ ]; };
+      package = pkgs.rime.rime-shell.override {
+        hyprlandTools = [ ];
+        phoneApps = true;
+      };
     };
 
     # A PIN changed on the phone has to last.
