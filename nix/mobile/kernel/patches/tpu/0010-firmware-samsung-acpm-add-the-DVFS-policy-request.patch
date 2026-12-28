@@ -1,0 +1,105 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robert Z <robertzas@gmail.com>
+Date: Thu, 3 Dec 2026 09:12:58 -0700
+Subject: [PATCH] firmware: samsung: acpm: add the DVFS policy request
+
+ACPM's DVFS service takes a policy request (type 4) besides the rate
+request (type 0): a ceiling on a domain's rate that the firmware applies
+to every request for that domain, including those that do not come from
+Linux. The Edge TPU's firmware picks its own DVFS level per inference
+and asks ACPM for it directly, so a cooling device that only votes a
+Linux rate cannot slow it down; Google's kernels throttle it with this
+request (exynos_acpm_set_policy()).
+
+Add it to the DVFS ops as set_policy(), with the same command layout as
+set_rate().
+
+Tested on cheetah: with a policy of 1066, 627 and 226 MHz sent while the
+TPU runs, one inference of deeplab v3 takes 7.8, 11.6 and 26.8 ms.
+
+Signed-off-by: Robert Z <robertzas@gmail.com>
+---
+ drivers/firmware/samsung/exynos-acpm-dvfs.c   | 22 +++++++++++++++++++
+ drivers/firmware/samsung/exynos-acpm-dvfs.h   |  3 +++
+ drivers/firmware/samsung/exynos-acpm.c        |  1 +
+ .../firmware/samsung/exynos-acpm-protocol.h   |  2 ++
+ 4 files changed, 28 insertions(+)
+
+diff --git a/drivers/firmware/samsung/exynos-acpm-dvfs.c b/drivers/firmware/samsung/exynos-acpm-dvfs.c
+index 7266312ef..66200f6f0 100644
+--- a/drivers/firmware/samsung/exynos-acpm-dvfs.c
++++ b/drivers/firmware/samsung/exynos-acpm-dvfs.c
+@@ -20,6 +20,7 @@
+ 
+ #define ACPM_DVFS_FREQ_REQ		0
+ #define ACPM_DVFS_FREQ_GET		1
++#define ACPM_DVFS_POLICY_REQ		4
+ 
+ static void acpm_dvfs_init_set_rate_cmd(u32 cmd[4], unsigned int clk_id,
+ 					unsigned long rate)
+@@ -43,6 +44,27 @@ int acpm_dvfs_set_rate(struct acpm_handle *handle,
+ 	return acpm_do_xfer(handle, &xfer);
+ }
+ 
++/*
++ * A policy is a ceiling on the domain's rate that the firmware applies to
++ * every request for it, including those that do not come from Linux (an
++ * accelerator's own firmware asking for a level).
++ */
++int acpm_dvfs_set_policy(struct acpm_handle *handle,
++			 unsigned int acpm_chan_id, unsigned int clk_id,
++			 unsigned long rate)
++{
++	struct acpm_xfer xfer = {0};
++	u32 cmd[4];
++
++	cmd[0] = FIELD_PREP(ACPM_DVFS_ID, clk_id);
++	cmd[1] = rate / HZ_PER_KHZ;
++	cmd[2] = FIELD_PREP(ACPM_DVFS_REQ_TYPE, ACPM_DVFS_POLICY_REQ);
++	cmd[3] = ktime_to_ms(ktime_get());
++	acpm_set_xfer(&xfer, cmd, ARRAY_SIZE(cmd), acpm_chan_id, true);
++
++	return acpm_do_xfer(handle, &xfer);
++}
++
+ static void acpm_dvfs_init_get_rate_cmd(u32 cmd[4], unsigned int clk_id)
+ {
+ 	cmd[0] = FIELD_PREP(ACPM_DVFS_ID, clk_id);
+diff --git a/drivers/firmware/samsung/exynos-acpm-dvfs.h b/drivers/firmware/samsung/exynos-acpm-dvfs.h
+index b37b15426..df8243521 100644
+--- a/drivers/firmware/samsung/exynos-acpm-dvfs.h
++++ b/drivers/firmware/samsung/exynos-acpm-dvfs.h
+@@ -17,5 +17,8 @@ int acpm_dvfs_set_rate(struct acpm_handle *handle,
+ unsigned long acpm_dvfs_get_rate(struct acpm_handle *handle,
+ 				 unsigned int acpm_chan_id,
+ 				 unsigned int clk_id);
++int acpm_dvfs_set_policy(struct acpm_handle *handle,
++			 unsigned int acpm_chan_id, unsigned int clk_id,
++			 unsigned long rate);
+ 
+ #endif /* __EXYNOS_ACPM_DVFS_H__ */
+diff --git a/drivers/firmware/samsung/exynos-acpm.c b/drivers/firmware/samsung/exynos-acpm.c
+index dfac2a004..68f7205e0 100644
+--- a/drivers/firmware/samsung/exynos-acpm.c
++++ b/drivers/firmware/samsung/exynos-acpm.c
+@@ -766,6 +766,7 @@ static const struct acpm_ops exynos_acpm_driver_ops = {
+ 	.dvfs = {
+ 		.set_rate = acpm_dvfs_set_rate,
+ 		.get_rate = acpm_dvfs_get_rate,
++		.set_policy = acpm_dvfs_set_policy,
+ 	},
+ 
+ 	.pmic = {
+diff --git a/include/linux/firmware/samsung/exynos-acpm-protocol.h b/include/linux/firmware/samsung/exynos-acpm-protocol.h
+index c6b35c0ff..3c1893f30 100644
+--- a/include/linux/firmware/samsung/exynos-acpm-protocol.h
++++ b/include/linux/firmware/samsung/exynos-acpm-protocol.h
+@@ -19,6 +19,8 @@ struct acpm_dvfs_ops {
+ 	unsigned long (*get_rate)(struct acpm_handle *handle,
+ 				  unsigned int acpm_chan_id,
+ 				  unsigned int clk_id);
++	int (*set_policy)(struct acpm_handle *handle, unsigned int acpm_chan_id,
++			  unsigned int clk_id, unsigned long rate);
+ };
+ 
+ struct acpm_pmic_ops {

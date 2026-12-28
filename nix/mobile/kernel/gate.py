@@ -1,12 +1,13 @@
 """The checks on the BUILT phone kernel (./checks.nix, `mobile-kernel-gate`).
 
 usage: gate.py KERNEL DEV MODULES RELEASE COMMITTED_CONFIG
-Needs lz4, fdtget (dtc) and modinfo (kmod) on PATH. Prints what it measured; exits 1 naming every failure.
+Needs lz4, dtc, fdtget and fdtoverlay (dtc) and modinfo (kmod) on PATH. Prints what it measured; exits 1 naming every failure.
 """
 import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 
 # The early-boot ramdisk carries no modules, so all of these must be built in.
 BUILT_IN = """
@@ -24,7 +25,13 @@ MODULES = """
 panthor panel_samsung_s6e3fc5 gs_dsim_cmd gs_decon goodix_berlin_core goodix_berlin_spi hci_uart rfcomm
 pwrseq_qcom_wcn ath11k_pci
 max77759_charger max17042_battery cs40l26_vibra leds_lm3644 snd_soc_cs35l41_spi bcm4775x_gnss goodix_fp
-aoc_core pcie_gs201 pcie_gs201_cp
+aoc_core pcie_gs201 pcie_gs201_cp janeiro samsung_iommu samsung_iommu_group
+""".split()
+
+# What gs201-lynx-tpu.dtbo turns on, and nothing else.
+TPU_NODES = """
+/trusty /soc@0/gsa@17c90000 /soc@0/janeiro@1ce00000 /soc@0/sysmmu@1cc40000 /sysmmu-group
+/soc@0/system-controller@18060000/power-domain@2900
 """.split()
 
 # Bring-up nodes: the boot image builder turns each on with an overlay, never the base device tree.
@@ -32,6 +39,8 @@ DISABLED_NODES = """
 /trusty /soc@0/gsa@17c90000 /soc@0/sysmmu@1a090000 /soc@0/aoc@181d0000
 /soc@0/mailbox@18300000 /soc@0/mailbox@18320000 /soc@0/mailbox@18340000
 /soc@0/pcie@11920000 /soc@0/phy@11950000 /soc@0/usi@10da00c0
+/soc@0/janeiro@1ce00000 /soc@0/sysmmu@1cc40000 /sysmmu-group
+/soc@0/system-controller@18060000/power-domain@2900
 /soc@0/dsi@1c2c0000 /soc@0/display-controller@1c240000
 """.split()
 
@@ -48,6 +57,20 @@ def expect(ok, text):
 
 def run(*argv):
     return subprocess.run(argv, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def statuses(dtb):
+    """Every node's status property, by path."""
+    found, path = {}, []
+    for line in run("dtc", "-q", "-I", "dtb", "-O", "dts", dtb).splitlines():
+        line = line.strip()
+        if line.endswith("{"):
+            path.append(line[:-1].split(":")[-1].strip().strip("/"))
+        elif line == "};":
+            path.pop()
+        elif line.startswith("status = "):
+            found["/".join(path) or "/"] = line.split('"')[1]
+    return found
 
 
 def main(kernel, dev, modules, release, committed):
@@ -73,6 +96,13 @@ def main(kernel, dev, modules, release, committed):
     for node in DISABLED_NODES:
         expect(run("fdtget", "-d", "missing", dtb, node, "status") == "disabled", f"{node} is disabled")
 
+    with tempfile.TemporaryDirectory() as tmp:
+        applied = pathlib.Path(tmp, "applied.dtb")
+        run("fdtoverlay", "-i", dtb, "-o", applied, dtb.with_name("gs201-lynx-tpu.dtbo"))
+        before, after = statuses(dtb), statuses(applied)
+    changed = {node for node in before.keys() | after.keys() if before.get(node) != after.get(node)}
+    expect(changed == set(TPU_NODES), f"gs201-lynx-tpu.dtbo changes the status of the TPU's nodes only: {sorted(changed)}")
+    expect(all(after.get(node) == "okay" for node in TPU_NODES), "gs201-lynx-tpu.dtbo turns every TPU node on")
     expect(run("fdtget", dtb, "/soc@0/gpu@28000000", "status") == "okay", "the GPU is enabled")
 
     files = {re.sub(r"\.ko.*", "", p.name).replace("-", "_"): p for p in moddir.rglob("*.ko*")}

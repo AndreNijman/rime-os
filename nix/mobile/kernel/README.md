@@ -7,6 +7,8 @@ arm64 `Image`, the modules and the 7a's device tree. It has not run on a phone y
 |---|---|
 | `pin.nix` | the commit, its hash, OmaMobile's config fragment and Rime's build number |
 | `series.nix` | Rime's patches (`patches/`) and config fragments, in order |
+| `patches/tpu/`, `tpu.config` | the Tensor G2's TPU driver and its options (`../tpu/README.md`) |
+| `patches/display/` | the 7a's panel driver, its 90 Hz mode and the GPU's node |
 | `rime.config` | Rime's options: reproducible module signing, NixOS's needs, boot drivers built in |
 | `config.nix` | generates the .config: arm64 defconfig, OmaMobile's fragment, then `series.nix`'s |
 | `config` | the generated .config, committed; the kernel is built from THIS file |
@@ -40,8 +42,8 @@ needs the built kernel (`nix/ci/checks-not-in-ci.txt`).
 ## What to know about this kernel
 
 - **Suspend defaults to s2idle,** because the phone cannot wake from firmware sleep yet.
-- **The device tree carries symbols, and its bring-up nodes stay off** (Trusty, GSA, AoC, PCIe, torch, display). The
-  boot image builder turns nodes on with overlays.
+- **The device tree carries symbols, and its bring-up nodes stay off** (Trusty, GSA, AoC, PCIe, torch, TPU,
+  display). The boot image builder turns nodes on with overlays.
 - **The GPU is on; the panel's nodes are off.** The display starts on simpledrm, on the framebuffer the bootloader
   leaves running. An overlay that enables `decon0` and `dsi0` hands it to the panel driver, which sends nothing to the
   panel until `gs_dsim_cmd.allow_tx=1`. Set that before `gs_decon` loads.

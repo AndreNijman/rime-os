@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robert Z <robertzas@gmail.com>
+Date: Thu, 3 Dec 2026 09:12:37 -0700
+Subject: [PATCH] iommu: samsung: advertise the VIDs as PASIDs
+
+The IOMMU core calls set_dev_pasid() only for a device whose max_pasids
+(the smaller of the IOMMU's and the device's pasid-num-bits) is nonzero.
+samsung-iommu never set iommu.max_pasids, so iommu_attach_device_pasid()
+returned success without programming a VID, and the master's accesses on
+that VID bypassed translation: the TPU read every client IOVA as a
+physical address.
+
+Advertise MAX_VIDS PASIDs on a SysMMU with VID control registers.
+
+Tested on cheetah (kernel-2026.11.24 with this series): with a client at
+PASID 1, SysMMU 1cc40000 VM1_CTRL reads 1 and VM1_FLPT the context page
+table (both read 0 before), and the TPU accepts a client's first VII
+command read from a dma-buf IOVA (status 0; status 9 before).
+
+Signed-off-by: Robert Z <robertzas@gmail.com>
+---
+ drivers/iommu/samsung-iommu.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/drivers/iommu/samsung-iommu.c b/drivers/iommu/samsung-iommu.c
+index faf18c10d..41f93134e 100644
+--- a/drivers/iommu/samsung-iommu.c
++++ b/drivers/iommu/samsung-iommu.c
+@@ -1593,6 +1593,16 @@ static int samsung_sysmmu_device_probe(struct platform_device *pdev)
+ 
+ 	platform_set_drvdata(pdev, data);
+ 
++	/*
++	 * Each VID is a PASID domain (set_dev_pasid). The core calls that only
++	 * for a device whose max_pasids, the smaller of this and its
++	 * pasid-num-bits, is nonzero; without it a PASID attach succeeds with
++	 * no VID programmed and the master's accesses on that VID bypass
++	 * translation.
++	 */
++	if (data->has_vcr)
++		data->iommu.max_pasids = MAX_VIDS;
++
+ 	err = iommu_device_register(&data->iommu, &samsung_sysmmu_ops, dev);
+ 	if (err) {
+ 		dev_err(dev, "failed to register iommu\n");
