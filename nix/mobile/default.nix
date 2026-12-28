@@ -25,6 +25,7 @@
     ./power
     ./roblox
     ./session.nix
+    ./sound
     ./start
     ./store
     ./watch
