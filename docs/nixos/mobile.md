@@ -5,7 +5,7 @@ the machine: the base system, `rimed` and its daemons, the firewall and the rest
 
 **What is off.** Rime's x86 kernel with its NVIDIA, MSI and controller modules, gaming, the anti-cheat entry and the
 shim + GRUB boot chain. An assertion in `nix/mobile/default.nix` refuses a configuration that turns one on, and
-`mobile-closure` reads the built closure for their packages. The desktop is off too; the phone gets its own shell.
+`mobile-closure` reads the built closure for their packages. The desktop is off too; the phone has its own session.
 
 **What it leaves open.** It names no kernel, module or firmware. The phone's boot image supplies them.
 
@@ -17,6 +17,17 @@ shim + GRUB boot chain. An assertion in `nix/mobile/default.nix` refuses a confi
   `system.nixos-init` and the `/etc` overlay need that initrd, so an assertion keeps both off.
 - No bootloader is installed, and nothing outside the root filesystem is written.
 
+## The session
+
+`rime-phone.service` (`nix/mobile/session.nix`) starts labwc and Rime's phone shell on tty1 at boot, as a logind
+session of class `user` and type `wayland`.
+
+- It runs for uid 1000 (`rime.mobile.session.uid`). The installer makes that account; without it no session starts.
+- There is no login screen. The unit sets `RIME_SHELL_START_LOCKED`, so the shell shows its lock screen before
+  anything else, and the PIN is the account's password. The configuration ships no account and no PIN.
+- It starts after `rime-display.service`, the unit that loads the phone's display driver, if the system has one.
+- An update does not restart it. The new shell starts at the next boot.
+
 ## Updates
 
 No aarch64 release is published. The timed update check is off. `rime update` refuses a manifest whose `system` is
@@ -27,7 +38,7 @@ release, nor a PC a phone's.
 
 | Check | What it proves |
 | --- | --- |
-| `mobile-boot` | The system boots on an emulated Cortex-A76 (ARMv8.2, as the Tensor G2's cores are). `rimed` answers root and a user, the helper daemons, NetworkManager, sshd (keys only) and the firewall run, and no unit failed |
+| `mobile-boot` | The system boots on an emulated Cortex-A76 (ARMv8.2, as the Tensor G2's cores are). `rimed` answers root and a user, the helper daemons, NetworkManager, sshd (keys only) and the firewall run, the phone's shell comes up locked and PAM takes the right PIN only, and no unit failed |
 | `mobile-closure` | No PC-only package is in the closure. `init` is the stage 2 script. Seven altered lists must each be refused |
 | `rimed-cargo-test` | `rimed`'s own tests, compiled for and run on ARM |
 
