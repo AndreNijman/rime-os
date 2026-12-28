@@ -63,11 +63,15 @@ let
     '';
   };
 
-  set = mobile.mkImageSet {
+  phone = {
     kernelImage = "${kernel}/Image";
     dtb = pkgs.runCommand "rime-mobile-test.dtb" { nativeBuildInputs = [ pkgs.dtc ]; } "dtc -q -@ -O dtb -o $out ${./mobile-images-board.dts}";
-    rootfs = mobile.mkRootImage { toplevel = system; };
   };
+  set = mobile.mkImageSet (phone // {
+    rootfs = mobile.mkRootImage { toplevel = system; };
+  });
+
+  rescue = mobile.mkRescueSet (phone // { tools = [ "${../mobile/power}/rescue-sleep.sh" ]; });
 
   # The nixpkgs kernel has the disk and USB drivers as modules; the phone's has them built in. dummy_hcd is a USB
   # controller cabled to itself, so the machine is both the phone and the computer it is plugged into. /test-init loads it and then
@@ -93,6 +97,10 @@ let
         sleep 1
         grep -q 'shell 42 pid1 init' /answer && { echo "TEST rescue shell answers" > /dev/kmsg; break; }
       done
+      echo "TEST tools $(ls /tools 2>/dev/null)" > /dev/kmsg
+      # The way out of rescue, typed on the same shell. The kernel logs the word it was given.
+      echo 'reboot-to bootloader' > /dev/ttyACM0
+      sleep 20
       poweroff -f
     ) &
     exec /init
@@ -121,6 +129,13 @@ in
     passthru = { inherit set; };
   } ''
     rime-mobile-image-check ${set}
+    rime-mobile-image-check --rescue ${rescue}
+    [ ! -e ${rescue}/rootfs.img ]
+    # Neither kind passes for the other.
+    if rime-mobile-image-check ${rescue} 2> refused; then echo "a rescue set passes for a system"; exit 1; fi
+    grep "is not rime-mobile-images version" refused
+    if rime-mobile-image-check --rescue ${set} 2> refused; then echo "a system passes for a rescue set"; exit 1; fi
+    grep "is not rime-mobile-rescue version" refused
     if rime-mobile-image-check ${set} --stock-rollback-index boot=1 --stock-rollback-index init_boot=1 2> refused; then
       echo "the command accepts a rollback index above stock's"; exit 1
     fi
@@ -147,7 +162,7 @@ in
     nativeBuildInputs = [ pkgs.python3 pkgs.qemu pkgs.dtc pkgs.util-linux ];
     passthru = { inherit testCpio; };
   } ''
-    python3 -B ${./mobile-stage1.py} ${set} ${tools} ${kernel}/Image ${testCpio}
+    python3 -B ${./mobile-stage1.py} ${set} ${tools} ${kernel}/Image ${testCpio} ${rescue}
     touch $out
   '';
 }

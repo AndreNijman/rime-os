@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Boot a set's own ramdisk in an emulated arm64 machine and hold its storage guard to the disk's contents.
 
-usage: mobile-stage1.py SET CHECKER-DIR KERNEL MODULES-CPIO|-
+usage: mobile-stage1.py SET CHECKER-DIR KERNEL MODULES-CPIO RESCUE-SET
        mobile-stage1.py SET CHECKER-DIR KERNEL - rime     start the whole phone system once (mobile-image-boot)
 
 The machine carries the Pixel 7a's board name and a disk laid out like the phone's. The set's root image has a
@@ -74,7 +74,7 @@ def bootconfig(text):
     return data + struct.pack("<II", len(data), sum(data)) + b"#BOOTCONFIG\n"
 
 
-def boot(shared, name, compatible, slot, root):
+def boot(shared, name, compatible, slot, root, ramdisk="initrd"):
     work = os.path.join(shared, re.sub(r"\W+", "-", name))
     os.mkdir(work)
     main, other = os.path.join(work, "main.img"), os.path.join(work, "other.img")
@@ -96,7 +96,7 @@ def boot(shared, name, compatible, slot, root):
     # The phone's bootloader uses bootconfig, which the phone's kernel has and the nixpkgs one has not.
     on_command_line = EXTRA != "-"
     initrd = os.path.join(work, "initrd")
-    with open(os.path.join(shared, "initrd"), "rb") as f, open(initrd, "wb") as out:
+    with open(os.path.join(shared, ramdisk), "rb") as f, open(initrd, "wb") as out:
         out.write(f.read())
         out.write(b"" if on_command_line else bootconfig(f'androidboot.slot_suffix = "{slot}"\n'))
     append = "console=ttyAMA0 panic=-1 " + (f"androidboot.slot_suffix={slot}" if on_command_line else "bootconfig") + (" rdinit=/test-init" if EXTRA != "-" else " rdinit=/init")
@@ -132,19 +132,26 @@ def whole_system(work):
     print("ok")
 
 
+def unpack_ramdisk(directory, target):
+    with open(os.path.join(directory, "vendor_kernel_boot.img"), "rb") as f:
+        packed = images.parse_vendor(f.read(), "vendor_kernel_boot")["fragments"][0]["data"]
+    with open(target, "wb") as f:
+        f.write(images.lz4_legacy(packed, "ramdisk"))
+        if EXTRA != "-":
+            with open(EXTRA, "rb") as extra:
+                f.write(extra.read())
+
+
 def main():
     with tempfile.TemporaryDirectory() as work:
         images.check_set(SET)
-        with open(os.path.join(SET, "vendor_kernel_boot.img"), "rb") as f:
-            packed = images.parse_vendor(f.read(), "vendor_kernel_boot")["fragments"][0]["data"]
-        with open(os.path.join(work, "initrd"), "wb") as f:
-            f.write(images.lz4_legacy(packed, "ramdisk"))
-            if EXTRA != "-":
-                with open(EXTRA, "rb") as extra:
-                    f.write(extra.read())
+        unpack_ramdisk(SET, os.path.join(work, "initrd"))
         if WHOLE_SYSTEM:
             whole_system(work)
             return
+        rescue = sys.argv[5]
+        images.check_set(rescue, rescue=True)
+        unpack_ramdisk(rescue, os.path.join(work, "rescue-initrd"))
         root = os.path.join(SET, images.ROOT_FILE)
         android = os.path.join(work, "android")
         with open(android, "wb") as f:
@@ -155,6 +162,7 @@ def main():
             "slot A stays in rescue": (ours, "_a", root),
             "another board stays in rescue": (cheetah, "_b", root),
             "Android's userdata is left alone": (ours, "_b", android),
+            "a rescue image never starts Rime": (ours, "_b", root, "rescue-initrd"),
         }
         with concurrent.futures.ThreadPoolExecutor() as pool:
             runs = {name: pool.submit(boot, work, name, *case) for name, case in cases.items()}
@@ -177,10 +185,13 @@ def main():
         ("slot A stays in rescue", "started from slot '_a'", set()),
         ("another board stays in rescue", f"this board is '{cheetah}'", set()),
         ("Android's userdata is left alone", "not Rime", {"boot_b", "userdata"}),
+        ("a rescue image never starts Rime", "this is a rescue image", set()),
     ):
         text, changed, ro, expect = results[name]
         expect(reason in text and "staying in rescue" in text, "no refusal")
         expect("TEST rescue shell answers" in text, "no root shell on the USB serial port")
+        expect("Restarting system with command 'bootloader'" in text, "reboot-to did not restart the machine with its word")
+        expect(("TEST tools rescue-sleep.sh" in text) == ("rescue image" in name), "the wrong tools in the ramdisk")
         expect(not changed, f"changed on disk: {sorted(changed)}")
         expect({p for p, v in ro.items() if v == "1"} == (protected | {"boot_b", "userdata"}) - writable, f"read-only: {ro}")
     print("ok")

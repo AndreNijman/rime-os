@@ -9,10 +9,13 @@ again before it talks to the phone.
   check_set(directory, stock_rollback)        the parsed manifest, or ImageSetError with a one-line reason
   structure(directory)                        what the five boot images are made of, for comparing two sets
 
+A rescue set is the same without rootfs.img, and with its own format name so that nothing takes one for a system. Its
+ramdisk only ever opens the rescue shell. check_set(rescue=True) and --rescue accept those and no others.
+
 Nothing here trusts the manifest: slot, device and rollback index are read out of the images themselves. Python
 standard library only, and nothing is executed or written.
 
-usage: rime-mobile-image-check DIR [--stock-rollback-index boot=N --stock-rollback-index init_boot=N]
+usage: rime-mobile-image-check [--rescue] DIR [--stock-rollback-index boot=N --stock-rollback-index init_boot=N]
        rime-mobile-image-check --structure DIR
 """
 import argparse
@@ -25,6 +28,7 @@ import struct
 import sys
 
 FORMAT = "rime-mobile-images"
+RESCUE_FORMAT = "rime-mobile-rescue"
 VERSION = 1
 BOOT_IMAGES = ("boot", "init_boot", "vendor_boot", "vendor_kernel_boot", "dtbo")
 ROOT_FILE = "rootfs.img"
@@ -348,7 +352,7 @@ def ramdisk_files(vendor, name):
 
 # --- The rules --------------------------------------------------------------------------------------------------
 
-def read_manifest(directory, dev):
+def read_manifest(directory, dev, rescue=False):
     def no_duplicates(pairs):
         keys = [key for key, _ in pairs]
         for key in keys:
@@ -373,8 +377,9 @@ def read_manifest(directory, dev):
             fail(f"{what} has unknown or missing keys: {', '.join(odd)}")
 
     exact(manifest, ("format", "version", "device", "slot", "rollback_index", "source_revision", "images"), MANIFEST)
-    if manifest["format"] != FORMAT or not typed(manifest["version"], int) or manifest["version"] != VERSION:
-        fail(f"{MANIFEST} is not {FORMAT} version {VERSION}")
+    expected = RESCUE_FORMAT if rescue else FORMAT
+    if manifest["format"] != expected or not typed(manifest["version"], int) or manifest["version"] != VERSION:
+        fail(f"{MANIFEST} is not {expected} version {VERSION}")
     if manifest["device"] != dev["codename"]:
         fail(f"wrong device: the set is for {manifest['device']!r}, not {dev['codename']!r}")
     if manifest["slot"] != dev["slot"]:
@@ -383,7 +388,9 @@ def read_manifest(directory, dev):
         fail(f"{MANIFEST} has no usable rollback_index")
     if not (isinstance(manifest["source_revision"], str) and re.fullmatch(r"[0-9a-f]{40}", manifest["source_revision"])):
         fail(f"{MANIFEST}'s source_revision is not a 40-digit commit")
-    want = {f"{name}_{dev['slot']}": f"{name}.img" for name in BOOT_IMAGES} | {"userdata": ROOT_FILE}
+    want = {f"{name}_{dev['slot']}": f"{name}.img" for name in BOOT_IMAGES}
+    if not rescue:
+        want["userdata"] = ROOT_FILE
     if not isinstance(manifest["images"], list):
         fail(f"{MANIFEST}'s images is not a list")
     seen = set()
@@ -495,16 +502,16 @@ def check_dtbo(data, dev):
         fail("dtbo.img's entry is not one overlay")
 
 
-def identity_files(dev):
+def identity_files(dev, rescue=False):
     """What the builder writes into the ramdisk so it knows its phone (nix/mobile/stage1/init reads these)."""
-    return {
+    return ({"rescue": "1"} if rescue else {}) | {
         "device": dev["codename"], "compatible": dev["compatible"], "slot": f"_{dev['slot']}",
         "writable": " ".join(dev["writable"]), "root-label": dev["root_label"],
         "panel-trigger": " ".join(dev["panel_trigger"]),
     }
 
 
-def check_ramdisk(files, dev):
+def check_ramdisk(files, dev, rescue=False):
     name = "init"
     for _ in range(8):
         mode, content = files.get(name, (0, b""))
@@ -513,7 +520,9 @@ def check_ramdisk(files, dev):
         name = os.path.normpath(os.path.join("/", os.path.dirname(name), content.decode("utf-8", "replace"))).strip("/")
     if not stat.S_ISREG(mode) or not mode & 0o111 or not content:
         fail("the ramdisk has no executable /init")
-    for name, value in identity_files(dev).items():
+    if not rescue and f"{IDENTITY_DIR}/rescue" in files:
+        fail("the ramdisk is a rescue one, which never starts Rime")
+    for name, value in identity_files(dev, rescue).items():
         mode, content = files.get(f"{IDENTITY_DIR}/{name}", (0, b""))
         got = content.decode("utf-8", "replace").strip()
         if not stat.S_ISREG(mode):
@@ -531,7 +540,7 @@ def check_ramdisk(files, dev):
         fail(f"the ramdisk's {name} is {got!r}, not {value!r}")
 
 
-def check_boot_images(images, dev):
+def check_boot_images(images, dev, rescue=False):
     boot = parse_boot(images["boot"], "boot")
     if boot["ramdisk"] or boot["cmdline"] or boot["signature_size"] or boot["end"] != len(images["boot"]):
         fail("boot.img holds more than a kernel")
@@ -563,7 +572,7 @@ def check_boot_images(images, dev):
     if kernel_boot["cmdline"]:
         fail("vendor_kernel_boot.img has a command line")
     check_device_tree(kernel_boot["dtb"], dev)
-    check_ramdisk(ramdisk_files(kernel_boot, "vendor_kernel_boot"), dev)
+    check_ramdisk(ramdisk_files(kernel_boot, "vendor_kernel_boot"), dev, rescue)
     check_dtbo(images["dtbo"], dev)
 
 
@@ -590,7 +599,7 @@ def check_root(path, dev):
         fail(f"{ROOT_FILE} was not cleanly unmounted")
 
 
-def check_set(directory, stock_rollback=None, device=None):
+def check_set(directory, stock_rollback=None, device=None, rescue=False):
     """Return the set's manifest if it is safe to flash to its phone's slot B, else raise ImageSetError.
 
     stock_rollback maps an image to the rollback index in the owner's own stock copy of it; one that is not in the map
@@ -606,15 +615,16 @@ def check_set(directory, stock_rollback=None, device=None):
         fail(f"{directory} has no {MANIFEST}")
     if os.path.islink(path) or not os.path.isfile(path):
         fail(f"{MANIFEST} is not a regular file")
-    manifest = read_manifest(directory, dev)
+    manifest = read_manifest(directory, dev, rescue)
     check_files(directory, manifest)
     images = {}
     for name in BOOT_IMAGES:
         with open(os.path.join(directory, f"{name}.img"), "rb") as f:
             images[name] = f.read()
     check_avb(images, dev, manifest, stock_rollback)
-    check_boot_images(images, dev)
-    check_root(os.path.join(directory, ROOT_FILE), dev)
+    check_boot_images(images, dev, rescue)
+    if not rescue:
+        check_root(os.path.join(directory, ROOT_FILE), dev)
     return manifest
 
 
@@ -670,17 +680,18 @@ def main(argv=None):
     parser.add_argument("directory")
     parser.add_argument("--stock-rollback-index", type=rollback_argument, metavar="IMAGE=N", action="append",
                         help="the rollback index of the owner's own stock boot or init_boot image; give both (default: July 2026's)")
+    parser.add_argument("--rescue", action="store_true", help="the set is a rescue one: boot images only")
     parser.add_argument("--structure", action="store_true", help="print how the boot images are put together, as JSON, and check nothing")
     args = parser.parse_args(argv)
     try:
         if args.structure:
             print(json.dumps(structure(args.directory), indent=2, sort_keys=True))
             return 0
-        manifest = check_set(args.directory, args.stock_rollback_index and dict(args.stock_rollback_index))
+        manifest = check_set(args.directory, args.stock_rollback_index and dict(args.stock_rollback_index), rescue=args.rescue)
     except (ImageSetError, OSError) as error:
         print(f"rime-mobile-image-check: {error}", file=sys.stderr)
         return 1
-    print(f"ok: {manifest['device']} slot {manifest['slot']}, rollback index {manifest['rollback_index']}, "
+    print(f"ok: {manifest['device']} {'rescue, ' if args.rescue else ''}slot {manifest['slot']}, rollback index {manifest['rollback_index']}, "
           f"rime-os {manifest['source_revision'][:12]}")
     return 0
 

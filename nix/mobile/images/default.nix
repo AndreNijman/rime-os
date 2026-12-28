@@ -73,8 +73,14 @@ rec {
     };
 
   # sourceRevision is the rime-os commit, 40 digits; a build from uncommitted files has none and passes null.
-  mkImageSet = { kernelImage, dtb, rootfs, ramdisk ? "${stage1}/initrd", sourceRevision ? null }:
-    pkgs.runCommand "rime-mobile-images-${device.codename}" {
+  mkImageSet = { rootfs, ... }@args: build "images" "--rootfs ${rootfs}" (removeAttrs args [ "rootfs" ]);
+
+  # Boot images that only ever open the rescue shell, whatever is on userdata, and leave every partition read-only. For
+  # tests that need nothing mounted. tools are files for the ramdisk's /tools.
+  mkRescueSet = { tools ? [ ], ... }@args: build "rescue" "--rescue ${lib.concatStringsSep " " tools}" (removeAttrs args [ "tools" ]);
+
+  build = kind: contents: { kernelImage, dtb, ramdisk ? "${stage1}/initrd", sourceRevision ? null }:
+    pkgs.runCommand "rime-mobile-${kind}-${device.codename}" {
       nativeBuildInputs = [ pkgs.python3 pkgs.android-tools pkgs.dtc pkgs.lz4 pkgs.openssl ];
       # Reading a root image into the store twice is the cost; scanning it for references would only add to that.
       unsafeDiscardReferences.out = true;
@@ -82,7 +88,7 @@ rec {
     } ''
       base64 -d ${testKey} > key.pem
       python3 -B ${sources}/build_images.py --kernel ${kernelImage} --dtb ${dtb} --ramdisk ${ramdisk} \
-        --rootfs ${rootfs} --avb-key key.pem \
+        ${contents} --avb-key key.pem \
         --source-revision ${if sourceRevision == null then lib.fixedWidthString 40 "0" "" else sourceRevision} \
         --out set
       mv set $out

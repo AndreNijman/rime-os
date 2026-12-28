@@ -86,7 +86,11 @@ def build(args, dev, work, out):
         f"--id={dev['dtbo']['id']:#x}", f"--rev={dev['dtbo']['rev']:#x}", tmp("board.dtbo"))
 
     # The kernel unpacks archives in order, a later file replacing an earlier one: the phone's identity comes last.
-    identity = {f"{images.IDENTITY_DIR}/{name}": f"{value}\n".encode() for name, value in images.identity_files(dev).items()}
+    rescue = args.rescue is not None
+    identity = {f"{images.IDENTITY_DIR}/{name}": f"{value}\n".encode() for name, value in images.identity_files(dev, rescue).items()}
+    for path in args.rescue or ():
+        with open(path, "rb") as f:
+            identity[f"tools/{os.path.basename(path)}"] = f.read()
     with open(args.ramdisk, "rb") as source, open(tmp("ramdisk.cpio"), "wb") as target:
         shutil.copyfileobj(source, target)
         target.write(b"\0" * (-target.tell() % 512))
@@ -105,18 +109,19 @@ def build(args, dev, work, out):
     for name in dev["avb"]["partition_sizes"]:
         add_footer(img(name), name, dev, args.avb_key)
 
-    root = os.path.join(out, images.ROOT_FILE)
-    run("cp", "--reflink=auto", "--sparse=always", "--no-preserve=mode", args.rootfs, root)
+    if not rescue:
+        root = os.path.join(out, images.ROOT_FILE)
+        run("cp", "--reflink=auto", "--sparse=always", "--no-preserve=mode", args.rootfs, root)
 
     entries = []
-    for name in (*images.BOOT_IMAGES, None):
+    for name in (*images.BOOT_IMAGES, *(() if rescue else (None,))):
         file = f"{name}.img" if name else images.ROOT_FILE
         with open(os.path.join(out, file), "rb") as f:
             digest = hashlib.file_digest(f, "sha256").hexdigest()
             size = os.fstat(f.fileno()).st_size
         entries.append({"partition": f"{name}_{dev['slot']}" if name else "userdata", "file": file, "size": size, "sha256": digest})
     manifest = {
-        "format": images.FORMAT, "version": images.VERSION, "device": dev["codename"], "slot": dev["slot"],
+        "format": images.RESCUE_FORMAT if rescue else images.FORMAT, "version": images.VERSION, "device": dev["codename"], "slot": dev["slot"],
         "rollback_index": dev["avb"]["rollback_index"], "source_revision": args.source_revision, "images": entries,
     }
     with open(os.path.join(out, images.MANIFEST), "w", encoding="utf-8") as f:
@@ -129,7 +134,10 @@ def main():
     parser.add_argument("--kernel", required=True, help="the uncompressed arm64 Image")
     parser.add_argument("--dtb", required=True, help="the board's device tree, as the kernel built it")
     parser.add_argument("--ramdisk", required=True, help="the early-boot ramdisk (nix/mobile/stage1), an uncompressed cpio")
-    parser.add_argument("--rootfs", required=True, help="the raw ext4 root image")
+    kind = parser.add_mutually_exclusive_group(required=True)
+    kind.add_argument("--rootfs", help="the raw ext4 root image")
+    kind.add_argument("--rescue", nargs="*", metavar="FILE",
+                      help="build boot images that only ever open the rescue shell, with these files in /tools")
     parser.add_argument("--avb-key", required=True, help="the RSA-4096 key for the AVB footers")
     parser.add_argument("--source-revision", required=True, help="the rime-os commit, 40 digits")
     parser.add_argument("--sources", default=os.path.dirname(os.path.abspath(__file__)), help="where the overlays are")
@@ -143,7 +151,7 @@ def main():
         os.mkdir(path)
     try:
         build(args, dev, work, unchecked)
-        images.check_set(unchecked, device=dev)
+        images.check_set(unchecked, device=dev, rescue=args.rescue is not None)
         os.rename(unchecked, args.out)
     except images.ImageSetError as error:
         sys.exit(f"rime-mobile-image-build: the built set is not usable: {error}")

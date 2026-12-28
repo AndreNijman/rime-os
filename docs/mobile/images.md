@@ -97,6 +97,19 @@ What is known, for a 7a with the December 2026 bootloader (`devinfo` version 3.1
 
 The first write on a phone is a test of its own, with fastboot within reach. It has not been done.
 
+## Rescue images
+
+`mkRescueSet { kernelImage, dtb, tools, sourceRevision }` builds the five boot images alone, for a test that needs a
+kernel and nothing mounted. Their ramdisk always opens the USB root shell, even with Rime on userdata, and leaves every
+partition read-only. `tools` are files for its `/tools`. The manifest's format is `rime-mobile-rescue`, so the flasher
+and the checker refuse it as a system; check it with `rime-mobile-image-check --rescue DIR`.
+
+They are written to slot B like any others, so the slot's own five images have to be written back afterwards. There is
+no root image and userdata is not part of it.
+
+`reboot-to bootloader` in any rescue shell restarts into fastboot. The kernel must have the `nvmem-reboot-mode` driver
+(kernels after `rime1`); with an older one hold Volume Down and Power. BusyBox's `reboot` can hang on the 7a.
+
 ## What has been verified
 
 - `checks.mobile-images`: a set from the real builder passes, and is refused after each of the changes above. Its
