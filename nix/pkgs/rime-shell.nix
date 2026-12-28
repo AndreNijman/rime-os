@@ -295,6 +295,7 @@ stdenv.mkDerivation (finalAttrs: {
         --prefix QML_IMPORT_PATH : $out/${qmlPrefix} \
         --prefix QML2_IMPORT_PATH : $out/${qmlPrefix} \
         --prefix QT_PLUGIN_PATH : ${qtPluginPath} \
+        --prefix QT_PLUGIN_PATH : $out/lib/rime-shell-qml/plugins \
         --prefix PATH : ${lib.makeBinPath runtimeDeps}
     ''}
 
@@ -382,6 +383,11 @@ stdenv.mkDerivation (finalAttrs: {
     probe=$(mktemp -d)
     export XDG_RUNTIME_DIR=$probe/xdg HOME=$probe/home
     mkdir -m700 $XDG_RUNTIME_DIR $HOME
+
+    # Every program that opens this tree is told where its compiled files are. Without them it still works, only slower.
+    for program in $(grep -lE '${shellDir}|/share/rime-shell/bin/' $out/bin/*); do
+      grep -q "$out/lib/rime-shell-qml/plugins" $program || { echo "$program does not know the compiled files"; exit 1; }
+    done
 
     # Quickshell takes the whole phone shell compiled. With no compositor it reads every file and then stops for want of a
     # window to draw in, which is far enough.
