@@ -99,6 +99,13 @@ in
         FirefoxHome = { SponsoredTopSites = false; SponsoredStories = false; SponsoredPocket = false; };
       };
       autoConfigFiles = [ pkgs.rime.mobile-config-firefox.autoconfig ];
+      # A phone closes apps without asking, and Firefox takes that for a crash when it comes soon after the start. After a
+      # few it opens on a question instead: start in Safe Mode, or "Refresh Firefox", which removes the user's add-ons
+      # and settings. So it never asks, and it brings the open pages back without a question too.
+      autoConfig = ''
+        defaultPref("toolkit.startup.max_resumed_crashes", -1);
+        defaultPref("browser.sessionstore.max_resumed_crashes", 5);
+      '';
       # The file picker comes from the portal below; Firefox's own is wider than the phone.
       preferences."widget.use-xdg-desktop-portal.file-picker" = 1;
       preferencesStatus = "default";

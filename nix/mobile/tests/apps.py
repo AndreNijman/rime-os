@@ -287,6 +287,33 @@ def buttons(files):
         phone.close()
 
 
+def reopened(files):
+    """Firefox after it was closed abruptly many times, which it takes for crashes."""
+    phone = Phone("reopened", files)
+    try:
+        for count in (0, 20):
+            before = phone.log.read_text(errors="replace").count(".get_toplevel(") if phone.log.exists() else 0
+            firefox = phone.start(["firefox"], phone.log)
+            try:
+                phone.until(lambda: phone.log.read_text(errors="replace").count(".get_toplevel(") > before, 60)
+            except TimeoutError:
+                return "reopened", {}, [f"no window after {count} abrupt ends"]
+            time.sleep(3)
+            # To ask about Safe Mode it starts itself again, and the first process ends.
+            if firefox.poll() is not None:
+                return "reopened", {}, [f"asks about Safe Mode after {count} abrupt ends"]
+            os.killpg(firefox.pid, signal.SIGTERM)
+            firefox.wait(20)
+            # Firefox reads the count only where it also finds when it last stayed open.
+            for profile in pathlib.Path(phone.env["HOME"]).glob(".config/mozilla/firefox/*.default*"):
+                with (profile / "prefs.js").open("a") as f:
+                    f.write('user_pref("toolkit.startup.recent_crashes", 20);\n')
+                    f.write(f'user_pref("toolkit.startup.last_success", {int(time.time()) - 3600});\n')
+        return "reopened", {}, []
+    finally:
+        phone.close()
+
+
 def main():
     apps = json.loads(pathlib.Path(sys.argv[1]).read_text())
     files, out = pathlib.Path(sys.argv[2]).resolve(), pathlib.Path(sys.argv[3])
@@ -305,7 +332,7 @@ def main():
     refused = next((p for n, _, p in results if n == "too-wide"), None)
     results = [r for r in results if r[0] != "too-wide"]
     if not only:
-        results.append(buttons(files))
+        results += [buttons(files), reopened(files)]
         results += [("back keys", {}, [f"no app's window is called {i}"]) for i in sorted(BACK.keys() - SEEN)]
     lines = []
     for name, sizes, problems in results:
