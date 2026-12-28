@@ -8,6 +8,7 @@ arm64 `Image`, the modules and the 7a's device tree. It has not run on a phone y
 | `pin.nix` | the commit, its hash, OmaMobile's config fragment and Rime's build number |
 | `series.nix` | Rime's patches (`patches/`) and config fragments, in order |
 | `patches/tpu/`, `tpu.config` | the Tensor G2's TPU driver and its options (`../tpu/README.md`) |
+| `patches/display/` | the 7a's panel driver, its 90 Hz mode and the GPU's node |
 | `rime.config` | Rime's options: reproducible module signing, NixOS's needs, boot drivers built in |
 | `config.nix` | generates the .config: arm64 defconfig, OmaMobile's fragment, then `series.nix`'s |
 | `config` | the generated .config, committed; the kernel is built from THIS file |
@@ -40,11 +41,15 @@ needs the built kernel (`nix/ci/checks-not-in-ci.txt`).
 
 ## What to know about this kernel
 
-- **The device tree has two Rime changes:** suspend defaults to s2idle, because the phone cannot wake from firmware
-  sleep yet, and the TPU is described. It carries symbols, and its bring-up nodes (Trusty, GSA, AoC, PCIe, torch, TPU)
-  stay off. The boot image builder turns nodes on with overlays.
-- **There is no driver for the 7a's panel at this commit.** The picture comes from simpledrm on the framebuffer the
-  bootloader leaves running. `config.nix` lists the option as an expected drop and fails when it starts to exist.
+- **Suspend defaults to s2idle,** because the phone cannot wake from firmware sleep yet.
+- **The device tree carries symbols, and its bring-up nodes stay off** (Trusty, GSA, AoC, PCIe, torch, TPU,
+  display). The boot image builder turns nodes on with overlays.
+- **The GPU is on; the panel's nodes are off.** The display starts on simpledrm, on the framebuffer the bootloader
+  leaves running. An overlay that enables `decon0` and `dsi0` hands it to the panel driver, which sends nothing to the
+  panel until `gs_dsim_cmd.allow_tx=1`. Set that before `gs_decon` loads.
+- **The panel starts at 60 Hz and can switch to 90 Hz.** The link timers were read on a 7a and worked out from Google's
+  formula. With the screen off the panel shows black but stays awake; `gs_decon.screen_off=2` puts it to sleep, which
+  has to be tried on the phone before it becomes the default.
 - **clang from nixpkgs, where OmaMobile's releases use Android's clang build.** GCC does not compile this tree.
 - **No DWARF, BTF or ftrace.** `CONFIG_BPF_LSM` needs ftrace's events, so the `bpf` entry NixOS puts in `lsm=` has no
   effect here.

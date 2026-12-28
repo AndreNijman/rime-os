@@ -15,13 +15,15 @@ BLK_DEV_INITRD RD_LZ4 BOOT_CONFIG DEVTMPFS CONFIGFS_FS EXT4_FS OVERLAY_FS EROFS_
 SCSI_UFSHCD_PLATFORM SCSI_UFS_EXYNOS PHY_SAMSUNG_UFS BLK_DEV_SD
 USB_DWC3_EXYNOS PHY_EXYNOS5_USBDRD USB_CONFIGFS_NCM USB_CONFIGFS_ACM
 DRM_SIMPLEDRM FRAMEBUFFER_CONSOLE S3C2410_WATCHDOG PSTORE_RAM
+MFD_MAX77759 NVMEM_MAX77759 NVMEM_REBOOT_MODE
 CGROUPS AUTOFS_FS TMPFS_XATTR TMPFS_POSIX_ACL SECCOMP FHANDLE CRYPTO_USER_API_HASH
 MODULE_SIG MODULE_SIG_ALL SECURITY_LANDLOCK SECURITY_YAMA SECURITY_LOCKDOWN_LSM
 """.split()
 
 # Modules the 7a's board file binds to, so a config change cannot lose the hardware without a word.
 MODULES = """
-panthor gs_dsim_cmd gs_decon goodix_berlin_core goodix_berlin_spi hci_uart rfcomm pwrseq_qcom_wcn ath11k_pci
+panthor panel_samsung_s6e3fc5 gs_dsim_cmd gs_decon goodix_berlin_core goodix_berlin_spi hci_uart rfcomm
+pwrseq_qcom_wcn ath11k_pci
 max77759_charger max17042_battery cs40l26_vibra leds_lm3644 snd_soc_cs35l41_spi bcm4775x_gnss goodix_fp
 aoc_core pcie_gs201 pcie_gs201_cp janeiro samsung_iommu samsung_iommu_group
 """.split()
@@ -39,6 +41,7 @@ DISABLED_NODES = """
 /soc@0/pcie@11920000 /soc@0/phy@11950000 /soc@0/usi@10da00c0
 /soc@0/janeiro@1ce00000 /soc@0/sysmmu@1cc40000 /sysmmu-group
 /soc@0/system-controller@18060000/power-domain@2900
+/soc@0/dsi@1c2c0000 /soc@0/display-controller@1c240000
 """.split()
 
 BOOT_PARTITION = 64 * 1024 * 1024  # boot_b on the 7a
@@ -100,6 +103,7 @@ def main(kernel, dev, modules, release, committed):
     changed = {node for node in before.keys() | after.keys() if before.get(node) != after.get(node)}
     expect(changed == set(TPU_NODES), f"gs201-lynx-tpu.dtbo changes the status of the TPU's nodes only: {sorted(changed)}")
     expect(all(after.get(node) == "okay" for node in TPU_NODES), "gs201-lynx-tpu.dtbo turns every TPU node on")
+    expect(run("fdtget", dtb, "/soc@0/gpu@28000000", "status") == "okay", "the GPU is enabled")
 
     files = {re.sub(r"\.ko.*", "", p.name).replace("-", "_"): p for p in moddir.rglob("*.ko*")}
     expect(len(files) > 1000, f"{len(files)} modules")

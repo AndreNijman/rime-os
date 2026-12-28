@@ -18,7 +18,9 @@ in
     }
   ]
   # The TPU driver, switched off in the 7a's device tree (../tpu/README.md).
-  ++ directory "tpu" ./patches/tpu;
+  ++ directory "tpu" ./patches/tpu
+  # The 7a's panel and GPU. The display nodes stay off until an overlay turns them on.
+  ++ directory "display" ./patches/display;
 
   # Config fragments, merged after OmaMobile's. Every option they name must survive olddefconfig (./config.nix).
   fragments = [
