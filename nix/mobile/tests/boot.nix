@@ -86,6 +86,11 @@ pkgs.testers.runNixOSTest {
     with subtest("the earbud service answers from inside its sandbox, with no Bluetooth"):
         machine.wait_until_succeeds("su - alice -c 'XDG_RUNTIME_DIR=/run/user/1000 rime-buds status --json' | grep '\"daemon\":true'", timeout=slow)
 
+    with subtest("the owner has the folders that the apps look in"):
+        machine.wait_until_succeeds("cd /home/alice && ls -d Documents Downloads Music Pictures Videos", timeout=slow)
+        machine.succeed("grep ^XDG_PICTURES_DIR=.*/Pictures /home/alice/.config/user-dirs.dirs")
+        machine.fail("ls -d /home/alice/Desktop")
+
     with subtest("network, ssh and firewall are Rime's"):
         machine.wait_for_unit("NetworkManager.service", timeout=slow)
         machine.wait_for_unit("sshd.service", timeout=slow)
