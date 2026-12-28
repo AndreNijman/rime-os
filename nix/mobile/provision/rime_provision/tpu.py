@@ -82,10 +82,10 @@ def accepted(vendor):
     return tuple(hashlib.sha256(vendor.read(f)).hexdigest() for f in files) in ACCEPTED
 
 
-def _closure(vendor, system):
-    """Every program and library to take, as path in the tree -> content, Android's C library aside."""
+def closure(vendor, system, vendor_paths, system_paths):
+    """These programs and libraries and all they are linked to, as path in the tree -> content, Android's C library aside."""
     files = {}
-    todo = [("vendor", path) for path in VENDOR] + [("system", path) for path in SYSTEM]
+    todo = [("vendor", path) for path in vendor_paths] + [("system", path) for path in system_paths]
     while todo:
         partition, path = todo.pop()
         target = path if partition == "system" else f"vendor/{path}"
@@ -107,13 +107,17 @@ def _closure(vendor, system):
     return files
 
 
+def runtime_files(runtime):
+    """Android's C library and the program that loads it, as path in the tree -> content."""
+    return {f"{RUNTIME}/{path}": runtime.read(path) for path in (LINKER, *(f"lib64/bionic/{name}" for name in BIONIC))}
+
+
 def extract(vendor, system, runtime, staging):
     """Writes the kernel's copy of the firmware, and tpu/: the tree that the programs see as their root."""
     firmware = vendor.read(KERNEL_FIRMWARE)
-    files = _closure(vendor, system)
+    files = closure(vendor, system, VENDOR, SYSTEM)
     files[f"vendor/{KERNEL_FIRMWARE}"] = firmware
-    for path in (LINKER, *(f"lib64/bionic/{name}" for name in BIONIC)):
-        files[f"{RUNTIME}/{path}"] = runtime.read(path)
+    files.update(runtime_files(runtime))
     root = staging / "tpu"
     targets = {root / path: data for path, data in files.items()}
     targets[staging / "kernel/google/edgetpu-janeiro.fw"] = firmware

@@ -1,0 +1,12 @@
+/dts-v1/;
+
+/ {
+	soc@0 {
+		pinctrl@11840000 { status = "disabled"; };
+		pcie@11920000 {
+			status = "disabled";
+			modem { };
+		};
+		phy@11950000 { status = "disabled"; };
+	};
+};

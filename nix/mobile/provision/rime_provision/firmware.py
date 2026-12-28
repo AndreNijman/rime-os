@@ -10,6 +10,7 @@ import zipfile
 from pathlib import Path
 
 from . import avb, camera, tpu
+from . import avb, modem, tpu
 from .common import (
     Refused, is_count, is_digest, load_json, need_space, need_tool, new_directory, sha256_file,
 )
@@ -267,13 +268,16 @@ def extract(factory, directory, sha256=None):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
         vendor.copy_directory(SENSORS, staging / "sensors/registry")
-        with_tpu = tpu.accepted(vendor)
-        if with_tpu:
+        taken = [part for part in (tpu, modem) if part.accepted(vendor)]
+        if taken:
             system = _Image(work / "system.img", "")
             # Android's runtime package holds its C library and dynamic linker.
             runtime = _package(system, tpu.RUNTIME_APEX, f"/{tpu.RUNTIME}", work, "runtime")
             tpu.extract(vendor, system, runtime, staging)
         no_camera = _camera(vendor, staging, work)
+            runtime = _runtime(system, work)
+            for part in taken:
+                part.extract(vendor, system, runtime, staging)
 
         stock = {
             "format": STOCK_FORMAT, "version": 1, "device": CODENAME, "build": build, "factory_sha256": digest,
@@ -288,6 +292,9 @@ def extract(factory, directory, sha256=None):
         print("The TPU's files are left out: Rime has not checked the versions in this build.")
     if no_camera:
         print(f"The cameras' settings are left out: {no_camera}.")
+    for part, name in ((tpu, "TPU"), (modem, "modem")):
+        if part not in taken:
+            print(f"The {name}'s files are left out: Rime has not checked the versions in this build.")
     return stock
 
 
