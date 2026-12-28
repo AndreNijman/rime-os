@@ -1,0 +1,32 @@
+[package]
+name = "rime-computers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "rime-computers-link"
+path = "src/main.rs"
+
+[dependencies]
+rime-remote-core = { path = "../rime-remote-core" }
+rime-agent-core = { path = "../rime-agent-core" }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+libc.workspace = true
+rand = "0.9.5"
+
+# The passcode seals the pairing keys (src/vault.rs): Argon2id turns it into a
+# key slowly and with a lot of memory, and the AEAD already in the lock seals
+# with that. `zeroize` is in the lock through snow.
+argon2 = { version = "0.5.3", default-features = false, features = ["alloc", "zeroize"] }
+chacha20poly1305 = "0.10.1"
+zeroize = "1.9.0"
+data-encoding = "2.11.1"
+
+# How many columns a character takes, for the terminal's grid.
+unicode-width = "0.2"
