@@ -27,12 +27,10 @@ done
 case $panel in
   s6e3fc5 | s6e3fc5.* | sdc-s6e3fc5 | sdc-s6e3fc5.*)
     if echo 1 > "$allow"; then
-      # A level restored before now was dropped.
-      for level in "$root"/sys/class/backlight/*/brightness; do
-        [ -e "$level" ] || continue
-        value=$(cat "$level")
-        echo "$value" > "$level"
-      done
+      # The saved brightness could not reach the panel before now (default.nix).
+      mkdir -p "$root/run/rime"
+      touch "$root/run/rime/panel-commands"
+      systemctl start "systemd-backlight@backlight:1c2c0000.dsi.0.service" || echo "the saved brightness was not restored"
     fi
     ;;
   *) echo "panel '${panel:-unnamed}' is not an S6E3FC5, so it gets no commands" ;;

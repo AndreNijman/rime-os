@@ -12,7 +12,7 @@
     before = [ "rime-phone.service" ];
     after = [ "local-fs.target" "systemd-modules-load.service" ];
     unitConfig.ConditionPathExists = "/sys/bus/platform/devices/1c240000.display-controller";
-    path = [ pkgs.kmod pkgs.coreutils ];
+    path = [ pkgs.kmod pkgs.coreutils pkgs.systemd ];
     serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;
@@ -20,5 +20,12 @@
       ExecStart = "${pkgs.runtimeShell} ${./start.sh}";
     };
     restartIfChanged = false;
+  };
+
+  # udev starts this as soon as the panel is there, when its driver still refuses every command. start.sh starts it again
+  # once commands are allowed. At shutdown it saves the level as usual.
+  systemd.services."systemd-backlight@backlight:1c2c0000.dsi.0" = {
+    overrideStrategy = "asDropin";
+    unitConfig.ConditionPathExists = "/run/rime/panel-commands";
   };
 }

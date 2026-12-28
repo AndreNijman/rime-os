@@ -91,14 +91,15 @@ in
     ln -s $RIME_DISPLAY_ROOT/drivers/gs-decon $RIME_DISPLAY_ROOT/sys/bus/platform/devices/1c240000.display-controller/driver
     END
     sed -i 's/^    //' bin/modprobe
-    chmod +x bin/modprobe
+    printf '%s\n' '#!${pkgs.runtimeShell}' 'cat $RIME_DISPLAY_ROOT/sys/module/gs_dsim_cmd/parameters/allow_tx > $RIME_DISPLAY_ROOT/brightness' \
+      'ls $RIME_DISPLAY_ROOT/run/rime/panel-commands && echo "$*" >> $RIME_DISPLAY_ROOT/brightness' > bin/systemctl
+    chmod +x bin/*
     fresh() { # PANEL
       rm -rf root
       mkdir -p root/proc root/drivers/gs-decon root/sys/module/gs_dsim_cmd/parameters \
-        root/sys/bus/platform/devices/1c240000.display-controller root/sys/class/backlight/panel
+        root/sys/bus/platform/devices/1c240000.display-controller
       echo "quiet exynos_drm.panel_name=$1 x=y" > root/proc/cmdline
       echo 0 > root/sys/module/gs_dsim_cmd/parameters/allow_tx
-      echo 900 > root/sys/class/backlight/panel/brightness
     }
     marker=root/var/lib/rime/display-started
     start() { bash ${../mobile/display/start.sh}; }
@@ -107,9 +108,12 @@ in
     [ "$(cat root/allowed-at-load)" = 1 ]
     [ "$(xargs < root/loaded)" = "gs_dsim_cmd gs_decon" ]
     [ ! -e $marker ]
+    # The brightness is restored once the panel takes commands.
+    [ "$(xargs < root/brightness)" = "1 start systemd-backlight@backlight:1c2c0000.dsi.0.service" ]
     # The other panel is never sent this one's commands.
     fresh sdc-s6e3fc3; start
     [ "$(cat root/allowed-at-load)" = 0 ]
+    [ ! -e root/brightness ]
     # A driver that fails says so, and the next start may try again.
     fresh sdc-s6e3fc5; touch root/broken
     if start; then echo "a failed driver passed"; exit 1; fi
