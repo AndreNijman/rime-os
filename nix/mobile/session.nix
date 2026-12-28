@@ -49,12 +49,9 @@ in
   config = lib.mkIf cfg.enable {
     rime.desktop.shell = {
       enable = true;
-      package = (pkgs.rime.rime-shell.override {
+      package = pkgs.rime.rime-shell.override {
         hyprlandTools = [ ];
         phoneApps = true;
-      }).overrideAttrs {
-        # Asks for the processor boost as an app starts. Goes when the shell does that itself.
-        patches = [ ./patches/rime-shell-boost.patch ];
       };
     };
 
