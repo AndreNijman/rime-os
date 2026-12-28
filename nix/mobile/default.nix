@@ -9,7 +9,10 @@
 { config, lib, ... }:
 
 {
-  imports = [ ./session.nix ];
+  imports = [
+    ./power
+    ./session.nix
+  ];
 
   nixpkgs.hostPlatform = "aarch64-linux";
 
