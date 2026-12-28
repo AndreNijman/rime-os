@@ -78,5 +78,5 @@ datechooser button.current-week, datechooser .current-week { border-radius: 999p
 .display-container { border-radius: 32px 32px 0 0; }
 
 /* Files and the file picker put a blurred shadow behind every icon, drawn again in every frame: 14 on a phone's screen.
-   It held scrolling at 70 frames a second on a Pixel 7a. */
+   It slows scrolling, so nothing that scrolls here gets a blur; a box-shadow is cheap. */
 .view .nautilus-image, filechooser gridview > child filethumbnail image { filter: none; }
