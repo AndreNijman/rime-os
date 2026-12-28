@@ -63,8 +63,11 @@ SSH. The phone answers what fastboot leaves to the owner, so `--backup-is-curren
 the partition's name again before each 16 MiB piece. Each image is read back from storage and compared with its
 checksum. If a run stops, leave the phone on and run it again: the rescue runs from memory.
 
-The rescue can't give slot b new tries, because that writes `devinfo`. The tool ends with the commands for it: `reboot
-bootloader` on the phone, then `fastboot --set-active=b`.
+The rescue can't give slot b new tries, because that writes `devinfo`. Fastboot can, so restart the phone into fastboot
+mode and run the two commands that the tool ends with. From OmaMobile's rescue, load the modules `max77759`,
+`nvmem-max77759` and `nvmem-reboot-mode`, copy in OmaMobile's `reboot-to` (the rescue has none), and run `reboot-to
+bootloader`. That worked on a real 7a, tried once (2026-12-28). A plain `reboot bootloader` from the rescue has not been
+shown to work.
 
 ## Backup
 

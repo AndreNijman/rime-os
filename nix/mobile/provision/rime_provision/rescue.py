@@ -190,6 +190,6 @@ def install(phone, images_dir, stock_file, backup_dir, serial, *, keep_userdata=
         ) from None
     print(
         "Done. Every image was read back and matches. Each start has used one of slot b's few tries, so go through "
-        "the bootloader and give it new ones. On the phone: reboot bootloader. Then here:\n"
+        "fastboot mode and give it new ones. README.md says how to get there from the rescue. Then here:\n"
         f"  fastboot -s {serial} {flasher.ACTIVATE[0]}\n  fastboot -s {serial} reboot"
     )

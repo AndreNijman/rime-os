@@ -607,6 +607,7 @@ class RescueWrites(PhoneTree, FlashCase):
                          {n: d for n, d in self.before.items() if n not in ours})
         self.assertEqual(out.count("read back, matches"), 6)
         self.assertIn(f"fastboot -s {SERIAL} --set-active=b", out)
+        self.assertNotIn("reboot bootloader", out)
         self.assertEqual((self.root / "proc/sys/vm/drop_caches").read_text(), "3\n")
         self.assertEqual([line.split(":")[0].strip() for line in out.splitlines() if "writing" in line], self.order)
 
