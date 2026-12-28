@@ -82,7 +82,8 @@ opening in 355 ms by Android's own count. That was in desktop mode. The phone mo
 yet, and there is no battery figure.
 
 - `checks.aarch64-linux.mobile-android`: nothing starts it at boot, D-Bus can, the unit's own firewall commands open
-  and close the link on Rime's real policy, Rime's changes to Waydroid work, and Android is paused and woken when it should be. Android itself is a stand-in.
+  and close the link on Rime's real policy, Rime's changes to Waydroid work, and Android is paused and woken when it
+  should be. Android itself is a stand-in.
 - `checks.aarch64-linux.mobile-graphics`: Rime's OpenGL and Vulkan drivers accept the G710's id from a stand-in for the
   kernel driver. It does not show that they draw correctly on the real GPU.
 
