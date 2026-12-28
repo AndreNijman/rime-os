@@ -1,0 +1,16 @@
+--- a/gui/qml/platform.qtcontrols/ApplicationWindowPL.qml
++++ b/gui/qml/platform.qtcontrols/ApplicationWindowPL.qml
+@@ -38,6 +38,13 @@
+         anchors.fill: parent
+     }
+ 
++    // The phone's back swipe reaches apps as this key.
++    Shortcut {
++        sequence: "Alt+Left"
++        enabled: pageStack.depth > 1
++        onActivated: pages.pop()
++    }
++
+     Settings {
+         property alias x: appWindow.x
+         property alias y: appWindow.y
