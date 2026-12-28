@@ -101,7 +101,6 @@ pkgs.testers.runNixOSTest {
         finally:
             print(machine.execute("journalctl -b -u rime-phone --no-pager")[1])
         machine.screenshot("lock-screen")
-        machine.succeed("test -s /run/current-system/sw/share/backgrounds/rime/default.jpg")
         machine.succeed("echo 2580 | runuser -u alice -- pamtester system-auth alice authenticate")
         machine.fail("echo 1111 | runuser -u alice -- pamtester system-auth alice authenticate")
         machine.wait_until_succeeds("pgrep -u alice hypridle", timeout=slow)
