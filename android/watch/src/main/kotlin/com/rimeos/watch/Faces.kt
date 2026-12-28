@@ -26,7 +26,9 @@ import java.io.File
  */
 object Faces {
     /** In faces/, and the order they are offered in. */
-    val all = listOf(Face("line", "Rime Line"), Face("stack", "Rime Stack"), Face("hands", "Rime Hands"))
+    val all = listOf(
+        Face("tall", "Rime Tall"), Face("line", "Rime Line"), Face("stack", "Rime Stack"), Face("hands", "Rime Hands"),
+    )
 
     /** Asked for once: Wear OS does not ask again after a no. */
     const val PERMISSION = "com.google.wear.permission.SET_PUSHED_WATCH_FACE_AS_ACTIVE"
