@@ -31,6 +31,12 @@ pub const NIX_CHANNELS_MEDIA_TYPE: &str = "application/vnd.rimeos.nix-channels.v
 pub const RELEASE_KIND: &str = "rime-nixos-release";
 /// The manifest schema this client understands.
 pub const MANIFEST_SCHEMA: u32 = 1;
+/// The Nix system this client runs on. A manifest for any other one is refused: its paths could be verified and
+/// installed, but not executed. Decided when the client is compiled, so nothing at run time can change it.
+#[cfg(target_arch = "x86_64")]
+pub const HOST_SYSTEM: &str = "x86_64-linux";
+#[cfg(target_arch = "aarch64")]
+pub const HOST_SYSTEM: &str = "aarch64-linux";
 /// The keyless identity that signs Nix release objects (§5.1). Byte-identical to the design document.
 pub const NIX_SIGNER: &str =
     "https://github.com/AndreNijman/rime-os/.github/workflows/nix-release.yml@refs/heads/main";

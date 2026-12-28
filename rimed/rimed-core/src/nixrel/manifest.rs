@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::{hash, release::ReleaseId, MANIFEST_SCHEMA, RELEASE_KIND};
+use super::{hash, release::ReleaseId, HOST_SYSTEM, MANIFEST_SCHEMA, RELEASE_KIND};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Source {
@@ -206,16 +206,20 @@ pub fn is_cache_key(k: &str) -> bool {
 }
 
 impl Manifest {
-    /// §3.2, every rule. The first failure is the reason.
+    /// §3.2, every rule, for the system this client runs on. The first failure is the reason.
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_for(HOST_SYSTEM)
+    }
+
+    fn validate_for(&self, host: &str) -> Result<(), String> {
         if self.schema != MANIFEST_SCHEMA {
             return Err(format!("schema {} is not 1", self.schema));
         }
         if self.kind != RELEASE_KIND {
             return Err(format!("kind is {:?}, not {RELEASE_KIND}", self.kind));
         }
-        if self.system != "x86_64-linux" {
-            return Err(format!("it is for {}, not x86_64-linux", self.system));
+        if self.system != host {
+            return Err(format!("it is for {}, not {host}", self.system));
         }
         if self.store_dir != "/nix/store" {
             return Err(format!("its store is {}, not /nix/store", self.store_dir));
@@ -455,7 +459,7 @@ pub(crate) mod tests {
         };
         serde_json::json!({
             "schema": 1, "kind": "rime-nixos-release", "release": "2026.12.03", "issued": 1796260000,
-            "previous": "2026.11.26", "system": "x86_64-linux", "store_dir": "/nix/store",
+            "previous": "2026.11.26", "system": HOST_SYSTEM, "store_dir": "/nix/store",
             "source": {"rime_os": "a".repeat(40), "rime_shell": "b".repeat(40), "nixpkgs": "c".repeat(40)},
             "cache": {"url_hint": "https://cache.rimeos.com", "keys": [KEY]},
             "variants": {"plain": {"toplevel": 0, "boot": {"kernel": 1, "initrd": 2, "kernel_params": ["quiet"]},
@@ -500,7 +504,7 @@ pub(crate) mod tests {
         type Mutate = Box<dyn Fn(&mut serde_json::Value)>;
         let cases: Vec<(&str, Mutate)> = vec![
             ("kind", Box::new(|v| v["kind"] = "rime-bootc-release".into())),
-            ("aarch64", Box::new(|v| v["system"] = "aarch64-linux".into())),
+            ("it is for riscv64-linux", Box::new(|v| v["system"] = "riscv64-linux".into())),
             ("store", Box::new(|v| v["store_dir"] = "/gnu/store".into())),
             ("release ID", Box::new(|v| v["release"] = "latest".into())),
             ("not a store path", Box::new(|v| v["paths"][1]["path"] = "/usr/lib/vmlinuz".into())),
@@ -521,6 +525,18 @@ pub(crate) mod tests {
             f(&mut v);
             let r = reason(&v);
             assert!(r.contains(want), "{want}: {r}");
+        }
+    }
+
+    #[test]
+    fn a_release_for_the_other_architecture_is_refused_on_each() {
+        assert!(HOST_SYSTEM.starts_with(std::env::consts::ARCH), "{HOST_SYSTEM}");
+        let mut m = parse_v(&good()).unwrap();
+        for (host, other) in [("x86_64-linux", "aarch64-linux"), ("aarch64-linux", "x86_64-linux")] {
+            m.system = host.into();
+            assert_eq!(m.validate_for(host), Ok(()));
+            m.system = other.into();
+            assert_eq!(m.validate_for(host), Err(format!("it is for {other}, not {host}")));
         }
     }
 
