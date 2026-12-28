@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WatchFace width="480" height="480" clipShape="CIRCLE">
+    <Metadata key="CLOCK_TYPE" value="DIGITAL" />
+    <Metadata key="PREVIEW_TIME" value="10:09:36" />
+    <UserConfigurations>
+        <ColorConfiguration id="accent" displayName="accent" defaultValue="0">
+            <ColorOption id="0" displayName="sky" colors="#ffafc6ee" />
+            <ColorOption id="1" displayName="mint" colors="#ff9fd8bb" />
+            <ColorOption id="2" displayName="amber" colors="#fff0c078" />
+            <ColorOption id="3" displayName="coral" colors="#fff2a594" />
+            <ColorOption id="4" displayName="lilac" colors="#ffcfb8f0" />
+            <ColorOption id="5" displayName="white" colors="#ffe8e8ea" />
+        </ColorConfiguration>
+    </UserConfigurations>
+    <Scene backgroundColor="#ff000000">
+        <DigitalClock x="90" y="14" width="300" height="260">
+            <TimeText format="hh" hourFormat="SYNC_TO_DEVICE" align="CENTER" x="0" y="0" width="300" height="260" alpha="255">
+                <Variant mode="AMBIENT" target="alpha" value="0" />
+                <Font family="SYNC_TO_DEVICE" size="210" weight="BOLD" color="[CONFIGURATION.accent.0]" />
+            </TimeText>
+            <TimeText format="hh" hourFormat="SYNC_TO_DEVICE" align="CENTER" x="0" y="0" width="300" height="260" alpha="0">
+                <Variant mode="AMBIENT" target="alpha" value="200" />
+                <Font family="SYNC_TO_DEVICE" size="210" weight="THIN" color="[CONFIGURATION.accent.0]" />
+            </TimeText>
+        </DigitalClock>
+        <DigitalClock x="90" y="202" width="300" height="260">
+            <TimeText format="mm" hourFormat="SYNC_TO_DEVICE" align="CENTER" x="0" y="0" width="300" height="260" alpha="255">
+                <Variant mode="AMBIENT" target="alpha" value="0" />
+                <Font family="SYNC_TO_DEVICE" size="210" weight="BOLD" color="#ffffffff" />
+            </TimeText>
+            <TimeText format="mm" hourFormat="SYNC_TO_DEVICE" align="CENTER" x="0" y="0" width="300" height="260" alpha="0">
+                <Variant mode="AMBIENT" target="alpha" value="200" />
+                <Font family="SYNC_TO_DEVICE" size="210" weight="THIN" color="#ffffffff" />
+            </TimeText>
+        </DigitalClock>
+        <PartText x="160" y="432" width="160" height="44">
+            <Variant mode="AMBIENT" target="alpha" value="150" />
+            <Text align="CENTER">
+                <Font family="SYNC_TO_DEVICE" size="22" weight="MEDIUM" color="#ffb9bdc6"><Template>%s %s %s<Parameter expression="[DAY_OF_WEEK_S]" /><Parameter expression="[DAY]" /><Parameter expression="[MONTH_S]" /></Template></Font>
+            </Text>
+        </PartText>
+        <ComplicationSlot slotId="0" name="left" displayName="left" supportedTypes="SHORT_TEXT EMPTY" x="10" y="196" width="88" height="88">
+            <DefaultProviderPolicy defaultSystemProvider="STEP_COUNT" defaultSystemProviderType="SHORT_TEXT" />
+            <BoundingOval x="0" y="0" width="88" height="88" />
+            <Variant mode="AMBIENT" target="alpha" value="0" />
+            <Complication type="SHORT_TEXT">
+                <PartImage x="31" y="15" width="24" height="24" tintColor="[CONFIGURATION.accent.0]">
+                    <Image resource="[COMPLICATION.MONOCHROMATIC_IMAGE]" />
+                </PartImage>
+                <PartText x="0" y="45" width="88" height="28">
+                    <Text align="CENTER" maxLines="1" ellipsis="TRUE">
+                        <Font family="SYNC_TO_DEVICE" size="22" weight="MEDIUM" color="#ffffffff"><Template>%s<Parameter expression="[COMPLICATION.TEXT]" /></Template></Font>
+                    </Text>
+                </PartText>
+            </Complication>
+        </ComplicationSlot>
+        <ComplicationSlot slotId="1" name="right" displayName="right" supportedTypes="SHORT_TEXT EMPTY" x="382" y="196" width="88" height="88">
+            <DefaultProviderPolicy defaultSystemProvider="WATCH_BATTERY" defaultSystemProviderType="SHORT_TEXT" />
+            <BoundingOval x="0" y="0" width="88" height="88" />
+            <Variant mode="AMBIENT" target="alpha" value="0" />
+            <Complication type="SHORT_TEXT">
+                <PartImage x="31" y="15" width="24" height="24" tintColor="[CONFIGURATION.accent.0]">
+                    <Image resource="[COMPLICATION.MONOCHROMATIC_IMAGE]" />
+                </PartImage>
+                <PartText x="0" y="45" width="88" height="28">
+                    <Text align="CENTER" maxLines="1" ellipsis="TRUE">
+                        <Font family="SYNC_TO_DEVICE" size="22" weight="MEDIUM" color="#ffffffff"><Template>%s<Parameter expression="[COMPLICATION.TEXT]" /></Template></Font>
+                    </Text>
+                </PartText>
+            </Complication>
+        </ComplicationSlot>
+    </Scene>
+</WatchFace>

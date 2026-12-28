@@ -314,6 +314,7 @@ rime remote computers clipboard <computer> on|send|receive|off
 rime remote computers files <computer> on|off
 rime remote computers handoff <computer> on|off
 rime remote computers earbuds <computer> on|off
+rime remote computers health <computer> on|off
 rime remote computers send <computer> <file>… [--via lan|relay|any]
 rime remote computers open <computer> <url>|- [--title T] [--json]
 ```
@@ -1063,6 +1064,43 @@ $ rime remote photos save 1000119 --to ~/Desktop
   path in `thumb`, for the Shell or a script; `save --json` prints the saved
   file's `path`. Both print `{"error":…}` with exit status 1 when they fail.
   `--before MS` (a photo's `date_ms`) gets the next page.
+
+## Your phone's health record, on the computer
+
+The sleep, blood oxygen, exercise, weight, steps and heart rate your phone
+holds can be kept on a computer too, whichever watch or app recorded them. In
+the app, tap **Display** on the computers screen, open **Health on your
+computer**, choose which readings it may see, and turn on the computers that
+should get them. None does until you pick it.
+
+- It comes from Health Connect, so the app that made the reading has to share
+  it there first. For a Galaxy Watch that is Samsung Health: its settings,
+  then Health Connect.
+- The last 30 days are sent, then whatever changes, every half hour while the
+  phone is connected. A night you correct on the phone is corrected here.
+- One file a day in `~/.local/share/rime/health/phone/`, readable by your
+  account alone. Any program you run can read your files, as with the rest of
+  your home folder. Turning the computer off in the app stops new readings
+  and leaves what is there; delete the folder to be rid of it.
+- Nothing is ever written back to the phone's record.
+
+### From a watch joined to another Rime machine
+
+A watch joined to a phone running Rime ([watch.md](nixos/watch.md)) writes its
+readings on that phone. A computer you paired with it can have them too: on the
+phone run `rime remote computers health laptop on`, or turn on **Share this
+watch's readings** for that computer in Settings.
+
+- Off until you turn it on, for one computer at a time, and only you at that
+  machine can. An agent cannot.
+- The last 30 days go over, then what is new each time the two speak, which is
+  every few minutes and whenever the other computer asks after this one. They
+  travel over the same encrypted link as everything else between your
+  computers, straight from one to the other or through your relay.
+- Kept in `~/.local/share/rime/health/peer/<computer>/` over there. Readings
+  that came from another computer or from an Android phone are not passed on.
+- Turning it off, or removing the computer, stops new readings and leaves what
+  is there; delete the folder to be rid of it.
 
 ## What your phone is playing, on the computer
 

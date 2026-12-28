@@ -653,6 +653,12 @@ class PhoneLink(private val link: MachineLink) {
      */
     fun photos(line: String) = Phone.readOk(link.request(line, retry = false))
 
+    /**
+     * A day of the health record (§2.17), as [Health] wrote it. Not retried:
+     * the next look sends whatever was not taken.
+     */
+    fun health(line: String) = Phone.readOk(link.request(line, retry = false))
+
     /** Tell the machine this phone has an offer, so it reports "link". Not retried, as for [ack]. */
     fun offerAck(id: Long) = Phone.readOk(link.request(Phone.offerAck(id), retry = false))
 

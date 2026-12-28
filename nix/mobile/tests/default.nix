@@ -9,6 +9,8 @@ in
   mobile-apps = import ./apps.nix { inherit pkgs self; };
   mobile-camera = import ./camera.nix { inherit pkgs self; };
   mobile-boot = import ./boot.nix { inherit pkgs self; };
+  mobile-clock = import ./clock.nix { inherit pkgs; };
+  mobile-watch = import ./watch.nix { inherit pkgs; };
   mobile-bt-address = import ./bt-address.nix { inherit pkgs; system = self.nixosConfigurations.rime-mobile.config; };
   mobile-claude-code = import ./claude-code.nix { inherit pkgs self; };
   mobile-closure = import ./closure.nix { inherit pkgs self; };

@@ -82,6 +82,8 @@ release, nor a PC a phone's.
 | `mobile-bt-address` | The Bluetooth controller gets the bootloader's address, or a random one made once, and the same one at every later start. It is readable by root only and not in the log |
 | `mobile-claude-code` | `claude` starts in a terminal of the phone's size, Shift+Tab changes its mode, and the programs it calls are there. No sign-in |
 | `mobile-closure` | No PC-only package is in the closure. `init` is the stage 2 script. Seven altered lists must each be refused |
+| `mobile-clock` | [Rime Clock](clock.md): alarms and timers ring with no app open, wake the machine, and survive a new time zone and a restart |
+| `mobile-watch` | The phone's half of [Rime Watch](watch.md) pairs with, talks to, loses and finds a stand-in watch over two simulated radios and the real BlueZ and kernel |
 | `mobile-earbuds` | PipeWire has the LDAC, AAC and SBC plugins, and a copy without LDAC is refused. WirePlumber opens the music and the call profile together and switches to the call one for a recording. `rime-buds` and `mpris-proxy` start with the session ([earbuds.md](earbuds.md)) |
 | `mobile-image-boot` | The phone's own kernel, ramdisk and root image start Rime in the emulator (docs/mobile/images.md) |
 | `mobile-charging` | The charger's driver is told to stay on, and the USB data lines are connected again after a replug |

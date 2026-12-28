@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What the editor on the watch calls things. -->
+<resources>
+    <string name="accent">Colour</string>
+    <string name="sky">Sky</string>
+    <string name="mint">Mint</string>
+    <string name="amber">Amber</string>
+    <string name="coral">Coral</string>
+    <string name="lilac">Lilac</string>
+    <string name="white">White</string>
+    <string name="left">Left</string>
+    <string name="middle">Middle</string>
+    <string name="right">Right</string>
+    <string name="top">Top</string>
+</resources>

@@ -2,4 +2,5 @@
 <resources>
     <string name="app_name">Rime Remote</string>
     <string name="send_to_rime">Send to Rime</string>
+    <string name="health_why">Rime Remote reads health readings for one thing: to keep a copy on the computers you choose, under \"Health on your computer\" in this app.\n\nIt reads steps, distance, calories, heart rate, sleep, exercise, blood oxygen, weight and body fat, as far as you allow each one. It never changes or adds any.\n\nThey go from this phone straight to your own paired computer over an encrypted link that only the two of them can read. Nobody else receives them, they are not used for advertising or sold, and this app keeps no copy.\n\nTo stop, turn the computer off in that screen, or take the permission back in Health Connect. The copy already on a computer is a folder of files you can delete there.</string>
 </resources>

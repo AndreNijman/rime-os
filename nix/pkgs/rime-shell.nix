@@ -11,6 +11,8 @@
 #   $out/bin/rime-settings                        Rime Settings, the app (settings.qml; docs/nixos/desktops.md §5, D9),
 #                                                 or the Shell's Nexus inside a Rime session
 #   $out/bin/rime-shell-mobile                    the phone's shell (shell-mobile.qml), or a call to the running one
+#   $out/bin/rime-{clock,health}-app              Clock and Health, on the phone and as windows on a desktop, with their
+#                                                 .desktop files and icons (org.rimeos.Clock, org.rimeos.Health)
 #   $out/bin/rime-computers                       with phoneApps: Rime Computers (app-computers.qml), its .desktop and icon
 #   $out/share/applications/org.rimeos.Settings.desktop, share/icons/hicolor/scalable/apps/org.rimeos.Settings.svg
 #   $out/share/polkit-1/actions/org.rimeos.rime.system.policy   pkexec rime install|remove <desktop> from the app
@@ -288,6 +290,17 @@ stdenv.mkDerivation (finalAttrs: {
       --prefix QT_PLUGIN_PATH : $out/lib/rime-shell-qml/plugins \
       --prefix PATH : ${lib.makeBinPath runtimeDeps}
 
+    # Clock and Health: the same tree again, each an app of its own.
+    for app in clock health; do
+      chmod 0755 $out/share/rime-shell/bin/rime-$app-app
+      install -Dm0644 -t $out/share/applications dots-extra/$app-app/*.desktop
+      install -Dm0644 -t $out/share/icons/hicolor/scalable/apps dots-extra/$app-app/*.svg
+      makeWrapper $out/share/rime-shell/bin/rime-$app-app $out/bin/rime-$app-app \
+        --prefix QML_IMPORT_PATH : $out/${qmlPrefix} \
+        --prefix QML2_IMPORT_PATH : $out/${qmlPrefix} \
+        --prefix QT_PLUGIN_PATH : ${qtPluginPath} \
+        --prefix PATH : ${lib.makeBinPath runtimeDeps}
+    done
     ${lib.optionalString phoneApps ''
       install -Dm0644 dots-extra/computers-app/org.rimeos.Computers.desktop $out/share/applications/org.rimeos.Computers.desktop
       install -Dm0644 dots-extra/computers-app/org.rimeos.Computers.svg \
@@ -361,6 +374,15 @@ stdenv.mkDerivation (finalAttrs: {
     grep -x 'StartupWMClass=org.rimeos.Settings' $out/share/applications/org.rimeos.Settings.desktop
     grep -x 'Exec=rime-settings %u' $out/share/applications/org.rimeos.Settings.desktop
     test -x $out/bin/rime-settings
+    for app in clock health; do
+      id=org.rimeos.$(echo $app | sed 's/^./\U&/')
+      desktop-file-validate $out/share/applications/$id.desktop
+      grep -x "Exec=rime-$app-app" $out/share/applications/$id.desktop
+      test -s $out/share/icons/hicolor/scalable/apps/$id.svg
+      grep -F "app=\"\$shellDir/app-$app.qml\"" $out/share/rime-shell/bin/rime-$app-app
+      grep -F "QS_APP_ID=$id " $out/share/rime-shell/bin/rime-$app-app
+      grep -F 'shellDir="''${RIME_SHELL_DIR:-${shellDir}}"' $out/share/rime-shell/bin/rime-$app-app
+    done
     sys=$out/share/polkit-1/actions/org.rimeos.rime.system.policy
     xmllint --noout --nonet $sys
     test "$(xmllint --xpath 'string(//action[@id="org.rimeos.rime.system"]/annotate[@key="org.freedesktop.policykit.exec.path"])' $sys)" \

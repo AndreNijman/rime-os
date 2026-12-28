@@ -241,6 +241,9 @@ pub enum Request {
     /// Whether another computer may move the earbuds. A person at this
     /// machine only.
     ComputerEarbuds { computer: String, on: bool },
+    /// Whether another computer gets what a watch joined to this one
+    /// measures (§2.18). Off unless a person at this machine turns it on.
+    ComputerHealth { computer: String, on: bool },
     /// What another computer may do with this computer's agent sessions:
     /// `off`, `view` or `control` (M4). A person at this machine only;
     /// lowering it ends that computer's live attachments here.
@@ -394,6 +397,7 @@ pub enum Reply {
         files: bool,
         handoff: bool,
         earbuds: bool,
+        health: bool,
     },
     /// The earbuds this computer follows: whether they are connected here
     /// now, why `here` failed, and what each other computer said.
@@ -648,6 +652,7 @@ fn dispatch(req: Request, fds: Vec<OwnedFd>, peer: Option<crate::peer::Peer>, st
         Request::ComputerEarbuds { computer, on } => {
             crate::computers::share(state, &computer, |store, c| store.set_computer_earbuds(c, on))
         }
+        Request::ComputerHealth { computer, on } => crate::computers::give_health(state, &computer, on),
         Request::ComputerGrant { computer, agents } => crate::agents::grant(state, &computer, &agents),
         Request::ComputerAgents { computer } => crate::agents::agents_of(state, &computer),
         Request::ComputerAgentPeek { computer, id, bytes } => crate::agents::peek_of(state, &computer, id, bytes),
@@ -778,6 +783,7 @@ fn authorized_by(
         Request::ComputerClipboard { .. }
         | Request::ComputerFiles { .. }
         | Request::ComputerHandoffSwitch { .. }
+        | Request::ComputerHealth { .. }
         | Request::ComputerEarbuds { .. } => computers_caller(peer, observe, may_share),
         // It pauses other computers and takes the sound from them.
         Request::Earbuds { .. } => computers_caller(peer, observe, may_move_earbuds),
@@ -2023,6 +2029,7 @@ pub(crate) mod tests {
             Request::ComputerHandoffSwitch { computer: "desk".into(), on: true },
             Request::ComputerEarbuds { computer: "desk".into(), on: true },
             Request::Earbuds { action: crate::earbuds::Action::Here },
+            Request::ComputerHealth { computer: "desk".into(), on: true },
             Request::ComputerGrant { computer: "desk".into(), agents: "control".into() },
             Request::ComputerAgents { computer: "desk".into() },
             Request::ComputerAgentPeek { computer: "desk".into(), id: 1, bytes: None },
@@ -2107,7 +2114,8 @@ pub(crate) mod tests {
                 Request::ComputerClipboard { .. }
                 | Request::ComputerFiles { .. }
                 | Request::ComputerHandoffSwitch { .. }
-                | Request::ComputerEarbuds { .. } => {
+                | Request::ComputerEarbuds { .. }
+                | Request::ComputerHealth { .. } => {
                     assert_eq!(
                         verdict.is_ok(),
                         rime_agent_core::origin::observe_pid(me.pid).is_ok_and(|o| may_share(o).is_ok()),
@@ -2169,6 +2177,8 @@ pub(crate) mod tests {
             Request::ComputerHandoff { computer: "desk".into(), url: "https://example.com".into(), title: None },
             Request::ComputerEarbuds { computer: "desk".into(), on: false },
             Request::Earbuds { action: crate::earbuds::Action::Where },
+            Request::ComputerHealth { computer: "desk".into(), on: true },
+            Request::ComputerHealth { computer: "desk".into(), on: false },
         ];
         for o in RequestOrigin::ALL {
             for req in &switches {
