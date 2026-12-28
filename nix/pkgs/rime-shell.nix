@@ -5,6 +5,8 @@
 #   $out/share/rime-shell/translations/*.qm       the catalogues      [Containerfile.base rime-i18n-catalogue]
 #   $out/lib/qt-6/qml/Rime/I18n/                  the Rime.I18n module [/usr/lib64/rime-shell/qml/Rime/I18n]
 #   $out/share/polkit-1/actions/org.rimeos.shell.agent.policy        [/usr/share/polkit-1/actions]
+#   $out/lib/rime-shell-qml/                      the QML tree, compiled, and the Qt plugin that hands it to quickshell
+#                                                 (rime-qml-cache/), so a start does not translate it again
 #   $out/bin/rime-shell                           quickshell -c <shellDir> with the module and tools on its paths
 #   $out/bin/rime-settings                        Rime Settings, the app (settings.qml; docs/nixos/desktops.md §5, D9),
 #                                                 or the Shell's Nexus inside a Rime session
@@ -145,6 +147,7 @@ stdenv.mkDerivation (finalAttrs: {
   nativeBuildInputs = [
     makeWrapper
     pkg-config
+    python3
     qt6.qttools # lrelease
   ];
   # Same qt6 as the quickshell it loads into: a Qt mismatch makes the plugin fail to load (PLAN.md 4.8).
@@ -213,6 +216,17 @@ stdenv.mkDerivation (finalAttrs: {
     # Rime.Frames: the phone's shell draws where the finger is, one refresh sooner than Qt does by itself.
     sh src/native/build-frames.sh "$PWD/build" ${qt6.qtbase}/libexec/moc
 
+    # The compiled QML and its plugin. Qt's private headers are of this exact Qt, as is the format of the units.
+    mkdir -p build/qmlcache/plugins/generic
+    cp ${./rime-qml-cache}/plugin.{cpp,json} build/qmlcache/
+    qmlcache_flags="-Ibuild/qmlcache $(pkg-config --cflags Qt6Qml Qt6Gui)
+      -I${qt6.qtdeclarative}/include/QtQml/${qt6.qtdeclarative.version} -I${qt6.qtdeclarative}/include/QtQml/${qt6.qtdeclarative.version}/QtQml
+      -I${qt6.qtbase}/include/QtCore/${qt6.qtbase.version} -I${qt6.qtbase}/include/QtCore/${qt6.qtbase.version}/QtCore"
+    ${qt6.qtbase}/libexec/moc $(pkg-config --cflags-only-I Qt6Qml Qt6Gui) build/qmlcache/plugin.cpp -o build/qmlcache/plugin.moc
+    $CXX -std=c++20 -fPIC -shared -O2 -Wall -Wl,-z,relro,-z,now $qmlcache_flags \
+      -DRIME_SHELL_DEFAULT_DIR='"${shellDir}"' -DRIME_QML_UNITS="\"$out/lib/rime-shell-qml/units\"" -DRIME_QML_SOURCE="\"$out/share/rime-shell\"" \
+      -o build/qmlcache/plugins/generic/librimeqmlcache.so build/qmlcache/plugin.cpp $(pkg-config --libs Qt6Qml Qt6Gui)
+
     n=0
     for ts in translations/*.ts; do
       [ -e "$ts" ] || continue
@@ -238,6 +252,12 @@ stdenv.mkDerivation (finalAttrs: {
     done
     printf '%s\n' "${src.rev or "unknown"}" > $out/share/rime-shell/.rime-shell-commit
 
+    # From the installed tree, whose paths are already NixOS's. The entry files ask for the plugin.
+    for entry in $out/share/rime-shell/*.qml; do sed -i '1i //@ pragma Env QT_QPA_GENERIC_PLUGINS=rimeqmlcache' "$entry"; done
+    mkdir -p $out/lib/rime-shell-qml/units
+    cp -r $NIX_BUILD_TOP/rime-build/qmlcache/plugins $out/lib/rime-shell-qml/
+    python3 ${./rime-qml-cache/compile.py} $out/share/rime-shell $out/lib/rime-shell-qml/units ${qt6.qtdeclarative}/libexec/qmlcachegen
+
     # The shell's own polkit action (Containerfile.base: "The shell's own polkit action").
     install -m0644 dots-extra/polkit/org.rimeos.shell.agent.policy $out/share/polkit-1/actions/
 
@@ -253,6 +273,7 @@ stdenv.mkDerivation (finalAttrs: {
       --prefix QML_IMPORT_PATH : $out/${qmlPrefix} \
       --prefix QML2_IMPORT_PATH : $out/${qmlPrefix} \
       --prefix QT_PLUGIN_PATH : ${qtPluginPath} \
+      --prefix QT_PLUGIN_PATH : $out/lib/rime-shell-qml/plugins \
       --prefix PATH : ${lib.makeBinPath runtimeDeps}
 
     # The phone's shell: the same tree through another entry point (nix/mobile/session.nix).
@@ -261,12 +282,14 @@ stdenv.mkDerivation (finalAttrs: {
       --prefix QML_IMPORT_PATH : $out/${qmlPrefix} \
       --prefix QML2_IMPORT_PATH : $out/${qmlPrefix} \
       --prefix QT_PLUGIN_PATH : ${qtPluginPath} \
+      --prefix QT_PLUGIN_PATH : $out/lib/rime-shell-qml/plugins \
       --prefix PATH : ${lib.makeBinPath runtimeDeps}
 
     makeWrapper ${lib.getExe quickshell} $out/bin/rime-shell \
       --prefix QML_IMPORT_PATH : $out/${qmlPrefix} \
       --prefix QML2_IMPORT_PATH : $out/${qmlPrefix} \
       --prefix QT_PLUGIN_PATH : ${qtPluginPath} \
+      --prefix QT_PLUGIN_PATH : $out/lib/rime-shell-qml/plugins \
       --prefix PATH : ${lib.makeBinPath runtimeDeps} \
       --add-flags '-c "''${RIME_SHELL_DIR:-${shellDir}}"'
 
@@ -336,6 +359,20 @@ stdenv.mkDerivation (finalAttrs: {
     probe=$(mktemp -d)
     export XDG_RUNTIME_DIR=$probe/xdg HOME=$probe/home
     mkdir -m700 $XDG_RUNTIME_DIR $HOME
+
+    # Quickshell takes the whole phone shell compiled. With no compositor it reads every file and then stops for want of a
+    # window to draw in, which is far enough.
+    QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software LC_ALL=C.UTF-8 RIME_SHELL_DIR=$out/share/rime-shell \
+      QT_PLUGIN_PATH=$out/lib/rime-shell-qml/plugins QT_LOGGING_RULES=rime.qmlcache.debug=true \
+      timeout 120 ${lib.getExe quickshell} -p $out/share/rime-shell/shell-mobile.qml > $probe/out 2>&1 &
+    qs=$!
+    for _ in $(seq 1200); do kill -0 $qs 2>/dev/null || break; if grep -q 'Failed to load configuration' $probe/out; then break; fi; sleep 0.1; done
+    kill $qs 2>/dev/null || true
+    n=$(grep -c 'rime.qmlcache.*: compiled' $probe/out || true)
+    if [ "$n" -lt 200 ] || grep 'rime.qmlcache.*: from source' $probe/out; then
+      echo "quickshell took $n compiled files of the phone shell"; cat $probe/out; exit 1
+    fi
+    echo "rime-shell: quickshell took $n compiled files of the phone shell and none from source"
     printf '%s\n' 'import QtQml' 'import Rime.I18n' 'QtObject { Component.onCompleted: Qt.exit(0) }' > $probe/probe.qml
     QT_QPA_PLATFORM=offscreen QT_FORCE_STDERR_LOGGING=1 QML_IMPORT_PATH=$out/${qmlPrefix}:${qt6.qtdeclarative}/${qmlPrefix} \
       timeout 120 qml -platform offscreen $probe/probe.qml > $probe/out 2>&1 || { cat $probe/out; exit 1; }
