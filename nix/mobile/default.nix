@@ -11,8 +11,12 @@
 {
   imports = [
     ./android
+    ./apps.nix
     ./camera
     ./graphics
+    ./login.nix
+    ./look.nix
+    ./maps.nix
     ./power
     ./roblox
     ./session.nix
