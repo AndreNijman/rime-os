@@ -34,6 +34,15 @@ Off until the 7a has proven them:
 A program that must run with the screen off (a call, music, navigation, a download) holds a block inhibitor for
 `idle`, as `systemd-inhibit --what=idle` does.
 
+## Charging
+
+`nix/mobile/power/charging.nix` tells the charger's driver to stay on, at 500 mA and only between 0 and 55 °C. Without
+that, the driver turns charging off when it loads and the phone drains on the cable. 500 mA is what an
+ordinary USB 2 port can give, so charging is slow while the screen is on. The driver takes at most 900 mA this way.
+
+The chip also cuts the USB data lines when the cable leaves. `rime-usb-data` connects them again when power returns, so
+that SSH over the cable survives a replug.
+
 ## Measuring
 
 `rime-power snapshot` prints the gauge and the sleep counters. `rime-power measure awake|s2idle|deep [minutes]` prints
