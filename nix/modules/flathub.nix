@@ -11,9 +11,9 @@
     systemd.services.rime-flathub-setup = {
       description = "Rime OS: register the Flathub Flatpak remote (first boot)";
       documentation = [ "https://flathub.org" ];
+      # Not after network-online.target: the remote and its key come from the file, so this works with no network, and
+      # a phone that starts without one would wait a minute and then count NetworkManager-wait-online as failed.
       wantedBy = [ "multi-user.target" ];
-      wants = [ "network-online.target" ];
-      after = [ "network-online.target" ];
       unitConfig = {
         ConditionPathExists = [ "!/var/lib/flatpak/.rime-flathub-added" "/etc/flatpak/flathub.flatpakrepo" ];
         StartLimitIntervalSec = "20min";
