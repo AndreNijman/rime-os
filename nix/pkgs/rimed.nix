@@ -287,6 +287,7 @@ let
       "a_terminal_streams_both_ways_over_one_channel"
       "a_touchpad_stopped_at_the_computer_lets_go_tells_the_phone_and_holds_it_off"
       "a_user_with_no_status_line_gets_no_status_line"
+      "a_watchs_readings_reach_the_computers_a_person_picked_and_no_other"
       "a_wrong_code_uses_the_code_up_and_with_no_screen_open_nothing_pairs"
       "an_agents_terminal_title_reaches_the_session_and_the_record"
       "an_empty_payload_is_accepted_and_writes_nothing"
