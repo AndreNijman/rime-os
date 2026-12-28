@@ -32,6 +32,10 @@
       name = "lynx-display-panel-cold-start";
       patch = ./patches/lynx-display-panel-cold-start.patch;
     }
+    {
+      name = "lynx-display-90hz";
+      patch = ./patches/lynx-display-90hz.patch;
+    }
   ];
 
   # Config fragments, merged after OmaMobile's. Every option they name must survive olddefconfig (./config.nix).
