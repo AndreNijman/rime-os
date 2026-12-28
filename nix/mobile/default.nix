@@ -9,7 +9,7 @@
 { config, lib, ... }:
 
 {
-  imports = [ ./clock ./watch ];
+  imports = [ ./clock ./power ./watch ];
 
   nixpkgs.hostPlatform = "aarch64-linux";
 

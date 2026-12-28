@@ -31,6 +31,9 @@ release, nor a PC a phone's.
 | `mobile-closure` | No PC-only package is in the closure. `init` is the stage 2 script. Seven altered lists must each be refused |
 | `mobile-clock` | [Rime Clock](clock.md): alarms and timers ring with no app open, wake the machine, and survive a new time zone and a restart |
 | `mobile-watch` | The phone's half of [Rime Watch](watch.md) pairs with, talks to, loses and finds a stand-in watch over two simulated radios and the real BlueZ and kernel |
+| `mobile-power-rescue` | The script for the first firmware sleeps refuses what it should, and always leaves a way back |
+| `mobile-power-sleep` | With the screen off, logind puts the phone to sleep and back to sleep after each wake. A call holds it awake |
+| `mobile-power-tool` | `rime-power` gets its figures right and never sleeps without an alarm |
 | `rimed-cargo-test` | `rimed`'s own tests, compiled for and run on ARM |
 
 `.github/workflows/nix-mobile.yml` runs them on hosted ARM runners. By hand they need an ARM machine:
