@@ -1,0 +1,36 @@
+// A stand-in for the kernel's gs201-lynx.dtb: only what the bootloader and the image checker match on, and the bus
+// the torch overlay turns on. It boots nothing.
+/dts-v1/;
+
+/ {
+	compatible = "google,gs201-lynx", "google,gs201";
+	model = "Rime Mobile test board";
+	#address-cells = <1>;
+	#size-cells = <1>;
+
+	soc_compatible {
+		B0_IPOP {
+			product_id = <0x9855>;
+			major = <1>;
+			minor = <0>;
+			pkg_mode = <1>;
+		};
+	};
+
+	soc@0 {
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		usi@10da00c0 {
+			#address-cells = <1>;
+			#size-cells = <1>;
+			reg = <0x10da00c0 0x20>;
+			status = "disabled";
+
+			i2c@10da0000 {
+				reg = <0x10da0000 0xc0>;
+				status = "disabled";
+			};
+		};
+	};
+};

@@ -1,0 +1,79 @@
+# Rime Mobile's image set (Pixel 7a, `lynx`)
+
+`nix/mobile/images` turns a kernel, a device tree and a NixOS system into one directory with everything the phone
+needs: slot B's five boot images, the root image and a manifest. The checker reads the finished images and refuses a
+set that could harm the phone. Nothing here has run on a phone yet.
+
+## What is in a set
+
+| File | Partition | Holds |
+| --- | --- | --- |
+| `boot.img` | `boot_b` | the kernel (lz4 legacy), boot image v4 |
+| `init_boot.img` | `init_boot_b` | an empty ramdisk, and the OS version and patch level |
+| `vendor_boot.img` | `vendor_boot_b` | the kernel command line |
+| `vendor_kernel_boot.img` | `vendor_kernel_boot_b` | the device tree and Rime's early-boot ramdisk |
+| `dtbo.img` | `dtbo_b` | one empty overlay with the 7a's board id |
+| `rootfs.img` | `userdata` | the root file system: ext4, 4096-byte blocks, label `rime-root` |
+| `manifest.json` | none | each file's partition, size and SHA-256, the rollback index, the rime-os commit |
+
+`nix/mobile/images/lynx.json` holds every number that belongs to the phone. Slot A is never named.
+
+## Building and checking
+
+```nix
+let mobile = import ./nix/mobile/images { inherit pkgs; hostPkgs = armPkgs; };
+in mobile.forSystem { nixosSystem = …; kernel = …; sourceRevision = self.rev; }
+```
+
+`forSystem` gives the system that kernel's modules. `mkImageSet` takes a kernel image, a device tree and a root image
+directly. An x86 machine builds a set without an ARM emulator, except for the NixOS system itself.
+
+```
+nix run path:.#rime-mobile-image-check -- DIR --stock-rollback-index boot=N --stock-rollback-index init_boot=N
+```
+
+`N` is the rollback index in the stock factory image's own `boot.img` and `init_boot.img`; an image not named counts
+as 0. The builder runs the same check before it gives a set its name. It reads everything out of the images, not the
+manifest, and refuses among others:
+
+- a slot other than b, or a partition that is not in the table above;
+- another phone's device tree, board id, ramdisk or partition sizes;
+- a rollback index above stock's, which could make the bootloader refuse stock Android for good;
+- a `boot` or `init_boot` without a valid AVB footer. This bootloader refuses those on slot B;
+- a root image that is not a clean ext4 file system with the expected label, or whose blocks are smaller than the
+  4096-byte sectors of the phone's storage.
+
+## The early-boot ramdisk (`nix/mobile/stage1`)
+
+It runs before anything can write to the phone:
+
+1. It compares the board and the slot with what the image was built for.
+2. It makes every disk and partition read-only except the six in the table, and removes the whole-disk device node.
+   `efs`, `persist` and `modem_userdata` hold calibration that exists nowhere else.
+3. It starts a USB network interface and a USB serial port.
+4. It checks that `userdata` has Rime's label, repairs it if `e2fsck -p` can, and grows it to the partition once.
+5. It reads the read-only flags back, then runs `/nix/var/nix/profiles/system/init`.
+
+If any step fails it stays in rescue, with nothing mounted and a root shell on the USB serial port. The shell has no
+password: whoever holds the cable of an unlocked phone in this state is root.
+
+## What has been verified
+
+- `checks.mobile-images`: a set from the real builder passes, and is refused after each of the changes above. Its
+  structure equals that of OmaMobile's signed Pixel 7 Pro release 2026.11.24, apart from the board id and the number
+  of device trees.
+- `checks.mobile-stage1`: the ramdisk runs in an emulated arm64 machine with a disk laid out like the phone's. The disk
+  is compared from outside afterwards. A wrong slot, a wrong board and an Android `userdata` each change nothing, and
+  the rescue shell answers over an emulated USB cable.
+- By hand, 2026-12-28, not in CI: OmaMobile's four Pixel 7 Pro boot, init_boot, vendor_boot and vendor_kernel_boot
+  images came back byte for byte from their own parts with this recipe's commands. A set with OmaMobile's published 7a
+  kernel and a plain NixOS root image booted to the login prompt in the emulator, with the Nix database loaded and the
+  protected partitions read-only.
+
+## Limits
+
+- The footers are signed with AOSP's public test key. An unlocked phone accepts any key. A locked one needs Rime's own,
+  which does not exist yet.
+- There is no way to pick an older system generation at boot.
+- The AoC device tree overlay is not applied, so there is no audio.
+- The first start grows the root file system, and that needs a full `e2fsck` first.

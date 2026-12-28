@@ -1,0 +1,24 @@
+{
+  "codename": "lynx",
+  "name": "Pixel 7a",
+  "slot": "b",
+  "compatible": "google,gs201-lynx",
+  "soc_compatible": {
+    "B0_IPOP": { "product_id": "0x9855", "major": "1", "minor": "0", "pkg_mode": "1" }
+  },
+  "dtb": "exynos/google/gs201-lynx.dtb",
+  "overlays": ["torch"],
+  "dtbo": { "source": "lynx-board.dts", "id": "0x30506", "rev": "0x10000", "page_size": "0x1000" },
+  "vendor_page_size": "0x800",
+  "cmdline": "console=tty0 earlycon=exynos4210,0x10A00000 clk_ignore_unused pd_ignore_unused printk.devkmsg=on bootconfig",
+  "os_version": "17.0.0",
+  "os_patch_level": "2026-07",
+  "avb": {
+    "partition_sizes": { "boot": "0x4000000", "init_boot": "0x800000" },
+    "rollback_index": "1783209600",
+    "security_patch": "2026-07-05"
+  },
+  "root_label": "rime-root",
+  "writable": ["boot_b", "init_boot_b", "vendor_boot_b", "vendor_kernel_boot_b", "dtbo_b", "userdata"],
+  "panel_trigger": ["0x1c240030", "0x3061"]
+}

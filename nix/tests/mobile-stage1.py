@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""Boot a set's own ramdisk in an emulated arm64 machine and hold its storage guard to the disk's contents.
+
+usage: mobile-stage1.py SET CHECKER-DIR KERNEL MODULES-CPIO|-
+
+The machine carries the Pixel 7a's board name and a disk laid out like the phone's. The set's root image has a
+stand-in system whose init writes to every partition it can and reports; the disk is then compared from outside, so
+the guard is judged by what changed on it and not only by what the guest says. MODULES-CPIO is appended for a kernel
+without the disk driver built in, and holds /test-init.
+"""
+import concurrent.futures
+import hashlib
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+SET, MODULES, KERNEL, EXTRA = sys.argv[1:5]
+sys.path.insert(0, MODULES)
+import rime_mobile_images as images
+
+DEV = images.load_device()
+MIB = 1 << 20
+SMALL = ["boot_a", "boot_b", "efs", "persist", "modem_userdata"]
+GROWTH = 128 * MIB
+
+
+def make_disk(path, partitions):
+    """A GPT disk; partitions is [(name, size, content file or None)]. Returns {name: (offset, size)}."""
+    script, where, start = "label: gpt\n", {}, MIB
+    for name, size, _ in partitions:
+        script += f"start={start // 512}, size={size // 512}, name={name}\n"
+        where[name] = (start, size)
+        start += size
+    with open(path, "wb") as f:
+        f.truncate(start + MIB)
+    subprocess.run(["sfdisk", "-q", path], input=script.encode(), check=True)
+    with open(path, "r+b") as disk:
+        for name, size, content in partitions:
+            disk.seek(where[name][0])
+            if content:
+                with open(content, "rb") as f:
+                    while block := f.read(MIB):
+                        disk.write(block)
+            else:
+                disk.write(name.encode().ljust(512, b"."))
+    return where
+
+
+def digest(path, where):
+    offset, size = where
+    with open(path, "rb") as f:
+        f.seek(offset)
+        return hashlib.sha256(f.read(size)).hexdigest()
+
+
+def boot(shared, name, compatible, slot, root):
+    work = os.path.join(shared, re.sub(r"\W+", "-", name))
+    os.mkdir(work)
+    main, other = os.path.join(work, "main.img"), os.path.join(work, "other.img")
+    size = (os.path.getsize(root) + GROWTH + MIB - 1) // MIB * MIB
+    layout = make_disk(main, [(p, MIB, None) for p in SMALL] + [("userdata", size, root)])
+    layout_other = make_disk(other, [("bootloader_b", MIB, None)])
+    before = {p: digest(main, layout[p]) for p in [*SMALL, "userdata"]} | {"bootloader_b": digest(other, layout_other["bootloader_b"])}
+
+    machine = ["qemu-system-aarch64", "-machine", "virt,gic-version=3", "-cpu", "cortex-a72", "-smp", "1", "-m", "1024", "-nographic",
+               "-nodefaults", "-serial", "stdio", "-no-reboot", "-netdev", "user,id=n,restrict=on"]
+    for disk in (main, other):
+        machine += ["-drive", f"if=none,format=raw,cache=unsafe,file={disk},id={os.path.basename(disk)[:-4]}",
+                    "-device", f"virtio-blk-pci,drive={os.path.basename(disk)[:-4]}"]
+    tree = os.path.join(work, "virt.dtb")
+    subprocess.run([*machine[:2], machine[2] + f",dumpdtb={tree}", *machine[3:]], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(["fdtput", "-t", "s", tree, "/", "compatible", compatible, "linux,dummy-virt"], check=True)
+    append = f"console=ttyAMA0 panic=-1 androidboot.slot_suffix={slot}" + (" rdinit=/test-init" if EXTRA != "-" else " rdinit=/init")
+    with open(os.path.join(work, "log"), "w+b") as log:
+        try:
+            subprocess.run([*machine, "-dtb", tree, "-kernel", KERNEL, "-initrd", os.path.join(shared, "initrd"), "-append", append],
+                           stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=300, check=False)
+        except subprocess.TimeoutExpired:
+            pass
+        log.seek(0)
+        text = log.read().decode("utf-8", "replace").replace("\r", "")
+    changed = {p for p in before if digest(*((other, layout_other[p]) if p == "bootloader_b" else (main, layout[p]))) != before[p]}
+    ro = {m[1]: m[2] for m in re.finditer(r"TEST ro (\S+) ([01])", text)}
+    print(f"--- {name}\n" + "\n".join(line for line in text.splitlines() if "rime:" in line or "TEST" in line), flush=True)
+
+    def expect(condition, message):
+        if not condition:
+            print(text[-6000:])
+            sys.exit(f"FAIL {name}: {message}")
+    return text, changed, ro, expect
+
+
+def main():
+    with tempfile.TemporaryDirectory() as work:
+        images.check_set(SET)
+        with open(os.path.join(SET, "vendor_kernel_boot.img"), "rb") as f:
+            packed = images.parse_vendor(f.read(), "vendor_kernel_boot")["fragments"][0]["data"]
+        with open(os.path.join(work, "initrd"), "wb") as f:
+            f.write(images.lz4_legacy(packed, "ramdisk"))
+            if EXTRA != "-":
+                with open(EXTRA, "rb") as extra:
+                    f.write(extra.read())
+        root = os.path.join(SET, images.ROOT_FILE)
+        android = os.path.join(work, "android")
+        with open(android, "wb") as f:
+            f.write(b"F2FS" * MIB)
+        ours, cheetah = DEV["compatible"], "google,gs201-cheetah"
+        cases = {
+            "a good phone starts Rime": (ours, "_b", root),
+            "slot A stays in rescue": (ours, "_a", root),
+            "another board stays in rescue": (cheetah, "_b", root),
+            "Android's userdata is left alone": (ours, "_b", android),
+        }
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            runs = {name: pool.submit(boot, work, name, *case) for name, case in cases.items()}
+        results = {name: run.result() for name, run in runs.items()}
+
+    protected = {"boot_a", "efs", "persist", "modem_userdata", "bootloader_b"}
+    text, changed, ro, expect = results["a good phone starts Rime"]
+    expect("TEST system started" in text, "the system did not start")
+    expect(changed == {"boot_b", "userdata"}, f"changed on disk: {sorted(changed)}")
+    expect({p for p, v in ro.items() if v == "1"} == protected, f"read-only: {ro}")
+    expect("TEST disk node absent" in text, "the whole-disk node is still there")
+    grown = re.search(r"TEST root MiB (\d+)", text)
+    expect(grown and int(grown[1]) * MIB > os.path.getsize(root) + GROWTH // 2, "the root file system did not grow")
+
+    # In rescue nothing may change. userdata stays writable only where the image is on its own phone and slot.
+    for name, reason, writable in (
+        ("slot A stays in rescue", "started from slot '_a'", set()),
+        ("another board stays in rescue", f"this board is '{cheetah}'", set()),
+        ("Android's userdata is left alone", "not Rime", {"boot_b", "userdata"}),
+    ):
+        text, changed, ro, expect = results[name]
+        expect(reason in text and "staying in rescue" in text, "no refusal")
+        expect("TEST rescue shell answers" in text, "no root shell on the USB serial port")
+        expect(not changed, f"changed on disk: {sorted(changed)}")
+        expect({p for p, v in ro.items() if v == "1"} == (protected | {"boot_b", "userdata"}) - writable, f"read-only: {ro}")
+    print("ok")
+
+
+if __name__ == "__main__":
+    main()
