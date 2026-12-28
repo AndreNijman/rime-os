@@ -32,8 +32,7 @@ for flashing a factory image.
 `flash` is a dry run unless `--write` is given, and `--write` asks for the phone's serial number first. Both run the same
 checks, and refuse when an answer is missing. With fastboot:
 
-- The image set has exactly the six images its manifest names, with matching checksums, for `lynx` and slot b. Each image
-  is hashed again just before it is sent.
+- The image set passes the image builder's own checker (see Image set). Each image is hashed again just before it is sent.
 - No image's AVB rollback index is above stock's. A higher one could make the bootloader refuse stock Android for good.
   Stock's values come from `stock.json`, which counts only if the phone's bootloader version is that factory image's.
 - The backup is of this phone, is complete, and matches its checksums. Fastboot can't show whether it is still current,
@@ -116,17 +115,10 @@ extracted yet, and nothing copies the result to the phone yet.
 
 ## Image set
 
-One directory with exactly `manifest.json`, `boot.img`, `init_boot.img`, `vendor_boot.img`, `vendor_kernel_boot.img`,
-`dtbo.img` and `rootfs.img` (raw ext4, label `rime-root`):
-
-```json
-{"format": "rime-mobile-images", "version": 1, "device": "lynx", "slot": "b",
- "rollback_index": 1783209600, "source_revision": "<40 hex>",
- "images": [{"partition": "boot_b", "file": "boot.img", "size": 67108864, "sha256": "<64 hex>"}]}
-```
-
-`images` has one entry for each of the six partitions, `userdata` being `rootfs.img`. `rollback_index` is the highest
-in the set's AVB footers. Unknown keys, duplicate keys and extra files are refused.
+What `nix/mobile/images` builds: `manifest.json`, five boot images and the root image. [docs/mobile/images.md](../../../docs/mobile/images.md)
+describes the format. Its checker, `rime_mobile_images.check_set`, decides whether a set is good, and `flash` runs that
+same code before it talks to the phone. The allowlist, the rollback comparison and hashing each image again just before
+it is sent are also here, so they hold even if the checker has a fault.
 
 ## Tests
 
