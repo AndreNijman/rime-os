@@ -10,6 +10,7 @@
 
 {
   imports = [
+    ./display
     ./graphics
     ./power
     ./session.nix
