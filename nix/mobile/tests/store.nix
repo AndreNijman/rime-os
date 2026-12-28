@@ -81,7 +81,9 @@ pkgs.testers.runNixOSTest {
             assert why in out and "nothing was installed" in out, out
 
     with subtest("the phone's user gets, updates and removes an app"):
-        machine.wait_until_succeeds("loginctl show-seat seat0 -p ActiveSession --value | grep .", timeout=slow)
+        # Flatpak lets whoever is at the screen do this, so the phone's own session has to be up. A session is there
+        # sooner, but the first few end again while the test's screen is still being found.
+        machine.wait_until_succeeds(in_session("rime-shell-mobile ipc call mobile status") + " | jq -e .ready", timeout=slow)
         print(machine.succeed(as_alice("python3 ${./store.py} first")))
         machine.succeed("test -e /var/lib/flatpak/exports/share/applications/org.rime.TestHello.desktop")
         machine.succeed("flatpak remote-modify --system flathub --url=file://${repo}/2")
@@ -89,7 +91,6 @@ pkgs.testers.runNixOSTest {
         machine.fail("test -e /var/lib/flatpak/exports/share/applications/org.rime.TestHello.desktop")
 
     with subtest("Rime Apps opens, with the list in it"):
-        machine.wait_until_succeeds(in_session("rime-shell-mobile ipc call mobile status") + " | jq -e .ready", timeout=slow)
         machine.succeed(in_session("sh -c 'rime-apps > /tmp/apps.log 2>&1 &'"))
         try:
             machine.wait_until_succeeds(in_session("rime-apps ipc call store status") + " | jq -e '.state.catalog == \"ready\"'", timeout=slow)

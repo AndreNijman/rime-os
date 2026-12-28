@@ -6,7 +6,7 @@ and removes it.
 import json
 import subprocess
 import sys
-import time
+import threading
 
 APP = "org.rime.TestHello"
 
@@ -18,8 +18,12 @@ class Store:
         self.until(lambda s: s["catalog"] == "ready", "the list of apps")
 
     def hear(self):
+        # A helper that has given up says nothing more, and reading would wait for ever.
+        silence = threading.Timer(600, self.p.kill)
+        silence.start()
         line = self.p.stdout.readline()
-        assert line, "the helper stopped"
+        silence.cancel()
+        assert line, f"the helper stopped, or said nothing for ten minutes. Last heard: {self.state}"
         e = json.loads(line)
         if e["ev"] == "state":
             self.state = e
@@ -28,9 +32,7 @@ class Store:
         return e
 
     def until(self, true, what):
-        end = time.monotonic() + 600
         while not (self.state and true(self.state)):
-            assert time.monotonic() < end, f"waited for {what}: {self.state}"
             self.hear()
         print("ok:", what, flush=True)
 
