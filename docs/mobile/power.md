@@ -41,7 +41,8 @@ that, the driver turns charging off when it loads and the phone drains on the ca
 ordinary USB 2 port can give, so charging is slow while the screen is on. The driver takes at most 900 mA this way.
 
 The chip also cuts the USB data lines when the cable leaves. `rime-usb-data` connects them again when power returns, so
-that SSH over the cable survives a replug.
+that SSH over the cable survives a replug. Only the step from no power to power starts it: with the screen on, the phone
+takes all 500 mA, and the charger's driver then sends several events a second.
 
 ## Measuring
 

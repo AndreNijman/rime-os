@@ -16,7 +16,13 @@ cat > bin/i2cset <<'SH'
 echo "$*" >> "$RIME_POWER_ROOT/written"
 echo "$6" > "$RIME_POWER_ROOT/switch"
 SH
-printf '#!/bin/sh\n' > bin/sleep
+# Each wait is noted, and may change the phone: "after" holds commands for the wait of that number.
+cat > bin/sleep <<'SH'
+#!/bin/sh
+echo "$1" >> "$RIME_POWER_ROOT/waits"
+after=$RIME_POWER_ROOT/after.$(wc -l < "$RIME_POWER_ROOT/waits")
+[ ! -e "$after" ] || . "$after"
+SH
 chmod +x bin/*
 export PATH=$PWD/bin:$PATH
 
@@ -38,6 +44,13 @@ fresh; echo 0x09 > "$root/switch"; run
 ok "connected lines are left alone" "$(written)" ""
 fresh; echo 0 > "$root/sys/class/power_supply/max77759-charger/online"; run
 ok "nothing is written without power" "$(written)" ""
+fresh; echo 'echo 0x00 > "$RIME_POWER_ROOT/switch"' > "$root/after.3"; run
+ok "lines that the chip cuts a moment later are connected again" "$(written | wc -l)" 2
+fresh; echo 'echo 0 > "$RIME_POWER_ROOT/sys/class/power_supply/max77759-charger/online"' > "$root/after.2"
+echo 'echo 1 > "$RIME_POWER_ROOT/sys/class/power_supply/max77759-charger/online"' > "$root/after.3"; run
+ok "a supply that drops and returns doesn't end it" "$(paste -sd+ "$root/waits")" "0+1+1+1+1+5+5+5+5+5+5"
+fresh; echo 'echo 0 > "$RIME_POWER_ROOT/sys/class/power_supply/max77759-charger/online"' > "$root/after.5"; run
+ok "it ends when the cable is out" "$(paste -sd+ "$root/waits")" "0+1+1+1+5+1"
 fresh; ln -s x "$root/sys/devices/soc/10d60000.i2c/i2c-7/7-0025/driver"; touch "$root/sys/devices/soc/10d60000.i2c/i2c-7/7-0025/x"; run
 ok "a Type-C driver is left alone" "$(written)" ""
 fresh; rm "$root/sys/bus/i2c/devices/i2c-7"; run
