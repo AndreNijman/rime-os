@@ -16,6 +16,7 @@ pkgs.runCommand "rime-mobile-charging" { } ''
   grep -Rq 'max77759-charger", IMPORT{db}="RIME_CABLE_WAS"' ${toplevel}/etc/udev/rules.d/
   grep -Rq 'max77759-charger".*ENV{RIME_CABLE_WAS}!="1".*rime-usb-data.service' ${toplevel}/etc/udev/rules.d/
   test -e ${toplevel}/etc/systemd/system/rime-usb-data.service
+  grep -qx 'Type=exec' ${toplevel}/etc/systemd/system/rime-usb-data.service
   # And after a sleep, which may have hidden a replug.
   grep -qF 'systemctl --no-block start rime-usb-data.service' "$(sed -n 's/^ExecStop=//p' ${toplevel}/etc/systemd/system/sleep-actions.service)"
   SCRIPT=${../power/usb-data.sh} bash ${./usb-data.sh}
