@@ -1538,7 +1538,10 @@ removed computer is refused as a computer.
 {"cmd":"computer_clipboard","computer":"<id or name>","send":true,"receive":false}
 {"cmd":"computer_files","computer":"<id or name>","on":false}
 {"cmd":"computer_handoff_switch","computer":"<id or name>","on":false}
-→ {"reply":"computer_shared","id","name","clipboard_send","clipboard_receive","files","handoff"}
+{"cmd":"computer_earbuds","computer":"<id or name>","on":false}
+→ {"reply":"computer_shared","id","name","clipboard_send","clipboard_receive","files","handoff","earbuds"}
+{"cmd":"earbuds","action":"where"|"here"|"controls"}
+→ {"reply":"earbuds","address","name","connected":true,"computers":[{"id","name","connected":true,"battery":{"left":80}}]}
 {"cmd":"computer_send","computer":"<id or name>","name":"notes.txt","via":"lan"|"relay"}  + one fd (SCM_RIGHTS)
 → {"reply":"computer_sent","id","name","file":"notes (2).txt","bytes":1234}
 {"cmd":"computer_handoff","computer":"<id or name>","url":"https://…","title":"…"}   title optional
@@ -1573,12 +1576,12 @@ removed computer is refused as a computer.
 - `computer_ping` runs the exchange below after `peer_hello`; a failed
   exchange is logged, not the ping's error.
 - `computer_clipboard`, `computer_files`, `computer_handoff_switch`,
-  `computer_send` and `computer_handoff` need a §7 local origin, like pairing:
+  `computer_earbuds`, `computer_send`, `computer_handoff` and `earbuds` need a §7 local origin, like pairing:
   what is shared with another computer, sending it a file, and putting a link
   in front of the person at it, are a person's decisions, never an agent's. A switch cannot be
   turned on for a removed computer or for an introduced one not allowed yet
   (`not allowed yet`); turning one off always works. `computers` lists each
-  record's `clipboard_send`, `clipboard_receive`, `files` and `handoff`
+  record's `clipboard_send`, `clipboard_receive`, `files`, `handoff` and `earbuds`
   (below).
 
 **Stored.** `computers.json` beside `devices.json` (0600, same directory),
@@ -1610,11 +1613,11 @@ is a paired, not removed computer is scope `peer`.
 
 | | allowed |
 | --- | --- |
-| control verbs | `remote_hello`, `peer_hello`, `peer_tombstones`, `peer_presence`, `peer_offer`, `peer_clipboard`, `peer_handoff`; with the agents grant (M4, below) `peer_agents`, `peer_agent_peek`, `peer_agent_resize` |
+| control verbs | `remote_hello`, `peer_hello`, `peer_tombstones`, `peer_presence`, `peer_offer`, `peer_clipboard`, `peer_handoff`, `peer_earbuds`; with the agents grant (M4, below) `peer_agents`, `peer_agent_peek`, `peer_agent_resize` |
 | channels (`Open`) | `peer_file`; with the agents grant `peer_agent_attach` |
 
 ```json
-{"cmd":"remote_hello"} → {"reply":"remote","version":1,"features":["peer_hello","peer_tombstones","peer_presence","peer_offer","peer_clipboard","peer_file","peer_handoff"],"scope":"peer"}
+{"cmd":"remote_hello"} → {"reply":"remote","version":1,"features":["peer_hello","peer_tombstones","peer_presence","peer_offer","peer_clipboard","peer_file","peer_handoff","peer_earbuds"],"scope":"peer"}
 {"cmd":"peer_hello"}   → {"reply":"peer_hello","name":"desk","version":1,"build":"0.1.0"}
 {"cmd":"peer_tombstones","tombstones":[{"key":"<b64url>","removed_ms":…,"name":"old"}]}
                        → {"reply":"peer_tombstones","tombstones":[…]}
@@ -1654,6 +1657,7 @@ set only through the control verbs above and cleared on removal:
 | `clipboard_receive` | false | that computer's copies are put on this clipboard |
 | `files` | absent = on | files from that computer are saved here |
 | `handoff` | absent = on | links that computer offers are shown here as cards (M3b, below) |
+| `earbuds` | absent = on | that computer may move the earbuds both are paired with (below) |
 
 An introduced computer counts as none of these until it is allowed,
 whatever the file says. An older daemon ignores the fields; a rollback keeps
@@ -1836,6 +1840,34 @@ Nothing is ever opened without that press.
   Only `off` and `busy` are passed on from the other computer's answer; its
   error text is shown made printable; anything else is an error. Nothing is
   queued.
+
+**Earbuds (feature `peer_earbuds`).** Two computers paired with the same Sony
+earbuds hand them over (`rime remote earbuds`, or Rime Shell).
+
+```json
+{"cmd":"peer_earbuds","address":"80:99:E7:00:00:01","do":"where"|"controls"|"sound"|"disconnect"}
+→ {"reply":"peer_earbuds","connected":true,"battery":{"left":80,"right":75}}   connected: when asked
+→ {"reply":"peer_earbuds","connected":false,"why":"off"|"busy"|"unknown"}
+→ {"reply":"error","kind":"bad_request"|"unavailable","message":"…"}
+```
+
+- Checked in this order: the sender is paired, trusted and its `earbuds`
+  switch is not off (`off`, before the line is read); the line; at most 30
+  requests a minute from one computer (`busy`); the address is the one
+  `rime-buds` follows here (`unknown`, also when it is not running).
+- Nothing is done unless the earbuds are connected here. `controls` closes
+  the earbuds' control channel (`rime-buds` `let-go`). `sound` first pauses
+  every player of this computer, unless the default output is known to be
+  something other than the earbuds, then does the same. `disconnect` pauses,
+  then disconnects them. Nothing is ever started or connected for a peer.
+- No byte of the line reaches `rime-buds`: rime-remoted builds the request.
+- **The sender** (`earbuds`) asks every computer it shares earbuds with at
+  once. `here` sends `sound`, waits at most 1.5 s, and connects. Only when
+  that fails are the computers that said `connected`, or did not answer,
+  sent `disconnect`, and it connects once more if one of them had the
+  earbuds. The answer lists each computer's `connected` and `battery`
+  (percent, checked), or `why`: also `offline` and `unsupported`. Its
+  `error` says why `here` failed.
 
 **The exchange.** The computer that dialled (for `computer_ping`, the
 refresh, or a tell) sends `remote_hello`, then `peer_tombstones` and

@@ -1,0 +1,21 @@
+[package]
+name = "rime-buds"
+description = "Control Sony WF-1000XM6 and WF-1000XM5 earbuds from Linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = "1"
+bluer = { version = "0.17", features = ["bluetoothd", "rfcomm"] }
+clap = { version = "4", features = ["derive"] }
+futures = "0.3"
+jiff = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "signal", "sync", "time"] }
+rime-buds-proto = { path = "../proto" }
+
+[lints]
+workspace = true

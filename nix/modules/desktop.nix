@@ -792,6 +792,7 @@ in
       };
       hardware.bluetooth.enable = true;
       services.blueman.enable = true;
+      rime.earbuds.enable = lib.mkDefault true;
       services.printing = {
         enable = true; # socket-activated by default on NixOS (cups.socket), as on bootc
         drivers = with pkgs; [ gutenprint hplip ];

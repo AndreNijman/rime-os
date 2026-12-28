@@ -57,6 +57,8 @@ in
       conflicts = [ "getty@tty1.service" ];
       # An update must not end the session under the user's fingers; the new one starts at the next boot.
       restartIfChanged = false;
+      # The first try can come before udev has set the screen up, and a start limit would then leave it black.
+      startLimitIntervalSec = 0;
 
       environment = {
         RIME_SHELL_START_LOCKED = "1";
@@ -85,6 +87,8 @@ in
         UtmpMode = "user";
         Restart = "always";
         RestartSec = 1;
+        RestartSteps = 5;
+        RestartMaxDelaySec = 30;
       };
     };
     # graphical-session.target refuses to be started by name; a session's own target brings it up.

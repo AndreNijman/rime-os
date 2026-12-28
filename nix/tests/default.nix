@@ -5,6 +5,8 @@
   vm-boot = import ./vm-boot.nix { inherit pkgs self; };
   rimed = import ./rimed.nix { inherit pkgs self; };
   libexec = import ./libexec.nix { inherit pkgs self; };
+  # No VM: the package's own checkPhase is the suite (every refusal of the Pixel 7a flasher, backup and extractor).
+  mobile-provision = self.packages.x86_64-linux.rime-mobile-provision;
   desktop = import ./desktop.nix { inherit pkgs self; };
   desktop-plymouth-stuck = import ./desktop-plymouth-stuck.nix { inherit pkgs self; };
   fast-login = import ./fast-login.nix { inherit pkgs self; };
@@ -36,6 +38,7 @@
   delta = import ./delta.nix { inherit pkgs self; };
   unit-docs = import ./unit-docs.nix { inherit pkgs self; };
   rimed-session = import ./rimed-session.nix { inherit pkgs self; };
+  earbuds = import ./earbuds.nix { inherit pkgs; system = self.nixosConfigurations.rime-vm.config; };
   # rimed's cargo test (nix/pkgs/rimed.nix cargoTest; the packages rimed is only compiled). nix-release builds it too.
   rimed-cargo-test = pkgs.rime.rimed.cargoTest;
 }
@@ -45,8 +48,12 @@
 // import ./ci.nix { inherit pkgs self; }
 # kernel-sign, kernel-sign-workflow
 // import ./kernel-sign.nix { inherit pkgs self; }
-# mobile-images, mobile-stage1 (the Pixel 7a's boot and root images)
+# mobile-images, mobile-slot-success, mobile-stage1 (the Pixel 7a's boot and root images)
 // import ./mobile-images.nix { inherit pkgs self; }
+# mobile-first-start (the phone owner's account, and the way in over USB)
+// import ./mobile-first-start.nix { inherit pkgs self; }
+# mobile-update (updating a phone over ssh, and undoing it)
+// import ./mobile-update.nix { inherit pkgs self; }
 # boot-hook-unit, boot-hook-vm
 // import ./boot.nix { inherit pkgs self; }
 # catalogue, catalogue-data

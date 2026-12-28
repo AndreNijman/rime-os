@@ -6,6 +6,7 @@
 #   mobile-stage1   the set's own ramdisk boots in an emulated arm64 machine with a disk laid out like the phone's:
 #                   only slot B's boot images and userdata can change; a wrong slot, board or userdata changes
 #                   nothing and leaves a root shell on USB. No KVM: the machine is another architecture, so it is emulated everywhere.
+#   mobile-slot-success  the tool that tells the bootloader a slot works (nix/mobile/slot-success), on made-up devinfo.
 #
 # mobile-images-omamobile.json is `rime-mobile-image-check --structure` on the five images of OmaMobile's cheetah
 # release 2026.11.24 (its SHA256SUMS verified against release key 20567593566EEEE2DD8864608632C8075EB94673).
@@ -17,6 +18,15 @@ let
   mobile = import ../mobile/images { inherit pkgs; hostPkgs = armPkgs; };
   kernel = armPkgs.linux;
   sh = "${armPkgs.busybox}/bin";
+  python = "${lib.getExe armPkgs.python3Minimal} -I -B";
+
+  slotTest = pkgs.writeText "slot-test.py" ''
+    import sys
+    sys.path.insert(0, "${../mobile/slot-success}")
+    import rime_slot_success as tool
+    tool.BOOTCONFIG = "/bootconfig"
+    sys.exit(tool.main() if sys.argv[1] == "shipped" else tool.main(confirmed={(3, 19)}))
+  '';
 
   # A system that reports what it can write and turns the machine off.
   system = pkgs.writeTextFile {
@@ -36,17 +46,32 @@ let
       disk=$(basename $(dirname $disk))
       [ -e /dev/$disk ] || echo "TEST disk node absent" > /dev/kmsg
       echo "TEST root MiB $(df -m / | tail -n 1 | awk '{print $2}')" > /dev/kmsg
+      # The slot tool: as shipped it writes nothing to this devinfo version, and told that the version is confirmed it
+      # sets the one bit through the guard's read-only flags.
+      devinfo=$(basename $(dirname $(grep -lx PARTNAME=devinfo /sys/class/block/*/uevent)))
+      slot() { dd if=/dev/$devinfo bs=1 skip=52 count=4 2>/dev/null | hexdump -e '4/1 "%02x"'; }
+      # The nixpkgs kernel has no /proc/bootconfig.
+      printf 'androidboot.slot_suffix = "_b"\n' > /bootconfig
+      mark() { ${python} ${slotTest} "$1" > /dev/kmsg 2>&1; }
+      mark shipped
+      echo "TEST slot shipped $? $(slot)" > /dev/kmsg
+      mark confirmed
+      echo "TEST slot confirmed $? $(slot) ro $(cat /sys/class/block/$devinfo/ro /sys/class/block/''${devinfo%[0-9]}/ro | tr '\n' ' ')" > /dev/kmsg
       sync
       mount -o remount,ro /
       poweroff -f
     '';
   };
 
-  set = mobile.mkImageSet {
+  phone = {
     kernelImage = "${kernel}/Image";
     dtb = pkgs.runCommand "rime-mobile-test.dtb" { nativeBuildInputs = [ pkgs.dtc ]; } "dtc -q -@ -O dtb -o $out ${./mobile-images-board.dts}";
-    rootfs = mobile.mkRootImage { toplevel = system; };
   };
+  set = mobile.mkImageSet (phone // {
+    rootfs = mobile.mkRootImage { toplevel = system; };
+  });
+
+  rescue = mobile.mkRescueSet (phone // { tools = [ "${../mobile/power}/rescue-sleep.sh" ]; });
 
   # The nixpkgs kernel has the disk and USB drivers as modules; the phone's has them built in. dummy_hcd is a USB
   # controller cabled to itself, so the machine is both the phone and the computer it is plugged into. /test-init loads it and then
@@ -72,6 +97,10 @@ let
         sleep 1
         grep -q 'shell 42 pid1 init' /answer && { echo "TEST rescue shell answers" > /dev/kmsg; break; }
       done
+      echo "TEST tools $(ls /tools 2>/dev/null)" > /dev/kmsg
+      # The way out of rescue, typed on the same shell. The kernel logs the word it was given.
+      echo 'reboot-to bootloader' > /dev/ttyACM0
+      sleep 20
       poweroff -f
     ) &
     exec /init
@@ -97,9 +126,16 @@ in
 {
   mobile-images = pkgs.runCommand "rime-mobile-images-check" {
     nativeBuildInputs = [ pkgs.python3 pkgs.android-tools pkgs.lz4 pkgs.openssl pkgs.e2fsprogs mobile.checker ];
-    passthru = { inherit set; };
+    passthru = { inherit set rescue phone; kernelRelease = kernel.modDirVersion; };
   } ''
     rime-mobile-image-check ${set}
+    rime-mobile-image-check --kind rescue ${rescue}
+    [ ! -e ${rescue}/rootfs.img ]
+    # Neither kind passes for the other.
+    if rime-mobile-image-check ${rescue} 2> refused; then echo "a rescue set passes for a system"; exit 1; fi
+    grep "is not rime-mobile-images version" refused
+    if rime-mobile-image-check --kind rescue ${set} 2> refused; then echo "a system passes for a rescue set"; exit 1; fi
+    grep "is not rime-mobile-rescue version" refused
     if rime-mobile-image-check ${set} --stock-rollback-index boot=1 --stock-rollback-index init_boot=1 2> refused; then
       echo "the command accepts a rollback index above stock's"; exit 1
     fi
@@ -117,11 +153,16 @@ in
     touch $out
   '';
 
+  mobile-slot-success = pkgs.runCommand "rime-mobile-slot-success-check" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+    python3 -B ${./mobile-slot-success.py} ${../mobile/slot-success}
+    touch $out
+  '';
+
   mobile-stage1 = pkgs.runCommand "rime-mobile-stage1-check" {
     nativeBuildInputs = [ pkgs.python3 pkgs.qemu pkgs.dtc pkgs.util-linux ];
     passthru = { inherit testCpio; };
   } ''
-    python3 -B ${./mobile-stage1.py} ${set} ${tools} ${kernel}/Image ${testCpio}
+    python3 -B ${./mobile-stage1.py} ${set} ${tools} ${kernel}/Image ${testCpio} ${rescue}
     touch $out
   '';
 }
