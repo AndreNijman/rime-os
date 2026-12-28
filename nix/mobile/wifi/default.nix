@@ -14,11 +14,12 @@ in
 {
   imports = [ ../secure-world ];
 
-  # Only rime-wifi-start loads these, in its order.
+  # Only rime-wifi-start and rime-bluetooth load these, in their order.
   boot.blacklistedKernelModules = [
     "gs201_aoc_sysmmu" "gs201_aoc_boot" "gs201_aoc_rails" "mailbox_wc"
     "aoc_core" "aoc_channel_dev" "aoc_char_dev" "aoc_alsa_dev" "aoc_alsa_dev_util"
     "pcie_gs201"
+    "hci_uart"
   ];
 
   environment.systemPackages = [ start ];
@@ -35,6 +36,21 @@ in
       # Not in the middle of a sleep: half of this chain has never been through one.
       ExecStart = "${pkgs.systemd}/bin/systemd-inhibit --what=sleep:idle --who=rime --why=\"Wi-Fi is starting\" ${lib.getExe start}";
       TimeoutStartSec = 90;
+    };
+  };
+
+  # Bluetooth is the other half of the Wi-Fi chip. On the 7a the Wi-Fi half stalled when Bluetooth had the chip first
+  # and came up when it did not, so Bluetooth waits until Wi-Fi is up, has failed or is not in this image.
+  systemd.services.rime-bluetooth = {
+    description = "Start Bluetooth";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "rime-wifi.service" ];
+    # A new version must not take Bluetooth away from what is connected.
+    restartIfChanged = false;
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = "${pkgs.kmod}/bin/modprobe hci_uart";
     };
   };
 
