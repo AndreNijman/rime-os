@@ -33,7 +33,7 @@ Outputs: `packages.x86_64-linux.{rimed,rime-shell,rime-libexec,rime-kernel}`, `o
 
 For aarch64: `nixosConfigurations.rime-mobile`,
 `packages.aarch64-linux.{rimed,rime-libexec,rime-hostlayer,rime-branding}`,
-`checks.aarch64-linux.{mobile-boot,mobile-closure,rimed-cargo-test}`.
+`checks.aarch64-linux.{mobile-boot,mobile-closure,mobile-image-boot,rimed-cargo-test}`.
 
 Rules for the per-area modules:
 

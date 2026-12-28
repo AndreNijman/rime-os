@@ -25,6 +25,10 @@ let mobile = import ./nix/mobile/images { inherit pkgs; hostPkgs = armPkgs; };
 in mobile.forSystem { nixosSystem = …; kernel = …; sourceRevision = self.rev; }
 ```
 
+`packages.aarch64-linux.rime-mobile-images-lynx` is that call for Rime's phone system and phone kernel. It needs an ARM
+machine. `nix-mobile.yml` builds it on main and when started by hand, and keeps it for 14 days as the artifact
+`rime-mobile-images-lynx`, with `rootfs.img` compressed: run `zstd -d --rm rootfs.img.zst` before checking or flashing.
+
 `forSystem` gives the system that kernel's modules. `mkImageSet` takes a kernel image, a device tree and a root image
 directly. An x86 machine builds a set without an ARM emulator, except for the NixOS system itself.
 
@@ -79,6 +83,9 @@ said in the same state. What is missing is a comparison with the bytes after sto
   the rescue shell answers over an emulated USB cable.
 - `checks.mobile-slot-success`, and the same tool in `checks.mobile-stage1`: as shipped it leaves `devinfo` unchanged.
   Told that 3.19 is confirmed, it changes one bit of a made-up partition and leaves it read-only again.
+- `checks.aarch64-linux.mobile-image-boot`: the set for the phone, plus one reporting unit, starts Rime in the emulator
+  with its own kernel, ramdisk and root image. `rimed` runs, no unit fails but the slot service, and only `userdata`
+  changes.
 - By hand, 2026-12-28, not in CI: OmaMobile's four Pixel 7 Pro boot, init_boot, vendor_boot and vendor_kernel_boot
   images came back byte for byte from their own parts with this recipe's commands. A set with OmaMobile's published 7a
   kernel and a plain NixOS root image booted to the login prompt in the emulator, with the Nix database loaded and the

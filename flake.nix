@@ -58,6 +58,12 @@
 
       packages.${mobileSystem} = {
         inherit (armPkgs.rime) rimed rime-libexec rime-hostlayer rime-branding;
+        # What the flasher writes to a Pixel 7a (docs/mobile/images.md).
+        rime-mobile-images-lynx = (import ./nix/mobile/images { pkgs = armPkgs; hostPkgs = armPkgs; }).forSystem {
+          nixosSystem = self.nixosConfigurations.rime-mobile;
+          kernel = import ./nix/mobile/kernel { pkgs = armPkgs; };
+          sourceRevision = self.rev or null;
+        };
       };
 
       nixosModules = {

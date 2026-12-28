@@ -2,6 +2,7 @@
 """Boot a set's own ramdisk in an emulated arm64 machine and hold its storage guard to the disk's contents.
 
 usage: mobile-stage1.py SET CHECKER-DIR KERNEL MODULES-CPIO|-
+       mobile-stage1.py SET CHECKER-DIR KERNEL - rime     start the whole phone system once (mobile-image-boot)
 
 The machine carries the Pixel 7a's board name and a disk laid out like the phone's. The set's root image has a
 stand-in system whose init writes to every partition it can and reports; the disk is then compared from outside, so
@@ -18,6 +19,7 @@ import sys
 import tempfile
 
 SET, MODULES, KERNEL, EXTRA = sys.argv[1:5]
+WHOLE_SYSTEM = sys.argv[5:] == ["rime"]
 sys.path.insert(0, MODULES)
 import rime_mobile_images as images
 
@@ -83,8 +85,8 @@ def boot(shared, name, compatible, slot, root):
     layout_other = make_disk(other, [("bootloader_b", MIB, None), ("devinfo", 8192, os.path.join(work, "devinfo"))])
     before = {p: digest(main, layout[p]) for p in [*SMALL, "userdata"]} | {p: digest(other, layout_other[p]) for p in layout_other}
 
-    machine = ["qemu-system-aarch64", "-machine", "virt,gic-version=3", "-cpu", "cortex-a72", "-smp", "1", "-m", "1024", "-nographic",
-               "-nodefaults", "-serial", "stdio", "-no-reboot", "-netdev", "user,id=n,restrict=on"]
+    machine = ["qemu-system-aarch64", "-machine", "virt,gic-version=3", "-cpu", "cortex-a76" if WHOLE_SYSTEM else "cortex-a72",
+               "-smp", "4" if WHOLE_SYSTEM else "1", "-m", "3072" if WHOLE_SYSTEM else "1024", "-nographic", "-nodefaults", "-serial", "stdio", "-no-reboot", "-netdev", "user,id=n,restrict=on"]
     for disk in (main, other):
         machine += ["-drive", f"if=none,format=raw,cache=unsafe,file={disk},id={os.path.basename(disk)[:-4]}",
                     "-device", f"virtio-blk-pci,drive={os.path.basename(disk)[:-4]}"]
@@ -101,7 +103,7 @@ def boot(shared, name, compatible, slot, root):
     with open(os.path.join(work, "log"), "w+b") as log:
         try:
             subprocess.run([*machine, "-dtb", tree, "-kernel", KERNEL, "-initrd", initrd, "-append", append],
-                           stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=300, check=False)
+                           stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=2700 if WHOLE_SYSTEM else 300, check=False)
         except subprocess.TimeoutExpired:
             pass
         log.seek(0)
@@ -117,6 +119,19 @@ def boot(shared, name, compatible, slot, root):
     return text, changed, ro, expect
 
 
+def whole_system(work):
+    """Rime itself, by way of the set's own kernel and ramdisk. The set's system has a unit that reports (boot-image.nix)."""
+    text, changed, ro, expect = boot(work, "Rime", DEV["compatible"], "_b", os.path.join(SET, images.ROOT_FILE))
+    expect("TEST rimed active" in text, "rimed is not running, or the system never came up")
+    # The one unit that may fail: it refuses to write to this devinfo version (nix/mobile/slot-success).
+    expect(re.search(r"TEST failed: rime-slot-success\.service$", text, re.MULTILINE), "another unit failed, or that one did not")
+    expect("TEST store database loaded" in text, "the Nix database was not loaded")
+    expect("TEST modules match" in text, "the modules are not the running kernel's")
+    expect(changed == {"userdata"}, f"changed on disk: {sorted(changed)}")
+    expect({p for p, v in ro.items() if v == "1"} == {"boot_a", "efs", "persist", "modem_userdata", "bootloader_b", "devinfo"}, f"read-only: {ro}")
+    print("ok")
+
+
 def main():
     with tempfile.TemporaryDirectory() as work:
         images.check_set(SET)
@@ -127,6 +142,9 @@ def main():
             if EXTRA != "-":
                 with open(EXTRA, "rb") as extra:
                     f.write(extra.read())
+        if WHOLE_SYSTEM:
+            whole_system(work)
+            return
         root = os.path.join(SET, images.ROOT_FILE)
         android = os.path.join(work, "android")
         with open(android, "wb") as f:

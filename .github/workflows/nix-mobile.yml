@@ -57,7 +57,8 @@ jobs:
     name: ARM check ${{ matrix.check }}
     needs: plan
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 125
+    # mobile-image-boot compiles the phone kernel and rimed on this one runner before it boots them.
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
@@ -77,3 +78,21 @@ jobs:
         env:
           CHECK: ${{ matrix.check }}
         run: nix build "path:.#checks.aarch64-linux.$CHECK" -L --no-link
+      # The set for the phone differs from the one just booted only by the test's reporting unit. main and a dispatched
+      # run keep it, so that a phone gets images made here and not on somebody's machine.
+      - name: Build the phone's images
+        if: matrix.check == 'mobile-image-boot' && github.event_name != 'pull_request'
+        run: |
+          nix build .#packages.aarch64-linux.rime-mobile-images-lynx -L -o set
+          mkdir images
+          cp set/manifest.json set/*.img images/
+          chmod u+w images/*
+          zstd --rm -T0 -10 images/rootfs.img
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: matrix.check == 'mobile-image-boot' && github.event_name != 'pull_request'
+        with:
+          name: rime-mobile-images-lynx
+          path: images
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
