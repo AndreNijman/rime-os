@@ -10,6 +10,7 @@
 
 {
   imports = [
+    ./bluetooth
     ./display
     ./graphics
     ./power
