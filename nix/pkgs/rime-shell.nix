@@ -11,6 +11,7 @@
 #   $out/bin/rime-settings                        Rime Settings, the app (settings.qml; docs/nixos/desktops.md §5, D9),
 #                                                 or the Shell's Nexus inside a Rime session
 #   $out/bin/rime-shell-mobile                    the phone's shell (shell-mobile.qml), or a call to the running one
+#   $out/bin/rime-computers                       with phoneApps: Rime Computers (app-computers.qml), its .desktop and icon
 #   $out/share/applications/org.rimeos.Settings.desktop, share/icons/hicolor/scalable/apps/org.rimeos.Settings.svg
 #   $out/share/polkit-1/actions/org.rimeos.rime.system.policy   pkexec rime install|remove <desktop> from the app
 #
@@ -40,6 +41,8 @@
   shellDir ? "/run/current-system/sw/share/rime-shell",
   # Prefix that stands in for /usr on NixOS (bin, libexec, share, lib).
   systemPrefix ? "/run/current-system/sw",
+  # The apps made for a phone's screen, with their icons (nix/mobile/session.nix). A desktop has no use for them.
+  phoneApps ? false,
 
   # Unprivileged tools the shell runs (derived from rime-shell's Process calls, its README dependency list and
   # Containerfile.core's desktop transaction). Privileged or service-bound tools (pkexec, sudo, systemctl,
@@ -285,6 +288,18 @@ stdenv.mkDerivation (finalAttrs: {
       --prefix QT_PLUGIN_PATH : $out/lib/rime-shell-qml/plugins \
       --prefix PATH : ${lib.makeBinPath runtimeDeps}
 
+    ${lib.optionalString phoneApps ''
+      install -Dm0644 dots-extra/computers-app/org.rimeos.Computers.desktop $out/share/applications/org.rimeos.Computers.desktop
+      install -Dm0644 dots-extra/computers-app/org.rimeos.Computers.svg \
+        $out/share/icons/hicolor/scalable/apps/org.rimeos.Computers.svg
+      chmod 0755 $out/share/rime-shell/bin/rime-computers
+      makeWrapper $out/share/rime-shell/bin/rime-computers $out/bin/rime-computers \
+        --prefix QML_IMPORT_PATH : $out/${qmlPrefix} \
+        --prefix QML2_IMPORT_PATH : $out/${qmlPrefix} \
+        --prefix QT_PLUGIN_PATH : ${qtPluginPath} \
+        --prefix PATH : ${lib.makeBinPath runtimeDeps}
+    ''}
+
     makeWrapper ${lib.getExe quickshell} $out/bin/rime-shell \
       --prefix QML_IMPORT_PATH : $out/${qmlPrefix} \
       --prefix QML2_IMPORT_PATH : $out/${qmlPrefix} \
@@ -355,6 +370,16 @@ stdenv.mkDerivation (finalAttrs: {
     fi
     # The Desktops page runs exactly the program the action names.
     grep -F '"pkexec", "${systemPrefix}/bin/rime"' $out/share/rime-shell/src/services/config_tab/pages/DesktopsPage.qml
+
+    ${lib.optionalString phoneApps ''
+      # Rime Computers: held to the same. Its helper, rime-computers-link, is rimed's and comes from the system.
+      test -s $out/share/rime-shell/app-computers.qml
+      grep -F 'shellDir="''${RIME_SHELL_DIR:-${shellDir}}"' $out/share/rime-shell/bin/rime-computers
+      grep -F 'QS_APP_ID=org.rimeos.Computers ' $out/share/rime-shell/bin/rime-computers
+      desktop-file-validate $out/share/applications/org.rimeos.Computers.desktop
+      grep -x 'Exec=rime-computers' $out/share/applications/org.rimeos.Computers.desktop
+      test -x $out/bin/rime-computers
+    ''}
 
     probe=$(mktemp -d)
     export XDG_RUNTIME_DIR=$probe/xdg HOME=$probe/home
