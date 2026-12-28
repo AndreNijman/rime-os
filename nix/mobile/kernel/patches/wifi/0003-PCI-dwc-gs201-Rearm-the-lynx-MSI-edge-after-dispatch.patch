@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Chris Gray <chrisgray70@gmail.com>
+Date: Thu, 19 Nov 2026 14:04:04 -0600
+Subject: [PATCH] PCI: dwc: gs201: Rearm the lynx MSI edge after dispatch
+
+Follow exynos_pcie_msi_post_process() in the Google soc/gs tree, branch
+android-gs-lynx-6.1-android16, revision 057ab18a9cc0. In
+drivers/pci/controller/dwc-whi/pcie-exynos-rc.c:2809-2826 the combined
+handler masks and unmasks each bank. Lines 2924-2937 call it after
+dispatch on the rising edge. Restore the Linux mask under the DWC lock.
+The earlier integrated handset run did not isolate the effect of this
+change.
+
+Link: https://android.googlesource.com/kernel/google-modules/soc/gs/+/057ab18a9cc0e318538b419eafc565a7fbe1d320/drivers/pci/controller/dwc-whi/pcie-exynos-rc.c#2809
+
+Assisted-by: OpenAI Codex
+Signed-off-by: Chris Gray <chrisgray70@gmail.com>
+(cherry picked from commit b5037f53373e9bc80a4f90b562ccad9dc59d467b)
+---
+ drivers/pci/controller/dwc/pcie-gs201.c | 29 ++++++++++++++++++++++++-
+ 1 file changed, 28 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/pci/controller/dwc/pcie-gs201.c b/drivers/pci/controller/dwc/pcie-gs201.c
+index 43c65d321..d005f9ff4 100644
+--- a/drivers/pci/controller/dwc/pcie-gs201.c
++++ b/drivers/pci/controller/dwc/pcie-gs201.c
+@@ -987,6 +987,33 @@ static const struct dw_pcie_ops gs201_pcie_dw_ops = {
+ 	.stop_link	= gs201_pcie_stop_link,
+ };
+ 
++static void gs201_pcie_handle_msi(struct gs201_pcie *gp)
++{
++	struct dw_pcie_rp *pp = &gp->pci.pp;
++	unsigned long flags;
++	unsigned int ctrl, num_ctrls;
++	u32 offset;
++
++	dw_handle_msi_irq(pp);
++
++	/*
++	 * The wrapper latches a rising edge, while iMSI-RX remains asserted
++	 * until all unmasked status bits are cleared. A lower vector arriving
++	 * while an upper vector is handled can miss the status snapshot and
++	 * leave the line high without another edge. As Google's combined-MSI
++	 * handler does, pulse the mask to re-pend it. Preserve Linux's masks
++	 * under the same lock used by the DWC IRQ chip's mask/unmask paths.
++	 */
++	num_ctrls = pp->num_vectors / MAX_MSI_IRQS_PER_CTRL;
++	raw_spin_lock_irqsave(&pp->lock, flags);
++	for (ctrl = 0; ctrl < num_ctrls; ctrl++) {
++		offset = PCIE_MSI_INTR0_MASK + ctrl * MSI_REG_CTRL_BLOCK_SIZE;
++		dw_pcie_writel_dbi(&gp->pci, offset, U32_MAX);
++		dw_pcie_writel_dbi(&gp->pci, offset, pp->irq_mask[ctrl]);
++	}
++	raw_spin_unlock_irqrestore(&pp->lock, flags);
++}
++
+ static void gs201_pcie_irq_handler(struct irq_desc *desc);
+ static void gs201_pcie_msi_irq_handler(struct irq_desc *desc);
+ 
+@@ -1173,7 +1200,7 @@ static __always_inline void gs201_pcie_handle_irq(struct irq_desc *desc, bool ms
+ 	/* DWC owns the MSI domain; our handler owns the shared interrupt. */
+ 	/* Pairs with publication after link training, before IRQ enable. */
+ 	if (msi && (irq2 & GS201_ELBI_IRQ2_MSI_RISING) && smp_load_acquire(&gp->msi_ready))
+-		dw_handle_msi_irq(&gp->pci.pp);
++		gs201_pcie_handle_msi(gp);
+ 
+ 	chained_irq_exit(chip, desc);
+ }

@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andre Nijman <andre.perth.2010@gmail.com>
+Date: Mon, 28 Dec 2026 12:15:17 +0000
+Subject: [PATCH] PCI: dwc: gs201: Wait for the AoC on lynx and refuse firmware
+ sleep
+
+The Pixel 7a's Wi-Fi chip needs the AoC firmware online first, so probe defers
+before touching the controller until the AoC named by google,aoc is up.
+
+Nothing trains the link again after HSI2 loses power, so refuse firmware sleep
+while a link is up. Suspend-to-idle is unchanged.
+---
+ .../bindings/pci/google,gs201-pcie.yaml       |  6 ++++
+ drivers/pci/controller/dwc/pcie-gs201.c       | 30 +++++++++++++++++++
+ 2 files changed, 36 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/pci/google,gs201-pcie.yaml b/Documentation/devicetree/bindings/pci/google,gs201-pcie.yaml
+index 461f3d200..2e18e08a1 100644
+--- a/Documentation/devicetree/bindings/pci/google,gs201-pcie.yaml
++++ b/Documentation/devicetree/bindings/pci/google,gs201-pcie.yaml
+@@ -112,6 +112,12 @@ properties:
+     description:
+       Needed with dma-coherent, to make the controller's DMA shareable.
+ 
++  google,aoc:
++    $ref: /schemas/types.yaml#/definitions/phandle
++    description:
++      The Google AoC whose firmware has to be online before the endpoint gets
++      power. The driver leaves the controller alone until then.
++
+   vpcie0v85-supply:
+     description: PCIe analog 0.85 V supply.
+ 
+diff --git a/drivers/pci/controller/dwc/pcie-gs201.c b/drivers/pci/controller/dwc/pcie-gs201.c
+index d005f9ff4..6b1d9ce45 100644
+--- a/drivers/pci/controller/dwc/pcie-gs201.c
++++ b/drivers/pci/controller/dwc/pcie-gs201.c
+@@ -41,6 +41,8 @@
+ #include <linux/platform_device.h>
+ #include <linux/regmap.h>
+ #include <linux/regulator/consumer.h>
++#include <linux/soc/google/gs201-aoc.h>
++#include <linux/suspend.h>
+ 
+ #include "pcie-designware.h"
+ 
+@@ -1354,6 +1356,11 @@ static int gs201_pcie_probe(struct platform_device *pdev)
+ 	struct resource *res;
+ 	int ret;
+ 
++	/* Before any clock, GPIO or register is touched */
++	ret = gs201_aoc_require_online(dev);
++	if (ret)
++		return dev_err_probe(dev, ret, "AoC firmware is not online\n");
++
+ 	gp = devm_kzalloc(dev, sizeof(*gp), GFP_KERNEL);
+ 	if (!gp)
+ 		return -ENOMEM;
+@@ -1370,6 +1377,8 @@ static int gs201_pcie_probe(struct platform_device *pdev)
+ 	pci->ops = &gs201_pcie_dw_ops;
+ 	pci->pp.ops = &gs201_pcie_host_ops;
+ 	if (gp->data->wcn_msi) {
++		if (!of_property_present(np, "google,aoc"))
++			return dev_err_probe(dev, -EINVAL, "lynx requires google,aoc\n");
+ 		if (!pci_msi_enabled())
+ 			return dev_err_probe(dev, -ENODEV, "lynx requires PCI MSI\n");
+ 		pci->pp.ops = &gs201_pcie_host_ops_msi;
+@@ -1509,12 +1518,33 @@ static const struct of_device_id gs201_pcie_of_match[] = {
+ };
+ MODULE_DEVICE_TABLE(of, gs201_pcie_of_match);
+ 
++/*
++ * Firmware sleep powers HSI2 down and nothing here trains the link again, so
++ * refuse it while a link is up, before any device suspends. Suspend-to-idle
++ * keeps the controller powered.
++ */
++static int gs201_pcie_prepare(struct device *dev)
++{
++	struct gs201_pcie *gp = dev_get_drvdata(dev);
++
++	if (pm_suspend_target_state != PM_SUSPEND_MEM || !gp || !gp->pci.pp.bridge)
++		return 0;
++
++	dev_err(dev, "firmware sleep isn't supported with the link up; unload pcie_gs201 first\n");
++	return -EBUSY;
++}
++
++static const struct dev_pm_ops gs201_pcie_pm_ops = {
++	.prepare = pm_sleep_ptr(gs201_pcie_prepare),
++};
++
+ static struct platform_driver gs201_pcie_driver = {
+ 	.probe	= gs201_pcie_probe,
+ 	.remove	= gs201_pcie_remove,
+ 	.driver = {
+ 		.name		= "gs201-pcie",
+ 		.of_match_table	= gs201_pcie_of_match,
++		.pm		= pm_ptr(&gs201_pcie_pm_ops),
+ 	},
+ };
+ module_platform_driver(gs201_pcie_driver);

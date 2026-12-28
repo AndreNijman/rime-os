@@ -1,0 +1,181 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andre Nijman <andre.perth.2010@gmail.com>
+Date: Mon, 28 Dec 2026 12:15:16 +0000
+Subject: [PATCH] soc: google: aoc: Tell other drivers when the firmware is
+ online
+
+The Pixel 7a's Wi-Fi chip only boots once the AoC's firmware runs, so its
+power sequencer and PCIe controller have to wait for it. Keep the query built
+in: Bluetooth shares the sequencer, and a symbol from aoc_core would load it,
+the GSA and Trusty with Bluetooth at boot.
+
+The idea and the checks are from Chris Gray's AoC-first Wi-Fi series.
+---
+ drivers/soc/google/Kconfig           |  4 +++
+ drivers/soc/google/Makefile          |  1 +
+ drivers/soc/google/aoc/aoc.c         | 12 +++++++
+ drivers/soc/google/gs201-aoc-ready.c | 27 ++++++++++++++++
+ include/linux/soc/google/gs201-aoc.h | 47 ++++++++++++++++++++++++++++
+ 5 files changed, 91 insertions(+)
+ create mode 100644 drivers/soc/google/gs201-aoc-ready.c
+ create mode 100644 include/linux/soc/google/gs201-aoc.h
+
+diff --git a/drivers/soc/google/Kconfig b/drivers/soc/google/Kconfig
+index 1fb329799..356134db8 100644
+--- a/drivers/soc/google/Kconfig
++++ b/drivers/soc/google/Kconfig
+@@ -68,9 +68,13 @@ config GS201_AOC_MBOX
+ 	  The doorbell and shared-register mailboxes between the AP and the
+ 	  AoC (Google's whitechapel mailbox driver).
+ 
++config GS201_AOC_READY
++	bool
++
+ config GS201_AOC
+ 	tristate "gs201 AoC core (Google's driver)"
+ 	depends on GOOGLE_GSA && GS201_AOC_SYSMMU && GS201_AOC_MBOX
++	select GS201_AOC_READY
+ 	help
+ 	  Google's AoC core driver, ported: loads and authenticates the AoC
+ 	  firmware through the GSA, starts it, and exposes its services on the
+diff --git a/drivers/soc/google/Makefile b/drivers/soc/google/Makefile
+index 3cf5691f6..9358d8888 100644
+--- a/drivers/soc/google/Makefile
++++ b/drivers/soc/google/Makefile
+@@ -1,5 +1,6 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+ obj-$(CONFIG_GOOGLE_GSA)	+= gsa.o
++obj-$(CONFIG_GS201_AOC_READY)	+= gs201-aoc-ready.o
+ obj-$(CONFIG_GS201_AOC_SYSMMU)	+= gs201-aoc-sysmmu.o
+ obj-$(CONFIG_GS201_AOC_BOOT)	+= gs201-aoc-boot.o
+ obj-$(CONFIG_GS201_AOC_RAILS)	+= gs201-aoc-rails.o
+diff --git a/drivers/soc/google/aoc/aoc.c b/drivers/soc/google/aoc/aoc.c
+index 366bdca83..c4e11e421 100644
+--- a/drivers/soc/google/aoc/aoc.c
++++ b/drivers/soc/google/aoc/aoc.c
+@@ -42,6 +42,7 @@
+ #include <linux/mutex.h>
+ #include <linux/soc/google/gs201-aoc-sysmmu.h>
+ #include <linux/soc/google/gsa.h>
++#include <linux/soc/google/gs201-aoc.h>
+ #include <linux/debugfs.h>
+ #include <linux/seq_file.h>
+ 
+@@ -66,6 +67,14 @@ enum AOC_FW_STATE aoc_state;
+ 
+ struct platform_device *aoc_platform_device;
+ 
++static bool aoc_firmware_online(const struct device_node *np)
++{
++	struct platform_device *pdev = READ_ONCE(aoc_platform_device);
++
++	return pdev && pdev->dev.of_node == np &&
++	       READ_ONCE(aoc_state) == AOC_STATE_ONLINE;
++}
++
+ /* TODO: Reduce the global variables (move into a driver structure) */
+ /* Resources found from the device tree */
+ struct resource *aoc_sram_resource;
+@@ -3033,6 +3042,8 @@ static int __init aoc_init(void)
+ 		goto err_aoc_driver;
+ 	}
+ 
++	gs201_aoc_set_online_fn(aoc_firmware_online);
++
+ 	/* No coredump consumer: the sscd device is not registered */
+ 	return 0;
+ 
+@@ -3046,6 +3057,7 @@ static void __exit aoc_exit(void)
+ {
+ 	pr_debug("system driver exit\n");
+ 
++	gs201_aoc_set_online_fn(NULL);
+ 	platform_driver_unregister(&aoc_driver);
+ 
+ 	bus_unregister(&aoc_bus_type);
+diff --git a/drivers/soc/google/gs201-aoc-ready.c b/drivers/soc/google/gs201-aoc-ready.c
+new file mode 100644
+index 000000000..cd13b916d
+--- /dev/null
++++ b/drivers/soc/google/gs201-aoc-ready.c
+@@ -0,0 +1,27 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Whether the AoC's firmware is online, for drivers that have to wait for it.
++ * Built in: a module dependency on aoc_core would load it, the GSA and Trusty
++ * early in the boot, before the system's start service orders them.
++ */
++#include <linux/cleanup.h>
++#include <linux/export.h>
++#include <linux/mutex.h>
++#include <linux/soc/google/gs201-aoc.h>
++
++static DEFINE_MUTEX(aoc_ready_lock);
++static gs201_aoc_online_fn aoc_online_fn;
++
++void gs201_aoc_set_online_fn(gs201_aoc_online_fn fn)
++{
++	guard(mutex)(&aoc_ready_lock);
++	aoc_online_fn = fn;
++}
++EXPORT_SYMBOL_GPL(gs201_aoc_set_online_fn);
++
++bool gs201_aoc_firmware_online(const struct device_node *np)
++{
++	guard(mutex)(&aoc_ready_lock);
++	return aoc_online_fn && aoc_online_fn(np);
++}
++EXPORT_SYMBOL_GPL(gs201_aoc_firmware_online);
+diff --git a/include/linux/soc/google/gs201-aoc.h b/include/linux/soc/google/gs201-aoc.h
+new file mode 100644
+index 000000000..a705055e0
+--- /dev/null
++++ b/include/linux/soc/google/gs201-aoc.h
+@@ -0,0 +1,47 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Lets a driver wait for the AoC's firmware without linking against the AoC
++ * driver. The answer is built in, so asking never loads aoc_core.
++ */
++#ifndef _LINUX_SOC_GOOGLE_GS201_AOC_H
++#define _LINUX_SOC_GOOGLE_GS201_AOC_H
++
++#include <linux/device.h>
++#include <linux/errno.h>
++#include <linux/of.h>
++
++typedef bool (*gs201_aoc_online_fn)(const struct device_node *np);
++
++#if IS_ENABLED(CONFIG_GS201_AOC_READY)
++/* For the AoC driver: NULL takes the function away and waits for its users. */
++void gs201_aoc_set_online_fn(gs201_aoc_online_fn fn);
++bool gs201_aoc_firmware_online(const struct device_node *np);
++#else
++static inline bool gs201_aoc_firmware_online(const struct device_node *np)
++{
++	return false;
++}
++#endif
++
++/*
++ * 0 when @dev names no AoC in google,aoc or its firmware is online,
++ * -EPROBE_DEFER while it is not. May sleep. A later AoC crash isn't reported.
++ */
++static inline int gs201_aoc_require_online(struct device *dev)
++{
++	struct device_node *np;
++	bool online;
++
++	if (!of_property_present(dev->of_node, "google,aoc"))
++		return 0;
++
++	np = of_parse_phandle(dev->of_node, "google,aoc", 0);
++	if (!np)
++		return -EINVAL;
++	online = gs201_aoc_firmware_online(np);
++	of_node_put(np);
++
++	return online ? 0 : -EPROBE_DEFER;
++}
++
++#endif
