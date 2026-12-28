@@ -61,6 +61,8 @@ fn device_id(fp: &Fingerprint) -> Option<&'static str> {
         Some("msi-katana-gf76")
     } else if fp.dmi_contains("ThinkPad L16") {
         Some("thinkpad-l16-g2")
+    } else if fp.device_tree.iter().any(|c| c == "google,gs201-lynx") {
+        Some("pixel-7a")
     } else {
         None
     }

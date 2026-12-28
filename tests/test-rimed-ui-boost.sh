@@ -262,10 +262,24 @@ wait_epp balance_power 1000 && ok "the tier's own EPP is written back when the b
     && ok "nothing but EPP moved (governor and floor untouched)" \
     || bad "only EPP" "gov/min changed"
 
-out=$("$RIME_BIN" ui boost 5000 2>&1)
-case "$out" in *"boosted for 600 ms"*) ok "one call is capped at 600 ms" ;;
+# The call itself: `rime ui boost` asks again for a longer one.
+out=$(dbus-send --system --print-reply --dest=org.rimeos.Rimed1 /org/rimeos/Rimed1 \
+    org.rimeos.Rimed1.Ui.Boost uint32:5000 2>&1)
+case "$out" in *"uint32 600"*) ok "one call is capped at 600 ms" ;;
     *) bad "cap" "$out" ;; esac
 wait_epp balance_power 1500 >/dev/null
+
+# An app's start: 1200 ms is two parts with no gap between them.
+sleep 2.6    # past the last window and its 1 s of rest
+"$RIME_BIN" ui boost 1200 >"$T/b3.out" 2>&1 &
+B3=$!
+wait_epp balance_performance 1000; gaps=0
+for _ in $(seq 18); do sleep 0.05; [ "$(epp_all)" = balance_performance ] || gaps=$((gaps+1)); done
+[ "$gaps" = 0 ] && ok "rime ui boost 1200 holds the boost past one call's 600 ms" \
+    || bad "long boost" "off in $gaps of 18 looks over 0.9 s: $(cat "$T/b3.out")"
+wait "$B3"
+wait_epp balance_power 1000 && ok "and it ends" || bad "long boost ends" "epp=$(epp_all)"
+sleep 2.6
 
 # Release on disconnect: kill the caller mid-window, the restore comes long
 # before its 600 ms would have run out.
