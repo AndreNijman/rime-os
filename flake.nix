@@ -28,6 +28,14 @@
       mobilePkgs = pkgs.pkgsCross.aarch64-multiplatform;
 
       devVm = import ./nix/dev { inherit pkgs self; };
+
+      # The phone edition (nix/mobile, docs/nixos/mobile.md). Everything else in this flake is x86_64.
+      mobileSystem = "aarch64-linux";
+      armPkgs = import nixpkgs {
+        system = mobileSystem;
+        overlays = [ self.overlays.default ];
+        config.allowUnfree = true;
+      };
     in
     {
       # Every Rime package lives under pkgs.rime.* (nix/pkgs/default.nix). Modules use pkgs.rime.<name>, so
@@ -44,6 +52,10 @@
         rime-anticheat-kernel-config = pkgs.rime.rime-anticheat.config;
         inherit (pkgs.rime) rime-hostlayer rime-bridge rime-bridge-payload rime-equibop rime-chatgpt rime-claude-desktop rime-helium;
         inherit (import ./nix/release { inherit pkgs self; }) rime-nix-release rime-release-plan rime-release-toplevels rime-release-catalogue rime-release-standin rime-bridge-payload-closure;
+      };
+
+      packages.${mobileSystem} = {
+        inherit (armPkgs.rime) rimed rime-libexec rime-hostlayer rime-branding;
       };
 
       nixosModules = {
@@ -88,6 +100,14 @@
         ];
       };
 
+      # The phone's system without a kernel or firmware choice: the boot image makes those (nix/mobile/default.nix).
+      nixosConfigurations.rime-mobile = lib.nixosSystem {
+        modules = [
+          self.nixosModules.default
+          ./nix/mobile
+        ];
+      };
+
       # The persistent development VM (nix/dev, docs/nixos/dev-vm.md): `nix run path:.#dev-vm -- start` in the rime-nix
       # container, or nix/dev/dev-vm on the host. The systems it boots are legacyPackages, so CI's per-output
       # evaluation (nix/ci/eval-each.sh: checks and packages) does not evaluate four more full systems.
@@ -114,5 +134,10 @@
             echo ${builtins.unsafeDiscardStringContext self.nixosConfigurations.rime-vm.config.system.build.toplevel.drvPath} > $out
           '';
         };
+
+      # Built by .github/workflows/nix-mobile.yml on an ARM runner. nix.yml lists checks.x86_64-linux only.
+      checks.${mobileSystem} = import ./nix/mobile/tests { pkgs = armPkgs; inherit self; } // {
+        rimed-cargo-test = armPkgs.rime.rimed.cargoTest;
+      };
     };
 }
