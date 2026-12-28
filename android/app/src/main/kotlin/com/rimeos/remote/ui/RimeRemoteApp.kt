@@ -4,6 +4,7 @@ import com.rimeos.remote.ui.mirror.MediaScreen
 import com.rimeos.remote.ui.mirror.CallsScreen
 import com.rimeos.remote.ui.mirror.MessagesScreen
 import com.rimeos.remote.ui.mirror.MirrorScreen
+import com.rimeos.remote.ui.mirror.HealthScreen
 import com.rimeos.remote.ui.mirror.PhotosScreen
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -130,6 +131,9 @@ object Destinations {
     /** "Photos on your computer": the access and the switch. */
     const val PHOTOS = "photos"
 
+    /** "Health on your computer": the access, and which computers. */
+    const val HEALTH = "health"
+
     /** The phone as the computer's touchpad and keyboard. */
     const val TOUCHPAD = "touchpad"
 }
@@ -228,6 +232,7 @@ fun RimeRemoteApp(
                     onMessages = { navigation.navigate(Destinations.MESSAGES) },
                     onCalls = { navigation.navigate(Destinations.CALLS) },
                     onPhotos = { navigation.navigate(Destinations.PHOTOS) },
+                    onHealth = { navigation.navigate(Destinations.HEALTH) },
                     onCompanion = { viewModel.setCompanionOn(it) },
                     onClipboard = { viewModel.setClipboardOn(it) },
                     onAutoJoin = { viewModel.setAutoJoin(it) },
@@ -533,6 +538,15 @@ fun RimeRemoteApp(
                     on = state.settings.photosOn,
                     onOn = { viewModel.setPhotosOn(it) },
                     onPermissions = { viewModel.onPhotosPermissionChanged() },
+                    onBack = { navigation.popBackStack() },
+                )
+            }
+            composable(Destinations.HEALTH) {
+                HealthScreen(
+                    machines = state.machines,
+                    chosen = state.settings.healthMachines,
+                    onChoose = { id, on -> viewModel.setHealth(id, on) },
+                    onPermissions = { viewModel.onHealthPermissionChanged() },
                     onBack = { navigation.popBackStack() },
                 )
             }

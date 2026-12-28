@@ -2009,6 +2009,19 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         _state.update { it.copy(settings = store.settings) }
     }
 
+    /** Send this phone's health record to one paired computer, or stop (contract §2.17). */
+    fun setHealth(deviceId: String, on: Boolean) = viewModelScope.launch {
+        val chosen = _state.value.settings.healthMachines.let { if (on) it + deviceId else it - deviceId }
+        val store = repository.settings(_state.value.settings.copy(healthMachines = chosen))
+        hub.setHealthMachines(store.settings.healthMachines)
+        _state.update { it.copy(settings = store.settings) }
+    }
+
+    /** What Health Connect allows may have changed: look again now. */
+    fun onHealthPermissionChanged() {
+        hub.setHealthMachines(_state.value.settings.healthMachines)
+    }
+
     /** Photo access may have changed, or the picked photos: the machines hear the new `can`. */
     fun onPhotosPermissionChanged() {
         hub.onPhotosPermissionChanged()

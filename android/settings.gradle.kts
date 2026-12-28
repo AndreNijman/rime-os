@@ -40,3 +40,6 @@ include(":app")
 
 // The device suite's stand-in messaging app (debug only; see its build file).
 include(":testhelper")
+
+// The watch app that joins a Wear OS watch to a Rime phone (docs/nixos/watch.md). It shares this build and nothing else.
+include(":watch")

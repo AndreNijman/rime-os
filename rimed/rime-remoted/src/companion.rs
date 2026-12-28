@@ -79,7 +79,10 @@ pub const CLIPBOARD_VERBS: [&str; 0] = [];
 /// are listed and saved from an unlocked phone only. The computer writes no
 /// photos request to a companion session's channel and takes no answer or
 /// upload from one.
-pub const ALLOWED_VERBS: [&str; 13] = [
+///
+/// `phone_health` is here (contract §2.17): the person turned it on for this
+/// computer by name, and a night's sleep is recorded on a locked phone.
+pub const ALLOWED_VERBS: [&str; 14] = [
     "remote_hello",
     "phone_report",
     "ring_ack",
@@ -93,6 +96,7 @@ pub const ALLOWED_VERBS: [&str; 13] = [
     "call_state",
     "call_done",
     "call_history_reply",
+    "phone_health",
 ];
 
 /// Every channel a companion session may open: the events channel the

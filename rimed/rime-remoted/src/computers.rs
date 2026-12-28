@@ -66,7 +66,7 @@ use crate::state::State;
 
 /// The only verbs a peer session may send. Everything else is refused before
 /// it is routed anywhere.
-pub const PEER_VERBS: [&str; 7] = [
+pub const PEER_VERBS: [&str; 8] = [
     "remote_hello",
     "peer_hello",
     "peer_tombstones",
@@ -74,6 +74,7 @@ pub const PEER_VERBS: [&str; 7] = [
     crate::intro::PEER_VERB,
     crate::share::CLIP_VERB,
     crate::handoff::PEER_VERB,
+    crate::watch::PEER_VERB,
 ];
 
 /// The only channels a peer session may open. The attach channel opens only
@@ -82,7 +83,7 @@ pub const PEER_CHANNELS: [&str; 2] = [crate::files::FILE_VERB, crate::agents::AT
 
 /// What a peer's `remote_hello` lists to every paired computer; one that
 /// was granted agent access here also gets [`crate::agents::FEATURE`].
-pub const PEER_FEATURES: [&str; 7] = [
+pub const PEER_FEATURES: [&str; 8] = [
     "peer_hello",
     "peer_tombstones",
     "peer_presence",
@@ -90,6 +91,7 @@ pub const PEER_FEATURES: [&str; 7] = [
     crate::share::CLIP_VERB,
     crate::files::FILE_VERB,
     crate::handoff::PEER_VERB,
+    crate::watch::PEER_VERB,
 ];
 
 /// The `kind` of the refusal a peer gets for anything outside the list.
@@ -160,6 +162,8 @@ pub fn peer_reply(state: &State, agentd: &std::path::Path, device_id: &str, line
         Some(c) if PEER_VERBS.contains(&c) && c == crate::handoff::PEER_VERB => {
             crate::handoff::answer(state, device_id, line)
         }
+        // Its watch's readings (watch.rs): checked line by line, and kept.
+        Some(c) if PEER_VERBS.contains(&c) && c == crate::watch::PEER_VERB => crate::watch::answer(state, device_id, line),
         // This computer's agent sessions (agents.rs): only as far as the
         // grant a person here gave that computer, checked there first.
         Some(c) if crate::agents::VERBS.contains(&c) => crate::agents::answer(state, agentd, device_id, c, line),
@@ -531,6 +535,7 @@ pub fn remove(state: &State, computer: &str) -> Reply {
     state.presence.forget(&c.id);
     state.sharing.forget(&c.id);
     crate::handoff::forget(state, &c.id);
+    state.watch.forget(&c.id);
     state.agents.forget(&c.id);
     // Tell it now, so it removes this computer too (`presence.rs`).
     state.refresh.tell_now(&c.id);
@@ -587,9 +592,23 @@ pub fn share(
         clipboard_receive: c.takes_clipboard(),
         files: c.takes_files(),
         handoff: c.takes_handoff(),
+        health: c.gives_health(),
         id: c.id,
         name: c.name,
     }
+}
+
+/// `rime remote computers health <computer>`: whether that computer gets what this one's watch measures. Turned on, it
+/// gets it now.
+pub fn give_health(state: &State, computer: &str, on: bool) -> Reply {
+    let reply = share(state, computer, |store, c| store.set_computer_health(c, on));
+    if let Reply::ComputerShared { id, health, .. } = &reply {
+        state.watch.forget(id);
+        if *health {
+            state.refresh.tell_now(id);
+        }
+    }
+    reply
 }
 
 /// `rime remote computers allow <computer>`: trust a computer a phone

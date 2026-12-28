@@ -11,11 +11,13 @@
 {
   imports = [
     ./android
+    ./clock
     ./graphics
     ./power
     ./roblox
     ./session.nix
     ./start
+    ./watch
     ./web-apps
     ./whatsapp
   ];
@@ -30,6 +32,8 @@
     security.enable = true;
     # A TPM2 unlock needs a TPM.
     luksTpm.enable = false;
+    clock.enable = true;
+    watch.enable = true;
     android.enable = true;
     roblox.enable = true;
     webApps.enable = true;

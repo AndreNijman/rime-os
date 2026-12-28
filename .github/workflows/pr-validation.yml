@@ -308,7 +308,7 @@ jobs:
           # android job is the only one that runs that suite. The gate whose
           # job is to hold the release flow would not have run on a change to
           # the release flow.
-          grep -Eq '^(android/|tests/test-android-(release|signing|gradle-retry)\.sh|\.github/workflows/release-android\.yml)' <<<"$files" && android=true
+          grep -Eq '^(android/|nix/mobile/(watch/rime-watch|clock/rime-clock)/vectors\.json|tests/test-android-(release|signing|gradle-retry)\.sh|\.github/workflows/release-android\.yml)' <<<"$files" && android=true
           # The release rechunker, end to end on a real bootc image. Its own
           # job because it pulls Fedora's bootc base and re-lays it three times
           # (several minutes); only a change to the rechunker selects it. The
@@ -5759,6 +5759,17 @@ jobs:
           # before. Measured on 2026-09-22.
           test "$total" -ge 74 \
             || { echo "::error::only $total app tests ran; expected at least 74"; exit 1; }
+
+      # Rime Watch, the watch's end of nix/mobile/watch. Its unit tests read the
+      # phone end's vectors.json, so either side changing the protocol alone
+      # fails here (`tests="N"` is counted for the reason given above).
+      - name: Rime Watch builds, passes its tests and lints
+        run: |
+          set -euo pipefail
+          ./tools/gradle-retry.sh ./gradlew --no-daemon --stacktrace :watch:assembleDebug :watch:testDebugUnitTest :watch:lintDebug
+          ls -l watch/build/outputs/apk/debug/watch-debug.apk
+          total=$(sed -n 's/^<testsuite .* tests="\([0-9]*\)" skipped="0" .*/\1/p' watch/build/test-results/testDebugUnitTest/*.xml | awk '{n+=$1} END {print n+0}')
+          [ "$total" -ge 6 ] || { echo "::error::only $total watch tests ran; at least 6 must"; exit 1; }
 
       # The guide's prose, under the same stop-slop checker the desktop's help
       # passes. It reports NOT CHECKED and exits 0 when the skill is absent,

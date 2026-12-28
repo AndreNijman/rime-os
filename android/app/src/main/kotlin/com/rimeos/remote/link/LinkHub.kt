@@ -17,6 +17,8 @@ import com.rimeos.remote.core.phone.CompanionLink
 import com.rimeos.remote.core.phone.Content
 import com.rimeos.remote.core.phone.DeviceEvent
 import com.rimeos.remote.core.phone.Focus
+import com.rimeos.remote.core.phone.Health
+import com.rimeos.remote.core.phone.HealthSent
 import com.rimeos.remote.core.phone.Introductions
 import com.rimeos.remote.core.phone.Media
 import com.rimeos.remote.core.phone.Calls
@@ -33,6 +35,7 @@ import com.rimeos.remote.core.phone.ReportThrottle
 import com.rimeos.remote.core.phone.Scope
 import com.rimeos.remote.phone.CallWatcher
 import com.rimeos.remote.phone.ComputerClipboard
+import com.rimeos.remote.phone.HealthStore
 import com.rimeos.remote.phone.MediaWatcher
 import com.rimeos.remote.phone.MirrorService
 import com.rimeos.remote.phone.PhoneCalls
@@ -277,6 +280,21 @@ class LinkHub private constructor(private val app: Context) {
     /** "Photos on your computer" (§2.13): read from the store on a connection and set by the screen. */
     @Volatile
     private var photosOn: Boolean = false
+
+    /**
+     * "Health on your computer" (§2.17): the machines the person chose, read
+     * from the store on a connection and set by the screen.
+     */
+    @Volatile
+    private var healthMachines: Set<String> = emptySet()
+
+    /** One machine's health sender, and what wakes it before its next look. */
+    private class HealthLane(val job: Job, val wake: Channel<Unit>)
+
+    private val healthLanes = ConcurrentHashMap<String, HealthLane>()
+
+    /** What each machine was told, kept across its reconnections. */
+    private val healthSent = ConcurrentHashMap<String, HealthSent>()
 
     /**
      * "Join my other computers automatically" (contract §2.15), from the
@@ -551,6 +569,8 @@ class LinkHub private constructor(private val app: Context) {
         mirrorLanes.clear()
         mediaLanes.values.forEach { it.sender?.cancel() }
         mediaLanes.clear()
+        healthLanes.values.forEach { it.job.cancel() }
+        healthLanes.clear()
         media = null
         syncMediaWatcher()
         _states.value = emptyMap()
@@ -619,6 +639,7 @@ class LinkHub private constructor(private val app: Context) {
                 lane.sender = null
             }
             mediaLanes.remove(id)?.sender?.cancel()
+            healthLanes.remove(id)?.job?.cancel()
             if (id !in held) _states.update { it - id }
         }
         companionHeld.clear()
@@ -651,6 +672,8 @@ class LinkHub private constructor(private val app: Context) {
         mirrorLanes.clear()
         mediaLanes.values.forEach { it.sender?.cancel() }
         mediaLanes.clear()
+        healthLanes.values.forEach { it.job.cancel() }
+        healthLanes.clear()
         media = null
         syncMediaWatcher()
         _states.value = emptyMap()
@@ -693,6 +716,7 @@ class LinkHub private constructor(private val app: Context) {
         eventChannels.remove(deviceId)?.let { runCatching { it.close() } }
         mirrorLanes.remove(deviceId)?.sender?.cancel()
         mediaLanes.remove(deviceId)?.sender?.cancel()
+        healthLanes.remove(deviceId)?.job?.cancel()
         syncMediaWatcher()
         _states.update { it - deviceId }
         val link = links.remove(deviceId)
@@ -753,6 +777,7 @@ class LinkHub private constructor(private val app: Context) {
                     synchronized(lane.outbox) { lane.outbox.drop() }
                 }
                 mediaLanes.remove(id)?.sender?.cancel()
+                healthLanes.remove(id)?.job?.cancel()
                 reportLanes.remove(id)?.sender?.cancel()
                 syncMediaWatcher()
                 if (keep) scheduleReconnect(machine)
@@ -819,6 +844,7 @@ class LinkHub private constructor(private val app: Context) {
         } else {
             reportLanes.remove(id)?.sender?.cancel()
         }
+        if (remote.has(Health.FEATURE)) startHealth(machine, phone) else healthLanes.remove(id)?.job?.cancel()
         if (remote.has(Mirror.FEATURE) && CompanionLink.Feature.MIRROR in features) {
             startMirror(machine, phone, remote.has(Mirror.REPLY_FEATURE) && !companion)
         } else {
@@ -860,6 +886,7 @@ class LinkHub private constructor(private val app: Context) {
         callsOn = settings.callsOn
         syncCallWatcher()
         photosOn = settings.photosOn
+        healthMachines = settings.healthMachines
         autoJoin = settings.autoJoin
     }
 
@@ -1037,6 +1064,46 @@ class LinkHub private constructor(private val app: Context) {
     fun onCallsPermissionChanged() {
         syncCallWatcher()
         reportAgain()
+    }
+
+    /**
+     * The health sender of one machine's new connection (§2.17): it looks at
+     * once, then every [HEALTH_EVERY_MS], and sends the days that changed.
+     * It lives while the connection does, and reads nothing for a machine the
+     * person did not choose. No alarm and no wake lock: a sleeping phone looks
+     * when it is next awake.
+     */
+    private fun startHealth(machine: PairedMachine, phone: PhoneLink) {
+        val id = machine.deviceId
+        val wake = Channel<Unit>(Channel.CONFLATED)
+        val job = scope.launch {
+            val sent = healthSent.getOrPut(id) { HealthSent() }
+            while (isActive) {
+                if (id in healthMachines) {
+                    runCatching {
+                        val zone = java.time.ZoneId.systemDefault()
+                        val lines = HealthStore.read(app, zone) ?: return@runCatching
+                        for ((day, line) in sent.changed(lines)) {
+                            if (id !in healthMachines) break
+                            phone.health(line)
+                            sent.taken(day, line)
+                        }
+                    }.onFailure {
+                        if (it is kotlinx.coroutines.CancellationException) throw it
+                        // The kind only: a message could carry a reading.
+                        Log.i(TAG, "${machine.machine}: health not sent: ${it.javaClass.simpleName}")
+                    }
+                }
+                kotlinx.coroutines.withTimeoutOrNull(HEALTH_EVERY_MS) { wake.receive() }
+            }
+        }
+        healthLanes.put(id, HealthLane(job, wake))?.job?.cancel()
+    }
+
+    /** The person chose which computers get health, or allowed more of it; the store was already written. */
+    fun setHealthMachines(ids: Set<String>) {
+        healthMachines = ids
+        for (lane in healthLanes.values) lane.wake.trySend(Unit)
     }
 
     fun photosOn(): Boolean = photosOn
@@ -1789,6 +1856,9 @@ class LinkHub private constructor(private val app: Context) {
 
     companion object {
         private const val TAG = "RimeRemote"
+
+        /** How often a connected machine's health days are looked at again (§2.17). */
+        private const val HEALTH_EVERY_MS = 30 * 60_000L
 
         /** How many notices [notices] keeps. */
         private const val NOTICES_KEPT = 20

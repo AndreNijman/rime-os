@@ -101,6 +101,8 @@ fun MachinesScreen(
     onCalls: () -> Unit = {},
     /** "Photos on your computer" (contract §2.13). */
     onPhotos: () -> Unit = {},
+    /** "Health on your computer" (contract §2.17). */
+    onHealth: () -> Unit = {},
     /** "Keep working after the phone restarts" (contract §2.10). */
     onCompanion: (Boolean) -> Unit = {},
     /** "Get the computer's clipboard" (contract §2.14). A default, as for [updateBanner]. */
@@ -280,6 +282,10 @@ fun MachinesScreen(
                         settingsOpen = false
                         onPhotos()
                     }) { Text("Photos on your computer") }
+                    TextButton(onClick = {
+                        settingsOpen = false
+                        onHealth()
+                    }) { Text("Health on your computer") }
 
                     Spacer(Modifier.height(6.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {

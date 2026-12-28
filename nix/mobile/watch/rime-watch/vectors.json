@@ -1,0 +1,34 @@
+{
+  "to_watch": [
+    {"t": "hello", "v": 1, "name": "Pixel"},
+    {"t": "sync", "keys": ["a-1", "a-2"]},
+    {"t": "note", "key": "a-1", "app": "Signal", "title": "Mia", "text": "On my way 🚲\nBack by six", "time": 1798440000000, "urgent": false, "silent": false, "actions": [{"id": "inline-reply", "label": "Reply", "reply": true}, {"id": "read", "label": "Mark as read", "reply": false}]},
+    {"t": "gone", "key": "a-1"},
+    {"t": "media", "title": "Song", "artist": "Band", "app": "Spotify", "playing": true, "position": 61000, "length": 180000},
+    {"t": "media_gone"},
+    {"t": "call", "id": "7", "who": "+61 400 000 000", "state": "incoming"},
+    {"t": "call_gone", "id": "7"},
+    {"t": "dnd", "on": true},
+    {"t": "battery", "pct": 81, "charging": false},
+    {"t": "ring", "on": true},
+    {"t": "health_ack", "seq": 12},
+    {"t": "clock", "items": [{"id": "p1", "kind": "alarm", "changed": 1798430000000, "gone": false, "label": "Work", "next": 1798486200000, "snoozed": false, "hour": 7, "minute": 30, "days": 31, "length": 0, "left": 0}]},
+    {"t": "face", "id": "stack"},
+    {"t": "set", "name": "always_on", "value": 1},
+    {"t": "unpair"}
+  ],
+  "from_watch": [
+    {"t": "hello", "v": 1, "name": "Galaxy Watch Ultra"},
+    {"t": "dismiss", "key": "a-2"},
+    {"t": "act", "key": "a-1", "action": "inline-reply", "text": "See you \"soon\" 👋"},
+    {"t": "media", "cmd": "volume_up"},
+    {"t": "call", "id": "7", "cmd": "answer"},
+    {"t": "dnd", "on": false},
+    {"t": "battery", "pct": 64, "charging": true},
+    {"t": "ring", "on": true},
+    {"t": "health", "seq": 12, "samples": [{"kind": "steps", "start": 1798440000000, "end": 1798440060000, "value": 84.0}]},
+    {"t": "clock", "items": [{"id": "w1", "kind": "timer", "changed": 1798440000000, "gone": false, "label": "", "next": 1798440300000, "snoozed": false, "hour": 0, "minute": 0, "days": 0, "length": 300000, "left": 0}]},
+    {"t": "faces", "list": [{"id": "line", "name": "Rime Line"}, {"id": "stack", "name": "Rime Stack"}], "current": "line", "shown": true, "failed": false},
+    {"t": "settings", "list": [{"name": "always_on", "value": 1, "min": 0, "max": 1}, {"name": "brightness", "value": 120, "min": 1, "max": 255}]}
+  ]
+}

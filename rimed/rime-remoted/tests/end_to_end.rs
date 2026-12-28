@@ -230,6 +230,7 @@ impl Harness {
             .args(extra)
             .env("XDG_RUNTIME_DIR", &runtime)
             .env("XDG_STATE_HOME", &state)
+            .env("XDG_DATA_HOME", root.join("data"))
             // No machine verb is sent here, but if one ever is, it must reach
             // a stub and not the developer's screen and music.
             .env("RIME_REMOTED_MACHINE_STUB", root.join("machine"))
@@ -278,6 +279,11 @@ impl Harness {
             std::thread::sleep(Duration::from_millis(50));
         }
         Err("rime-agentd did not come up in 15 s".to_string())
+    }
+
+    /// Where `rime-remoted` keeps what it is given to keep.
+    fn data_home(&self) -> PathBuf {
+        self.root.join("data")
     }
 
     /// One request on `rime-remoted`'s local control socket.
@@ -3565,7 +3571,8 @@ fn two_computers_pair_with_a_code_ping_each_other_and_a_peer_reaches_nothing_but
             "peer_offer",
             "peer_clipboard",
             "peer_file",
-            "peer_handoff"
+            "peer_handoff",
+            "peer_health"
         ]),
         "{hello}"
     );
@@ -4685,6 +4692,82 @@ fn a_link_offered_to_a_paired_computer_is_a_card_there_and_opens_only_when_open_
     assert_eq!(rc, 1, "{said}");
     let reply: serde_json::Value = serde_json::from_str(said.lines().next().unwrap_or("")).expect("json");
     assert_eq!((reply["shown"].clone(), reply["why"].clone()), (serde_json::json!(false), serde_json::json!("offline")), "{reply}");
+}
+
+/// Two paired machines, a watch's readings on one of them: they reach the other once a person there says so, whole and
+/// then only what is new, and the other's Health app asking after them brings them at once.
+#[test]
+fn a_watchs_readings_reach_the_computers_a_person_picked_and_no_other() {
+    let a = harness!("health-a");
+    let b = harness!("health-b");
+    let Some((b_on_a, a_on_b)) = pair_computers(&a, &b) else { return };
+    let today = String::from_utf8(std::process::Command::new("date").args(["-u", "+%F"]).output().expect("date").stdout).expect("utf-8");
+    let file = format!("{}.jsonl", today.trim());
+    let reading = |n: u32| format!("{{\"kind\":\"steps\",\"start\":{n},\"end\":{n},\"value\":84.0}}\n");
+    let own = a.data_home().join("rime/health");
+    std::fs::create_dir_all(own.join("phone/pixel")).expect("mkdir");
+    std::fs::write(own.join("phone/pixel/2026-12-28.json"), "{}").expect("write");
+    let long: String = (0..2000).map(reading).collect();
+    std::fs::write(own.join(&file), &long).expect("write");
+    let there = b.data_home().join("rime/health/peer").join(&a_on_b);
+    let arrives = |want: &str| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while std::fs::read_to_string(there.join(&file)).unwrap_or_default() != want {
+            assert!(Instant::now() < deadline, "the readings did not arrive");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+
+    // Off by default, whoever asks.
+    assert_eq!(computer_on(&a, &b_on_a)["health"], false);
+    let ping = |h: &Harness, id: &str| assert_eq!(rime_remote(h, &["computers", "ping", id], b"").0, 0);
+    ping(&a, &b_on_a);
+    ping(&b, &a_on_b);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!there.exists(), "shared without being asked");
+
+    let (rc, said) = rime_remote(&a, &["computers", "health", &b_on_a, "on"], b"");
+    assert_eq!(rc, 0, "{said}");
+    assert!(said.contains("it gets this computer's watch readings"), "{said}");
+    arrives(&long);
+    assert_eq!(std::fs::read_dir(&there).expect("dir").count(), 1, "more than the watch's own days was sent");
+
+    // New readings: B asks how A is, and A brings them.
+    let longer = format!("{long}{}", reading(9999));
+    std::fs::write(own.join(&file), &longer).expect("write");
+    ping(&b, &a_on_b);
+    arrives(&longer);
+    // The day began again on A, which called B back only just now: it goes with A's own next call.
+    std::fs::write(own.join(&file), reading(5)).expect("write");
+    ping(&b, &a_on_b);
+    std::thread::sleep(Duration::from_millis(500));
+    arrives(&longer);
+    ping(&a, &b_on_a);
+    arrives(&reading(5));
+
+    // Off: nothing more goes, and what B has stays B's.
+    assert_eq!(rime_remote(&a, &["computers", "health", &b_on_a, "off"], b"").0, 0);
+    std::fs::write(own.join(&file), &long).expect("write");
+    ping(&a, &b_on_a);
+    ping(&b, &a_on_b);
+    std::thread::sleep(Duration::from_millis(500));
+    arrives(&reading(5));
+
+    // And a computer is not believed.
+    let mut peer = identity_of(&a).connect(&b).expect("a session");
+    for bad in [
+        serde_json::json!({"cmd": "peer_health", "day": "../../x", "from": 0, "lines": reading(1)}),
+        serde_json::json!({"cmd": "peer_health", "day": "2020-01-01", "from": 0, "lines": reading(1)}),
+        serde_json::json!({"cmd": "peer_health", "day": today.trim(), "from": 0, "lines": "{}\n"}),
+        serde_json::json!({"cmd": "peer_health", "day": today.trim(), "from": 0, "lines": reading(1).trim()}),
+        serde_json::json!({"cmd": "peer_health", "watch": {"name": "a\nb"}}),
+    ] {
+        assert_eq!(peer.call(&bad.to_string())["kind"], "bad_request", "{bad}");
+    }
+    arrives(&reading(5));
+    assert_eq!(peer.call(r#"{"cmd":"peer_health","watch":{"name":"Galaxy Watch Ultra","battery":81}}"#)["reply"], "peer_health");
+    let w: serde_json::Value = serde_json::from_slice(&std::fs::read(there.join("watch.json")).expect("kept")).expect("json");
+    assert_eq!((w["name"].as_str(), w["battery"].as_u64()), (Some("Galaxy Watch Ultra"), Some(81)));
 }
 
 #[test]
