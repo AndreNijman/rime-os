@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andre Nijman <andre.perth.2010@gmail.com>
+Date: Mon, 28 Dec 2026 12:15:16 +0000
+Subject: [PATCH] power: sequencing: qcom-wcn: Keep WLAN off until the AoC is
+ online
+
+On the Pixel 7a the WCN6855's boot ROM stalls unless the AoC firmware is
+running before WLAN_EN rises. Let the PMU node name the AoC, hold WLAN_EN low
+from probe and return -EPROBE_DEFER from the WLAN target until the firmware is
+online. Bluetooth shares the sequencer and starts without the AoC. Boards
+without the property behave as before.
+---
+ .../bindings/regulator/qcom,qca6390-pmu.yaml      |  6 ++++++
+ drivers/power/sequencing/pwrseq-qcom-wcn.c        | 15 ++++++++++++++-
+ 2 files changed, 20 insertions(+), 1 deletion(-)
+
+diff --git a/Documentation/devicetree/bindings/regulator/qcom,qca6390-pmu.yaml b/Documentation/devicetree/bindings/regulator/qcom,qca6390-pmu.yaml
+index 105174df7..f3d8c004d 100644
+--- a/Documentation/devicetree/bindings/regulator/qcom,qca6390-pmu.yaml
++++ b/Documentation/devicetree/bindings/regulator/qcom,qca6390-pmu.yaml
+@@ -31,6 +31,12 @@ properties:
+   vdd-supply:
+     description: VDD supply regulator handle
+ 
++  google,aoc:
++    $ref: /schemas/types.yaml#/definitions/phandle
++    description:
++      The Google AoC whose firmware has to be online before WLAN is enabled.
++      Bluetooth does not depend on it.
++
+   vddaon-supply:
+     description: VDD_AON supply regulator handle
+ 
+diff --git a/drivers/power/sequencing/pwrseq-qcom-wcn.c b/drivers/power/sequencing/pwrseq-qcom-wcn.c
+index d41793e1f..b07228b1c 100644
+--- a/drivers/power/sequencing/pwrseq-qcom-wcn.c
++++ b/drivers/power/sequencing/pwrseq-qcom-wcn.c
+@@ -13,6 +13,7 @@
+ #include <linux/platform_device.h>
+ #include <linux/property.h>
+ #include <linux/regulator/consumer.h>
++#include <linux/soc/google/gs201-aoc.h>
+ #include <linux/pwrseq/provider.h>
+ #include <linux/string.h>
+ #include <linux/types.h>
+@@ -28,6 +29,7 @@ struct pwrseq_qcom_wcn_pdata {
+ };
+ 
+ struct pwrseq_qcom_wcn_ctx {
++	struct device *dev;
+ 	struct pwrseq_device *pwrseq;
+ 	struct device_node *of_node;
+ 	const struct pwrseq_qcom_wcn_pdata *pdata;
+@@ -200,6 +202,12 @@ static const struct pwrseq_unit_data pwrseq_qcom_wcn6855_bt_unit_data = {
+ static int pwrseq_qcom_wcn_wlan_enable(struct pwrseq_device *pwrseq)
+ {
+ 	struct pwrseq_qcom_wcn_ctx *ctx = pwrseq_device_get_drvdata(pwrseq);
++	int ret;
++
++	/* Boards that name an AoC need its firmware up before WLAN boots. */
++	ret = gs201_aoc_require_online(ctx->dev);
++	if (ret)
++		return ret;
+ 
+ 	pwrseq_qcom_wcn_ensure_gpio_delay(ctx);
+ 	gpiod_set_value_cansleep(ctx->wlan_gpio, 1);
+@@ -465,6 +473,7 @@ static int pwrseq_qcom_wcn_probe(struct platform_device *pdev)
+ 	if (!ctx)
+ 		return -ENOMEM;
+ 
++	ctx->dev = dev;
+ 	ctx->of_node = dev->of_node;
+ 
+ 	ctx->pdata = device_get_match_data(dev);
+@@ -502,9 +511,13 @@ static int pwrseq_qcom_wcn_probe(struct platform_device *pdev)
+ 	 * Since the PCIe controller driver is not handling link down currently,
+ 	 * the device becomes unusable. So we need to keep this workaround until
+ 	 * the link down handling is implemented in the controller driver.
++	 *
++	 * A board with an AoC dependency is the exception: WLAN must stay off
++	 * until that firmware is online, and no link can be up before then.
+ 	 */
+ 	ctx->wlan_gpio = devm_gpiod_get_optional(dev, "wlan-enable",
+-						 GPIOD_ASIS);
++						 of_property_present(dev->of_node, "google,aoc") ?
++						 GPIOD_OUT_LOW : GPIOD_ASIS);
+ 	if (IS_ERR(ctx->wlan_gpio))
+ 		return dev_err_probe(dev, PTR_ERR(ctx->wlan_gpio),
+ 				     "Failed to get the WLAN enable GPIO\n");
