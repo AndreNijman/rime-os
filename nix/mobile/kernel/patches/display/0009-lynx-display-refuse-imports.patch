@@ -1,0 +1,52 @@
+From 8178a3552bfa60b33e4256c8b1dda01dc1a3efdf Mon Sep 17 00:00:00 2001
+From: Andre Nijman <andre.perth.2010@gmail.com>
+Date: Mon, 28 Dec 2026 14:45:57 +0000
+Subject: [PATCH 2/2] drm/google: gs-decon: refuse other devices' buffers
+ before mapping them
+
+The import helper maps a buffer first and checks that it is contiguous
+afterwards. For a window drawn by the GPU that means a bounce buffer as
+large as the window, which fails and logs "swiotlb buffer is full".
+The answer was always no, so give it at once.
+---
+ drivers/gpu/drm/google/gs-decon.c | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/drivers/gpu/drm/google/gs-decon.c b/drivers/gpu/drm/google/gs-decon.c
+index d0c05cfc6..022535339 100644
+--- a/drivers/gpu/drm/google/gs-decon.c
++++ b/drivers/gpu/drm/google/gs-decon.c
+@@ -79,6 +79,7 @@
+ #include <drm/drm_managed.h>
+ #include <drm/drm_modeset_helper_vtables.h>
+ #include <drm/drm_plane.h>
++#include <drm/drm_prime.h>
+ #include <drm/drm_print.h>
+ #include <drm/drm_probe_helper.h>
+ #include <drm/drm_vblank.h>
+@@ -1405,7 +1406,22 @@ static const struct drm_mode_config_helper_funcs gs_decon_mode_config_helpers =
+ 
+ DEFINE_DRM_GEM_DMA_FOPS(gs_decon_fops);
+ 
++/*
++ * The DPU's IOMMU is bypassed, so another device's buffer, scattered in RAM,
++ * can never be scanned out. Refuse it before the DMA layer tries to copy it
++ * into a bounce buffer: Mesa offers every window's buffer here.
++ */
++static struct drm_gem_object *gs_decon_prime_import(struct drm_device *drm,
++						    struct dma_buf *buf)
++{
++	if (!drm_gem_is_prime_exported_dma_buf(drm, buf))
++		return ERR_PTR(-EINVAL);
++
++	return drm_gem_prime_import(drm, buf);
++}
++
+ static const struct drm_driver gs_decon_driver = {
++	.gem_prime_import = gs_decon_prime_import,
+ 	.driver_features = DRIVER_GEM | DRIVER_MODESET | DRIVER_ATOMIC,
+ 	.fops = &gs_decon_fops,
+ 	DRM_GEM_DMA_DRIVER_OPS,
+-- 
+2.43.0
+
