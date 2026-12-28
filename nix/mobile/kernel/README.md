@@ -1,6 +1,6 @@
 # Rime Mobile's kernel (Pixel 7a, `lynx`)
 
-One pinned OmaMobile commit (7.3-rc6), built with nixpkgs' `linuxManualConfig` and GCC. It produces the uncompressed
+One pinned OmaMobile commit (7.3-rc6), built with nixpkgs' `linuxManualConfig`, clang and lld. It produces the uncompressed
 arm64 `Image`, the modules and the 7a's device tree. It has not run on a phone yet.
 
 | File | What it is |
@@ -11,6 +11,7 @@ arm64 `Image`, the modules and the 7a's device tree. It has not run on a phone y
 | `config.nix` | generates the .config: arm64 defconfig, OmaMobile's fragment, then `series.nix`'s |
 | `config` | the generated .config, committed; the kernel is built from THIS file |
 | `check-config.py` | refuses a requested option that did not take effect |
+| `toolchain.nix` | clang and lld, and why not GCC |
 | `default.nix` | the kernel |
 | `gate.py`, `checks.nix` | the checks |
 
@@ -42,7 +43,7 @@ needs the built kernel (`nix/ci/checks-not-in-ci.txt`).
   PCIe, torch) stay off. The boot image builder turns nodes on with overlays.
 - **There is no driver for the 7a's panel at this commit.** The picture comes from simpledrm on the framebuffer the
   bootloader leaves running. `config.nix` lists the option as an expected drop and fails when it starts to exist.
-- **GCC, where OmaMobile uses Android's clang.** OmaMobile's results on phones are for the clang build.
+- **clang from nixpkgs, where OmaMobile's releases use Android's clang build.** GCC does not compile this tree.
 - **No DWARF, BTF or ftrace.** `CONFIG_BPF_LSM` needs ftrace's events, so the `bpf` entry NixOS puts in `lsm=` has no
   effect here.
 - **`/dev/mem` is unrestricted** (`STRICT_DEVMEM` is off), as in OmaMobile's bring-up config. Turn it on before daily

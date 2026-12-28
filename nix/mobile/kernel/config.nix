@@ -1,12 +1,12 @@
 # Generates the phone kernel's .config the way OmaMobile does (arm64 defconfig, then its fragment), with ./series.nix's
-# fragments merged last. The kernel is built from the COMMITTED copy of the output (./config), so a change shows in review and
-# NixOS can read it at evaluation time. `mobile-kernel-config-fresh` fails while ./config is stale.
+# fragments merged last. The kernel is built from the COMMITTED copy of the output (./config), so a change shows in
+# review and NixOS can read it at evaluation time. `mobile-kernel-config-fresh` fails while ./config is stale.
 #
 # A fragment line that names an option this tree lacks is dropped by olddefconfig without an error. Here that is an
 # error, unless the option is in `expectedDrops`.
 {
   lib,
-  stdenv,
+  llvmPackages,
   buildPackages,
   path,
   fetchFromGitHub,
@@ -25,8 +25,10 @@
 let
   pin = import ./pin.nix { inherit fetchFromGitHub fetchurl; };
   series = import ./series.nix;
+  toolchain = import ./toolchain.nix { inherit llvmPackages buildPackages; };
   commonMakeFlags = import (path + "/pkgs/os-specific/linux/kernel/common-flags.nix") {
-    inherit lib stdenv buildPackages;
+    inherit lib buildPackages;
+    inherit (toolchain) stdenv extraMakeFlags;
   };
   # Options in OmaMobile's fragment that the pinned tree cannot give. The check also fails when one of these is set
   # after all, so the list cannot go stale.
@@ -42,7 +44,7 @@ let
     CONFIG_LOCALVERSION="${pin.localVersion}"
   '';
 in
-stdenv.mkDerivation {
+toolchain.stdenv.mkDerivation {
   pname = "rime-mobile-kernel-config";
   inherit (pin) version src;
   patches = map (p: p.patch) series.patches;

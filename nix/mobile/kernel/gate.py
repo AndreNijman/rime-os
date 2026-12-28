@@ -47,16 +47,11 @@ def run(*argv):
     return subprocess.run(argv, check=True, capture_output=True, text=True).stdout.strip()
 
 
-def config_lines(path):
-    # The compiler's name differs between a native and a cross build of the same kernel.
-    return [l for l in path.read_text().splitlines() if not l.startswith("CONFIG_CC_VERSION_TEXT=")]
-
-
 def main(kernel, dev, modules, release, committed):
     kernel, moddir = pathlib.Path(kernel), pathlib.Path(modules, "lib/modules", release)
 
-    built = config_lines(pathlib.Path(dev, "lib/modules", release, "build/.config"))
-    expect(built == config_lines(pathlib.Path(committed)), "the kernel was built with the committed config")
+    built = pathlib.Path(dev, "lib/modules", release, "build/.config").read_text().splitlines()
+    expect(built == pathlib.Path(committed).read_text().splitlines(), "the kernel was built with the committed config")
     for option in BUILT_IN:
         expect(f"CONFIG_{option}=y" in built, f"CONFIG_{option}=y")
 
