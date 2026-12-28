@@ -16,6 +16,7 @@
     ./power
     ./roblox
     ./session.nix
+    ./start
     ./web-apps
     ./whatsapp
   ];
