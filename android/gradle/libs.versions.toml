@@ -48,6 +48,7 @@ zxing = "3.5.4"
 # Rime Watch (:watch).
 wearCompose = "1.6.2"
 healthServices = "1.1.0"
+healthConnect = "1.1.0"
 
 # Instrumented tests — the ones that run ON a phone. Added for P1-060's first
 # two criteria, which cannot be met by a JVM test by construction: they are
@@ -103,6 +104,7 @@ androidx-navigation-compose = { module = "androidx.navigation:navigation-compose
 androidx-wear-compose-foundation = { module = "androidx.wear.compose:compose-foundation", version.ref = "wearCompose" }
 androidx-wear-compose-material3 = { module = "androidx.wear.compose:compose-material3", version.ref = "wearCompose" }
 androidx-health-services = { module = "androidx.health:health-services-client", version.ref = "healthServices" }
+androidx-health-connect = { module = "androidx.health.connect:connect-client", version.ref = "healthConnect" }
 zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
 androidx-test-runner = { module = "androidx.test:runner", version.ref = "androidxTest" }
 androidx-test-espresso-core = { module = "androidx.test.espresso:espresso-core", version.ref = "espresso" }

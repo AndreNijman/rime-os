@@ -40,6 +40,12 @@ import java.io.File
  */
 class ManifestTest {
 
+    /** Added deliberately with "Health on your computer", off by default. */
+    private val HEALTH = listOf(
+        "READ_STEPS", "READ_DISTANCE", "READ_TOTAL_CALORIES_BURNED", "READ_HEART_RATE", "READ_SLEEP", "READ_EXERCISE",
+        "READ_OXYGEN_SATURATION", "READ_WEIGHT", "READ_BODY_FAT", "READ_HEALTH_DATA_IN_BACKGROUND",
+    ).map { "android.permission.health.$it" }.toSet()
+
     private val manifest: String by lazy {
         var dir: File? = File("").absoluteFile
         var found: File? = null
@@ -144,7 +150,7 @@ class ManifestTest {
     }
 
     @Test
-    fun `the permissions this app does declare are the nineteen it can justify`() {
+    fun `the permissions this app does declare are the twenty-nine it can justify`() {
         // A fixed set rather than a floor. A permission added without a reason
         // fails here and has to be argued for in a diff, which is the only
         // moment anybody reads the list.
@@ -216,9 +222,25 @@ class ManifestTest {
                 "android.permission.READ_EXTERNAL_STORAGE",
                 "android.permission.READ_MEDIA_IMAGES",
                 "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
-            ),
+            ) + HEALTH,
             "the declared permissions changed: $declared",
         )
+    }
+
+    @Test
+    fun `health is read and never written, and no further back than Android's thirty days`() {
+        // "Health on your computer" (contract §2.17): the person allows each
+        // of these on Android's own screen, some or none.
+        for (p in HEALTH) assertTrue(declares(p), "$p is missing, so Android would never offer it")
+        assertFalse(manifest.contains("android.permission.health.WRITE_"))
+        assertFalse(declares("android.permission.health.READ_HEALTH_DATA_HISTORY"))
+        // Without both of these Health Connect refuses to ask: one is for
+        // Android 13 and earlier, the other for 14 and later, where only the
+        // system may open it.
+        assertTrue(manifest.contains("androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE"))
+        val alias = manifest.substringAfter("\".phone.HealthWhyFromSettings\"").substringBefore("</activity-alias>")
+        assertTrue(alias.contains("android.intent.category.HEALTH_PERMISSIONS"))
+        assertTrue(alias.contains("android:permission=\"android.permission.START_VIEW_PERMISSION_USAGE\""))
     }
 
     @Test

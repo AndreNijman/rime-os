@@ -30,9 +30,22 @@ reset, and stays paired with its Android phone.** Several iPhone bridges work th
 Notifications, calls and media can each be kept off the watch.
 
 What it cannot do, because Samsung or Google keep it to their own apps: blood pressure and Samsung's ECG result,
-setting up the watch's mobile plan, and installing other apps from the phone. Not done yet: sleep stages, blood oxygen
-and exercise from Samsung Health, watch faces, and the few watch settings an app may change. The watch updates itself
-under Settings > Software update.
+setting up the watch's mobile plan, and installing other apps from the phone. Not done yet: watch faces, and the few
+watch settings an app may change. The watch updates itself under Settings > Software update.
+
+### Sleep stages, blood oxygen, exercise and weight
+
+Samsung Health keeps these, and shares them only on the Android phone the watch is set up with. They reach Rime through
+the [Rime app](../remote.md) there:
+
+1. In Samsung Health on that phone: Settings > Health Connect, and allow it to write.
+2. Pair the Rime app with this machine (`rime remote pair` shows the code).
+3. In the Rime app: Settings > Health on your computer. Choose the readings, then turn this machine on.
+
+The last 30 days arrive within a minute or so and are brought up to date every half hour while the two are connected.
+They are kept in `~/.local/share/rime/health/phone/`, one file a day
+([contract](../remote-live-contract.md), section 2.17). Android asks for each kind of reading separately, and nothing is
+written back.
 
 ## Setting it up
 
