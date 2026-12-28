@@ -1,13 +1,16 @@
 # rime-mobile-provision
 
-Prepares a Pixel 7a (`lynx`) for Rime Mobile from the owner's computer. No command has been run against a real phone:
-the tests use made-up images, a made-up partition tree and a stand-in `fastboot`. `firmware` has run on one real factory
+Prepares a Pixel 7a (`lynx`) for Rime Mobile from the owner's computer. `backup` has run
+on a real 7a from the RAM rescue (2026-12-28, about 45 seconds over USB). `flash` has not: the tests use made-up images,
+a made-up partition tree and a stand-in `fastboot`. `firmware` has run on one real factory
 image, CP4A.261205.008.B2 (2026-12-28).
 
 ```
 nix run .#rime-mobile-provision -- firmware lynx-…-factory-1a2b3c4d.zip ~/rime-7a/firmware
-nix run .#rime-mobile-provision -- backup root@ADDRESS ~/rime-7a/backup
-nix run .#rime-mobile-provision -- verify ~/rime-7a/backup [--phone root@ADDRESS]
+nix run .#rime-mobile-provision -- backup root@ADDRESS ~/rime-7a/backup \
+    [--identity KEY] [--known-hosts FILE]
+nix run .#rime-mobile-provision -- verify ~/rime-7a/backup \
+    [--phone root@ADDRESS [--identity KEY] [--known-hosts FILE]]
 nix run .#rime-mobile-provision -- flash IMAGES --stock ~/rime-7a/firmware/stock.json --backup ~/rime-7a/backup \
     --serial SERIAL --slot-b-bootloader VERSION --backup-is-current [--keep-userdata] [--reinstall] [--write]
 ```
@@ -54,6 +57,11 @@ b's five boot images are flashed. It sets the protected partitions read-only and
 boot-success service writes `devinfo`. The rescue has only busybox's tools, so the suite also runs every backup test
 with nothing else on the phone's side.
 
+The rescue makes a new SSH host key at every boot. Give `--known-hosts` a file that doesn't exist yet each time it
+boots: the first key is recorded there, and a different one is refused. Without the option, ssh's usual known hosts
+apply. `--identity` picks the key the rescue was built to accept; ssh runs without prompts, so it must not need a
+passphrase typed.
+
 It copies every partition that has a GPT name except the six above and `super`, not just the known radio ones, because a
 missed calibration partition can't be downloaded again. It refuses if any is writable, mounted or in use, or if one of
 `efs`, `efs_backup`, `modem_userdata`, `persist`, `modem_a`, `modem_b`, `devinfo` is not found exactly once. Each copy
@@ -61,6 +69,9 @@ is compared with a second read on the phone, then read back from disk.
 
 `verify --phone` compares the phone with the backup later. Only `devinfo` and `misc` may differ. Stock Android's modem
 software rewrites `efs`, `persist` and `modem_userdata`, so take a new backup after any stock boot.
+After one stock boot on a real 7a, `devinfo`, `dram_train_b`, `efs`, `efs_backup`, `metadata`, `modem_userdata` and
+`persist` had changed. Whether Android or the slot b boots changed `dram_train_b` is not known, so it still counts as a
+difference.
 
 A backup holds the phone's IMEI. It is readable only by its owner, and must never be shared or committed.
 

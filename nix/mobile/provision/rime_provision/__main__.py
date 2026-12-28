@@ -5,6 +5,12 @@ from . import backup, firmware, flasher
 from .common import Refused
 
 
+def ssh_options(command):
+    command.add_argument("--identity", metavar="FILE", help="the SSH private key to use, and no other")
+    command.add_argument("--known-hosts", metavar="FILE",
+                         help="record the phone's SSH host key here; use a new file each time the rescue boots")
+
+
 def parser():
     top = argparse.ArgumentParser(prog="rime-mobile-provision", description="Prepare a Pixel 7a for Rime Mobile.")
     commands = top.add_subparsers(dest="command", required=True)
@@ -18,10 +24,12 @@ def parser():
     p.add_argument("host", help="Linux running on the phone, for ssh: root@ADDRESS")
     p.add_argument("output", help="a new directory; keep it private, it holds the phone's IMEI")
     p.add_argument("--serial", help="the serial fastboot shows, if the phone does not report it")
+    ssh_options(p)
 
     p = commands.add_parser("verify", help="check a backup, and with --phone compare the phone with it")
     p.add_argument("backup")
     p.add_argument("--phone", metavar="HOST", help="Linux running on the phone, for ssh: root@ADDRESS")
+    ssh_options(p)
 
     p = commands.add_parser("flash", help="write an image set to slot b; a dry run unless --write is given")
     p.add_argument("images", help="the image set's directory")
@@ -43,13 +51,13 @@ def main(argv=None):
         if args.command == "firmware":
             firmware.extract(args.factory, args.output, args.sha256)
         elif args.command == "backup":
-            backup.take(backup.Phone(args.host), args.output, args.serial)
+            backup.take(backup.Phone(args.host, args.identity, args.known_hosts), args.output, args.serial)
             print(f"Backup verified: {args.output}. It holds this phone's IMEI: keep it private, and keep a second copy.")
         elif args.command == "verify":
             if args.phone is None:
                 manifest = backup.verify(args.backup)
                 print(f"Good: {len(manifest['partitions'])} partitions of phone {manifest['serial']}")
-            elif not backup.compare(backup.Phone(args.phone), args.backup):
+            elif not backup.compare(backup.Phone(args.phone, args.identity, args.known_hosts), args.backup):
                 raise Refused("the phone's protected partitions differ from the backup")
         else:
             flasher.flash(

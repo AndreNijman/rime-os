@@ -51,11 +51,35 @@ class Partition:
     size: int
 
 
+def _ssh_path(path):
+    """A path as an ssh option's value: ssh splits it at spaces and expands % itself."""
+    text = str(path)
+    if '"' in text or "\\" in text or "\n" in text:
+        raise Refused(f"ssh can't be given the path {text!r}")
+    return '"' + text.replace("%", "%%") + '"'
+
+
 class Phone:
     """Linux on the phone, over SSH. `root` and `kind` are for the tests' fake tree only."""
 
-    def __init__(self, host, root="", kind="block"):
+    def __init__(self, host, identity=None, known_hosts=None, root="", kind="block"):
         self.host, self.root, self.kind = host, root, kind
+        self.options = []
+        if identity is not None:
+            path = Path(identity).absolute()
+            if not path.is_file():
+                raise Refused(f"there is no SSH key at {path}")
+            self.options += ["-o", f"IdentityFile={_ssh_path(path)}", "-o", "IdentitiesOnly=yes"]
+        if known_hosts is not None:
+            # The rescue makes a new host key at every boot. accept-new records the first one in this file and
+            # still refuses a different one, so a file per boot keeps the check for the length of that boot.
+            path = Path(known_hosts).absolute()
+            if not path.parent.is_dir():
+                raise Refused(f"{path.parent} is not a directory")
+            self.options += [
+                "-o", f"UserKnownHostsFile={_ssh_path(path)}", "-o", "GlobalKnownHostsFile=/dev/null",
+                "-o", "StrictHostKeyChecking=accept-new",
+            ]
         self._control = None
 
     def command(self, script):
@@ -65,7 +89,7 @@ class Phone:
         return [
             "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=5",
             "-o", "ControlMaster=auto", "-o", "ControlPersist=20", "-o", f"ControlPath={self._control.name}/%C",
-            "--", self.host, script,
+            *self.options, "--", self.host, script,
         ]
 
     def run(self, script):

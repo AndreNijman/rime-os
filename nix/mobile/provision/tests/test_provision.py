@@ -511,6 +511,28 @@ class Backup(Case):
         phone._control.cleanup()
         self.assertEqual((command[0], command[-3:]), ("ssh", ["--", "-oProxyCommand=x", "true"]))
 
+    def test_ssh_reads_the_key_and_known_hosts_options_as_meant(self):
+        """Asks the real ssh what it made of them, with a path that has a space and a % in it."""
+        folder = self.tmp / "keys 100%h"
+        folder.mkdir()
+        (folder / "id").write_text("key")
+        phone = backup.Phone("root@192.0.2.1", str(folder / "id"), str(folder / "hosts"))
+        command = phone.command("true")
+        phone._control.cleanup()
+        self.assertEqual(command[-3:], ["--", "root@192.0.2.1", "true"])
+        shown = subprocess.run([command[0], "-F", "none", "-G", *command[1:-1]], check=True, capture_output=True, text=True)
+        settings = shown.stdout.splitlines()
+        self.assertEqual([s for s in settings if s.startswith("identityfile")],
+                         [f"identityfile {str(folder).replace('%', '%%')}/id"])
+        for line in ("identitiesonly yes", "stricthostkeychecking accept-new", "globalknownhostsfile /dev/null"):
+            self.assertIn(line, settings)
+        self.assertEqual([s for s in settings if s.startswith("userknownhostsfile") and "keys 100" in s and "/hosts" in s],
+                         [s for s in settings if s.startswith("userknownhostsfile")])
+
+    def test_ssh_options_that_cannot_work(self):
+        self.refused("no SSH key", backup.Phone, "root@192.0.2.1", str(self.tmp / "missing"))
+        self.refused("not a directory", backup.Phone, "root@192.0.2.1", None, str(self.tmp / "missing/hosts"))
+
 
 class BusyboxBackup(Backup):
     """The same suite with nothing but busybox on the phone's side, as in the RAM rescue the README describes."""
