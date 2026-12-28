@@ -84,6 +84,7 @@ in
       expect 0 "every suite and flake check has a CI home" -- bash tests/check-suites-run-in-ci.sh
       has "run by .github/workflows/nix.yml"
       expect 0 "actionlint accepts nix.yml" -- actionlint .github/workflows/nix.yml
+      expect 0 "actionlint accepts nix-mobile.yml" -- actionlint .github/workflows/nix-mobile.yml
       expect 0 "check-workflows.py: no self-hosted job breaks the fork/key rules" -- python3 ci/runner/check-workflows.py .github/workflows
       # The evaluation shards: every flake output in exactly one shard, --merge refuses less, the job graph gates the
       # plan and the summary (nix/ci/test-eval-shard.sh, a stub nix, with its own mutants).
