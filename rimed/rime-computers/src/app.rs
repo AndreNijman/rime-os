@@ -62,6 +62,9 @@ pub trait World {
     fn hang_up(&mut self, computer: &str);
     /// Start pairing. The outcome comes back as [`App::paired`].
     fn pair(&mut self, offer: PairingOffer, public_key: String, name: String);
+    /// Ask this phone's own `rime-remoted` something. The outcome comes back
+    /// as [`App::here`] with the same `asked`.
+    fn ask_here(&mut self, line: Value, asked: u64);
     /// Whether the phone's own screen is locked.
     fn locked(&self) -> bool;
     /// A new keypair, secret first.
@@ -71,6 +74,23 @@ pub trait World {
 }
 
 type Tag = Option<Value>;
+
+/// `rime-remoted` starts its messages in lower case and ends them bare.
+fn sentence(why: &str) -> String {
+    let mut c = why.chars();
+    let first = c.next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+    format!("{first}{}.", c.as_str().trim_end_matches('.'))
+}
+
+/// Pairing this phone with a computer as two Rime computers, which is what
+/// moves earbuds, copies and files between them. It is this phone's own
+/// `rime-remoted` that pairs; here is only the asking.
+struct Joining {
+    code: String,
+    /// Addresses not tried yet.
+    left: Vec<String>,
+    tag: Tag,
+}
 
 /// Something done to a session that was picked on screen. It is done only
 /// after a fresh list says the session is still the same one.
@@ -264,6 +284,14 @@ pub struct App<W: World> {
     pad_speed: f64,
     pad_natural: bool,
     pairing: Option<(Computer, Tag)>,
+    joining: Option<Joining>,
+    /// Whether `rime-remoted` here is being asked for its computers, and the
+    /// keys of the ones it has. `None` while it has not said.
+    looking: bool,
+    /// Counts what was asked of it, so that an answer to something given up
+    /// (the phone locked meanwhile) is not taken for the answer to the next.
+    asked: u64,
+    joined: Option<Vec<String>>,
     visible: bool,
     /// When it left the screen, and when a person last touched it.
     hidden_at: u64,
@@ -398,6 +426,10 @@ impl<W: World> App<W> {
             pad_speed: 1.0,
             pad_natural: true,
             pairing: None,
+            joining: None,
+            looking: false,
+            asked: 0,
+            joined: None,
             visible: true,
             hidden_at: now,
             touched_at: now,
@@ -447,10 +479,10 @@ impl<W: World> App<W> {
                     "approve": l.has("nex"), "touchpad": l.has("phone_input"), "rename": l.has("rename"),
                     "tail": l.has("peek"), "lock": l.has("machine_lock"),
                 },
-                "status": l.status,
+                "status": l.status, "joined": self.joined.as_ref().map(|j| j.contains(&c.key)),
             }));
         }
-        self.say("state".into(), json!({"ev": "state", "vault": vault, "computers": rows, "pairing": self.pairing.is_some()}));
+        self.say("state".into(), json!({"ev": "state", "vault": vault, "computers": rows, "pairing": self.pairing.is_some(), "joining": self.joining.is_some()}));
         for c in &computers {
             let l = &self.links[&c.id];
             let sessions = json!({"ev": "sessions", "computer": c.id, "list": l.sessions});
@@ -803,6 +835,10 @@ impl<W: World> App<W> {
         self.term = None;
         self.pad = None;
         self.pairing = None;
+        self.joining = None;
+        self.looking = false;
+        self.asked += 1;
+        self.joined = None;
         self.said.clear();
         self.world.emit(json!({"ev": "locked"}));
     }
@@ -1100,6 +1136,86 @@ impl<W: World> App<W> {
         for tag in late {
             self.done(tag, false, "The computer never confirmed that. Check whether it still asks.");
         }
+    }
+
+    // ---- this phone as a Rime computer ---------------------------------
+
+    fn look_here(&mut self) {
+        if !self.looking && self.joining.is_none() {
+            self.looking = true;
+            self.asked += 1;
+            self.world.ask_here(json!({"cmd": "computers"}), self.asked);
+        }
+    }
+
+    fn join(&mut self, id: &str, code: &str, tag: Tag) {
+        if self.joining.is_some() || self.looking {
+            return self.done(tag, false, "Still busy with the last one. Try again in a moment.");
+        }
+        let Ok(code) = rime_remote_core::computer::normalize_code(code) else {
+            return self.done(tag, false, "The code is six digits.");
+        };
+        let mut left = self.vault.iter().flat_map(|v| &v.computers).find(|c| c.id == id).map(|c| c.lan.clone()).unwrap_or_default();
+        left.reverse();
+        self.joining = Some(Joining { code, left, tag });
+        self.join_next("This phone does not know where that computer is on your network.");
+    }
+
+    /// Try the next address, or give up saying `why`.
+    fn join_next(&mut self, why: &str) {
+        let Some(j) = &mut self.joining else { return };
+        match j.left.pop() {
+            Some(address) => {
+                let line = json!({"cmd": "computer_add", "address": address, "code": j.code});
+                self.asked += 1;
+                self.world.ask_here(line, self.asked);
+            }
+            None => {
+                let tag = self.joining.take().and_then(|j| j.tag);
+                self.done(tag, false, why);
+            }
+        }
+    }
+
+    /// What `rime-remoted` on this phone answered, or why it did not.
+    pub fn here(&mut self, asked: u64, r: Result<Value, String>) {
+        if asked != self.asked {
+            return;
+        }
+        if self.looking {
+            self.looking = false;
+            self.joined = r.ok().filter(|v| v["computers"].is_array()).map(|v| {
+                list(&v["computers"]).iter().filter(|c| c["revoked_ms"].is_null()).map(|c| text(c, "public_key")).collect()
+            });
+            return self.show();
+        }
+        if self.joining.is_none() {
+            return;
+        }
+        match r {
+            Err(why) => {
+                let tag = self.joining.take().and_then(|j| j.tag);
+                self.done(tag, false, &why);
+            }
+            Ok(v) if v["reply"] == "computer_paired" => {
+                let name = printable(&text(&v, "name"));
+                let tag = self.joining.take().and_then(|j| j.tag);
+                self.done(tag, true, &format!("This phone and {name} are paired as Rime computers."));
+                self.look_here();
+            }
+            Ok(v) => {
+                let why = error_of(&v).map_or("Rime Remote on this phone did not say what happened.".into(), |e| e.1);
+                // A code is spent by the first computer that reads it. Only
+                // an address where nothing answered leaves it unspent.
+                if why.starts_with("could not reach ") {
+                    self.join_next("Nothing answered on your network. Both have to be on the same one, and `sudo rime firewall allow rime-remote` lets this phone in.");
+                } else {
+                    let tag = self.joining.take().and_then(|j| j.tag);
+                    self.done(tag, false, &sentence(&why));
+                }
+            }
+        }
+        self.show();
     }
 
     // ---- sessions ------------------------------------------------------
@@ -1542,6 +1658,8 @@ impl<W: World> App<W> {
                 self.done(tag, r.is_ok(), &r.err().map_or("The passcode is changed.".into(), |e| e.to_string()));
             }
             "pair" => self.start_pairing(&text(v, "code"), tag),
+            "join" if known => self.join(&id, &text(v, "code"), tag),
+            "look_here" => self.look_here(),
             "forget" if known => {
                 self.leave_computer(&id);
                 self.world.hang_up(&id);
@@ -1719,7 +1837,10 @@ impl<W: World> App<W> {
                 match k.save() {
                     Ok(()) => {
                         self.dial(&id);
-                        self.done(tag, true, &format!("Paired with {name}."));
+                        if let Some(tag) = tag {
+                            let m = format!("Paired with {name}.");
+                            self.world.emit(json!({"ev": "done", "tag": tag, "ok": true, "message": m, "computer": id}));
+                        }
                     }
                     Err(e) => {
                         k.computers.pop();

@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, Read, Write};
+use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
@@ -28,6 +29,7 @@ enum In {
     Dialled(String, u64, Result<Box<Session>, NetError>),
     Heard(String, u64, Heard),
     Paired(Result<(), NetError>),
+    Here(u64, Result<Value, String>),
 }
 
 struct Real {
@@ -91,6 +93,13 @@ impl World for Real {
         });
     }
 
+    fn ask_here(&mut self, line: Value, asked: u64) {
+        let (tx, socket) = (self.tx.clone(), self.runtime.join("rime-remoted/control.sock"));
+        std::thread::spawn(move || {
+            let _ = tx.send(In::Here(asked, ask_remoted(&socket, &line)));
+        });
+    }
+
     fn locked(&self) -> bool {
         vault::phone_locked(&self.runtime)
     }
@@ -103,6 +112,19 @@ impl World for Real {
     fn unique(&mut self) -> String {
         format!("{:032x}", rand::random::<u128>())
     }
+}
+
+/// One request to this phone's own `rime-remoted`, which decides by itself
+/// whether whoever runs this may ask it. Pairing waits on another computer,
+/// so it is given a minute, as `rime remote computers add` gives it.
+fn ask_remoted(socket: &std::path::Path, line: &Value) -> Result<Value, String> {
+    let mut s = UnixStream::connect(socket).map_err(|_| "Rime Remote is not running on this phone.".to_string())?;
+    let io = |e: std::io::Error| format!("Rime Remote on this phone did not answer ({e}).");
+    s.set_read_timeout(Some(Duration::from_secs(60))).map_err(io)?;
+    writeln!(s, "{line}").map_err(io)?;
+    let mut reply = String::new();
+    std::io::BufReader::new(s.take(MAX_LINE)).read_line(&mut reply).map_err(io)?;
+    serde_json::from_str(&reply).map_err(|e| io(e.into()))
 }
 
 /// What the computers will list this phone as.
@@ -177,6 +199,7 @@ fn main() -> anyhow::Result<()> {
             Some(In::Gone) => break,
             Some(In::Line(v)) => app.command(&v),
             Some(In::Paired(r)) => app.paired(r),
+            Some(In::Here(asked, r)) => app.here(asked, r),
             Some(In::Heard(id, attempt, Heard::Frame(f))) => app.frame(&id, attempt, f),
             Some(In::Heard(id, attempt, Heard::Lost(why))) => app.lost(&id, attempt, &why),
             Some(In::Dialled(id, attempt, r)) => {
