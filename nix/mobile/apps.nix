@@ -84,6 +84,8 @@ in
       policies = firefoxPolicies // {
         OverrideFirstRunPage = "";
         UserMessaging.SkipOnboarding = true;
+        # No paid shortcuts or stories on the start page. The user can still turn them on.
+        FirefoxHome = { SponsoredTopSites = false; SponsoredStories = false; SponsoredPocket = false; };
       };
       autoConfigFiles = [ pkgs.rime.mobile-config-firefox.autoconfig ];
       # The file picker comes from the portal below; Firefox's own is wider than the phone.
