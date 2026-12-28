@@ -20,6 +20,19 @@ use std::path::PathBuf;
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};
 
+/// What `rime remote earbuds` does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EarbudsAction {
+    /// Say which computers have them, with their battery.
+    Where,
+    /// Bring them to this computer.
+    Here,
+    /// Have the other computers let go of the earbuds' controls, which one
+    /// device holds at a time. The sound stays where it is.
+    Controls,
+}
+
 #[derive(Subcommand, Debug)]
 pub enum RemoteCmd {
     /// Show a pairing code for a phone to scan.
@@ -70,6 +83,17 @@ pub enum RemoteCmd {
         /// Device id, or its name when that names exactly one.
         #[arg(allow_hyphen_values = true)]
         device: String,
+    },
+    /// Where your earbuds are, or bring them here.
+    ///
+    /// For Sony earbuds paired with this computer and with your other Rime
+    /// computers. `here` pauses what the others play to them and connects them
+    /// to this one. Nothing is asked of a computer that is off.
+    Earbuds {
+        #[arg(value_enum, default_value_t = EarbudsAction::Where)]
+        action: EarbudsAction,
+        #[arg(long)]
+        json: bool,
     },
     /// Turn Do Not Disturb on or off on every phone that follows this
     /// computer's.
@@ -381,6 +405,20 @@ pub enum ComputersCmd {
     /// phone added once you allowed it. Only you, at this machine, can
     /// change it; an agent cannot.
     Files {
+        /// Computer id, or its name when that names exactly one.
+        #[arg(allow_hyphen_values = true)]
+        computer: String,
+        #[arg(value_enum)]
+        setting: OnOff,
+    },
+    /// Whether a paired computer may move the earbuds you use on both.
+    ///
+    /// It can then see that they are connected here and their battery, pause
+    /// what plays to them, and disconnect them (`rime remote earbuds here`
+    /// there). On by default for a computer you paired with a code, and for
+    /// one your phone added once you allowed it. Only you, at this machine,
+    /// can change it; an agent cannot.
+    Earbuds {
         /// Computer id, or its name when that names exactly one.
         #[arg(allow_hyphen_values = true)]
         computer: String,
@@ -792,6 +830,13 @@ enum Request {
         computer: String,
         on: bool,
     },
+    Earbuds {
+        action: EarbudsAction,
+    },
+    ComputerEarbuds {
+        computer: String,
+        on: bool,
+    },
     ComputerGrant {
         computer: String,
         agents: &'static str,
@@ -1029,6 +1074,16 @@ enum Reply {
         files: bool,
         #[serde(default)]
         handoff: bool,
+        #[serde(default)]
+        earbuds: bool,
+    },
+    Earbuds {
+        address: String,
+        name: String,
+        connected: bool,
+        #[serde(default)]
+        error: Option<String>,
+        computers: Vec<EarbudsAt>,
     },
     ComputerHandoff {
         id: String,
@@ -1130,6 +1185,7 @@ pub fn remote(cmd: RemoteCmd) -> i32 {
         RemoteCmd::Devices { action: None, json } => devices(json),
         RemoteCmd::Revoke { device } => revoke(&device),
         RemoteCmd::Ring { device } => ring(&device),
+        RemoteCmd::Earbuds { action, json } => earbuds(action, json),
         RemoteCmd::Focus { state } => focus(state == FocusState::On),
         RemoteCmd::Clipboard { sensitive } => clipboard(std::io::stdin().lock(), sensitive),
         RemoteCmd::Send { device, files, clipboard, text } => send(&device, &files, clipboard, text),
@@ -1172,6 +1228,9 @@ pub fn remote(cmd: RemoteCmd) -> i32 {
             }
             ComputersCmd::Handoff { computer, setting } => {
                 computers_share(Request::ComputerHandoffSwitch { computer, on: setting == OnOff::On })
+            }
+            ComputersCmd::Earbuds { computer, setting } => {
+                computers_share(Request::ComputerEarbuds { computer, on: setting == OnOff::On })
             }
             ComputersCmd::Open { computer, url, title, json } => computers_open(&computer, &url, title, json),
             ComputersCmd::Send { computer, files, via } => computers_send(&computer, &files, via),
@@ -2289,7 +2348,7 @@ fn computers_table(computers: &[rime_remote_core::peer::Listed]) -> String {
             out.push_str(&format!(
                 "{:<18} {}\n",
                 "",
-                sharing_words(l.clipboard_send, l.clipboard_receive, l.files, l.handoff)
+                sharing_words(l.clipboard_send, l.clipboard_receive, l.files, l.handoff, l.earbuds)
             ));
             out.push_str(&format!("{:<18} {}\n", "", agents_words(&l.agents, &l.can_agents, l.can_agents_ms)));
         }
@@ -2416,10 +2475,88 @@ fn computers_allow(computer: &str) -> Result<i32> {
     }
 }
 
+/// What another computer said about the earbuds.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct EarbudsAt {
+    id: String,
+    name: String,
+    connected: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    battery: Option<EarbudsBattery>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    why: Option<String>,
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct EarbudsBattery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    left: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    right: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    case: Option<u8>,
+}
+
+/// One computer's line in `rime remote earbuds`.
+fn earbuds_words(at: &EarbudsAt) -> String {
+    let name = &at.name;
+    match at.why.as_deref() {
+        Some("off") => format!("{name} does not let this computer move its earbuds"),
+        Some("unknown") => format!("{name} is not paired with these earbuds"),
+        Some("busy") => format!("{name} was asked too often; try again in a minute"),
+        Some("unsupported") => format!("{name} runs a Rime that does not share earbuds yet"),
+        Some(_) => format!("{name} could not be reached"),
+        None if at.connected => {
+            let mut words = format!("connected to {name}");
+            if let Some(b) = &at.battery {
+                for (part, level) in [("left", b.left), ("right", b.right), ("case", b.case)] {
+                    if let Some(l) = level {
+                        words.push_str(&format!(", {part} {l}%"));
+                    }
+                }
+            }
+            words
+        }
+        None => format!("not connected to {name}"),
+    }
+}
+
+fn earbuds(action: EarbudsAction, json: bool) -> Result<i32> {
+    match call_for(&Request::Earbuds { action }, None, COMPUTER_WAIT)? {
+        Reply::Earbuds { address, name, connected, error, computers } => {
+            let failed = error.is_some();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({"address": address, "name": name, "connected": connected, "error": error,
+                                       "computers": computers})
+                );
+            } else {
+                match &error {
+                    Some(e) => eprintln!("rime: {name} did not connect: {e}"),
+                    None => println!("{name}: {} here", if connected { "connected" } else { "not connected" }),
+                }
+                for at in &computers {
+                    println!("{name}: {}", earbuds_words(at));
+                }
+            }
+            Ok(i32::from(failed))
+        }
+        Reply::Error { message } => {
+            if json {
+                println!("{}", serde_json::json!({"error": message}));
+            }
+            eprintln!("rime: {message}");
+            Ok(1)
+        }
+        _ => unexpected(),
+    }
+}
+
 fn computers_share(req: Request) -> Result<i32> {
     match call(&req)? {
-        Reply::ComputerShared { id, name, clipboard_send, clipboard_receive, files, handoff } => {
-            eprintln!("rime: {name} ({id}): {}.", sharing_words(clipboard_send, clipboard_receive, files, handoff));
+        Reply::ComputerShared { id, name, clipboard_send, clipboard_receive, files, handoff, earbuds } => {
+            eprintln!("rime: {name} ({id}): {}.", sharing_words(clipboard_send, clipboard_receive, files, handoff, earbuds));
             if matches!(req, Request::ComputerClipboard { send: true, .. } | Request::ComputerClipboard { receive: true, .. }) {
                 eprintln!(
                     "rime: a copy goes between two computers only when both have it on: run the same on {name} \
@@ -2473,9 +2610,9 @@ fn computers_send(computer: &str, files: &[PathBuf], via: Via) -> Result<i32> {
     Ok(code)
 }
 
-/// "clipboard sent and taken, files taken, links shown": what is shared
+/// "clipboard sent and taken, files taken, links shown, earbuds shared": what is shared
 /// with a computer.
-fn sharing_words(send: bool, receive: bool, files: bool, handoff: bool) -> String {
+fn sharing_words(send: bool, receive: bool, files: bool, handoff: bool, earbuds: bool) -> String {
     let clipboard = match (send, receive) {
         (true, true) => "clipboard sent and taken",
         (true, false) => "clipboard sent, not taken",
@@ -2483,9 +2620,10 @@ fn sharing_words(send: bool, receive: bool, files: bool, handoff: bool) -> Strin
         (false, false) => "clipboard not shared",
     };
     format!(
-        "{clipboard}, {}, {}",
+        "{clipboard}, {}, {}, {}",
         if files { "files taken" } else { "files refused" },
-        if handoff { "links shown" } else { "links refused" }
+        if handoff { "links shown" } else { "links refused" },
+        if earbuds { "earbuds shared" } else { "earbuds not shared" }
     )
 }
 
@@ -3688,7 +3826,7 @@ mod tests {
         // The header, two rows, the presence, what is shared with desk, and
         // the agents grant both ways.
         assert_eq!(table.lines().count(), 6, "{table}");
-        assert!(table.contains("clipboard not shared, files refused, links refused"), "{table}");
+        assert!(table.contains("clipboard not shared, files refused, links refused, earbuds not shared"), "{table}");
         assert!(table.contains("agents here not shared; its agents not shared with this computer"), "{table}");
     }
 
@@ -3770,7 +3908,7 @@ mod tests {
         )
         .expect("shared");
         assert!(matches!(r, Reply::ComputerShared { handoff: false, files: true, .. }));
-        assert_eq!(sharing_words(false, false, true, false), "clipboard not shared, files taken, links refused");
+        assert_eq!(sharing_words(false, false, true, false, true), "clipboard not shared, files taken, links refused, earbuds shared");
     }
 
     #[test]
@@ -4162,6 +4300,7 @@ mod tests {
                 | ComputersCmd::Clipboard { computer, .. }
                 | ComputersCmd::Files { computer, .. }
                 | ComputersCmd::Handoff { computer, .. }
+                | ComputersCmd::Earbuds { computer, .. }
                 | ComputersCmd::Open { computer, .. }
                 | ComputersCmd::Send { computer, .. }
                 | ComputersCmd::Grant { computer, .. }
@@ -4278,6 +4417,7 @@ mod tests {
             &["computers", "files", ID, "off"],
             &["computers", "handoff", ID, "off"],
             &["computers", "handoff", "--", ID, "on"],
+            &["computers", "earbuds", ID, "off"],
             &["computers", "open", ID, "https://example.com"],
             &["computers", "open", ID, "-", "--json"],
             &["computers", "open", "--json", ID, "https://example.com", "--title", "Docs"],

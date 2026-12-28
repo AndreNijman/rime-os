@@ -130,6 +130,9 @@ pub trait Backend: Send + Sync {
     fn volume(&self, deadline: Instant) -> Option<Volume>;
     fn act(&self, action: Action, deadline: Instant) -> Result<(), String>;
     fn set_volume(&self, change: VolumeChange, deadline: Instant) -> Result<(), String>;
+    /// Pause what plays, unless it is known to play somewhere other than the
+    /// Bluetooth device `address`. Never starts anything.
+    fn pause_output(&self, address: &str, deadline: Instant) -> Result<(), String>;
     /// Battery, AC and power mode, and nothing slower: what the presence
     /// refresh reads before it decides whether to dial (`presence.rs`).
     /// `locked` and `update` may be left `None`.
@@ -466,6 +469,32 @@ impl Backend for Real {
             None => Err("wpctl did not answer".into()),
         }
     }
+
+    fn pause_output(&self, address: &str, deadline: Instant) -> Result<(), String> {
+        // Unknown counts as the earbuds: a needless pause is a tap to undo,
+        // music from the speakers is not.
+        if let Some((Some(0), out, _)) = run_until("wpctl", &["inspect", "@DEFAULT_AUDIO_SINK@"], deadline) {
+            if !names_device(&out, address) {
+                return Ok(());
+            }
+        }
+        // `pause`, unlike `play-pause`, leaves a player that is not playing alone.
+        match run_until("playerctl", &[IGNORE_PHONES, "--all-players", "pause"], deadline) {
+            Some((Some(0), _, _)) => Ok(()),
+            // Nothing runs that could play.
+            Some((_, _, err)) if err.contains("No players found") => Ok(()),
+            Some((_, _, err)) => Err(first_line(&err, "the players could not be paused")),
+            None => Err("playerctl did not answer".into()),
+        }
+    }
+}
+
+/// Whether `wpctl inspect` describes Bluetooth device `address`: PipeWire
+/// names its output `bluez_output.80_99_E7_00_00_01.1` or, since 1.4, with the
+/// colons kept.
+pub fn names_device(inspected: &str, address: &str) -> bool {
+    let plain = |s: &str| s.replace('_', ":").to_ascii_uppercase();
+    plain(inspected).contains(&plain(address))
 }
 
 fn first_line(s: &str, otherwise: &str) -> String {
@@ -673,6 +702,15 @@ impl Backend for Stub {
             VolumeChange::Muted(m) => self.change(json!({"action": "volume", "muted": m}), |s| {
                 s["media"]["volume"]["muted"] = json!(m)
             }),
+        }
+        Ok(())
+    }
+
+    /// `media.output` is the address of the default output, when it is Bluetooth.
+    fn pause_output(&self, address: &str, _: Instant) -> Result<(), String> {
+        let s = self.state();
+        if s["media"]["output"].as_str() == Some(address) && s["media"]["player"]["status"] == "playing" {
+            self.change(json!({"action": "pause"}), |s| s["media"]["player"]["status"] = json!("paused"));
         }
         Ok(())
     }
@@ -912,6 +950,9 @@ mod tests {
     /// A backend whose every read takes longer than the budget.
     struct Slow;
     impl Backend for Slow {
+        fn pause_output(&self, _: &str, _: Instant) -> Result<(), String> {
+            Ok(())
+        }
         fn status(&self, deadline: Instant) -> Status {
             std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
             Status::default()
@@ -933,6 +974,24 @@ mod tests {
         fn set_volume(&self, _: VolumeChange, _: Instant) -> Result<(), String> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn a_pause_stops_only_what_plays_into_the_earbuds_and_starts_nothing() {
+        const BUDS: &str = "80:99:E7:00:00:01";
+        for (output, status, after) in [
+            (BUDS, "playing", "paused"),
+            (BUDS, "stopped", "stopped"),
+            ("speakers", "playing", "playing"),
+        ] {
+            let (_d, s) = stub(json!({"media": {"output": output, "player": {"name": "x", "status": status}}}));
+            s.pause_output(BUDS, Instant::now() + BUDGET).expect("pause");
+            assert_eq!(s.player(Instant::now()).expect("player").status, after, "{output} {status}");
+        }
+        let node = "  * node.name = \"bluez_output.80_99_E7_00_00_01.1\"\n";
+        assert!(names_device(node, BUDS));
+        assert!(names_device("api.bluez5.address = \"80:99:e7:00:00:01\"", BUDS));
+        assert!(!names_device("node.name = \"alsa_output.pci-0000_00_1f.3.analog-stereo\"", BUDS));
     }
 
     #[test]

@@ -66,7 +66,7 @@ use crate::state::State;
 
 /// The only verbs a peer session may send. Everything else is refused before
 /// it is routed anywhere.
-pub const PEER_VERBS: [&str; 7] = [
+pub const PEER_VERBS: [&str; 8] = [
     "remote_hello",
     "peer_hello",
     "peer_tombstones",
@@ -74,6 +74,7 @@ pub const PEER_VERBS: [&str; 7] = [
     crate::intro::PEER_VERB,
     crate::share::CLIP_VERB,
     crate::handoff::PEER_VERB,
+    crate::earbuds::PEER_VERB,
 ];
 
 /// The only channels a peer session may open. The attach channel opens only
@@ -82,7 +83,7 @@ pub const PEER_CHANNELS: [&str; 2] = [crate::files::FILE_VERB, crate::agents::AT
 
 /// What a peer's `remote_hello` lists to every paired computer; one that
 /// was granted agent access here also gets [`crate::agents::FEATURE`].
-pub const PEER_FEATURES: [&str; 7] = [
+pub const PEER_FEATURES: [&str; 8] = [
     "peer_hello",
     "peer_tombstones",
     "peer_presence",
@@ -90,6 +91,7 @@ pub const PEER_FEATURES: [&str; 7] = [
     crate::share::CLIP_VERB,
     crate::files::FILE_VERB,
     crate::handoff::PEER_VERB,
+    crate::earbuds::PEER_VERB,
 ];
 
 /// The `kind` of the refusal a peer gets for anything outside the list.
@@ -159,6 +161,11 @@ pub fn peer_reply(state: &State, agentd: &std::path::Path, device_id: &str, line
         // a person here presses Open.
         Some(c) if PEER_VERBS.contains(&c) && c == crate::handoff::PEER_VERB => {
             crate::handoff::answer(state, device_id, line)
+        }
+        // The earbuds two computers share (earbuds.rs): its own switch decides,
+        // and what reaches rime-buds is a request built there.
+        Some(c) if PEER_VERBS.contains(&c) && c == crate::earbuds::PEER_VERB => {
+            crate::earbuds::answer(state, device_id, line)
         }
         // This computer's agent sessions (agents.rs): only as far as the
         // grant a person here gave that computer, checked there first.
@@ -530,6 +537,7 @@ pub fn remove(state: &State, computer: &str) -> Reply {
     state.drop_connections_for(&c.id);
     state.presence.forget(&c.id);
     state.sharing.forget(&c.id);
+    state.earbuds.forget(&c.id);
     crate::handoff::forget(state, &c.id);
     state.agents.forget(&c.id);
     // Tell it now, so it removes this computer too (`presence.rs`).
@@ -587,6 +595,7 @@ pub fn share(
         clipboard_receive: c.takes_clipboard(),
         files: c.takes_files(),
         handoff: c.takes_handoff(),
+        earbuds: c.takes_earbuds(),
         id: c.id,
         name: c.name,
     }
