@@ -1,0 +1,110 @@
+From e9eaa755be1743f205b595c736a309a948bbd79e Mon Sep 17 00:00:00 2001
+From: cx3301J <cx3301J@users.noreply.github.com>
+Date: Wed, 18 Nov 2026 08:04:18 -0500
+Subject: [PATCH 4/6] arm64: dts: exynos: google: gs201-lynx: enable the
+ display
+
+Describe the S6E3FC5 panel on DSIM0, its vci/vddi rails, DECON0's mode
+and the display clocks. The nodes stay disabled until the board's
+overlay enables them.
+
+Tested-on: 7.3.0-rc6-omamobile-push1-g61e15599a196 (Pixel 7a, cold boot).
+
+Assisted-by: DeepSeek
+Signed-off-by: cx3301J <cx3301J@users.noreply.github.com>
+---
+ .../boot/dts/exynos/google/gs201-lynx.dts     | 60 ++++++++++++++++++-
+ 1 file changed, 58 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/google/gs201-lynx.dts b/arch/arm64/boot/dts/exynos/google/gs201-lynx.dts
+index eb2cf7eb4..0e65be1f2 100644
+--- a/arch/arm64/boot/dts/exynos/google/gs201-lynx.dts
++++ b/arch/arm64/boot/dts/exynos/google/gs201-lynx.dts
+@@ -49,8 +49,8 @@ chosen {
+ 		/*
+ 		 * ABL leaves DECON0 -> DSIM0 -> panel (sdc-s6e3fc5) running in
+ 		 * command mode with DPP0 scanning 0xfac00000 (RDMA_BASEADDR_Y8,
+-		 * read on this phone). There is no panel driver, so no panel
+-		 * phandle; the size comes from this node.
++		 * read on this phone). The panel driver is not a phandle here; the
++		 * size comes from this node.
+ 		 */
+ 		framebuffer0: framebuffer@fac00000 {
+ 			compatible = "simple-framebuffer";
+@@ -138,6 +138,29 @@ ufs_0_fixed_vcc_reg: regulator-ufs-vcc {
+ 		regulator-boot-on;
+ 	};
+ 
++	/*
++	 * Panel rails: vci is S2MPG12 LDO27M and vddi is S2MPG13 BUCKA.
++	 * Neither PMIC has a regulator driver yet, so these stay as the
++	 * bootloader left them (always on, no control).
++	 */
++	panel_vddi: regulator-panel-vddi {
++		compatible = "regulator-fixed";
++		regulator-name = "panel-vddi";
++		regulator-min-microvolt = <1800000>;
++		regulator-max-microvolt = <1800000>;
++		regulator-always-on;
++		regulator-boot-on;
++	};
++
++	panel_vci: regulator-panel-vci {
++		compatible = "regulator-fixed";
++		regulator-name = "panel-vci";
++		regulator-min-microvolt = <3000000>;
++		regulator-max-microvolt = <3000000>;
++		regulator-always-on;
++		regulator-boot-on;
++	};
++
+ 	/*
+ 	 * ABL adds sec_dram, sec_pt and pkvm_guest_firmware to this tree
+ 	 * itself. Stock's tui, mfc_fw and famodel are pools the kernel
+@@ -162,6 +185,19 @@ cont_splash_mem: splash@fac00000 {
+ 			reg = <0x0 0xfac00000 (1080 * 2400 * 4)>;
+ 			no-map;
+ 		};
++
++		/*
++		 * Scanout buffers for gs-decon. Inside the c3080000-d80fffff
++		 * System RAM block from /proc/iomem on the phone; below 4 GiB
++		 * because DPP0 takes 32-bit addresses.
++		 */
++		display_pool: display-pool {
++			compatible = "shared-dma-pool";
++			reusable;
++			size = <0x5c00000>;
++			alignment = <0x0 0x200000>;
++			alloc-ranges = <0x0 0xc4000000 0x5c00000>;
++		};
+ 	};
+ };
+ 
+@@ -894,3 +930,23 @@ modem {
+ 		cp2ap-phone-active-gpios = <&gpa8 4 GPIO_ACTIVE_HIGH>;
+ 	};
+ };
++
++&dsi0 {
++	status = "disabled";
++	panel: panel@0 {
++		compatible = "samsung,s6e3fc5";
++		reg = <0>;
++		reset-gpios = <&gpa7 1 GPIO_ACTIVE_LOW>;
++		vci-supply = <&panel_vci>;
++		vddi-supply = <&panel_vddi>;
++		width-mm = <64>;
++		height-mm = <141>;
++	};
++};
++
++&decon0 {
++	memory-region = <&display_pool>, <&cont_splash_mem>;
++	memory-region-names = "pool", "boot-framebuffer";
++	status = "disabled";
++};
++
+-- 
+2.43.0
+

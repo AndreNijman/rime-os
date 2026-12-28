@@ -1,0 +1,101 @@
+# The phone's session: labwc and Rime's phone shell on tty1, started at boot for the phone's one user.
+#
+# There is no login screen. The shell's lock screen is it: RIME_SHELL_START_LOCKED makes the shell come up locked, and
+# PAM checks the PIN, which is the user's password.
+{ config, lib, pkgs, ... }:
+
+let
+  cfg = config.rime.mobile.session;
+  uid = toString cfg.uid;
+  labwcDir = "${config.rime.desktop.shell.package.shellDir}/dots-extra/mobile/labwc";
+in
+{
+  options.rime.mobile.session = {
+    enable = lib.mkEnableOption "the phone's session" // { default = true; };
+
+    uid = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 1000;
+      description = ''
+        The phone's user. By number, because accounts are made when the phone is installed, as on every Rime system, and
+        this configuration does not know their names. With no such account no session starts.
+      '';
+    };
+  };
+
+  config = lib.mkIf cfg.enable {
+    rime.desktop.shell = {
+      enable = true;
+      package = pkgs.rime.rime-shell.override { hyprlandTools = [ ]; };
+    };
+
+    # A PIN changed on the phone has to last.
+    users.mutableUsers = true;
+
+    systemd.defaultUnit = "graphical.target";
+    systemd.services.rime-phone = {
+      description = "Rime's phone session";
+      wantedBy = [ "graphical.target" ];
+      before = [ "graphical.target" ];
+      wants = [ "dbus.socket" "systemd-logind.service" ];
+      after = [
+        "systemd-user-sessions.service"
+        "systemd-logind.service"
+        "getty@tty1.service"
+        # Loads the display driver that takes over from the bootloader's framebuffer, where the kernel has one. The DRM
+        # device and the output's name change with it.
+        "rime-display.service"
+      ];
+      conflicts = [ "getty@tty1.service" ];
+      # An update must not end the session under the user's fingers; the new one starts at the next boot.
+      restartIfChanged = false;
+
+      environment = {
+        RIME_SHELL_START_LOCKED = "1";
+        # pam_systemd reads these three: a screen session in logind's eyes, which automatic sleep waits for.
+        XDG_SESSION_TYPE = "wayland";
+        XDG_SESSION_CLASS = "user";
+        XDG_SESSION_DESKTOP = "rime-phone";
+      };
+      # PATH is the session's, from pam_env, not a unit's short one.
+      path = lib.mkForce [ ];
+      serviceConfig = {
+        ExecCondition = "+${lib.getExe pkgs.getent} passwd ${uid}";
+        # A login shell, for the environment every other login on Rime gets.
+        ExecStart = "${pkgs.runtimeShell} -lc ${lib.escapeShellArg "exec ${lib.getExe pkgs.labwc} -C ${labwcDir}"}";
+        WorkingDirectory = "~";
+        User = cfg.uid;
+        PAMName = "rime-phone";
+        TTYPath = "/dev/tty1";
+        TTYReset = true;
+        TTYVHangup = true;
+        TTYVTDisallocate = true;
+        StandardInput = "tty-fail";
+        StandardOutput = "journal";
+        StandardError = "journal";
+        UtmpIdentifier = "tty1";
+        UtmpMode = "user";
+        Restart = "always";
+        RestartSec = 1;
+      };
+    };
+    # Nobody types a password here, so only the account and session halves are used; the lock screen's is system-auth.
+    security.pam.services.rime-phone.startSession = true;
+
+    # A press on the power key is the shell's (dots-extra/mobile/labwc/rc.xml); logind would power off.
+    services.logind.settings.Login.HandlePowerKey = lib.mkDefault "ignore";
+
+    # The shell reaches these over D-Bus or by command (labwc's key bindings run rime-shell-mobile).
+    environment.systemPackages = [ pkgs.labwc ];
+    hardware.graphics.enable = lib.mkDefault true;
+    hardware.bluetooth.enable = lib.mkDefault true;
+    networking.modemmanager.enable = lib.mkDefault true;
+    security.rtkit.enable = lib.mkDefault true;
+    services.pipewire = {
+      enable = lib.mkDefault true;
+      alsa.enable = lib.mkDefault true;
+      pulse.enable = lib.mkDefault true;
+      wireplumber.enable = lib.mkDefault true;
+    };
+  };
+}
