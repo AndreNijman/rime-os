@@ -105,6 +105,18 @@ pkgs.testers.runNixOSTest {
         machine.fail("echo 1111 | runuser -u alice -- pamtester system-auth alice authenticate")
         machine.wait_until_succeeds("pgrep -u alice hypridle", timeout=slow)
 
+    with subtest("Rime Computers opens and has its helper"):
+        # Painted by Qt itself, as the shell has everything it starts do where there is no GPU.
+        machine.execute(in_session("env QT_QUICK_BACKEND=software rime-computers") + " >/tmp/computers.log 2>&1 &")
+        try:
+            # "none": the helper answered, and no passcode has been chosen yet.
+            machine.wait_until_succeeds(
+                in_session("rime-computers ipc call computers status") + " | jq -e '.vault == \"none\"'", timeout=slow
+            )
+        finally:
+            print(machine.execute("cat /tmp/computers.log")[1])
+        machine.succeed("pkill -u alice -f app-computers.qml")
+
     with subtest("logind sees a screen session, and leaves the power key to the shell"):
         session = machine.succeed("loginctl show-seat seat0 -p ActiveSession --value").strip()
         shown = machine.succeed(f"loginctl show-session {session} -p Name -p Type -p Class")

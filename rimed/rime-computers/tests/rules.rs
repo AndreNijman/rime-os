@@ -22,6 +22,8 @@ struct Outside {
     dials: RefCell<Vec<u64>>,
     hung_up: Cell<usize>,
     pairs: RefCell<Vec<PairingOffer>>,
+    here: RefCell<Vec<Value>>,
+    asked: Cell<u64>,
     names: Cell<u32>,
 }
 
@@ -48,6 +50,10 @@ impl World for Fake {
     }
     fn pair(&mut self, offer: PairingOffer, _: String, _: String) {
         self.0.pairs.borrow_mut().push(offer);
+    }
+    fn ask_here(&mut self, line: Value, asked: u64) {
+        self.0.asked.set(asked);
+        self.0.here.borrow_mut().push(line);
     }
     fn locked(&self) -> bool {
         self.0.locked.get()
@@ -82,7 +88,7 @@ fn offer() -> PairingOffer {
         machine: "desk".into(),
         key: Identity::generate().expect("key").public_key(),
         token: rime_remote_core::b64_encode(&[1; 32]),
-        lan: vec!["10.0.0.2:7443".into()],
+        lan: vec!["10.0.0.2:7443".into(), "10.8.0.2:7443".into()],
         relay: None,
         expires_ms: 1_100_000,
     }
@@ -125,6 +131,11 @@ impl Rig {
         self.answer("hello", json!({"reply": "hello", "version": 1, "features": features}));
         self.go(0);
         self.settle();
+    }
+
+    /// The answer to what `rime-remoted` was last asked.
+    fn here(&mut self, answer: Result<Value, String>) {
+        self.app.here(self.out.asked.get(), answer);
     }
 
     fn command(&mut self, v: Value) {
@@ -613,4 +624,64 @@ fn an_idle_connection_wakes_the_phone_only_for_its_polls() {
         turns += 1;
     }
     assert!(turns <= 32, "{turns} turns in a minute");
+}
+
+/// The code is spent by the first computer that reads it, so only an address
+/// where nothing answered may be followed by another.
+#[test]
+fn a_code_goes_to_the_next_address_only_while_it_is_unspent() {
+    let error = |m: &str| Ok(json!({"reply": "error", "message": m}));
+    let mut r = Rig::new("join");
+    let asked = |r: &Rig| r.out.here.borrow().iter().map(|v| v["address"].as_str().unwrap_or("").to_string()).collect::<Vec<_>>();
+
+    r.on(json!({"do": "join", "code": "12 34", "tag": 20}));
+    assert_eq!(r.done(20)["ok"], false);
+    assert_eq!(asked(&r).len(), 0, "a code that cannot be one was sent");
+
+    r.on(json!({"do": "join", "code": "123 456", "tag": 21}));
+    assert_eq!(r.out.here.borrow()[0], json!({"cmd": "computer_add", "address": "10.0.0.2:7443", "code": "123456"}));
+    r.on(json!({"do": "join", "code": "654321", "tag": 22}));
+    assert_eq!(r.done(22)["ok"], false, "two at once");
+    r.here(error("could not reach 10.0.0.2:7443: timed out"));
+    assert_eq!(asked(&r), ["10.0.0.2:7443", "10.8.0.2:7443"]);
+    assert_eq!(r.done(21), Value::Null);
+    r.here(error("the code did not match"));
+    assert_eq!(r.done(21)["ok"], false);
+    assert_eq!(asked(&r).len(), 2, "a spent code was sent again");
+
+    r.on(json!({"do": "join", "code": "123456", "tag": 23}));
+    r.here(error("the code did not match"));
+    assert_eq!(asked(&r).len(), 3, "a spent code was sent to the second address");
+
+    r.on(json!({"do": "join", "code": "123456", "tag": 24}));
+    r.here(error("could not reach 10.0.0.2:7443: timed out"));
+    r.here(error("could not reach 10.8.0.2:7443: timed out"));
+    assert!(r.done(24)["message"].as_str().expect("message").starts_with("Nothing answered"), "{}", r.done(24));
+
+    // Nothing here repeats the code back to the screens.
+    assert!(!json!(*r.out.said.borrow()).to_string().contains("123456"));
+}
+
+#[test]
+fn the_screens_learn_which_computers_this_phone_is_paired_with_as_computers() {
+    let mut r = Rig::new("joined");
+    assert_eq!(r.last("state")["computers"][0]["joined"], Value::Null, "known before it was asked");
+    let key = r.out.pairs.borrow()[0].key.clone();
+    let list = |revoked: Value| Ok(json!({"reply": "computers", "computers": [{"public_key": key, "revoked_ms": revoked}]}));
+    r.command(json!({"do": "look_here"}));
+    r.here(list(Value::Null));
+    assert_eq!(r.last("state")["computers"][0]["joined"], true);
+    r.command(json!({"do": "look_here"}));
+    r.here(list(json!(5)));
+    assert_eq!(r.last("state")["computers"][0]["joined"], false, "a removed computer still counts");
+    r.command(json!({"do": "look_here"}));
+    r.here(Err("Rime Remote is not running on this phone.".into()));
+    assert_eq!(r.last("state")["computers"][0]["joined"], Value::Null);
+    // Locked while the answer was on its way: it is not kept.
+    r.command(json!({"do": "look_here"}));
+    r.command(json!({"do": "lock"}));
+    r.here(list(Value::Null));
+    assert_eq!(r.last("state")["computers"], json!([]));
+    r.command(json!({"do": "unlock", "passcode": "correct horse", "tag": 30}));
+    assert_eq!(r.last("state")["computers"][0]["joined"], Value::Null);
 }
