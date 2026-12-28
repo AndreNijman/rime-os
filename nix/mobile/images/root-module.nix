@@ -3,6 +3,8 @@
 { config, ... }:
 
 {
+  imports = [ ../slot-success/module.nix ];
+
   # The boot images carry the ramdisk (nix/mobile/stage1).
   boot.initrd.enable = false;
 
