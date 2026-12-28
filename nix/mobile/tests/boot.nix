@@ -134,6 +134,13 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_succeeds(user + "is-active graphical-session.target", timeout=slow)
         machine.succeed(user + "show-environment | grep -x WAYLAND_DISPLAY=wayland-0")
 
+    with subtest("the portal answers what the session starts"):
+        # It looks into the caller's /proc, which the kernel allows only for a program with no capability it lacks.
+        for name in ("labwc", "quickshell"):
+            held = machine.succeed(f"grep -h ^CapPrm /proc/$(pgrep -o -u alice {name})/status").split()[1]
+            assert int(held, 16) == 0, f"{name} holds {held}"
+        machine.fail("journalctl -b --no-pager | grep -E 'Unable to open /proc/[0-9]+/root'")
+
     with subtest("the PIN typed at the lock screen opens the keyring, and a wrong one leaves it alone"):
         keyring = "/home/alice/.local/share/keyrings/login.keyring"
         # The timeout is for a question on the screen, which nobody is there to answer.
