@@ -20,7 +20,10 @@ in
   # The TPU driver, switched off in the 7a's device tree (../tpu/README.md).
   ++ directory "tpu" ./patches/tpu
   # The 7a's panel and GPU. The display nodes stay off until an overlay turns them on.
-  ++ directory "display" ./patches/display;
+  ++ directory "display" ./patches/display
+  # Firmware sleep. The driver refuses it unless its deep_tries parameter allows a try, so nothing changes by default.
+  # Its register tables come from ./gen-gs201-sleep.py.
+  ++ directory "sleep" ./patches/sleep;
 
   # Config fragments, merged after OmaMobile's. Every option they name must survive olddefconfig (./config.nix).
   fragments = [

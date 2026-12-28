@@ -1077,7 +1077,7 @@ class Download(Base):
         self.gate()
         store = FILES["store.tar.zst"]
         good = self.reg.blobs[sha(store)]
-        self.reg.blobs[sha(store)] = b"X" + good[1:]
+        self.reg.blobs[sha(store)] = bytes([good[0] ^ 1]) + good[1:]   # never the byte that was there
         self.assertEqual(self.run_move(), self.m.EXIT_REFUSED)
         self.assertIn("does not match its digest", self.out)
         self.assertFalse(os.path.exists(os.path.join(self.m.DOWNLOAD, "store.tar.zst.part")))
