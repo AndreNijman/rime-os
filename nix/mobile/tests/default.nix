@@ -4,4 +4,5 @@
 {
   mobile-boot = import ./boot.nix { inherit pkgs self; };
   mobile-closure = import ./closure.nix { inherit pkgs self; };
+  mobile-power-tool = import ./power-tool.nix { inherit pkgs; };
 }
