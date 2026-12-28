@@ -53,4 +53,6 @@
   rime-cosmic-applet = callPackage ../integrations/cosmic { };
   # The phone's Firefox layout (nix/mobile/apps.nix).
   mobile-config-firefox = callPackage ./mobile-config-firefox.nix { };
+  # GNOME Contacts, with the phone's back swipe leaving its editor.
+  mobile-contacts = callPackage ./mobile-contacts { };
 }

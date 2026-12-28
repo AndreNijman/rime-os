@@ -9,7 +9,7 @@
 { config, lib, ... }:
 
 {
-  imports = [ ./apps.nix ];
+  imports = [ ./apps.nix ./look.nix ];
 
   nixpkgs.hostPlatform = "aarch64-linux";
 

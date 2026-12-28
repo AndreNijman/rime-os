@@ -125,6 +125,10 @@ class Phone:
             # GTK picks Vulkan here, and Mesa's software Vulkan hung on Videos' first frame. OpenGL did not.
             "GSK_RENDERER": "gl",
         }
+        # The user's own systemd does this at login: Rime's colours for GTK (look.nix).
+        done = subprocess.run(["systemd-tmpfiles", "--user", "--create"], env=self.env, capture_output=True, text=True)
+        if not (home / ".config/gtk-4.0/gtk.css").exists():
+            raise RuntimeError(f"no GTK colours after login: {done.stderr}")
         self.started = []
         self.start(["labwc", "-C", str(rc)], self.dir / "labwc.log")
         sockets = lambda: next((p.name for p in run.glob("wayland-*") if p.suffix != ".lock"), None)

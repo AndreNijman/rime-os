@@ -37,7 +37,7 @@ in
       clock = app pkgs.gnome-clocks "org.gnome.clocks";
       maps = app pkgs.gnome-maps "org.gnome.Maps";
       calendar = app pkgs.gnome-calendar "org.gnome.Calendar";
-      contacts = app pkgs.gnome-contacts "org.gnome.Contacts";
+      contacts = app pkgs.rime.mobile-contacts "org.gnome.Contacts";
       mail = app pkgs.geary "org.gnome.Geary";
       music = app pkgs.gapless "com.github.neithern.g4music";
       videos = app pkgs.showtime "org.gnome.Showtime";
@@ -56,7 +56,6 @@ in
       pkgs.kdePackages.breeze-icons # Photos and Recorder name their icons after it
       pkgs.kdePackages.kio-extras # Photos' thumbnails
     ];
-    fonts.packages = [ pkgs.noto-fonts pkgs.noto-fonts-color-emoji ];
 
     # Chatty links libolm for Matrix, and libolm is unmaintained with known side-channel flaws. SMS never reaches that
     # code; a Matrix account added in Chatty would.
@@ -76,15 +75,6 @@ in
     };
     programs.calls.enable = true;
     programs.dconf.enable = true;
-    programs.dconf.profiles.user.databases = [
-      {
-        settings = {
-          "org/gnome/desktop/interface".color-scheme = "prefer-dark";
-          # No close button: the switcher closes apps, and the button sits where a thumb reaches for the menu.
-          "org/gnome/desktop/wm/preferences".button-layout = "appmenu:";
-        };
-      }
-    ];
 
     services = {
       pipewire = { # sound, and the camera
@@ -114,16 +104,6 @@ in
       QT_QPA_PLATFORMTHEME = "xdgdesktopportal";
       QT_QUICK_CONTROLS_MOBILE = "1"; # Kirigami's phone layout
     };
-
-    # Mail is GTK 3, which has no colour scheme to follow.
-    environment.etc."xdg/gtk-3.0/settings.ini".text = ''
-      [Settings]
-      gtk-application-prefer-dark-theme=1
-    '';
-    # KDE's apps take their colours from this file, not from the colour scheme above.
-    environment.etc."xdg/kdeglobals".source = pkgs.runCommand "kdeglobals-breeze-dark" { } ''
-      cp ${pkgs.kdePackages.breeze}/share/color-schemes/BreezeDark.colors $out
-    '';
 
     xdg.mime.defaultApplications =
       let

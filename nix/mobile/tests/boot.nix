@@ -76,6 +76,10 @@ pkgs.testers.runNixOSTest {
         machine.wait_for_unit("rime-firewall.service", timeout=slow)
         machine.succeed("nft list table inet rime | grep 'policy drop'")
 
+    with subtest("text is in Rime's fonts"):
+        for family, font in {"sans-serif": "Noto Sans", "monospace": "JetBrains Mono", "emoji": "Noto Color Emoji"}.items():
+            assert machine.succeed(f"fc-match -f '%{{family[0]}}' {family}") == font, family
+
     with subtest("nothing failed on the way up"):
         machine.wait_until_succeeds("! systemctl is-system-running | grep starting", timeout=slow)
         failed = machine.succeed("systemctl list-units --failed --plain --no-legend")
