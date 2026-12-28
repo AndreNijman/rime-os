@@ -3,7 +3,8 @@
 { pkgs, self }:
 
 let
-  mesa = self.nixosConfigurations.rime-mobile.config.hardware.graphics.package;
+  phone = self.nixosConfigurations.rime-mobile.config;
+  mesa = phone.hardware.graphics.package;
 in
 pkgs.runCommand "rime-mobile-graphics" { nativeBuildInputs = [ pkgs.mesa-demos pkgs.vulkan-tools ]; } ''
   export HOME=$NIX_BUILD_TOP XDG_RUNTIME_DIR=$NIX_BUILD_TOP
@@ -11,6 +12,9 @@ pkgs.runCommand "rime-mobile-graphics" { nativeBuildInputs = [ pkgs.mesa-demos p
   export VK_DRIVER_FILES=$(echo ${mesa}/share/vulkan/icd.d/panfrost_icd.*.json)
   shim=$(echo ${mesa.cross_tools}/lib/libpanfrost_noop_drm_shim.so)
   gpu() { LD_PRELOAD=$shim PAN_GPU_ID=$1 "''${@:2}"; }
+
+  # The name panthor asks for, not compressed: whether the phone's kernel could unpack it isn't known here.
+  [ -s ${phone.hardware.firmware}/lib/firmware/arm/mali/arch10.8/mali_csffw.bin ]
 
   # What the 7a's GPU_ID register holds above its revision: architecture 10.8.6, product 2.
   gpu a862 eglinfo -B -p surfaceless > egl 2>&1 || { cat egl; exit 1; }

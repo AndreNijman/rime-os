@@ -32,6 +32,7 @@ fail. Mesa's main branch has since added the model, with the values of the Mali-
 
 - Rime's own Mesa gets that entry as a patch (`nix/mobile/graphics`), and is built with only the drivers a phone or its
   test VM can use.
+- The kernel's `panthor` driver needs Arm's firmware for the GPU. The phone gets that one file from linux-firmware.
 - Android's Mesa is compiled into the downloaded image. After Waydroid has checked the download, `mali_g710.py` turns
   the image's G610 entry into the G710's: a product number and a name, in four drivers, eight bytes in all. It does the
   same after an update, and leaves an image alone that already knows the GPU or that it does not recognise.
