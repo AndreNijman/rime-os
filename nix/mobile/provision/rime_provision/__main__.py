@@ -1,7 +1,7 @@
 import argparse
 import sys
 
-from . import backup, firmware, flasher
+from . import backup, firmware, flasher, rescue
 from .common import Refused
 
 
@@ -41,6 +41,9 @@ def parser():
     p.add_argument("--slot-b-bootloader", metavar="VERSION", help="the bootloader version you read from slot b")
     p.add_argument("--reinstall", action="store_true", help="slot b is in use and holds Rime")
     p.add_argument("--keep-userdata", action="store_true", help="write only the five boot images")
+    p.add_argument("--rescue", metavar="HOST",
+                   help="write from the RAM rescue over SSH (root@ADDRESS) instead of with fastboot, and read it all back")
+    ssh_options(p)
     p.add_argument("--write", action="store_true", help="really write, after asking for the serial number")
     return top
 
@@ -59,7 +62,19 @@ def main(argv=None):
                 print(f"Good: {len(manifest['partitions'])} partitions of phone {manifest['serial']}")
             elif not backup.compare(backup.Phone(args.phone, args.identity, args.known_hosts), args.backup):
                 raise Refused("the phone's protected partitions differ from the backup")
+        elif args.rescue is not None:
+            if args.slot_b_bootloader or args.reinstall or args.backup_is_current:
+                raise Refused(
+                    "--slot-b-bootloader, --reinstall and --backup-is-current are for fastboot: "
+                    "with --rescue the phone itself shows these"
+                )
+            rescue.install(
+                rescue.Rescue(args.rescue, args.identity, args.known_hosts), args.images, args.stock, args.backup,
+                args.serial, keep_userdata=args.keep_userdata, write=args.write,
+            )
         else:
+            if args.identity or args.known_hosts:
+                raise Refused("--identity and --known-hosts only go with --rescue")
             flasher.flash(
                 args.images, args.stock, args.backup, args.serial, slot_b_bootloader=args.slot_b_bootloader,
                 reinstall=args.reinstall, backup_is_current=args.backup_is_current, keep_userdata=args.keep_userdata, write=args.write,

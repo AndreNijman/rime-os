@@ -17,7 +17,7 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-from rime_provision import avb, backup, device, firmware, flasher, images
+from rime_provision import avb, backup, device, firmware, flasher, images, rescue
 from rime_provision.__main__ import main
 from rime_provision.common import Refused
 
@@ -343,7 +343,7 @@ class ImageSet(FlashCase):
         self.refused_flash("rime-root")
 
 
-class LocalPhone(backup.Phone):
+class LocalPhone(rescue.Rescue):
     """The real probe and read scripts, run here against a file tree instead of over SSH."""
 
     def __init__(self, root):
@@ -354,12 +354,14 @@ class LocalPhone(backup.Phone):
     def command(self, script):
         return [*self.shell, script]
 
-    def run(self, script):
-        data = super().run(script)
-        return self.after(script, data) if self.after else data
+    def run(self, script, data=b""):
+        result = super().run(script, data)
+        return self.after(script, result) if self.after else result
 
 
-class Backup(Case):
+class PhoneTree(Case):
+    """A made-up /proc, /sys and /dev, and a phone that reads and writes them."""
+
     def setUp(self):
         super().setUp()
         self.root = self.tmp / "phone"
@@ -399,6 +401,11 @@ class Backup(Case):
                 return uevent.parent
         raise KeyError(name)
 
+    def content(self, name):
+        return (self.root / "dev" / self.node(name).name).read_bytes()
+
+
+class Backup(PhoneTree):
     def take(self, **options):
         return quiet(backup.take, self.phone, self.out, **options)
 
@@ -534,7 +541,183 @@ class Backup(Case):
         self.refused("not a directory", backup.Phone, "root@192.0.2.1", None, str(self.tmp / "missing/hosts"))
 
 
-class BusyboxBackup(Backup):
+class RescueWrites(PhoneTree, FlashCase):
+    """`flash --rescue`: the real probe, write and read-back scripts on the made-up phone."""
+
+    order = ["userdata", *device.BOOT_PARTITIONS]
+
+    def setUp(self):
+        super().setUp()
+        for uevent in list(self.root.glob("sys/class/block/*/uevent")):
+            if any(f"PARTNAME={n}\n" in uevent.read_text() for n in ("userdata", "boot_b", "boot_a")):
+                (self.root / "dev" / uevent.parent.name).unlink()
+                shutil.rmtree(uevent.parent)
+        # Not a whole number of MiB, and longer than one piece.
+        self.rootfs = (self.set / "rootfs.img").read_bytes() + os.urandom(2 * backup.MIB + 4096)
+        (self.set / "rootfs.img").write_bytes(self.rootfs)
+        self.write_manifest()
+        self.add("userdata", b"\xee" * (4 * backup.MIB), read_only=0)
+        for name, size in SIZES.items():
+            self.add(f"{name}_b", b"\xee" * size, read_only=0)
+            self.add(f"{name}_a", boot_image(name))
+        (self.root / "proc/sys/vm").mkdir(parents=True)
+        self.boot = {"serialno": SERIAL, "bootloader": BOOTLOADER, "bootloader.el3": "other", "slot_suffix": "_b",
+                     "vbmeta.device_state": "unlocked", "verifiedbootstate": "orange"}
+        self.write_boot()
+        chunk = mock.patch.object(backup, "CHUNK_MIB", 1)
+        chunk.start()
+        self.addCleanup(chunk.stop)
+        shutil.rmtree(self.backup)
+        quiet(backup.take, self.phone, self.backup)
+        self.before = self.devices()
+
+    def write_boot(self, **changes):
+        self.boot.update({key.replace("__", "."): value for key, value in changes.items()})
+        (self.root / "proc/bootconfig").write_text(
+            "".join(f'androidboot.{k} = "{v}"\n' for k, v in self.boot.items() if v is not None))
+
+    def devices(self):
+        return {p.name: p.read_bytes() for p in (self.root / "dev").iterdir()}
+
+    def install(self, **options):
+        options = {"ask": lambda _prompt: SERIAL, **options}
+        return rescue.install(self.phone, self.set, self.stock, self.backup, SERIAL, **options)
+
+    def refused_install(self, words, **options):
+        """Refused in a dry run and in a real one, and nothing on the phone changed."""
+        before = self.devices()
+        self.refused(words, self.install, **options)
+        self.refused(words, self.install, write=True, **options)
+        self.assertEqual(self.devices(), before)
+
+    def test_default_is_a_dry_run(self):
+        _, out = quiet(self.install, ask=lambda _p: self.fail("a dry run must not ask"))
+        self.assertIn("Dry run: nothing was written", out)
+        self.assertEqual(self.devices(), self.before)
+
+    def test_writes_the_six_images_and_nothing_else(self):
+        _, out = quiet(self.install, write=True)
+        ours = {self.node(name).name for name in device.WRITABLE}
+        for name in self.order:
+            image = (self.set / images.FILES[name]).read_bytes()
+            old = self.before[self.node(name).name]
+            self.assertEqual(self.content(name), image + old[len(image):], name)
+        after = self.devices()
+        self.assertEqual({n: d for n, d in after.items() if n not in ours},
+                         {n: d for n, d in self.before.items() if n not in ours})
+        self.assertEqual(out.count("read back, matches"), 6)
+        self.assertIn(f"fastboot -s {SERIAL} --set-active=b", out)
+        self.assertEqual((self.root / "proc/sys/vm/drop_caches").read_text(), "3\n")
+        self.assertEqual([line.split(":")[0].strip() for line in out.splitlines() if "writing" in line], self.order)
+
+    def test_keep_userdata(self):
+        quiet(self.install, write=True, keep_userdata=True)
+        self.assertEqual(self.content("userdata"), b"\xee" * (4 * backup.MIB))
+        self.assertTrue(self.content("dtbo_b").startswith(MAGIC["dtbo"]))
+
+    def test_wrong_confirmation(self):
+        self.refused("not confirmed", self.install, write=True, ask=lambda _p: "yes")
+        self.assertEqual(self.devices(), self.before)
+
+    def test_every_other_partition_is_refused_at_the_gate(self):
+        for name in FORBIDDEN:
+            self.refused("not on the allowlist", self.phone.write_chunk, backup.Partition(name, "sda1", 1 << 30), 0, b"x")
+        self.refused("refusing to write", self.phone.write_chunk, backup.Partition("dtbo_b", "sda1", 512), 0, bytes(513))
+        self.refused("refusing to write", self.phone.write_chunk, backup.Partition("dtbo_b", "sda1", 4096), 512, b"x")
+        self.assertEqual(self.devices(), self.before)
+
+    def test_node_that_became_another_partition(self):
+        efs = backup.Partition("dtbo_b", self.node("efs").name, 1 << 20)
+        self.refused("no longer a writable dtbo_b", self.phone.write_chunk, efs, 0, b"x")
+        node = self.node("dtbo_b")
+        (node / "ro").write_text("1\n")
+        self.refused("no longer a writable", self.phone.write_chunk, backup.Partition("dtbo_b", node.name, 512), 0, b"x")
+        self.assertEqual(self.devices(), self.before)
+
+    def test_how_the_phone_started(self):
+        for words, change in (("started from slot '_a'", {"slot_suffix": "_a"}), ("'locked'", {"vbmeta__device_state": "locked"}),
+                              ("slot b has bootloader", {"bootloader": "lynx-16.4-1"}), ("0 times", {"bootloader": None}),
+                              ("0 times", {"slot_suffix": None}), ("0 times", {"vbmeta__device_state": None}),
+                              ("the backup is of phone", {"serialno": "OTHER1"})):
+            with self.subTest(words=words, change=change):
+                old = dict(self.boot)
+                self.write_boot(**change)
+                self.refused_install(words)
+                self.boot = old
+                self.write_boot()
+
+    def test_target_partitions(self):
+        for file, value, words in (("ro", "1", "userdata: /dev/"), ("dev", "8:99", "mounted or in use")):
+            old = (self.node("userdata") / file).read_text()
+            (self.node("userdata") / file).write_text(value + "\n")
+            self.refused_install(words)
+            (self.node("userdata") / file).write_text(old)
+        self.add("dtbo_b", b"second", read_only=0)
+        self.refused_install("dtbo_b: found 2 times")
+
+    def test_protected_partition_left_writable(self):
+        (self.node("efs") / "ro").write_text("0\n")
+        self.refused_install("efs: /dev/")
+
+    def test_stale_backup(self):
+        (self.root / "dev" / self.node("efs").name).write_bytes(b"new".ljust(len(self.content("efs")), b"\0"))
+        self.refused_install("differ from the backup")
+
+    def test_rollback_index_of_the_stock_really_on_slot_a(self):
+        (self.root / "dev" / self.node("boot_a").name).write_bytes(boot_image("boot", STOCK_INDEX - 1))
+        shutil.rmtree(self.backup)
+        quiet(backup.take, self.phone, self.backup)
+        self.refused_install("rollback index")
+        self.assertEqual(rescue.slot_a_rollback(self.backup)["boot"], STOCK_INDEX - 1)
+
+    def test_image_larger_than_its_partition(self):
+        (self.node("userdata") / "size").write_text("8\n")
+        self.refused_install("userdata is only 4096")
+
+    def test_dropped_connection_is_retried(self):
+        failures = [OSError("gone")] * 3
+
+        def drop(script, data):
+            if "gzip -dc" in script and failures:
+                raise failures.pop()
+            return data
+        self.phone.after = drop
+        quiet(self.install, write=True)
+        self.assertEqual(failures, [])
+        self.assertTrue(self.content("userdata").startswith(self.rootfs))
+
+    def test_dead_connection_stops_and_says_where(self):
+        def dead(script, data):
+            if "gzip -dc" in script and "init_boot_b" in script:
+                raise OSError("gone")
+            return data
+        self.phone.after = dead
+        self.refused("Stopped at init_boot_b; written before it: userdata, boot_b. Don't restart", self.install, write=True)
+        self.assertEqual(self.content("vendor_boot_b"), b"\xee" * SIZES["vendor_boot"])
+
+    def test_bad_storage_is_caught_by_the_read_back(self):
+        def corrupt(script, data):
+            if "gzip -dc" in script and "userdata" in script:
+                with open(self.root / "dev" / self.node("userdata").name, "r+b") as file:
+                    file.seek(5000)
+                    file.write(b"bad")
+            return data
+        self.phone.after = corrupt
+        self.refused("userdata read back differently", self.install, write=True)
+        self.assertEqual(self.content("boot_b"), b"\xee" * SIZES["boot"])
+
+    def test_command_line(self):
+        base = ["flash", str(self.set), "--stock", str(self.stock), "--backup", str(self.backup), "--serial", SERIAL]
+        with mock.patch.object(rescue, "Rescue", lambda *args: self.phone):
+            self.assertEqual(quiet(main, [*base, "--rescue", "root@192.0.2.1"])[0], 0)
+            self.assertEqual(self.devices(), self.before)
+            for extra in (["--reinstall"], ["--backup-is-current"], ["--slot-b-bootloader", BOOTLOADER]):
+                self.assertEqual(quiet(main, [*base, "--rescue", "root@192.0.2.1", *extra])[0], 1)
+        self.assertEqual(quiet(main, [*base, "--identity", "key"])[0], 1)
+        self.assertEqual(self.writes(), [])
+
+
+class Busybox:
     """The same suite with nothing but busybox on the phone's side, as in the RAM rescue the README describes."""
 
     def setUp(self):
@@ -545,6 +728,14 @@ class BusyboxBackup(Backup):
         applets.mkdir()
         subprocess.run([busybox, "--install", "-s", str(applets)], check=True)
         self.phone.shell = [shutil.which("env"), "-i", f"PATH={applets}", busybox, "sh", "-c"]
+
+
+class BusyboxBackup(Busybox, Backup):
+    pass
+
+
+class BusyboxRescueWrites(Busybox, RescueWrites):
+    pass
 
 
 class Firmware(Case):

@@ -1,5 +1,6 @@
 # rime-mobile-provision: takes the Pixel 7a's firmware out of the owner's factory image, backs up the phone's radio
-# and calibration partitions, and writes an image set to slot B (a dry run unless --write). README.md has the rules.
+# and calibration partitions, and writes an image set to slot B by fastboot or from a rescue system (a dry run unless
+# --write). README.md has the rules.
 #
 # It runs on the owner's computer, not on the phone. checkPhase runs tests/ against a stand-in fastboot and the real
 # e2fsprogs, erofs-utils and android-tools below, so what is tested is what the wrapper puts on PATH.

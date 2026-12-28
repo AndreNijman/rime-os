@@ -92,14 +92,14 @@ class Phone:
             *self.options, "--", self.host, script,
         ]
 
-    def run(self, script):
-        done = subprocess.run(self.command(script), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    def run(self, script, data=b""):
+        done = subprocess.run(self.command(script), input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if done.returncode != 0:
             raise OSError(done.stderr.decode(errors="replace").strip() or f"exit status {done.returncode}")
         return done.stdout
 
-    def probe(self):
-        """The phone's serial (None if it does not say) and every partition a backup covers."""
+    def survey(self):
+        """PROBE's rows, once the phone has shown that it is a 7a."""
         try:
             lines = self.run(PROBE.replace("@ROOT@", self.root)).decode(errors="replace").splitlines()
         except OSError as error:
@@ -110,6 +110,11 @@ class Phone:
         compatible = [row[1] for row in rows if row[0] == "compatible"]
         if compatible != [COMPATIBLE]:
             raise Refused(f"the phone says it is {compatible}, not {COMPATIBLE}")
+        return rows
+
+    def probe(self):
+        """The phone's serial (None if it does not say) and every partition a backup covers."""
+        rows = self.survey()
         serials = {row[1] for row in rows if row[0] == "serial"}
         if len(serials) > 1:
             raise Refused("the phone reports two serial numbers")
@@ -140,13 +145,13 @@ class Phone:
             raise Refused("the phone is not safe to copy: " + "; ".join(problems))
         return (serials.pop() if serials else None), sorted(found, key=lambda p: (p.name, p.node))
 
-    def _retry(self, what, attempt):
+    def retry(self, what, attempt):
         for tries_left in reversed(range(TRIES)):
             try:
                 return attempt()
             except OSError as error:
                 if not tries_left:
-                    raise Refused(f"reading {what} failed {TRIES} times: {error}") from None
+                    raise Refused(f"{what} failed {TRIES} times: {error}") from None
                 time.sleep(1)
 
     def read_chunk(self, partition, offset):
@@ -161,7 +166,7 @@ class Phone:
                 raise OSError(f"got {len(data)} bytes of {want}")
             return data
 
-        return self._retry(f"{partition.name} at {offset}", attempt)
+        return self.retry(f"reading {partition.name} at {offset}", attempt)
 
     def digest(self, partition):
         def attempt():
@@ -170,7 +175,7 @@ class Phone:
                 raise OSError("no checksum came back")
             return value
 
-        return self._retry(f"{partition.name}'s checksum", attempt)
+        return self.retry(f"reading {partition.name}'s checksum", attempt)
 
 
 def file_name(partition, partitions):

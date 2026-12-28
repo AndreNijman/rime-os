@@ -1,7 +1,7 @@
 # rime-mobile-provision
 
 Prepares a Pixel 7a (`lynx`) for Rime Mobile from the owner's computer. `backup` has run
-on a real 7a from the RAM rescue (2026-12-28, about 45 seconds over USB). `flash` has not: the tests use made-up images,
+on a real 7a from the RAM rescue (2026-12-28, about 45 seconds over USB). `flash` has not, by either route: the tests use made-up images,
 a made-up partition tree and a stand-in `fastboot`. `firmware` has run on one real factory
 image, CP4A.261205.008.B2 (2026-12-28).
 
@@ -13,14 +13,16 @@ nix run .#rime-mobile-provision -- verify ~/rime-7a/backup \
     [--phone root@ADDRESS [--identity KEY] [--known-hosts FILE]]
 nix run .#rime-mobile-provision -- flash IMAGES --stock ~/rime-7a/firmware/stock.json --backup ~/rime-7a/backup \
     --serial SERIAL --slot-b-bootloader VERSION --backup-is-current [--keep-userdata] [--reinstall] [--write]
+nix run .#rime-mobile-provision -- flash IMAGES --stock ~/rime-7a/firmware/stock.json --backup ~/rime-7a/backup \
+    --serial SERIAL --rescue root@ADDRESS [--identity KEY] [--known-hosts FILE] [--keep-userdata] [--write]
 ```
 
 `firmware` and `backup` only create new directories. They refuse one that exists or is inside a git work tree.
 
 ## What may be written
 
-`flash` is the only command that changes a phone, and `flasher.check_write` stands in front of every change. It lets
-through `fastboot flash` for these six partitions and `fastboot --set-active=b`, and nothing else:
+`flash` is the only command that changes a phone. `flasher.check_partition` stands in front of every partition write, by
+fastboot or over SSH, and lets through these six and nothing else. The only other change is `fastboot --set-active=b`.
 
 `boot_b`, `init_boot_b`, `vendor_boot_b`, `vendor_kernel_boot_b`, `dtbo_b`, `userdata`
 
@@ -28,7 +30,7 @@ There is no code for erasing, locking, unlocking, slot A, or the bootloader, rad
 for flashing a factory image.
 
 `flash` is a dry run unless `--write` is given, and `--write` asks for the phone's serial number first. Both run the same
-checks, and refuse when an answer is missing:
+checks, and refuse when an answer is missing. With fastboot:
 
 - The image set has exactly the six images its manifest names, with matching checksums, for `lynx` and slot b. Each image
   is hashed again just before it is sent.
@@ -44,6 +46,25 @@ checks, and refuse when an answer is missing:
 - Every image fits its partition. `boot` and `init_boot` fill theirs, because the bootloader wants their footer there.
 
 A failed write stops the run before the slot switch. The tool never restarts the phone.
+
+### From the rescue
+
+A slot that is never marked successful gets a few starts, then the bootloader falls back to slot a, and a start of
+stock Android makes the backup stale. `flash --rescue` avoids that: it writes from the RAM rescue (see Backup) over
+SSH. The phone answers what fastboot leaves to the owner, so `--backup-is-current`, `--slot-b-bootloader` and
+`--reinstall` are refused. The image set checks are the same, and:
+
+- `/proc/bootconfig` says that the phone started from slot b, is unlocked, and has `stock.json`'s bootloader version.
+- No image's rollback index is above the one in slot a's own images, read from the backup.
+- Each of the six partitions is found once by its GPT name, writable and not in use. All others are read-only.
+- The phone still matches the backup, as in `verify --phone`. If it doesn't, take a new backup from the same rescue.
+
+`userdata` is written first, so until a boot image is replaced a restart still leads back to the rescue. The phone checks
+the partition's name again before each 16 MiB piece. Each image is read back from storage and compared with its
+checksum. If a run stops, leave the phone on and run it again: the rescue runs from memory.
+
+The rescue can't give slot b new tries, because that writes `devinfo`. The tool ends with the commands for it: `reboot
+bootloader` on the phone, then `fastboot --set-active=b`.
 
 ## Backup
 

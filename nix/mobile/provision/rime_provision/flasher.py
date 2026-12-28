@@ -1,4 +1,4 @@
-"""Writes an image set to slot B. A dry run unless told otherwise."""
+"""Writes an image set to slot B with fastboot. A dry run unless told otherwise."""
 
 import re
 import subprocess
@@ -11,14 +11,19 @@ from .device import BOOT_PARTITIONS, CODENAME, FOOTER_REQUIRED, WRITABLE
 ACTIVATE = ("--set-active=b",)
 
 
+def check_partition(name):
+    """The one list in front of every partition write, by fastboot or over SSH."""
+    if name not in WRITABLE:
+        raise Refused(f"refusing to write {name!r}: it is not on the allowlist ({', '.join(sorted(WRITABLE))})")
+
+
 def check_write(argv):
     """The one gate in front of every state-changing fastboot command."""
     if tuple(argv) == ACTIVATE:
         return
     if len(argv) != 3 or argv[0] != "flash":
         raise Refused(f"refusing fastboot {' '.join(argv)}: only flash and {ACTIVATE[0]} are allowed")
-    if argv[1] not in WRITABLE:
-        raise Refused(f"refusing to write {argv[1]!r}: it is not on the allowlist ({', '.join(sorted(WRITABLE))})")
+    check_partition(argv[1])
     if not Path(argv[2]).is_absolute():
         raise Refused(f"refusing to write {argv[2]!r}: not an absolute path")
 
@@ -77,6 +82,33 @@ def _partition_size(variables, partition):
     return int(value, 16)
 
 
+def check_sizes(image_set, sizes):
+    for partition, image in image_set.items():
+        size = sizes[partition]
+        if image.size > size:
+            raise Refused(f"{image.path.name} is {image.size} bytes and {partition} is only {size}")
+        if partition.removesuffix("_b") in FOOTER_REQUIRED and image.size != size:
+            raise Refused(f"{image.path.name} is {image.size} bytes, not {size}: its AVB footer would be misplaced")
+
+
+def announce(serial, order, keep_userdata):
+    print(f"Pixel 7a {serial}: every check passed.")
+    print("Will write:", ", ".join(order))
+    if keep_userdata:
+        print("Keeps userdata.")
+    else:
+        print("ERASES userdata: stock Android on slot a will not start again without a factory reset.")
+
+
+def confirm(serial, ask):
+    try:
+        answer = ask(f"Type the phone's serial number ({serial}) to go ahead: ")
+    except EOFError:
+        answer = ""
+    if answer.strip() != serial:
+        raise Refused("not confirmed; nothing was written")
+
+
 def check_phone(variables, stock, image_set, serial, slot_b_bootloader, reinstall):
     """Everything about the phone that must hold before slot B may be written."""
 
@@ -112,12 +144,7 @@ def check_phone(variables, stock, image_set, serial, slot_b_bootloader, reinstal
             )
     else:
         raise Refused(f"the phone reports current slot {slot!r}")
-    for partition, image in image_set.items():
-        size = _partition_size(variables, partition)
-        if image.size > size:
-            raise Refused(f"{image.path.name} is {image.size} bytes and {partition} is only {size}")
-        if partition.removesuffix("_b") in FOOTER_REQUIRED and image.size != size:
-            raise Refused(f"{image.path.name} is {image.size} bytes, not {size}: its AVB footer would be misplaced")
+    check_sizes(image_set, {partition: _partition_size(variables, partition) for partition in image_set})
 
 
 def flash(images_dir, stock_file, backup_dir, serial, *, slot_b_bootloader=None, reinstall=False,
@@ -139,19 +166,9 @@ def flash(images_dir, stock_file, backup_dir, serial, *, slot_b_bootloader=None,
     check_phone(phone.variables(), stock, image_set, serial, slot_b_bootloader, reinstall)
 
     order = [*BOOT_PARTITIONS, *(() if keep_userdata else ("userdata",))]
-    print(f"Pixel 7a {serial}: every check passed.")
-    print("Will write:", ", ".join(order))
-    if keep_userdata:
-        print("Keeps userdata.")
-    else:
-        print("ERASES userdata: stock Android on slot a will not start again without a factory reset.")
+    announce(serial, order, keep_userdata)
     if write:
-        try:
-            answer = ask(f"Type the phone's serial number ({serial}) to go ahead: ")
-        except EOFError:
-            answer = ""
-        if answer.strip() != serial:
-            raise Refused("not confirmed; nothing was written")
+        confirm(serial, ask)
 
     begun = []
     try:
