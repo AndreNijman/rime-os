@@ -16,6 +16,14 @@ let
     done
   '';
   labwcDir = "${config.rime.desktop.shell.package.shellDir}/dots-extra/mobile/labwc";
+
+  # labwc runs this once it is up. What the user's units need of its environment goes to them first, then the target
+  # that says there is a screen. The stop is for a labwc that came back after a crash: what drew on the old one is over.
+  started = pkgs.writeShellScript "rime-phone-started" ''
+    systemctl --user stop rime-phone-session.target graphical-session.target
+    dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE QT_QPA_PLATFORM
+    systemctl --user start rime-phone-session.target
+  '';
 in
 {
   options.rime.mobile.session = {
@@ -84,7 +92,7 @@ in
         # Without a screen after all, labwc says so and is started again.
         ExecStartPre = "-+${waitForScreen}";
         # A login shell, for the environment every other login on Rime gets.
-        ExecStart = "${pkgs.runtimeShell} -lc ${lib.escapeShellArg "exec ${lib.getExe pkgs.labwc} -C ${labwcDir}"}";
+        ExecStart = "${pkgs.runtimeShell} -lc ${lib.escapeShellArg "exec ${lib.getExe pkgs.labwc} -C ${labwcDir} -s ${started}"}";
         WorkingDirectory = "~";
         User = cfg.uid;
         PAMName = "rime-phone";
@@ -101,6 +109,14 @@ in
         RestartSec = 1;
       };
     };
+    # graphical-session.target refuses to be started by name; a session's own target brings it up.
+    systemd.user.targets.rime-phone-session = {
+      description = "Rime's phone session is on the screen";
+      bindsTo = [ "graphical-session.target" ];
+      wants = [ "graphical-session-pre.target" ];
+      after = [ "graphical-session-pre.target" ];
+    };
+
     # Nobody types a password here, so only the account and session halves are used; the lock screen's is system-auth.
     security.pam.services.rime-phone.startSession = true;
 
@@ -118,6 +134,9 @@ in
       alsa.enable = lib.mkDefault true;
       pulse.enable = lib.mkDefault true;
       wireplumber.enable = lib.mkDefault true;
+      # As on the desktop (nix/modules/desktop.nix): the X11 bell starts Xwayland, and crashes PipeWire when labwc stops
+      # it again.
+      extraConfig.pipewire."90-rime-no-x11-bell"."context.properties"."module.x11.bell" = false;
     };
   };
 }

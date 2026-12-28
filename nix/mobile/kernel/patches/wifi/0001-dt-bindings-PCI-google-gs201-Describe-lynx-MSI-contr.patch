@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Chris Gray <chrisgray70@gmail.com>
+Date: Thu, 19 Nov 2026 14:02:54 -0600
+Subject: [PATCH] dt-bindings: PCI: google,gs201: Describe lynx MSI controller
+
+Lynx routes WLAN MSI through the controller interrupt. Keep the existing
+GS201 compatible as fallback.
+
+Assisted-by: OpenAI Codex
+Signed-off-by: Chris Gray <chrisgray70@gmail.com>
+(cherry picked from commit 9891d0fee68c15c277b2fac3765fe77601111db8)
+---
+ Documentation/devicetree/bindings/pci/google,gs201-pcie.yaml | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/pci/google,gs201-pcie.yaml b/Documentation/devicetree/bindings/pci/google,gs201-pcie.yaml
+index 2031a9e8a..461f3d200 100644
+--- a/Documentation/devicetree/bindings/pci/google,gs201-pcie.yaml
++++ b/Documentation/devicetree/bindings/pci/google,gs201-pcie.yaml
+@@ -59,6 +59,9 @@ properties:
+       - items:
+           - const: google,zumapro-pcie
+           - const: google,zuma-pcie
++      - items:
++          - const: google,gs201-lynx-pcie
++          - const: google,gs201-pcie
+ 
+   reg:
+     minItems: 3

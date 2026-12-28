@@ -9,6 +9,35 @@ shim + GRUB boot chain. An assertion in `nix/mobile/default.nix` refuses a confi
 
 **What it leaves open.** It names no kernel, module or firmware. The phone's boot image supplies them.
 
+## The starting apps
+
+`nix/mobile/apps.nix` lists them by job in `rime.mobile.apps`, with the services they call, the file types they open
+and the settings that make them fit, such as Kirigami's phone layout. `nix/mobile/look.nix` gives GTK and KDE apps the
+shell's default colours and fonts and takes away the close button. It does not follow the wallpaper. GTK's colours are
+links at `~/.config/gtk-4.0/gtk.css` and `gtk-3.0/gtk.css`, made at login where there is no such file yet.
+
+- **Firefox** has its address bar at the bottom, from Mobile Config for Firefox
+  (`nix/pkgs/mobile-config-firefox.nix`). Only the layout is used. Upstream's policies, which download an extension
+  and remove search engines, are not.
+- **Maps** is Pure Maps, with OSM Scout Server behind it (`nix/mobile/maps.nix`). It opens on an online map, with
+  search from Photon and car directions from OSRM's public server; none of them wants an account. For use without
+  internet, download a region in **Offline Maps** (Australia is 2.7 GB), then choose the Offline profile in Maps' menu:
+  the map, search and directions then all come from the phone. The server is a socket-activated user unit. It starts on
+  the first request and leaves after two minutes without one.
+- **Back**: the shell's side swipe reaches an app as Alt+Left unless the app is listed in
+  `/etc/xdg/rime-shell/mobile-back.d/*.json` (window's app id to key). `10-rime-apps.json` there comes from `backKey` in
+  `nix/mobile/apps.nix` and gives GNOME's apps Escape, which closes their dialogs as well as their pages. Files keeps
+  Alt+Left, because Escape does not go up a folder, so back does not close Files' own dialogs. Console keeps it
+  because programs in a terminal need Escape. Contacts and both map apps carry a small patch each for back
+  (`nix/pkgs/mobile-*`).
+- **File pickers** come from Phosh's portal. GTK's own needs 554 px and puts its Open button off the screen.
+- **Messages** (Chatty) links libolm for Matrix, which is unmaintained and has known side-channel flaws. SMS does not
+  use it. The phone's configuration permits that one package by name; the PC's does not.
+- **Passwords that apps save**, such as Mail's, go in the user's GNOME keyring. The PIN at the lock screen opens it
+  (`nix/mobile/login.nix`), and a new PIN set with `passwd` becomes the keyring's too.
+
+Waydroid is not installed.
+
 ## The contract with a boot image
 
 - The root filesystem is ext4 with the label `rime-root`.
@@ -27,6 +56,8 @@ session of class `user` and type `wayland`.
   anything else, and the PIN is the account's password. The configuration ships no account and no PIN.
 - It starts after `rime-display.service`, the unit that loads the phone's display driver, if the system has one.
 - An update does not restart it. The new shell starts at the next boot.
+- Once labwc is up, its environment goes to the user's services and `graphical-session.target` starts, again after a
+  crash of labwc.
 
 ## Updates
 
@@ -38,7 +69,8 @@ release, nor a PC a phone's.
 
 | Check | What it proves |
 | --- | --- |
-| `mobile-boot` | The system boots on an emulated Cortex-A76 (ARMv8.2, as the Tensor G2's cores are). `rimed` answers root and a user, the helper daemons, NetworkManager, sshd (keys only) and the firewall run, the phone's shell comes up locked and PAM takes the right PIN only, and no unit failed |
+| `mobile-apps` | Every app opens under labwc at 1080x2400, scale 2.5, and its window fits the 432x888 between the shell's bars and the 432x654 above the keyboard. Files open in the app meant for them. A window that is too wide must be refused. The run's `mobile-apps` artifact holds a picture of each |
+| `mobile-boot` | The system boots on an emulated Cortex-A76 (ARMv8.2, as the Tensor G2's cores are). `rimed` answers root and a user, the helper daemons, NetworkManager, sshd (keys only) and the firewall run, the phone's shell comes up locked and PAM takes the right PIN only, the PIN opens the keyring and a wrong one does not, the map server starts on a request and leaves when idle, text is in Rime's fonts, and no unit failed |
 | `mobile-closure` | No PC-only package is in the closure. `init` is the stage 2 script. Seven altered lists must each be refused |
 | `mobile-web-apps` | The web apps' launcher, menu entries and browser policy, and Chromium's Widevine module ([web-apps.md](web-apps.md)) |
 | `mobile-android` | Android is not started at boot, the firewall opens for it only while it runs, and Rime's changes to Waydroid work ([android-apps.md](android-apps.md)) |
@@ -47,6 +79,7 @@ release, nor a PC a phone's.
 | `mobile-power-rescue` | The script for the first firmware sleeps refuses what it should, and always leaves a way back |
 | `mobile-power-sleep` | With the screen off, logind puts the phone to sleep and back to sleep after each wake. A call holds it awake |
 | `mobile-power-tool` | `rime-power` gets its figures right and never sleeps without an alarm |
+| `mobile-start-guards` | the Pixel 7a's Trusty and Wi-Fi starts keep their order, and a start that hung stays off the next time |
 | `mobile-whatsapp` | The WhatsApp app's launcher, browser policy and phone layout ([whatsapp.md](whatsapp.md)) |
 | `rimed-cargo-test` | `rimed`'s own tests, compiled for and run on ARM |
 
@@ -58,6 +91,9 @@ nix build path:.#checks.aarch64-linux.mobile-boot -L
 
 An x86 machine with a binfmt handler for `qemu-aarch64` cannot build them: `rimed`'s build runs its tests under
 bubblewrap, and user-mode QEMU refuses the new namespace.
+
+`mobile-apps` opens first screens only, with software rendering and no modem, camera, sound or network. It says nothing
+about speed, touch or the pages further in.
 
 `mobile-boot` uses nixpkgs' stock kernel and NixOS's initrd, so it says nothing about a phone's hardware, and starting
 through the stage 2 script is the boot image's to test. `mobile-closure` checks that `init` is that script.
