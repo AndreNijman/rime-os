@@ -41,6 +41,22 @@ pkgs.testers.runNixOSTest {
         machine.succeed("modprobe -c | grep -x 'blacklist pcie_gs201_cp'")
         machine.succeed("grep -R 'interface-name:rmnet' /etc/NetworkManager/")
 
+    with subtest("a stop reaches the programs in the container"):
+        # The real container script, with a stand-in for Google's programs.
+        machine.succeed(
+            "mkdir -p /run/idle/root/{vendor,system/etc,apex/com.android.runtime} /run/idle/profiles",
+            "printf 'IMAGE=/run/idle/root\nSTATE=/run/idle/state\nprofile_start() { sleep 1000 & }\n' > /run/idle/profiles/idle.conf",
+        )
+        chroot = machine.succeed("systemctl cat rime-modem | sed -n 's/^ExecStop=\\(.*omamobile-vendor-chroot\\) .*/\\1/p'").strip()
+        machine.succeed(
+            "systemd-run --unit=idle -p KillMode=mixed -p TimeoutStopSec=40 -p RemainAfterExit=yes"
+            f" -E OMAMOBILE_VENDOR_PROFILES=/run/idle/profiles {chroot} idle start"
+        )
+        machine.wait_until_succeeds("journalctl -u idle | grep 'omamobile-vendor.idle.: running'", timeout=60)
+        machine.succeed("systemctl stop idle")
+        journal = machine.succeed("journalctl -u idle")
+        assert "omamobile-vendor[idle]: stopping" in journal and "SIGKILL" not in journal, journal
+
     with subtest("sitd registers and the phone's apps see a modem"):
         machine.succeed(
             "systemctl start simulated-modem",

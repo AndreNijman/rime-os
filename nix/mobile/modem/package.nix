@@ -46,11 +46,13 @@ runCommand "rime-modem" {
     --replace-fail 'LINK_CONFIG=/usr/lib/omamobile-modem/link.conf' "LINK_CONFIG=$lib/link.conf" \
     --replace-fail 'INHIBITOR=omamobile-modem' 'INHIBITOR=rime-modem' \
     --replace-fail 'omamobile-modem-inhibit' 'rime-modem-inhibit'
+  # `unshare` keeps SIGTERM to itself unless told to pass it on. Then every stop waits for systemd's timeout.
   substituteInPlace omamobile-vendor-chroot \
     --replace-fail ':-/usr/lib/omamobile-vendor}' ":-$lib}" \
     --replace-fail 'IMAGE=$LIB/$PROFILE/root' 'IMAGE=/var/lib/rime/$PROFILE/root' \
     --replace-fail 'STATE=/var/lib/omamobile-vendor/$PROFILE' 'STATE=/var/lib/rime/$PROFILE/state' \
-    --replace-fail '$(PATH=/usr/bin:/bin:/usr/sbin:/sbin command -v chroot || true)' '${chroot}'
+    --replace-fail '$(PATH=/usr/bin:/bin:/usr/sbin:/sbin command -v chroot || true)' '${chroot}' \
+    --replace-fail '--fork --kill-child' '--fork --forward-signals --kill-child'
   substituteInPlace profiles/modem.conf \
     --replace-fail 'STATE=/var/lib/omamobile-vendor/modem' 'STATE=/var/lib/rime/modem/state' \
     --replace-fail ':-/etc/omamobile/modem-nv.sha256' ':-/var/lib/rime/modem/nv.sha256' \
