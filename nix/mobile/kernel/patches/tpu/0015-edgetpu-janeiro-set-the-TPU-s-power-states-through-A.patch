@@ -1,0 +1,338 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robert Z <robertzas@gmail.com>
+Date: Thu, 3 Dec 2026 09:14:40 -0700
+Subject: [PATCH] edgetpu: janeiro: set the TPU's power states through ACPM
+
+Google's mobile driver sets the TPU's power state, its DVFS policy and
+reads its rate through the vendor kernel's global ACPM API
+(exynos_acpm_set_rate() and friends, with the TPU's DVFS domain as the
+id). Until now those were the inline fallbacks that do nothing, so the
+TPU could not be powered.
+
+This kernel's ACPM protocol driver hands out a handle per consumer and
+takes a channel with every request. Implement the vendor calls on top of
+it in edgetpu-acpm.c: the handle comes from the TPU node's
+samsung,acpm-ipc phandle, taken before the common probe (which asks for
+the initial power state), and the requests go on DVFS channel 0, as
+clk-acpm's do. The firmware's power-state values are rates in kHz to
+ACPM, so they are passed on, in Hz.
+
+The thermal policy uses the new DVFS policy request: a ceiling that ACPM
+applies to every TPU level, the TPU firmware's own requests included. A
+cooling state can change while the TPU is off, when nothing may be sent
+to its domain, so it is kept and sent while the TPU is on, again after
+each power-up's first rate request.
+
+Tested on cheetah: with the TPU's power state at 1066 MHz deeplab v3
+runs in 8.0 ms per inference (27.3 ms at the firmware's lowest level),
+and a cooling state of 6 (226 MHz) brings it to 26.8 ms.
+
+Signed-off-by: Robert Z <robertzas@gmail.com>
+---
+ drivers/edgetpu/Kbuild                    |   2 +-
+ drivers/edgetpu/Kconfig                   |   1 +
+ drivers/edgetpu/edgetpu-acpm.c            | 123 ++++++++++++++++++++++
+ drivers/edgetpu/include/linux/acpm_dvfs.h |  34 ++----
+ drivers/edgetpu/janeiro-platform.c        |  13 +++
+ drivers/edgetpu/mobile-pm.c               |   1 +
+ drivers/edgetpu/mobile-pm.h               |  27 -----
+ 7 files changed, 147 insertions(+), 54 deletions(-)
+ create mode 100644 drivers/edgetpu/edgetpu-acpm.c
+
+diff --git a/drivers/edgetpu/Kbuild b/drivers/edgetpu/Kbuild
+index 2d51213e1..30317c98e 100644
+--- a/drivers/edgetpu/Kbuild
++++ b/drivers/edgetpu/Kbuild
+@@ -17,7 +17,7 @@ edgetpu-objs	:= edgetpu-mailbox.o edgetpu-telemetry.o edgetpu-mapping.o edgetpu-
+ mobile-objs	:= edgetpu-kci.o
+ 
+ 
+-janeiro-y	:= janeiro-device.o janeiro-device-group.o janeiro-fs.o janeiro-core.o janeiro-platform.o janeiro-firmware.o janeiro-thermal.o janeiro-pm.o janeiro-usage-stats.o janeiro-iommu.o janeiro-wakelock.o janeiro-external.o $(mobile-objs) $(edgetpu-objs) edgetpu-vendor-stubs.o
++janeiro-y	:= janeiro-device.o janeiro-device-group.o janeiro-fs.o janeiro-core.o janeiro-platform.o janeiro-firmware.o janeiro-thermal.o janeiro-pm.o janeiro-usage-stats.o janeiro-iommu.o janeiro-wakelock.o janeiro-external.o $(mobile-objs) $(edgetpu-objs) edgetpu-vendor-stubs.o edgetpu-acpm.o
+ 
+ CFLAGS_janeiro-fs.o := -DCONFIG_JANEIRO=1
+ CFLAGS_janeiro-core.o := -DCONFIG_JANEIRO=1
+diff --git a/drivers/edgetpu/Kconfig b/drivers/edgetpu/Kconfig
+index d8f43c3b5..c90f54a0a 100644
+--- a/drivers/edgetpu/Kconfig
++++ b/drivers/edgetpu/Kconfig
+@@ -17,6 +17,7 @@ config JANEIRO
+ 	depends on SAMSUNG_IOMMU
+ 	depends on GOOGLE_GSA || !GOOGLE_GSA
+ 	depends on PM
++	depends on EXYNOS_ACPM_PROTOCOL
+ 	help
+ 	  This driver supports the Janeiro device.  Say Y if you want to
+ 	  include this driver in the kernel.
+diff --git a/drivers/edgetpu/edgetpu-acpm.c b/drivers/edgetpu/edgetpu-acpm.c
+new file mode 100644
+index 000000000..7b31e17c7
+--- /dev/null
++++ b/drivers/edgetpu/edgetpu-acpm.c
+@@ -0,0 +1,123 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * ACPM power-state shim for the mobile Edge TPU drivers.
++ *
++ * Google's mobile driver asks a global vendor API (exynos_acpm_set_rate() and
++ * friends, with the TPU's ACPM domain as the id) for TPU power states. The
++ * upstream ACPM protocol is per-handle and takes (handle, channel, clk_id,
++ * rate); the TPU is DVFS domain 7 on the same channel as the other gs201
++ * domains (channel 0, as clk-acpm uses).
++ *
++ * The driver gets its handle from the standard "samsung,acpm-ipc" phandle.
++ */
++
++#include <linux/device.h>
++#include <linux/err.h>
++#include <linux/firmware/samsung/exynos-acpm-protocol.h>
++#include <linux/mutex.h>
++
++#include <linux/acpm_dvfs.h>
++
++/* DVFS requests, including the TPU's power-state values, ride channel 0. */
++#define EDGETPU_ACPM_DVFS_CHAN	0
++
++/* Vendor debug requests carry this bit (mobile-pm.h TPU_DEBUG_REQ). */
++#define EDGETPU_ACPM_DEBUG_REQ	BIT(31)
++/* TPU_OFF in config-pwr-state.h. */
++#define EDGETPU_ACPM_STATE_OFF	0
++
++static struct acpm_handle *edgetpu_acpm;
++
++/*
++ * The thermal policy is a ceiling ACPM applies to every TPU level, the TPU
++ * firmware's own requests included. The thermal framework may change it while
++ * the TPU is off, and no ACPM request may reach the domain then (its power
++ * domain may be off), so keep the ceiling here and send it while the TPU is
++ * on: at once, and again after each power-up's first rate request.
++ */
++static DEFINE_MUTEX(edgetpu_acpm_lock);
++static unsigned long edgetpu_acpm_state;
++static unsigned long edgetpu_acpm_policy;
++
++static int edgetpu_acpm_send_policy(unsigned int id)
++{
++	if (!edgetpu_acpm_policy || edgetpu_acpm_state == EDGETPU_ACPM_STATE_OFF)
++		return 0;
++	return edgetpu_acpm->ops->dvfs.set_policy(edgetpu_acpm,
++						  EDGETPU_ACPM_DVFS_CHAN, id,
++						  edgetpu_acpm_policy * 1000);
++}
++
++int edgetpu_acpm_init(struct device *dev)
++{
++	struct acpm_handle *handle;
++
++	if (edgetpu_acpm)
++		return 0;
++
++	handle = devm_acpm_get_by_phandle(dev);
++	if (IS_ERR(handle))
++		return PTR_ERR(handle);
++
++	if (!handle->ops || !handle->ops->dvfs.set_rate ||
++	    !handle->ops->dvfs.get_rate || !handle->ops->dvfs.set_policy)
++		return -ENODEV;
++
++	edgetpu_acpm = handle;
++	return 0;
++}
++
++int exynos_acpm_set_rate(unsigned int id, unsigned long rate)
++{
++	int ret;
++
++	if (!edgetpu_acpm)
++		return -ENODEV;
++
++	ret = edgetpu_acpm->ops->dvfs.set_rate(edgetpu_acpm,
++					       EDGETPU_ACPM_DVFS_CHAN, id,
++					       rate * 1000);
++	if (ret || (rate & EDGETPU_ACPM_DEBUG_REQ))
++		return ret;
++
++	mutex_lock(&edgetpu_acpm_lock);
++	edgetpu_acpm_state = rate;
++	ret = edgetpu_acpm_send_policy(id);
++	mutex_unlock(&edgetpu_acpm_lock);
++
++	return ret;
++}
++
++unsigned long exynos_acpm_get_rate(unsigned int id, unsigned long dbg_val)
++{
++	if (!edgetpu_acpm)
++		return 0;
++
++	/*
++	 * dbg_val selects the vendor's debug paths (TPU_DEBUG_REQ); the
++	 * upstream protocol has no such request, so report the domain's
++	 * current rate for both.
++	 */
++	return edgetpu_acpm->ops->dvfs.get_rate(edgetpu_acpm,
++						EDGETPU_ACPM_DVFS_CHAN, id) / 1000;
++}
++
++int exynos_acpm_set_init_freq(unsigned int id, unsigned long freq)
++{
++	return exynos_acpm_set_rate(id, freq);
++}
++
++int exynos_acpm_set_policy(unsigned int id, unsigned long policy)
++{
++	int ret;
++
++	if (!edgetpu_acpm)
++		return -ENODEV;
++
++	mutex_lock(&edgetpu_acpm_lock);
++	edgetpu_acpm_policy = policy;
++	ret = edgetpu_acpm_send_policy(id);
++	mutex_unlock(&edgetpu_acpm_lock);
++
++	return ret;
++}
+diff --git a/drivers/edgetpu/include/linux/acpm_dvfs.h b/drivers/edgetpu/include/linux/acpm_dvfs.h
+index 6872abed7..18299ce6c 100644
+--- a/drivers/edgetpu/include/linux/acpm_dvfs.h
++++ b/drivers/edgetpu/include/linux/acpm_dvfs.h
+@@ -1,40 +1,22 @@
+ /* SPDX-License-Identifier: GPL-2.0 */
+ /*
+- * Fallback header for systems without Exynos ACPM support.
++ * Mobile Edge TPU ACPM interface.
+  *
+- * Copyright (C) 2021 Google, Inc.
++ * Google's mobile driver uses a global vendor API for TPU power states. The
++ * implementation lives in edgetpu-acpm.c and maps it onto the upstream ACPM
++ * protocol (DVFS domain 7, channel 0).
+  */
+ 
+ #ifndef __ACPM_DVFS_H__
+ #define __ACPM_DVFS_H__
+ 
+-static inline int exynos_acpm_set_init_freq(unsigned int dfs_id, unsigned long freq)
+-{
+-	return 0;
+-}
++struct device;
+ 
+-static inline int exynos_acpm_set_policy(unsigned int id, unsigned long policy)
+-{
+-	return 0;
+-}
+-
+-#if IS_ENABLED(CONFIG_EDGETPU_TEST)
++int edgetpu_acpm_init(struct device *dev);
+ 
+ int exynos_acpm_set_rate(unsigned int id, unsigned long rate);
+ unsigned long exynos_acpm_get_rate(unsigned int id, unsigned long dbg_val);
+-
+-#else /* IS_ENABLED(CONFIG_EDGETPU_TEST) */
+-
+-static inline int exynos_acpm_set_rate(unsigned int id, unsigned long rate)
+-{
+-	return 0;
+-}
+-
+-static inline unsigned long exynos_acpm_get_rate(unsigned int id, unsigned long dbg_val)
+-{
+-	return 0;
+-}
+-
+-#endif /* IS_ENABLED(CONFIG_EDGETPU_TEST) */
++int exynos_acpm_set_init_freq(unsigned int id, unsigned long freq);
++int exynos_acpm_set_policy(unsigned int id, unsigned long policy);
+ 
+ #endif /* __ACPM_DVFS_H__ */
+diff --git a/drivers/edgetpu/janeiro-platform.c b/drivers/edgetpu/janeiro-platform.c
+index 9df828129..f0d39d9a4 100644
+--- a/drivers/edgetpu/janeiro-platform.c
++++ b/drivers/edgetpu/janeiro-platform.c
+@@ -5,6 +5,7 @@
+  * Copyright (C) 2020 Google, Inc.
+  */
+ 
++#include <linux/acpm_dvfs.h>
+ #include <linux/device.h>
+ #include <linux/io.h>
+ #include <linux/mod_devicetable.h>
+@@ -85,6 +86,7 @@ static int edgetpu_platform_probe(struct platform_device *pdev)
+ 	struct device *dev = &pdev->dev;
+ 	struct janeiro_platform_dev *jpdev;
+ 	struct edgetpu_mobile_platform_dev *etmdev;
++	int ret;
+ 
+ 	jpdev = devm_kzalloc(dev, sizeof(*jpdev), GFP_KERNEL);
+ 	if (!jpdev)
+@@ -92,6 +94,17 @@ static int edgetpu_platform_probe(struct platform_device *pdev)
+ 
+ 	etmdev = &jpdev->mobile_dev;
+ 	etmdev->after_probe = janeiro_platform_after_probe;
++
++	/*
++	 * The PM create below asks ACPM for the TPU's initial power state, so
++	 * the handle must exist before the common probe runs.
++	 */
++	ret = edgetpu_acpm_init(dev);
++	if (ret) {
++		dev_err(dev, "failed to get the ACPM handle: %d\n", ret);
++		return ret;
++	}
++
+ 	return edgetpu_mobile_platform_probe(pdev, etmdev);
+ }
+ 
+diff --git a/drivers/edgetpu/mobile-pm.c b/drivers/edgetpu/mobile-pm.c
+index 4f6f99456..6df060df6 100644
+--- a/drivers/edgetpu/mobile-pm.c
++++ b/drivers/edgetpu/mobile-pm.c
+@@ -5,6 +5,7 @@
+  * Copyright (C) 2021 Google, Inc.
+  */
+ 
++#include <linux/acpm_dvfs.h>
+ #include <linux/atomic.h>
+ #include <linux/delay.h>
+ #include <linux/gsa/gsa_tpu.h>
+diff --git a/drivers/edgetpu/mobile-pm.h b/drivers/edgetpu/mobile-pm.h
+index b0f8c3d81..89d9f81c9 100644
+--- a/drivers/edgetpu/mobile-pm.h
++++ b/drivers/edgetpu/mobile-pm.h
+@@ -11,35 +11,8 @@
+ #include "edgetpu-internal.h"
+ #include "edgetpu-kci.h"
+ 
+-/* Can't build out of tree with acpm_dvfs unless kernel supports ACPM */
+-#if IS_ENABLED(CONFIG_ACPM_DVFS) || IS_ENABLED(CONFIG_EDGETPU_TEST)
+-
+ #include <linux/acpm_dvfs.h>
+ 
+-#else
+-
+-static unsigned long exynos_acpm_rate;
+-static inline int exynos_acpm_set_rate(unsigned int id, unsigned long rate)
+-{
+-	exynos_acpm_rate = rate;
+-	return 0;
+-}
+-static inline int exynos_acpm_set_init_freq(unsigned int dfs_id,
+-					    unsigned long freq)
+-{
+-	return 0;
+-}
+-static inline unsigned long exynos_acpm_get_rate(unsigned int id,
+-						 unsigned long dbg_val)
+-{
+-	return exynos_acpm_rate;
+-}
+-static inline int exynos_acpm_set_policy(unsigned int id, unsigned long policy)
+-{
+-	return 0;
+-}
+-#endif /* IS_ENABLED(CONFIG_ACPM_DVFS) || IS_ENABLED(CONFIG_EDGETPU_TEST) */
+-
+ /*
+  * Request codes from firmware
+  * Values must match with firmware code base

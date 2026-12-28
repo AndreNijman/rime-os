@@ -27,7 +27,8 @@ in mobile.forSystem { nixosSystem = …; kernel = …; sourceRevision = self.rev
 
 `packages.aarch64-linux.rime-mobile-images-lynx` is that call for Rime's phone system and phone kernel. It needs an ARM
 machine. `nix-mobile.yml` builds it on main and when started by hand, and keeps it for 14 days as the artifact
-`rime-mobile-images-lynx`, with `rootfs.img` compressed. The artifact is there before the emulated boot has passed, so take one from a green run, then run `zstd -d --rm rootfs.img.zst` before checking or flashing.
+`rime-mobile-images-lynx`, with `rootfs.img` compressed. The artifact is there before the emulated boot has passed, so
+take one from a green run. Run `zstd -d --rm rootfs.img.zst` before checking or flashing.
 
 `forSystem` gives the system that kernel's modules. `mkImageSet` takes a kernel image, a device tree and a root image
 directly. An x86 machine builds a set without an ARM emulator, except for the NixOS system itself.
@@ -84,10 +85,17 @@ phone goes back to slot A. `rime-slot-success.service` runs once the system is u
 the `devinfo` partition, which stops the count. A system that never gets that far still falls back.
 
 **The write is off.** The service refuses every `devinfo` version until that version is in `CONFIRMED` in
-`rime_slot_success.py`, so today it fails on the phone and says why. A 7a with the December 2026 bootloader has version
-3.19. Its retry count and its successful and unbootable flags, read on 2026-12-28, agree with what `fastboot getvar`
-said in the same state. What is missing is a comparison with the bytes after stock Android has set the bit. Until then
-`fastboot --set-active=b` gives three more starts.
+`rime_slot_success.py`, so today it fails on the phone and says why. `fastboot --set-active=b` gives three more starts.
+What is known, for a 7a with the December 2026 bootloader (`devinfo` version 3.19):
+
+- Its slot bytes agreed with `fastboot getvar` before and after stock Android marked slot A on 2026-12-28: flags `00`
+  became `0a`, and `successful` went from no to yes.
+- Google's boot control service (`gs-common`, `bootctrl/aidl/BootControl.cpp`) marks a slot from version 3.3 on by
+  setting that one bit in the first 128 bytes and writing them back. It updates no checksum.
+- Between the same two readings `0x6d`, `0x6f`, `0x70`, `0x1020` and `0x1021` changed too. That service changes none of
+  them. The bootloader ran several times in between, but what they mean is not known.
+
+The first write on a phone is a test of its own, with fastboot within reach. It has not been done.
 
 ## What has been verified
 
@@ -105,6 +113,9 @@ said in the same state. What is missing is a comparison with the bytes after sto
 - `checks.mobile-first-start`: the owner tool on a built set, then its files in an x86 virtual machine with an emulated
   USB cable: the account, ssh by key, the PIN on the serial port, a login
   on that port with no computer there, and a second start.
+- By hand, 2026-12-28, not in CI: a set with an owner started in the emulator on a 1080x2400 framebuffer described in
+  the device tree, as the phone's bootloader leaves one, with no GPU and no computer on the USB port. The account, the
+  PIN and the phone shell's lock screen worked. The session's first three tries came before udev had set up the screen.
 - By hand, 2026-12-28, not in CI: OmaMobile's four Pixel 7 Pro boot, init_boot, vendor_boot and vendor_kernel_boot
   images came back byte for byte from their own parts with this recipe's commands. A set with OmaMobile's published 7a
   kernel and a plain NixOS root image booted to the login prompt in the emulator, with the Nix database loaded and the

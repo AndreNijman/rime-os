@@ -21,8 +21,8 @@ import stat
 import struct
 import sys
 
-# Versions in which writing the bit has been compared with what stock Android writes on a 7a. None yet: the 7a's
-# December 2026 bootloader has 3.19, whose slot bytes have only been read. Until one is here nothing is written.
+# Versions in which this write has been tried on a phone. None yet: a 7a with the December 2026 bootloader has 3.19, and
+# docs/mobile/images.md says what is known of it. Until a version is here nothing is written.
 CONFIRMED = frozenset()
 
 BOOTCONFIG = "/proc/bootconfig"
