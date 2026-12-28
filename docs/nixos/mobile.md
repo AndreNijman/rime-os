@@ -27,8 +27,9 @@ release, nor a PC a phone's.
 
 | Check | What it proves |
 | --- | --- |
-| `mobile-boot` | The system boots on an emulated Cortex-A76 (ARMv8.2, as the Tensor G2's cores are). `rimed` answers root and a user, the helper daemons, NetworkManager, sshd (keys only) and the firewall run, and no unit failed |
+| `mobile-boot` | The system boots on an emulated Cortex-A76 (ARMv8.2, as the Tensor G2's cores are). `rimed` answers root and a user, the helper daemons, `rime-buds`, NetworkManager, sshd (keys only) and the firewall run, and no unit failed |
 | `mobile-closure` | No PC-only package is in the closure. `init` is the stage 2 script. Seven altered lists must each be refused |
+| `mobile-earbuds` | PipeWire has the LDAC, AAC and SBC plugins, and a copy without LDAC is refused. WirePlumber opens the music and the call profile together and switches to the call one for a recording. `rime-buds` and `mpris-proxy` start with the session ([earbuds.md](earbuds.md)) |
 | `rimed-cargo-test` | `rimed`'s own tests, compiled for and run on ARM |
 
 `.github/workflows/nix-mobile.yml` runs them on hosted ARM runners. By hand they need an ARM machine:

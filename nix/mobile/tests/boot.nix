@@ -68,6 +68,9 @@ pkgs.testers.runNixOSTest {
         machine.wait_for_unit("rime-secretd.service", timeout=slow)
         machine.wait_for_unit("rime-remoted.service", "alice", timeout=slow)
 
+    with subtest("the earbud service answers from inside its sandbox, with no Bluetooth"):
+        machine.wait_until_succeeds("su - alice -c 'XDG_RUNTIME_DIR=/run/user/1000 rime-buds status --json' | grep '\"daemon\":true'", timeout=slow)
+
     with subtest("network, ssh and firewall are Rime's"):
         machine.wait_for_unit("NetworkManager.service", timeout=slow)
         machine.wait_for_unit("sshd.service", timeout=slow)

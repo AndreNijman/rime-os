@@ -9,6 +9,8 @@
 { config, lib, ... }:
 
 {
+  imports = [ ./earbuds ];
+
   nixpkgs.hostPlatform = "aarch64-linux";
 
   # No hostName: host.toml names the machine at activation, as on every Rime system. This names the toplevel.
@@ -19,6 +21,7 @@
     security.enable = true;
     # A TPM2 unlock needs a TPM.
     luksTpm.enable = false;
+    earbuds.enable = true;
   };
 
   # The phone's own bootloader starts an Android boot image; NixOS installs no loader of its own.
