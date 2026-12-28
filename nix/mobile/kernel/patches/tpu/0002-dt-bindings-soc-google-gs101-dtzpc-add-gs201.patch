@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robert Z <robertzas@gmail.com>
+Date: Thu, 3 Dec 2026 09:11:59 -0700
+Subject: [PATCH] dt-bindings: soc: google: gs101-dtzpc: add gs201
+
+gs201's BLK_TPU has a D_TZPC like gs101's, whose secure configuration
+is saved and restored through EL3 around a power cycle of its domain.
+Add "google,gs201-dtzpc" with the gs101 fallback.
+
+Its bus clock comes from CMU_TPU, which the ACPM firmware programs and
+which no Linux clock driver describes, so a gs201 D_TZPC has no clocks
+property. The power-domain driver reads only its address.
+
+Signed-off-by: Robert Z <robertzas@gmail.com>
+---
+ .../soc/google/google,gs101-dtzpc.yaml        | 20 +++++++++++++++++--
+ 1 file changed, 18 insertions(+), 2 deletions(-)
+
+diff --git a/Documentation/devicetree/bindings/soc/google/google,gs101-dtzpc.yaml b/Documentation/devicetree/bindings/soc/google/google,gs101-dtzpc.yaml
+index a8c61ce06..2061be2e7 100644
+--- a/Documentation/devicetree/bindings/soc/google/google,gs101-dtzpc.yaml
++++ b/Documentation/devicetree/bindings/soc/google/google,gs101-dtzpc.yaml
+@@ -16,7 +16,11 @@ maintainers:
+ 
+ properties:
+   compatible:
+-    const: google,gs101-dtzpc
++    oneOf:
++      - const: google,gs101-dtzpc
++      - items:
++          - const: google,gs201-dtzpc
++          - const: google,gs101-dtzpc
+ 
+   clocks:
+     maxItems: 1
+@@ -26,9 +30,21 @@ properties:
+ 
+ required:
+   - compatible
+-  - clocks
+   - reg
+ 
++allOf:
++  # gs201's BLK_TPU D_TZPC is clocked from CMU_TPU, which ACPM programs and
++  # no Linux clock driver describes.
++  - if:
++      not:
++        properties:
++          compatible:
++            contains:
++              const: google,gs201-dtzpc
++    then:
++      required:
++        - clocks
++
+ additionalProperties: false
+ 
+ examples:

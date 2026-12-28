@@ -2,14 +2,19 @@
 #
 # The areas of Rime that do not depend on the machine: the base system, rimed and its daemons, and the security
 # policy. Everything built for a PC stays off: Rime's x86 kernel and its NVIDIA, MSI and controller modules, gaming,
-# the anti-cheat entry, and the shim + GRUB boot chain. The desktop is off too; it is a mouse-and-keyboard session.
+# the anti-cheat entry, and the shim + GRUB boot chain. The desktop is off too; the phone's session is session.nix.
 #
 # This file names no kernel, no kernel module and no firmware. A phone's boot image chooses those, so the same
 # system also boots in a VM on nixpkgs' stock kernel (nix/mobile/tests/boot.nix).
 { config, lib, ... }:
 
 {
-  imports = [ ./clock ./power ./watch ];
+  imports = [
+    ./clock
+    ./power
+    ./session.nix
+    ./watch
+  ];
 
   nixpkgs.hostPlatform = "aarch64-linux";
 

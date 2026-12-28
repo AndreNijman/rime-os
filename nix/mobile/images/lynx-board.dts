@@ -1,0 +1,16 @@
+// The Pixel 7a's entry in dtbo.img. Its bootloader picks the entry whose board_id and board_rev match the board
+// (ro.boot.cdt_hwid 0x00030506 00010000 on a retail 7a) and applies it to the base device tree. The stock overlay
+// names labels a mainline tree does not have, so this one matches the board and changes nothing.
+/dts-v1/;
+/plugin/;
+
+/ {
+	board_id = <0x30506>;
+	board_rev = <0x10000>;
+
+	fragment@0 {
+		target-path = "/";
+		__overlay__ {
+		};
+	};
+};

@@ -194,6 +194,31 @@ connection error: it names the socket it tried and tells you to run
 `systemctl --user enable --now rime-remoted`, which is what `rime remote
 enable` does for you.
 
+## A phone that runs Rime
+
+`rime-computers-link` is the phone's side of Rime Remote for a phone that runs
+Rime itself. The Rime Computers app (rime-shell, `src/apps/computers`) starts it
+and speaks to it over its standard input and output; it opens no socket and no
+other program can use it. To this machine it is a phone like any other: the same
+pairing, the same origin `claude-remote-control`, and the same limits below.
+
+It is paired by pasting the line `rime remote pair --text` prints. It lists agents and starts
+them, answers approvals, and has the terminal and the touchpad.
+
+Its keys are kept differently, and that matters. The Android app's keys can only
+be used through the phone's security hardware, after a fingerprint or PIN.
+Linux cannot reach that hardware on these phones, so here a **passcode** of at
+least eight characters seals them (Argon2id, then XChaCha20-Poly1305). A copy of
+the file can be tried against guesses, so a longer passcode is worth having.
+The app forgets the keys five minutes after it leaves the screen, after a
+quarter of an hour without a touch, and when the phone's screen lock says it is
+locked. A forgotten passcode cannot be recovered: revoke the phone here and pair
+it again.
+
+Not in it yet: scanning the QR code, notifications while the app is closed, and
+the features that follow the phone itself (its calls, messages, photos, media,
+clipboard and battery).
+
 ## What a paired device may ask, and the one thing it may not
 
 `rime-remoted` forwards and does not filter. Its `control()` refuses exactly
