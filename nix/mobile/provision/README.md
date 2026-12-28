@@ -104,20 +104,27 @@ A backup holds the phone's IMEI. It is readable only by its owner, and must neve
 
 | Path | Content |
 | --- | --- |
-| `kernel/` | Firmware laid out like linux-firmware: always-on processor, haptics, Wi-Fi, TPU. Meant for `/lib/firmware/updates` on the phone, which the kernel searches after Rime's own firmware |
+| `kernel/` | Firmware laid out like linux-firmware: always-on processor, haptics, Wi-Fi, TPU, camera settings. Meant for `/lib/firmware/updates` on the phone, which the kernel searches after Rime's own firmware |
 | `sensors/registry/` | The sensor registry the always-on processor's sensors need |
 | `tpu/` | The Android programs that drive the TPU, about 80 MB, laid out as the root they run in. Meant for `/var/lib/rime/tpu` |
 | `stock.json` | Build, bootloader and radio versions, and stock's rollback indexes, for `flash --stock` |
 | `SHA256SUMS` | Every file above |
 
 These files are Google's. They stay on the owner's computer and phone, and never enter the Nix store or a Rime cache.
-The file list follows OmaMobile's extractor (MIT). Modem and GNSS programs, fingerprint and camera files are not
+The file list follows OmaMobile's extractor (MIT). Modem and GNSS programs and fingerprint files are not
 extracted yet, and nothing copies the result to the phone yet.
 
 The TPU's files are taken only when its firmware, runtime and compiler are a set that Rime has checked, listed by hash in
 `rime_provision/tpu.py`. For any other build the command says that it left them out, and writes the rest. The libraries
 come from the files' own link tables, and one that is missing stops the command. `tpu/` holds Google's files only: whatever
 installs it adds the links that Android has in `/system/bin` and `/system/lib64` to its linker and C library.
+
+The cameras' settings, `kernel/rime/camera/`, are made and not copied. Google's camera software builds the sensors' and
+the receiver's register lists with its own code, so OmaMobile's extractor (MIT, pinned and patched in `default.nix`) runs that code in
+an ARM emulator and writes the lists down. It knows five modes of the main sensor and two of
+the other one, by their exact timing. If a build's camera
+software gives anything else, the command says that it left the files out and why, and writes the rest. The files have
+been made from the December 2026 image, without the main camera's 4:3 mode; no camera has used them yet.
 
 ## Image set
 
