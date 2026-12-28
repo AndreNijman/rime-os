@@ -19,11 +19,11 @@
     "rime-shell": {
       "flake": false,
       "locked": {
-        "lastModified": 1798465032,
-        "narHash": "sha256-/Mfe61cuSIF/QZ2y/lgJwvBaT5jPWlgiqRr9ltUkx+w=",
+        "lastModified": 1798470082,
+        "narHash": "sha256-QJGUa04qnfRpyAN1c3DOFtzfHP5L2blEgMdC1l+oTzc=",
         "owner": "AndreNijman",
         "repo": "rime-shell",
-        "rev": "1e7b20fda5e92b7c1fd65e1674cdb1b29561cef3",
+        "rev": "f4de96b20e24b202a4516cc1aa3ebda12a70c7c3",
         "type": "github"
       },
       "original": {
