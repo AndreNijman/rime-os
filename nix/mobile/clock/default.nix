@@ -13,6 +13,8 @@ in
 
     systemd.user.sockets.rime-clock = {
       description = "Rime Clock";
+      # Not for the greeter's or root's user manager, which systemd gives no CAP_WAKE_ALARM.
+      unitConfig.ConditionUser = "!@system";
       wantedBy = [ "sockets.target" ];
       socketConfig = {
         ListenStream = "%t/rime-clock.sock";
@@ -25,6 +27,7 @@ in
       wantedBy = [ "default.target" ];
       requires = [ "rime-clock.socket" ];
       after = [ "rime-clock.socket" ];
+      unitConfig.ConditionUser = "!@system";
       startLimitIntervalSec = 0;
       serviceConfig = {
         ExecStart = "${lib.getExe package} daemon";
