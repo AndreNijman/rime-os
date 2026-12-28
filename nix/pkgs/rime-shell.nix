@@ -8,6 +8,7 @@
 #   $out/bin/rime-shell                           quickshell -c <shellDir> with the module and tools on its paths
 #   $out/bin/rime-settings                        Rime Settings, the app (settings.qml; docs/nixos/desktops.md §5, D9),
 #                                                 or the Shell's Nexus inside a Rime session
+#   $out/bin/rime-shell-mobile                    the phone's shell (shell-mobile.qml), or a call to the running one
 #   $out/share/applications/org.rimeos.Settings.desktop, share/icons/hicolor/scalable/apps/org.rimeos.Settings.svg
 #   $out/share/polkit-1/actions/org.rimeos.rime.system.policy   pkexec rime install|remove <desktop> from the app
 #
@@ -81,6 +82,8 @@
   wlr-randr,
   wtype,
   xdg-utils,
+  # Only a Hyprland session uses these, and grimblast brings Hyprland itself. The phone passes [ ].
+  hyprlandTools ? [ grimblast hyprlock hyprpicker hyprshade hyprsunset ],
 }:
 
 # Replaces Containerfile.core's `revision [0-9a-f]{7,}` gate: the gate existed for upstream 916a0dd (Quickshell
@@ -108,12 +111,7 @@ let
     gnugrep
     gnused
     grim
-    grimblast
     hypridle
-    hyprlock
-    hyprpicker
-    hyprshade
-    hyprsunset
     imagemagick
     jq
     kanshi
@@ -133,7 +131,7 @@ let
     wlr-randr
     wtype
     xdg-utils
-  ];
+  ] ++ hyprlandTools;
 
   # Image formats beyond qtbase's (webp/tiff wallpapers). quickshell's own wrapper already carries qtsvg/qtwayland.
   qtPluginPath = "${qt6.qtimageformats}/${qt6.qtbase.qtPluginPrefix}";
@@ -255,6 +253,14 @@ stdenv.mkDerivation (finalAttrs: {
       --prefix QT_PLUGIN_PATH : ${qtPluginPath} \
       --prefix PATH : ${lib.makeBinPath runtimeDeps}
 
+    # The phone's shell: the same tree through another entry point (nix/mobile/session.nix).
+    chmod 0755 $out/share/rime-shell/bin/rime-shell-mobile
+    makeWrapper $out/share/rime-shell/bin/rime-shell-mobile $out/bin/rime-shell-mobile \
+      --prefix QML_IMPORT_PATH : $out/${qmlPrefix} \
+      --prefix QML2_IMPORT_PATH : $out/${qmlPrefix} \
+      --prefix QT_PLUGIN_PATH : ${qtPluginPath} \
+      --prefix PATH : ${lib.makeBinPath runtimeDeps}
+
     makeWrapper ${lib.getExe quickshell} $out/bin/rime-shell \
       --prefix QML_IMPORT_PATH : $out/${qmlPrefix} \
       --prefix QML2_IMPORT_PATH : $out/${qmlPrefix} \
@@ -282,12 +288,17 @@ stdenv.mkDerivation (finalAttrs: {
     test -x ${quickshell}/bin/qs # hypridle's lock_cmd calls `qs`
 
     # hypridle runs its commands through /bin/sh by path: each shell script it names must be executable here.
-    scripts=$(grep -oE '${shellDir}/[^ ]+\.sh' $out/share/rime-shell/src/config/hypridle.conf | sort -u)
-    test -n "$scripts"
-    for s in $scripts; do
-      f=$out/share/rime-shell/''${s#${shellDir}/}
-      test -x "$f" || { echo "hypridle.conf runs $s, which is not executable in the package"; exit 1; }
+    for conf in src/config/hypridle.conf dots-extra/mobile/hypridle.conf; do
+      scripts=$(grep -oE '${shellDir}/[^ ]+\.sh' $out/share/rime-shell/$conf | sort -u)
+      test -n "$scripts"
+      for s in $scripts; do
+        f=$out/share/rime-shell/''${s#${shellDir}/}
+        test -x "$f" || { echo "$conf runs $s, which is not executable in the package"; exit 1; }
+      done
     done
+    # The phone's lock command names the wrapper as the system profile shows it.
+    grep -F 'lock_cmd = ${systemPrefix}/bin/rime-shell-mobile ipc call lockscreen lock' \
+      $out/share/rime-shell/dots-extra/mobile/hypridle.conf
 
     # The shell's polkit action, held to the same rules Containerfile.base holds it to: well-formed, declares the
     # action AgentPolicyService.qml asks pkcheck about, and never grants an inactive or remote session.
