@@ -50,7 +50,31 @@ and lost a second or more at each try. The touchscreen and the buttons may come 
 appear.
 
 **Fewer services at the start.** `nix/mobile/start/unneeded.nix` leaves out what only a PC needs: the lid watcher, the
-NVIDIA check and a second look at a file that was checked when the system was built.
+NVIDIA check, a second look at a file that was checked when the system was built, and NFS network drives.
+
+## The result on the phone
+
+The same Pixel 7a on 2026-12-29, the second start of a version with these changes. Seconds after the kernel started:
+
+| At | Before | What |
+| --- | --- | --- |
+| 2.55 | 3.63 | systemd |
+| 4.13 | 6.25 | `sysinit.target` |
+| 4.56 | 6.83 | the phone's session |
+| 5.86 | 8.30 | the shell's process |
+
+Almost nothing begins between 2.8 and 3.6 s. To see what a start does, `touch /var/lib/rime/trace-start`, restart, and read
+`/run/rime-start-trace.txt`: who used the processors in each tenth of a second, and what systemd was doing.
+
+## Opening an app
+
+**The first opening is made like the second.** An app took 0.1 to 1.0 s longer to open while its files were still in
+storage. `nix/mobile/start/preload` reads the starting apps' files once, 25 s after a start, when nothing else wants the
+processor or the storage, and not at all when memory is short.
+
+**A short boost, switched off for now.** With the processors at full speed Computers opened in 0.89 s instead of 1.21, and
+Calendar in 0.78 s instead of 1.20. `config/sysprofiles/pixel-7a.toml` can raise the lowest clock for the length of a UI
+boost (`docs/rimed-dbus.md`). It stays off until its energy has been measured on the phone.
 
 ## Before the kernel
 
