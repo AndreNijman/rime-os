@@ -4,6 +4,23 @@
 let
   cfg = config.rime.phone.sleep;
   rime-power = import ./package.nix { inherit pkgs; };
+  rime-sleep-guard = pkgs.writeShellApplication {
+    name = "rime-sleep-guard";
+    runtimeInputs = [ pkgs.coreutils pkgs.gnugrep pkgs.pulseaudio pkgs.systemd ];
+    text = builtins.readFile ./sleep-guard.sh;
+  };
+  guard = "${lib.getExe rime-sleep-guard}";
+
+  # `sleep` and not `idle`: the shell's idle daemon obeys `idle` too, and would leave the screen on. logind takes no
+  # inhibitor while a sleep is under way, so it is asked again until it does.
+  hold = why: {
+    startLimitIntervalSec = 0;
+    serviceConfig = {
+      ExecStart = "${pkgs.systemd}/bin/systemd-inhibit --what=sleep --who=rime --why=${lib.escapeShellArg why} ${pkgs.coreutils}/bin/sleep infinity";
+      Restart = "on-failure";
+      RestartSec = 1;
+    };
+  };
 
   # Frames from TCP port 5228, where Google's push service sends what wakes a web app: IPv4 without options, and
   # IPv6. The offset is into the Ethernet frame; a dash is any byte.
@@ -86,6 +103,76 @@ in
           RestartSec = 1;
         };
       };
+
+      # Off by hand (`rime-power sleep off`), or because a sleep went wrong.
+      systemd.services.rime-sleep-check = {
+        description = "See whether the phone came back from its last sleep";
+        wantedBy = [ "multi-user.target" ];
+        before = [ "rime-sleep-off.service" ];
+        unitConfig.RequiresMountsFor = "/var/lib/rime";
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = "${guard} boot";
+        };
+      };
+      systemd.services.rime-sleep-off = lib.recursiveUpdate (hold "automatic sleep is off") {
+        description = "Automatic sleep is off";
+        wantedBy = [ "multi-user.target" ];
+        unitConfig = {
+          RequiresMountsFor = "/var/lib/rime";
+          ConditionPathExists = [ "|/var/lib/rime/sleep/off" "|/run/rime-sleep/off" ];
+        };
+      };
+      systemd.services.rime-sleep-mark = {
+        description = "Notice a phone that doesn't come back from sleep";
+        wantedBy = [ "sleep.target" ];
+        before = [ "sleep.target" ];
+        unitConfig.StopWhenUnneeded = true;
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = "${guard} before";
+          ExecStop = "${guard} after";
+        };
+      };
+
+      # Nothing watches the battery's temperature during sleep, and sleep would cut the USB link to a computer.
+      systemd.services.rime-awake-on-charger = lib.recursiveUpdate (hold "the phone is charging") {
+        description = "Keep the phone awake while it charges";
+        serviceConfig.ExecCondition = "${guard} charging";
+      };
+      # Only a step from one state to the other counts: the charger's driver can send several events a second.
+      services.udev.extraRules = ''
+        SUBSYSTEM=="power_supply", ENV{POWER_SUPPLY_TYPE}!="Battery", IMPORT{db}="RIME_POWER_WAS"
+        SUBSYSTEM=="power_supply", ENV{POWER_SUPPLY_ONLINE}=="1", ENV{POWER_SUPPLY_TYPE}!="Battery", ENV{RIME_POWER_WAS}!="1", RUN+="${pkgs.systemd}/bin/systemctl --no-block restart rime-awake-on-charger.service"
+        SUBSYSTEM=="power_supply", ENV{POWER_SUPPLY_ONLINE}=="0", ENV{POWER_SUPPLY_TYPE}!="Battery", ENV{RIME_POWER_WAS}!="0", RUN+="${pkgs.systemd}/bin/systemctl --no-block restart rime-awake-on-charger.service"
+        SUBSYSTEM=="power_supply", ENV{POWER_SUPPLY_ONLINE}=="?*", ENV{POWER_SUPPLY_TYPE}!="Battery", ENV{RIME_POWER_WAS}="$env{POWER_SUPPLY_ONLINE}"
+      '';
+
+      # Lets a program of the person whose session it is hold sleep off.
+      security.polkit.enable = true;
+      systemd.user.services.rime-awake-for-sound = {
+        description = "Keep the phone awake while sound plays or is recorded";
+        wantedBy = [ "pipewire-pulse.service" ];
+        after = [ "pipewire-pulse.service" ];
+        partOf = [ "pipewire-pulse.service" ];
+        serviceConfig = {
+          ExecStart = "${guard} sound";
+          Restart = "always";
+          RestartSec = 5;
+        };
+      };
+      systemd.user.services.rime-sound-playing = lib.recursiveUpdate (hold "sound is playing or being recorded") {
+        description = "Sound is playing or being recorded";
+        partOf = [ "rime-awake-for-sound.service" ];
+      };
+
+      # While something holds sleep off, logind tries again every `delay` seconds and writes two lines each time.
+      systemd.services.systemd-logind.serviceConfig.LogFilterPatterns = [
+        "~^System idle. Will suspend now"
+        "~^Refusing suspend operation, sleep is inhibited"
+      ];
     })
 
     (lib.mkIf cfg.wakeForPush {

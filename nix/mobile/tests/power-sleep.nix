@@ -22,8 +22,11 @@ pkgs.testers.runNixOSTest {
     };
     systemd.services.systemd-suspend.serviceConfig.ExecStart = [
       ""
-      "${pkgs.runtimeShell} -c 'echo slept >> /run/sleeps'"
+      "${pkgs.runtimeShell} -c 'echo slept >> /run/sleeps; [ -e /run/refuse ] || wc -l < /run/sleeps > /run/stats/success'"
     ];
+    # The kernel's count of sleeps, which the stand-in above doesn't move.
+    systemd.tmpfiles.rules = [ "d /run/stats" "f /run/stats/success - - - - 0" "f /run/stats/last_failed_dev - - - - i2c-1" ];
+    systemd.services.rime-sleep-mark.serviceConfig.BindReadOnlyPaths = "/run/stats:/sys/power/suspend_stats";
     # The phone shell's session, as logind sees it.
     systemd.services.phone-session = {
       wantedBy = [ "multi-user.target" ];
@@ -64,10 +67,10 @@ pkgs.testers.runNixOSTest {
         # A sleep that had already begun may still finish. Emulated, that takes around ten seconds.
         time.sleep(15)
 
-    def holds(why):
+    def holds(why, what="idle"):
         machine.wait_until_succeeds(
             "busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ListInhibitors"
-            f" | grep '\"idle\" .* \"{why}\" \"block\"'"
+            f" | grep '\"{what}\" .* \"{why}\" \"block\"'"
         )
 
     def goes_back_to_sleep():
@@ -95,7 +98,7 @@ pkgs.testers.runNixOSTest {
         goes_back_to_sleep()
 
     with subtest("a call holds it awake"):
-        machine.succeed("systemd-run --unit=call systemd-inhibit --what=idle --who=call --why=call /run/current-system/sw/bin/sleep infinity")
+        machine.succeed("systemd-run --unit=call -p Restart=on-failure -p RestartSec=1 -p StartLimitIntervalSec=0 systemd-inhibit --what=idle --who=call --why=call /run/current-system/sw/bin/sleep infinity")
         holds("call")
         settle()
         stays_awake(25)
@@ -106,6 +109,50 @@ pkgs.testers.runNixOSTest {
         screen("on")
         settle()
         stays_awake(25)
+
+    with subtest("a program of the user's holds it awake without holding the screen on"):
+        screen("off")
+        goes_back_to_sleep()
+        machine.succeed(
+            "systemd-run --machine=alice@ --user --unit=music -p Restart=on-failure -p RestartSec=1 -p StartLimitIntervalSec=0 systemd-inhibit --what=sleep --who=music --why=music"
+            " /run/current-system/sw/bin/sleep infinity"
+        )
+        holds("music", "sleep")
+        settle()
+        stays_awake(25)
+        machine.succeed("systemctl --machine=alice@ --user stop music")
+        goes_back_to_sleep()
+
+    with subtest("on the charger: awake, and asleep again off it"):
+        machine.succeed("modprobe test_power")
+        holds("the phone is charging", "sleep")
+        settle()
+        stays_awake(25)
+        machine.succeed("cd /sys/module/test_power/parameters; echo off > ac_online; echo off > usb_online")
+        goes_back_to_sleep()
+
+    with subtest("switched off and on by hand"):
+        assert machine.succeed("rime-power sleep").strip() == "on"
+        assert "by hand" in machine.succeed("rime-power sleep off")
+        holds("automatic sleep is off", "sleep")
+        settle()
+        stays_awake(25)
+        assert machine.succeed("rime-power sleep on").strip() == "on"
+        goes_back_to_sleep()
+
+    with subtest("sleeps that keep failing switch it off"):
+        machine.succeed("touch /run/refuse")
+        holds("automatic sleep is off", "sleep")
+        settle()
+        assert "5 sleeps in a row failed" in machine.succeed("rime-power sleep")
+        stays_awake(25)
+        machine.succeed("rm /run/refuse")
+        assert machine.succeed("rime-power sleep on").strip() == "on"
+        goes_back_to_sleep()
+
+    with subtest("the log isn't filled with refusals"):
+        logind = machine.succeed("journalctl -b -u systemd-logind --no-pager")
+        assert "Refusing suspend" not in logind and "Will suspend now" not in logind, logind
 
     with subtest("the shell is gone while the screen is off: awake"):
         screen("off")
@@ -127,5 +174,14 @@ pkgs.testers.runNixOSTest {
         out = machine.succeed("journalctl -b -u rime-wake-for-push.service --no-pager")
         print(out)
         assert "Usage" not in out, out
+
+    with subtest("a phone that died asleep starts with automatic sleep off"):
+        machine.succeed("echo 60 > /var/lib/rime/sleep/asleep; sync")
+        machine.crash()
+        machine.start()
+        machine.wait_for_unit("multi-user.target")
+        assert "had to be restarted" in machine.succeed("rime-power sleep")
+        holds("automatic sleep is off", "sleep")
+        machine.fail("test -e /var/lib/rime/sleep/asleep")
   '';
 }
