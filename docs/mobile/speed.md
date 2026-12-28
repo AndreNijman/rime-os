@@ -21,9 +21,10 @@ A Pixel 7a on 2026-12-28, the version with Wi-Fi, restarted from Rime. Seconds a
 
 ## What Rime does about it
 
-**The ramdisk asks about partitions without starting programs.** The phone has over a hundred, and the guard asks about each
-several times. A program per question cost about a second. `nix/tests/mobile-stage1.py` holds the guard to the same rules
-as before.
+**The ramdisk asks about partitions without starting programs.** The phone has 55 and the guard asks about each several
+times. With a program per question that was most of the ramdisk's 1.4 s. In an emulated phone with as many partitions the
+ramdisk now takes 7.9 s instead of 15.8 s, 3 s of both being a wait only the emulator has. `nix/tests/mobile-stage1.py`
+holds the guard to the same rules as before.
 
 **The shell is compiled when its package is built.** Quickshell opens a shell through its own `qs:` addresses, and Qt keeps
 no compiled copy of those, so 250 files were translated from source at every start. `nix/pkgs/rime-qml-cache` compiles them
