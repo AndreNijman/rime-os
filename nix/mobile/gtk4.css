@@ -76,3 +76,7 @@ datechooser button.current-week, datechooser .current-week { border-radius: 999p
 /* Calculator: room for "f(x)" beside its arrow. Its history and number are one sheet, square at the foot */
 .math-buttons grid > menubutton > button.text-button:not(.flat) { padding-left: 4px; padding-right: 4px; }
 .display-container { border-radius: 32px 32px 0 0; }
+
+/* Files and the file picker put a blurred shadow behind every icon, drawn again in every frame: 14 on a phone's screen.
+   It held scrolling at 70 frames a second on a Pixel 7a. */
+.view .nautilus-image, filechooser gridview > child filethumbnail image { filter: none; }
