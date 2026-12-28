@@ -142,6 +142,13 @@ said, *_ = install(Android(None, new=False), running=True)
 assert said == ["Android refused the file, so nothing was installed."], said
 said, *_ = install(Android(0, new=False), running=True)
 assert said[0].startswith("No new app appeared."), said
+# A tap on an app while Android is off: its own window is the first to open, not Waydroid's.
+starts = []
+with mock.patch.object(tools.helpers.ipc, "DBusSessionService", side_effect=dbus.DBusException()), \
+        mock.patch.object(tools.actions.session_manager, "start", lambda args, ready, background: starts.append(background)):
+    app_manager.launch(types.SimpleNamespace(PACKAGE="org.example.app"))
+    app_manager.showFullUI(types.SimpleNamespace())
+assert starts == [True, False], starts
 print("an APK installs whether Android is off, asleep or awake, and a refusal is reported")
 
 # An app opened from Rime shows none of Android's own bars.

@@ -38,10 +38,15 @@ Android's windows had asked Rime for a picture of an impossible size, and a comp
 another app comes to the front, Waydroid copies the picture of the app behind it, through a pointer it has just freed.
 `hwcomposer.rime.so` (`nix/mobile/android/hwc`) leaves that copy out: Rime keeps the last picture of every window anyway.
 
-Should Android lose its screen for another reason, the next tap on an app finds out. If no window comes within 3 seconds
-and Android's drawing programs are newer than the rest of it, `rime-android-rest` starts Android again and opens the app.
-It doesn't do that while an app is at work in the background, because that would end a trip being recorded. It says so
-instead. A second time within 5 minutes, it only stops Android.
+Should Android lose its screen for another reason, `rime-android-rest` starts Android again and opens the app that was in
+front. It finds out when that app's window goes, or 3 seconds after a tap that brought no window, by whether Android's
+drawing programs are newer than the rest of it. The app's opening card is up meanwhile. If you have gone on to something
+else, nothing opens. While an app is at work in the background Android isn't started again, because that would end a trip
+being recorded; it says so instead. A second time within 5 minutes, it only stops Android.
+
+The first app you open also starts Android, and its opening card stays up until its window is there, for 45 seconds at most.
+Android starts in the background for that. Otherwise Waydroid shows Android's whole screen as a window called "Waydroid",
+which the shell would take for the app.
 
 ## Installing apps
 
@@ -115,8 +120,10 @@ Measured on a Pixel 7a on 29 December 2026, with full-screen apps drawn by the G
 - Android freezes 6 seconds after its last app closes, 17 seconds after going home, and never under an open app. It is awake
   again in 162 ms.
 
-There is no battery figure yet. `rime-android-pm`, `hwcomposer.rime.so` and the new start after a lost screen have not run on
-a phone.
+- With `hwcomposer.rime.so`, 40 app openings in a row came to the front, and Android's drawing programs ran on.
+
+There is no battery figure yet. Starting Android behind the app's own card, and bringing the app back after a lost screen,
+have not run on a phone.
 
 - `checks.aarch64-linux.mobile-android`: nothing starts it at boot, D-Bus can, the unit's own firewall commands open
   and close the link on Rime's real policy, Rime's changes to Waydroid work, and Android is paused and woken when it

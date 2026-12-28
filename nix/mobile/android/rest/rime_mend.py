@@ -2,7 +2,7 @@
 
 Two programs in Android draw: the composer, which is the compositor's client, and surfaceflinger. Android starts both again
 when they die, but system_server and the apps keep their connection to the old ones, and from then on no app gets a window.
-Only a new start of Android helps. Nothing here runs until a tapped app stays without a window.
+Only a new start of Android helps. Nothing here runs until a tapped app stays without a window, or the app in front loses its.
 Standard library only."""
 import glob
 import os
@@ -42,10 +42,12 @@ def lost(folder, proc="/proc"):
 
 
 def run(command):
+    """What it printed."""
     try:
-        subprocess.run(command, stdin=subprocess.DEVNULL, timeout=60, check=False)
+        return subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True, timeout=60, check=False).stdout
     except subprocess.TimeoutExpired:
         print("no answer after a minute:", *command, file=sys.stderr, flush=True)
+        return ""
 
 
 def as_user(uid, *command, wait=True):
@@ -53,13 +55,13 @@ def as_user(uid, *command, wait=True):
     user, folder = pwd.getpwuid(uid), f"/run/user/{uid}"
     sockets = [path for path in glob.glob(folder + "/wayland-*") if not path.endswith(".lock")]
     if not sockets:
-        return
+        return ""
     env = {"PATH": "/run/wrappers/bin:/run/current-system/sw/bin", "HOME": user.pw_dir, "USER": user.pw_name,
            "LANG": "C.UTF-8", "XDG_RUNTIME_DIR": folder, "DBUS_SESSION_BUS_ADDRESS": f"unix:path={folder}/bus",
            "WAYLAND_DISPLAY": os.path.basename(max(sockets, key=os.path.getmtime))}
-    run(["systemd-run", "--quiet", "--collect", *(["--wait"] if wait else []), f"--uid={uid}",
+    return run(["systemd-run", "--quiet", "--collect", *(["--wait", "--pipe"] if wait else []), f"--uid={uid}",
                     f"--gid={user.pw_gid}", *(f"--setenv={key}={value}" for key, value in env.items()),
-                    shutil.which(command[0]) or command[0], *command[1:]])
+                    shutil.which(command[0]) or shutil.which(command[0], path=env["PATH"]) or command[0], *command[1:]])
 
 
 def tell(text):
@@ -68,7 +70,7 @@ def tell(text):
 
 
 def mend(app, working):
-    """app: the desktop id that was tapped. working: apps with something under way, such as a trip, that this would end."""
+    """app: the desktop id that was tapped, or was in front. working: apps with something under way, such as a trip, that this would end."""
     if working:
         tell("Android can't show its apps until it starts again, but one is still at work: " + ", ".join(working))
         return
@@ -80,11 +82,13 @@ def mend(app, working):
         pass
     print("Android lost its screen and starts again", file=sys.stderr, flush=True)
     uid = int(sys.argv[1])
+    # The shell keeps the app's opening card up, or puts it back, unless the person has gone on to something else. Then
+    # nothing opens. A shell that doesn't know the question opens the late window itself, if it is still waited for.
+    wanted = not again and "." in app and "false" not in as_user(uid, "rime-shell-mobile", "ipc", "call", "mobile", "waitFor", app)
     # The session first: it is what a new start would find and take for a running Android.
     as_user(uid, "waydroid", "session", "stop")
     run(["waydroid", "container", "stop"])
     if again:
         tell("Android stopped twice in a few minutes. It starts again when an Android app is opened.")
-    elif "." in app:
-        # Rime opens the late window itself when the person is still waiting for it.
+    elif wanted:
         as_user(uid, "waydroid", "app", "launch", app.split(".", 1)[1], wait=False)
