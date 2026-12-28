@@ -12,13 +12,21 @@ shim + GRUB boot chain. An assertion in `nix/mobile/default.nix` refuses a confi
 ## The starting apps
 
 `nix/mobile/apps.nix` lists them by job in `rime.mobile.apps`, with the services they call, the file types they open
-and the settings that make them fit: dark colours, no close button, Kirigami's phone layout.
+and the settings that make them fit, such as Kirigami's phone layout. `nix/mobile/look.nix` gives GTK and KDE apps the
+shell's default colours and fonts and takes away the close button. It does not follow the wallpaper. GTK's colours are
+links at `~/.config/gtk-4.0/gtk.css` and `gtk-3.0/gtk.css`, made at login where there is no such file yet.
 
 - **Firefox** has its address bar at the bottom, from Mobile Config for Firefox
   (`nix/pkgs/mobile-config-firefox.nix`). Only the layout is used. Upstream's policies, which download an extension
   and remove search engines, are not.
-- **Maps** is GNOME Maps, which needs a network. CoMaps works offline, but its Linux version is a desktop program: its
-  welcome window needs 531 px of the phone's 432, and its map downloads are a list with rows about 10 px high.
+- **Maps** is Pure Maps, with OSM Scout Server behind it (`nix/mobile/maps.nix`). It opens on an online map, with
+  search from Photon and car directions from OSRM's public server; none of them wants an account. For use without
+  internet, download a region in **Offline Maps** (Australia is 2.7 GB), then choose the Offline profile in Maps' menu:
+  the map, search and directions then all come from the phone. The server is a socket-activated user unit. It starts on
+  the first request and leaves after two minutes without one.
+- **Back**: the shell's side swipe reaches an app as Alt+Left, which GNOME's and KDE's page stacks already answer.
+  Contacts' editor and both map apps did not, and carry a small patch each (`nix/pkgs/mobile-*`). A GNOME app's
+  dialogs, such as Clocks' Add World Clock, still ignore it: that needs a change in libadwaita.
 - **File pickers** come from Phosh's portal. GTK's own needs 554 px and puts its Open button off the screen.
 - **Messages** (Chatty) links libolm for Matrix, which is unmaintained and has known side-channel flaws. SMS does not
   use it. The phone's configuration permits that one package by name; the PC's does not.
@@ -45,7 +53,7 @@ release, nor a PC a phone's.
 | Check | What it proves |
 | --- | --- |
 | `mobile-apps` | Every app opens under labwc at 1080x2400, scale 2.5, and its window fits the 432x888 between the shell's bars and the 432x654 above the keyboard. Files open in the app meant for them. A window that is too wide must be refused. The run's `mobile-apps` artifact holds a picture of each |
-| `mobile-boot` | The system boots on an emulated Cortex-A76 (ARMv8.2, as the Tensor G2's cores are). `rimed` answers root and a user, the helper daemons, NetworkManager, sshd (keys only) and the firewall run, and no unit failed |
+| `mobile-boot` | The system boots on an emulated Cortex-A76 (ARMv8.2, as the Tensor G2's cores are). `rimed` answers root and a user, the helper daemons, NetworkManager, sshd (keys only) and the firewall run, the map server starts on a request and leaves when idle, text is in Rime's fonts, and no unit failed |
 | `mobile-closure` | No PC-only package is in the closure. `init` is the stage 2 script. Seven altered lists must each be refused |
 | `rimed-cargo-test` | `rimed`'s own tests, compiled for and run on ARM |
 

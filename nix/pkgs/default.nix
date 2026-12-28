@@ -55,4 +55,7 @@
   mobile-config-firefox = callPackage ./mobile-config-firefox.nix { };
   # GNOME Contacts, with the phone's back swipe leaving its editor.
   mobile-contacts = callPackage ./mobile-contacts { };
+  # The phone's maps without internet: the app, and the server that draws, searches and routes from downloaded maps.
+  mobile-pure-maps = callPackage ./mobile-pure-maps { };
+  mobile-osmscout-server = callPackage ./mobile-osmscout-server { };
 }

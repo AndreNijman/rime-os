@@ -1,0 +1,46 @@
+--- a/qml/platform.qtcontrols/ApplicationWindowPL.qml
++++ b/qml/platform.qtcontrols/ApplicationWindowPL.qml
+@@ -49,6 +49,13 @@
+         anchors.fill: parent
+     }
+ 
++    // The phone's back swipe reaches apps as this key.
++    Shortcut {
++        sequence: "Alt+Left"
++        enabled: pageStack.depth > 1
++        onActivated: pages.pop()
++    }
++
+     Settings {
+         property alias x: appWindow.x
+         property alias y: appWindow.y
+--- a/qml/platform.qtcontrols/PageMenuItemPL.qml
++++ b/qml/platform.qtcontrols/PageMenuItemPL.qml
+@@ -20,5 +20,6 @@
+ import QtQuick.Controls 2.2
+ 
+ ToolButton {
++    font.capitalization: Font.MixedCase
+     property string iconName // added for compatibility
+ }
+--- a/qml/platform.qtcontrols/PageMenuPL.qml
++++ b/qml/platform.qtcontrols/PageMenuPL.qml
+@@ -20,14 +20,15 @@
+ import QtQuick.Controls 2.2
+ 
+ ToolBar {
+-    contentHeight: visible ? footerBar.implicitHeight : 0
++    contentHeight: visible ? footerBar.height : 0
+     visible: !(parent.empty) && footerBar.children.length > 0
+ 
+     default property alias _content: footerBar.data
+ 
+-    Row {
++    // A phone is too narrow for some pages' buttons in one row.
++    Flow {
+         id: footerBar
+-        anchors.horizontalCenter: parent.horizontalCenter
++        width: parent.width
+         spacing: styler.themePaddingMedium
+     }
+ }

@@ -76,6 +76,18 @@ pkgs.testers.runNixOSTest {
         machine.wait_for_unit("rime-firewall.service", timeout=slow)
         machine.succeed("nft list table inet rime | grep 'policy drop'")
 
+    with subtest("the map server waits for a request, and goes on its own"):
+        user = "systemctl --user --machine=alice@ "
+        machine.wait_for_unit("osmscout-server.socket", "alice", timeout=slow)
+        machine.fail(user + "is-active osmscout-server.service")
+        machine.succeed("curl -sf --max-time 300 http://127.0.0.1:8553/v1/activate")
+        machine.succeed(user + "is-active osmscout-server.service")
+        # Longer than its first look around (12 s), when it leaves if systemd does not call its socket enabled.
+        machine.sleep(30)
+        machine.succeed(user + "is-active osmscout-server.service")
+        machine.wait_until_fails(user + "is-active osmscout-server.service", timeout=slow)
+        machine.succeed(user + "is-active osmscout-server.socket")
+
     with subtest("text is in Rime's fonts"):
         for family, font in {"sans-serif": "Noto Sans", "monospace": "JetBrains Mono", "emoji": "Noto Color Emoji"}.items():
             assert machine.succeed(f"fc-match -f '%{{family[0]}}' {family}") == font, family

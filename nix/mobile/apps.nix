@@ -35,7 +35,6 @@ in
       camera = app pkgs.snapshot "org.gnome.Snapshot";
       photos = app pkgs.kdePackages.koko "org.kde.koko";
       clock = app pkgs.gnome-clocks "org.gnome.clocks";
-      maps = app pkgs.gnome-maps "org.gnome.Maps";
       calendar = app pkgs.gnome-calendar "org.gnome.Calendar";
       contacts = app pkgs.rime.mobile-contacts "org.gnome.Contacts";
       mail = app pkgs.geary "org.gnome.Geary";
