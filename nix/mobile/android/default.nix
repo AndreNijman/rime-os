@@ -6,7 +6,19 @@ let
   firewall = "/run/current-system/sw/libexec/rime-firewall";
 in
 {
-  options.rime.android.enable = lib.mkEnableOption "Android apps, under Waydroid";
+  options.rime.android = {
+    enable = lib.mkEnableOption "Android apps, under Waydroid";
+
+    messages = lib.mkOption {
+      type = lib.types.listOf (lib.types.strMatching "[A-Za-z0-9_.]+");
+      default = [ "com.whatsapp" ];
+      description = ''
+        Android apps whose messages and calls have to arrive while nobody uses Android, by package name. With one of them
+        installed, Android starts with the phone, and wakes from its pause when Google's push service sends something.
+        That holds for every Android app's messages then. With none of them installed, it costs nothing.
+      '';
+    };
+  };
 
   config = lib.mkIf cfg.enable {
     virtualisation.waydroid = {
@@ -44,12 +56,22 @@ in
       path = [ config.virtualisation.waydroid.package pkgs.libnotify ];
       environment.PYTHONDONTWRITEBYTECODE = "1";
       serviceConfig = {
-        ExecStart = "${pkgs.python3}/bin/python3 ${./rest}/rime_android_rest.py ${toString config.rime.mobile.session.uid}";
+        ExecStart = "${pkgs.python3}/bin/python3 ${./rest}/rime_android_rest.py ${toString config.rime.mobile.session.uid} ${toString cfg.messages}";
         Restart = "on-failure";
         RestartSec = 5;
         RestartSteps = 5;
         RestartMaxDelaySec = 300;
       };
+    };
+
+    # Waydroid writes the launcher entry when the app is installed and deletes it with the app.
+    systemd.user.services.rime-android-messages = lib.mkIf (cfg.messages != [ ]) {
+      description = "Android, waiting for messages";
+      partOf = [ "graphical-session.target" ];
+      after = [ "graphical-session.target" ];
+      wantedBy = [ "graphical-session.target" ];
+      unitConfig.ConditionPathExists = map (app: "|%h/.local/share/applications/waydroid.${app}.desktop") cfg.messages;
+      serviceConfig.ExecStart = "${lib.getExe config.virtualisation.waydroid.package} session start";
     };
 
     # Installs, lists and removes apps for Rime's own screens and for "rime install". Nothing of it runs until it is asked.

@@ -8,7 +8,7 @@ to an account that stays registered on another phone, as one of WhatsApp's four 
 | Route | Decision |
 | --- | --- |
 | WhatsApp Web in Chromium | Used. It is WhatsApp's own client, so nothing imitates one. Calls need Chromium: WebKitGTK is commonly built without WebRTC, and the page offers calls with the window closed to Chromium browsers only |
-| The Android app under Waydroid | Not used. WhatsApp can refuse a device that fails Google's integrity check, and the known ways round that falsify the device's identity. It also keeps an Android system running |
+| The Android app under Waydroid | To be tried first, linked as a second phone ("Link as companion device"). Several people with phones that Google has not certified report that WhatsApp refused the link, and Rime does nothing to pass for a certified one. Its messages arrive while Android is paused ([android-apps.md](android-apps.md#messages-while-it-is-paused)). If WhatsApp refuses it, the web client is the way |
 | A native client on whatsmeow or Baileys | Not used. WhatsApp's help pages say linking to an unofficial client breaks its terms and can get the account banned |
 
 Rime changes how the page is laid out and nothing else. It sends Chromium's real user agent, switches on none of
