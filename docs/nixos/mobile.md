@@ -43,6 +43,10 @@ release, nor a PC a phone's.
 | `mobile-closure` | No PC-only package is in the closure. `init` is the stage 2 script. Seven altered lists must each be refused |
 | `mobile-image-boot` | The phone's own kernel, ramdisk and root image start Rime in the emulator (docs/mobile/images.md) |
 | `mobile-charging` | The charger's driver is told to stay on, and the USB data lines are connected again after a replug |
+| `mobile-web-apps` | The web apps' launcher, menu entries and browser policy, and Chromium's Widevine module ([web-apps.md](web-apps.md)) |
+| `mobile-android` | Android is not started at boot, the firewall opens for it only while it runs, and Rime's changes to Waydroid work ([android-apps.md](android-apps.md)) |
+| `mobile-graphics` | the phone's OpenGL and Vulkan drivers accept the 7a's GPU, simulated ([android-apps.md](android-apps.md#speed)) |
+| `mobile-roblox` | The Roblox launcher takes only an app Roblox signed, keeps one version, and the client refuses what Rime left out ([roblox.md](roblox.md)) |
 | `mobile-power-rescue` | The script for the first firmware sleeps refuses what it should, and always leaves a way back |
 | `mobile-power-sleep` | With the screen off, logind puts the phone to sleep and back to sleep after each wake. A call holds it awake |
 | `mobile-power-tool` | `rime-power` gets its figures right and never sleeps without an alarm |

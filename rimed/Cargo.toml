@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["rimed-core", "rimed", "rime", "rime-agent-core", "rime-agentd", "rime-aid", "rime-secret-core", "rime-secretd", "rime-backup-core", "rime-perm-core", "rime-remote-core", "rime-remoted", "rime-paths"]
+members = ["rimed-core", "rimed", "rime", "rime-agent-core", "rime-agentd", "rime-aid", "rime-secret-core", "rime-secretd", "rime-backup-core", "rime-perm-core", "rime-remote-core", "rime-remoted", "rime-paths", "rime-computers"]
 
 [workspace.package]
 version = "0.1.0"
@@ -25,3 +25,10 @@ clap = { version = "4", features = ["derive"] }
 opt-level = 2
 lto = "thin"
 strip = true
+
+# Argon2 is built to be slow, and unoptimised it is slow enough to dominate the
+# rime-computers suite: 19 s of tests, against 3 s with these two.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
