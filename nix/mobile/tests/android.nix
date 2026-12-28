@@ -9,7 +9,7 @@ let
   unit = phone.systemd.units."waydroid-container.service".unit;
   rest = phone.systemd.units."rime-android-rest.service".unit;
 in
-pkgs.runCommand "rime-mobile-android" { nativeBuildInputs = [ pkgs.nftables pkgs.util-linux ]; } ''
+pkgs.runCommand "rime-mobile-android" { nativeBuildInputs = [ pkgs.iproute2 pkgs.nftables pkgs.util-linux ]; } ''
   unit=${unit}/waydroid-container.service
   units=${phone.system.build.etc}/etc/systemd/system
   test -e $units/waydroid-container.service
@@ -38,10 +38,30 @@ pkgs.runCommand "rime-mobile-android" { nativeBuildInputs = [ pkgs.nftables pkgs
     ${python}/bin/python3 ${./android.py} ${phone.environment.etc."rime/android.prop".source}
 
   # Android is paused by the program its own start brings, as root, for the phone's user.
-  grep -E '^ExecStart=.*/python3 .*/rime_android_rest.py ${toString phone.rime.mobile.session.uid}$' ${rest}/rime-android-rest.service
+  grep -E '^ExecStart=.*/python3 .*/rime_android_rest.py ${toString phone.rime.mobile.session.uid} com\.whatsapp$' ${rest}/rime-android-rest.service
   grep -Fx 'BindsTo=waydroid-container.service' ${rest}/rime-android-rest.service
   if grep '^User=' ${rest}/rime-android-rest.service; then echo "FAIL: only root can pause Android"; exit 1; fi
   ${pkgs.python3}/bin/python3 -B ${./android_rest.py} ${../android/rest}
+
+  # Waydroid's link, with a network of its own at the far end.
+  unshare --user --map-root-user --net ${pkgs.runtimeShell} -eu <<'EOF'
+    ip link add waydroid0 type bridge
+    ip addr add 192.168.240.1/24 dev waydroid0
+    ip link set waydroid0 up
+    unshare --net sleep 60 & far=$!
+    until [ "$(readlink /proc/$far/ns/net)" != "$(readlink /proc/self/ns/net)" ]; do sleep 0.1; done
+    ip link add near type veth peer name eth0 netns $far
+    ip link set near master waydroid0 up
+    nsenter --target $far --net ip addr add 192.168.240.2/24 dev eth0
+    nsenter --target $far --net ip link set eth0 up
+    ${pkgs.python3}/bin/python3 -B ${./android_push.py} ${../android/rest} $far
+    kill $far
+  EOF
+
+  # Android starts with the phone only where an app that receives messages is installed.
+  messages=${phone.systemd.user.units."rime-android-messages.service".unit}/rime-android-messages.service
+  grep -Fx 'ConditionPathExists=|%h/.local/share/applications/waydroid.com.whatsapp.desktop' $messages
+  grep -Fx 'ExecStart=${pkgs.lib.getExe waydroid} session start' $messages
 
   # Opening an APK offers to install it. The program it names is there.
   installer=$(sed -n 's/^Exec=\(.*\) %f$/\1/p' ${waydroid}/share/applications/waydroid.app.install.desktop)

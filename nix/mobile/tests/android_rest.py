@@ -10,6 +10,7 @@ sys.path.insert(0, sys.argv[1])
 import rime_android_rest as rest
 
 rest.AFTER_CLOSE, rest.AFTER_LEAVE, rest.AFTER_WAKE, rest.AFTER_START, rest.BUSY_AGAIN = 0.2, 0.6, 1.0, 1.0, 0.3
+rest.AFTER_PUSH = 0.8
 APP, NATIVE = "waydroid.org.example.app", "org.gnome.Calculator"
 work = Path(tempfile.mkdtemp())
 events, front = work / "cgroup.events", work / "rime-mobile/front"
@@ -52,6 +53,30 @@ class Windows:
         self.compositor.send(b"!")
 
 
+class Push:
+    """What rime_push keeps, with this test as the network and the clock."""
+    def __init__(self):
+        self.packets, self.network = socket.socketpair()
+        beat, self.clock = socket.socketpair()
+        self.packets.setblocking(False)
+        beat.setblocking(False)
+        self.beat, self.timer = beat, beat.fileno()
+
+    def forget(self):
+        for source in self.packets, self.beat:
+            try:
+                source.recv(100)
+            except BlockingIOError:
+                pass
+
+
+class Awake:
+    held = False
+
+    def hold(self, wanted):
+        self.held = wanted
+
+
 def shell(name):
     new = front.with_name("front.new")
     new.write_text(name)
@@ -72,7 +97,7 @@ def becomes(frozen, seconds):
         time.sleep(0.02)
 
 
-def run(says):
+def run(says, messages=(), push=None, awake=None):
     """Starts it as Android's start does, with a shell that says what is in front, or with one that doesn't."""
     services.clear()
     kernel(frozen=0, populated=1)
@@ -80,7 +105,8 @@ def run(says):
     if says:
         shell("")
     windows = Windows()
-    service = rest.Rest(str(work), windows, rest.Front(str(front.parent)), str(work / "base.apk"))
+    service = rest.Rest(str(work), windows, rest.Front(str(front.parent)), str(work / "base.apk"),
+                        messages, push, awake)
     problem = []
     threading.excepthook = lambda failure: problem.append(failure.exc_value)
 
@@ -171,3 +197,65 @@ time.sleep(1.5)
 assert not turns, f"{len(turns)} turns while Android slept"
 off()
 print("nothing runs while Android sleeps")
+
+# Messages, for a frozen Android with an app installed that receives them.
+CHAT = "org.example.chat"
+installed.append(CHAT)
+push, phone = Push(), Awake()
+windows, off = run(says=True, messages=[CHAT], push=push, awake=phone)
+assert phone.held, "the phone could sleep while Android starts"
+becomes(1, 2)
+stays(1, 0.4)
+assert not phone.held, "Android sleeps and still keeps the phone awake"
+push.network.send(b"!")
+becomes(0, 0.3)
+time.sleep(0.1)
+assert phone.held, "the phone could sleep before the message is there"
+stays(0, 0.4)
+becomes(1, 1)
+push.clock.send(b"!")           # still there
+becomes(0, 0.3)
+becomes(1, 0.6)
+push.network.send(b"!")         # a call: it rings and runs as a foreground service
+becomes(0, 0.3)
+services[:] = [(CHAT, True)]
+stays(0, 1.6)
+assert phone.held, "the phone could sleep during a call"
+shell(APP)
+windows.now(APP)
+time.sleep(0.1)
+assert not phone.held, "an app in front is the screen's business"
+services.clear()
+shell("")
+windows.now()
+becomes(1, 1.5)
+answer, frozen = rest.waydroid, []
+
+
+def late(*command, wait=30):
+    if command[:2] == ("container", "freeze"):
+        frozen.append(time.monotonic())
+        if len(frozen) == 1:
+            push.network.send(b"!")
+    return answer(*command, wait=wait)
+
+
+rest.waydroid = late            # it comes at the very moment that Android is being frozen
+kernel(frozen=0)
+windows.now(NATIVE)
+time.sleep(3)
+rest.waydroid = answer
+assert len(frozen) == 2 and frozen[1] - frozen[0] > 0.7, "missed what came while Android was being frozen"
+becomes(1, 0.1)
+off()
+print("a message, a call and the push service's clock wake Android, and the phone stays awake for them")
+
+installed.remove(CHAT)
+push = Push()
+windows, off = run(says=True, messages=[CHAT], push=push)
+becomes(1, 2)
+push.network.send(b"!")
+push.clock.send(b"!")
+stays(1, 0.6)
+off()
+print("without such an app, nothing that comes wakes Android")

@@ -12,7 +12,7 @@ import tools.config
 from tools import helpers
 from tools.actions import app_manager
 from tools.helpers import gpu, images, mali_g710
-from tools.services import user_manager
+from tools.services import notification_manager, user_manager
 
 work = Path(tempfile.mkdtemp())
 args = types.SimpleNamespace(work=str(work), config=str(work / "waydroid.cfg"), log=str(work / "log"))
@@ -180,3 +180,30 @@ shown = launchers / "waydroid.com.google.android.apps.messaging.desktop"
 shown.write_text(shown.read_text().replace("NoDisplay=true\n", ""))
 assert listed() == ["Android Settings", "Play Store"], listed()
 print("Rime's app list gets Android's apps, without a second calculator or phone")
+
+# A tap on a notification of Android's wakes it before it is told. Other apps' notifications are none of its business.
+desktop, listener, order, given = mock.Mock(), mock.Mock(), [], {}
+desktop.Notify.side_effect = [7]
+desktop.connect_to_signal.side_effect = lambda name, call: given.setdefault(name, call)
+listener.onActionInvoked.side_effect = lambda *what: order.append(what)
+container = mock.Mock()
+container.Unfreeze.side_effect = lambda: order.append("awake")
+
+
+def serve(_, register, notify, close):
+    notification_manager.stopping = True
+    register(listener)
+    assert notify(0, "Chat", "org.example.chat", "Someone", "Hello", [], None, "", False, -1, False, False, 1) == 7
+
+
+with mock.patch.object(dbus, "SessionBus"), mock.patch.object(dbus, "Interface", return_value=desktop), \
+     mock.patch.object(notification_manager.INotifications, "add_service", serve), \
+     mock.patch.object(helpers.ipc, "DBusContainerService", return_value=container):
+    thread = types.SimpleNamespace()
+    notification_manager.start(thread, {})
+    thread.notification_manager.join()
+    given["ActionInvoked"](8, "default")
+    assert not order, order
+    given["ActionInvoked"](7, "default")
+assert order == ["awake", (7, "default", "")], order
+print("a tap on an Android notification wakes a paused Android first")
