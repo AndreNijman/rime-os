@@ -2,8 +2,8 @@
 
 A Samsung S5300 on its own PCIe port. Linux drives it natively: the kernel has Google's modem interface driver (`cpif`,
 from the pinned OmaMobile kernel), and OmaMobile (MIT) has the programs that start the modem and speak its protocol.
-Nothing here has run on our 7a yet. Two owners of a 7a have reached the running state with the same pieces, and one had a
-data connection.
+On our 7a the modem starts and stays on, with its radio off (29 December 2026). Signal, data, texts and calls have only run
+against a simulated modem so far. One other owner of a 7a had a data connection with the same pieces.
 
 ## The parts
 
