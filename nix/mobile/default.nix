@@ -9,7 +9,10 @@
 { config, lib, ... }:
 
 {
-  imports = [ ./whatsapp ];
+  imports = [
+    ./power
+    ./whatsapp
+  ];
 
   nixpkgs.hostPlatform = "aarch64-linux";
 
