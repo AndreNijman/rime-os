@@ -1,0 +1,115 @@
+# Rime Watch (`nix/mobile/watch`, `android/watch`)
+
+Joins a Wear OS watch to a phone running Rime. It was made for the first Galaxy Watch Ultra (Wear OS 5 or 6). Two
+programs, one on each side: `rime-watch` on the phone and a small Android app on the watch.
+
+**It has not run on a real watch or a real phone.** "What has been checked" below says what has.
+
+## Why an app of our own
+
+A Wear OS watch talks to its phone through Google Play services, and a Galaxy watch also through Samsung's phone app.
+Neither exists for Linux, and the protocols are not public. Running them in Waydroid would need a certified Android,
+Bluetooth handed to the container and an Android kept awake all day.
+
+An app on the watch can use Bluetooth like any other, whatever phone the watch was set up with. **The watch is not
+reset, and stays paired with its Android phone.** Several iPhone bridges work this way.
+
+## What it does
+
+| | |
+| --- | --- |
+| Notifications | Arrive with their buttons. Replies by voice, keyboard or a set answer. Gone on one side, gone on the other |
+| Calls | Ring the watch with the caller's name; answer, decline, hang up. The sound stays on the phone or earbuds |
+| Media | Title, play, pause, next, previous, volume, for any MPRIS player |
+| Find | The watch rings the phone, the phone rings the watch |
+| Do Not Disturb | One switch for both |
+| Battery | Each shows the other's |
+| Health | Steps, heart rate, calories, distance, floors, and when the wearer slept and woke. Off until switched on in the app |
+
+What it cannot do, because Samsung or Google keep it to their own apps: ECG and blood pressure, sleep stages and
+Samsung Health's history, setting up the watch's mobile plan, installing watch faces and apps from the phone, and
+changing the watch's own settings from the phone. The watch updates itself under Settings > Software update.
+
+Alarms are not synced: a phone alarm reaches the watch as an urgent notification.
+
+## Setting it up
+
+1. Install the app on the watch with `adb` over the watch's wireless debugging:
+   `cd android && ./gradlew :watch:installDebug`.
+2. For Do Not Disturb: `adb shell cmd notification allow_dnd com.rimeos.watch`. A watch that is also paired with an
+   Android phone may pass the change on to that phone.
+3. On the watch, open Rime and tap Pair. On the phone, start pairing in the shell or run `rime-watch pair`.
+4. Compare the six digits on both screens.
+
+If pairing again after "forget" is refused, remove the phone under the watch's Bluetooth settings: Android does not
+let an app delete a bond.
+
+## Tap to pay on the watch
+
+Paying is between the watch's NFC, its own wallet app and its screen lock. Google says a card on the watch
+[needs no phone nearby](https://support.google.com/wearos/answer/12059876), so being joined to Rime should not
+matter. The Rime app uses no NFC, does not touch the wallet or the screen lock, and never adds or removes a pairing
+with another phone. Paying with it installed has not been tried.
+
+What would stop it:
+
+- **Taking the watch's screen lock off.** Google Wallet then deletes its cards, and each must be added again.
+- **Resetting the watch**, which moving it to another phone involves. Adding a card takes a step on the Android phone
+  the watch is set up with, so keep that phone.
+- **A developer version of Wear OS, root, or an unlocked bootloader.** Google refuses these. Installing Rime needs
+  none of them. It does need wireless debugging, which Google does not list as a problem; switch it off afterwards.
+- **An empty battery**, or the watch locked: it asks for its PIN again after being taken off.
+
+## The link
+
+The watch advertises one GATT service while the phone is away. BlueZ connects to it by itself, because the daemon
+registers a `GattProfile1` for that service. A watch has classic Bluetooth as well, and BlueZ's default is to
+reconnect over whichever was used last, so the daemon sets `PreferredBearer` to `le` (an experimental BlueZ property,
+hence `Experimental` in the module). One characteristic, readable only on an encrypted link whose digits were
+compared, holds the number of an L2CAP channel. Everything else is one JSON object per line on that channel;
+`rime-watch/src/proto.rs` describes the messages, and both ends are tested against `rime-watch/vectors.json`.
+
+The watch app accepts only the phone paired while its Pair screen was open. It has no internet permission. Health
+readings go to `~/.local/share/rime/health/<UTC day>.jsonl` on the phone and are deleted from the watch once the
+phone has them on disk.
+
+## For the shell
+
+`$XDG_RUNTIME_DIR/rime-watch.sock`, one JSON object per line. Any number of programs may connect; each gets the status
+at once. `rime-watch status|pair|forget|find|quiet` does the same from a terminal.
+
+| To the daemon | |
+| --- | --- |
+| `{"t":"notes","list":[…]}` | Every notification, after connecting |
+| `{"t":"note","key","app","title","text","time","urgent","silent","actions":[{"id","label","reply"}]}` | A new or changed one |
+| `{"t":"gone","key"}` | |
+| `{"t":"dnd","on"}`, `{"t":"find","on"}`, `{"t":"notify","on"}`, `{"t":"quiet"}` | Do Not Disturb, ring the watch, send notifications, stop the phone ringing |
+| `{"t":"pair"}`, `{"t":"confirm","ok"}`, `{"t":"forget"}` | |
+
+| From the daemon | |
+| --- | --- |
+| `{"t":"status","paired","connected","name","battery","charging","notify","finding","ringing"}` | On every change |
+| `{"t":"dismiss","key"}`, `{"t":"act","key","action","text"}`, `{"t":"dnd","on"}` | Done on the watch |
+| `{"t":"pairing","state":"searching\|confirm\|done\|failed","code","why"}` | |
+
+## Battery
+
+- Nothing polls. The daemon waits on D-Bus and the socket.
+- The kernel keeps a connected LE device at a 30 to 50 ms interval for good. `rime-watch-radio` lets that stand for
+  ten seconds and then asks for 400 to 480 ms with the watch free to skip two in three. News takes up to 1.5 s.
+- `hci_suspend_sync()` drops every connection when the phone suspends. The watch then advertises about once a second,
+  so LE is **not** allowed to wake the phone: it would wake a second after every suspend. The phone reconnects when
+  it is next awake, and gets what was answered in the meantime.
+- For a reply or "find my phone", the watch pages the phone's classic address instead, and the helper marks that
+  address as one that may wake it. **On the Pixel 7a this does nothing yet**: its device tree describes no Bluetooth
+  wake interrupt, so a sleeping phone does not hear the watch.
+
+No figure here has been measured on hardware.
+
+## What has been checked
+
+- `mobile-watch`: `rime-watch`, BlueZ and the kernel against a stand-in watch over two simulated radios. Pairing and
+  refusing a code, every kind of message, losing and finding the watch, the slower interval, the wake flags.
+- The app compiles, lints, and its protocol and storage pass unit tests. Its Bluetooth, screens and notifications have
+  never run.
+- Not checked at all: ARM, a real radio, suspend, calls through a real modem, ringing the phone's speaker.
