@@ -6,6 +6,7 @@
 #   mobile-stage1   the set's own ramdisk boots in an emulated arm64 machine with a disk laid out like the phone's:
 #                   only slot B's boot images and userdata can change; a wrong slot, board or userdata changes
 #                   nothing and leaves a root shell on USB. No KVM: the machine is another architecture, so it is emulated everywhere.
+#   mobile-slot-success  the tool that tells the bootloader a slot works (nix/mobile/slot-success), on made-up devinfo.
 #
 # mobile-images-omamobile.json is `rime-mobile-image-check --structure` on the five images of OmaMobile's cheetah
 # release 2026.11.24 (its SHA256SUMS verified against release key 20567593566EEEE2DD8864608632C8075EB94673).
@@ -17,6 +18,15 @@ let
   mobile = import ../mobile/images { inherit pkgs; hostPkgs = armPkgs; };
   kernel = armPkgs.linux;
   sh = "${armPkgs.busybox}/bin";
+  python = "${lib.getExe armPkgs.python3Minimal} -I -B";
+
+  slotTest = pkgs.writeText "slot-test.py" ''
+    import sys
+    sys.path.insert(0, "${../mobile/slot-success}")
+    import rime_slot_success as tool
+    tool.BOOTCONFIG = "/bootconfig"
+    sys.exit(tool.main() if sys.argv[1] == "shipped" else tool.main(confirmed={(3, 19)}))
+  '';
 
   # A system that reports what it can write and turns the machine off.
   system = pkgs.writeTextFile {
@@ -36,6 +46,17 @@ let
       disk=$(basename $(dirname $disk))
       [ -e /dev/$disk ] || echo "TEST disk node absent" > /dev/kmsg
       echo "TEST root MiB $(df -m / | tail -n 1 | awk '{print $2}')" > /dev/kmsg
+      # The slot tool: as shipped it writes nothing to this devinfo version, and told that the version is confirmed it
+      # sets the one bit through the guard's read-only flags.
+      devinfo=$(basename $(dirname $(grep -lx PARTNAME=devinfo /sys/class/block/*/uevent)))
+      slot() { dd if=/dev/$devinfo bs=1 skip=52 count=4 2>/dev/null | hexdump -e '4/1 "%02x"'; }
+      # The nixpkgs kernel has no /proc/bootconfig.
+      printf 'androidboot.slot_suffix = "_b"\n' > /bootconfig
+      mark() { ${python} ${slotTest} "$1" > /dev/kmsg 2>&1; }
+      mark shipped
+      echo "TEST slot shipped $? $(slot)" > /dev/kmsg
+      mark confirmed
+      echo "TEST slot confirmed $? $(slot) ro $(cat /sys/class/block/$devinfo/ro /sys/class/block/''${devinfo%[0-9]}/ro | tr '\n' ' ')" > /dev/kmsg
       sync
       mount -o remount,ro /
       poweroff -f
@@ -114,6 +135,11 @@ in
     base64 -d ${mobile.testKey} > key.pem
     export TMPDIR=$PWD
     python3 -B ${./mobile-images.py} ${set} ${tools} key.pem ${./mobile-images-omamobile.json}
+    touch $out
+  '';
+
+  mobile-slot-success = pkgs.runCommand "rime-mobile-slot-success-check" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+    python3 -B ${./mobile-slot-success.py} ${../mobile/slot-success}
     touch $out
   '';
 

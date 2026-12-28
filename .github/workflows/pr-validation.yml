@@ -517,14 +517,15 @@ jobs:
           #   vs rime-shell main          -> rc=1, click_method and drag_lock
           #   vs rime-shell roadmap/v2.2  -> rc=0, "22 settings, identical"
           #
-          # So try the integration branch BEFORE the default one. Exact match
-          # stays first, which is what keeps the main-vs-main drift reported:
-          # on rime-os `main` the exact match is rime-shell `main`, and that
-          # comparison still fails, deliberately.
+          # So try the branch this pull request merges into BEFORE the default
+          # one. Exact match stays first: on rime-os `main` that is rime-shell
+          # `main`.
           #
-          # `roadmap/v2.2` is hardcoded because it is this program's
-          # integration branch, named as such at the top of this file. When
-          # the integration branch moves, this moves with it.
+          # This second try used to be a hardcoded `roadmap/v2.2`. That branch
+          # went stale once the program landed (555 commits behind rime-shell
+          # main on 2026-12-28), and every pull request into main without a
+          # rime-shell twin was compared against it and went red.
+          # GITHUB_BASE_REF is empty on a push, which then uses the default.
           #
           # GITHUB_HEAD_REF first, because on a pull_request GITHUB_REF_NAME is
           # `<n>/merge` — a name no other repository will ever have, so the
@@ -532,7 +533,7 @@ jobs:
           # step below uses; the two are meant to stay in step.
           want="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME:-}}"
           shell_ref=""
-          for cand in "$want" roadmap/v2.2; do
+          for cand in "$want" "${GITHUB_BASE_REF:-}"; do
             [ -n "$cand" ] || continue
             # ls-remote rather than a clone with stderr thrown away: that
             # conflates "the branch does not exist" with "the network is
@@ -549,7 +550,7 @@ jobs:
           else
             git clone --depth 1 -q "$SHELL_REPO" \
               /tmp/rime-shell-parity || true
-            echo "::warning::input parity: rime-shell has no '$want' and no roadmap/v2.2; comparing against its default branch"
+            echo "::warning::input parity: rime-shell has no '$want' and no '${GITHUB_BASE_REF:-}'; comparing against its default branch"
           fi
           set +e
           python3 files/scripts/check-input-parity \
@@ -3812,22 +3813,16 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
-          # The integration branch sits between the exact match and the default
-          # branch, for the reason spelled out on the input-parity step above:
-          # rime-shell has no `task/*` twin for most of this program's
-          # branches, so "no matching branch" meant "compare against main",
-          # and main is 137 commits behind the work — the exact staleness the
-          # paragraph above says this step was changed to stop having. It is
-          # latent here rather than red only because the keybind assertions
-          # happen to still pass against the older model; that is luck, not a
-          # property. Exact match stays first, so rime-os `main` still
-          # vendors rime-shell `main`.
+          # The branch this pull request merges into sits between the exact
+          # match and the default branch, for the reason spelled out on the
+          # input-parity step above. Exact match stays first, so rime-os
+          # `main` still vendors rime-shell `main`.
           #
           # Kept deliberately identical to the input-parity step above. If one
           # is ever changed, the other is wrong.
           want="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME:-}}"
           shell_ref=""
-          for cand in "$want" roadmap/v2.2; do
+          for cand in "$want" "${GITHUB_BASE_REF:-}"; do
             [ -n "$cand" ] || continue
             if git ls-remote --exit-code --heads \
                  "$SHELL_REPO" "$cand" >/dev/null 2>&1; then
@@ -3840,7 +3835,7 @@ jobs:
               "$SHELL_REPO" \
               "${GITHUB_WORKSPACE}/../rime-shell"
           else
-            echo "::warning::keybind model: rime-shell has no '$want' and no roadmap/v2.2; using its default branch"
+            echo "::warning::keybind model: rime-shell has no '$want' and no '${GITHUB_BASE_REF:-}'; using its default branch"
             git clone --depth 1 "$SHELL_REPO" \
               "${GITHUB_WORKSPACE}/../rime-shell"
           fi
@@ -4589,22 +4584,16 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
-          # The integration branch sits between the exact match and the default
-          # branch, for the reason spelled out on the input-parity step above:
-          # rime-shell has no `task/*` twin for most of this program's
-          # branches, so "no matching branch" meant "compare against main",
-          # and main is 137 commits behind the work — the exact staleness the
-          # paragraph above says this step was changed to stop having. It is
-          # latent here rather than red only because the keybind assertions
-          # happen to still pass against the older model; that is luck, not a
-          # property. Exact match stays first, so rime-os `main` still
-          # vendors rime-shell `main`.
+          # The branch this pull request merges into sits between the exact
+          # match and the default branch, for the reason spelled out on the
+          # input-parity step above. Exact match stays first, so rime-os
+          # `main` still vendors rime-shell `main`.
           #
           # Kept deliberately identical to the input-parity step above. If one
           # is ever changed, the other is wrong.
           want="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME:-}}"
           shell_ref=""
-          for cand in "$want" roadmap/v2.2; do
+          for cand in "$want" "${GITHUB_BASE_REF:-}"; do
             [ -n "$cand" ] || continue
             if git ls-remote --exit-code --heads \
                  "$SHELL_REPO" "$cand" >/dev/null 2>&1; then
@@ -4617,7 +4606,7 @@ jobs:
               "$SHELL_REPO" \
               "${GITHUB_WORKSPACE}/../rime-shell"
           else
-            echo "::warning::keybind model: rime-shell has no '$want' and no roadmap/v2.2; using its default branch"
+            echo "::warning::keybind model: rime-shell has no '$want' and no '${GITHUB_BASE_REF:-}'; using its default branch"
             git clone --depth 1 "$SHELL_REPO" \
               "${GITHUB_WORKSPACE}/../rime-shell"
           fi
