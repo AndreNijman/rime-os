@@ -86,12 +86,17 @@ in
 
     rime.mobile.store = {
       picks = lib.mkDefault [
-        { title = "Talk and share"; apps = [ "de.schmidhuberj.Flare" "org.gnome.Fractal" "dev.geopjr.Tuba" "org.localsend.localsend_app" ]; }
+        { title = "Talk and share"; apps = [ "de.schmidhuberj.Flare" "org.gnome.Fractal" "dev.geopjr.Tuba" ]; }
         { title = "Listen and read"; apps = [ "org.gnome.Podcasts" "de.haeckerfelix.Shortwave" "com.github.johnfactotum.Foliate" "io.gitlab.news_flash.NewsFlash" ]; }
         { title = "Handy"; apps = [ "app.drey.Dialect" "com.belmoussaoui.Authenticator" "com.belmoussaoui.Decoder" "com.github.hugolabe.Wike" ]; }
         { title = "Play"; apps = [ "org.gnome.Sudoku" "org.gnome.Chess" "org.gnome.TwentyFortyEight" ]; }
       ];
-      comesWith."org.mozilla.firefox" = "firefox";
+      comesWith = {
+        "org.mozilla.firefox" = "firefox";
+        "org.signal.Signal" = "signal";
+        "org.localsend.localsend_app" = "LocalSend";
+        "me.proton.Authenticator" = "Proton Authenticator";
+      };
       hide = [
         # They run or change a GNOME desktop, containers or a PC.
         "com.mattjakeman.ExtensionManager"
