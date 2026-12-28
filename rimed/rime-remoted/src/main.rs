@@ -52,6 +52,7 @@ mod relay;
 mod serve;
 mod share;
 mod files;
+mod earbuds;
 mod handoff;
 mod health;
 mod watch;

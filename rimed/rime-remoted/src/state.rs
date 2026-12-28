@@ -134,6 +134,8 @@ pub struct State {
     pub files: Arc<crate::files::Files>,
     /// Links other computers offered, waiting for Open (§2.15, handoff.rs).
     pub handoff: crate::handoff::Handoff,
+    /// When each computer asked about the earbuds (§2.15, earbuds.rs).
+    pub earbuds: crate::earbuds::Earbuds,
     /// Agents across computers (M4, agents.rs): attachments, rates, and what
     /// other computers said they let this one do. Memory only.
     pub agents: crate::agents::Agents,
@@ -224,6 +226,7 @@ impl State {
             sharing: crate::share::Sharing::default(),
             files: Arc::default(),
             handoff: crate::handoff::Handoff::default(),
+            earbuds: crate::earbuds::Earbuds::default(),
             agents: crate::agents::Agents::default(),
             focus_seen: crate::phone::FocusSeen::default(),
             focus_file: Mutex::new(None),

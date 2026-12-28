@@ -291,9 +291,10 @@ say hello, ask the other's name and version, pass on the computers it
 removed, say how it is doing (battery, power mode, whether it is locked,
 wired or Wi-Fi, how long it has been up), ask for a pairing offer to hand to
 your phone (see "Phones and computers that join by themselves" below), and,
-when you allow it, share your clipboard, send you files and offer you a link
-to open (see "Your clipboard and files between computers" and "Open a link
-on another computer" below). **Pairing is not authority.**
+when you allow it, share your clipboard, send you files, offer you a link to
+open and take over the earbuds you use on both (see "Your clipboard and files
+between computers", "Open a link on another computer" and "Your earbuds, on
+whichever computer you use" below). **Pairing is not authority.**
 A paired computer cannot run anything, open a terminal, read a file, see a
 session, answer a privilege prompt or use a phone feature on the other. What
 another computer sends never reaches `rime-agentd`: for a shared copy or a
@@ -312,6 +313,7 @@ rime remote computers allow <computer>
 rime remote computers clipboard <computer> on|send|receive|off
 rime remote computers files <computer> on|off
 rime remote computers handoff <computer> on|off
+rime remote computers earbuds <computer> on|off
 rime remote computers health <computer> on|off
 rime remote computers send <computer> <file>… [--via lan|relay|any]
 rime remote computers open <computer> <url>|- [--title T] [--json]
@@ -507,7 +509,7 @@ rime: desk (3f2a…) saved photos.zip (88.0 MB) in its Downloads.
   after it are still sent. `--via lan` or `--via relay` forces one path.
 
 `rime remote computers list` shows the switches under each computer, for
-example "clipboard sent and taken, files taken, links shown".
+example "clipboard sent and taken, files taken, links shown, earbuds shared".
 
 ### Open a link on another computer
 
@@ -542,6 +544,30 @@ $ wl-paste | rime remote computers open desk -
   the card was shown; `--json` prints `{"shown": …, "why": …}`.
 
 The wire is `docs/remote-live-contract.md` §2.15.
+
+### Your earbuds, on whichever computer you use
+
+For Sony earbuds that are paired over Bluetooth with each of your computers (`docs/nixos/earbuds.md`):
+
+```
+$ rime remote earbuds
+WF-1000XM6: not connected here
+WF-1000XM6: connected to desk, left 80%, right 75%
+$ rime remote earbuds here
+WF-1000XM6: connected here
+```
+
+- **`here`** first has the other computers pause what they play to the earbuds, so it does not carry on from their
+  speakers, then connects the earbuds to this one. It waits for a computer that does not answer for 1.5 seconds at most.
+  When the earbuds will not connect, the computer that has them is asked to disconnect them and this one tries again.
+- **`controls`** has the other computers let go of the earbuds' controls, which one device holds at a time. The sound
+  stays where it is.
+- Another computer can only ask about earbuds it names by their Bluetooth address, so one that was never paired with them
+  learns nothing. It can pause what plays here, never start anything, and disconnect those earbuds and nothing else.
+- It is **on** for a computer you paired with a code and off for one your phone introduced until you `allow` it.
+  `rime remote computers earbuds laptop off` turns it off for Laptop, both ways.
+- Moving the earbuds, like the switch, must be you at the computer: an agent, a scheduled job or a phone cannot. Nothing
+  is queued. Each computer answers at most 30 requests a minute from another.
 
 ### Your agents on another computer
 
