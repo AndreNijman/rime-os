@@ -1,0 +1,166 @@
+/*
+ * WhatsApp Web on a phone. The page is laid out for 748 px and wider, with the navigation rail, the chat list and
+ * the open chat side by side. Below that width this shows one of them at a time.
+ *
+ * It selects only WhatsApp's own ids and data-testid values: its class names are generated and change with every
+ * release. If a hook goes away, that rule stops matching and the page falls back to its wide layout, which scrolls
+ * sideways.
+ *
+ *   chatlist-header   the navigation rail (Chats, Calls, Status, ...)
+ *   #side             the chat list; the row's child that holds it is the first pane
+ *   #main             the open chat; present only while one is open; its pane is the second
+ *   drawer-left       settings, new chat and the like, over the first pane
+ *   drawer-right      contact and group details
+ */
+@media (max-width: 747px) {
+  :root {
+    --rime-nav: 56px;
+  }
+
+  /* Before linking, the page is a card 580 px wide. */
+  #app:not(:has([data-testid="wa-web-main-screen"])):has([data-testid^="link"]) {
+    zoom: calc(100vw / 580px);
+    height: calc(100dvh / (100vw / 580px)) !important;
+  }
+
+  /* Its own height is 100vh, which the zoom shrinks. */
+  .app-wrapper-web > div:has([data-testid^="link"]) {
+    height: 100% !important;
+  }
+
+  [data-testid="wa-web-main-screen"] {
+    --navbar-width: 0px;
+  }
+
+  /* The row that holds the panes. The keyboard makes the window shorter than the page's own minimum. */
+  [data-testid="wa-web-main-screen"] :has(> [data-testid="chatlist-header"]) {
+    box-sizing: border-box !important;
+    min-width: 0 !important;
+    min-height: 0 !important;
+    padding-bottom: var(--rime-nav);
+    overflow: clip !important;
+  }
+
+  [data-testid="chatlist-header"] {
+    position: absolute !important;
+    inset: auto 0 0 0 !important;
+    box-sizing: border-box !important;
+    width: 100% !important;
+    max-width: none !important;
+    height: var(--rime-nav) !important;
+    padding: 0 4px !important;
+    z-index: 300;
+  }
+
+  /* Its two groups of buttons, and the columns inside them, become one row. */
+  [data-testid="chatlist-header"] > div,
+  [data-testid="navbar-primary-section"] > div,
+  [data-testid="navbar-footer-section"] > div {
+    flex-direction: row !important;
+    align-items: center !important;
+    justify-content: space-around !important;
+    width: 100% !important;
+    height: 100% !important;
+  }
+
+  [data-testid="navbar-primary-section"] {
+    flex: 3 1 0 !important;
+    width: auto !important;
+    height: 100%;
+  }
+
+  [data-testid="navbar-footer-section"] {
+    flex: 1 1 0 !important;
+    width: auto !important;
+    height: 100%;
+  }
+
+  [data-testid="chatlist-header"] button {
+    min-width: 44px;
+    min-height: 48px;
+  }
+
+  [data-testid="wa-web-main-screen"] :has(> [data-testid="chatlist-header"]) > div:has(#side),
+  [data-testid="wa-web-main-screen"] :has(> [data-testid="chatlist-header"]) > div:has(#main) {
+    flex: 0 0 100% !important;
+    width: 100% !important;
+    max-width: none !important;
+  }
+
+  [data-testid="drawer-left"],
+  [data-testid="drawer-middle"] {
+    flex: 0 0 100% !important;
+    width: 100% !important;
+    max-width: none !important;
+    height: calc(100% - var(--rime-nav)) !important;
+    margin-inline-start: 0 !important;
+  }
+
+  /* Empty while closed. */
+  [data-testid="drawer-right"]:has(> *) {
+    position: absolute !important;
+    inset: 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    height: 100% !important;
+    z-index: 400;
+  }
+
+  /* An open chat, or its details, takes the whole screen. */
+  [data-testid="wa-web-main-screen"]:has(#main) {
+    --rime-nav: 0px;
+  }
+
+  [data-testid="wa-web-main-screen"]:has(#main) [data-testid="chatlist-header"],
+  [data-testid="wa-web-main-screen"]:has(#main) :has(> [data-testid="chatlist-header"]) > div:has(#side) {
+    display: none !important;
+  }
+
+  /* Room for the back button (back.js), which sits over the header and outside WhatsApp's own tree. */
+  #main header {
+    padding-inline-start: 52px !important;
+  }
+
+  [data-testid="chatlist-resize-handle"],
+  [data-testid="drawer-left-resize-handle"] {
+    display: none !important;
+  }
+
+  [role="dialog"] {
+    max-width: 100vw !important;
+  }
+
+  /* Contact details and dialogs bring their own close button. */
+  body:has(#main):not(:has([data-testid="drawer-right"] > *)):not(:has([role="dialog"])) #rime-back {
+    display: grid;
+  }
+}
+
+#rime-back {
+  display: none;
+  position: fixed;
+  inset-block-start: 6px;
+  inset-inline-start: 2px;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border: 0;
+  border-radius: 24px;
+  background: transparent;
+  color: var(--WDS-content-default, #8696a0);
+  z-index: 350;
+}
+
+#rime-back:active {
+  background: rgb(134 150 160 / 25%);
+}
+
+#rime-back svg {
+  width: 24px;
+  height: 24px;
+}
+
+:root[dir="rtl"] #rime-back svg {
+  transform: scaleX(-1);
+}

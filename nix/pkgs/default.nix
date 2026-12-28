@@ -51,4 +51,13 @@
   rime-gnome-extension = callPackage ../integrations/gnome { };
   rime-plasma-applet = callPackage ../integrations/kde { };
   rime-cosmic-applet = callPackage ../integrations/cosmic { };
+  # The phone's Firefox layout (nix/mobile/apps.nix).
+  mobile-config-firefox = callPackage ./mobile-config-firefox.nix { };
+  # GNOME Contacts, with the phone's back swipe leaving its editor.
+  mobile-contacts = callPackage ./mobile-contacts { };
+  # The phone's maps without internet: the app, and the server that draws, searches and routes from downloaded maps.
+  mobile-pure-maps = callPackage ./mobile-pure-maps { };
+  mobile-osmscout-server = callPackage ./mobile-osmscout-server { };
+  # The Pixel 7a's firmware, backup and flashing tool, run on the owner's computer (nix/mobile/provision/README.md).
+  rime-mobile-provision = callPackage ../mobile/provision { };
 }

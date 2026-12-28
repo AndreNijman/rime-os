@@ -6,15 +6,23 @@
 #
 # This file names no kernel, no kernel module and no firmware. A phone's boot image chooses those, so the same
 # system also boots in a VM on nixpkgs' stock kernel (nix/mobile/tests/boot.nix).
-{ config, lib, ... }:
+{ config, lib, pkgs, ... }:
 
 {
   imports = [
+    ./android
+    ./apps.nix
     ./bluetooth
     ./display
     ./graphics
+    ./login.nix
+    ./look.nix
+    ./maps.nix
     ./power
+    ./roblox
     ./session.nix
+    ./web-apps
+    ./whatsapp
     ./wifi
   ];
 
@@ -28,7 +36,19 @@
     security.enable = true;
     # A TPM2 unlock needs a TPM.
     luksTpm.enable = false;
+    earbuds.enable = true;
+    android.enable = true;
+    roblox.enable = true;
+    webApps.enable = true;
+    whatsapp.enable = true;
   };
+
+  # Services whose own Linux app exists for ARM. The rest are web apps (docs/nixos/web-apps.md).
+  environment.systemPackages = with pkgs; [
+    localsend
+    proton-authenticator
+    signal-desktop # linked to the phone that holds the account, like a computer
+  ];
 
   # The phone's own bootloader starts an Android boot image; NixOS installs no loader of its own.
   boot.loader.grub.enable = false;

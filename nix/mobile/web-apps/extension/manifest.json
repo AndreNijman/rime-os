@@ -1,0 +1,7 @@
+{
+  "manifest_version": 3,
+  "name": "Rime web apps",
+  "version": "1.0",
+  "description": "Lets notifications arrive after the last window is closed. Reads no page.",
+  "permissions": ["background"]
+}
