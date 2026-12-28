@@ -22,8 +22,61 @@ in
       "ro.sf.lcd_density" = 400;
       # OpenGL ES 3.1, what Mesa supports on this GPU. Waydroid would claim 3.2.
       "ro.opengles.version" = 196609;
-      # A window for each app, so each is its own card in Rime.
-      "persist.waydroid.multi_windows" = "true";
+      # A phone, not a desktop: each app fills the screen and is its own card in Rime. "true" floats every app in a small
+      # window with a title bar.
+      "persist.waydroid.multi_windows" = "false";
+      # An app's picture goes to Rime as it is, without Android copying it into a picture of the whole screen first.
+      "persist.waydroid.use_subsurface" = "true";
+      # Pausing Android is rime-android-rest's. Android's own way waits a minute or more, and would pause an app that records
+      # a trip in the background.
+      "persist.waydroid.suspend" = "false";
+      # hwcomposer.rime.so, below.
+      "ro.hardware.hwcomposer" = "rime";
+    };
+    # Laid over Android's /vendor (waydroid.patch).
+    environment.etc."rime/android-vendor".source = "${pkgs.callPackage ./hwc { }}/vendor";
+
+    # Waydroid starts it each time Android's container starts (waydroid.patch).
+    systemd.services.rime-android-rest = {
+      description = "Pause Android while nobody uses it";
+      bindsTo = [ "waydroid-container.service" ];
+      after = [ "waydroid-container.service" ];
+      path = [ config.virtualisation.waydroid.package pkgs.libnotify ];
+      environment.PYTHONDONTWRITEBYTECODE = "1";
+      serviceConfig = {
+        ExecStart = "${pkgs.python3}/bin/python3 ${./rest}/rime_android_rest.py ${toString config.rime.mobile.session.uid}";
+        Restart = "on-failure";
+        RestartSec = 5;
+        RestartSteps = 5;
+        RestartMaxDelaySec = 300;
+      };
+    };
+
+    # Installs, lists and removes apps for Rime's own screens and for "rime install". Nothing of it runs until it is asked.
+    environment.systemPackages = [ (pkgs.writeShellScriptBin "rime-android-pm" ''
+      PATH=${config.virtualisation.waydroid.package}/bin:$PATH exec ${pkgs.python3}/bin/python3 -B ${./pm}/rime_android_pm.py "$@"
+    '') ];
+    systemd.sockets.rime-android-pm = {
+      description = "Install and remove Android apps";
+      wantedBy = [ "sockets.target" ];
+      listenStreams = [ "/run/rime-android-pm.sock" ];
+      socketConfig = {
+        Accept = true;
+        # The phone's user and nobody else: root works at the other end.
+        SocketUser = toString config.rime.mobile.session.uid;
+        SocketMode = "0600";
+      };
+    };
+    systemd.services."rime-android-pm@" = {
+      description = "Install or remove an Android app";
+      path = [ config.virtualisation.waydroid.package ];
+      serviceConfig = {
+        ExecStart = "${pkgs.python3}/bin/python3 -B ${./pm}/rime_android_pm.py serve";
+        StandardInput = "socket";
+        StandardOutput = "journal";
+        StandardError = "journal";
+        StateDirectory = "rime-android-pm";
+      };
     };
 
     systemd.services.waydroid-container = {
