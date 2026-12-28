@@ -6,4 +6,5 @@
   mobile-closure = import ./closure.nix { inherit pkgs self; };
   mobile-web-apps = import ./web-apps.nix { inherit pkgs self; };
   mobile-android = import ./android.nix { inherit pkgs self; };
+  mobile-graphics = import ./graphics.nix { inherit pkgs self; };
 }

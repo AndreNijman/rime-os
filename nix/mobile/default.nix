@@ -9,7 +9,7 @@
 { config, lib, pkgs, ... }:
 
 {
-  imports = [ ./android ./web-apps ];
+  imports = [ ./android ./graphics ./web-apps ];
 
   nixpkgs.hostPlatform = "aarch64-linux";
 
