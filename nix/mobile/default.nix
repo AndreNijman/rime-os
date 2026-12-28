@@ -22,6 +22,7 @@
     ./power
     ./roblox
     ./session.nix
+    ./sound
     ./start
     ./web-apps
     ./whatsapp
