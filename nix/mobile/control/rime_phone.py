@@ -9,12 +9,14 @@ import base64
 import datetime
 import glob
 import hashlib
+import ipaddress
 import json
 import os
 import pathlib
 import re
 import select
 import shutil
+import socket
 import statistics
 import subprocess
 import sys
@@ -269,8 +271,8 @@ def cmd_state(options):
 
 
 def cmd_pair(options):
-    """Lets this computer's key in as root, over the cable's network only. The phone's PIN is asked for once and goes
-    to sudo; it is not kept anywhere."""
+    """Lets this computer's key in as root, over the cable's network only. Where sudo wants the phone's PIN it is asked
+    for once and handed over; it is not kept anywhere."""
     keys = [options.key] if options.key else sorted(glob.glob(os.path.expanduser("~/.ssh/id_*.pub")))
     if len(keys) != 1:
         raise Failed("say which public key with --key (the one that opens the phone)")
@@ -280,7 +282,10 @@ def cmd_pair(options):
         raise Failed(f"cannot read {keys[0]}: {error.strerror}") from error
     if len(key) < 2 or not re.fullmatch(r"(ssh|ecdsa|sk)-[\w@.-]+", key[0]) or not re.fullmatch(r"[A-Za-z0-9+/=]+", key[1]):
         raise Failed(f"{keys[0]} is not a public key")
-    network = options.host.rsplit(".", 1)[0] + ".0/24"
+    try:
+        network = ipaddress.ip_network(socket.gethostbyname(options.host) + "/24", strict=False)
+    except OSError as error:
+        raise Failed(f"{options.host} has no address: {error.strerror}") from error
     line = f'from="{network}",restrict,pty {key[0]} {key[1]} {KEY_COMMENT}'
     change_root_keys(options, f"printf '%s\\n' '{line}' >> /root/.ssh/authorized_keys")
     with connect(options, root=True) as link:
@@ -306,7 +311,12 @@ def change_root_keys(options, then):
         link.close()
         command, pin = [*ssh(options, "root"), script], ""
     except Failed:
-        if sys.stdin.isatty():
+        # Rime's administrators need no password for sudo, unless rime.security.passwordlessSudo is off.
+        free = subprocess.run([*ssh(options, options.user), "sudo -k -n true"], stdin=subprocess.DEVNULL,
+                              capture_output=True, check=False, timeout=30).returncode == 0
+        if free:
+            pin = ""
+        elif sys.stdin.isatty():
             import getpass
             pin = getpass.getpass("The phone's PIN: ")
         else:
@@ -722,7 +732,7 @@ def arguments():
         return command
 
     add("state", cmd_state, "what the phone is doing, and how it can be reached")
-    pair = add("pair", cmd_pair, "let this computer in as root over the cable; asks for the phone's PIN once")
+    pair = add("pair", cmd_pair, "let this computer in as root over the cable; asks for the phone's PIN if its sudo does")
     pair.add_argument("--key", help="public key file")
     add("unpair", cmd_unpair, "take that away again")
 

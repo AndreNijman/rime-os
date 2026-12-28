@@ -45,6 +45,8 @@ in
           "-device i6300esb -action watchdog=reset"
         ];
       };
+      # The harder case for pairing. The test turns it on again at the end.
+      rime.security.passwordlessSudo = false;
       users.users.phone = {
         isNormalUser = true;
         uid = 1000;

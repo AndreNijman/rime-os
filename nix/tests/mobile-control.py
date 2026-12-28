@@ -31,10 +31,16 @@ with subtest("as the phone's own user: pictures, touch and the power key"):
     computer.copy_from_machine("/tmp/locked.png")
     assert computer.succeed("head -c 4 /tmp/locked.png | tail -c 3") == "PNG"
     tool("stay-awake 2")
-    tool("swipe 270 1100 270 300 --ms 800")
-    for x, y in ((270, 680), (270, 797), (270, 915), (270, 1032), (400, 1032)):  # 2580 and the arrow
-        tool(f"tap {x} {y}")
-    computer.wait_until_succeeds(f"rime-phone --host {ADDRESS} --identity /root/.ssh/id_ed25519 status | grep '\"locked\": false'", timeout=60)
+    # Without KVM a frame can take longer than a swipe, so a person's second and third try are allowed.
+    for attempt in range(3):
+        tool("swipe 270 1100 270 300 --ms 800 --settle 3000")
+        tool(f"shot /tmp/pad-{attempt}.png")
+        computer.copy_from_machine(f"/tmp/pad-{attempt}.png")
+        for x, y in ((270, 680), (270, 797), (270, 915), (270, 1032)):
+            tool(f"tap {x} {y}")
+        if not json.loads(tool("tap 400 1032 --settle 6000"))["shell"]["locked"]:
+            break
+    assert not shell_status()["locked"]
     assert json.loads(tool("lock"))["locked"]
 
 with subtest("without root it says what it can't do, and does not"):
@@ -112,3 +118,8 @@ with subtest("unpairing takes root away"):
     tool("unpair")
     phone.succeed("test ! -s /root/.ssh/authorized_keys")
     computer.fail(f"rime-phone --host {ADDRESS} --identity /root/.ssh/id_ed25519 arm")
+
+with subtest("where sudo needs no password, pairing asks for none"):
+    phone.succeed("test ! -L /etc/sudoers && echo 'phone ALL=(ALL:ALL) NOPASSWD: ALL' >> /etc/sudoers")
+    computer.succeed(f"rime-phone --host {ADDRESS} --identity /root/.ssh/id_ed25519 pair < /dev/null")
+    tool("unpair")

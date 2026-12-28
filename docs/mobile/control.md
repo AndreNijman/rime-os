@@ -21,11 +21,12 @@ Pictures, touch, the side keys, waking and `check` work as the phone's own user.
 crash tools need root, set up once:
 
 ```
-rime-phone pair --key ~/.ssh/KEY.pub     # asks for the phone's PIN, or reads it from standard input
+rime-phone pair --key ~/.ssh/KEY.pub     # standard input or a prompt, where sudo wants the PIN
 rime-phone unpair
 ```
 
-`pair` gives the PIN to `sudo` on the phone and keeps it nowhere. It adds the key to root's `authorized_keys` for logins
+Rime's administrators use `sudo` without a password (`rime.security.passwordlessSudo`), so on a phone with the default
+`pair` asks for nothing. Where that is off it hands the PIN to `sudo` and keeps it nowhere. It adds the key to root's `authorized_keys` for logins
 from the cable's network only. A phone nobody paired has no such key. **A paired computer can open the lock screen and
 read everything on the phone**, so unpair a phone before it holds anything private.
 
