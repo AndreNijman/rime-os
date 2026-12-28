@@ -11,6 +11,7 @@ in
   mobile-bt-address = import ./bt-address.nix { inherit pkgs; system = self.nixosConfigurations.rime-mobile.config; };
   mobile-claude-code = import ./claude-code.nix { inherit pkgs self; };
   mobile-closure = import ./closure.nix { inherit pkgs self; };
+  mobile-store = import ./store.nix { inherit pkgs self; };
   mobile-earbuds = import ../../tests/earbuds.nix { inherit pkgs; system = self.nixosConfigurations.rime-mobile.config; };
   mobile-image-boot = import ./boot-image.nix { inherit pkgs self images kernel; };
   mobile-charging = import ./charging.nix { inherit pkgs self; };

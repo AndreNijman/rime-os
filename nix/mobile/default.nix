@@ -23,6 +23,7 @@
     ./roblox
     ./session.nix
     ./start
+    ./store
     ./web-apps
     ./whatsapp
   ];
