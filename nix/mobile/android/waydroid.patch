@@ -275,3 +275,47 @@ diff -ru '--exclude=__pycache__' a/tools/services/user_manager.py b/tools/servic
          desktop_file.set_string("Desktop Entry", "Exec", f"waydroid app launch {packageName}")
          desktop_file.set_string("Desktop Entry", "Icon", str(waydroid_data_icons_dir / f"{packageName}.png"))
          glib_key_file_prepend_string_list(desktop_file, "Desktop Entry", "Categories", ["X-WayDroid-App"])
+diff -ru a/tools/services/notification_manager.py b/tools/services/notification_manager.py
+--- a/tools/services/notification_manager.py	2026-12-28 19:40:03.302712624 +0000
++++ b/tools/services/notification_manager.py	2026-12-28 19:40:35.464995754 +0000
+@@ -4,6 +4,7 @@
+ import os
+ import threading
+ import tools.config
++import tools.helpers.ipc
+ from tools.interfaces import INotifications
+ from gi.repository import GLib
+ import dbus
+@@ -47,7 +48,9 @@
+                 dbus.types.Array(image_data.data, signature = "y")
+             ])
+         try:
+-            return dbus_proxy.Notify(app_name, replaces_id, app_icon, summary, body, actions_flat, hints, expire_timeout)
++            shown = dbus_proxy.Notify(app_name, replaces_id, app_icon, summary, body, actions_flat, hints, expire_timeout)
++            from_android.add(int(shown))
++            return shown
+         except dbus.DBusException as e:
+             logging.warning(f"Failed to post notification: {e}")
+             return INotifications.ID_NONE
+@@ -63,6 +66,13 @@
+ 
+     def onActionInvoked(notification_id, action_id):
+         token = pending_tokens.pop(int(notification_id), "")
++        # Every app's notifications are announced here. For one of its own, a paused Android has to wake to hear of it.
++        if int(notification_id) not in from_android:
++            return
++        try:
++            tools.helpers.ipc.DBusContainerService().Unfreeze()
++        except dbus.DBusException as e:
++            logging.warning(f"Failed to wake Android: {e}")
+         for listener in listeners:
+             listener.onActionInvoked(int(notification_id), str(action_id), str(token))
+ 
+@@ -79,6 +89,7 @@
+ 
+     listeners = []
+     pending_tokens = dict()
++    from_android = set()
+     bus_signals.append(dbus_proxy.connect_to_signal("ActivationToken", onActivationToken))
+     bus_signals.append(dbus_proxy.connect_to_signal("ActionInvoked", onActionInvoked))
+ 

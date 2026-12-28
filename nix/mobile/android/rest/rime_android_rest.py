@@ -9,6 +9,10 @@ trip, has to show a lasting notice (Android calls it a foreground service), and 
 What is in front comes from Rime's shell, in $XDG_RUNTIME_DIR/rime-mobile/front: an app id, from the tap on its icon
 on, or nothing at home, in the switcher, behind the lock and with the screen off. Without that file any open Android window counts as in front.
 
+With an app installed that receives messages (rime.android.messages), a frozen Android also wakes for what Google's push
+service sends it, long enough to show a notification (rime_push.py). While Android is awake with none of its apps in front,
+the phone itself may not go to sleep: a message is being fetched, a call rings or a trip is being recorded.
+
 When a tap on an app brings no window because Android's screen programs died under it, or they die under the app in front, it
 starts Android again and opens that app (rime_mend.py).
 
@@ -29,12 +33,14 @@ import sys
 import time
 
 import rime_mend
+import rime_push
 import rime_windows
 
 AFTER_CLOSE = 5     # the last window has gone
 AFTER_LEAVE = 15    # home, the switcher or a dark screen, with an app still open: time to change one's mind
 AFTER_WAKE = 20     # a tap wakes Android first, and the window comes later
 AFTER_START = 60    # the same, for the tap that started Android
+AFTER_PUSH = 15     # something came: time to fetch a message and say so, or for a call's foreground service to appear
 BUSY_AGAIN = 30     # how often to ask again while an app is at work
 GIVE_UP = 60        # Android's screen programs have not come back by themselves
 GONE = 1            # the app in front has lost its last window: closed, or Android's screen with it
@@ -60,20 +66,21 @@ def cgroup():
     return found[0] if found else None
 
 
-def working():
-    """Installed apps with a foreground service, and Play Store, which installs with one. Android's own parts don't count: some
-    could hold one for good. No answer counts as at work, because a lost trip is worse than some power."""
+def working(messages=()):
+    """Who is at work, and whether an app that receives messages is installed. At work are installed apps with a foreground
+    service, and Play Store, which installs with one. Android's own parts don't count: some could hold one for good. No answer counts as at work, because a lost trip is worse than some power."""
     installed = waydroid("shell", "--", "pm", "list", "packages", "-3")
     services = waydroid("shell", "--", "dumpsys", "activity", "services")
     if installed is None or services is None or "ACTIVITY MANAGER SERVICES" not in services:
-        return ["an unknown app"]
-    count = {line.removeprefix("package:").strip() for line in installed.splitlines()} | {"com.android.vending"}
+        return ["an unknown app"], False
+    installed = {line.removeprefix("package:").strip() for line in installed.splitlines()}
+    count = installed | {"com.android.vending"}
     apps = set()
     for record in services.split("* ServiceRecord{")[1:]:
         app = re.match(r"\S+ u\d+ ([\w.]+)/", record)
         if app and app[1] in count and "isForeground=true" in record:
             apps.add(app[1])
-    return sorted(apps)
+    return sorted(apps), not installed.isdisjoint(messages)
 
 
 def installing(apk):
@@ -138,9 +145,27 @@ class Front:
             os.close(file)
 
 
+class Awake:
+    """Holds off the phone's own sleep. logind lets go by itself when this program ends, because the pipe does."""
+
+    def __init__(self):
+        self.holder = None
+
+    def hold(self, wanted):
+        if wanted and self.holder is None:
+            # "sleep" and not "idle", which would keep the screen on as well.
+            self.holder = subprocess.Popen(["systemd-inhibit", "--what=sleep", "--mode=block", "--who=Android",
+                                            "--why=An Android app is at work", "cat"], stdin=subprocess.PIPE)
+        elif not wanted and self.holder is not None:
+            self.holder.stdin.close()
+            self.holder.wait()
+            self.holder = None
+
+
 class Rest:
-    def __init__(self, folder, windows, front, apk):
+    def __init__(self, folder, windows, front, apk, messages=(), push=None, awake=None):
         self.folder, self.windows, self.front, self.apk, self.apps = folder, windows, front, apk, []
+        self.messages, self.push, self.awake = messages, push, awake
         self.events = os.open(folder + "/cgroup.events", os.O_RDONLY)
         self.poll = select.poll()
         self.poll.register(windows.link, select.POLLIN)
@@ -153,6 +178,7 @@ class Rest:
         self.closed = 0                         # when that was
         self.used, self.opened = self.in_use()
         self.due = time.monotonic() + AFTER_START
+        self.stay()
 
     def look(self):
         os.lseek(self.events, 0, os.SEEK_SET)
@@ -184,23 +210,46 @@ class Rest:
                 self.due = max(self.due, self.gone)
         if lost:
             app, self.gone = self.app, 0
-            rime_mend.mend(app, working())
+            rime_mend.mend(app, working()[0])
+
+    def stay(self):
+        if self.awake:
+            self.awake.hold(not self.frozen and not self.used)
+
+    def listen(self, on):
+        for source in (self.push.packets, self.push.timer) if self.push else ():
+            if on:
+                self.poll.register(source, select.POLLIN)
+            else:
+                try:
+                    self.poll.unregister(source)
+                except KeyError:
+                    pass
 
     def turn(self):
         """One wait and what follows from it. False once Android is off."""
         next_look = min(self.late, math.inf if self.used or self.frozen else self.due)
         left = None if next_look == math.inf else int(max(0, next_look - time.monotonic()) * 1000) + 1
+        arrived = None
         for source, _ in self.poll.poll(left):
             if source == self.windows.link.fileno():
                 self.windows.take()
+            elif self.push and source in (self.push.packets.fileno(), self.push.timer):
+                arrived = AFTER_PUSH if source == self.push.packets.fileno() else arrived or AFTER_CLOSE
         now = self.look()
         if now["populated"] == "0":
             return False
         woken, self.frozen = self.frozen and now["frozen"] == "0", now["frozen"] == "1"
         (used, opened), before, had = self.in_use(), self.used, self.opened
         self.used, self.opened = used, opened
+        if arrived and self.frozen and not used:
+            wake(self.folder)
+            self.frozen = False
+            self.due = time.monotonic() + arrived
         if woken:
             self.due = time.monotonic() + AFTER_WAKE
+        if not self.frozen:
+            self.listen(False)
         if used:
             if self.frozen:
                 wake(self.folder)
@@ -211,7 +260,10 @@ class Rest:
         elif not self.frozen and time.monotonic() >= self.late:
             self.show()
         elif not self.frozen and time.monotonic() >= self.due:
-            said, self.apps = self.apps, working() + (["an app being installed"] if installing(self.apk) else [])
+            if self.push:
+                self.push.forget()      # before asking, so that nothing that comes meanwhile is missed
+            said, (self.apps, receives) = self.apps, working(self.messages)
+            self.apps += ["an app being installed"] if installing(self.apk) else []
             if self.apps:
                 if self.apps != said:
                     print("awake for", ", ".join(self.apps), flush=True)
@@ -221,6 +273,8 @@ class Rest:
                     # When it is awake at the next look, somebody woke it, and that starts the time again.
                     self.frozen = free and waydroid("container", "freeze") is not None
                 self.due = time.monotonic() + (AFTER_CLOSE if self.frozen else BUSY_AGAIN)
+                self.listen(self.frozen and receives)
+        self.stay()
         return True
 
 
@@ -231,8 +285,10 @@ def main():
             sys.exit("Android did not finish starting")
         time.sleep(2)
     uid = int(sys.argv[1])
+    messages = sys.argv[2:]
     rest = Rest(folder, rime_windows.of_session(uid), Front(f"/run/user/{uid}/rime-mobile"),
-                pwd.getpwuid(uid).pw_dir + "/.local/share/waydroid/data/waydroid_tmp/base.apk")
+                pwd.getpwuid(uid).pw_dir + "/.local/share/waydroid/data/waydroid_tmp/base.apk",
+                messages, rime_push.Push() if messages else None, Awake())
     while rest.turn():
         pass
 
