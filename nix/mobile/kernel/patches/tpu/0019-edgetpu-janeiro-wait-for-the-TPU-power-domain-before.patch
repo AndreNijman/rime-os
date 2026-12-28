@@ -1,0 +1,132 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robert Z <robertzas@gmail.com>
+Date: Fri, 4 Dec 2026 12:49:22 -0700
+Subject: [PATCH] edgetpu: janeiro: wait for the TPU power domain before a
+ power-up
+
+Google's driver waits for the TPU block to be down before it powers the
+TPU up again: janeiro_is_block_down() asks ACPM for the block's status
+with exynos_acpm_get_rate(TPU_ACPM_DOMAIN, 1). The ACPM shim answered
+every get_rate with the DVFS domain's rate, which reads 0 as soon as the
+TPU_OFF request is taken. The power domain goes off later, when runtime
+PM lets go of the TPU's SysMMU (a device-link put, from a workqueue), so
+a power-up that followed a power-down within a millisecond started on a
+domain that was still on, and LPM0 timed out:
+
+  edgetpu janeiro: Set LPM0 failed: -110
+  edgetpu janeiro: firmware handshake failed: -110
+  edgetpu janeiro: edgetpu_ioctl_acquire_wakelock: pm_get failed (-110)
+
+The runtime retried and the clients' results stayed correct, but each
+failure cost a second. It showed when several clients opened the TPU at
+once: 3 of 6 batches of four parallel clients on cheetah.
+
+Answer the block-status request with the power domain's own STATUS
+register, read through the PMU regmap as the Exynos power-domain driver
+reads it, found from the TPU node's power-domains phandle. Without a
+power domain the shim keeps reporting the rate.
+
+Tested on cheetah: a diagnostic build read the domain still on after 33
+of 33 power-downs and at 10 of 33 power-ups. With this change, 30 batches
+of four parallel clients (50 inferences each) and 100 power cycles ran
+without an LPM0 or pm_get failure, outputs bit-identical, self-test ok.
+
+Signed-off-by: Robert Z <robertzas@gmail.com>
+---
+ drivers/edgetpu/edgetpu-acpm.c | 57 ++++++++++++++++++++++++++++++++--
+ 1 file changed, 54 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/edgetpu/edgetpu-acpm.c b/drivers/edgetpu/edgetpu-acpm.c
+index 7b31e17c7..1d5c71b65 100644
+--- a/drivers/edgetpu/edgetpu-acpm.c
++++ b/drivers/edgetpu/edgetpu-acpm.c
+@@ -14,7 +14,10 @@
+ #include <linux/device.h>
+ #include <linux/err.h>
+ #include <linux/firmware/samsung/exynos-acpm-protocol.h>
++#include <linux/mfd/syscon.h>
+ #include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/regmap.h>
+ 
+ #include <linux/acpm_dvfs.h>
+ 
+@@ -28,6 +31,39 @@
+ 
+ static struct acpm_handle *edgetpu_acpm;
+ 
++/*
++ * The TPU's power domain (its "power-domains" node, a child of the PMU),
++ * for the vendor's block-status request: STATUS follows the domain's
++ * configuration register, with the domain on in bit 0, as the Exynos
++ * power-domain driver reads it.
++ */
++#define EDGETPU_PD_STATUS	4
++#define EDGETPU_PD_ON		BIT(0)
++
++static struct regmap *edgetpu_pd_regmap;
++static u32 edgetpu_pd_reg;
++
++static void edgetpu_acpm_init_pd(struct device *dev)
++{
++	struct device_node *np, *pmu;
++	struct regmap *map;
++	u32 reg;
++
++	np = of_parse_phandle(dev->of_node, "power-domains", 0);
++	if (!np)
++		return;
++	pmu = of_get_parent(np);
++	if (!of_property_read_u32(np, "reg", &reg) && pmu) {
++		map = syscon_node_to_regmap(pmu);
++		if (!IS_ERR(map)) {
++			edgetpu_pd_regmap = map;
++			edgetpu_pd_reg = reg + EDGETPU_PD_STATUS;
++		}
++	}
++	of_node_put(pmu);
++	of_node_put(np);
++}
++
+ /*
+  * The thermal policy is a ceiling ACPM applies to every TPU level, the TPU
+  * firmware's own requests included. The thermal framework may change it while
+@@ -63,6 +99,7 @@ int edgetpu_acpm_init(struct device *dev)
+ 	    !handle->ops->dvfs.get_rate || !handle->ops->dvfs.set_policy)
+ 		return -ENODEV;
+ 
++	edgetpu_acpm_init_pd(dev);
+ 	edgetpu_acpm = handle;
+ 	return 0;
+ }
+@@ -90,13 +127,27 @@ int exynos_acpm_set_rate(unsigned int id, unsigned long rate)
+ 
+ unsigned long exynos_acpm_get_rate(unsigned int id, unsigned long dbg_val)
+ {
++	unsigned int val;
++
+ 	if (!edgetpu_acpm)
+ 		return 0;
+ 
+ 	/*
+-	 * dbg_val selects the vendor's debug paths (TPU_DEBUG_REQ); the
+-	 * upstream protocol has no such request, so report the domain's
+-	 * current rate for both.
++	 * A dbg_val of 1 asks for the TPU block's status, not its rate: the
++	 * driver waits for the block to be down before it powers the TPU up
++	 * again. The rate reads 0 as soon as the TPU_OFF request is taken,
++	 * but the power domain goes off later, when runtime PM lets go of the
++	 * TPU's SysMMU; a power-up that starts before then times out in
++	 * LPM0. So answer with the domain's own status.
++	 */
++	if (dbg_val == 1 && edgetpu_pd_regmap &&
++	    !regmap_read(edgetpu_pd_regmap, edgetpu_pd_reg, &val))
++		return val & EDGETPU_PD_ON;
++
++	/*
++	 * Other dbg_val values select the vendor's debug paths
++	 * (TPU_DEBUG_REQ); the upstream protocol has no such request, so
++	 * report the domain's current rate for them.
+ 	 */
+ 	return edgetpu_acpm->ops->dvfs.get_rate(edgetpu_acpm,
+ 						EDGETPU_ACPM_DVFS_CHAN, id) / 1000;
