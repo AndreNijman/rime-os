@@ -12,7 +12,7 @@ first run with the hardware has to answer.
 | --- | --- |
 | Pairing, reconnecting | BlueZ. A device has to be paired and trusted; it then connects when it leaves its case |
 | LDAC, AAC and SBC, LDAC's changing bitrate, volume on the earbuds | PipeWire and WirePlumber, with their defaults |
-| Music and call profile opened together | WirePlumber, by the module's `51-rime-earbuds` rule |
+| Music and call profile opened together | WirePlumber, by the module's `51-rime-earbuds` rule, for headsets and headphones only |
 | The earbuds' microphones while an app records | WirePlumber, which changes to the headset profile and back |
 | Play, pause and skip on the earbuds | `mpris-proxy`, for any player with MPRIS |
 | Battery of each earbud and the case, noise control, and everything in Sony's list below | `rime-buds` |

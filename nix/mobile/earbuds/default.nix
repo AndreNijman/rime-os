@@ -28,7 +28,12 @@ in
       # Codecs, adaptive LDAC bitrate and the switch to the headset profile while something records are WirePlumber's
       # defaults. mobile-earbuds checks them, so a nixpkgs update cannot take one away unseen.
       wireplumber.extraConfig."51-rime-earbuds"."monitor.bluez.rules" = [{
-        matches = [{ "device.name" = "~bluez_card.*"; }];
+        # Not every audio device: a watch has the same profiles and must not take the sound. PipeWire reads the form
+        # factor from the class of device; the name covers Sony earbuds that announce another class.
+        matches = [
+          { "device.form-factor" = "~(headset|headphone)"; }
+          { "device.alias" = "~WF-1000XM.*"; }
+        ];
         # Earbuds that come back by themselves may open one profile only, and music or calls would then be missing.
         actions.update-props."bluez5.auto-connect" = [ "a2dp_sink" "hfp_hf" ];
       }];

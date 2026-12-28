@@ -29,6 +29,7 @@ pkgs.runCommand "rime-mobile-earbuds"
     rules=$(IFS=:; for d in $dirs; do ls $d/wireplumber/wireplumber.conf.d/51-rime-earbuds.conf 2> /dev/null || :; done)
     test -n "$rules"
     spa-json-dump "$rules" | jq -e '."monitor.bluez.rules"[0].actions."update-props"."bluez5.auto-connect" == ["a2dp_sink", "hfp_hf"]'
+    spa-json-dump "$rules" | jq -e '[."monitor.bluez.rules"[].matches[] | keys] == [["device.form-factor"], ["device.alias"]]'
 
     for unit in rime-buds mpris-proxy; do test -e $units/default.target.wants/$unit.service; done
     exe=$(sed -n 's/^ExecStart=\([^ ]*\) daemon$/\1/p' $units/rime-buds.service)
