@@ -1,7 +1,7 @@
 # The phone's starting apps, the services they call and what opens which file. docs/nixos/mobile.md.
 #
-# Only existing Linux apps are here. nix/mobile/tests/apps.nix opens every entry of rime.mobile.apps at the phone's
-# size, so an app added to the list is checked with no further work.
+# Existing Linux apps, and Rime's own Camera. nix/mobile/tests/apps.nix opens every entry of rime.mobile.apps at the
+# phone's size, so an app added to the list is checked with no further work.
 { config, lib, pkgs, ... }:
 
 let
@@ -62,8 +62,8 @@ in
       phone = gnome pkgs.calls "org.gnome.Calls";
       messages = gnome pkgs.chatty "sm.puri.Chatty";
       browser = app config.programs.firefox.finalPackage "firefox";
-      camera = gnome pkgs.snapshot "org.gnome.Snapshot";
       photos = kde pkgs.kdePackages.koko "org.kde.koko";
+      camera = app (pkgs.rime.rime-camera.app config.rime.desktop.shell.package) "org.rimeos.Camera";
       clock = gnome pkgs.gnome-clocks "org.gnome.clocks";
       calendar = gnome pkgs.gnome-calendar "org.gnome.Calendar";
       contacts = gnome pkgs.rime.mobile-contacts "org.gnome.Contacts";
