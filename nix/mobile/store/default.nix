@@ -20,6 +20,7 @@ let
       --prefix QT_PLUGIN_PATH : ${pkgs.qt6.qtimageformats}/${pkgs.qt6.qtbase.qtPluginPrefix}
     install -Dm644 -t $out/share/applications $src/dots-extra/store-app/org.rimeos.Apps.desktop
     install -Dm644 -t $out/share/icons/hicolor/scalable/apps $src/dots-extra/store-app/org.rimeos.Apps.svg
+    install -Dm644 ${./app-files.xml} $out/share/mime/packages/rime-apps.xml
     desktop-file-validate $out/share/applications/org.rimeos.Apps.desktop
     test -f $src/app-store.qml
   '';
@@ -73,6 +74,22 @@ in
     };
   };
 
+  options.rime.mobile.store.repos = lib.mkOption {
+    type = lib.types.listOf (lib.types.submodule {
+      options = {
+        id = lib.mkOption { type = lib.types.strMatching "[a-z]+"; description = "A name for files. It stays the same for good."; };
+        name = lib.mkOption { type = lib.types.str; description = "What the person sees."; };
+        about = lib.mkOption { type = lib.types.str; default = ""; description = "One line on what is in it."; };
+        url = lib.mkOption { type = lib.types.strMatching "https://.*"; description = "Its address."; };
+        cert = lib.mkOption { type = lib.types.strMatching "[0-9a-f]{64}"; description = "SHA-256 of the certificate that signs its list."; };
+        mirrors = lib.mkOption { type = lib.types.listOf (lib.types.strMatching "https://.*"); default = [ ]; description = "Other places with the same lists, for when that one is slow or away. The lists name more."; };
+        on = lib.mkOption { type = lib.types.bool; default = false; description = "Whether it is on before the person chose."; };
+        size = lib.mkOption { type = lib.types.int; default = 0; description = "About how many bytes its list is to download."; };
+      };
+    });
+    description = "Repositories of Android apps in F-Droid's form, in the order they are asked. The person can add more in the store.";
+  };
+
   config = lib.mkIf cfg.enable {
     rime.flathub.enable = true;
     rime.catalogue = {
@@ -90,6 +107,27 @@ in
         { title = "Listen and read"; apps = [ "org.gnome.Podcasts" "de.haeckerfelix.Shortwave" "com.github.johnfactotum.Foliate" "io.gitlab.news_flash.NewsFlash" ]; }
         { title = "Handy"; apps = [ "app.drey.Dialect" "com.belmoussaoui.Authenticator" "com.belmoussaoui.Decoder" "com.github.hugolabe.Wike" ]; }
         { title = "Play"; apps = [ "org.gnome.Sudoku" "org.gnome.Chess" "org.gnome.TwentyFortyEight" ]; }
+      ];
+      # The first key: https://f-droid.org/docs/Release_Channels_and_Signing_Keys/. The second: https://apt.izzysoft.de/fdroid/index/info.
+      repos = lib.mkDefault [
+        {
+          id = "fdroid";
+          name = "F-Droid";
+          about = "Free, open-source apps that F-Droid builds itself";
+          url = "https://f-droid.org/repo";
+          cert = "43238d512c1e5eb2d6569f4a3afbf5523418b82e0a3ed1552770abb9a9c9ccab";
+          on = true;
+          size = 26000000;
+        }
+        {
+          id = "izzy";
+          name = "IzzyOnDroid";
+          about = "More open-source apps, as their makers built them";
+          url = "https://apt.izzysoft.de/fdroid/repo";
+          cert = "3bf0d6abfeae2f401707b6d966be743bf0eee49c2561b9ba39073711f628937a";
+          size = 16000000;
+          mirrors = [ "https://packages.codeberg.org/~izzy/fdroid/repo" "https://izzy.zw.is/fdroid/repo" ]; # its own server is often slow
+        }
       ];
       comesWith = {
         "org.mozilla.firefox" = "firefox";
@@ -121,15 +159,17 @@ in
         "https://flathub.org/api/v2/collection/mobile?page=2&per_page=250"
         "https://flathub.org/api/v2/collection/popular?page=1&per_page=250"
       ];
-      # https://f-droid.org/docs/Release_Channels_and_Signing_Keys/: the SHA-256 of the certificate its list is signed with.
-      fdroid = {
-        url = "https://f-droid.org/repo";
-        cert = "43238d512c1e5eb2d6569f4a3afbf5523418b82e0a3ed1552770abb9a9c9ccab";
-        sdk = 33; # Android 13, the newest image Waydroid publishes for ARM
+      android = {
+        sdk = 33; # until Android says what it is: 13, the newest image Waydroid publishes for ARM
+        inherit (cfg) repos;
       };
     };
 
     environment.systemPackages = [ app helper ];
+
+    # Files, Firefox and whatever else opens a file bring an Android app here, and not to Waydroid's own installer.
+    xdg.mime.defaultApplications = lib.genAttrs [ "application/vnd.android.package-archive" "application/x-rime-android-bundle" ]
+      (_: "org.rimeos.Apps.desktop");
 
     # Rime Shell watches the folders of launchers there are when it starts. Flatpak makes its own with the first app.
     systemd.tmpfiles.rules = map (d: "d /var/lib/flatpak${d} 0755 root root -") [ "" "/exports" "/exports/share" "/exports/share/applications" ];

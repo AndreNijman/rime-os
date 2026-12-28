@@ -75,15 +75,33 @@ class Helper:
         self.checked = 0
         self.catalog = "loading"      # loading, ready, ask (it costs mobile data), offline
         self.apps = {}
-        self.android = droid.Android(config.get("fdroid"), CACHE, self.pushed)
+        self.android = droid.Android(config.get("android"), CACHE, self.pushed, self.metered, GLib.get_language_names())
         self.system = Flatpak.Installation.new_system(None)
         self.monitor = self.system.create_monitor(None)
         self.monitor.connect("changed", lambda *_: self.changed())
+        self.watched = [self.watch(p) for p in (self.android.root.parent, self.android.launcher("x").parent)]
 
-    def changed(self):
+    def watch(self, folder):
+        """Android was set up, or Google Play put an app on the phone or took one away."""
+        try:
+            monitor = Gio.File.new_for_path(str(folder)).monitor_directory(Gio.FileMonitorFlags.NONE, None)
+        except GLib.Error:
+            return None
+        monitor.set_rate_limit(1000)
+        monitor.connect("changed", lambda *_: self.changed(self.look_at_android))
+        return monitor
+
+    def look_at_android(self):
+        first = not self.android.have
+        self.android.look()
+        self.pushed()
+        if first:
+            self.android.check()
+
+    def changed(self, then=None):
         """`rime install`, or anyone else, did something. What a job of this one's does is looked at when it ends."""
         if all(j["step"] in ("waiting", "failed") for j in self.jobs):
-            self.pool.submit(self.guard, self.look)
+            self.pool.submit(self.guard, then or self.look)
 
     # ── talking ──────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -233,7 +251,7 @@ class Helper:
             found.append({"id": "", "name": "Shared parts", "version": "", "icon": "", "parts": parts})
         with self.lock:
             self.updates, self.checked = found, time.time()
-        self.android.check()
+        self.android.check(force=asked)
         self.pushed()
 
     def comes_with(self, app):
@@ -261,13 +279,17 @@ class Helper:
             cards = [c for c in map(self.card, shelf["apps"]) if c and not c["with"]]
             if cards:
                 shelves.append({"title": shelf["title"], "apps": cards})
-        return {"shelves": shelves, "categories": catalogue.categories(self.apps, self.hidden())}
+        kinds, android = catalogue.categories(self.apps, self.hidden()), {c["id"]: c for c in self.android.categories()}
+        for c in kinds:
+            c["count"] += android.pop(c["id"], {"count": 0})["count"]
+        return {"shelves": shelves, "categories": kinds + list(android.values())}
 
     def ask_list(self, q):
-        if q.get("source") == "android":
-            return {"apps": self.android.listed(q.get("category", ""))}
-        ids = catalogue.listed(self.apps, q.get("category", ""), self.hidden())
-        return {"apps": [self.card(i) for i in ids[:q.get("limit", 200)]], "total": len(ids)}
+        most, kind = q.get("limit", 200), q.get("category", "")
+        ids = catalogue.listed(self.apps, kind, self.hidden())
+        # Linux apps first: they start at once and share the phone's look and files.
+        android = self.android.listed(kind)
+        return {"apps": [self.card(i) for i in ids[:most]] + android[:most], "total": len(ids) + len(android)}
 
     def ask_search(self, q):
         text = q.get("text", "").strip()
@@ -275,7 +297,17 @@ class Helper:
                for i, n in self.own.items() if catalogue.starts(text, n)]
         there = {c["id"] for c in own}
         found = [c for c in map(self.card, catalogue.search(self.apps, text)[:40]) if not (c["with"] and c["with"] in there)]
-        return {"text": text, "apps": own[:4] + found + self.android.search(text)[:15]}
+        return {"text": text, "apps": own[:4] + self.together(text, found, self.android.search(text)[:40])}
+
+    @staticmethod
+    def together(text, linux, android):
+        """Linux and Android apps in one list. The better a name fits, the higher; of two that fit alike, Linux first."""
+        low = " ".join(text.lower().split())
+
+        def tier(name):
+            return 0 if name.lower() == low else 1 if name.lower().startswith(low) else 2 if catalogue.starts(text, name) else 3
+        ranked = [(tier(c["name"]), 0, c) for c in linux] + [(t, 1, c) for t, c in android]
+        return [c for _, _, c in sorted(ranked, key=lambda x: x[:2])]
 
     def ask_app(self, q):
         app = q["id"]
@@ -317,8 +349,22 @@ class Helper:
     def ask_check(self, _):
         self.check(asked=True)
 
-    def ask_fdroid(self, q):
-        self.android.use_fdroid(bool(q.get("on")))
+    def ask_repo(self, q):
+        self.android.use(q["id"], bool(q.get("on")))
+
+    def ask_repo_add(self, q):
+        return {"repo": self.android.add(q.get("address", ""), q.get("fingerprint", "")).state()}
+
+    def ask_repo_remove(self, q):
+        self.android.drop(q["id"])
+
+    def ask_open(self, q):
+        return {"app": self.android.open(q["path"])}
+
+    def ask_close(self, q):
+        # Not one that was opened since, nor one that is being installed.
+        if q.get("file") == self.android.token() and not any(j.get("file") and j["step"] != "failed" for j in self.jobs):
+            self.android.close()
 
     def ask_android_setup(self, _):
         self.android.set_up()
@@ -428,7 +474,7 @@ class Helper:
                 return
             self.jobs = [j for j in self.jobs if not (j["id"] == app and j["kind"] == kind)]
             job = {"id": app, "kind": kind, "act": act, "name": q.get("name", app), "step": "waiting", "done": 0, "size": 0, "error": "",
-                   "data": bool(q.get("data")), "cancel": Gio.Cancellable()}
+                   "data": bool(q.get("data")), "file": q.get("file", ""), "cancel": Gio.Cancellable()}
             job["run"] = getattr(self.android if kind == "android" else self, f"do_{act}")
             self.jobs.append(job)
             self.wake.notify()
@@ -494,6 +540,7 @@ class Helper:
     def begin(self):
         self.own = catalogue.own_apps()
         self.look()
+        self.guard(self.android.look)
         self.load()
         self.look()
         self.guard(self.refresh)

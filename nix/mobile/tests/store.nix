@@ -6,6 +6,16 @@
 
 let
   repo = import ./store-repo.nix { inherit pkgs; arch = "aarch64"; };
+  # An Android app in two parts, made from nothing and signed by nobody in particular.
+  file = pkgs.runCommand "test-app-file" { nativeBuildInputs = [ pkgs.python3 pkgs.openssl ]; } ''
+    mkdir $out keys
+    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=${../store} python3 -c '
+    import os, test_apk as t
+    t.keys("keys", "someone")
+    app = lambda **how: t.sign(t.make("org.rime.notes", 2, "Test Notes", **how), "keys/someone")
+    t.bundle(os.environ["out"] + "/Notes.apks", base=app(may=["CAMERA"]), arm=app(split="config.arm64_v8a", abis=["arm64-v8a"]))
+    '
+  '';
 in
 pkgs.testers.runNixOSTest {
   name = "rime-mobile-store";
@@ -27,7 +37,7 @@ pkgs.testers.runNixOSTest {
     virtualisation = {
       cores = 4;
       memorySize = 3072;
-      additionalPaths = [ repo ];
+      additionalPaths = [ repo file ];
       qemu.options = [
         "-machine accel=tcg"
         "-cpu cortex-a76"
@@ -41,7 +51,7 @@ pkgs.testers.runNixOSTest {
       extraGroups = [ "wheel" ];
       password = "2580";
     };
-    environment.systemPackages = [ pkgs.python3 ];
+    environment.systemPackages = [ pkgs.python3 pkgs.glib.bin ];
   };
 
   testScript = ''
@@ -98,5 +108,16 @@ pkgs.testers.runNixOSTest {
             print(machine.succeed("cat /tmp/apps.log"))
         status = json.loads(machine.succeed(in_session("rime-apps ipc call store status")))
         assert status["pages"] == ["HomePage"] and status["state"]["count"] == 1, status
+
+    with subtest("an Android app's file opens there, from a terminal and by its type"):
+        assert "without sudo" in machine.fail("rime install ${file}/Notes.apks 2>&1")
+        out = machine.succeed(in_session("rime install ${file}/Notes.apks 2>&1"))
+        assert "Notes.apks is open in Apps" in out, out
+        # The page is all there is to see here: this phone has no Android on it to say what fits.
+        machine.wait_until_succeeds(in_session("rime-apps ipc call store status") + " | jq -e '.pages[-1] == \"FilePage\"'", timeout=slow)
+        kind = machine.succeed(in_session("gio info -a standard::content-type ${file}/Notes.apks"))
+        assert "application/x-rime-android-bundle" in kind, kind
+        for kind in ("application/x-rime-android-bundle", "application/vnd.android.package-archive"):
+            assert "org.rimeos.Apps.desktop" in machine.succeed(in_session(f"gio mime {kind}")).splitlines()[0], kind
   '';
 }
