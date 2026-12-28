@@ -55,6 +55,8 @@
   mobile-config-firefox = callPackage ./mobile-config-firefox { };
   # GNOME Contacts, with the phone's back swipe leaving its editor.
   mobile-contacts = callPackage ./mobile-contacts { };
+  # Geary, whose window carries its launcher's name.
+  mobile-geary = callPackage ./mobile-geary { };
   # The phone's maps without internet: the app, and the server that draws, searches and routes from downloaded maps.
   mobile-pure-maps = callPackage ./mobile-pure-maps { };
   mobile-osmscout-server = callPackage ./mobile-osmscout-server { };

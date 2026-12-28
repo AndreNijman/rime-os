@@ -221,7 +221,7 @@ def blank(picture):
     return len(app.resize((270, 500)).getcolors(1 << 20)) < 4
 
 
-def check(name, command, files, out):
+def check(name, command, files, out, launcher=None):
     problems, sizes = [], {}
     phone = Phone(name, files)
     try:
@@ -247,6 +247,9 @@ def check(name, command, files, out):
                 problems.append(f"{state}: the window closed by itself")
                 break
             SEEN.update(w["id"] for w in left)
+            # The shell finds an open app's name and icon by looking for a launcher called what its window is.
+            if launcher and state == "open" and launcher not in [w["id"] for w in left]:
+                problems.append(f"its window is called {left[0]['id']}, and its launcher {launcher}")
             # The smallest size is what the app says it needs; the drawn one is what it did.
             for w in left:
                 sizes[state] = {"id": w["id"], "given": w["asked"], "drawn": w["drawn"], "min": w["min"]}
@@ -289,7 +292,7 @@ def main():
     files, out = pathlib.Path(sys.argv[2]).resolve(), pathlib.Path(sys.argv[3])
     (files / "page.html").write_text(PAGE)
     (files / "page.pdf").write_bytes(pdf("Rime Mobile"))
-    jobs = [(job, launch(f"/run/current-system/sw/share/applications/{name}.desktop")) for job, name in apps.items()]
+    jobs = [(job, launch(f"/run/current-system/sw/share/applications/{name}.desktop"), name) for job, name in apps.items()]
     jobs += [(f"{job}-file", ["gio", "open", str(files / f)]) for job, f in OPENS.items()]
     # What an app gets when it asks for a file (zenity only asks).
     jobs.append(("file-picker", [tool("zenity"), "--file-selection"]))
@@ -298,7 +301,7 @@ def main():
     only = os.environ.get("ONLY", "").split()
     jobs = [j for j in jobs if not only or j[0] in only]
     with concurrent.futures.ThreadPoolExecutor(max(2, (os.cpu_count() or 2) - 1)) as pool:
-        results = list(pool.map(lambda j: check(*j, files, out), jobs))
+        results = list(pool.map(lambda j: check(*j[:2], files, out, *j[2:]), jobs))
     refused = next((p for n, _, p in results if n == "too-wide"), None)
     results = [r for r in results if r[0] != "too-wide"]
     if not only:

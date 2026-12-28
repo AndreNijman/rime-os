@@ -67,7 +67,7 @@ in
       clock = gnome pkgs.gnome-clocks "org.gnome.clocks";
       calendar = gnome pkgs.gnome-calendar "org.gnome.Calendar";
       contacts = gnome pkgs.rime.mobile-contacts "org.gnome.Contacts";
-      mail = app pkgs.geary "org.gnome.Geary";
+      mail = app pkgs.rime.mobile-geary "org.gnome.Geary";
       music = gnome pkgs.gapless "com.github.neithern.g4music";
       videos = gnome pkgs.showtime "org.gnome.Showtime";
       # Escape closes its dialogs too, but only Alt+Left goes up out of a folder.

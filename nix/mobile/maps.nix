@@ -17,7 +17,7 @@ in
     };
     map-downloads = {
       package = server;
-      desktop = "osmscout-server-gui";
+      desktop = "osmscout-server";
     };
   };
 
