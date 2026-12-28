@@ -1,5 +1,5 @@
---- a/extract-camera-data	2026-12-28 20:16:13.214339831 +0000
-+++ b/extract-camera-data	2026-12-28 20:45:59.827346114 +0000
+--- a/extract-camera-data
++++ b/extract-camera-data
 @@ -912,13 +912,23 @@
      return None
  
@@ -34,7 +34,7 @@
      return complete[0] if len(complete) == 1 else None
  
  
-@@ -2037,6 +2049,60 @@
+@@ -2037,6 +2049,110 @@
  }
  
  
@@ -47,15 +47,26 @@
 +LYNX_CROPS_712 = ((4208, 3840, 2160), (2104, 1920, 1080))
 +LYNX_BLANKING = 56              # rows: the full mode's own, its smallest
 +
++# Google's other IMX787 modes in December's software that Rime uses, laid out
++# as LYNX_MODES (30, 120, 60 and 240 fps), and the size Rime reads from each.
++# All RAW10 on three C-PHY trios. Never run on hardware by Rime.
++LYNX_MORE_787 = (
++    ((4624, 2608, 2, 0x22, 9568, 4736, 4672, 230, 3, 166, 2, 450, 4), 4624, 2608),
++    ((2312, 1304, 2, 0x44, 9568, 1390, 1326, 230, 3, 195, 2, 294, 4), 2312, 1304),
++    ((4624, 2608, 2, 0x22, 9568, 3196, 3132, 230, 3, 224, 2, 305, 2), 3840, 2160),
++    ((2312, 1304, 2, 0x44, 5072, 1736, 1672, 230, 3, 258, 2, 301, 2), 1920, 1080),
++)
++LYNX_BLANKING_787 = 86          # rows: the 120 fps mode's own, the smallest
 +
-+def lynx_crop(info, regs, width, height):
++
++def lynx_crop(info, regs, width, height, blanking=LYNX_BLANKING):
 +    """The middle of a mode, by the standard (CCS) registers: rows left out at
 +    the array, columns by the digital crop after binning."""
 +    rd = dict(regs)
-+    binned = 2 if rd[0x0900] else 1
++    binned = rd[0x0901] & 0xF if rd[0x0900] else 1
 +    x, y = (info["width"] - width) // 2 & ~3, (info["height"] - height) // 2 & ~3
 +    top = r16(rd, 0x0346) + y * binned
-+    fll = height + LYNX_BLANKING
++    fll = height + blanking
 +    margin = info["fll"] - r16(rd, 0x0202)
 +    words = {0x0346: top, 0x034A: top + height * binned - 1, 0x0408: x, 0x040A: 0,
 +             0x040C: width, 0x040E: height, 0x034C: width, 0x034E: height,
@@ -66,6 +77,45 @@
 +    regs = [(a, new.pop(a, v)) for a, v in regs] + sorted(new.items())
 +    return dict(info, width=width, height=height, fll=fll,
 +                fps=info["pixel_rate"] / (fll * info["llp"])), regs
++
++
++def lynx_timing(rd):
++    """A list's settings in LYNX_MODES' order; None if one is missing."""
++    try:
++        return (r16(rd, 0x034C), r16(rd, 0x034E), rd[0x0114], rd[0x0901],
++                *(r16(rd, a) for a in (0x0342, 0x0340, 0x0202, 0x0204)),
++                rd[0x0305], r16(rd, 0x0306), rd[0x030D], r16(rd, 0x030E), rd[0x030B])
++    except KeyError:
++        return None
++
++
++def lynx_787_info(rd):
++    """Three C-PHY trios. GS201 takes half the symbol rate."""
++    w, h, _, _, llp, fll, _, _, pre, vt, op_pre, op, op_sys = lynx_timing(rd)
++    rate = EXCK_HZ * vt // pre
++    return dict(width=w, height=h, llp=llp, fll=fll, binning=1, pixel_rate=rate,
++                link_freq=EXCK_HZ * op // op_pre // op_sys // 2, fps=rate / (fll * llp))
++
++
++def lynx_more_787(init, variants, small):
++    """The main camera's larger and faster modes that this software has."""
++    found = {}
++    for vinit, records, _ in variants:
++        if [(a, v) for a, v, _ in vinit] != init:
++            continue
++        for _, rows in records:
++            rd = {a: v for a, v, _ in rows}
++            if rd.get(0x0900) == 1 and rd.get(0x0112) == rd.get(0x0113) == 0x0A and \
++                    not any(delay or not 0 <= v <= 255 for _, v, delay in rows):
++                found.setdefault(lynx_timing(rd), []).append([(a, v) for a, v, _ in rows])
++    modes = [small]
++    for timing, width, height in LYNX_MORE_787:
++        regs = found.get(timing, [])
++        if not regs or any(other != regs[0] for other in regs):
++            print(f"  left out: {width}x{height}, its mode is missing or has other settings")
++            continue
++        modes.append(lynx_crop(lynx_787_info(dict(regs[0])), regs[0], width, height, LYNX_BLANKING_787))
++    return modes
 +
 +
 +def lynx_more_modes(init, variants, small):
@@ -95,7 +145,7 @@
  def lynx_mode(chip, variants):
      def pairs(rows):
          if not rows or any(delay or not 0 <= v <= 255 for _, v, delay in rows):
-@@ -2050,7 +2116,7 @@
+@@ -2050,7 +2166,7 @@
          for _, rows in records:
              rd = {r: v for r, v, _ in rows}
              size = r16(rd, 0x034C), r16(rd, 0x034E)
@@ -104,14 +154,18 @@
                  matches.append((init, rows))
      if len(matches) != 1:
          die(f"expected exactly one lynx IMX{chip:x} mode, found {len(matches)}")
-@@ -2074,14 +2140,17 @@
-         info = dict(width=w, height=h, llp=llp, fll=fll, binning=1,
-                     pixel_rate=EXCK_HZ * vt // rd[0x0305],
-                     link_freq=EXCK_HZ * op // rd[0x030D] // rd[0x030B] // 2)
+@@ -2070,18 +2186,17 @@
+         if not info or info["pixel_rate"] != 311296000 or info["link_freq"] != 552960000:
+             die("unexpected lynx IMX712 clock")
+     else:
+-        # Three C-PHY trios. GS201 takes half the symbol rate.
+-        info = dict(width=w, height=h, llp=llp, fll=fll, binning=1,
+-                    pixel_rate=EXCK_HZ * vt // rd[0x0305],
+-                    link_freq=EXCK_HZ * op // rd[0x030D] // rd[0x030B] // 2)
 -    return init, [(info, regs)], gain, fll - exposure
-+    modes = [(info, regs)]
-+    if chip == 0x712:
-+        modes = lynx_more_modes(init, variants, modes[0])
++        info = lynx_787_info(rd)
++    more = lynx_more_modes if chip == 0x712 else lynx_more_787
++    modes = more(init, variants, (info, regs))
 +    return init, modes, gain, fll - exposure
  
  

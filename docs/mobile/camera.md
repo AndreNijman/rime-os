@@ -4,13 +4,15 @@ Nothing here has taken a picture on a phone yet.
 
 | Lens | Sensor | Modes so far |
 |---|---|---|
-| Main, with autofocus | Sony IMX787 | 2312x1736 |
+| Main, with autofocus | Sony IMX787 | 4624x2608, 3840x2160, 2312x1736, 2312x1304, 1920x1080 |
 | Ultrawide | Sony IMX712 | 4208x3072, 3840x2160, 2104x1536, 1920x1080 |
 | Front | Sony IMX712 | 4208x3072, 3840x2160, 2104x1536, 1920x1080 |
 
-3840x2160 and 1920x1080 are the middle of the full and the half size picture. The receiver is thought to drop data that
-arrives faster than about 400 MB/s within a line, so the driver slows the big modes down: 4208x3072 to about 22 pictures a
-second and 3840x2160 to about 33. That figure comes from another phone with the same chip and still has to be measured here.
+3840x2160 and 1920x1080 are the middle of a bigger mode of Google's. The main camera's come from the 60 and 240 pictures a
+second modes. The receiver is thought to drop data that arrives faster than about 400 MB/s within a line, so the driver
+slows the big modes down: the main camera's 3840x2160 to about 33 pictures a second and its 1920x1080 to about 128, the
+other two cameras' 4208x3072 to about 22. That figure comes from another phone with the same chip and still has to be
+measured here.
 
 A frame goes from the sensor through the phone's camera receiver into memory as raw data. Google's image processor has
 no Linux driver, so libcamera turns raw frames into pictures on the GPU.
