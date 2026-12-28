@@ -72,6 +72,7 @@ release, nor a PC a phone's.
 | `mobile-power-rescue` | The script for the first firmware sleeps refuses what it should, and always leaves a way back |
 | `mobile-power-sleep` | With the screen off, logind puts the phone to sleep and back to sleep after each wake. A call holds it awake |
 | `mobile-power-tool` | `rime-power` gets its figures right and never sleeps without an alarm |
+| `mobile-store` | `rime install` installs from a signed stand-in for Flathub and refuses a PC's packages with a reason. The phone's user finds, gets, updates and removes an app through Rime Apps' helper, without root, and Rime Apps opens with the list in it (docs/nixos/rime-apps.md) |
 | `rimed-cargo-test` | `rimed`'s own tests, compiled for and run on ARM |
 
 `.github/workflows/nix-mobile.yml` runs them on hosted ARM runners. By hand they need an ARM machine:

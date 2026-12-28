@@ -249,6 +249,10 @@ class Helper:
         return {"kind": "flathub", "id": app, "name": a["name"], "summary": a["summary"], "icon": self.icon(app), "fit": a["fit"],
                 "with": self.comes_with(app)}
 
+    def hidden(self):
+        """Left out of the lists: what is no use here, and what the phone has already. Search still finds both."""
+        return {*self.config.get("hide", ()), *filter(self.comes_with, self.apps)}
+
     # ── questions ────────────────────────────────────────────────────────────────────────────────────────────────
 
     def ask_home(self, _):
@@ -257,12 +261,12 @@ class Helper:
             cards = [c for c in map(self.card, shelf["apps"]) if c and not c["with"]]
             if cards:
                 shelves.append({"title": shelf["title"], "apps": cards})
-        return {"shelves": shelves, "categories": catalogue.categories(self.apps, self.config.get("hide", ()))}
+        return {"shelves": shelves, "categories": catalogue.categories(self.apps, self.hidden())}
 
     def ask_list(self, q):
         if q.get("source") == "android":
             return {"apps": self.android.listed(q.get("category", ""))}
-        ids = catalogue.listed(self.apps, q.get("category", ""), self.config.get("hide", ()))
+        ids = catalogue.listed(self.apps, q.get("category", ""), self.hidden())
         return {"apps": [self.card(i) for i in ids[:q.get("limit", 200)]], "total": len(ids)}
 
     def ask_search(self, q):

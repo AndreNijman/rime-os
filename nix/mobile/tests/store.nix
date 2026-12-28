@@ -1,0 +1,100 @@
+# mobile-store: on the rime-mobile system `rime install` installs, and Rime Apps finds, gets, updates and removes an app
+# as the phone's user, from a repository signed the way Flathub's is.
+#
+# No KVM, as in boot.nix. The app's life itself is store.py.
+{ pkgs, self }:
+
+let
+  repo = import ./store-repo.nix { inherit pkgs; arch = "aarch64"; };
+in
+pkgs.testers.runNixOSTest {
+  name = "rime-mobile-store";
+
+  # nixosModules.default sets nixpkgs.overlays (pkgs.rime.*), so nodes evaluate their own nixpkgs.
+  node.pkgsReadOnly = false;
+  requiredFeatures.kvm = false;
+  qemu.package = pkgs.callPackage ../../tests/lib/rime-qemu.nix {
+    qemu = pkgs.qemu_test;
+    guest = "aarch64";
+  };
+
+  nodes.machine = { lib, ... }: {
+    imports = [
+      self.nixosModules.default
+      ../default.nix
+    ];
+    boot.initrd.enable = lib.mkForce true;
+    virtualisation = {
+      cores = 4;
+      memorySize = 3072;
+      additionalPaths = [ repo ];
+      qemu.options = [
+        "-machine accel=tcg"
+        "-cpu cortex-a76"
+        "-device virtio-gpu-pci,xres=1080,yres=2400"
+      ];
+    };
+    # The phone's user, as the installer makes one.
+    users.users.alice = {
+      isNormalUser = true;
+      uid = 1000;
+      extraGroups = [ "wheel" ];
+      password = "2580";
+    };
+    environment.systemPackages = [ pkgs.python3 ];
+  };
+
+  testScript = ''
+    import json
+    from datetime import timedelta
+
+    slow = timedelta(minutes=15)
+
+    machine.start()
+    machine.wait_for_console_text("Reached target Multi-User System", timeout=timedelta(minutes=30))
+    machine.wait_for_unit("multi-user.target", timeout=slow)
+
+    # In alice's own session, which is what polkit asks about.
+    def as_alice(command):
+        return f"systemd-run --user --machine=alice@ --wait --pipe --collect --setenv=PATH=/run/current-system/sw/bin {command} 2>&1"
+
+    def in_session(command):
+        return (
+            "runuser -u alice -- env XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 "
+            f"XDG_DATA_DIRS=/run/current-system/sw/share {command}"
+        )
+
+    with subtest("Flathub is set up, and stands for the test's repository from here on"):
+        machine.wait_for_unit("rime-flathub-setup.service", timeout=slow)
+        assert "https://dl.flathub.org/repo/" in machine.succeed("flatpak remotes --system --columns=url")
+        machine.succeed("flatpak remote-modify --system flathub --url=file://${repo}/1 --gpg-import=${repo}/key")
+
+    with subtest("rime install works on the phone, and says why where it cannot"):
+        out = machine.succeed("rime install org.rime.TestHello 2>&1")
+        assert "installed from flathub: org.rime.TestHello" in out, out
+        assert "hello from build 1" in machine.succeed(as_alice("flatpak run org.rime.TestHello"))
+        assert "org.rime.TestHello" in machine.succeed("rime pkg list 2>&1")
+        machine.succeed("rime remove org.rime.TestHello 2>&1")
+        for name, why in {"steam": "part of a system for PCs", "spotify": "no ARM build", "htop": "for PCs only"}.items():
+            out = machine.fail(f"rime install {name} 2>&1")
+            assert why in out and "nothing was installed" in out, out
+
+    with subtest("the phone's user gets, updates and removes an app"):
+        machine.wait_until_succeeds("loginctl show-seat seat0 -p ActiveSession --value | grep .", timeout=slow)
+        print(machine.succeed(as_alice("python3 ${./store.py} first")))
+        machine.succeed("test -e /var/lib/flatpak/exports/share/applications/org.rime.TestHello.desktop")
+        machine.succeed("flatpak remote-modify --system flathub --url=file://${repo}/2")
+        print(machine.succeed(as_alice("python3 ${./store.py} second")))
+        machine.fail("test -e /var/lib/flatpak/exports/share/applications/org.rime.TestHello.desktop")
+
+    with subtest("Rime Apps opens, with the list in it"):
+        machine.wait_until_succeeds(in_session("rime-shell-mobile ipc call mobile status") + " | jq -e .ready", timeout=slow)
+        machine.succeed(in_session("sh -c 'rime-apps > /tmp/apps.log 2>&1 &'"))
+        try:
+            machine.wait_until_succeeds(in_session("rime-apps ipc call store status") + " | jq -e '.state.catalog == \"ready\"'", timeout=slow)
+        finally:
+            print(machine.succeed("cat /tmp/apps.log"))
+        status = json.loads(machine.succeed(in_session("rime-apps ipc call store status")))
+        assert status["pages"] == ["HomePage"] and status["state"]["count"] == 1, status
+  '';
+}

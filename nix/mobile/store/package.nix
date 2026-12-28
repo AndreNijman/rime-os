@@ -8,7 +8,7 @@ stdenvNoCC.mkDerivation {
   name = "rime-apps-helper";
   src = lib.fileset.toSource {
     root = ./.;
-    fileset = lib.fileset.unions [ ./rime-apps-helper.py ./rime_apps_android.py ./rime_apps_catalogue.py ];
+    fileset = lib.fileset.unions [ ./rime-apps-helper.py ./rime_apps_android.py ./rime_apps_catalogue.py ./test_store.py ];
   };
   nativeBuildInputs = [ gobject-introspection wrapGAppsNoGuiHook ];
   buildInputs = [ python flatpak ostree glib ]; # their typelibs reach the wrapper through the hooks
@@ -24,6 +24,11 @@ stdenvNoCC.mkDerivation {
       --prefix PATH : ${lib.makeBinPath [ openssl ]}
     ${python}/bin/python3 -m py_compile $out/share/rime-apps/*.py $out/share/rime-apps/rime-apps-helper
     rm -r $out/share/rime-apps/__pycache__
+  '';
+  doInstallCheck = true;
+  nativeInstallCheckInputs = [ openssl ];
+  installCheckPhase = ''
+    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=$out/share/rime-apps ${python}/bin/python3 -W ignore::ResourceWarning test_store.py
   '';
   meta.mainProgram = "rime-apps-helper";
 }
