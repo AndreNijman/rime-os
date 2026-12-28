@@ -11,6 +11,7 @@
 {
   imports = [
     ./apps.nix
+    ./login.nix
     ./look.nix
     ./maps.nix
     ./power

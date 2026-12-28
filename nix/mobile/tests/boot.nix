@@ -39,8 +39,8 @@ pkgs.testers.runNixOSTest {
       uid = 1000;
       password = "2580";
     };
-    # Asks PAM what the lock screen asks it.
-    environment.systemPackages = [ pkgs.pamtester ];
+    # pamtester asks PAM what the lock screen asks it; secret-tool asks the keyring what Mail asks it.
+    environment.systemPackages = [ pkgs.pamtester pkgs.libsecret ];
   };
 
   testScript = ''
@@ -112,8 +112,33 @@ pkgs.testers.runNixOSTest {
         machine.succeed("busctl get-property org.freedesktop.login1 /org/freedesktop/login1 "
                         "org.freedesktop.login1.Manager HandlePowerKey | grep ignore")
 
-    with subtest("the map server waits for a request, and goes on its own"):
+    with subtest("the user's units know there is a screen"):
         user = "systemctl --user --machine=alice@ "
+        machine.wait_until_succeeds(user + "is-active graphical-session.target", timeout=slow)
+        machine.succeed(user + "show-environment | grep -x WAYLAND_DISPLAY=wayland-0")
+
+    with subtest("the PIN typed at the lock screen opens the keyring, and a wrong one leaves it alone"):
+        keyring = "/home/alice/.local/share/keyrings/login.keyring"
+        # The timeout is for a question on the screen, which nobody is there to answer.
+        secret = "runuser -u alice -- env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus timeout 60 secret-tool "
+        # Back to a phone that never had a PIN typed: the checks above gave it by hand. Something asks for a password first.
+        machine.execute("pkill -x gnome-keyring-d")
+        machine.wait_until_fails("pgrep -x gnome-keyring-d", timeout=slow)
+        machine.succeed(f"rm -f {keyring}")
+        machine.fail(f"{secret} lookup app test")
+        machine.send_chars("1111\n")
+        machine.sleep(20)
+        machine.succeed(in_session("rime-shell-mobile ipc call mobile status") + " | jq -e .locked")
+        machine.fail(f"test -e {keyring}")
+        machine.send_chars("2580\n")
+        machine.wait_until_succeeds(
+            in_session("rime-shell-mobile ipc call mobile status") + " | jq -e '.locked | not'", timeout=slow
+        )
+        machine.succeed(f"test -e {keyring}")
+        machine.succeed(f"echo -n hush | {secret} store --label=test app test")
+        assert machine.succeed(f"{secret} lookup app test") == "hush"
+
+    with subtest("the map server waits for a request, and goes on its own"):
         machine.wait_for_unit("osmscout-server.socket", "alice", timeout=slow)
         machine.fail(user + "is-active osmscout-server.service")
         machine.succeed("curl -sf --max-time 300 http://127.0.0.1:8553/v1/activate")
