@@ -30,14 +30,18 @@ in
       # Pausing Android is rime-android-rest's. Android's own way waits a minute or more, and would pause an app that records
       # a trip in the background.
       "persist.waydroid.suspend" = "false";
+      # hwcomposer.rime.so, below.
+      "ro.hardware.hwcomposer" = "rime";
     };
+    # Laid over Android's /vendor (waydroid.patch).
+    environment.etc."rime/android-vendor".source = "${pkgs.callPackage ./hwc { }}/vendor";
 
     # Waydroid starts it each time Android's container starts (waydroid.patch).
     systemd.services.rime-android-rest = {
       description = "Pause Android while nobody uses it";
       bindsTo = [ "waydroid-container.service" ];
       after = [ "waydroid-container.service" ];
-      path = [ config.virtualisation.waydroid.package ];
+      path = [ config.virtualisation.waydroid.package pkgs.libnotify ];
       environment.PYTHONDONTWRITEBYTECODE = "1";
       serviceConfig = {
         ExecStart = "${pkgs.python3}/bin/python3 ${./rest}/rime_android_rest.py ${toString config.rime.mobile.session.uid}";
@@ -45,6 +49,33 @@ in
         RestartSec = 5;
         RestartSteps = 5;
         RestartMaxDelaySec = 300;
+      };
+    };
+
+    # Installs, lists and removes apps for Rime's own screens and for "rime install". Nothing of it runs until it is asked.
+    environment.systemPackages = [ (pkgs.writeShellScriptBin "rime-android-pm" ''
+      PATH=${config.virtualisation.waydroid.package}/bin:$PATH exec ${pkgs.python3}/bin/python3 -B ${./pm}/rime_android_pm.py "$@"
+    '') ];
+    systemd.sockets.rime-android-pm = {
+      description = "Install and remove Android apps";
+      wantedBy = [ "sockets.target" ];
+      listenStreams = [ "/run/rime-android-pm.sock" ];
+      socketConfig = {
+        Accept = true;
+        # The phone's user and nobody else: root works at the other end.
+        SocketUser = toString config.rime.mobile.session.uid;
+        SocketMode = "0600";
+      };
+    };
+    systemd.services."rime-android-pm@" = {
+      description = "Install or remove an Android app";
+      path = [ config.virtualisation.waydroid.package ];
+      serviceConfig = {
+        ExecStart = "${pkgs.python3}/bin/python3 -B ${./pm}/rime_android_pm.py serve";
+        StandardInput = "socket";
+        StandardOutput = "journal";
+        StandardError = "journal";
+        StateDirectory = "rime-android-pm";
       };
     };
 

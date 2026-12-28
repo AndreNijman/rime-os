@@ -65,7 +65,19 @@ assert "ro.sf.lcd_density=400" in props and "keep=1" in props
 assert [p for p in props if "use_subsurface" in p] == ["persist.waydroid.use_subsurface=false"]
 assert "persist.waydroid.multi_windows=false" in props, "Android would float its apps in small windows"
 assert "persist.waydroid.suspend=false" in props, "Android would pause itself under a trip being recorded"
+assert "ro.hardware.hwcomposer=rime" in props
 print("the phone's Android settings apply")
+
+# The phone's files lie over the image's /vendor and under the owner's, and a phone without any starts all the same.
+for vendor, layers in ((sys.argv[2], 3), (str(work / "none"), 2)):
+    with mock.patch.object(helpers.mount, "mount"), mock.patch.object(helpers.mount, "bind"), \
+         mock.patch.object(helpers.mount, "bind_file"), mock.patch.object(helpers.mount, "ismount", return_value=False), \
+         mock.patch.object(images, "make_prop"), mock.patch.object(helpers.mount, "mount_overlay") as overlay:
+        images.mount_rootfs(args, "images", session, vendor)
+    lower = overlay.call_args.args[1]
+    assert len(lower) == layers and lower[0].endswith("/overlay/vendor") and lower[-1].endswith("/rootfs/vendor"), lower
+    assert layers == 2 or lower[1] == vendor, lower
+print("the phone's files are laid over Android's")
 
 
 # Every start of the container brings the service that pauses it.
