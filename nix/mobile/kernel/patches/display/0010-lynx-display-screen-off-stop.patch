@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andre Nijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 16:10:45 +0000
+Subject: [PATCH] drm/google: gs-decon: stop sending frames while the screen is
+ off
+
+With the CRTC off the driver sent black frames at every refresh, which keeps
+the display controller, its bus and memory busy for nothing. The panel shows
+its own copy of the last frame, so stop after the black one: make
+screen_off=1 the default.
+
+Tried on a Pixel 7a: five times off and on, no frames counted while off, and
+no flip timeouts or new errors afterwards.
+---
+ drivers/gpu/drm/google/gs-decon.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/google/gs-decon.c b/drivers/gpu/drm/google/gs-decon.c
+index 022535339..c51b9f1da 100644
+--- a/drivers/gpu/drm/google/gs-decon.c
++++ b/drivers/gpu/drm/google/gs-decon.c
+@@ -189,10 +189,10 @@ static unsigned int max_refresh = 120;
+ module_param(max_refresh, uint, 0444);
+ MODULE_PARM_DESC(max_refresh, "Highest refresh rate to offer, 60, 90 or 120 (default)");
+ 
+-static unsigned int screen_off;
++static unsigned int screen_off = 1;
+ module_param(screen_off, uint, 0644);
+ MODULE_PARM_DESC(screen_off,
+-		 "With the CRTC off: 0 = send black frames (default), 1 = stop sending frames, 2 = also put the panel to sleep");
++		 "With the CRTC off: 0 = send black frames, 1 = stop sending frames (default), 2 = also put the panel to sleep");
+ 
+ static bool idle_stop;
+ module_param(idle_stop, bool, 0644);
+-- 
+2.43.0
+
