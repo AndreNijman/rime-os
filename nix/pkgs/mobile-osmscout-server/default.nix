@@ -5,6 +5,19 @@
   osrm-backend = null; # does not build in this nixpkgs, and nothing in the server uses it
 }).overrideAttrs (old: {
   patches = (old.patches or [ ]) ++ [ ./phone.patch ]; # the back swipe
+  # Its screens name it as the launcher does. Its About page keeps its own name.
+  postPatch = (old.postPatch or "") + ''
+    find gui/qml -name '*.qml' ! -name AboutPage.qml -exec sed -i '/^ \*/!s/OSM Scout Server/Offline Maps/g' {} +
+    substituteInPlace gui/qml/StartPage.qml \
+      --replace-fail 'Offline Maps is a part of the solution allowing you to have offline maps on device. ' 'Offline Maps keeps maps on your phone, so Maps works without internet.<br><br>' \
+      --replace-fail 'With this server, you could download the maps to your device and use the ' 'You can download whole regions here. Maps then draws them, searches them and ' \
+      --replace-fail 'downloaded data to locally render maps, search for addresses and POIs, and ' 'finds routes from the phone itself.<br><br>' \
+      --replace-fail 'calculate the routes. Such operations requires server and an additional client ' 'Next, choose how much to install and which languages ' \
+      --replace-fail 'accessing the server to run simultaneously on the device.<br><br>' 'addresses are written in.' \
+      --replace-fail '"This wizard will help you to select the backends used by the server and " +' '""+' \
+      --replace-fail '"the specify languages for parsing your search requests.<br><br>" +' '""+' \
+      --replace-fail "\"Please choose 'Next' to start configuration.\"" '""'
+  '';
   nativeBuildInputs = old.nativeBuildInputs ++ [ jq ];
   # ZeroMQ, which Valhalla brings in, leaves libsodium for the final link to find.
   buildInputs = old.buildInputs ++ [ libsodium ];

@@ -1,0 +1,33 @@
+[Icon Theme]
+Name=Rime
+Comment=Rime's folders, files and apps on the phone
+Inherits=Adwaita,hicolor
+Directories=scalable/places,scalable/mimetypes,scalable/devices,384x384/apps
+
+[scalable/places]
+Context=Places
+Size=128
+MinSize=8
+MaxSize=512
+Type=Scalable
+
+[scalable/mimetypes]
+Context=MimeTypes
+Size=128
+MinSize=8
+MaxSize=512
+Type=Scalable
+
+[scalable/devices]
+Context=Devices
+Size=128
+MinSize=8
+MaxSize=512
+Type=Scalable
+
+[384x384/apps]
+Context=Applications
+Size=384
+MinSize=8
+MaxSize=512
+Type=Scalable

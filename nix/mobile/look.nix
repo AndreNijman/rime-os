@@ -19,6 +19,7 @@ let
   gtk4 = ./gtk4.css;
 
   font = "Figtree 12";
+  icons = "Rime"; # nix/pkgs/mobile-icons
   # No window buttons: the switcher closes apps, and the close button sits where a thumb reaches for the menu.
   buttons = "appmenu:";
 
@@ -32,7 +33,7 @@ let
     @define-color theme_selected_fg_color ${role.onSelected};
     @define-color borders ${role.outline};
     window, .background, stack, .view, list, scrolledwindow, viewport { background-color: ${role.background}; color: ${role.text}; }
-    headerbar, .titlebar { background: ${role.background}; border-color: transparent; box-shadow: none; }
+    headerbar, .titlebar { background: ${role.background}; border-color: transparent; box-shadow: none; padding: 0 12px; }
     .frame > list, list.frame { background-color: ${role.card}; }
     entry { background: ${role.card}; color: ${role.text}; border-color: transparent; border-radius: 999px; }
     entry:focus { border-color: ${role.selected}; box-shadow: inset 0 0 0 1px ${role.selected}; }
@@ -102,6 +103,7 @@ in
         "org/gnome/desktop/interface" = {
           color-scheme = "prefer-dark";
           font-name = font;
+          icon-theme = icons;
           document-font-name = font;
           monospace-font-name = "JetBrains Mono 11";
         };
@@ -151,6 +153,7 @@ in
       [Settings]
       gtk-decoration-layout=${buttons}
       gtk-font-name=${font}
+      gtk-icon-theme-name=${icons}
     '';
     # Mail is GTK 3, which has no light or dark setting to follow.
     "xdg/gtk-3.0/settings.ini".text = ''
@@ -158,6 +161,7 @@ in
       gtk-application-prefer-dark-theme=1
       gtk-decoration-layout=${buttons}
       gtk-font-name=${font}
+      gtk-icon-theme-name=${icons}
     '';
     "xdg/kdeglobals".text = kdeglobals;
     "xdg/rime-gtk/gtk4.css".source = gtk4;

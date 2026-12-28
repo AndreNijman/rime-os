@@ -1,0 +1,66 @@
+The first screen has the picture beside the words, which leaves them half a phone's width.
+
+--- a/ui/accounts_editor_list_pane.ui
++++ b/ui/accounts_editor_list_pane.ui
+@@ -51,8 +51,9 @@
+                         <property name="visible">True</property>
+                         <property name="halign">center</property>
+                         <property name="valign">center</property>
++                        <property name="hexpand">True</property>
+                         <property name="vexpand">True</property>
+-                        <property name="column_spacing">12</property>
++                        <property name="row_spacing">12</property>
+                         <child>
+                           <object class="GtkImage" id="welcome_icon">
+                             <property name="visible">True</property>
+@@ -62,39 +63,36 @@
+                           <packing>
+                             <property name="left_attach">0</property>
+                             <property name="top_attach">0</property>
+-                            <property name="height">2</property>
+                           </packing>
+                         </child>
+                         <child>
+                           <object class="GtkLabel">
+                             <property name="visible">True</property>
+-                            <property name="halign">start</property>
+-                            <property name="valign">start</property>
+-                            <property name="wrap">True</property>
+-                            <property name="label" translatable="yes">To get started, add an email provider above.</property>
+-                            <property name="xalign">0</property>
++                            <property name="halign">center</property>
++                            <property name="justify">center</property>
++                            <property name="label" translatable="yes">To get started, add an email account.</property>
+                             <property name="wrap">True</property>
+                           </object>
+                           <packing>
+-                            <property name="left_attach">1</property>
+-                            <property name="top_attach">1</property>
++                            <property name="left_attach">0</property>
++                            <property name="top_attach">2</property>
+                           </packing>
+                         </child>
+                         <child>
+                           <object class="GtkLabel">
+                             <property name="visible">True</property>
+-                            <property name="halign">start</property>
+-                            <property name="valign">end</property>
+-                            <property name="label" translatable="yes">Welcome to Geary</property>
+-                            <property name="xalign">0</property>
++                            <property name="halign">center</property>
++                            <property name="margin_top">12</property>
++                            <property name="label">Mail</property>
+                             <property name="wrap">True</property>
+                             <attributes>
+                               <attribute name="weight" value="bold"/>
++                              <attribute name="scale" value="1.8"/>
+                             </attributes>
+                           </object>
+                           <packing>
+-                            <property name="left_attach">1</property>
+-                            <property name="top_attach">0</property>
++                            <property name="left_attach">0</property>
++                            <property name="top_attach">1</property>
+                           </packing>
+                         </child>
+                         <style>

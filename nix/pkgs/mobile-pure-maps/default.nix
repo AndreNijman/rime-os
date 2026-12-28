@@ -11,6 +11,8 @@ pure-maps.overrideAttrs (old: {
     substituteInPlace poor/config.py --replace-fail '_default_router = "stadiamaps"' '_default_router = "osrm"'
     substituteInPlace poor/config.py --replace-fail '"basemap_light": ""' '"basemap_light": "night"'
     substituteInPlace routers/osrm.py --replace-fail 'URL = "http://' 'URL = "https://' --replace-fail 'URL_OPT = "http://' 'URL_OPT = "https://'
+    # Its screens name it as the launcher does. Its About page keeps its own name.
+    find qml -maxdepth 1 -name '*.qml' ! -name AboutPage.qml -exec sed -i '/^ \*/!s/Pure Maps/Maps/g' {} +
   '';
 
   # Its toolkit is Qt 5's own. Material can be given Rime's colours (nix/mobile/look.nix), and the "kde" theme reads the
