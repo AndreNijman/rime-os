@@ -285,11 +285,10 @@ impl DialError {
     /// it builds the error with `Opening::check` itself: a rewording there
     /// fails here rather than silently turning every 409 into a failure.
     pub fn refused_with(&self) -> Option<u16> {
-        let DialError::Upgrade(RelayError::Upgrade(why)) = self else {
-            return None;
-        };
-        let (_, status) = why.split_once("got \"")?;
-        status.split_whitespace().nth(1)?.parse().ok()
+        match self {
+            DialError::Upgrade(e) => e.refused_with(),
+            _ => None,
+        }
     }
 
     /// The `Retry-After` the relay sent with its refusal, in seconds.

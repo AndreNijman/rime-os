@@ -1,0 +1,127 @@
+# Rime Mobile's image set (nix/mobile/images, docs/mobile/images.md), with a stand-in kernel, device tree and system.
+#
+#   mobile-images   the real builder makes a set, the checker accepts it, and refuses it once broken in each way that
+#                   matters: another slot, another phone, a rollback index above stock's, and the rest of
+#                   mobile-images.py. Its structure equals a signed OmaMobile release's.
+#   mobile-stage1   the set's own ramdisk boots in an emulated arm64 machine with a disk laid out like the phone's:
+#                   only slot B's boot images and userdata can change; a wrong slot, board or userdata changes
+#                   nothing and leaves a root shell on USB. No KVM: the machine is another architecture, so it is emulated everywhere.
+#
+# mobile-images-omamobile.json is `rime-mobile-image-check --structure` on the five images of OmaMobile's cheetah
+# release 2026.11.24 (its SHA256SUMS verified against release key 20567593566EEEE2DD8864608632C8075EB94673).
+{ pkgs, self }:
+
+let
+  inherit (pkgs) lib;
+  armPkgs = import self.inputs.nixpkgs { system = "aarch64-linux"; };
+  mobile = import ../mobile/images { inherit pkgs; hostPkgs = armPkgs; };
+  kernel = armPkgs.linux;
+  sh = "${armPkgs.busybox}/bin";
+
+  # A system that reports what it can write and turns the machine off.
+  system = pkgs.writeTextFile {
+    name = "rime-mobile-test-system";
+    executable = true;
+    destination = "/init";
+    text = ''
+      #!${sh}/sh
+      export PATH=${sh}
+      echo "TEST system started" > /dev/kmsg
+      for p in /sys/block/vd*/vd*; do
+        name=$(sed -n 's/^PARTNAME=//p' $p/uevent)
+        echo "TEST ro $name $(cat $p/ro)" > /dev/kmsg
+        [ "$name" = userdata ] || echo written | dd of=/dev/''${p##*/} conv=fsync 2>/dev/null
+      done
+      disk=$(dirname $(grep -l PARTNAME=userdata /sys/block/vd*/vd*/uevent))
+      disk=$(basename $(dirname $disk))
+      [ -e /dev/$disk ] || echo "TEST disk node absent" > /dev/kmsg
+      echo "TEST root MiB $(df -m / | tail -n 1 | awk '{print $2}')" > /dev/kmsg
+      sync
+      mount -o remount,ro /
+      poweroff -f
+    '';
+  };
+
+  set = mobile.mkImageSet {
+    kernelImage = "${kernel}/Image";
+    dtb = pkgs.runCommand "rime-mobile-test.dtb" { nativeBuildInputs = [ pkgs.dtc ]; } "dtc -q -@ -O dtb -o $out ${./mobile-images-board.dts}";
+    rootfs = mobile.mkRootImage { toplevel = system; };
+  };
+
+  # The nixpkgs kernel has the disk and USB drivers as modules; the phone's has them built in. dummy_hcd is a USB
+  # controller cabled to itself, so the machine is both the phone and the computer it is plugged into. /test-init loads it and then
+  # runs the ramdisk's own /init. In rescue nothing else can report, so a watcher does.
+  testInit = pkgs.writeScript "test-init" ''
+    #!/bin/sh
+    export PATH=${sh}
+    # A background job reads from /dev/null, and /init has not mounted /dev yet.
+    mount -t devtmpfs devtmpfs /dev
+    for m in $(cat /test-modules/order); do insmod /test-modules/$m; done
+    (
+      until dmesg 2>/dev/null | grep -q 'rime: staying in rescue'; do sleep 1; done
+      sleep 1
+      for p in /sys/block/vd*/vd*; do
+        echo "TEST ro $(sed -n 's/^PARTNAME=//p' $p/uevent) $(cat $p/ro)" > /dev/kmsg
+      done
+      # The computer's end of the USB cable: the rescue shell has to answer on it.
+      for i in $(seq 1 100); do [ -c /dev/ttyACM0 ] && break; sleep 0.2; done
+      stty -F /dev/ttyACM0 raw -echo
+      cat /dev/ttyACM0 > /answer &
+      for i in $(seq 1 20); do
+        echo 'echo "shell $((40 + 2)) pid1 $(cat /proc/1/comm)"' > /dev/ttyACM0
+        sleep 1
+        grep -q 'shell 42 pid1 init' /answer && { echo "TEST rescue shell answers" > /dev/kmsg; break; }
+      done
+      poweroff -f
+    ) &
+    exec /init
+  '';
+  testCpio = pkgs.runCommand "rime-mobile-test-modules.cpio" { nativeBuildInputs = [ pkgs.kmod pkgs.cpio pkgs.xz ]; } ''
+    mkdir -p root/test-modules root${sh}
+    cp ${testInit} root/test-init
+    cp -a ${sh}/. root${sh}/
+    for m in virtio_pci virtio_blk ext4 libcomposite usb_f_ncm usb_f_acm cdc_acm dummy_hcd; do
+      modprobe -d ${kernel.modules} -S ${kernel.modDirVersion} --show-depends $m
+    done | awk '$1 == "insmod" && !seen[$2]++ { print $2 }' > paths
+    while read -r path; do
+      name=$(basename "$path" .xz)
+      case $path in *.xz) xz -dc "$path" ;; *) cat "$path" ;; esac > root/test-modules/$name
+      echo $name >> root/test-modules/order
+    done < paths
+    touch root/test-modules/order
+    (cd root && find . -print0 | sort -z | cpio --quiet -o -H newc -R +0:+0 --null) > $out
+  '';
+
+  tools = "${mobile.sources}";
+in
+{
+  mobile-images = pkgs.runCommand "rime-mobile-images-check" {
+    nativeBuildInputs = [ pkgs.python3 pkgs.android-tools pkgs.lz4 pkgs.openssl pkgs.e2fsprogs mobile.checker ];
+    passthru = { inherit set; };
+  } ''
+    rime-mobile-image-check ${set}
+    if rime-mobile-image-check ${set} --stock-rollback-index boot=1 --stock-rollback-index init_boot=1 2> refused; then
+      echo "the command accepts a rollback index above stock's"; exit 1
+    fi
+    grep "rollback index too high" refused
+
+    # What the flash puts on userdata: the system the ramdisk starts, and the list the first start loads.
+    fsck.ext4 -n -f ${set}/rootfs.img
+    debugfs -R "stat /nix/var/nix/profiles/system" ${set}/rootfs.img | grep 'Fast link dest: "system-1-link"'
+    debugfs -R "stat ${system}/init" ${set}/rootfs.img | grep "Type: regular"
+    debugfs -R "cat /nix-path-registration" ${set}/rootfs.img | grep -x ${system}
+
+    base64 -d ${mobile.testKey} > key.pem
+    export TMPDIR=$PWD
+    python3 -B ${./mobile-images.py} ${set} ${tools} key.pem ${./mobile-images-omamobile.json}
+    touch $out
+  '';
+
+  mobile-stage1 = pkgs.runCommand "rime-mobile-stage1-check" {
+    nativeBuildInputs = [ pkgs.python3 pkgs.qemu pkgs.dtc pkgs.util-linux ];
+    passthru = { inherit testCpio; };
+  } ''
+    python3 -B ${./mobile-stage1.py} ${set} ${tools} ${kernel}/Image ${testCpio}
+    touch $out
+  '';
+}
