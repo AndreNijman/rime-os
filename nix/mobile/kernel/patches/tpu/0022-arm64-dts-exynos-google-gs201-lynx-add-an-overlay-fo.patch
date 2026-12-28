@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andre Nijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 06:04:37 +0000
+Subject: [PATCH] arm64: dts: exynos: google: gs201-lynx: add an overlay for
+ the Edge TPU
+
+The Pixel 7a has the same Tensor G2 as the Pixel 7 Pro, and Google's own
+device tree for the 7a (B0_IPOP in vendor_kernel_boot) gives its TPU,
+SysMMU, power domain, carve-outs and DVFS table the same addresses,
+interrupts and values that gs201.dtsi now carries.
+
+Keep the TPU off in gs201-lynx.dtb and add gs201-lynx-tpu.dtbo, which
+enables it together with Trusty and the GSA. Nothing applies the overlay.
+
+Compile-tested only.
+
+Signed-off-by: Andre Nijman <130520983+AndreNijman@users.noreply.github.com>
+---
+ arch/arm64/boot/dts/exynos/google/Makefile    |  1 +
+ .../dts/exynos/google/gs201-lynx-tpu.dtso     | 38 +++++++++++++++++++
+ 2 files changed, 39 insertions(+)
+ create mode 100644 arch/arm64/boot/dts/exynos/google/gs201-lynx-tpu.dtso
+
+diff --git a/arch/arm64/boot/dts/exynos/google/Makefile b/arch/arm64/boot/dts/exynos/google/Makefile
+index a763e412e..9e92b1020 100644
+--- a/arch/arm64/boot/dts/exynos/google/Makefile
++++ b/arch/arm64/boot/dts/exynos/google/Makefile
+@@ -7,6 +7,7 @@ dtb-$(CONFIG_ARCH_EXYNOS) += \
+ 	gs201-cheetah.dtb \
+ 	gs201-felix.dtb \
+ 	gs201-lynx.dtb \
++	gs201-lynx-tpu.dtbo \
+ 	gs201-panther.dtb \
+ 	zuma-akita.dtb \
+ 	zuma-husky.dtb \
+diff --git a/arch/arm64/boot/dts/exynos/google/gs201-lynx-tpu.dtso b/arch/arm64/boot/dts/exynos/google/gs201-lynx-tpu.dtso
+new file mode 100644
+index 000000000..d14904c08
+--- /dev/null
++++ b/arch/arm64/boot/dts/exynos/google/gs201-lynx-tpu.dtso
+@@ -0,0 +1,38 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Google Pixel 7a (lynx): turns the Edge TPU on.
++ *
++ * gs201.dtsi describes the TPU with every node disabled, and gs201-lynx.dts
++ * leaves it that way. Applying this overlay is what enables it: the TPU, its
++ * SysMMU, the SysMMU's group and the BLK_TPU power domain, plus Trusty and
++ * the GSA, which authenticate the TPU's firmware.
++ *
++ * Not tested on a 7a. Nothing applies it yet.
++ */
++
++/dts-v1/;
++/plugin/;
++
++&trusty {
++	status = "okay";
++};
++
++&gsa {
++	status = "okay";
++};
++
++&pd_tpu {
++	status = "okay";
++};
++
++&sysmmu_group {
++	status = "okay";
++};
++
++&sysmmu_tpu {
++	status = "okay";
++};
++
++&edgetpu {
++	status = "okay";
++};

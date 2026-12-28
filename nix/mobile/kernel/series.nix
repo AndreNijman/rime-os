@@ -1,4 +1,13 @@
 # Everything Rime adds to the pinned commit, in order.
+let
+  # A directory of numbered patches, applied in name order.
+  directory =
+    prefix: dir:
+    map (file: {
+      name = "${prefix}-${file}";
+      patch = dir + "/${file}";
+    }) (builtins.filter (f: builtins.match ".*\\.patch" f != null) (builtins.attrNames (builtins.readDir dir)));
+in
 {
   # Patches: { name = "..."; patch = ./patches/....patch; }
   patches = [
@@ -7,8 +16,13 @@
       name = "gs201-lynx-s2idle";
       patch = ./patches/gs201-lynx-s2idle.patch;
     }
-  ];
+  ]
+  # The TPU driver, switched off in the 7a's device tree (../tpu/README.md).
+  ++ directory "tpu" ./patches/tpu;
 
   # Config fragments, merged after OmaMobile's. Every option they name must survive olddefconfig (./config.nix).
-  fragments = [ ./rime.config ];
+  fragments = [
+    ./rime.config
+    ./tpu.config
+  ];
 }

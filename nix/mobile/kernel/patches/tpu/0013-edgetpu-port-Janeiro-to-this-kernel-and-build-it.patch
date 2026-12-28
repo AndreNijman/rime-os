@@ -1,0 +1,760 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robert Z <robertzas@gmail.com>
+Date: Mon, 7 Dec 2026 08:59:25 -0700
+Subject: [PATCH] edgetpu: port Janeiro to this kernel and build it
+
+Port Google's Janeiro driver from its 6.1 kernel to this one and add it
+to the build (CONFIG_EDGETPU_FRAMEWORK, CONFIG_JANEIRO: janeiro.ko).
+
+API changes since 6.1: platform remove() returns void; the cooling
+device registration takes an id; fd_file(); noop_llseek for the removed
+no_llseek; the one-argument eventfd_signal(); dma_fence_lock_irqsave()
+and the void dma_fence_signal_locked(); MODULE_IMPORT_NS() takes a
+string; iommu_map() and iommu_map_sg() take a gfp;
+iommu_paging_domain_alloc() replaces iommu_domain_alloc(bus) and returns
+an ERR_PTR, which the domain pool turns into the NULL its callers check
+for; iommu_attach_device_pasid() takes an attach handle (none here);
+<linux/vmalloc.h> is no longer included indirectly.
+
+The device fault handler (iommu_register_device_fault_handler()) is
+gone: register the domain fault handler instead, and only on a domain
+that takes one (a DMA-API default domain carries the DMA cookie, and the
+SysMMU driver logs and clears a fault there itself). Pooled context
+domains are reused, so one that already carries the driver's handler
+only gets its token pointed at the new context.
+
+The mailbox interrupt has no threaded handler, so IRQF_ONESHOT has no
+meaning on it; drop the flag.
+
+Vendor pieces this kernel does not have: the GSA interface is the real
+one (<linux/gsa/gsa_tpu.h>), so drop Google's fallback copy, which would
+shadow it; BCL is off, with a stand-in for its header; the TMU pause
+hook is a no-op (edgetpu-vendor-stubs.c); BTS, Exynos PM QoS and ACPM
+DVFS use their inline fallbacks for now. Drop Google's out-of-tree
+Makefile and BUILD.bazel, and add a README with the provenance.
+
+JANEIRO depends on PM instead of selecting it (the select makes a
+recursive dependency here), and cannot be built in with the GSA driver
+as a module. It depends on SAMSUNG_IOMMU: the TPU's contexts are the
+SysMMU's VIDs, and without it there is no IOMMU to allocate their
+domains from.
+
+edgetpu-mobile-platform.c is included by the chip file rather than built
+on its own, so its probe and remove have no caller when it is compiled
+alone: mark them __maybe_unused. Drop edgetpu_debug_pointer, which is
+set and never read (a handle for a debugger in Google's tree).
+
+Signed-off-by: Robert Z <robertzas@gmail.com>
+---
+ drivers/Kconfig                             |  2 +
+ drivers/Makefile                            |  1 +
+ drivers/edgetpu/BUILD.bazel                 | 28 --------
+ drivers/edgetpu/Kbuild                      |  8 +--
+ drivers/edgetpu/Kconfig                     |  5 +-
+ drivers/edgetpu/Makefile                    | 16 -----
+ drivers/edgetpu/README                      | 22 ++++++
+ drivers/edgetpu/edgetpu-core.c              |  5 +-
+ drivers/edgetpu/edgetpu-device-group.c      |  2 +-
+ drivers/edgetpu/edgetpu-dmabuf.c            | 18 ++---
+ drivers/edgetpu/edgetpu-domain-pool.c       | 15 +++--
+ drivers/edgetpu/edgetpu-external.c          |  4 +-
+ drivers/edgetpu/edgetpu-fs.c                |  4 +-
+ drivers/edgetpu/edgetpu-google-iommu.c      | 74 ++++++++++++---------
+ drivers/edgetpu/edgetpu-mobile-platform.c   | 17 +++--
+ drivers/edgetpu/edgetpu-telemetry.c         |  2 +-
+ drivers/edgetpu/edgetpu-vendor-stubs.c      | 17 +++++
+ drivers/edgetpu/include/bcl.h               | 14 ++++
+ drivers/edgetpu/include/linux/gsa/gsa_tpu.h | 53 ---------------
+ drivers/edgetpu/janeiro-platform.c          |  4 +-
+ drivers/edgetpu/mobile-firmware.c           |  1 +
+ drivers/edgetpu/mobile-pm.c                 |  2 +-
+ drivers/edgetpu/mobile-thermal.c            |  2 +-
+ 23 files changed, 149 insertions(+), 167 deletions(-)
+ delete mode 100644 drivers/edgetpu/BUILD.bazel
+ delete mode 100644 drivers/edgetpu/Makefile
+ create mode 100644 drivers/edgetpu/README
+ create mode 100644 drivers/edgetpu/edgetpu-vendor-stubs.c
+ create mode 100644 drivers/edgetpu/include/bcl.h
+ delete mode 100644 drivers/edgetpu/include/linux/gsa/gsa_tpu.h
+
+diff --git a/drivers/Kconfig b/drivers/Kconfig
+index 518c8022b..b57d810d0 100644
+--- a/drivers/Kconfig
++++ b/drivers/Kconfig
+@@ -131,6 +131,8 @@ source "drivers/infiniband/Kconfig"
+ 
+ source "drivers/edac/Kconfig"
+ 
++source "drivers/edgetpu/Kconfig"
++
+ source "drivers/rtc/Kconfig"
+ 
+ source "drivers/dma/Kconfig"
+diff --git a/drivers/Makefile b/drivers/Makefile
+index ceb090fb7..f48978a94 100644
+--- a/drivers/Makefile
++++ b/drivers/Makefile
+@@ -125,6 +125,7 @@ obj-$(CONFIG_MD)		+= md/
+ obj-$(CONFIG_BT)		+= bluetooth/
+ obj-$(CONFIG_ACCESSIBILITY)	+= accessibility/
+ obj-$(CONFIG_EDAC)		+= edac/
++obj-$(CONFIG_JANEIRO)		+= edgetpu/
+ obj-$(CONFIG_EISA)		+= eisa/
+ obj-$(CONFIG_PM_OPP)		+= opp/
+ obj-$(CONFIG_CPU_FREQ)		+= cpufreq/
+diff --git a/drivers/edgetpu/BUILD.bazel b/drivers/edgetpu/BUILD.bazel
+deleted file mode 100644
+index f7873162d..000000000
+--- a/drivers/edgetpu/BUILD.bazel
++++ /dev/null
+@@ -1,28 +0,0 @@
+-# SPDX-License-Identifier: GPL-2.0-or-later
+-
+-load("//build/kernel/kleaf:kernel.bzl", "kernel_module")
+-
+-kernel_module(
+-    name = "edgetpu.janeiro",
+-    srcs = glob([
+-        "**/*.c",
+-        "**/*.h",
+-    ]) + [
+-        "Kbuild",
+-        "//private/google-modules/power/mitigation:headers",
+-        "//private/google-modules/soc/gs:gs_soc_headers",
+-    ],
+-    outs = [
+-        "janeiro.ko",
+-    ],
+-    kernel_build = "//private/devices/google/common:kernel",
+-    visibility = [
+-        "//private/devices/google:__subpackages__",
+-        "//private/google-modules/gxp/gs201:__pkg__",
+-        "//private/google-modules/soc/gs:__pkg__",
+-    ],
+-    deps = [
+-        "//private/google-modules/power/mitigation:bcl",
+-        "//private/google-modules/soc/gs:gs_soc_module",
+-    ],
+-)
+diff --git a/drivers/edgetpu/Kbuild b/drivers/edgetpu/Kbuild
+index 05e3e6f2d..2d51213e1 100644
+--- a/drivers/edgetpu/Kbuild
++++ b/drivers/edgetpu/Kbuild
+@@ -1,23 +1,23 @@
+-obj-m	+= janeiro.o
++# SPDX-License-Identifier: GPL-2.0
++obj-$(CONFIG_JANEIRO)	+= janeiro.o
+ # Use the absolute path of this Makefile to get the source directory.
+ CURRENT_DIR=$(dir $(abspath $(lastword $(MAKEFILE_LIST))))
+ ccflags-y	+= -DCONFIG_EDGETPU_TELEMETRY_TRACE=1 -I$(CURRENT_DIR)/include
+ 
+-GIT_PATH=$(srctree)/$(src)
++GIT_PATH=$(src)
+ ifeq ($(shell git -C $(GIT_PATH) rev-parse --is-inside-work-tree),true)
+ 	GIT_REPO_STATE=$(shell (git -C $(GIT_PATH) status --porcelain | grep -q .) && echo -dirty)
+ 	ccflags-y	+= -DGIT_REPO_TAG=\"$(shell git -C $(GIT_PATH) rev-parse --short HEAD)$(GIT_REPO_STATE)\"
+ else
+ 	ccflags-y	+= -DGIT_REPO_TAG=\"Not\ a\ git\ repository\"
+ endif
+-ccflags-y	+= -I$(KERNEL_SRC)/../private/google-modules/power/mitigation -DCONFIG_GOOGLE_BCL
+ 
+ edgetpu-objs	:= edgetpu-mailbox.o edgetpu-telemetry.o edgetpu-mapping.o edgetpu-dmabuf.o edgetpu-async.o edgetpu-iremap-pool.o edgetpu-sw-watchdog.o edgetpu-firmware.o edgetpu-firmware-util.o edgetpu-domain-pool.o
+ 
+ mobile-objs	:= edgetpu-kci.o
+ 
+ 
+-janeiro-y	:= janeiro-device.o janeiro-device-group.o janeiro-fs.o janeiro-core.o janeiro-platform.o janeiro-firmware.o janeiro-thermal.o janeiro-pm.o janeiro-usage-stats.o janeiro-iommu.o janeiro-wakelock.o janeiro-external.o $(mobile-objs) $(edgetpu-objs)
++janeiro-y	:= janeiro-device.o janeiro-device-group.o janeiro-fs.o janeiro-core.o janeiro-platform.o janeiro-firmware.o janeiro-thermal.o janeiro-pm.o janeiro-usage-stats.o janeiro-iommu.o janeiro-wakelock.o janeiro-external.o $(mobile-objs) $(edgetpu-objs) edgetpu-vendor-stubs.o
+ 
+ CFLAGS_janeiro-fs.o := -DCONFIG_JANEIRO=1
+ CFLAGS_janeiro-core.o := -DCONFIG_JANEIRO=1
+diff --git a/drivers/edgetpu/Kconfig b/drivers/edgetpu/Kconfig
+index 4970c54ca..d8f43c3b5 100644
+--- a/drivers/edgetpu/Kconfig
++++ b/drivers/edgetpu/Kconfig
+@@ -1,3 +1,4 @@
++# SPDX-License-Identifier: GPL-2.0
+ menu "EdgeTPU devices"
+ 
+ config EDGETPU_FRAMEWORK
+@@ -13,7 +14,9 @@ config EDGETPU_FRAMEWORK
+ config JANEIRO
+ 	tristate "Janeiro ML accelerator device driver"
+ 	depends on EDGETPU_FRAMEWORK
+-	select PM
++	depends on SAMSUNG_IOMMU
++	depends on GOOGLE_GSA || !GOOGLE_GSA
++	depends on PM
+ 	help
+ 	  This driver supports the Janeiro device.  Say Y if you want to
+ 	  include this driver in the kernel.
+diff --git a/drivers/edgetpu/Makefile b/drivers/edgetpu/Makefile
+deleted file mode 100644
+index a07c2b93e..000000000
+--- a/drivers/edgetpu/Makefile
++++ /dev/null
+@@ -1,16 +0,0 @@
+-# SPDX-License-Identifier: GPL-2.0
+-#
+-# Makefile for EdgeTPU framework and dependent drivers.
+-#
+-
+-KERNEL_SRC ?= /lib/modules/$(shell uname -r)/build
+-M ?= $(shell pwd)
+-
+-KBUILD_OPTIONS += CONFIG_JANEIRO=m
+-
+--include $(KERNEL_SRC)/../private/google-modules/soc/gs/Makefile.include
+-EXTRA_SYMBOLS	+= $(OUT_DIR)/../private/google-modules/power/mitigation/Module.symvers
+-
+-modules modules_install clean:
+-	$(MAKE) -C $(KERNEL_SRC) M=$(M) W=1 $(KBUILD_OPTIONS) \
+-	KBUILD_EXTRA_SYMBOLS="$(EXTRA_SYMBOLS)" $(@)
+diff --git a/drivers/edgetpu/README b/drivers/edgetpu/README
+new file mode 100644
+index 000000000..15d5f4048
+--- /dev/null
++++ b/drivers/edgetpu/README
+@@ -0,0 +1,22 @@
++SPDX-License-Identifier: GPL-2.0-only
++
++Edge TPU (Janeiro) driver
++=========================
++
++The Edge TPU of Google's gs201 (Tensor G2). Source:
++https://android.googlesource.com/kernel/google-modules/edgetpu/janeiro at
++ae39d756d3a3 (GPL-2.0), Google's Janeiro chip files plus the mobile Edge TPU
++framework they share with Google's other TPU drivers, and six vendor headers
++from https://android.googlesource.com/kernel/google-modules/soc/gs at
++057ab18a9cc0 under include/soc/google/. The first commit that adds this
++directory has them unchanged; the commits after it are the local changes.
++Keep Google's notices with the files.
++
++Build: CONFIG_EDGETPU_FRAMEWORK and CONFIG_JANEIRO give janeiro.ko. It uses
++the GSA driver (drivers/soc/google/gsa.c, <linux/gsa/gsa_tpu.h>) to load and
++start the firmware, the Samsung SysMMU v8 driver for its contexts and the ACPM
++protocol for its power states. Do not add a fallback gsa_tpu.h under this
++directory: it would shadow the real interface.
++
++The driver requests google/edgetpu-janeiro.fw, Google's signed firmware,
++which is not redistributable: it comes from the owner's own factory image.
+diff --git a/drivers/edgetpu/edgetpu-core.c b/drivers/edgetpu/edgetpu-core.c
+index 26e1aa184..1533a5814 100644
+--- a/drivers/edgetpu/edgetpu-core.c
++++ b/drivers/edgetpu/edgetpu-core.c
+@@ -637,8 +637,9 @@ int edgetpu_register_irq(struct edgetpu_dev *etdev, int irq)
+ {
+ 	int ret;
+ 
+-	ret = devm_request_irq(etdev->dev, irq, edgetpu_chip_irq_handler,
+-			       IRQF_ONESHOT, etdev->dev_name, etdev);
++	/* A hard IRQ handler with no thread: IRQF_ONESHOT has no meaning here. */
++	ret = devm_request_irq(etdev->dev, irq, edgetpu_chip_irq_handler, 0,
++			       etdev->dev_name, etdev);
+ 	if (ret)
+ 		dev_err(etdev->dev, "%s: failed to request irq %d: %d\n",
+ 			etdev->dev_name, irq, ret);
+diff --git a/drivers/edgetpu/edgetpu-device-group.c b/drivers/edgetpu/edgetpu-device-group.c
+index f94145eb7..c908762f0 100644
+--- a/drivers/edgetpu/edgetpu-device-group.c
++++ b/drivers/edgetpu/edgetpu-device-group.c
+@@ -476,7 +476,7 @@ void edgetpu_group_notify(struct edgetpu_device_group *group, uint event_id)
+ 		  group->workload_id, event_id);
+ 	read_lock(&group->events.lock);
+ 	if (group->events.eventfds[event_id])
+-		eventfd_signal(group->events.eventfds[event_id], 1);
++		eventfd_signal(group->events.eventfds[event_id]);
+ 	read_unlock(&group->events.lock);
+ }
+ 
+diff --git a/drivers/edgetpu/edgetpu-dmabuf.c b/drivers/edgetpu/edgetpu-dmabuf.c
+index 4ffb29b47..92a388be1 100644
+--- a/drivers/edgetpu/edgetpu-dmabuf.c
++++ b/drivers/edgetpu/edgetpu-dmabuf.c
+@@ -964,25 +964,25 @@ int edgetpu_sync_fence_create(struct edgetpu_device_group *group,
+ 
+ static int _edgetpu_sync_fence_signal(struct dma_fence *fence, int errno, bool ignore_signaled)
+ {
+-	int ret;
++	unsigned long flags;
++	bool already;
+ 
+-	spin_lock_irq(fence->lock);
++	dma_fence_lock_irqsave(fence, flags);
+ 	/* don't signal fence twice */
+-	if (unlikely(test_bit(DMA_FENCE_FLAG_SIGNALED_BIT, &fence->flags))) {
+-		ret = ignore_signaled ? 0 : -EINVAL;
++	already = test_bit(DMA_FENCE_FLAG_SIGNALED_BIT, &fence->flags);
++	if (unlikely(already))
+ 		goto out_unlock;
+-	}
+ 	pr_debug("%s: %s-%s%llu-" SEQ_FMT " errno=%d\n", __func__,
+ 		 fence->ops->get_driver_name(fence),
+ 		 fence->ops->get_timeline_name(fence), fence->context,
+ 		 fence->seqno, errno);
+ 	if (errno)
+ 		dma_fence_set_error(fence, errno);
+-	ret = dma_fence_signal_locked(fence);
++	dma_fence_signal_locked(fence);
+ 
+ out_unlock:
+-	spin_unlock_irq(fence->lock);
+-	return ret;
++	dma_fence_unlock_irqrestore(fence, flags);
++	return already ? (ignore_signaled ? 0 : -EINVAL) : 0;
+ }
+ 
+ int edgetpu_sync_fence_signal(struct edgetpu_signal_sync_fence_data *datap)
+@@ -1088,5 +1088,5 @@ int edgetpu_sync_fence_debugfs_show(struct seq_file *s, void *unused)
+ }
+ 
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 16, 0)
+-MODULE_IMPORT_NS(DMA_BUF);
++MODULE_IMPORT_NS("DMA_BUF");
+ #endif
+diff --git a/drivers/edgetpu/edgetpu-domain-pool.c b/drivers/edgetpu/edgetpu-domain-pool.c
+index d8b0e4944..24c4ec74f 100644
+--- a/drivers/edgetpu/edgetpu-domain-pool.c
++++ b/drivers/edgetpu/edgetpu-domain-pool.c
+@@ -8,6 +8,7 @@
+ #include <linux/idr.h>
+ #include <linux/iommu.h>
+ #include <linux/slab.h>
++#include <linux/vmalloc.h>
+ 
+ #include "edgetpu-domain-pool.h"
+ #include "edgetpu-internal.h"
+@@ -33,8 +34,8 @@ int edgetpu_domain_pool_init(struct edgetpu_dev *etdev, struct edgetpu_domain_po
+ 		return -ENOMEM;
+ 	}
+ 	for (i = 0; i < size; i++) {
+-		domain = iommu_domain_alloc(pool->etdev->dev->bus);
+-		if (!domain) {
++		domain = iommu_paging_domain_alloc(pool->etdev->dev);
++		if (IS_ERR(domain)) {
+ 			etdev_err(pool->etdev, "Failed to allocate iommu domain %d of %u\n", i + 1,
+ 				  size);
+ 			edgetpu_domain_pool_destroy(pool);
+@@ -63,8 +64,12 @@ struct iommu_domain *edgetpu_domain_pool_alloc(struct edgetpu_domain_pool *pool)
+ {
+ 	int id;
+ 
+-	if (!pool->size)
+-		return iommu_domain_alloc(pool->etdev->dev->bus);
++	if (!pool->size) {
++		struct iommu_domain *domain = iommu_paging_domain_alloc(pool->etdev->dev);
++
++		/* Callers take NULL for a failure */
++		return IS_ERR(domain) ? NULL : domain;
++	}
+ 
+ 	id = ida_alloc_max(&pool->idp, pool->size - 1, GFP_KERNEL);
+ 
+@@ -134,7 +139,7 @@ int edgetpu_domain_pool_attach_domain(struct edgetpu_domain_pool *pool, struct i
+ 	if (pasid < 0)
+ 		return pasid;
+ 
+-	ret = iommu_attach_device_pasid(domain, pool->etdev->dev, pasid);
++	ret = iommu_attach_device_pasid(domain, pool->etdev->dev, pasid, NULL);
+ 	if (ret) {
+ 		ida_free(&pool->pasid_pool, pasid);
+ 		return ret;
+diff --git a/drivers/edgetpu/edgetpu-external.c b/drivers/edgetpu/edgetpu-external.c
+index c983d3ca0..127f23b0e 100644
+--- a/drivers/edgetpu/edgetpu-external.c
++++ b/drivers/edgetpu/edgetpu-external.c
+@@ -61,7 +61,7 @@ static int edgetpu_external_mailbox_alloc(struct device *edgetpu_dev,
+ 	struct edgetpu_external_mailbox_req req;
+ 	int ret = 0;
+ 	struct fd f = fdget(client_info->tpu_fd);
+-	struct file *file = f.file;
++	struct file *file = fd_file(f);
+ 
+ 	if (!file)
+ 		return -EBADF;
+@@ -126,7 +126,7 @@ static int edgetpu_external_mailbox_free(struct device *edgetpu_dev,
+ 	struct edgetpu_client *client;
+ 	int ret = 0;
+ 	struct fd f = fdget(client_info->tpu_fd);
+-	struct file *file = f.file;
++	struct file *file = fd_file(f);
+ 
+ 	if (!file)
+ 		return -EBADF;
+diff --git a/drivers/edgetpu/edgetpu-fs.c b/drivers/edgetpu/edgetpu-fs.c
+index 79f5997d3..098bc08d6 100644
+--- a/drivers/edgetpu/edgetpu-fs.c
++++ b/drivers/edgetpu/edgetpu-fs.c
+@@ -223,7 +223,7 @@ static int edgetpu_ioctl_join_group(struct edgetpu_client *client,
+ 				    u64 leader_fd)
+ {
+ 	struct fd f = fdget(leader_fd);
+-	struct file *file = f.file;
++	struct file *file = fd_file(f);
+ 	struct edgetpu_client *leader;
+ 	int ret;
+ 	struct edgetpu_device_group *group;
+@@ -1161,7 +1161,7 @@ static const struct attribute_group edgetpu_attr_group = {
+ 
+ const struct file_operations edgetpu_fops = {
+ 	.owner = THIS_MODULE,
+-	.llseek = no_llseek,
++	.llseek = noop_llseek,
+ 	.mmap = edgetpu_fs_mmap,
+ 	.open = edgetpu_fs_open,
+ 	.release = edgetpu_fs_release,
+diff --git a/drivers/edgetpu/edgetpu-google-iommu.c b/drivers/edgetpu/edgetpu-google-iommu.c
+index 51e34051f..6e6bded8f 100644
+--- a/drivers/edgetpu/edgetpu-google-iommu.c
++++ b/drivers/edgetpu/edgetpu-google-iommu.c
+@@ -105,42 +105,45 @@ get_domain_by_context_id(struct edgetpu_dev *etdev,
+ 	return domain;
+ }
+ 
+-static int edgetpu_iommu_dev_fault_handler(struct iommu_fault *fault,
++static int edgetpu_iommu_dev_fault_handler(struct iommu_domain *domain,
++					   struct device *dev,
++					   unsigned long iova, int flags,
+ 					   void *token)
+ {
+-	struct edgetpu_dev *etdev = (struct edgetpu_dev *)token;
+-
+-	if (fault->type == IOMMU_FAULT_DMA_UNRECOV) {
+-		etdev_warn(etdev, "Unrecoverable IOMMU fault!\n");
+-		etdev_warn(etdev, "Reason = %08X\n", fault->event.reason);
+-		etdev_warn(etdev, "flags = %08X\n", fault->event.flags);
+-		etdev_warn(etdev, "pasid = %08X\n", fault->event.pasid);
+-		etdev_warn(etdev, "perms = %08X\n", fault->event.perm);
+-		etdev_warn(etdev, "addr = %llX\n", fault->event.addr);
+-		etdev_warn(etdev, "fetch_addr = %llX\n", fault->event.fetch_addr);
+-	} else if (fault->type == IOMMU_FAULT_PAGE_REQ) {
+-		etdev_dbg(etdev, "IOMMU page request fault!\n");
+-		etdev_dbg(etdev, "flags = %08X\n", fault->prm.flags);
+-		etdev_dbg(etdev, "pasid = %08X\n", fault->prm.pasid);
+-		etdev_dbg(etdev, "grpid = %08X\n", fault->prm.grpid);
+-		etdev_dbg(etdev, "perms = %08X\n", fault->prm.perm);
+-		etdev_dbg(etdev, "addr = %llX\n", fault->prm.addr);
+-	}
+-	// Tell the IOMMU driver to carry on
++	struct edgetpu_dev *etdev = token;
++
++	(void)domain;
++	etdev_warn(etdev, "IOMMU fault on %s: iova=%#lx flags=%#x\n",
++		   dev_name(dev), iova, flags);
+ 	return -EAGAIN;
+ }
+ 
+ static int edgetpu_register_iommu_device_fault_handler(struct edgetpu_dev *etdev)
+ {
+-	etdev_dbg(etdev, "Registering IOMMU device fault handler\n");
+-	return iommu_register_device_fault_handler(etdev->dev, edgetpu_iommu_dev_fault_handler,
+-						   etdev);
++	struct iommu_domain *domain = iommu_get_domain_for_dev(etdev->dev);
++
++	/*
++	 * A DMA-API default domain carries the DMA cookie, and the IOMMU core
++	 * takes a fault handler only on a domain without one; the IOMMU driver
++	 * still reports such faults itself.
++	 */
++	if (!domain || domain->cookie_type != IOMMU_COOKIE_NONE)
++		return 0;
++	iommu_set_fault_handler(domain, edgetpu_iommu_dev_fault_handler, etdev);
++	return 0;
+ }
+ 
+ static int edgetpu_unregister_iommu_device_fault_handler(struct edgetpu_dev *etdev)
+ {
+-	etdev_dbg(etdev, "Unregistering IOMMU device fault handler\n");
+-	return iommu_unregister_device_fault_handler(etdev->dev);
++	struct iommu_domain *domain = iommu_get_domain_for_dev(etdev->dev);
++
++	if (domain && domain->cookie_type == IOMMU_COOKIE_FAULT_HANDLER &&
++	    domain->handler == edgetpu_iommu_dev_fault_handler) {
++		domain->handler = NULL;
++		domain->handler_token = NULL;
++		domain->cookie_type = IOMMU_COOKIE_NONE;
++	}
++	return 0;
+ }
+ 
+ /* A callback for idr_for_each to release the domains */
+@@ -173,7 +176,17 @@ static void edgetpu_init_etdomain(struct edgetpu_iommu_domain *etdomain,
+ 	etdomain->iommu_domain = domain;
+ 	etdomain->pasid = IOMMU_PASID_INVALID;
+ 	etdomain->token = token;
+-	iommu_set_fault_handler(domain, edgetpu_iommu_fault_handler, etdomain);
++	/*
++	 * Domains come from a pool and are reused: one that already carries
++	 * this handler only needs its token pointed at the new etdomain
++	 * (iommu_set_fault_handler() refuses a domain whose cookie is set).
++	 */
++	if (domain->cookie_type == IOMMU_COOKIE_FAULT_HANDLER &&
++	    domain->handler == edgetpu_iommu_fault_handler)
++		domain->handler_token = etdomain;
++	else
++		iommu_set_fault_handler(domain, edgetpu_iommu_fault_handler,
++					etdomain);
+ }
+ 
+ /*
+@@ -379,7 +392,8 @@ int edgetpu_mmu_map(struct edgetpu_dev *etdev, struct edgetpu_mapping *map,
+ 	 */
+ 	if (params.domain != default_domain) {
+ 		ssize_t mapped = (ssize_t)iommu_map_sg(params.domain, iova, map->sgt.sgl,
+-						       map->sgt.orig_nents, params.prot);
++						       map->sgt.orig_nents, params.prot,
++						       GFP_KERNEL);
+ 
+ 		/* iommu_map_sg returns 0 on failure before 5.15, returns -errno afterwards */
+ 		if (mapped <= 0) {
+@@ -490,7 +504,7 @@ int edgetpu_mmu_add_translation(struct edgetpu_dev *etdev, unsigned long iova,
+ 		return -ENODEV;
+ 	etdev_dbg(etdev, "%s: ctx=%x iova=%pad paddr=%pap size=%#zx prot=%#x\n",
+ 		  __func__, context_id, &iova, &paddr, size, prot);
+-	return iommu_map(domain, iova, paddr, size, prot);
++	return iommu_map(domain, iova, paddr, size, prot, GFP_KERNEL);
+ }
+ 
+ void edgetpu_mmu_remove_translation(struct edgetpu_dev *etdev,
+@@ -535,7 +549,7 @@ tpu_addr_t edgetpu_mmu_tpu_map(struct edgetpu_dev *etdev, dma_addr_t down_addr,
+ 	etdev_dbg(etdev, "%s: ctx=%x iova=%pad size=%zx flags=%#x\n",
+ 		  __func__, context_id, &down_addr, size, mmu_flags);
+ 	/* Map the address to the context-specific domain */
+-	if (iommu_map(domain, down_addr, paddr, size, prot))
++	if (iommu_map(domain, down_addr, paddr, size, prot, GFP_KERNEL))
+ 		return 0;
+ 
+ 	/* Return downstream IOMMU DMA address as TPU address. */
+@@ -601,7 +615,7 @@ tpu_addr_t edgetpu_mmu_tpu_map_sgt(struct edgetpu_dev *etdev,
+ 		/* ignore sg->offset */
+ 		paddr =  page_to_phys(sg_page(sg));
+ 		size = sg->length + sg->offset;
+-		ret = iommu_map(domain, cur_iova, paddr, size, prot);
++		ret = iommu_map(domain, cur_iova, paddr, size, prot, GFP_KERNEL);
+ 		if (ret)
+ 			goto rollback;
+ 		cur_iova += size;
+diff --git a/drivers/edgetpu/edgetpu-mobile-platform.c b/drivers/edgetpu/edgetpu-mobile-platform.c
+index 979c10905..a2cd3d8db 100644
+--- a/drivers/edgetpu/edgetpu-mobile-platform.c
++++ b/drivers/edgetpu/edgetpu-mobile-platform.c
+@@ -22,8 +22,6 @@
+ #include "mobile-firmware.h"
+ #include "mobile-pm.h"
+ 
+-static struct edgetpu_dev *edgetpu_debug_pointer;
+-
+ /*
+  * Log and trace buffers at the beginning of the remapped region,
+  * pool memory afterwards.
+@@ -338,8 +336,13 @@ static inline const char *get_driver_commit(void)
+ #endif
+ }
+ 
+-static int edgetpu_mobile_platform_probe(struct platform_device *pdev,
+-					 struct edgetpu_mobile_platform_dev *etmdev)
++/*
++ * The chip file that includes this one (janeiro-platform.c) calls probe and
++ * remove; built on its own, as the W=1 check does, they have no caller.
++ */
++static int __maybe_unused
++edgetpu_mobile_platform_probe(struct platform_device *pdev,
++			      struct edgetpu_mobile_platform_dev *etmdev)
+ {
+ 	struct device *dev = &pdev->dev;
+ 	struct edgetpu_dev *etdev = &etmdev->edgetpu_dev;
+@@ -468,8 +471,6 @@ static int edgetpu_mobile_platform_probe(struct platform_device *pdev,
+ 	/* Turn the device off unless a client request is already received. */
+ 	edgetpu_pm_shutdown(etdev, false);
+ 
+-	edgetpu_debug_pointer = etdev;
+-
+ 	return 0;
+ out_destroy_fw:
+ 	edgetpu_mobile_firmware_destroy(etdev);
+@@ -489,7 +490,7 @@ static int edgetpu_mobile_platform_probe(struct platform_device *pdev,
+ 	return ret;
+ }
+ 
+-static int edgetpu_mobile_platform_remove(struct platform_device *pdev)
++static int __maybe_unused edgetpu_mobile_platform_remove(struct platform_device *pdev)
+ {
+ 	struct edgetpu_dev *etdev = platform_get_drvdata(pdev);
+ 	struct edgetpu_mobile_platform_dev *etmdev = to_mobile_dev(etdev);
+@@ -507,7 +508,5 @@ static int edgetpu_mobile_platform_remove(struct platform_device *pdev)
+ 	edgetpu_pm_shutdown(etdev, true);
+ 	edgetpu_mobile_pm_destroy(etdev);
+ 
+-	edgetpu_debug_pointer = NULL;
+-
+ 	return 0;
+ }
+diff --git a/drivers/edgetpu/edgetpu-telemetry.c b/drivers/edgetpu/edgetpu-telemetry.c
+index 8b48d3852..828d7f8f9 100644
+--- a/drivers/edgetpu/edgetpu-telemetry.c
++++ b/drivers/edgetpu/edgetpu-telemetry.c
+@@ -208,7 +208,7 @@ static void telemetry_worker(struct work_struct *work)
+ 		if (tel->header->head != tel->header->tail) {
+ 			read_lock(&tel->ctx_lock);
+ 			if (tel->ctx)
+-				eventfd_signal(tel->ctx, 1);
++				eventfd_signal(tel->ctx);
+ 			else
+ 				tel->fallback_fn(tel);
+ 			read_unlock(&tel->ctx_lock);
+diff --git a/drivers/edgetpu/edgetpu-vendor-stubs.c b/drivers/edgetpu/edgetpu-vendor-stubs.c
+new file mode 100644
+index 000000000..8e8a2da0b
+--- /dev/null
++++ b/drivers/edgetpu/edgetpu-vendor-stubs.c
+@@ -0,0 +1,17 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Vendor hooks the Edge TPU driver calls that this kernel does not have.
++ *
++ * Google's TPU thermal code registers a pause callback with Google's TMU
++ * driver (gs_tmu_v3), which is not part of this kernel: nothing would ever
++ * call it, so registering it does nothing. The TPU's own cooling device is
++ * registered with the thermal framework as usual (mobile-thermal.c).
++ */
++
++#include <linux/device.h>
++#include <linux/thermal.h>
++#include <soc/google/gs_tmu_v3.h>
++
++void register_tpu_thermal_pause_cb(tpu_pause_cb tpu_cb, void *data)
++{
++}
+diff --git a/drivers/edgetpu/include/bcl.h b/drivers/edgetpu/include/bcl.h
+new file mode 100644
+index 000000000..6cc14593d
+--- /dev/null
++++ b/drivers/edgetpu/include/bcl.h
+@@ -0,0 +1,14 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Stand-in for the Edge TPU's BCL (battery current limiter) interface.
++ *
++ * The real header belongs to Google's power/mitigation module, which this
++ * kernel does not have. CONFIG_GOOGLE_BCL is not set, so no BCL call is
++ * compiled; this only satisfies the unconditional include in mobile-pm.c.
++ */
++#ifndef __BCL_H
++#define __BCL_H
++
++struct bcl_device;
++
++#endif /* __BCL_H */
+diff --git a/drivers/edgetpu/include/linux/gsa/gsa_tpu.h b/drivers/edgetpu/include/linux/gsa/gsa_tpu.h
+deleted file mode 100644
+index 2dc8a7998..000000000
+--- a/drivers/edgetpu/include/linux/gsa/gsa_tpu.h
++++ /dev/null
+@@ -1,53 +0,0 @@
+-/* SPDX-License-Identifier: GPL-2.0 */
+-/*
+- * Fallback header for systems without GSA support.
+- *
+- * Copyright (C) 2021 Google, Inc.
+- */
+-
+-#ifndef __LINUX_GSA_TPU_H
+-#define __LINUX_GSA_TPU_H
+-
+-#include <linux/device.h>
+-#include <linux/types.h>
+-
+-#if IS_ENABLED(CONFIG_EDGETPU_TEST)
+-
+-int gsa_load_tpu_fw_image(struct device *gsa, dma_addr_t img_meta, phys_addr_t img_body);
+-
+-#else /* IS_ENABLED(CONFIG_EDGETPU_TEST) */
+-
+-static inline int gsa_load_tpu_fw_image(struct device *gsa, dma_addr_t img_meta,
+-					phys_addr_t img_body)
+-{
+-	return 0;
+-}
+-
+-#endif /* IS_ENABLED(CONFIG_EDGETPU_TEST) */
+-
+-static inline int gsa_unload_tpu_fw_image(struct device *gsa)
+-{
+-	return 0;
+-}
+-
+-enum gsa_tpu_state {
+-	GSA_TPU_STATE_INACTIVE = 0,
+-	GSA_TPU_STATE_LOADED,
+-	GSA_TPU_STATE_RUNNING,
+-	GSA_TPU_STATE_SUSPENDED,
+-};
+-
+-enum gsa_tpu_cmd {
+-	GSA_TPU_GET_STATE = 0,
+-	GSA_TPU_START,
+-	GSA_TPU_SUSPEND,
+-	GSA_TPU_RESUME,
+-	GSA_TPU_SHUTDOWN,
+-};
+-
+-static inline int gsa_send_tpu_cmd(struct device *gsa, enum gsa_tpu_cmd cmd)
+-{
+-	return 0;
+-}
+-
+-#endif /* __LINUX_GSA_TPU_H */
+diff --git a/drivers/edgetpu/janeiro-platform.c b/drivers/edgetpu/janeiro-platform.c
+index a618a183c..9df828129 100644
+--- a/drivers/edgetpu/janeiro-platform.c
++++ b/drivers/edgetpu/janeiro-platform.c
+@@ -95,9 +95,9 @@ static int edgetpu_platform_probe(struct platform_device *pdev)
+ 	return edgetpu_mobile_platform_probe(pdev, etmdev);
+ }
+ 
+-static int edgetpu_platform_remove(struct platform_device *pdev)
++static void edgetpu_platform_remove(struct platform_device *pdev)
+ {
+-	return edgetpu_mobile_platform_remove(pdev);
++	(void)edgetpu_mobile_platform_remove(pdev);
+ }
+ 
+ #if IS_ENABLED(CONFIG_PM_SLEEP)
+diff --git a/drivers/edgetpu/mobile-firmware.c b/drivers/edgetpu/mobile-firmware.c
+index a850c1380..7876619c6 100644
+--- a/drivers/edgetpu/mobile-firmware.c
++++ b/drivers/edgetpu/mobile-firmware.c
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include <linux/device.h>
++#include <linux/vmalloc.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/firmware.h>
+ #include <linux/gsa/gsa_tpu.h>
+diff --git a/drivers/edgetpu/mobile-pm.c b/drivers/edgetpu/mobile-pm.c
+index 5e88ef56a..1b19d82ef 100644
+--- a/drivers/edgetpu/mobile-pm.c
++++ b/drivers/edgetpu/mobile-pm.c
+@@ -720,7 +720,7 @@ void edgetpu_mobile_pm_destroy(struct edgetpu_dev *etdev)
+ void edgetpu_mobile_pm_set_pm_qos(struct edgetpu_dev *etdev, u32 pm_qos_val)
+ {
+ 	struct edgetpu_mobile_platform_dev *etmdev = to_mobile_dev(etdev);
+-	struct edgetpu_mobile_platform_pwr *platform_pwr = &etmdev->platform_pwr;
++	struct edgetpu_mobile_platform_pwr *platform_pwr __maybe_unused = &etmdev->platform_pwr;
+ 	s32 int_val = (pm_qos_val >> PM_QOS_INT_SHIFT) * PM_QOS_FACTOR;
+ 	s32 mif_val = (pm_qos_val & PM_QOS_MIF_MASK) * PM_QOS_FACTOR;
+ 
+diff --git a/drivers/edgetpu/mobile-thermal.c b/drivers/edgetpu/mobile-thermal.c
+index fa25a0248..ecf283a96 100644
+--- a/drivers/edgetpu/mobile-thermal.c
++++ b/drivers/edgetpu/mobile-thermal.c
+@@ -371,7 +371,7 @@ static int tpu_thermal_cooling_register(struct edgetpu_thermal *thermal, char *t
+ 		dev_warn(thermal->dev, "failed to find cooling node\n");
+ 	/* Initialize the cooling state as 0, means "no cooling" */
+ 	thermal->cooling_state = 0;
+-	thermal->cdev = thermal_of_cooling_device_register(cooling_node, type, thermal,
++	thermal->cdev = thermal_of_cooling_device_register(cooling_node, 0, type, thermal,
+ 							   &edgetpu_cooling_ops);
+ 	if (IS_ERR(thermal->cdev))
+ 		return PTR_ERR(thermal->cdev);
