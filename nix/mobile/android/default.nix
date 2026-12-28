@@ -48,6 +48,33 @@ in
       };
     };
 
+    # Installs, lists and removes apps for Rime's own screens and for "rime install". Nothing of it runs until it is asked.
+    environment.systemPackages = [ (pkgs.writeShellScriptBin "rime-android-pm" ''
+      PATH=${config.virtualisation.waydroid.package}/bin:$PATH exec ${pkgs.python3}/bin/python3 -B ${./pm}/rime_android_pm.py "$@"
+    '') ];
+    systemd.sockets.rime-android-pm = {
+      description = "Install and remove Android apps";
+      wantedBy = [ "sockets.target" ];
+      listenStreams = [ "/run/rime-android-pm.sock" ];
+      socketConfig = {
+        Accept = true;
+        # The phone's user and nobody else: root works at the other end.
+        SocketUser = toString config.rime.mobile.session.uid;
+        SocketMode = "0600";
+      };
+    };
+    systemd.services."rime-android-pm@" = {
+      description = "Install or remove an Android app";
+      path = [ config.virtualisation.waydroid.package ];
+      serviceConfig = {
+        ExecStart = "${pkgs.python3}/bin/python3 -B ${./pm}/rime_android_pm.py serve";
+        StandardInput = "socket";
+        StandardOutput = "journal";
+        StandardError = "journal";
+        StateDirectory = "rime-android-pm";
+      };
+    };
+
     systemd.services.waydroid-container = {
       # Not at boot. Opening Android asks for the D-Bus name, and D-Bus starts this unit.
       wantedBy = lib.mkForce [ ];

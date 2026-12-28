@@ -8,6 +8,7 @@ let
   python = pkgs.python3.withPackages (_: waydroid.propagatedBuildInputs);
   unit = phone.systemd.units."waydroid-container.service".unit;
   rest = phone.systemd.units."rime-android-rest.service".unit;
+  pm = phone.systemd.units."rime-android-pm.socket".unit;
 in
 pkgs.runCommand "rime-mobile-android" { nativeBuildInputs = [ pkgs.nftables pkgs.util-linux ]; } ''
   unit=${unit}/waydroid-container.service
@@ -42,6 +43,15 @@ pkgs.runCommand "rime-mobile-android" { nativeBuildInputs = [ pkgs.nftables pkgs
   grep -Fx 'BindsTo=waydroid-container.service' ${rest}/rime-android-rest.service
   if grep '^User=' ${rest}/rime-android-rest.service; then echo "FAIL: only root can pause Android"; exit 1; fi
   ${pkgs.python3}/bin/python3 -B ${./android_rest.py} ${../android/rest}
+
+  # Installing: only the phone's user may ask, and root's half gets the connection itself.
+  grep -Fx 'SocketUser=${toString phone.rime.mobile.session.uid}' ${pm}/rime-android-pm.socket
+  grep -Fx 'SocketMode=0600' ${pm}/rime-android-pm.socket
+  grep -Fx 'Accept=true' ${pm}/rime-android-pm.socket
+  test -e $units/sockets.target.wants/rime-android-pm.socket
+  grep -Fx 'StandardInput=socket' $units/rime-android-pm@.service
+  test -x ${phone.system.path}/bin/rime-android-pm
+  ${pkgs.python3}/bin/python3 -B ${./android_pm.py} ${../android/pm}
 
   # Opening an APK offers to install it. The program it names is there.
   installer=$(sed -n 's/^Exec=\(.*\) %f$/\1/p' ${waydroid}/share/applications/waydroid.app.install.desktop)

@@ -37,8 +37,26 @@ Each installed app gets its own entry in the launcher and its own window. Androi
 like stay out of the list, because Rime has its own. **Android Settings** is there. With a GAPPS image, install from
 Google Play.
 Otherwise open an APK file: Rime asks before installing it, starts Android if it is off, and says whether the app
-arrived. Android does not report why it refuses a file. Apps handed out as several APKs in one archive (`.xapk`,
-`.apkm`) are not supported.
+arrived.
+
+`rime-android-pm` does the work for Rime's own screens and for scripts. It runs as the phone's user, starts or wakes
+Android when it has to, and keeps it from pausing until it is done. The last line it prints is the answer, in JSON:
+`{"ok": true, ...}`, or `{"ok": false, "code": ..., "detail": ...}` with exit code 1. Lines before that are progress
+(`{"step": "starting"}`, `"copying"` with `percent`, `"installing"`).
+
+| Command | Answer |
+| --- | --- |
+| `facts` | `state` (`not-set-up`, `off`, `paused`, `awake`), `sdk`, `abis`. Never wakes Android. The last two are `null` until the first `list` or install |
+| `list` | `apps`: `package`, `name`, `versionCode`, `versionName`, `system`, and for installed apps `signers`, the SHA-256 of each signing certificate (empty for an app with only the old JAR signature). Wakes Android only when its apps have changed; with Android off it is the last known list |
+| `install [--replace] FILE...` | `package`, and `launcher`: whether it has an icon. Several files are the parts of one app. Without `--replace` an app that is there already is refused |
+| `remove PACKAGE` | `package`. Android's own apps are refused |
+| `play-id` | `id`, the number that Google's page for uncertified devices asks for |
+
+`code` is Android's own (`INSTALL_FAILED_...`, `INSTALL_PARSE_FAILED_...`, `DELETE_FAILED_...`), or one of `NOT_SET_UP`,
+`START_FAILED`, `NO_ANSWER`, `NO_SPACE`, `BAD_FILE`, `NOT_ALLOWED`, `NOT_INSTALLED`, `NO_ID_YET` and `BAD_REQUEST`.
+
+Only root can run Android's package manager, so root's half is a service that systemd starts for each request, on a socket
+that only the phone's user can open. It is given the files' bytes, never a path.
 
 ## Speed
 
@@ -60,8 +78,8 @@ that matches Rime's scale, OpenGL ES 3.1, and Android as a phone rather than a d
 `/var/lib/waydroid/waydroid.cfg` wins over it.
 
 **Windows.** `persist.waydroid.multi_windows` stays `false`. `true` is Waydroid's desktop mode, where every app floats in a
-small window with a title bar. With `false` each app still has its own window, but fills the screen. Android's status and navigation bars are
-hidden, since Rime has a status bar and a swipe for back. `persist.waydroid.use_subsurface` hands an app's picture to
+small window with a title bar. With `false` each app still has its own window, but fills the screen. Android's status
+and navigation bars are hidden, since Rime has a status bar and a swipe for back. `persist.waydroid.use_subsurface` hands an app's picture to
 the compositor without first copying it into a picture of Android's whole screen.
 
 **Video.** Android's image decodes video on the CPU only.

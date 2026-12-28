@@ -12,7 +12,9 @@ on, or nothing at home, in the switcher, behind the lock and with the screen off
 Waydroid starts it with Android's container, and it ends with that. It waits on the kernel and never polls, except while an
 app is at work.
 """
+import contextlib
 import ctypes
+import fcntl
 import glob
 import os
 import pwd
@@ -29,6 +31,7 @@ AFTER_LEAVE = 15    # home, the switcher or a dark screen, with an app still ope
 AFTER_WAKE = 20     # a tap wakes Android first, and the window comes later
 AFTER_START = 60    # the same, for the tap that started Android
 BUSY_AGAIN = 30     # how often to ask again while an app is at work
+HELD = "/run/rime-android-awake"
 IN_CLOSE_WRITE, IN_MOVED_TO = 0x8, 0x80
 
 
@@ -71,6 +74,18 @@ def installing(apk):
         return time.time() - os.lstat(apk).st_mtime < 3600
     except OSError:
         return False
+
+
+@contextlib.contextmanager
+def let_go(path=HELD):
+    """Whether nothing keeps Android awake on purpose, as an install does (rime-android-pm). Until this ends nothing can start to."""
+    with open(os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600), "w") as file:
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
 
 
 def wake(folder):
@@ -163,9 +178,10 @@ class Rest:
                     print("awake for", ", ".join(self.apps), flush=True)
                 self.due = time.monotonic() + BUSY_AGAIN
             elif not self.poll.poll(0):     # asking took a moment, and the person may be back
-                # When it is awake at the next look, somebody woke it, and that starts the time again.
-                self.frozen = waydroid("container", "freeze") is not None
-                self.due = time.monotonic() + AFTER_CLOSE
+                with let_go() as free:
+                    # When it is awake at the next look, somebody woke it, and that starts the time again.
+                    self.frozen = free and waydroid("container", "freeze") is not None
+                self.due = time.monotonic() + (AFTER_CLOSE if self.frozen else BUSY_AGAIN)
         return True
 
 

@@ -1,4 +1,5 @@
 """rime-android-rest, with stand-ins for Android and for the list of windows. The shell's file and the waiting are real."""
+import fcntl
 import socket
 import sys
 import tempfile
@@ -12,15 +13,22 @@ import rime_android_rest as rest
 rest.AFTER_CLOSE, rest.AFTER_LEAVE, rest.AFTER_WAKE, rest.AFTER_START, rest.BUSY_AGAIN = 0.2, 0.6, 1.0, 1.0, 0.3
 APP, NATIVE = "waydroid.org.example.app", "org.gnome.Calculator"
 work = Path(tempfile.mkdtemp())
+held = work / "awake"
+rest.let_go.__wrapped__.__defaults__ = (str(held),)
 events, front = work / "cgroup.events", work / "rime-mobile/front"
 front.parent.mkdir()
+events.touch()
+writing = threading.Lock()
 android = {"frozen": 0, "populated": 1}
 services, installed = [], ["org.example.app", "org.example.trip"]
 
 
 def kernel(**change):
-    android.update(change)
-    events.write_text("".join(f"{key} {value}\n" for key, value in android.items()))
+    # Never half written, and in step with what is noted here: the service writes from its own thread.
+    with writing:
+        android.update(change)
+        with events.open("r+") as file:
+            file.write("".join(f"{key} {value}\n" for key, value in android.items()))
 
 
 def waydroid(*command, wait=30):
@@ -143,6 +151,12 @@ kernel(frozen=0)
 windows.now(NATIVE)
 stays(0, 1.8)               # an APK is being installed, which opens no window
 apk.unlink()
+becomes(1, 1)
+kernel(frozen=0)
+with held.open("w") as file:
+    fcntl.flock(file, fcntl.LOCK_SH)
+    windows.now(NATIVE)
+    stays(0, 1.8)           # rime-android-pm is at work
 becomes(1, 1)
 off()
 print("an app at work in the background keeps Android awake, and only for so long")
