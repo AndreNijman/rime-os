@@ -7,6 +7,7 @@
 {
   lib,
   stdenvNoCC,
+  fetchurl,
   python3,
   makeWrapper,
   android-tools,
@@ -20,6 +21,15 @@
 }:
 
 let
+  # The camera settings extractor, one MIT-licensed file. It needs an ARM emulator and an ELF reader.
+  cameraExtractor = fetchurl {
+    url = "https://raw.githubusercontent.com/omamobile/omamobile/076dd8cf4b34422b65f761f1c19601bff4c16c7d/tools/extract-camera-data";
+    hash = "sha256-Wtg6aiAsqCHwV34z45u3tCF5AK3XjHD8wfiXvuk25Cc=";
+  };
+  python = python3.withPackages (p: [
+    p.pyelftools
+    p.unicorn
+  ]);
   tools = [
     android-tools
     e2fsprogs
@@ -75,9 +85,10 @@ stdenvNoCC.mkDerivation {
     runHook preInstall
     install -d $out/share/rime-mobile-provision
     cp -r rime_provision ../images/rime_mobile_images.py ../images/lynx.json $out/share/rime-mobile-provision/
-    makeWrapper ${python3.interpreter} $out/bin/rime-mobile-provision \
+    makeWrapper ${python.interpreter} $out/bin/rime-mobile-provision \
       --add-flags "-P -m rime_provision" \
       --set PYTHONPATH $out/share/rime-mobile-provision \
+      --set RIME_CAMERA_EXTRACTOR ${cameraExtractor} \
       --prefix PATH : ${lib.makeBinPath tools}
     runHook postInstall
   '';
@@ -86,6 +97,8 @@ stdenvNoCC.mkDerivation {
   installCheckPhase = ''
     runHook preInstallCheck
     $out/bin/rime-mobile-provision flash --help | grep -F -- --write >/dev/null
+    # It imports the emulator first, and still knows the 7a's sensors.
+    ${python.interpreter} -I ${cameraExtractor} --help | grep -F lynx-imx787 >/dev/null
     runHook postInstallCheck
   '';
 
