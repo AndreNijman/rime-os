@@ -13,7 +13,17 @@ in
       enable = true;
       # Rime's firewall is nftables. The module picks the matching build only when nftables.service is on, which Rime
       # refuses (nix/modules/security.nix).
-      package = pkgs.waydroid-nftables;
+      package = pkgs.callPackage ./waydroid.nix { };
+    };
+
+    # Read each time Android starts (waydroid.patch).
+    environment.etc."rime/android.prop".text = lib.generators.toKeyValue { } {
+      # Rime draws the phone at 2.5 times, and Android counts 160 to one: the same size of text and buttons in both.
+      "ro.sf.lcd_density" = 400;
+      # OpenGL ES 3.1, what Mesa supports on this GPU. Waydroid would claim 3.2.
+      "ro.opengles.version" = 196609;
+      # A window for each app, so each is its own card in Rime.
+      "persist.waydroid.multi_windows" = "true";
     };
 
     systemd.services.waydroid-container = {

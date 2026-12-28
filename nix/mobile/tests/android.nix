@@ -1,9 +1,11 @@
-# mobile-android: Android stays off until it is opened, and the firewall opens for it only while it runs. It starts no
-# Android: the images are a download, and a build has no network.
+# mobile-android: Android stays off until it is opened, the firewall opens for it only while it runs, and Rime's changes
+# to Waydroid do what they say (android.py). It starts no Android: the images are a download, and a build has no network.
 { pkgs, self }:
 
 let
   phone = self.nixosConfigurations.rime-mobile.config;
+  waydroid = phone.virtualisation.waydroid.package;
+  python = pkgs.python3.withPackages (_: waydroid.propagatedBuildInputs);
   unit = phone.systemd.units."waydroid-container.service".unit;
 in
 pkgs.runCommand "rime-mobile-android" { nativeBuildInputs = [ pkgs.nftables pkgs.util-linux ]; } ''
@@ -14,7 +16,7 @@ pkgs.runCommand "rime-mobile-android" { nativeBuildInputs = [ pkgs.nftables pkgs
 
   # Opening Android is what starts it: D-Bus hands the container's name to the unit.
   grep -Fx 'SystemdService=waydroid-container.service' \
-    ${phone.virtualisation.waydroid.package}/share/dbus-1/system-services/id.waydro.Container.service
+    ${waydroid}/share/dbus-1/system-services/id.waydro.Container.service
 
   # The unit's own firewall commands, on Rime's real policy, in a network namespace.
   add=$(sed -n 's/^ExecStartPre=//p' $unit); remove=$(sed -n 's/^ExecStopPost=//p' $unit)
@@ -30,5 +32,13 @@ pkgs.runCommand "rime-mobile-android" { nativeBuildInputs = [ pkgs.nftables pkgs
     firewall $remove; if open; then echo "FAIL: left open after Android stopped"; exit 1; fi
     echo "the firewall opened for waydroid0 and shut again"
   EOF
+
+  HOME=$NIX_BUILD_TOP GI_TYPELIB_PATH=${pkgs.glib.out}/lib/girepository-1.0 PYTHONPATH=${waydroid}/lib/waydroid \
+    ${python}/bin/python3 ${./android.py} ${phone.environment.etc."rime/android.prop".source}
+
+  # Opening an APK offers to install it. The program it names is there.
+  installer=$(sed -n 's/^Exec=\(.*\) %f$/\1/p' ${waydroid}/share/applications/waydroid.app.install.desktop)
+  grep -Fx 'MimeType=application/vnd.android.package-archive' ${waydroid}/share/applications/waydroid.app.install.desktop
+  test -x "$installer"
   touch $out
 ''
