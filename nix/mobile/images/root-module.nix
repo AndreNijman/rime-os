@@ -3,10 +3,13 @@
 { config, ... }:
 
 {
-  imports = [ ../slot-success/module.nix ];
+  imports = [ ../slot-success/module.nix ../first-start/module.nix ../update/module.nix ];
 
   # The boot images carry the ramdisk (nix/mobile/stage1).
   boot.initrd.enable = false;
+
+  # It looks for more partitions on the disk that holds root, and fails: the storage guard has removed that disk's node.
+  systemd.generators.systemd-gpt-auto-generator = "/dev/null";
 
   # The image carries store paths but no Nix database. Load it on the first start, before anything runs Nix, and
   # remove the list only once the database holds it, so a phone that loses power here tries again.

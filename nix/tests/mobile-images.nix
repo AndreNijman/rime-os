@@ -63,11 +63,18 @@ let
     '';
   };
 
-  set = mobile.mkImageSet {
+  phone = {
     kernelImage = "${kernel}/Image";
     dtb = pkgs.runCommand "rime-mobile-test.dtb" { nativeBuildInputs = [ pkgs.dtc ]; } "dtc -q -@ -O dtb -o $out ${./mobile-images-board.dts}";
-    rootfs = mobile.mkRootImage { toplevel = system; };
   };
+  set = mobile.mkImageSet (phone // {
+    rootfs = mobile.mkRootImage { toplevel = system; };
+  });
+
+  rescue = mobile.mkRescueSet (phone // { tools = [ "${../mobile/power}/rescue-sleep.sh" ]; });
+
+  # For a phone with nobody beside it.
+  alone = mobile.mkRescueSet (phone // { tools = [ "${../mobile/stage1}/alone.sh" ]; });
 
   # The nixpkgs kernel has the disk and USB drivers as modules; the phone's has them built in. dummy_hcd is a USB
   # controller cabled to itself, so the machine is both the phone and the computer it is plugged into. /test-init loads it and then
@@ -80,6 +87,14 @@ let
     for m in $(cat /test-modules/order); do insmod /test-modules/$m; done
     (
       until dmesg 2>/dev/null | grep -q 'rime: staying in rescue'; do sleep 1; done
+      # Nobody at the cable, and then a kernel that hangs as well.
+      if grep -q rime.test=silent /proc/cmdline; then exit; fi
+      if grep -q rime.test=hang /proc/cmdline; then
+        until dmesg | grep -q 'rime: left alone, this'; do sleep 1; done
+        sleep 8
+        echo "TEST hanging the kernel" > /dev/kmsg
+        echo c > /proc/sysrq-trigger
+      fi
       sleep 1
       for p in /sys/block/vd*/vd*; do
         echo "TEST ro $(sed -n 's/^PARTNAME=//p' $p/uevent) $(cat $p/ro)" > /dev/kmsg
@@ -93,6 +108,10 @@ let
         sleep 1
         grep -q 'shell 42 pid1 init' /answer && { echo "TEST rescue shell answers" > /dev/kmsg; break; }
       done
+      echo "TEST tools $(ls /tools 2>/dev/null)" > /dev/kmsg
+      # The way out of rescue, typed on the same shell. The kernel logs the word it was given.
+      echo 'reboot-to bootloader' > /dev/ttyACM0
+      sleep 20
       poweroff -f
     ) &
     exec /init
@@ -101,7 +120,7 @@ let
     mkdir -p root/test-modules root${sh}
     cp ${testInit} root/test-init
     cp -a ${sh}/. root${sh}/
-    for m in virtio_pci virtio_blk ext4 libcomposite usb_f_ncm usb_f_acm cdc_acm dummy_hcd; do
+    for m in virtio_pci virtio_blk ext4 libcomposite usb_f_ncm usb_f_acm cdc_acm dummy_hcd i6300esb; do
       modprobe -d ${kernel.modules} -S ${kernel.modDirVersion} --show-depends $m
     done | awk '$1 == "insmod" && !seen[$2]++ { print $2 }' > paths
     while read -r path; do
@@ -118,9 +137,16 @@ in
 {
   mobile-images = pkgs.runCommand "rime-mobile-images-check" {
     nativeBuildInputs = [ pkgs.python3 pkgs.android-tools pkgs.lz4 pkgs.openssl pkgs.e2fsprogs mobile.checker ];
-    passthru = { inherit set; };
+    passthru = { inherit set rescue phone; kernelRelease = kernel.modDirVersion; };
   } ''
     rime-mobile-image-check ${set}
+    rime-mobile-image-check --kind rescue ${rescue}
+    [ ! -e ${rescue}/rootfs.img ]
+    # Neither kind passes for the other.
+    if rime-mobile-image-check ${rescue} 2> refused; then echo "a rescue set passes for a system"; exit 1; fi
+    grep "is not rime-mobile-images version" refused
+    if rime-mobile-image-check --kind rescue ${set} 2> refused; then echo "a system passes for a rescue set"; exit 1; fi
+    grep "is not rime-mobile-rescue version" refused
     if rime-mobile-image-check ${set} --stock-rollback-index boot=1 --stock-rollback-index init_boot=1 2> refused; then
       echo "the command accepts a rollback index above stock's"; exit 1
     fi
@@ -147,7 +173,7 @@ in
     nativeBuildInputs = [ pkgs.python3 pkgs.qemu pkgs.dtc pkgs.util-linux ];
     passthru = { inherit testCpio; };
   } ''
-    python3 -B ${./mobile-stage1.py} ${set} ${tools} ${kernel}/Image ${testCpio}
+    python3 -B ${./mobile-stage1.py} ${set} ${tools} ${kernel}/Image ${testCpio} ${rescue} ${alone}
     touch $out
   '';
 }

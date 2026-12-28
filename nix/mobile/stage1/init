@@ -7,7 +7,8 @@
 # Anything unexpected keeps the phone here, with nothing mounted and a root shell on the USB serial port.
 #
 # /etc/rime-mobile comes from the image builder (nix/mobile/images/build_images.py), so the ramdisk knows which phone
-# and slot it was packed for: device, compatible, slot, writable, root-label, panel-trigger.
+# and slot it was packed for: device, compatible, slot, writable, root-label, panel-trigger. A rescue image also has
+# rescue there: it never looks at userdata, leaves every partition read-only and goes straight to the root shell.
 export PATH=/bin
 conf=/etc/rime-mobile
 guard=/run/rime-guard
@@ -19,6 +20,8 @@ mount -t sysfs sysfs /sys
 mount -t devtmpfs devtmpfs /dev
 mkdir -p /dev/pts
 mount -t devpts devpts /dev/pts
+# NixOS's own init logs through a bash process substitution, which needs this. /dev moves to Rime with it.
+ln -s /proc/self/fd /dev/fd
 mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run
 mkdir -p "$guard"
 
@@ -48,10 +51,12 @@ why_not_ours() {
   [ "$got" = "$(cat $conf/slot)" ] || { echo "started from slot '$got', and Rime runs from $(cat $conf/slot) only"; return; }
 }
 wrong=$(why_not_ours)
+rescue=""
+[ -e $conf/rescue ] && rescue=1
 
 # --- The storage guard ---
 writable=""
-if [ -z "$wrong" ]; then
+if [ -z "$wrong" ] && [ -z "$rescue" ]; then
   writable=$(cat $conf/writable)
   # The checker holds the image to this list too; a damaged ramdisk must not get past it here.
   for p in $writable; do
@@ -202,6 +207,7 @@ resolve() {
 start_rime() {
   local dev label system open status
   [ -z "$wrong" ] || { stay "$wrong"; return; }
+  [ -z "$rescue" ] || { stay "this is a rescue image, so userdata is not touched"; return; }
   dev=$(find_userdata)
   [ -n "$dev" ] || { stay "no userdata partition"; return; }
   label=$(field "$dev" 'Filesystem volume name')
@@ -244,6 +250,8 @@ start_rime
 ( while :; do guard_pass; sleep 0.2; done ) &
 usb_start 150 2>/dev/null
 say "staying in rescue: connect USB and open the serial port for a root shell"
+# Only a rescue image can hold it, and only one built for a phone with nobody beside it does (alone.sh).
+[ ! -f /tools/alone.sh ] || sh /tools/alone.sh &
 while :; do
   setsid sh -c 'exec sh -l < /dev/ttyGS0 > /dev/ttyGS0 2>&1' 2>/dev/null
   sleep 1

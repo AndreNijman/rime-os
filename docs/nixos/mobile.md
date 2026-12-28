@@ -74,6 +74,8 @@ release, nor a PC a phone's.
 | `mobile-bt-address` | The Bluetooth controller gets the bootloader's address, or a random one made once, and the same one at every later start. It is readable by root only and not in the log |
 | `mobile-closure` | No PC-only package is in the closure. `init` is the stage 2 script. Seven altered lists must each be refused |
 | `mobile-earbuds` | PipeWire has the LDAC, AAC and SBC plugins, and a copy without LDAC is refused. WirePlumber opens the music and the call profile together and switches to the call one for a recording. `rime-buds` and `mpris-proxy` start with the session ([earbuds.md](earbuds.md)) |
+| `mobile-image-boot` | The phone's own kernel, ramdisk and root image start Rime in the emulator (docs/mobile/images.md) |
+| `mobile-charging` | The charger's driver is told to stay on, and the USB data lines are connected again after a replug |
 | `mobile-web-apps` | The web apps' launcher, menu entries and browser policy, and Chromium's Widevine module ([web-apps.md](web-apps.md)) |
 | `mobile-android` | Android is not started at boot, the firewall opens for it only while it runs, and Rime's changes to Waydroid work ([android-apps.md](android-apps.md)) |
 | `mobile-graphics` | the phone's OpenGL and Vulkan drivers accept the 7a's GPU, simulated ([android-apps.md](android-apps.md#speed)) |
@@ -82,6 +84,7 @@ release, nor a PC a phone's.
 | `mobile-power-sleep` | With the screen off, logind puts the phone to sleep and back to sleep after each wake. A call holds it awake |
 | `mobile-power-tool` | `rime-power` gets its figures right and never sleeps without an alarm |
 | `mobile-start-guards` | the Pixel 7a's Trusty and Wi-Fi starts keep their order, and a start that hung stays off the next time |
+| `mobile-store` | `rime install` installs from a signed stand-in for Flathub and refuses a PC's packages with a reason. The phone's user finds, gets, updates and removes an app through Rime Apps' helper, without root, and Rime Apps opens with the list in it (docs/nixos/rime-apps.md) |
 | `mobile-whatsapp` | The WhatsApp app's launcher, browser policy and phone layout ([whatsapp.md](whatsapp.md)) |
 | `rimed-cargo-test` | `rimed`'s own tests, compiled for and run on ARM |
 

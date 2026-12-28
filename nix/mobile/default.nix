@@ -13,6 +13,7 @@
     ./android
     ./apps.nix
     ./bluetooth
+    ./display
     ./graphics
     ./login.nix
     ./look.nix
@@ -21,6 +22,7 @@
     ./roblox
     ./session.nix
     ./start
+    ./store
     ./web-apps
     ./whatsapp
   ];

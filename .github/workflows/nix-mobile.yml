@@ -57,7 +57,8 @@ jobs:
     name: ARM check ${{ matrix.check }}
     needs: plan
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 125
+    # mobile-image-boot compiles the phone kernel and rimed on this one runner before it boots them.
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
@@ -73,10 +74,52 @@ jobs:
           enable_kvm: false
           extra_nix_config: |
             system-features = nixos-test benchmark big-parallel
+      # main and a run started by hand keep the phone's images, so that a phone gets images made here and not on
+      # somebody's machine. They are kept before the emulated boot, which is slow: flash only those of a green run. What
+      # boots below differs from them only by the test's reporting unit.
+      - name: Build the phone's images
+        if: matrix.check == 'mobile-image-boot' && github.event_name != 'pull_request'
+        run: |
+          nix build .#packages.aarch64-linux.rime-mobile-images-lynx -L -o set
+          mkdir images
+          cp set/manifest.json set/*.img images/
+          chmod u+w images/*
+          zstd --rm -T0 -10 images/rootfs.img
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: matrix.check == 'mobile-image-boot' && github.event_name != 'pull_request'
+        with:
+          name: rime-mobile-images-lynx
+          path: images
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
       - name: Build ${{ matrix.check }}
         env:
           CHECK: ${{ matrix.check }}
         run: nix build "path:.#checks.aarch64-linux.$CHECK" -L --no-link
+      # Mesa and rimed take more than an hour to compile under emulation. What this run compiled for the phone's system is
+      # kept, so that an image or an update put together on a PC can use it. Fetch the paths in system.references first
+      # (nix-store -r), then: zstd -dc system.nar.zst | sudo nix-store --import
+      - name: Keep what was compiled for the phone's system
+        if: matrix.check == 'mobile-closure' && github.event_name != 'pull_request'
+        run: |
+          system=$(nix build --no-link --print-out-paths \
+            path:.#nixosConfigurations.rime-mobile.config.system.build.toplevel)
+          nix path-info -r --sigs "$system" > closure
+          awk '!/[[:space:]]cache\.nixos\.org-1:/ { print $1 }' closure > compiled
+          awk '/[[:space:]]cache\.nixos\.org-1:/ { print $1 }' closure > system.references
+          test -s compiled
+          xargs nix-store --export < compiled | zstd -T0 -10 > system.nar.zst
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: matrix.check == 'mobile-closure' && github.event_name != 'pull_request'
+        with:
+          name: rime-mobile-system
+          path: |
+            system.nar.zst
+            system.references
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
       # Built even when the check refuses an app: the pictures show why.
       - name: Collect the apps' pictures
         if: ${{ !cancelled() && matrix.check == 'mobile-apps' }}
