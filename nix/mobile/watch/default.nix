@@ -18,6 +18,8 @@ in
     # The shell connects at login and that starts the daemon.
     systemd.user.sockets.rime-watch = {
       description = "Rime Watch";
+      # A second daemon, in the greeter's or root's user manager, would fight this one for the watch.
+      unitConfig.ConditionUser = "!@system";
       wantedBy = [ "sockets.target" ];
       socketConfig = {
         ListenStream = "%t/rime-watch.sock";
@@ -26,6 +28,7 @@ in
     };
     systemd.user.services.rime-watch = {
       description = "Rime Watch";
+      unitConfig.ConditionUser = "!@system";
       serviceConfig = {
         ExecStart = "${lib.getExe package} daemon";
         Restart = "on-failure";
