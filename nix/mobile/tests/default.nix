@@ -4,6 +4,7 @@
 {
   mobile-apps = import ./apps.nix { inherit pkgs self; };
   mobile-boot = import ./boot.nix { inherit pkgs self; };
+  mobile-claude-code = import ./claude-code.nix { inherit pkgs self; };
   mobile-closure = import ./closure.nix { inherit pkgs self; };
   mobile-web-apps = import ./web-apps.nix { inherit pkgs self; };
   mobile-android = import ./android.nix { inherit pkgs self; };

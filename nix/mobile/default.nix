@@ -12,6 +12,7 @@
   imports = [
     ./android
     ./apps.nix
+    ./claude-code.nix
     ./graphics
     ./login.nix
     ./look.nix
@@ -34,6 +35,7 @@
     # A TPM2 unlock needs a TPM.
     luksTpm.enable = false;
     android.enable = true;
+    claudeCode.enable = true;
     roblox.enable = true;
     webApps.enable = true;
     whatsapp.enable = true;
