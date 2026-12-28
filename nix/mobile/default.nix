@@ -19,6 +19,7 @@
     ./login.nix
     ./look.nix
     ./maps.nix
+    ./modem/module.nix
     ./power
     ./roblox
     ./session.nix
@@ -42,6 +43,11 @@
     earbuds.enable = true;
     android.enable = true;
     claudeCode.enable = true;
+    # Installed, but it waits for a person until it has been proven on the phone.
+    modem = {
+      enable = true;
+      startAtBoot = false;
+    };
     roblox.enable = true;
     webApps.enable = true;
     whatsapp.enable = true;

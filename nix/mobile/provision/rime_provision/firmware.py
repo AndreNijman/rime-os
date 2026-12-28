@@ -9,7 +9,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-from . import avb, tpu
+from . import avb, modem, tpu
 from .common import (
     Refused, is_count, is_digest, load_json, need_space, need_tool, new_directory, sha256_file,
 )
@@ -262,10 +262,12 @@ def extract(factory, directory, sha256=None):
         if len({(staging / f"kernel/{SPEAKERS}-{which}.bin").read_bytes() for which in ("top", "bottom")}) != 2:
             raise Refused("both speakers have the same tuning in this factory image")
         vendor.copy_directory(SENSORS, staging / "sensors/registry")
-        with_tpu = tpu.accepted(vendor)
-        if with_tpu:
+        taken = [part for part in (tpu, modem) if part.accepted(vendor)]
+        if taken:
             system = _Image(work / "system.img", "")
-            tpu.extract(vendor, system, _runtime(system, work), staging)
+            runtime = _runtime(system, work)
+            for part in taken:
+                part.extract(vendor, system, runtime, staging)
 
         stock = {
             "format": STOCK_FORMAT, "version": 1, "device": CODENAME, "build": build, "factory_sha256": digest,
@@ -276,8 +278,9 @@ def extract(factory, directory, sha256=None):
         files = sorted(p for p in staging.rglob("*") if p.is_file())
         (staging / "SHA256SUMS").write_text("".join(f"{sha256_file(p)}  {p.relative_to(staging)}\n" for p in files))
     print(f"{build}: {len(files)} files")
-    if not with_tpu:
-        print("The TPU's files are left out: Rime has not checked the versions in this build.")
+    for part, name in ((tpu, "TPU"), (modem, "modem")):
+        if part not in taken:
+            print(f"The {name}'s files are left out: Rime has not checked the versions in this build.")
     return stock
 
 

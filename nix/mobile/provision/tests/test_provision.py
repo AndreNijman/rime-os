@@ -20,7 +20,7 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-from rime_provision import avb, backup, device, firmware, flasher, images, rescue, tpu
+from rime_provision import avb, backup, device, firmware, flasher, images, modem, rescue, tpu
 from rime_provision.__main__ import main
 from rime_provision.common import Refused
 
@@ -852,15 +852,24 @@ class Firmware(Case):
         self.put("system/etc/vintf/b.xml", b"system manifest", self.system)
         for path in (tpu.LINKER, *(f"lib64/bionic/{name}" for name in tpu.BIONIC)):
             self.put(path, path.encode(), self.runtime)
+
+        self.put(modem.BOOT, elf("libmodem.so", "libc.so"))
+        self.put(modem.FILES, elf("libboth.so"))
+        self.put("lib64/libmodem.so", elf("libdeep.so"))
+        self.put("firmware/carrierconfig/cfg.db", b"networks")
+        self.put("firmware/carrierconfig/one/a.bin", b"a network")
+        for path in modem.PROGRAMS:
+            self.put(path, elf("libdeep.so"), self.system)
+        self.put("system/build.prop", b"ro.build=system\n", self.system)
         self.accept()
 
     def accept(self):
-        """Makes the vendor image's own three files the accepted ones."""
-        files = (tpu.KERNEL_FIRMWARE, tpu.UTIL, tpu.COMPILER)
-        hashes = tuple(hashlib.sha256((self.vendor / f).read_bytes()).hexdigest() for f in files)
-        patcher = mock.patch.object(tpu, "ACCEPTED", {hashes})
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        """Makes the vendor image's own files the accepted ones."""
+        for part, files in ((tpu, (tpu.KERNEL_FIRMWARE, tpu.UTIL, tpu.COMPILER)), (modem, (modem.BOOT, modem.FILES))):
+            hashes = tuple(hashlib.sha256((self.vendor / f).read_bytes()).hexdigest() for f in files)
+            patcher = mock.patch.object(part, "ACCEPTED", {hashes})
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def put(self, path, data, root=None):
         file = (root or self.vendor) / path
@@ -921,7 +930,8 @@ class Firmware(Case):
                 self.assertEqual(files["kernel/aoc.bin"], b"plain")
                 self.assertEqual(files["sensors/registry/sub/b.reg"], b"b")
                 self.assertEqual({f for f in files if "tpu" in f}, self.tpu_files())
-                self.assertEqual(len(files), len(firmware.FIRMWARE) + 2 + 2 + len(self.tpu_files()))
+                self.assertEqual({f for f in files if f.startswith("modem/")}, self.modem_files())
+                self.assertEqual(len(files), len(firmware.FIRMWARE) + 2 + 2 + len(self.tpu_files()) + len(self.modem_files()))
                 subprocess.run(["sha256sum", "-c", "--quiet", "--strict", "SHA256SUMS"], cwd=out, check=True)
                 files.pop("stock.json")
                 files.pop("SHA256SUMS")
@@ -936,6 +946,32 @@ class Firmware(Case):
             "kernel/google/edgetpu-janeiro.fw", *(f"tpu/vendor/{f}" for f in vendor), *(f"tpu/{f}" for f in system),
             *(f"tpu/apex/com.android.runtime/{f}" for f in runtime),
         }
+
+    def modem_files(self):
+        vendor = (modem.BOOT, modem.FILES, "build.prop", "lib64/libmodem.so", "lib64/libboth.so",
+                  "firmware/carrierconfig/cfg.db", "firmware/carrierconfig/one/a.bin")
+        system = (*modem.PROGRAMS, "system/build.prop", "system/lib64/libdeep.so")
+        runtime = (tpu.LINKER, *(f"lib64/bionic/{name}" for name in tpu.BIONIC))
+        return {
+            *(f"modem/vendor/{f}" for f in vendor), *(f"modem/{f}" for f in system),
+            *(f"modem/apex/com.android.runtime/{f}" for f in runtime),
+        }
+
+    def test_modem_programs_can_run(self):
+        out = self.extract(self.factory()) / "modem"
+        for path in ("vendor/bin/cbd", "vendor/bin/rfsd", *modem.PROGRAMS, "apex/com.android.runtime/bin/linker64"):
+            self.assertTrue(os.access(out / path, os.X_OK), path)
+
+    def test_modem_files_rime_has_not_checked(self):
+        for path in (modem.BOOT, modem.FILES):
+            with self.subTest(path=path):
+                old = (self.vendor / path).read_bytes()
+                for change in (lambda: self.put(path, old + b"x"), (self.vendor / path).unlink):
+                    change()
+                    out = self.extract(self.factory())
+                    self.assertFalse((out / "modem").exists())
+                    self.assertTrue((out / "tpu").exists())
+                self.put(path, old)
 
     def test_tpu_tree(self):
         out = self.extract(self.factory())
