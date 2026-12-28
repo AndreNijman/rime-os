@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andre Nijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 15:46:47 +0000
+Subject: [PATCH 1/4] iommu: samsung: unblock the master when the SysMMU is
+ enabled again
+
+On a SysMMU with block mode, disabling it at runtime suspend sets the block
+bit. Enabling it reads the control register first and writes that value back
+with the enable bit, so the block bit survives unless the block lost power in
+between. The Edge TPU's power domain is switched off each time; a master
+whose domain stays on, such as the MFC, would be blocked from its second use
+on.
+
+Clear the block bit when enabling.
+
+Compile-tested only.
+---
+ drivers/iommu/samsung-iommu.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/drivers/iommu/samsung-iommu.c b/drivers/iommu/samsung-iommu.c
+index 782a4978e..fd9f0f021 100644
+--- a/drivers/iommu/samsung-iommu.c
++++ b/drivers/iommu/samsung-iommu.c
+@@ -242,6 +242,11 @@ static inline void __sysmmu_enable(struct sysmmu_drvdata *data)
+ 		if (__sysmmu_vid_table(data, vid))
+ 			__sysmmu_enable_vid(data, vid);
+ 
++	/*
++	 * __sysmmu_disable() leaves the block bit set, and it is still there
++	 * when the power stayed on in between.
++	 */
++	ctrl_val &= ~CTRL_MMU_BLOCK;
+ 	writel(ctrl_val | CTRL_MMU_ENABLE, data->sfrbase + REG_MMU_CTRL);
+ }
+ 
+-- 
+2.43.0
+
