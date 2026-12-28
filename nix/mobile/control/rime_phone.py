@@ -509,6 +509,14 @@ def cmd_crashlog(options):
 
 
 # --- The check ---
+def charge_result(ma):
+    if ma >= 25:
+        return "works", ""
+    if ma > -75:
+        return "even", "the battery holds its level and hardly fills: "
+    return "BROKEN", "the battery empties on the cable: "
+
+
 def frame_summary(seen):
     """Frames while something moved: a gap of 150 ms or more is the screen standing still, not a slow frame."""
     times, rate = seen["times"], seen["rate"] or 60
@@ -643,15 +651,19 @@ class Check:
             self.row("Bluetooth", "BROKEN", "a controller is there, and it does not switch on")
 
     def charging(self):
-        batteries = []
+        batteries, chargers = [], []
         for _ in range(5):
-            batteries += [p for p in self.link("facts")["power"] if p["type"] == "Battery" and p["current_now"]]
+            power = self.link("facts")["power"]
+            batteries += [p for p in power if p["type"] == "Battery" and (p["current_avg"] or p["current_now"])]
+            chargers = [p["name"] for p in power if p["type"] != "Battery" and p["online"] == "1"]
             time.sleep(2)
         if not batteries:
             raise Failed("no battery gauge")
-        ma = statistics.mean(int(b["current_now"]) for b in batteries) / 1000
-        text = f"{ma:+.0f} mA at {batteries[-1]['capacity']} %, screen on, on this computer's cable"
-        self.row("charging", "works" if ma > 0 else "BROKEN", text)
+        # The gauge's own average where it has one: the current of a moment swings by more than a slow cable gives.
+        ma = statistics.mean(int(b["current_avg"] or b["current_now"]) for b in batteries) / 1000
+        result, text = charge_result(ma)
+        by = ", ".join(chargers) or "no charger"
+        self.row("charging", result, f"{text}{ma:+.0f} mA at {batteries[-1]['capacity']} %, screen on, {by} online")
 
     def sleep(self):
         """On the cable, so this proves only that the phone sleeps and comes back. rime-power measures the current."""
@@ -677,7 +689,7 @@ class Check:
         self.row("recovery", "works" if armed else "off", "restarts itself after a hang or a panic" if armed else
                  "a hang or a panic would leave it hanging; run rime-phone arm")
         failed = [line.split()[0] for line in facts["failed_units"]]
-        self.row("services", "BROKEN" if failed else "works", ", ".join(failed) or "none failed")
+        self.row("services", "BROKEN" if failed else "works", "failed: " + ", ".join(failed) if failed else "none failed")
         if facts["last_crash"]:
             self.row("crashes", "seen", f"{len(facts['last_crash'])} kept on the phone; read them with rime-phone crashlog")
         (self.folder / "kernel-errors.txt").write_text("\n".join(facts["kernel_errors"]) + "\n", encoding="utf-8")

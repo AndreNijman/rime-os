@@ -470,6 +470,18 @@ def read(path, default=None):
         return default
 
 
+def kept_crashes(folder="/var/lib/systemd/pstore"):
+    """Kept records that tell of a crash. The kernel's console is kept across a restart asked for, too, so that one
+    counts only with a crash in it."""
+    found = []
+    for base, _, names in os.walk(folder):
+        for name in names:
+            path = os.path.join(base, name)
+            if name.startswith("dmesg") or re.search(r"Kernel panic|Internal error: |Oops|\bBUG: |Unable to handle kernel", read(path, "")):
+                found.append(path)
+    return sorted(found)
+
+
 class Phone:
     def __init__(self):
         self._input = None
@@ -756,7 +768,7 @@ class Phone:
             "connectors": tree("/sys/class/drm/card*-*", "status", "enabled"),
             "render_nodes": [os.path.basename(p) for p in glob.glob("/dev/dri/renderD*")],
             "backlight": tree("/sys/class/backlight/*", "brightness", "max_brightness"),
-            "power": tree("/sys/class/power_supply/*", "type", "status", "online", "capacity", "current_now",
+            "power": tree("/sys/class/power_supply/*", "type", "status", "online", "capacity", "current_now", "current_avg",
                           "voltage_now", "charge_counter", "temp"),
             "networks": [os.path.basename(p) for p in glob.glob("/sys/class/net/*")],
             "wireless": [os.path.basename(os.path.dirname(p)) for p in glob.glob("/sys/class/net/*/phy80211")],
@@ -769,7 +781,7 @@ class Phone:
             "temperatures": [int(t["temp"]) for t in tree("/sys/class/thermal/thermal_zone*", "temp") if t["temp"]],
             "failed_units": (out("systemctl", "list-units", "--failed", "--plain", "--no-legend") or "").splitlines(),
             "kernel_errors": (out("journalctl", "-b", "-k", "-p", "err", "--no-pager", "-o", "cat") or "").splitlines(),
-            "last_crash": sorted(glob.glob("/var/lib/systemd/pstore/*")),
+            "last_crash": kept_crashes(),
             "panic": read("/proc/sys/kernel/panic"), "watchdog": self.watchdog(),
             "memory": dict(re.findall(r"^(MemTotal|MemAvailable):\s+(\d+)", read("/proc/meminfo") or "", re.M)),
         }

@@ -72,3 +72,23 @@ refused("a damaged image", image_set("damaged", lambda f, m: (f / "boot.img").wr
 refused("slot A", image_set("slot-a", lambda f, m: m["images"][0].update(partition="boot_a")))
 refused("devinfo", image_set("devinfo", lambda f, m: m["images"][0].update(partition="devinfo", file="devinfo.img")))
 refused("a missing image", image_set("missing", lambda f, m: m["images"].pop()))
+
+# What the check calls charging, with the currents a 7a showed on a 500 mA port.
+sys.path.insert(0, str(pathlib.Path(TOOL).parent))
+import rime_phone  # noqa: E402
+
+for ma, result in ((120, "works"), (12, "even"), (-41, "even"), (-662, "BROKEN")):
+    assert rime_phone.charge_result(ma)[0] == result, ma
+
+# A console kept from a restart somebody asked for is no crash.
+source = pathlib.Path(TOOL).with_name("agent.py").read_text(encoding="utf-8")
+agent = {"__name__": "agent"}
+exec(compile(source.rsplit("\nmain()", 1)[0], "agent", "exec"), agent)
+kept = work / "pstore/1"
+kept.mkdir(parents=True)
+(kept / "console-ramoops-0").write_text("reboot: Restarting system\n")
+assert agent["kept_crashes"](str(kept.parent)) == []
+(kept / "console-ramoops-0").write_text("Kernel panic - not syncing: sysrq triggered crash\n")
+(kept / "dmesg-ramoops-0").write_text("Oops#1 Part1\n")
+assert len(agent["kept_crashes"](str(kept.parent))) == 2
+print("the check's judgements: right")

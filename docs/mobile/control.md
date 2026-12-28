@@ -69,6 +69,7 @@ you can open. It refuses a folder inside a git repository. Its words mean:
 - **works**: it was tried, and the phone's own report of the result was right;
 - **present**: a driver found the part, and nothing was tried;
 - **missing**: this kernel or image has no driver or firmware for it;
+- **even**: on the cable the battery neither fills nor empties by much;
 - **slow**: it worked at the second try only;
 - **BROKEN**: it was tried and failed. The command then ends with 1.
 
