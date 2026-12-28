@@ -192,6 +192,26 @@ time.sleep(4)
 assert buds.opened == opened
 ok("enable")
 
+step("asked to let go, it frees the channel at once and opens it again for the next change")
+ok("set", "noise", "nc")
+assert buds.sock
+ok("let-go")
+until("the channel to close", lambda: buds.sock is None, 1)
+assert status()["device"]["connected"]
+ok("set", "noise", "ambient")
+
+step("the earbuds disconnect and connect when asked, and say so when they do not answer")
+ok("disconnect")
+until("the disconnect to show", lambda: not status()["device"]["connected"])
+assert buds.sock is None
+ok("disconnect")
+bluez.asleep = True
+refused("out of their case", "connect")
+bluez.asleep = False
+ok("connect")
+until("the connection to show", lambda: status()["device"]["connected"])
+ok("connect")
+
 step("the earbuds can be turned off")
 ok("power-off")
 assert buds.off

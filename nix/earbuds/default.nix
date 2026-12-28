@@ -1,4 +1,4 @@
-# rime.earbuds: Bluetooth audio for a phone, and rime-buds, which controls Sony earbuds. docs/nixos/earbuds.md.
+# rime.earbuds: Bluetooth audio for earbuds, and rime-buds, which controls Sony earbuds. docs/nixos/earbuds.md.
 { config, lib, pkgs, ... }:
 
 let
@@ -39,12 +39,15 @@ in
       }];
     };
 
-    environment.systemPackages = [ config.rime.earbuds.package ];
+    # rime-remoted pauses the players with playerctl before the earbuds go to another computer.
+    environment.systemPackages = [ config.rime.earbuds.package pkgs.playerctl ];
 
     systemd.user.services.rime-buds = {
       description = "Sony earbud controls";
       # bluetoothd is a system service that may start later; the daemon waits for its adapter.
       wantedBy = [ "default.target" ];
+      # The login screen's account has its own user manager, and must not hold the earbuds' control channel.
+      unitConfig.ConditionUser = "!@system";
       serviceConfig = {
         ExecStart = "${lib.getExe config.rime.earbuds.package} daemon";
         Restart = "on-failure";

@@ -28,6 +28,13 @@ pub enum Request {
     /// Close the control channel and keep it closed until [`Request::Enable`]. Answered with an
     /// [`Outcome`].
     Disable,
+    /// Connect the earbuds to this machine. Answered with an [`Outcome`].
+    Connect,
+    /// Disconnect them from this machine. Answered with an [`Outcome`].
+    Disconnect,
+    /// Close the control channel now instead of when idle, so another device can open it. The next request opens it
+    /// again. Answered with an [`Outcome`].
+    LetGo,
     /// Turn the earbuds off. Answered with an [`Outcome`] once they took the command.
     PowerOff,
 }

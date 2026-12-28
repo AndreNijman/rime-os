@@ -346,6 +346,17 @@ class Device(Properties):
         theirs.close()
 
 
+    @dbus.service.method("org.bluez.Device1")
+    def Connect(self):
+        if self.bluez.asleep:
+            raise dbus.DBusException("br-connection-page-timeout", name="org.bluez.Error.Failed")
+        self.bluez.connect()
+
+    @dbus.service.method("org.bluez.Device1")
+    def Disconnect(self):
+        self.bluez.disconnect()
+
+
 class Bluez(dbus.service.Object):
     """org.bluez with one adapter and one pair of earbuds."""
 
@@ -357,6 +368,7 @@ class Bluez(dbus.service.Object):
         super().__init__(self.bus, "/")
         self.buds = Earbuds(self)
         self.busy = False
+        self.asleep = False
         self.profile = None
         self.adapter = Properties(self.bus, ADAPTER, "org.bluez.Adapter1", {
             "Address": "00:00:00:00:00:01", "AddressType": "public", "Name": "phone", "Alias": "phone",

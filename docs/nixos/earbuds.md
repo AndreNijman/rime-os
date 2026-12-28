@@ -1,8 +1,9 @@
-# Earbuds on the phone (`nix/mobile/earbuds`)
+# Earbuds (`nix/earbuds`)
 
-`rime.earbuds` gives the phone Bluetooth audio and the controls of Sony's WF-1000XM6. `rime-mobile` turns it on.
+`rime.earbuds` brings Bluetooth audio, the controls of Sony's WF-1000XM6, and moving them between your Rime computers. It
+is on wherever Rime's desktop is, and on `rime-mobile`.
 
-**Nothing here has met real earbuds or a phone yet.** The protocol code is checked against packets that other people
+**Nothing here has met real earbuds yet.** The protocol code is checked against packets that other people
 recorded from real pairs, and the service against a simulated pair on a private D-Bus. The list at the end is what a
 first run with the hardware has to answer.
 
@@ -28,6 +29,8 @@ announce what changes while the channel is open.
 rime-buds status            # in words; --json for one line of JSON
 rime-buds watch             # a line of JSON now, and one at every change
 rime-buds set noise ambient # `rime-buds set --help` lists all of them
+rime-buds connect           # connect the earbuds to this machine; `disconnect` lets them go
+rime-buds let-go            # close the control channel now, for another device; the next change opens it again
 rime-buds disable           # leave the channel to another program, until `enable`
 ```
 
@@ -50,7 +53,28 @@ In the JSON every key is always there. `null` means that the earbuds do not have
 | `voice-volume` | -2 to 2 |
 | `play-from`, `connect-device`, `disconnect-device` | the address of a device in `devices` |
 
-The code starts from [xmctl](https://github.com/Sylonin/xmctl). `nix/mobile/earbuds/NOTICE` names every source.
+The code starts from [xmctl](https://github.com/Sylonin/xmctl). `nix/earbuds/NOTICE` names every source.
+
+## One pair, several Rime computers
+
+The earbuds stay connected to two devices at once, and the one that plays is heard. That needs nothing from Rime beyond
+pairing them once with each computer. When a third connects, Sony's support page for multipoint says the device that last
+played sound stays and the other is dropped.
+
+`rime remote earbuds here`, or **Use here** in Rime Shell, does the rest between computers paired with
+`rime remote computers add`:
+
+1. The other computers pause what plays to the earbuds and close the control channel. This one waits for them for at most
+   1.5 seconds, so a computer that is off does not hold it up.
+2. This computer connects the earbuds. If they refuse, the computers that hold them are asked to disconnect, and it tries
+   once more.
+
+`rime remote earbuds` says which computer has them, with their battery. `rime remote computers earbuds <computer> off`
+keeps a computer out of it. The details are in [remote.md](../remote.md), the wire in `docs/remote-live-contract.md` §2.15.
+
+The controls are on one device at a time, because the earbuds serve one controller. `rime-buds` holds them only while they
+are used, and `rime remote earbuds controls` has the other computers let go at once. Sony's app on another phone knows
+nothing of this: close it there if it holds them.
 
 ## What stays with Sony's app
 
@@ -60,6 +84,8 @@ earbuds keep their settings themselves, so what the app sets on another phone ho
 ## Not known until there is hardware
 
 - Whether the earbuds take each change the way the simulated pair does.
+- What the earbuds do when a third device connects, and with multipoint off when a second one does. The hand-over above
+  works either way as long as they take a connection from a device they are paired with.
 - Whether LDAC needs `connection-mode quality`. Others report so; it is not confirmed.
 - Call audio on the Pixel 7a. It runs over SCO, which this phone's Bluetooth chip may route past the processor.
 - Calls on the mobile network. ModemManager's telephony is not connected to the headset profile yet

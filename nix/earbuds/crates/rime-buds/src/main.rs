@@ -14,8 +14,8 @@ use std::time::Duration;
 use clap::{Parser, Subcommand, ValueEnum};
 
 use crate::ipc::{
-    Address, Change, ConnectionMode, NoiseTarget, PowerOffAfter, PresetName, Sensitivity, Timeout,
-    TouchAction,
+    Address, Change, ConnectionMode, NoiseTarget, PowerOffAfter, PresetName, Request, Sensitivity,
+    Timeout, TouchAction,
 };
 
 #[derive(Parser)]
@@ -58,6 +58,12 @@ enum Command {
     Disable,
     /// Let rime-buds open the control channel again after `rime-buds disable`.
     Enable,
+    /// Connect the earbuds to this machine.
+    Connect,
+    /// Disconnect the earbuds from this machine.
+    Disconnect,
+    /// Close the control channel now, so another device can use the controls. The next command opens it again.
+    LetGo,
     /// Turn the earbuds off.
     PowerOff,
 }
@@ -225,7 +231,10 @@ async fn main() -> ExitCode {
         Command::Monitor => client::monitor().await,
         Command::Disable => client::enable(false).await,
         Command::Enable => client::enable(true).await,
-        Command::PowerOff => client::power_off().await,
+        Command::Connect => client::plain(Request::Connect).await,
+        Command::Disconnect => client::plain(Request::Disconnect).await,
+        Command::LetGo => client::plain(Request::LetGo).await,
+        Command::PowerOff => client::plain(Request::PowerOff).await,
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

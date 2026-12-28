@@ -4,7 +4,7 @@
 {
   mobile-boot = import ./boot.nix { inherit pkgs self; };
   mobile-closure = import ./closure.nix { inherit pkgs self; };
-  mobile-earbuds = import ./earbuds.nix { inherit pkgs self; };
+  mobile-earbuds = import ../../tests/earbuds.nix { inherit pkgs; system = self.nixosConfigurations.rime-mobile.config; };
   mobile-power-rescue = import ./power-rescue.nix { inherit pkgs; };
   mobile-power-sleep = import ./power-sleep.nix { inherit pkgs; };
   mobile-power-tool = import ./power-tool.nix { inherit pkgs; };

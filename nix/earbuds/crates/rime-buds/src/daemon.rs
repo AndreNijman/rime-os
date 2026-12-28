@@ -16,7 +16,7 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{Mutex, MutexGuard, Notify, broadcast, watch};
-use tokio::time::{Instant, sleep, sleep_until};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::change::may_reconnect;
 use crate::ipc::{self, Change, MonitorLine, Outcome, Request};
@@ -130,6 +130,8 @@ const READ_AFTER_CONNECT: Duration = Duration::from_secs(3);
 const ADAPTER_RETRY: Duration = Duration::from_mins(2);
 /// How long a change that restarts the buds' connections may take to come back.
 const RECONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// rime-remoted waits five seconds longer than this.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 
 struct Daemon {
     session: Session,
@@ -630,6 +632,32 @@ impl Daemon {
         }
     }
 
+    /// Connects or disconnects the earbuds here. BlueZ connects the sound with it; the control channel opens by itself
+    /// a moment later.
+    async fn set_connected(&self, connect: bool) -> Result<()> {
+        let address = match &self.shared.state.borrow().device {
+            None => bail!("no Sony earbuds are paired"),
+            Some(d) => d.address.parse::<Address>()?,
+        };
+        let device = self.session.default_adapter().await?.device(address)?;
+        if device.is_connected().await? == connect {
+            return Ok(());
+        }
+        if !connect {
+            let mut slot = self.slot.lock().await;
+            self.close(&mut slot);
+            drop(slot);
+            return device
+                .disconnect()
+                .await
+                .context("the earbuds did not disconnect");
+        }
+        timeout(CONNECT_TIMEOUT, device.connect())
+            .await
+            .context("the earbuds did not answer; are they out of their case?")?
+            .context("the earbuds did not connect; are they out of their case?")
+    }
+
     async fn power_off(&self) -> Result<()> {
         let mut slot = self.open_slot().await?;
         if !slot.conn().support.power_off {
@@ -690,6 +718,22 @@ impl Daemon {
             Request::PowerOff => {
                 let outcome = Outcome::from_result(self.power_off().await);
                 let _ = write.write_all(&json_line(&outcome)).await;
+            }
+            Request::Connect | Request::Disconnect => {
+                let result = self
+                    .set_connected(matches!(request, Request::Connect))
+                    .await;
+                let _ = write
+                    .write_all(&json_line(&Outcome::from_result(result)))
+                    .await;
+            }
+            Request::LetGo => {
+                let mut slot = self.slot.lock().await;
+                self.close(&mut slot);
+                drop(slot);
+                let _ = write
+                    .write_all(&json_line(&Outcome::from_result(Ok(()))))
+                    .await;
             }
             Request::Enable | Request::Disable => {
                 self.set_disabled(matches!(request, Request::Disable)).await;

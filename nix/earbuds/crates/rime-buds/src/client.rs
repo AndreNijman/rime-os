@@ -68,8 +68,9 @@ pub async fn set(change: Change) -> Result<()> {
     Client::send(Request::Set { change }).await?.outcome().await
 }
 
-pub async fn power_off() -> Result<()> {
-    Client::send(Request::PowerOff).await?.outcome().await
+/// A request that takes no value and is answered with its outcome.
+pub async fn plain(request: Request) -> Result<()> {
+    Client::send(request).await?.outcome().await
 }
 
 pub async fn enable(on: bool) -> Result<()> {
