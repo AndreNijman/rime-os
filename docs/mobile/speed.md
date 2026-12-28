@@ -53,6 +53,10 @@ appear.
 phone has those in the first 50 ms. `/tmp` and `/run/wrappers` then waited 0.9 s, and every service for them, while systemd
 did nothing. `nix/mobile/start/mounts.nix` raises the five to 100.
 
+**A shorter look through the shell's files.** quickshell scans every QML file of an app before it shows anything. A small
+patch (`nix/mobile/start/quickshell`) makes that scan quicker. On a PC the phone shell loads in 208 ms instead of 252 and
+Computers in 148 ms instead of 196 (medians of 8 and 5). Not measured on a phone yet.
+
 **Fewer services at the start.** `nix/mobile/start/unneeded.nix` leaves out what only a PC needs: the lid watcher, the
 NVIDIA check, a second look at a file that was checked when the system was built, and NFS network drives.
 
