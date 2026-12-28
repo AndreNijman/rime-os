@@ -1,5 +1,6 @@
 """rime_phone.py's fastboot half, with a stand-in fastboot that writes down what it is asked."""
 import hashlib
+import base64
 import json
 import os
 import pathlib
@@ -92,6 +93,21 @@ assert agent["kept_crashes"](str(kept.parent)) == []
 (kept / "console-ramoops-0").write_text("Kernel panic - not syncing: sysrq triggered crash\n")
 (kept / "dmesg-ramoops-0").write_text("Oops#1 Part1\n")
 assert len(agent["kept_crashes"](str(kept.parent))) == 2
+
+bootconfig = work / "bootconfig"
+for line, reason, reset in (('androidboot.bootreason = "reboot","uvlo","pmic","if"', "reboot,uvlo,pmic,if", True),
+                            ('androidboot.bootreason = "reboot"', "reboot", False),
+                            ("androidboot.bootreason = reboot", "reboot", False), ("", None, False)):
+    bootconfig.write_text(f'androidboot.serialno = "SECRET"\n{line}\n')
+    assert agent["boot_reason"](str(bootconfig)) == reason, line
+    assert rime_phone.was_reset(reason) is reset, line
+assert agent["boot_reason"](str(work / "none")) is None
+
+# What the 7a kept of its first panic held the bootloader's log only.
+kept_files = {name: base64.b64encode(text).decode() for name, text in {
+    "sys/fs/pstore/console-ramoops-0": b"No kernel logs\n", "var/lib/systemd/pstore/1/console-ramoops-0": b"[0.0] Linux version 7.3\n",
+    "sys/fs/pstore/dmesg-ramoops-0": b"Panic#1 Part1\n", "journal-of-the-start-before.txt": b"Linux version 7.3\n"}.items()}
+assert rime_phone.kernel_logs(kept_files) == ["sys/fs/pstore/dmesg-ramoops-0", "var/lib/systemd/pstore/1/console-ramoops-0"]
 print("the check's judgements: right")
 
 # A phone that restarted: its network interface on this computer is new and has no address.

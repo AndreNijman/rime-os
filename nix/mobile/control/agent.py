@@ -482,6 +482,12 @@ def kept_crashes(folder="/var/lib/systemd/pstore"):
     return sorted(found)
 
 
+def boot_reason(path="/proc/bootconfig"):
+    """Why the bootloader says it started: "reboot" for a restart asked for. The rest of the file holds serial numbers."""
+    found = re.search(r"^androidboot\.bootreason\s*=\s*(.+)$", read(path, ""), re.M)
+    return ",".join(re.findall(r'[^",\s]+', found[1])) if found else None
+
+
 class Phone:
     def __init__(self):
         self._input = None
@@ -511,6 +517,7 @@ class Phone:
         return {
             "root": os.geteuid() == 0, "boot": read("/proc/sys/kernel/random/boot_id"), "kernel": os.uname().release,
             "system": os.path.realpath("/run/current-system"), "uptime": float(read("/proc/uptime").split()[0]),
+            "boot_reason": boot_reason(),
         }
 
     def do_status(self):

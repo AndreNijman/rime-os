@@ -496,6 +496,19 @@ def cmd_arm(options):
         print(json.dumps(link("arm", on=not options.off), indent=2))
 
 
+def kernel_logs(files):
+    """Which of a crashlog's files are a kernel's log of a crash. A console record can hold the bootloader's log alone."""
+    return sorted(name for name, data in files.items() if "pstore" in name and (
+        os.path.basename(name).startswith("dmesg")
+        or re.search(rb"Linux version |Kernel panic|rime-phone: crashing on purpose", base64.b64decode(data))))
+
+
+def was_reset(reason):
+    """Whether the chip reset itself. On the 7a a restart asked for is "reboot", and both a hang and a panic were
+    "reboot,uvlo,pmic,if" (2026-12-28), which a battery that gave way might be too."""
+    return bool({"uvlo", "watchdog", "kernel_panic"} & set((reason or "").split(",")))
+
+
 def cmd_crash(options):
     """Costs one of slot B's starts, so give them back afterwards with `rime-phone restart`."""
     with connect(options, root=True) as link:
@@ -510,8 +523,12 @@ def cmd_crash(options):
     started = time.monotonic()
     with wait_for(options, options.seconds, boot) as link:
         say(f"it came back by itself after {time.monotonic() - started:.0f} s")
-        kept = [name for name, content in link("crashlog")["files"].items() if "pstore" in name and content not in old]
-    say(f"last words kept: {', '.join(kept) or 'none'}")
+        say(f"the bootloader's reason: {link.hello['boot_reason'] or 'not given'}")
+        new = {name: data for name, data in link("crashlog")["files"].items() if "pstore" in name and data not in old}
+    kept = kernel_logs(new)
+    say(f"last words kept: {', '.join(kept) or 'no kernel log'}")
+    if set(new) - set(kept):
+        say(f"kept without a kernel log in it: {', '.join(sorted(set(new) - set(kept)))}")
     # A hang has nothing to say unless the kernel keeps its console too.
     return 0 if kept or options.how == "watchdog" else 1
 
@@ -727,6 +744,8 @@ class Check:
                  "a hang or a panic would leave it hanging; run rime-phone arm")
         failed = [line.split()[0] for line in facts["failed_units"]]
         self.row("services", "BROKEN" if failed else "works", "failed: " + ", ".join(failed) if failed else "none failed")
+        if was_reset(facts["boot_reason"]):
+            self.row("last start", "seen", f"the chip reset the phone after a hang, a crash or low power ({facts['boot_reason']})")
         if facts["last_crash"]:
             self.row("crashes", "seen", f"{len(facts['last_crash'])} kept on the phone; read them with rime-phone crashlog")
         (self.folder / "kernel-errors.txt").write_text("\n".join(facts["kernel_errors"]) + "\n", encoding="utf-8")

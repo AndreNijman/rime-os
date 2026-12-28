@@ -87,6 +87,10 @@ you can open. It refuses a folder inside a git repository. Its words mean:
 | Rime does not start | its ramdisk stops in a rescue shell on the USB serial port; `fastboot` gets out of there where the image has `reboot-to` |
 | A hang before systemd, or with `arm` off | a person: hold Power and Volume Down |
 
+`crash` and `state` give the bootloader's reason for the start. On the 7a that is `reboot` after a restart asked for, and
+`reboot,uvlo,pmic,if` after a hang or a panic. The first real tests (2026-12-28) came back in 106 s and 85 s, but kept no
+kernel log: the console record held the bootloader's log alone, and `crash` says so.
+
 Each start by itself spends one of slot B's three. When none are left the bootloader starts slot A. `restart` renews
 them.
 
