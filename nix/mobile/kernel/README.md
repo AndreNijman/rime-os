@@ -39,11 +39,14 @@ needs the built kernel (`nix/ci/checks-not-in-ci.txt`).
 
 ## What to know about this kernel
 
-- **The device tree has one Rime change:** suspend defaults to s2idle, because the phone cannot wake from firmware
-  sleep yet. It carries symbols, and its bring-up nodes (Trusty, GSA, AoC, PCIe, torch) stay off. The boot image
-  builder turns nodes on with overlays.
-- **There is no driver for the 7a's panel at this commit.** The picture comes from simpledrm on the framebuffer the
-  bootloader leaves running. `config.nix` lists the option as an expected drop and fails when it starts to exist.
+- **Suspend defaults to s2idle,** because the phone cannot wake from firmware sleep yet.
+- **The device tree carries symbols, and its bring-up nodes stay off** (Trusty, GSA, AoC, PCIe, torch, display). The
+  boot image builder turns nodes on with overlays.
+- **The GPU is on; the panel's nodes are off.** The display starts on simpledrm, on the framebuffer the bootloader
+  leaves running. An overlay that enables `decon0` and `dsi0` hands it to the panel driver, which sends nothing to the
+  panel until `gs_dsim_cmd.allow_tx=1`. Set that before `gs_decon` loads.
+- **The panel runs at 60 Hz and does not sleep yet.** `gs-dsim-cmd` knows other phones' link timers, not the 7a's. They
+  have to be read on the phone (`CMD_TE_CTRL1` and the underrun register) before 90 Hz or a real panel sleep can work.
 - **clang from nixpkgs, where OmaMobile's releases use Android's clang build.** GCC does not compile this tree.
 - **No DWARF, BTF or ftrace.** `CONFIG_BPF_LSM` needs ftrace's events, so the `bpf` entry NixOS puts in `lsm=` has no
   effect here.

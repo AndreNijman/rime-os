@@ -7,6 +7,31 @@
       name = "gs201-lynx-s2idle";
       patch = ./patches/gs201-lynx-s2idle.patch;
     }
+    # The 7a's panel and GPU. The display nodes stay off until an overlay turns them on.
+    {
+      name = "lynx-display-binding";
+      patch = ./patches/lynx-display-binding.patch;
+    }
+    {
+      name = "lynx-display-panel";
+      patch = ./patches/lynx-display-panel.patch;
+    }
+    {
+      name = "lynx-display-decon";
+      patch = ./patches/lynx-display-decon.patch;
+    }
+    {
+      name = "lynx-display-board";
+      patch = ./patches/lynx-display-board.patch;
+    }
+    {
+      name = "lynx-gpu";
+      patch = ./patches/lynx-gpu.patch;
+    }
+    {
+      name = "lynx-display-panel-cold-start";
+      patch = ./patches/lynx-display-panel-cold-start.patch;
+    }
   ];
 
   # Config fragments, merged after OmaMobile's. Every option they name must survive olddefconfig (./config.nix).

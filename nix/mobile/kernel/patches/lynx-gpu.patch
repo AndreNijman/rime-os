@@ -1,0 +1,27 @@
+From 10074c7fc91902518a43b180c2752c9969f47715 Mon Sep 17 00:00:00 2001
+From: cx3301J <cx3301J@users.noreply.github.com>
+Date: Wed, 18 Nov 2026 08:04:18 -0500
+Subject: [PATCH 5/6] arm64: dts: exynos: google: gs201-lynx: enable the GPU
+
+Turn on the Mali G710, as the Pixel 7 Pro, Pixel 7 and Fold do.
+
+Tested-on: 7.3.0-rc6-omamobile-push1-g61e15599a196 (Pixel 7a, cold boot).
+
+Assisted-by: DeepSeek
+Signed-off-by: cx3301J <cx3301J@users.noreply.github.com>
+---
+ arch/arm64/boot/dts/exynos/google/gs201-lynx.dts | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/arch/arm64/boot/dts/exynos/google/gs201-lynx.dts b/arch/arm64/boot/dts/exynos/google/gs201-lynx.dts
+index 0e65be1f2..1232eba64 100644
+--- a/arch/arm64/boot/dts/exynos/google/gs201-lynx.dts
++++ b/arch/arm64/boot/dts/exynos/google/gs201-lynx.dts
+@@ -950,3 +950,4 @@ &decon0 {
+ 	status = "disabled";
+ };
+ 
++&gpu { status = "okay"; };
+-- 
+2.43.0
+
