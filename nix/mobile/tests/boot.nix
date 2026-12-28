@@ -117,5 +117,7 @@ pkgs.testers.runNixOSTest {
         failed = machine.succeed("systemctl list-units --failed --plain --no-legend")
         assert failed.strip() == "", failed
         machine.fail("journalctl -b --no-pager | grep -iE 'exec format error|illegal instruction'")
+        # The shell says so when it could not load Rime.Frames and draws a refresh late.
+        machine.fail("journalctl -b --no-pager | grep -F 'no Rime.Frames here'")
   '';
 }

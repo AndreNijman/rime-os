@@ -210,6 +210,8 @@ stdenv.mkDerivation (finalAttrs: {
       -o build/Rime/I18n/librimei18n.so tests/rime-i18n-plugin.cpp \
       -Ibuild $(pkg-config --cflags --libs Qt6Qml Qt6Core)
     install -m0644 tests/rime-i18n-qmldir build/Rime/I18n/qmldir
+    # Rime.Frames: the phone's shell draws where the finger is, one refresh sooner than Qt does by itself.
+    sh src/native/build-frames.sh "$PWD/build" ${qt6.qtbase}/libexec/moc
 
     n=0
     for ts in translations/*.ts; do
