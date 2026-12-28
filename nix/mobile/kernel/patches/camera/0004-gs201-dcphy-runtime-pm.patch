@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: AndreNijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 19:57:09 +0000
+Subject: [PATCH] phy: samsung: gs201-mipi-dcphy-rx: enable runtime PM
+
+The PHY's registers are in the camera block, which may be behind a power
+domain. With runtime PM enabled on the provider, the PHY core holds the
+domain on while a link is powered.
+---
+ drivers/phy/samsung/phy-gs201-mipi-dcphy-rx.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/drivers/phy/samsung/phy-gs201-mipi-dcphy-rx.c b/drivers/phy/samsung/phy-gs201-mipi-dcphy-rx.c
+index ed3dacc7f..f96064209 100644
+--- a/drivers/phy/samsung/phy-gs201-mipi-dcphy-rx.c
++++ b/drivers/phy/samsung/phy-gs201-mipi-dcphy-rx.c
+@@ -81,6 +81,7 @@
+ #include <linux/phy/phy.h>
+ #include <linux/phy/phy-mipi-dphy.h>
+ #include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
+ #include <linux/regmap.h>
+ #include <linux/seq_file.h>
+ #include <linux/soc/samsung/exynos-pmu.h>
+@@ -858,6 +859,11 @@ static int gs201_dcphy_probe(struct platform_device *pdev)
+ 	/* The settings file; without it, no link powers on (says so then). */
+ 	of_property_read_string(dev->of_node, "firmware-name", &dcphy->fw_name);
+ 
++	/* Before the PHYs: the PHY core then holds the block on while one is. */
++	ret = devm_pm_runtime_enable(dev);
++	if (ret)
++		return ret;
++
+ 	dcphy->num_links = soc->num_links;
+ 	for (i = 0; i < dcphy->num_links; i++) {
+ 		struct gs201_dcphy_link *link = &dcphy->links[i];
