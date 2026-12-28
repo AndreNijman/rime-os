@@ -1,0 +1,33 @@
+# The Pixel 7a (lynx) kernel: Image, modules and device trees from one pinned OmaMobile commit, with nixpkgs'
+# linuxManualConfig. `pkgs` is an aarch64-linux package set, native or cross.
+#
+# Layout (nixpkgs' own): $out/Image, $out/dtbs/exynos/google/gs201-lynx.dtb, $modules/lib/modules/<modDirVersion>.
+# The device tree is the pinned commit's, unmodified and with symbols; overlays belong to the boot image builder.
+#
+# Called with `import`, not callPackage, for the reason nix/pkgs/kernel/default.nix gives.
+{ pkgs }:
+
+let
+  inherit (pkgs) lib;
+  pin = import ./pin.nix { inherit (pkgs) fetchFromGitHub fetchurl; };
+  configHas = line: lib.elem line (lib.splitString "\n" (builtins.readFile ./config));
+in
+pkgs.linuxManualConfig {
+  pname = "linux-rime-mobile";
+  inherit (pin) version modDirVersion src;
+  kernelPatches = (import ./series.nix).patches;
+
+  # A path, so NixOS reads it at evaluation time without import-from-derivation.
+  configfile = ./config;
+
+  features = {
+    efiBootStub = configHas "CONFIG_EFI_STUB=y";
+    netfilterRPFilter = configHas "CONFIG_IP6_NF_MATCH_RPFILTER=m";
+  };
+
+  extraMeta = {
+    branch = lib.versions.majorMinor pin.version;
+    description = "Rime Mobile's kernel for the Pixel 7a (OmaMobile ${builtins.substring 0 12 pin.rev})";
+    platforms = [ "aarch64-linux" ];
+  };
+}

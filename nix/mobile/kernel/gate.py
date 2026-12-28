@@ -1,0 +1,91 @@
+"""The checks on the BUILT phone kernel (./checks.nix, `mobile-kernel-gate`).
+
+usage: gate.py KERNEL DEV MODULES RELEASE COMMITTED_CONFIG
+Needs lz4, fdtget (dtc) and modinfo (kmod) on PATH. Prints what it measured; exits 1 naming every failure.
+"""
+import pathlib
+import re
+import subprocess
+import sys
+
+# The early-boot ramdisk carries no modules, so all of these must be built in.
+BUILT_IN = """
+BLK_DEV_INITRD RD_LZ4 BOOT_CONFIG DEVTMPFS CONFIGFS_FS EXT4_FS OVERLAY_FS EROFS_FS
+SCSI_UFSHCD_PLATFORM SCSI_UFS_EXYNOS PHY_SAMSUNG_UFS BLK_DEV_SD
+USB_DWC3_EXYNOS PHY_EXYNOS5_USBDRD USB_CONFIGFS_NCM USB_CONFIGFS_ACM
+DRM_SIMPLEDRM FRAMEBUFFER_CONSOLE S3C2410_WATCHDOG PSTORE_RAM
+CGROUPS AUTOFS_FS TMPFS_XATTR TMPFS_POSIX_ACL SECCOMP FHANDLE CRYPTO_USER_API_HASH
+MODULE_SIG MODULE_SIG_ALL SECURITY_LANDLOCK SECURITY_YAMA SECURITY_LOCKDOWN_LSM
+""".split()
+
+# Modules the 7a's board file binds to, so a config change cannot lose the hardware without a word.
+MODULES = """
+panthor gs_dsim_cmd gs_decon goodix_berlin_core goodix_berlin_spi hci_uart pwrseq_qcom_wcn ath11k_pci
+max77759_charger max17042_battery cs40l26_vibra leds_lm3644 snd_soc_cs35l41_spi bcm4775x_gnss goodix_fp
+aoc_core pcie_gs201 pcie_gs201_cp
+""".split()
+
+# Bring-up nodes: the boot image builder turns each on with an overlay, never the base device tree.
+DISABLED_NODES = """
+/trusty /soc@0/gsa@17c90000 /soc@0/sysmmu@1a090000 /soc@0/aoc@181d0000
+/soc@0/mailbox@18300000 /soc@0/mailbox@18320000 /soc@0/mailbox@18340000
+/soc@0/pcie@11920000 /soc@0/phy@11950000 /soc@0/usi@10da00c0
+""".split()
+
+BOOT_PARTITION = 64 * 1024 * 1024  # boot_b on the 7a
+
+failures = []
+
+
+def expect(ok, text):
+    print(("ok    " if ok else "FAIL  ") + text)
+    if not ok:
+        failures.append(text)
+
+
+def run(*argv):
+    return subprocess.run(argv, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def config_lines(path):
+    # The compiler's name differs between a native and a cross build of the same kernel.
+    return [l for l in path.read_text().splitlines() if not l.startswith("CONFIG_CC_VERSION_TEXT=")]
+
+
+def main(kernel, dev, modules, release, committed):
+    kernel, moddir = pathlib.Path(kernel), pathlib.Path(modules, "lib/modules", release)
+
+    built = config_lines(pathlib.Path(dev, "lib/modules", release, "build/.config"))
+    expect(built == config_lines(pathlib.Path(committed)), "the kernel was built with the committed config")
+    for option in BUILT_IN:
+        expect(f"CONFIG_{option}=y" in built, f"CONFIG_{option}=y")
+
+    image = (kernel / "Image").read_bytes()
+    expect(image[0x38:0x3C] == b"ARM\x64", "Image is an uncompressed arm64 kernel")
+    expect(f"Linux version {release} ".encode() in image, f"Image says it is {release}")
+    packed = len(subprocess.run(["lz4", "-l", "-9", "-c", kernel / "Image"], check=True, capture_output=True).stdout)
+    expect(packed < BOOT_PARTITION, f"Image: {len(image):,} bytes, {packed:,} as lz4, boot partition {BOOT_PARTITION:,}")
+
+    dtb = kernel / "dtbs/exynos/google/gs201-lynx.dtb"
+    expect(run("fdtget", dtb, "/", "compatible") == "google,gs201-lynx google,gs201", "device tree is the 7a's")
+    symbols = run("fdtget", "-p", dtb, "/__symbols__").splitlines()
+    expect(len(symbols) > 100, f"device tree carries {len(symbols)} symbols for overlays")
+    for node in DISABLED_NODES:
+        expect(run("fdtget", "-d", "missing", dtb, node, "status") == "disabled", f"{node} is disabled")
+
+    files = {re.sub(r"\.ko.*", "", p.name).replace("-", "_"): p for p in moddir.rglob("*.ko*")}
+    expect(len(files) > 1000, f"{len(files)} modules")
+    for name in MODULES:
+        expect(name in files, f"module {name}")
+    unsigned = [n for n, p in files.items() if run("modinfo", "-F", "sig_id", p) != "PKCS#7"]
+    expect(not unsigned, f"every module is signed (unsigned: {unsigned[:5]})")
+    foreign = [n for n, p in files.items() if run("modinfo", "-F", "vermagic", p).split()[0] != release]
+    expect(not foreign, f"every module is for {release} (others: {foreign[:5]})")
+    expect((moddir / "modules.cer").stat().st_size > 0, "modules.cer holds the module certificates")
+
+    if failures:
+        sys.exit(f"GATE: FAIL ({len(failures)})\n  " + "\n  ".join(failures))
+    print("GATE: PASS")
+
+
+main(*sys.argv[1:])
