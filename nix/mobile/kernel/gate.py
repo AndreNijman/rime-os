@@ -20,7 +20,7 @@ MODULE_SIG MODULE_SIG_ALL SECURITY_LANDLOCK SECURITY_YAMA SECURITY_LOCKDOWN_LSM
 
 # Modules the 7a's board file binds to, so a config change cannot lose the hardware without a word.
 MODULES = """
-panthor gs_dsim_cmd gs_decon goodix_berlin_core goodix_berlin_spi hci_uart pwrseq_qcom_wcn ath11k_pci
+panthor gs_dsim_cmd gs_decon goodix_berlin_core goodix_berlin_spi hci_uart rfcomm pwrseq_qcom_wcn ath11k_pci
 max77759_charger max17042_battery cs40l26_vibra leds_lm3644 snd_soc_cs35l41_spi bcm4775x_gnss goodix_fp
 aoc_core pcie_gs201 pcie_gs201_cp
 """.split()
