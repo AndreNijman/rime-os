@@ -38,6 +38,7 @@
         rime-anticheat-kernel = pkgs.rime.rime-anticheat.kernel;
         rime-anticheat-kernel-config = pkgs.rime.rime-anticheat.config;
         inherit (pkgs.rime) rime-hostlayer rime-bridge rime-bridge-payload rime-equibop rime-chatgpt rime-claude-desktop rime-helium;
+        inherit (pkgs.rime) rime-mobile-provision;
         inherit (import ./nix/release { inherit pkgs self; }) rime-nix-release rime-release-plan rime-release-toplevels rime-release-catalogue rime-release-standin rime-bridge-payload-closure;
       };
 
