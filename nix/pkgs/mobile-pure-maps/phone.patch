@@ -44,3 +44,67 @@
          spacing: styler.themePaddingMedium
      }
  }
+--- a/qml/platform.qtcontrols/HeaderBarImpl.qml
++++ b/qml/platform.qtcontrols/HeaderBarImpl.qml
+@@ -18,6 +18,7 @@
+ 
+ import QtQuick 2.9
+ import QtQuick.Controls 2.2
++import QtQuick.Controls.Material 2.2
+ import QtQuick.Layouts 1.3
+ 
+ // QtQuick Controls 2 specific implementation
+@@ -26,7 +27,7 @@
+ 
+ ToolBar {
+     id: bar
+-    height: visible ? styler.themeItemSizeSmall : 0
++    height: visible ? 60 : 0
+     width: page.width
+     visible: page && (!(page.empty) || app.pages.currentIndex > 0)
+ 
+@@ -40,9 +41,18 @@
+     Button {
+         id: toolButton
+         anchors.left: parent.left
+-        anchors.leftMargin: 0
++        anchors.leftMargin: 12
+         anchors.verticalCenter: label.verticalCenter
+-        height: styler.themeItemSizeSmall
++        height: 44
++        width: 44
++        topInset: 0
++        bottomInset: 0
++        padding: 0
++        background: Rectangle {
++            radius: height / 2
++            color: toolButton.down ? "#343434" : "transparent"
++            border.color: "#4a4a4a"
++        }
+         icon.height: label.height
+         icon.name: styler.iconBack
+         onClicked: app.pages.pop()
+@@ -67,9 +77,21 @@
+     Button {
+         id: acceptButton
+         anchors.right: parent.right
+-        anchors.rightMargin: 0
++        anchors.rightMargin: 12
+         anchors.verticalCenter: label.verticalCenter
+-        height: styler.themeItemSizeSmall
++        height: 44
++        topInset: 0
++        bottomInset: 0
++        leftPadding: text ? 20 : 10
++        rightPadding: leftPadding
++        display: text ? AbstractButton.TextOnly : AbstractButton.IconOnly
++        font.capitalization: Font.MixedCase
++        opacity: enabled ? 1 : 0.5
++        Material.foreground: "#151515"
++        background: Rectangle {
++            radius: height / 2
++            color: acceptButton.down ? "#d6d6d6" : "#ffffff"
++        }
+         icon.height: label.height
+         icon.name: page.acceptIconName ? page.acceptIconName : styler.iconForward
+         text: acceptDescription

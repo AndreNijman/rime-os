@@ -2,7 +2,7 @@
 { pure-maps, libsForQt5 }:
 
 pure-maps.overrideAttrs (old: {
-  patches = (old.patches or [ ]) ++ [ ./phone.patch ]; # the back swipe, and button rows that wrap
+  patches = (old.patches or [ ]) ++ [ ./phone.patch ]; # the back swipe, round header buttons and button rows that wrap
   # Its buttons draw with this QML module, which nixpkgs leaves out: without it no page opens.
   buildInputs = old.buildInputs ++ [ libsForQt5.qtgraphicaleffects ];
 

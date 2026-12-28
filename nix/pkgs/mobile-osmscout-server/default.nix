@@ -4,7 +4,7 @@
 (osmscout-server.override {
   osrm-backend = null; # does not build in this nixpkgs, and nothing in the server uses it
 }).overrideAttrs (old: {
-  patches = (old.patches or [ ]) ++ [ ./phone.patch ]; # the back swipe
+  patches = (old.patches or [ ]) ++ [ ./phone.patch ]; # the back swipe and round header buttons
   # Its screens name it as the launcher does. Its About page keeps its own name.
   postPatch = (old.postPatch or "") + ''
     find gui/qml -name '*.qml' ! -name AboutPage.qml -exec sed -i '/^ \*/!s/OSM Scout Server/Offline Maps/g' {} +
