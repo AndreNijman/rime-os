@@ -9,8 +9,10 @@ from pathlib import Path
 
 sys.path.insert(0, sys.argv[1])
 import rime_android_rest as rest
+import rime_mend
 
 rest.AFTER_CLOSE, rest.AFTER_LEAVE, rest.AFTER_WAKE, rest.AFTER_START, rest.BUSY_AGAIN = 0.2, 0.6, 1.0, 1.0, 0.3
+rest.NO_WINDOW = 0.4
 APP, NATIVE = "waydroid.org.example.app", "org.gnome.Calculator"
 work = Path(tempfile.mkdtemp())
 held = work / "awake"
@@ -108,6 +110,9 @@ def run(says):
 
 
 rest.waydroid = waydroid
+health, mended = [False], []
+rime_mend.lost, really_lost = lambda folder: health[0], rime_mend.lost
+rime_mend.mend, really_mend = lambda *what: mended.append(what), rime_mend.mend
 windows, off = run(says=True)
 stays(0, 0.8)               # the tap that started Android: its window is on the way
 windows.now(APP)
@@ -185,3 +190,61 @@ time.sleep(1.5)
 assert not turns, f"{len(turns)} turns while Android slept"
 off()
 print("nothing runs while Android sleeps")
+
+# A tapped app stays without a window. Only an Android that lost its screen is started again, and once.
+windows, off = run(says=True)
+shell(APP)
+time.sleep(1)
+assert not mended, "Android was started again under an app that is only slow"
+health[0] = None            # its screen programs are being started again
+shell("")
+shell("waydroid.org.example.trip")
+time.sleep(0.6)
+health[0] = True
+time.sleep(1.2)
+assert mended == [("waydroid.org.example.trip", [])], mended
+services[:] = [("org.example.trip", True)]
+shell(APP)
+time.sleep(0.8)
+assert mended[1:] == [(APP, ["org.example.trip"])], mended
+windows.now(APP)
+shell("waydroid.org.example.trip")
+time.sleep(0.8)
+assert len(mended) == 2, "an app with a window was taken for a late one"
+off()
+
+# The order in which the kernel says they started. Another container's, or the phone's own, don't count.
+proc = work / "proc"
+
+
+def programs(*those):
+    for number, (name, at, group) in enumerate(those, 100):
+        folder = proc / str(number)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "stat").write_text(f"{number} ({name}) S " + " ".join(["0"] * 18 + [str(at)] + ["0"] * 30) + "\n")
+        (folder / "cgroup").write_text(f"0::/{group}/init\n")
+
+
+OURS = "lxc.payload.waydroid2"
+programs(("composer@2.1-se", 100, OURS), ("surfaceflinger", 110, OURS), ("a) b (c", 5, OURS))
+assert really_lost("/sys/fs/cgroup/" + OURS, str(proc)) is None, "system_server is missing"
+programs(("composer@2.1-se", 100, OURS), ("surfaceflinger", 110, OURS), ("system_server", 500, OURS), ("surfaceflinger", 900, "x"))
+assert really_lost("/sys/fs/cgroup/" + OURS, str(proc)) is False
+programs(("composer@2.1-se", 800, OURS), ("surfaceflinger", 810, OURS), ("system_server", 500, OURS))
+assert really_lost("/sys/fs/cgroup/" + OURS, str(proc)) is True
+
+# What a new start does, and that it neither ends an app at work nor goes round for ever.
+did = []
+rime_mend.LAST, sys.argv[1:] = str(work / "mended"), ["1000"]
+rime_mend.as_user = lambda uid, *command, wait=True: did.append(command[:3])
+rime_mend.run = lambda command: did.append(tuple(command))
+really_mend(APP, ["org.example.trip"])
+assert [command[0] for command in did] == ["notify-send"], did
+did.clear()
+really_mend(APP, [])
+stop = [("waydroid", "session", "stop"), ("waydroid", "container", "stop")]
+assert did == [*stop, ("waydroid", "app", "launch")], did
+did.clear()
+really_mend(APP, [])
+assert did[:2] == stop and [command[0] for command in did[2:]] == ["notify-send"], did
+print("an Android that lost its screen is started again, but not under a trip and not over and over")

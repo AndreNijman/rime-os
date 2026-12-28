@@ -8,9 +8,10 @@ let
   python = pkgs.python3.withPackages (_: waydroid.propagatedBuildInputs);
   unit = phone.systemd.units."waydroid-container.service".unit;
   rest = phone.systemd.units."rime-android-rest.service".unit;
+  vendor = phone.environment.etc."rime/android-vendor".source;
   pm = phone.systemd.units."rime-android-pm.socket".unit;
 in
-pkgs.runCommand "rime-mobile-android" { nativeBuildInputs = [ pkgs.nftables pkgs.util-linux ]; } ''
+pkgs.runCommand "rime-mobile-android" { nativeBuildInputs = [ pkgs.nftables pkgs.util-linux pkgs.binutils ]; } ''
   unit=${unit}/waydroid-container.service
   units=${phone.system.build.etc}/etc/systemd/system
   test -e $units/waydroid-container.service
@@ -36,7 +37,16 @@ pkgs.runCommand "rime-mobile-android" { nativeBuildInputs = [ pkgs.nftables pkgs
   EOF
 
   HOME=$NIX_BUILD_TOP GI_TYPELIB_PATH=${pkgs.glib.out}/lib/girepository-1.0 PYTHONPATH=${waydroid}/lib/waydroid \
-    ${python}/bin/python3 ${./android.py} ${phone.environment.etc."rime/android.prop".source}
+    ${python}/bin/python3 ${./android.py} ${phone.environment.etc."rime/android.prop".source} \
+    ${vendor}
+
+  # What replaces a function of Waydroid's screen library: Waydroid's is found through it, beside it, and its own copy of
+  # the function is the one that is found first.
+  library=${vendor}/lib64/hw/hwcomposer.rime.so
+  readelf -hW $library | grep 'Machine: *AArch64'
+  [ "$(readelf -dW $library | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p')" = hwcomposer.waydroid.so ]
+  readelf -dW $library | grep -F '[$ORIGIN]'
+  readelf --dyn-syms -W $library | grep -E 'FUNC +GLOBAL +DEFAULT +[0-9]+ _Z28snapshot_inactive_app_windowP7displayP6window$'
 
   # Android is paused by the program its own start brings, as root, for the phone's user.
   grep -E '^ExecStart=.*/python3 .*/rime_android_rest.py ${toString phone.rime.mobile.session.uid}$' ${rest}/rime-android-rest.service

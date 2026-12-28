@@ -9,6 +9,9 @@ trip, has to show a lasting notice (Android calls it a foreground service), and 
 What is in front comes from Rime's shell, in $XDG_RUNTIME_DIR/rime-mobile/front: an app id, from the tap on its icon
 on, or nothing at home, in the switcher, behind the lock and with the screen off. Without that file any open Android window counts as in front.
 
+When a tap on an app brings no window because Android's screen programs died under it, it starts Android again and opens
+that app (rime_mend.py).
+
 Waydroid starts it with Android's container, and it ends with that. It waits on the kernel and never polls, except while an
 app is at work.
 """
@@ -16,6 +19,7 @@ import contextlib
 import ctypes
 import fcntl
 import glob
+import math
 import os
 import pwd
 import re
@@ -24,6 +28,7 @@ import subprocess
 import sys
 import time
 
+import rime_mend
 import rime_windows
 
 AFTER_CLOSE = 5     # the last window has gone
@@ -31,6 +36,7 @@ AFTER_LEAVE = 15    # home, the switcher or a dark screen, with an app still ope
 AFTER_WAKE = 20     # a tap wakes Android first, and the window comes later
 AFTER_START = 60    # the same, for the tap that started Android
 BUSY_AGAIN = 30     # how often to ask again while an app is at work
+NO_WINDOW = 3       # a tapped app has its window within a second; later than this, look whether Android can show one at all
 HELD = "/run/rime-android-awake"
 IN_CLOSE_WRITE, IN_MOVED_TO = 0x8, 0x80
 
@@ -140,6 +146,7 @@ class Rest:
         if front.watch is not None:
             self.poll.register(front.watch, select.POLLIN)
         self.frozen = self.look()["frozen"] == "1"
+        self.app, self.late = None, math.inf
         self.used, self.opened = self.in_use()
         self.due = time.monotonic() + AFTER_START
 
@@ -150,12 +157,24 @@ class Rest:
     def in_use(self):
         """Whether an Android app is in front, and whether one is open at all."""
         opened, front = bool(self.windows.named(of_android)), self.front.read()
-        return opened if front is None else of_android(front), opened
+        used, before = opened if front is None else of_android(front), self.app
+        self.app = front if used and not opened else None       # tapped, and without a window so far
+        if self.app != before:
+            self.late = time.monotonic() + NO_WINDOW if self.app else math.inf
+        return used, opened
+
+    def show(self):
+        """The tapped app's window is late. Most often the app is only slow."""
+        lost = rime_mend.lost(self.folder)
+        self.late = time.monotonic() + NO_WINDOW if lost is None else math.inf
+        if lost:
+            rime_mend.mend(self.app, working())
 
     def turn(self):
         """One wait and what follows from it. False once Android is off."""
-        left = None if self.used or self.frozen else max(0, self.due - time.monotonic())
-        for source, _ in self.poll.poll(None if left is None else int(left * 1000) + 1):
+        next_look = min(self.late, math.inf if self.used or self.frozen else self.due)
+        left = None if next_look == math.inf else int(max(0, next_look - time.monotonic()) * 1000) + 1
+        for source, _ in self.poll.poll(left):
             if source == self.windows.link.fileno():
                 self.windows.take()
         now = self.look()
@@ -169,6 +188,8 @@ class Rest:
         if used:
             if self.frozen:
                 wake(self.folder)
+            elif time.monotonic() >= self.late:
+                self.show()
         elif before or had and not opened:
             self.due = time.monotonic() + (AFTER_LEAVE if opened else AFTER_CLOSE)
         elif not self.frozen and time.monotonic() >= self.due:
@@ -199,4 +220,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except OSError:
+        # Android can be stopped at any moment, and what is being read here goes with it.
+        if cgroup():
+            raise

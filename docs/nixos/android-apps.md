@@ -31,6 +31,18 @@ and does not ask what an app does in the background.
 Rime's shell says which app is in front, in `$XDG_RUNTIME_DIR/rime-mobile/front`. With a shell that does not write that
 file, an open Android window keeps Android awake.
 
+## When Android loses its screen
+
+On 29 December 2026 the 7a's Android stopped showing windows until it was stopped and started. The program that draws
+Android's windows had asked Rime for a picture of an impossible size, and a compositor ends the connection for that. When
+another app comes to the front, Waydroid copies the picture of the app behind it, through a pointer it has just freed.
+`hwcomposer.rime.so` (`nix/mobile/android/hwc`) leaves that copy out: Rime keeps the last picture of every window anyway.
+
+Should Android lose its screen for another reason, the next tap on an app finds out. If no window comes within 3 seconds
+and Android's drawing programs are newer than the rest of it, `rime-android-rest` starts Android again and opens the app.
+It doesn't do that while an app is at work in the background, because that would end a trip being recorded. It says so
+instead. A second time within 5 minutes, it only stops Android.
+
 ## Installing apps
 
 Each installed app gets its own entry in the launcher and its own window. Android's own calculator, clock, phone and the
@@ -95,9 +107,16 @@ Tap to pay needs a certified device.
 
 ## State
 
-Android first ran on a Pixel 7a on 29 December 2026: started in 25 seconds, drawn by the GPU (Mali-G710, Panfrost), Settings
-opening in 355 ms by Android's own count. That was in desktop mode. The phone mode and the pausing above have not run on a phone
-yet, and there is no battery figure.
+Measured on a Pixel 7a on 29 December 2026, with full-screen apps drawn by the GPU (Mali-G710, Panfrost):
+
+- Android starts in 15 seconds.
+- Android's calculator is drawn 693 ms after the tap, or 616 ms with Android frozen. Rime's own calculator takes 683 ms.
+- Scrolling Android Settings runs at 86 frames a second on the 90 Hz screen, with 3 % of frames late.
+- Android freezes 6 seconds after its last app closes, 17 seconds after going home, and never under an open app. It is awake
+  again in 162 ms.
+
+There is no battery figure yet. `rime-android-pm`, `hwcomposer.rime.so` and the new start after a lost screen have not run on
+a phone.
 
 - `checks.aarch64-linux.mobile-android`: nothing starts it at boot, D-Bus can, the unit's own firewall commands open
   and close the link on Rime's real policy, Rime's changes to Waydroid work, and Android is paused and woken when it
