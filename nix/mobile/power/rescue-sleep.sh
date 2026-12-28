@@ -60,4 +60,7 @@ while [ "$waited" -lt 120 ]; do
   waited=$((waited + 2))
 done
 say "nobody answered, restarting"
-reboot -f
+# Not reboot: BusyBox's hangs on this chip, and a hang here would look like a phone that never woke. A panic does
+# restart it, and no disk is mounted to be harmed.
+echo 5 > "$root/proc/sys/kernel/panic"
+echo c > "$root/proc/sysrq-trigger"

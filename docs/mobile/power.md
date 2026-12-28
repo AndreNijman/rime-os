@@ -49,6 +49,10 @@ about 30 seconds, which resets it through the main power chip. So have somebody 
 Before starting: the radio partitions are backed up and the backup is verified, the battery is above 50%, and the
 kernel holds `gs201-sleep`.
 
+Slot B starts only three times after `fastboot --set-active=b`, because nothing marks it successful yet. Every restart
+below uses one, so answer the script after each sleep, and set the slot active again in fastboot before the third. Don't use
+`reboot` in the rescue shell: it hangs on this chip. To leave, hold Volume Down and Power.
+
 1. Start the rescue ramdisk from RAM, and open its shell over USB. Nothing is mounted there, so a hang can't damage
    a file system. Check `grep '^/dev/' /proc/mounts` prints nothing.
 2. Write `nix/mobile/power/rescue-sleep.sh` to `/run/rescue-sleep.sh`, and run `sh /run/rescue-sleep.sh s2idle 60`.
@@ -58,7 +62,8 @@ kernel holds `gs201-sleep`.
    - The shell comes back, or the phone restarts by itself about three minutes after the start: it woke. Read
      `dmesg | grep sleep` where there is a shell.
    - `refused` in the log: the kernel turned it down before anything stopped. The line before it says why.
-   - Nothing for five minutes: it didn't wake. Hold Power. Keep what `/sys/fs/pstore` has after the restart.
+   - Nothing for five minutes: it didn't wake, or it woke and the restart hung. Hold Power. Keep what
+     `/sys/fs/pstore` has after the restart, which can tell the two apart.
 4. Read the counters. `sleeps` must have gone up by one; `turned_down` going up means that the firmware found a wake
    source pending and never slept. `mif_downs` going up means that the memory went to self-refresh. Without that
    the current stays high, and `mif_request` says which part of the chip still asks for it.
@@ -67,7 +72,9 @@ kernel holds `gs201-sleep`.
 7. Start the whole system with the display off and Wi-Fi unloaded, and run `rime-power measure deep 5`. Storage is
    mounted from here on. The storage controller, PCIe and the pins' power-down states each need kernel work first, so
    this step waits for those patches.
-8. Add Wi-Fi, then the display, then the modem, one at a time, with a 30 minute measurement after each.
+8. Check that an alarm still rings: set a two minute timer in Rime Clock and sleep. Do this once with `s2idle` on the
+   first full start, and again here with `deep`.
+9. Add Wi-Fi, then the display, then the modem, one at a time, with a 30 minute measurement after each.
 
 `deep` becomes the automatic sleep only after 100 sleeps in a row with everything on, a clean file system check and
 working Wi-Fi, touch, sound and calls after them.
