@@ -32,6 +32,7 @@ release, nor a PC a phone's.
 | `mobile-web-apps` | The web apps' launcher, menu entries and browser policy, and Chromium's Widevine module ([web-apps.md](web-apps.md)) |
 | `mobile-android` | Android is not started at boot, the firewall opens for it only while it runs, and Rime's changes to Waydroid work ([android-apps.md](android-apps.md)) |
 | `mobile-graphics` | the phone's OpenGL and Vulkan drivers accept the 7a's GPU, simulated ([android-apps.md](android-apps.md#speed)) |
+| `mobile-roblox` | The Roblox launcher takes only an app Roblox signed, keeps one version, and the client refuses what Rime left out ([roblox.md](roblox.md)) |
 | `rimed-cargo-test` | `rimed`'s own tests, compiled for and run on ARM |
 
 `.github/workflows/nix-mobile.yml` runs them on hosted ARM runners. By hand they need an ARM machine:

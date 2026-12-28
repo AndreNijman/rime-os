@@ -9,7 +9,7 @@
 { config, lib, pkgs, ... }:
 
 {
-  imports = [ ./android ./graphics ./web-apps ];
+  imports = [ ./android ./graphics ./roblox ./web-apps ];
 
   nixpkgs.hostPlatform = "aarch64-linux";
 
@@ -22,6 +22,7 @@
     # A TPM2 unlock needs a TPM.
     luksTpm.enable = false;
     android.enable = true;
+    roblox.enable = true;
     webApps.enable = true;
   };
 
