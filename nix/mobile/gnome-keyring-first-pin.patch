@@ -1,0 +1,113 @@
+--- a/daemon/control/gkd-control-server.c
++++ b/daemon/control/gkd-control-server.c
+@@ -31,6 +31,7 @@
+ #include "egg/egg-secure-memory.h"
+ #include "egg/egg-unix-credentials.h"
+ 
++#include "daemon/dbus/gkd-dbus.h"
+ #include "daemon/login/gkd-login.h"
+ 
+ #include <errno.h>
+@@ -85,9 +86,10 @@
+ 	if (!egg_buffer_get_string (buffer, offset, &offset, &master, egg_secure_realloc))
+ 		return GKD_CONTROL_RESULT_FAILED;
+ 
+-	if (gkd_login_unlock (master))
++	if (gkd_login_unlock (master)) {
+ 		res = GKD_CONTROL_RESULT_OK;
+-	else
++		gkd_dbus_secrets_publish ();
++	} else
+ 		res = GKD_CONTROL_RESULT_DENIED;
+ 
+ 	egg_secure_strfree (master);
+--- a/daemon/dbus/gkd-dbus-secrets.c
++++ b/daemon/dbus/gkd-dbus-secrets.c
+@@ -156,3 +156,10 @@
+ 		secrets_service = NULL;
+ 	}
+ }
++
++void
++gkd_dbus_secrets_publish (void)
++{
++	if (secrets_service)
++		gkd_secret_service_publish_collections (secrets_service);
++}
+--- a/daemon/dbus/gkd-dbus.h
++++ b/daemon/dbus/gkd-dbus.h
+@@ -30,6 +30,8 @@
+ 
+ gboolean  gkd_dbus_secrets_startup  (void);
+ 
++void      gkd_dbus_secrets_publish  (void);
++
+ gboolean      gkd_dbus_singleton_acquire        (gboolean *acquired);
+ 
+ gchar*        gkd_dbus_singleton_control        (void);
+--- a/daemon/dbus/gkd-secret-objects.c
++++ b/daemon/dbus/gkd-secret-objects.c
+@@ -1625,6 +1625,13 @@
+ 	g_strfreev (items);
+ }
+ 
++gboolean
++gkd_secret_objects_has_collection (GkdSecretObjects *self,
++				   const gchar *collection_path)
++{
++	return g_hash_table_contains (self->collections_to_skeletons, collection_path);
++}
++
+ void
+ gkd_secret_objects_register_collection (GkdSecretObjects *self,
+ 					const gchar *collection_path)
+--- a/daemon/dbus/gkd-secret-objects.h
++++ b/daemon/dbus/gkd-secret-objects.h
+@@ -96,6 +96,9 @@
+                                                                   GckObject *collection,
+                                                                   const gchar *item_path);
+ 
++gboolean            gkd_secret_objects_has_collection            (GkdSecretObjects *self,
++                                                                  const gchar *collection_path);
++
+ void                gkd_secret_objects_register_collection       (GkdSecretObjects *self,
+                                                                   const gchar *collection_path);
+ 
+--- a/daemon/dbus/gkd-secret-service.c
++++ b/daemon/dbus/gkd-secret-service.c
+@@ -1406,6 +1406,24 @@
+ 	return collections;
+ }
+ 
++/* A login keyring made for the first password goes straight to the store, not
++ * through here: put it on the bus, or no caller can use it before a restart. */
++void
++gkd_secret_service_publish_collections (GkdSecretService *self)
++{
++	gchar **collections;
++	guint i;
++
++	g_return_if_fail (GKD_SECRET_IS_SERVICE (self));
++
++	collections = gkd_secret_service_get_collections (self);
++	for (i = 0; collections && collections[i]; i++) {
++		if (!gkd_secret_objects_has_collection (self->objects, collections[i]))
++			gkd_secret_service_emit_collection_created (self, collections[i]);
++	}
++	g_strfreev (collections);
++}
++
+ void
+ gkd_secret_service_emit_collection_created (GkdSecretService *self,
+ 					    const gchar *collection_path)
+--- a/daemon/dbus/gkd-secret-service.h
++++ b/daemon/dbus/gkd-secret-service.h
+@@ -73,6 +73,8 @@
+                                                                     const gchar *caller,
+                                                                     GkdSecretDispatch *object);
+ 
++void                    gkd_secret_service_publish_collections     (GkdSecretService *self);
++
+ void                    gkd_secret_service_emit_collection_created (GkdSecretService *self,
+                                                                     const gchar *collection_path);
+ 

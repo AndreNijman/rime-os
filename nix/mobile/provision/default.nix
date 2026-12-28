@@ -14,6 +14,9 @@
   erofs-utils,
   openssh,
   busybox,
+  dtc,
+  lz4,
+  openssl,
 }:
 
 let
@@ -28,19 +31,32 @@ stdenvNoCC.mkDerivation {
   pname = "rime-mobile-provision";
   version = "0.1.0";
 
+  # The image set's checker comes from the builder's directory, so the two can't disagree about what a good set is. The
+  # tests also run the builder itself.
   src = lib.fileset.toSource {
-    root = ./.;
+    root = ../..;
     fileset = lib.fileset.unions [
       ./rime_provision
       ./tests
+      ../images/rime_mobile_images.py
+      ../images/build_images.py
+      ../images/lynx.json
+      ../images/lynx-board.dts
+      ../images/overlays
+      ../../tests/mobile-images-board.dts
     ];
   };
+  sourceRoot = "source/mobile/provision";
 
   nativeBuildInputs = [
     python3
     makeWrapper
   ];
-  nativeCheckInputs = tools;
+  nativeCheckInputs = tools ++ [
+    dtc
+    lz4
+    openssl
+  ];
   doCheck = true;
   dontBuild = true;
 
@@ -51,14 +67,14 @@ stdenvNoCC.mkDerivation {
   checkPhase = ''
     runHook preCheck
     # busybox goes last, so its applets never stand in for the build's own tools: the suite calls it by name.
-    PATH=$PATH:${busybox}/bin PYTHONPATH=$PWD python3 -m unittest discover -s tests -v
+    PATH=$PATH:${busybox}/bin PYTHONPATH=$PWD:$PWD/../images python3 -m unittest discover -s tests -v
     runHook postCheck
   '';
 
   installPhase = ''
     runHook preInstall
     install -d $out/share/rime-mobile-provision
-    cp -r rime_provision $out/share/rime-mobile-provision/
+    cp -r rime_provision ../images/rime_mobile_images.py ../images/lynx.json $out/share/rime-mobile-provision/
     makeWrapper ${python3.interpreter} $out/bin/rime-mobile-provision \
       --add-flags "-P -m rime_provision" \
       --set PYTHONPATH $out/share/rime-mobile-provision \

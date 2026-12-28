@@ -3565,7 +3565,8 @@ fn two_computers_pair_with_a_code_ping_each_other_and_a_peer_reaches_nothing_but
             "peer_offer",
             "peer_clipboard",
             "peer_file",
-            "peer_handoff"
+            "peer_handoff",
+            "peer_earbuds"
         ]),
         "{hello}"
     );
@@ -4685,6 +4686,95 @@ fn a_link_offered_to_a_paired_computer_is_a_card_there_and_opens_only_when_open_
     assert_eq!(rc, 1, "{said}");
     let reply: serde_json::Value = serde_json::from_str(said.lines().next().unwrap_or("")).expect("json");
     assert_eq!((reply["shown"].clone(), reply["why"].clone()), (serde_json::json!(false), serde_json::json!("offline")), "{reply}");
+}
+
+const BUDS: &str = "80:99:E7:00:00:01";
+
+/// A `rime-buds` on `h` that follows [`BUDS`] and writes down what it is told. `connect` and `disconnect` act.
+fn fake_buds(h: &Harness, connected: bool) -> std::sync::Arc<std::sync::Mutex<(bool, Vec<String>)>> {
+    let listener = std::os::unix::net::UnixListener::bind(h.root.join("run/rime-buds.sock")).expect("bind rime-buds.sock");
+    let shared = std::sync::Arc::new(std::sync::Mutex::new((connected, Vec::new())));
+    let mine = std::sync::Arc::clone(&shared);
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let Ok(mut client) = client else { return };
+            let mut line = String::new();
+            let _ = BufReader::new(client.try_clone().expect("clone")).read_line(&mut line);
+            let v: serde_json::Value = serde_json::from_str(&line).expect("a JSON request");
+            let mut g = mine.lock().unwrap();
+            let reply = match v["cmd"].as_str().expect("cmd") {
+                "status" => serde_json::json!({
+                    "device": {"address": BUDS, "name": "WF-1000XM6", "connected": g.0},
+                    "battery": {"left": {"level": 80, "charging": false}, "right": {"level": 75, "charging": false}, "case": null}}),
+                cmd => {
+                    match cmd {
+                        "connect" => g.0 = true,
+                        "disconnect" => g.0 = false,
+                        _ => {}
+                    }
+                    g.1.push(cmd.to_string());
+                    serde_json::json!({"ok": true, "error": null})
+                }
+            };
+            drop(g);
+            let _ = writeln!(client, "{reply}");
+        }
+    });
+    shared
+}
+
+fn plays_to(h: &Harness, output: &str) {
+    let _ = std::fs::create_dir_all(h.root.join("machine"));
+    let media = serde_json::json!({"media": {"output": output, "player": {"name": "mpv", "status": "playing"}}});
+    std::fs::write(h.root.join("machine/state.json"), media.to_string()).expect("the machine's state");
+}
+
+fn player_on(h: &Harness) -> serde_json::Value {
+    let text = std::fs::read_to_string(h.root.join("machine/state.json")).expect("the machine's state");
+    serde_json::from_str::<serde_json::Value>(&text).expect("json")["media"]["player"]["status"].clone()
+}
+
+#[test]
+fn earbuds_move_from_one_paired_computer_to_the_other_and_the_music_there_pauses() {
+    let a = harness!("buds-a");
+    let b = harness!("buds-b");
+    let Some((b_on_a, a_on_b)) = pair_computers(&a, &b) else { return };
+    let on_a = fake_buds(&a, false);
+    let on_b = fake_buds(&b, true);
+    plays_to(&b, BUDS);
+
+    // Asking where they are changes nothing.
+    let (rc, said) = rime_remote(&a, &["earbuds", "--json"], b"");
+    assert_eq!(rc, 0, "{said}");
+    let v: serde_json::Value = serde_json::from_str(said.lines().next().unwrap_or("")).expect("json");
+    assert_eq!((v["connected"].clone(), v["computers"][0]["id"].clone()), (serde_json::json!(false), serde_json::json!(b_on_a)), "{v}");
+    assert_eq!(v["computers"][0]["connected"], true, "{v}");
+    assert_eq!(v["computers"][0]["battery"], serde_json::json!({"left": 80, "right": 75}), "{v}");
+    assert_eq!(player_on(&b), "playing");
+    assert!(on_b.lock().unwrap().1.is_empty());
+
+    let (rc, said) = rime_remote(&a, &["earbuds", "here"], b"");
+    assert_eq!(rc, 0, "{said}");
+    assert!(said.contains("WF-1000XM6: connected here"), "{said}");
+    assert_eq!(player_on(&b), "paused", "the music went on without the earbuds");
+    assert_eq!(on_b.lock().unwrap().1, ["let-go"]);
+    assert_eq!(*on_a.lock().unwrap(), (true, vec!["connect".to_string()]));
+
+    // Another pair of earbuds is not B's to give, whoever asks.
+    let mut peer = identity_of(&a).connect(&b).expect("a peer session");
+    let other = r#"{"cmd":"peer_earbuds","address":"80:99:E7:00:00:02","do":"disconnect"}"#;
+    assert_eq!(peer.call(other)["why"], "unknown");
+
+    // Switched off on B, A learns nothing and moves nothing.
+    plays_to(&b, BUDS);
+    let (rc, said) = rime_remote(&b, &["computers", "earbuds", &a_on_b, "off"], b"");
+    assert_eq!(rc, 0, "{said}");
+    assert!(said.contains("earbuds not shared"), "{said}");
+    let (rc, said) = rime_remote(&a, &["earbuds", "here"], b"");
+    assert_eq!(rc, 0, "{said}");
+    assert!(said.contains("does not let this computer move its earbuds"), "{said}");
+    assert_eq!(player_on(&b), "playing");
+    assert_eq!(on_b.lock().unwrap().1, ["let-go"]);
 }
 
 #[test]

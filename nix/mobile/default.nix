@@ -11,11 +11,18 @@
 {
   imports = [
     ./android
+    ./apps.nix
+    ./bluetooth
     ./graphics
+    ./login.nix
+    ./look.nix
+    ./maps.nix
     ./power
     ./roblox
     ./session.nix
+    ./start
     ./web-apps
+    ./whatsapp
   ];
 
   nixpkgs.hostPlatform = "aarch64-linux";
@@ -28,9 +35,11 @@
     security.enable = true;
     # A TPM2 unlock needs a TPM.
     luksTpm.enable = false;
+    earbuds.enable = true;
     android.enable = true;
     roblox.enable = true;
     webApps.enable = true;
+    whatsapp.enable = true;
   };
 
   # Services whose own Linux app exists for ARM. The rest are web apps (docs/nixos/web-apps.md).
