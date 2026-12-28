@@ -7,7 +7,7 @@
     "B0_IPOP": { "product_id": "0x9855", "major": "1", "minor": "0", "pkg_mode": "1" }
   },
   "dtb": "exynos/google/gs201-lynx.dtb",
-  "overlays": ["torch"],
+  "overlays": ["torch", "wifi"],
   "dtbo": { "source": "lynx-board.dts", "id": "0x30506", "rev": "0x10000", "page_size": "0x1000" },
   "vendor_page_size": "0x800",
   "cmdline": "console=tty0 earlycon=exynos4210,0x10A00000 clk_ignore_unused pd_ignore_unused clk_acpm.gs201_gpu_max_khz=572000 printk.devkmsg=on bootconfig",

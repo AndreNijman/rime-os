@@ -30,6 +30,7 @@
     ./watch
     ./web-apps
     ./whatsapp
+    ./wifi
   ];
 
   nixpkgs.hostPlatform = "aarch64-linux";
