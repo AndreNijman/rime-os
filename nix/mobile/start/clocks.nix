@@ -1,5 +1,9 @@
 # Keeps the processors at 80% of their highest clock or more until the lock screen is up. The kernel raises a clock only as
 # fast as the load shows, and a start is one short load after another. A core slowed down for heat stays slowed down.
+#
+# On the 7a one module, clk_acpm, gives the processors, the GPU and the display their clocks. udev only got to it 2 s
+# into systemd's start, and until then every core stayed at the bootloader's clock. So it is loaded here, first, along
+# with what watches the heat.
 { pkgs, ... }:
 
 let
@@ -18,6 +22,11 @@ let
       done
     }
     if [ "$1" = up ]; then
+      # Another phone's kernel has none of these, which is fine.
+      ${pkgs.kmod}/bin/modprobe -qa gs101_acpm_tmu clk_acpm
+      lowest up
+      # These waited for the clocks. The session waits for the GPU, and the lock screen needs touch.
+      ${pkgs.kmod}/bin/modprobe -qa panthor goodix_berlin_spi &
       while read -r now _ < /proc/uptime && [ "''${now%.*}" -lt 10 ]; do
         # Again and again: rimed sets the lowest clock when it starts.
         lowest up

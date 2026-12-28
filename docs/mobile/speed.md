@@ -92,7 +92,9 @@ processor or the storage, and not at all when memory is short.
 | all cores 100% | 0.82 s | 0.78 s | +3.1% and +3.2% |
 
 **The same for the start.** `nix/mobile/start/clocks.nix` keeps the clocks at 80% or more until 10 s after the kernel
-started, when the lock screen is up.
+started, when the lock screen is up. It first loads `clk_acpm`, which every clock of the processors, the GPU and the
+display comes from. On the 7a udev loaded it 3.77 s after the kernel started, 2 s into systemd's start, and the
+processors, GPU, touch and display all came up within 0.2 s after it.
 
 ## Before the kernel
 
