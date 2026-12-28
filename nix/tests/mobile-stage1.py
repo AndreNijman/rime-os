@@ -201,6 +201,7 @@ def main():
         text, changed, ro, expect = results[name]
         expect(reason in text and "staying in rescue" in text, "no refusal")
         expect("TEST rescue shell answers" in text, "no root shell on the USB serial port")
+        expect("TEST crash log mounted" in text, "no crash log in /sys/fs/pstore")
         expect("Restarting system with command 'bootloader'" in text, "reboot-to did not restart the machine with its word")
         expect(("TEST tools rescue-sleep.sh" in text) == ("rescue image" in name), "the wrong tools in the ramdisk")
         expect(not changed, f"changed on disk: {sorted(changed)}")

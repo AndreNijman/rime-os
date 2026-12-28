@@ -9,9 +9,9 @@
 let
   inherit (pkgs) lib;
   applets = [
-    "sh" "blockdev" "cat" "chmod" "devmem" "dmesg" "echo" "grep" "head" "kill" "ln" "ls" "mkdir" "mount"
-    "mountpoint" "poweroff" "ps" "readlink" "reboot" "rm" "sed" "seq" "setsid" "sleep" "sort" "switch_root" "tail"
-    "tr" "umount" "vi"
+    "sh" "blockdev" "cat" "chmod" "devmem" "dmesg" "echo" "grep" "head" "insmod" "kill" "ln" "ls" "mkdir" "mount"
+    "mountpoint" "poweroff" "ps" "readlink" "reboot" "rm" "rmmod" "sed" "seq" "setsid" "sleep" "sort" "switch_root" "tail"
+    "touch" "tr" "umount" "vi"
   ];
 in
 pkgs.makeInitrdNG {

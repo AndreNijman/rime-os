@@ -101,8 +101,9 @@ The first write on a phone is a test of its own, with fastboot within reach. It 
 
 `mkRescueSet { kernelImage, dtb, tools, sourceRevision }` builds the five boot images alone, for a test that needs a
 kernel and nothing mounted. Their ramdisk always opens the USB root shell, even with Rime on userdata, and leaves every
-partition read-only. `tools` are files for its `/tools`. The manifest's format is `rime-mobile-rescue`, so the flasher
-and the checker refuse it as a system; check it with `rime-mobile-image-check --kind rescue DIR`.
+partition read-only. `tools` are files for its `/tools`. A crash log that the last restart kept is in
+`/sys/fs/pstore`. The manifest's format is `rime-mobile-rescue`, so the flasher and the checker refuse it as a system;
+check it with `rime-mobile-image-check --kind rescue DIR`.
 
 They are written to slot B like any others, so the slot's own five images have to be written back afterwards. There is
 no root image and userdata is not part of it.
