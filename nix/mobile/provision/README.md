@@ -2,8 +2,8 @@
 
 Prepares a Pixel 7a (`lynx`) for Rime Mobile from the owner's computer. `backup` has run
 on a real 7a from the RAM rescue (2026-12-28, about 45 seconds over USB). `flash` has not, by either route: the tests use made-up images,
-a made-up partition tree and a stand-in `fastboot`. `firmware` has run on one real factory
-image, CP4A.261205.008.B2 (2026-12-28).
+a made-up partition tree and a stand-in `fastboot`. `firmware` has run on the real July,
+November and December 2026 factory images (2026-12-28).
 
 ```
 nix run .#rime-mobile-provision -- firmware lynx-…-factory-1a2b3c4d.zip ~/rime-7a/firmware
@@ -32,8 +32,7 @@ for flashing a factory image.
 `flash` is a dry run unless `--write` is given, and `--write` asks for the phone's serial number first. Both run the same
 checks, and refuse when an answer is missing. With fastboot:
 
-- The image set has exactly the six images its manifest names, with matching checksums, for `lynx` and slot b. Each image
-  is hashed again just before it is sent.
+- The image set passes the image builder's own checker (see Image set). Each image is hashed again just before it is sent.
 - No image's AVB rollback index is above stock's. A higher one could make the bootloader refuse stock Android for good.
   Stock's values come from `stock.json`, which counts only if the phone's bootloader version is that factory image's.
 - The backup is of this phone, is complete, and matches its checksums. Fastboot can't show whether it is still current,
@@ -105,28 +104,27 @@ A backup holds the phone's IMEI. It is readable only by its owner, and must neve
 
 | Path | Content |
 | --- | --- |
-| `kernel/` | Firmware laid out like linux-firmware: always-on processor, haptics, Wi-Fi. Meant for `/var/lib/rime/firmware/kernel`, with `firmware_class.path` pointing there |
+| `kernel/` | Firmware laid out like linux-firmware: always-on processor, haptics, Wi-Fi, TPU. Meant for `/lib/firmware/updates` on the phone, which the kernel searches after Rime's own firmware |
 | `sensors/registry/` | The sensor registry the always-on processor's sensors need |
+| `tpu/` | The Android programs that drive the TPU, about 80 MB, laid out as the root they run in. Meant for `/var/lib/rime/tpu` |
 | `stock.json` | Build, bootloader and radio versions, and stock's rollback indexes, for `flash --stock` |
 | `SHA256SUMS` | Every file above |
 
 These files are Google's. They stay on the owner's computer and phone, and never enter the Nix store or a Rime cache.
-The file list follows OmaMobile's extractor (MIT). Modem and GNSS programs, fingerprint, camera and TPU files are not
+The file list follows OmaMobile's extractor (MIT). Modem and GNSS programs, fingerprint and camera files are not
 extracted yet, and nothing copies the result to the phone yet.
+
+The TPU's files are taken only when its firmware, runtime and compiler are a set that Rime has checked, listed by hash in
+`rime_provision/tpu.py`. For any other build the command says that it left them out, and writes the rest. The libraries
+come from the files' own link tables, and one that is missing stops the command. `tpu/` holds Google's files only: whatever
+installs it adds the links that Android has in `/system/bin` and `/system/lib64` to its linker and C library.
 
 ## Image set
 
-One directory with exactly `manifest.json`, `boot.img`, `init_boot.img`, `vendor_boot.img`, `vendor_kernel_boot.img`,
-`dtbo.img` and `rootfs.img` (raw ext4, label `rime-root`):
-
-```json
-{"format": "rime-mobile-images", "version": 1, "device": "lynx", "slot": "b",
- "rollback_index": 1783209600, "source_revision": "<40 hex>",
- "images": [{"partition": "boot_b", "file": "boot.img", "size": 67108864, "sha256": "<64 hex>"}]}
-```
-
-`images` has one entry for each of the six partitions, `userdata` being `rootfs.img`. `rollback_index` is the highest
-in the set's AVB footers. Unknown keys, duplicate keys and extra files are refused.
+What `nix/mobile/images` builds: `manifest.json`, five boot images and the root image. [docs/mobile/images.md](../../../docs/mobile/images.md)
+describes the format. Its checker, `rime_mobile_images.check_set`, decides whether a set is good, and `flash` runs that
+same code before it talks to the phone. The allowlist, the rollback comparison and hashing each image again just before
+it is sent are also here, so they hold even if the checker has a fault.
 
 ## Tests
 

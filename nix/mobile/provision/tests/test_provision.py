@@ -1,9 +1,11 @@
 """Runs the real tools against made-up images, a made-up phone file tree and a stand-in fastboot.
 
-Needs mke2fs, debugfs, mkfs.erofs, fsck.erofs, img2simg, simg2img, busybox and ssh: a missing one fails the run, never skips it.
+Needs mke2fs, debugfs, mkfs.erofs, fsck.erofs, img2simg, simg2img, busybox and ssh, and what the image builder runs
+(avbtool, mkbootimg, mkdtboimg, dtc, fdtoverlay, lz4) with openssl for its key: a missing one fails the run, never skips it.
 """
 
 import contextlib
+import functools
 import hashlib
 import io
 import json
@@ -11,20 +13,21 @@ import os
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
 from unittest import mock
 
-from rime_provision import avb, backup, device, firmware, flasher, images, rescue
+from rime_provision import avb, backup, device, firmware, flasher, images, rescue, tpu
 from rime_provision.__main__ import main
 from rime_provision.common import Refused
 
 SERIAL = "38TEST"
 BOOTLOADER = "lynx-17.0-15199429"
 STOCK_INDEX = 1783209600
-SIZES = {"boot": 65536, "init_boot": 32768, "vendor_boot": 65536, "vendor_kernel_boot": 65536, "dtbo": 32768}
+SIZES = dict.fromkeys(device.BOOT_IMAGES, 256 * 1024)
 MAGIC = {"boot": b"ANDROID!", "init_boot": b"ANDROID!", "vendor_boot": b"VNDRBOOT",
          "vendor_kernel_boot": b"VNDRBOOT", "dtbo": b"\xd7\xb7\xab\x1e"}
 # What a real 7a has beside the partitions Rime may write; none of these may ever be a flash target.
@@ -53,6 +56,52 @@ def boot_image(name, index=STOCK_INDEX):
     if name in device.FOOTER_REQUIRED:
         return footered(MAGIC[name] + b"kernel", SIZES[name], index)
     return MAGIC[name] + bytes(4096)
+
+
+WORK = Path(tempfile.mkdtemp(prefix="provision-sets-"))
+unittest.addModuleCleanup(shutil.rmtree, WORK)
+BUILDER = Path(images.rime_mobile_images.__file__).with_name("build_images.py")
+BOARD = Path(__file__).parents[3] / "tests/mobile-images-board.dts"
+
+
+@functools.cache
+def small_descriptor(index):
+    """The phone's descriptor with small partitions, so that a set is quick to hash and write."""
+    data = json.loads(BUILDER.with_name("lynx.json").read_text())
+    data["avb"]["partition_sizes"] = {name: hex(SIZES[name]) for name in data["avb"]["partition_sizes"]}
+    data["avb"]["rollback_index"] = str(index)
+    path = WORK / f"small-{index}.json"
+    path.write_text(json.dumps(data))
+    return path
+
+
+@functools.cache
+def builder_inputs():
+    folder = WORK / "inputs"
+    (folder / "root").mkdir(parents=True)
+    (folder / "root/data").write_bytes(os.urandom(2 * backup.MIB))
+    (folder / "Image").write_bytes(bytes(56) + b"ARM\x64" + bytes(4096))
+    for command in (
+        ["dtc", "-q", "-@", "-O", "dtb", "-o", folder / "board.dtb", BOARD],
+        ["openssl", "genrsa", "-out", folder / "key.pem", "4096"],
+        # Not a whole number of MiB, and longer than the pieces the rescue tests send.
+        ["mke2fs", "-q", "-t", "ext4", "-b", "4096", "-L", "rime-root", "-d", folder / "root", folder / "rootfs", "3076k"],
+        ["sh", "-c", 'cd "$1" && mkdir ramdisk && printf "#!/bin/sh\\n" > ramdisk/init && chmod 755 ramdisk/init && '
+                     'cd ramdisk && echo init | busybox cpio -o -H newc > ../ramdisk.cpio', "sh", folder],
+    ):
+        subprocess.run(command, check=True, capture_output=True)
+    return folder
+
+
+@functools.cache
+def built_set(index=STOCK_INDEX, small=True):
+    """A set from the real builder, which also runs the real checker on it. Copy it before changing it."""
+    inputs, out = builder_inputs(), WORK / f"set-{index}-{small}"
+    env = {**os.environ, "RIME_MOBILE_DEVICE": str(small_descriptor(index))} if small else None
+    subprocess.run([sys.executable, "-B", BUILDER, "--kernel", inputs / "Image", "--dtb", inputs / "board.dtb", "--ramdisk",
+                    inputs / "ramdisk.cpio", "--rootfs", inputs / "rootfs", "--avb-key", inputs / "key.pem",
+                    "--source-revision", "a" * 40, "--out", out], check=True, env=env)
+    return out
 
 
 def quiet(function, *args, **kwargs):
@@ -90,14 +139,11 @@ class FlashCase(Case):
     def setUp(self):
         super().setUp()
         self.set = self.tmp / "set"
-        self.set.mkdir()
-        for name in device.BOOT_IMAGES:
-            (self.set / f"{name}.img").write_bytes(boot_image(name))
-        root = bytearray(8192)
-        root[1024 + 0x38 : 1024 + 0x3A] = b"\x53\xef"
-        root[1024 + 0x78 : 1024 + 0x81] = b"rime-root"
-        (self.set / "rootfs.img").write_bytes(root)
-        self.write_manifest()
+        shutil.copytree(built_set(), self.set)
+        descriptor = images.rime_mobile_images.load_device(small_descriptor(STOCK_INDEX))
+        patch = mock.patch.object(images, "DESCRIPTOR", descriptor)
+        patch.start()
+        self.addCleanup(patch.stop)
 
         self.stock = self.tmp / "stock.json"
         self.stock_data = {
@@ -179,7 +225,7 @@ class Allowlist(FlashCase):
                 manifest = self.write_manifest()
                 manifest["images"][0]["partition"] = name
                 (self.set / "manifest.json").write_text(json.dumps(manifest))
-                self.refused_flash("allowlist")
+                self.refused_flash("can't be flashed")
 
 
 class Flashing(FlashCase):
@@ -238,7 +284,7 @@ class PhoneState(FlashCase):
             ("is-userspace", "yes", "fastbootd"), ("battery-soc-ok", "no", "battery"),
             ("version-bootloader", "lynx-16.0-1", "different factory image"), ("current-slot", "b", "--reinstall"),
             ("current-slot", "", "current slot"), ("partition-size:boot_b", "0x8000", "only 32768"),
-            ("partition-size:boot_b", "0x20000", "misplaced"), ("partition-size:dtbo_b", "junk", "no size"),
+            ("partition-size:boot_b", "0x80000", "misplaced"), ("partition-size:dtbo_b", "junk", "no size"),
             ("partition-size:userdata", "0x1000", "only 4096"),
         ):
             with self.subTest(name=name, value=value), mock.patch.dict(self.vars, {name: value}):
@@ -279,68 +325,81 @@ class PhoneState(FlashCase):
 
 
 class ImageSet(FlashCase):
+    """What the set's own checker refuses, `flash` refuses; nix/tests/mobile-images.py breaks sets in many more ways."""
+
     def test_rollback_index_above_stock(self):
+        higher = built_set(STOCK_INDEX + 1)
         for name in sorted(device.FOOTER_REQUIRED):
             with self.subTest(name=name):
-                (self.set / f"{name}.img").write_bytes(boot_image(name, STOCK_INDEX + 1))
+                shutil.copy(higher / f"{name}.img", self.set)
                 self.write_manifest(rollback_index=STOCK_INDEX + 1)
                 self.refused_flash("above stock's")
-                (self.set / f"{name}.img").write_bytes(boot_image(name))
-
-    def test_rollback_index_on_an_image_stock_leaves_at_zero(self):
-        (self.set / "dtbo.img").write_bytes(footered(MAGIC["dtbo"], SIZES["dtbo"], 1))
-        self.write_manifest()
-        self.refused_flash("above stock's 0")
-
-    def test_manifest_understates_the_index(self):
-        self.write_manifest(rollback_index=0)
-        self.refused_flash("the images say")
+                shutil.copy(built_set() / f"{name}.img", self.set)
 
     def test_footer(self):
-        (self.set / "boot.img").write_bytes(MAGIC["boot"] + bytes(SIZES["boot"] - 8))
-        self.write_manifest()
-        self.refused_flash("no AVB footer")
-        broken = bytearray(boot_image("boot"))
-        broken[4096:4100] = b"XXXX"
-        (self.set / "boot.img").write_bytes(broken)
-        self.write_manifest()
-        self.refused_flash("no vbmeta header")
+        good = (self.set / "boot.img").read_bytes()
+        broken = good.replace(b"AVB0", b"XXXX", 1)
+        for data, words in ((good[:-64] + bytes(64), "no AVB footer"), (broken, "malformed AVB")):
+            (self.set / "boot.img").write_bytes(data)
+            self.write_manifest()
+            self.refused_flash(words)
 
-    def test_wrong_slot_device_or_format(self):
-        for changes, words in (({"slot": "a"}, "slot"), ({"device": "cheetah"}, "cheetah"), ({"version": 2}, "version 1"),
-                               ({"version": True}, "version 1"), ({"extra": 1}, "expected keys"),
-                               ({"source_revision": "main"}, "source revision"), ({"images": []}, "exactly once")):
+    def test_wrong_set(self):
+        for changes, words in (({"slot": "a"}, "wrong slot"), ({"device": "cheetah"}, "cheetah"), ({"version": 2}, "version 1"),
+                               ({"format": "rime-mobile-rescue"}, "is not rime-mobile-images"), ({"images": []}, "does not write"),
+                               ({"rollback_index": 0}, "the images have")):
             with self.subTest(changes=changes):
                 self.write_manifest(**changes)
                 self.refused_flash(words)
-
-    def test_files(self):
-        manifest = self.write_manifest()
-        text = json.dumps(manifest)
-        (self.set / "manifest.json").write_text(text.replace('"slot": "b"', '"slot": "a", "slot": "b"'))
-        self.refused_flash("appears twice")
         self.write_manifest()
         (self.set / "modem.img").write_bytes(b"x")
-        self.refused_flash("unexpected or missing")
-        (self.set / "modem.img").unlink()
-        (self.set / "boot.img").rename(self.tmp / "boot.img")
-        (self.set / "boot.img").symlink_to(self.tmp / "boot.img")
-        self.refused_flash("does not match")
+        self.refused_flash("not part of it")
+        shutil.rmtree(self.set)
+        self.refused_flash("not a directory")
 
-    def test_swapped_images(self):
-        a, b = self.set / "vendor_boot.img", self.set / "dtbo.img"
-        data = a.read_bytes()
-        a.write_bytes(b.read_bytes())
-        b.write_bytes(data)
-        self.write_manifest()
-        self.refused_flash("is not a vendor_boot image")
+    def lying_checker(self, manifest):
+        """A checker that finds nothing wrong, to test what must hold without it."""
+        return mock.patch.object(images.rime_mobile_images, "check_set", lambda *args, **kwargs: manifest)
 
-    def test_foreign_root_image(self):
-        root = bytearray((self.set / "rootfs.img").read_bytes())
-        root[1024 + 0x78 : 1024 + 0x81] = b"other-roo"
-        (self.set / "rootfs.img").write_bytes(root)
-        self.write_manifest()
-        self.refused_flash("rime-root")
+    def test_allowlist_holds_without_the_checker(self):
+        for name in FORBIDDEN:
+            manifest = self.write_manifest()
+            manifest["images"][0]["partition"] = name
+            with self.subTest(partition=name), self.lying_checker(manifest):
+                self.refused_flash("allowlist")
+        for change in (lambda entries: entries.pop(), lambda entries: entries.append(entries[0])):
+            manifest = self.write_manifest()
+            change(manifest["images"])
+            with self.lying_checker(manifest):
+                self.refused_flash("exactly once")
+
+    def test_rollback_comparison_holds_without_the_checker(self):
+        for name, data in (("boot", (built_set(STOCK_INDEX + 1) / "boot.img").read_bytes()),
+                           ("dtbo", footered(MAGIC["dtbo"], SIZES["dtbo"], 1))):
+            old = (self.set / f"{name}.img").read_bytes()
+            (self.set / f"{name}.img").write_bytes(data)
+            with self.subTest(name=name), self.lying_checker(self.write_manifest()):
+                self.refused_flash("refuse stock Android for good")
+            (self.set / f"{name}.img").write_bytes(old)
+
+
+class ShippedDescriptor(unittest.TestCase):
+    """The other tests give the checker small partitions; these use the phone's own."""
+
+    def test_agrees_with_this_package(self):
+        self.assertEqual(set(images.DESCRIPTOR["writable"]), device.WRITABLE)
+        self.assertEqual((images.DESCRIPTOR["codename"], images.DESCRIPTOR["compatible"], images.DESCRIPTOR["slot"]),
+                         (device.CODENAME, device.COMPATIBLE, "b"))
+        self.assertEqual(images.DESCRIPTOR["avb"]["partition_sizes"].keys(), device.FOOTER_REQUIRED)
+
+    def test_full_size_set(self):
+        stock = dict.fromkeys(device.FOOTER_REQUIRED, STOCK_INDEX)
+        found = images.load_set(built_set(small=False), stock)
+        self.assertEqual(found.keys(), device.WRITABLE)
+        self.assertEqual(found["boot_b"].size, 64 * backup.MIB)
+        with mock.patch.dict(os.environ, {"RIME_MOBILE_DEVICE": str(small_descriptor(STOCK_INDEX))}):
+            with self.assertRaisesRegex(Refused, "not its partition's"):
+                images.load_set(built_set(), stock)
 
 
 class LocalPhone(rescue.Rescue):
@@ -552,10 +611,7 @@ class RescueWrites(PhoneTree, FlashCase):
             if any(f"PARTNAME={n}\n" in uevent.read_text() for n in ("userdata", "boot_b", "boot_a")):
                 (self.root / "dev" / uevent.parent.name).unlink()
                 shutil.rmtree(uevent.parent)
-        # Not a whole number of MiB, and longer than one piece.
-        self.rootfs = (self.set / "rootfs.img").read_bytes() + os.urandom(2 * backup.MIB + 4096)
-        (self.set / "rootfs.img").write_bytes(self.rootfs)
-        self.write_manifest()
+        self.rootfs = (self.set / "rootfs.img").read_bytes()
         self.add("userdata", b"\xee" * (4 * backup.MIB), read_only=0)
         for name, size in SIZES.items():
             self.add(f"{name}_b", b"\xee" * size, read_only=0)
@@ -739,10 +795,28 @@ class BusyboxRescueWrites(Busybox, RescueWrites):
     pass
 
 
+def elf(*libraries):
+    """The least that is a library linked to these, with file offsets that differ from the addresses, as in real ones."""
+    strings = b"\0" + b"".join(name.encode() + b"\0" for name in libraries)
+    entries, at = [(5, 0x10000 + 64 + 2 * 56)], 1  # DT_STRTAB
+    for name in libraries:
+        entries.append((1, at))  # DT_NEEDED
+        at += len(name) + 1
+    dynamic = b"".join(struct.pack("<QQ", *e) for e in (*entries, (0, 0)))
+    start = 64 + 2 * 56
+    header = b"\x7fELF\x02\x01".ljust(32, b"\0") + struct.pack("<QQIHHHHHH", 64, 0, 0, 64, 56, 2, 0, 0, 0)
+    size = start + len(strings) + len(dynamic)
+    load = struct.pack("<IIQQQQQQ", 1, 5, 0, 0x10000, 0, size, size, 0x4000)
+    table = struct.pack("<IIQQQQQQ", 2, 6, start + len(strings), 0, 0, len(dynamic), len(dynamic), 8)
+    return header + load + table + strings + dynamic
+
+
 class Firmware(Case):
     def setUp(self):
         super().setUp()
         self.vendor = self.tmp / "vendor"
+        self.system = self.tmp / "system"
+        self.runtime = self.tmp / "runtime"
         for source in firmware.FIRMWARE:
             name = source.rsplit("/", 1)[-1]
             data = b"plain"
@@ -759,26 +833,59 @@ class Firmware(Case):
         self.info = f"require board=lynx\nrequire version-bootloader={BOOTLOADER}\nrequire version-baseband=g5300q-1\n"
         self.indexes = {"boot": STOCK_INDEX, "init_boot": STOCK_INDEX - 1}
 
-    def put(self, path, data):
-        file = self.vendor / path
+        for path in tpu.VENDOR:
+            self.put(path, elf("libc.so"))
+        self.put(tpu.KERNEL_FIRMWARE, b"tpu firmware")
+        self.put(tpu.UTIL, elf("libboth.so", "libc.so"))
+        self.put(tpu.COMPILER, elf("libdeep.so"))
+        self.put("lib64/libboth.so", elf("libm.so"))
+        self.put("lib64/unused.so", elf())
+        self.put("etc/vintf/manifest/a.xml", b"vendor manifest")
+        for path in tpu.SYSTEM:
+            self.put(path, elf("libboth.so"), self.system)
+        self.put("system/lib64/libboth.so", elf("libboth.so"), self.system)
+        self.put("system/lib64/libdeep.so", elf("libdl.so"), self.system)
+        self.put("system/etc/vintf/b.xml", b"system manifest", self.system)
+        for path in (tpu.LINKER, *(f"lib64/bionic/{name}" for name in tpu.BIONIC)):
+            self.put(path, path.encode(), self.runtime)
+        self.accept()
+
+    def accept(self):
+        """Makes the vendor image's own three files the accepted ones."""
+        files = (tpu.KERNEL_FIRMWARE, tpu.UTIL, tpu.COMPILER)
+        hashes = tuple(hashlib.sha256((self.vendor / f).read_bytes()).hexdigest() for f in files)
+        patcher = mock.patch.object(tpu, "ACCEPTED", {hashes})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def put(self, path, data, root=None):
+        file = (root or self.vendor) / path
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_bytes(data)
 
     def factory(self, kind="ext4", sparse=False, name=None, extra=()):
-        image = self.tmp / "vendor.img"
-        image.unlink(missing_ok=True)
-        if kind == "ext4":
-            command = ["mke2fs", "-q", "-t", "ext4", "-d", str(self.vendor), str(image), "4M"]
-        else:
-            command = ["mkfs.erofs", "--quiet", str(image), str(self.vendor)]
-        subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
-        if sparse:
-            subprocess.run(["img2simg", image, self.tmp / "sparse"], check=True)
-            (self.tmp / "sparse").rename(image)
+        def build(tree, sparse=False):
+            image = self.tmp / f"{tree.name}.img"
+            image.unlink(missing_ok=True)
+            if kind == "ext4":
+                command = ["mke2fs", "-q", "-t", "ext4", "-d", str(tree), str(image), "4M"]
+            else:
+                command = ["mkfs.erofs", "--quiet", str(image), str(tree)]
+            subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
+            if sparse:
+                subprocess.run(["img2simg", image, self.tmp / "sparse"], check=True)
+                (self.tmp / "sparse").rename(image)
+            return image
+
+        apex = self.system / tpu.RUNTIME_APEX
+        apex.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(apex, "w") as archive:
+            archive.write(build(self.runtime), "apex_payload.img")
         inner = io.BytesIO()
         with zipfile.ZipFile(inner, "w", zipfile.ZIP_DEFLATED) as archive:
             archive.writestr("android-info.txt", self.info)
-            archive.write(image, "vendor.img")
+            for tree in (self.vendor, self.system):
+                archive.write(build(tree, sparse), f"{tree.name}.img")
             for boot in device.BOOT_IMAGES:
                 archive.writestr(f"{boot}.img", boot_image(boot, self.indexes.get(boot, 0)))
             for member, data in extra:
@@ -809,12 +916,59 @@ class Firmware(Case):
                 files = {str(p.relative_to(out)): p.read_bytes() for p in out.rglob("*") if p.is_file()}
                 self.assertEqual(files["kernel/aoc.bin"], b"plain")
                 self.assertEqual(files["sensors/registry/sub/b.reg"], b"b")
-                self.assertEqual(len(files), len(firmware.FIRMWARE) + 2 + 2)
+                self.assertEqual({f for f in files if "tpu" in f}, self.tpu_files())
+                self.assertEqual(len(files), len(firmware.FIRMWARE) + 2 + 2 + len(self.tpu_files()))
                 subprocess.run(["sha256sum", "-c", "--quiet", "--strict", "SHA256SUMS"], cwd=out, check=True)
                 files.pop("stock.json")
                 files.pop("SHA256SUMS")
                 results.append(files)
         self.assertTrue(all(r == results[0] for r in results))
+
+    def tpu_files(self):
+        vendor = (*tpu.VENDOR, tpu.KERNEL_FIRMWARE, "lib64/libboth.so", "etc/vintf/manifest/a.xml")
+        system = (*tpu.SYSTEM, "system/lib64/libboth.so", "system/lib64/libdeep.so", "system/etc/vintf/b.xml")
+        runtime = (tpu.LINKER, *(f"lib64/bionic/{name}" for name in tpu.BIONIC))
+        return {
+            "kernel/google/edgetpu-janeiro.fw", *(f"tpu/vendor/{f}" for f in vendor), *(f"tpu/{f}" for f in system),
+            *(f"tpu/apex/com.android.runtime/{f}" for f in runtime),
+        }
+
+    def test_tpu_tree(self):
+        out = self.extract(self.factory())
+        self.assertEqual((out / "kernel/google/edgetpu-janeiro.fw").read_bytes(), b"tpu firmware")
+        # Each side finds its own copy of a library that both have.
+        for path, root in (("tpu/vendor/lib64/libboth.so", self.vendor / "lib64"),
+                           ("tpu/system/lib64/libboth.so", self.system / "system/lib64")):
+            self.assertEqual((out / path).read_bytes(), (root / "libboth.so").read_bytes())
+        for path in ("system/bin/servicemanager", "apex/com.android.runtime/bin/linker64"):
+            self.assertTrue(os.access(out / "tpu" / path, os.X_OK))
+
+    def test_tpu_files_rime_has_not_checked(self):
+        for path in (tpu.KERNEL_FIRMWARE, tpu.UTIL, tpu.COMPILER):
+            with self.subTest(path=path):
+                old = (self.vendor / path).read_bytes()
+                for change in (lambda: self.put(path, old + b"x"), (self.vendor / path).unlink):
+                    change()
+                    out = self.extract(self.factory())
+                    self.assertFalse((out / "tpu").exists())
+                    self.assertFalse((out / "kernel/google").exists())
+                    self.assertTrue((out / "kernel/aoc.bin").exists())
+                self.put(path, old)
+
+    def test_tpu_library_missing(self):
+        for kind in ("ext4", "erofs"):
+            with self.subTest(kind=kind):
+                (self.system / "system/lib64/libdeep.so").unlink()
+                self.refused_extract("needs libdeep.so, which is not in", self.factory(kind))
+                self.put("system/lib64/libdeep.so", b"\x7fELF", self.system)
+                self.refused_extract("not a sound 64-bit", self.factory(kind))
+                self.put("system/lib64/libdeep.so", elf("../../etc/passwd"), self.system)
+                self.refused_extract("unexpected name", self.factory(kind))
+                self.put("system/lib64/libdeep.so", elf(), self.system)
+
+    def test_tpu_runtime_package(self):
+        (self.runtime / "lib64/bionic/libc.so").unlink()
+        self.refused_extract("/apex/com.android.runtime/lib64/bionic/libc.so is not in", self.factory())
 
     def test_stock_record_feeds_the_flasher(self):
         out = self.extract(self.factory())

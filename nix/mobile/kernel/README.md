@@ -10,6 +10,8 @@ arm64 `Image`, the modules and the 7a's device tree. It has not run on a phone y
 | `patches/tpu/`, `tpu.config` | the Tensor G2's TPU driver and its options (`../tpu/README.md`) |
 | `patches/display/` | the 7a's panel driver, its 90 Hz mode and the GPU's node |
 | `rime.config` | Rime's options: reproducible module signing, NixOS's needs, boot drivers built in |
+| `patches/sleep/` | firmware sleep for the Tensor G2 |
+| `gen-gs201-sleep.py` | writes the register tables in `patches/sleep/0003-gs201-sleep.patch` from Google's published sources; `--check` compares |
 | `config.nix` | generates the .config: arm64 defconfig, OmaMobile's fragment, then `series.nix`'s |
 | `config` | the generated .config, committed; the kernel is built from THIS file |
 | `check-config.py` | refuses a requested option that did not take effect |
@@ -42,6 +44,8 @@ needs the built kernel (`nix/ci/checks-not-in-ci.txt`).
 ## What to know about this kernel
 
 - **Suspend defaults to s2idle,** because the phone cannot wake from firmware sleep yet.
+- **Firmware sleep is built in and refused.** `gs201-sleep.deep_tries` counts the tries still allowed (0 by default, -1
+  for no limit), and `mem_sleep` has to be `deep`. It has not been tried on a phone.
 - **The device tree carries symbols, and its bring-up nodes stay off** (Trusty, GSA, AoC, PCIe, torch, TPU,
   display). The boot image builder turns nodes on with overlays.
 - **The GPU is on; the panel's nodes are off.** The display starts on simpledrm, on the framebuffer the bootloader

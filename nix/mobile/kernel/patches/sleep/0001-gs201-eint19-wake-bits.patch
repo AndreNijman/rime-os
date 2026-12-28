@@ -1,0 +1,137 @@
+From d88459c6d45ca427d4c353b58759ce4a1e0b1d40 Mon Sep 17 00:00:00 2001
+From: Jean-Paul Florencio <48249776+FlorencioJP@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 17:10:22 +0000
+Subject: [PATCH 1/3] pinctrl: samsung: account for the missing EINT19 on GS201
+
+The GS201 PMU reserves a fifth position for the four-pin gpa2 bank.
+Using a running GPIO count puts gpa10-0 on bit 42 instead of 43.
+Use explicit bank bases for ALIVE and FAR_ALIVE, independently of
+probe order. Keep the existing assignment for other SoCs. This changes
+only the wake mask bookkeeping, not GIC SPI assignments.
+
+The bank offsets follow Google's pinctrl-gs201.c in
+private/google-modules/soc/gs (last EXYNOS9_PIN_BANK_EINTW argument).
+The correction applies to all GS201 boards using these banks.
+
+Built both pinctrl objects with W=1. pgattic tested s2idle wake on a
+Pixel 7a. Deep sleep remains untested.
+
+Assisted-by: LLM
+Signed-off-by: Jean-Paul Florencio <48249776+FlorencioJP@users.noreply.github.com>
+---
+ .../pinctrl/samsung/pinctrl-exynos-arm64.c    | 21 +++++++++++++++--
+ drivers/pinctrl/samsung/pinctrl-exynos.c      | 23 ++++++++++++-------
+ drivers/pinctrl/samsung/pinctrl-exynos.h      |  2 ++
+ 3 files changed, 36 insertions(+), 10 deletions(-)
+
+diff --git a/drivers/pinctrl/samsung/pinctrl-exynos-arm64.c b/drivers/pinctrl/samsung/pinctrl-exynos-arm64.c
+index bab951eb0..3fee20340 100644
+--- a/drivers/pinctrl/samsung/pinctrl-exynos-arm64.c
++++ b/drivers/pinctrl/samsung/pinctrl-exynos-arm64.c
+@@ -2279,6 +2279,23 @@ static const struct samsung_pin_bank_data gs201_pin_hsi2ufs[] = {
+ 	GS101_PIN_BANK_EINTG(2, 0x0, "gph3", 0x00, 0x00),
+ };
+ 
++/* EINT19 is reserved in the PMU, but absent from the GPIO and GIC banks. */
++static int __init gs201_alive_wkup_init(struct samsung_pinctrl_drv_data *d)
++{
++	static const u8 bases[] __initconst = { 0, 8, 15, 20, 24, 28, 35, 43 };
++
++	static_assert(ARRAY_SIZE(bases) == ARRAY_SIZE(gs201_pin_alive));
++	return exynos_eint_wkup_init_banks(d, bases);
++}
++
++static int __init gs201_far_alive_wkup_init(struct samsung_pinctrl_drv_data *d)
++{
++	static const u8 bases[] __initconst = { 45, 53, 57, 65 };
++
++	static_assert(ARRAY_SIZE(bases) == ARRAY_SIZE(gs101_pin_far_alive));
++	return exynos_eint_wkup_init_banks(d, bases);
++}
++
+ /*
+  * FAR_ALIVE, GSACORE, GSACTRL, PERIC1 and HSI1 have the same bank layout as
+  * on gs101. ALIVE (gpa2 has four pins), PERIC0 (gpp19 has five pins) and
+@@ -2289,7 +2306,7 @@ static const struct samsung_pin_ctrl gs201_pin_ctrl[] __initconst = {
+ 		/* pin banks of gs201 pin-controller (ALIVE) */
+ 		.pin_banks	= gs201_pin_alive,
+ 		.nr_banks	= ARRAY_SIZE(gs201_pin_alive),
+-		.eint_wkup_init = exynos_eint_wkup_init,
++		.eint_wkup_init = gs201_alive_wkup_init,
+ 		.suspend	= gs101_pinctrl_suspend,
+ 		.resume		= gs101_pinctrl_resume,
+ 		.retention_data = &no_retention_data,
+@@ -2297,7 +2314,7 @@ static const struct samsung_pin_ctrl gs201_pin_ctrl[] __initconst = {
+ 		/* pin banks of gs201 pin-controller (FAR_ALIVE) */
+ 		.pin_banks	= gs101_pin_far_alive,
+ 		.nr_banks	= ARRAY_SIZE(gs101_pin_far_alive),
+-		.eint_wkup_init = exynos_eint_wkup_init,
++		.eint_wkup_init = gs201_far_alive_wkup_init,
+ 		.suspend	= gs101_pinctrl_suspend,
+ 		.resume		= gs101_pinctrl_resume,
+ 		.retention_data = &no_retention_data,
+diff --git a/drivers/pinctrl/samsung/pinctrl-exynos.c b/drivers/pinctrl/samsung/pinctrl-exynos.c
+index 959cf0a2e..16de5858f 100644
+--- a/drivers/pinctrl/samsung/pinctrl-exynos.c
++++ b/drivers/pinctrl/samsung/pinctrl-exynos.c
+@@ -783,13 +783,11 @@ static void exynos_irq_demux_eint16_31(struct irq_desc *desc)
+ 	chained_irq_exit(chip, desc);
+ }
+ 
+-static int eint_num;
+-/*
+- * exynos_eint_wkup_init() - setup handling of external wakeup interrupts.
+- * @d: driver data of samsung pinctrl driver.
+- */
+-__init int exynos_eint_wkup_init(struct samsung_pinctrl_drv_data *d)
++/* Optional per-bank PMU wake bits for non-contiguous EINT layouts. */
++int __init exynos_eint_wkup_init_banks(struct samsung_pinctrl_drv_data *d,
++				       const u8 *bases)
+ {
++	static int eint_num;
+ 	struct device *dev = d->dev;
+ 	struct device_node *wkup_np __free(device_node) = NULL;
+ 	struct device_node *np;
+@@ -853,8 +851,12 @@ __init int exynos_eint_wkup_init(struct samsung_pinctrl_drv_data *d)
+ 			return -ENXIO;
+ 		}
+ 
+-		bank->eint_num = eint_num;
+-		eint_num = eint_num + bank->nr_pins;
++		if (bases) {
++			bank->eint_num = bases[i];
++		} else {
++			bank->eint_num = eint_num;
++			eint_num += bank->nr_pins;
++		}
+ 
+ 		if (!fwnode_property_present(bank->fwnode, "interrupts")) {
+ 			bank->eint_type = EINT_TYPE_WKUP_MUX;
+@@ -913,6 +915,11 @@ __init int exynos_eint_wkup_init(struct samsung_pinctrl_drv_data *d)
+ 	return 0;
+ }
+ 
++int __init exynos_eint_wkup_init(struct samsung_pinctrl_drv_data *d)
++{
++	return exynos_eint_wkup_init_banks(d, NULL);
++}
++
+ static void exynos_set_wakeup(struct samsung_pin_bank *bank)
+ {
+ 	struct exynos_irq_chip *irq_chip;
+diff --git a/drivers/pinctrl/samsung/pinctrl-exynos.h b/drivers/pinctrl/samsung/pinctrl-exynos.h
+index c9c38f898..a1c222a75 100644
+--- a/drivers/pinctrl/samsung/pinctrl-exynos.h
++++ b/drivers/pinctrl/samsung/pinctrl-exynos.h
+@@ -269,6 +269,8 @@ struct exynos_muxed_weint_data {
+ };
+ 
+ int exynos_eint_gpio_init(struct samsung_pinctrl_drv_data *d);
++int exynos_eint_wkup_init_banks(struct samsung_pinctrl_drv_data *d,
++				const u8 *bases);
+ int exynos_eint_wkup_init(struct samsung_pinctrl_drv_data *d);
+ void exynosautov920_pinctrl_resume(struct samsung_pin_bank *bank);
+ void exynosautov920_pinctrl_suspend(struct samsung_pin_bank *bank);
+-- 
+2.43.0
+

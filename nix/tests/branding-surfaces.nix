@@ -206,18 +206,36 @@ in
           print("screenshot:", name + ".png")
 
       # The pixels, not only the journal: in the lockup's box of screenshot `name` (1280x800), the mark is `want` (at
-      # least 150 px within 20 of it; it covers about 2,400 px in the greeter and 4,400 on the splash, where the boot
-      # wave dims at most one plate, leaving the other, about 2,200 px) and the off-white wordmark is there (at least
-      # 500 near-white px).
+      # least 150 px within 20 of it; it covers about 2,400 px in the greeter and 4,400 on the splash) and the off-white
+      # wordmark is there (at least 500 near-white px).
       GREETER_LOGO = (520, 372, 760, 440)  # the 227 x 56 lockup, above the username field (whose ring is the accent)
       SPLASH_LOGO = (476, 322, 804, 414)   # the 310 x 77 lockup at 46 % of the screen's height
 
-      def mark(m, name, box, want):
-          img = Image.open(os.path.join(m.out_dir, name + ".png")).convert("RGB").crop(box)
+      # A screenshot of the splash with a plate at full colour. Its wave (rime-os.script) dims the plates in turn, and
+      # for about 9 % of each 2.4 s cycle both are dimmed past mark()'s 20, 0.2 s at a time. So a shot that has no
+      # pixel of the colour is taken again half a second later, outside that stretch; a wrong colour fails twice.
+      def splash_shot(m, name, want):
+          shot(m, name)
+          if accent_px(m, name, SPLASH_LOGO, want) == 0:
+              print(f"{name}: no {want} in this frame of the wave; one more")
+              m.sleep(0.5)
+              shot(m, name)
+
+      def pixels(m, name, box):
+          raw_img = Image.open(os.path.join(m.out_dir, name + ".png")).convert("RGB").crop(box)
+          raw = raw_img.tobytes()  # RGB, three bytes a pixel
+          return raw_img, [tuple(raw[i:i + 3]) for i in range(0, len(raw), 3)]
+
+      def near(px, want):
           w = tuple(int(want[i:i + 2], 16) for i in (1, 3, 5))
-          raw = img.tobytes()  # RGB, three bytes a pixel
-          px = [tuple(raw[i:i + 3]) for i in range(0, len(raw), 3)]
-          accent = sum(1 for p in px if sum((a - b) ** 2 for a, b in zip(p, w)) <= 400)
+          return sum(1 for p in px if sum((a - b) ** 2 for a, b in zip(p, w)) <= 400)
+
+      def accent_px(m, name, box, want):
+          return near(pixels(m, name, box)[1], want)
+
+      def mark(m, name, box, want):
+          img, px = pixels(m, name, box)
+          accent = near(px, want)
           white = sum(1 for p in px if min(p) >= 235)
           print(f"{name}: {accent} px of the mark in {want}, {white} px of the wordmark")
           assert accent >= 150, f"{name}: the mark is not {want} ({accent} px)"
@@ -279,7 +297,7 @@ in
           assert "plymouthd.conf:Theme=rime-os\n" in j + "\n", "the initrd did not start rime-os"
           splash.succeed("grep -qx 'Theme=rime-os' /etc/plymouth/plymouthd.conf")
           splash.sleep(3)
-          shot(splash, "plymouth-default")
+          splash_shot(splash, "plymouth-default", "#91C2DC")
           mark(splash, "plymouth-default", SPLASH_LOGO, "#91C2DC")  # Rime Blue
 
       with subtest("the passphrase prompt, with three bullets"):
@@ -309,7 +327,7 @@ in
           assert "plymouthd.conf:Theme=rime-os-accent-00" in out, "the initrd did not start the owner's accent"
           splash.succeed("plymouth --ping")
           splash.sleep(3)
-          shot(splash, "plymouth-accent")
+          splash_shot(splash, "plymouth-accent", "#DC9191")
           mark(splash, "plymouth-accent", SPLASH_LOGO, "#DC9191")  # accents.json slot 00
 
       # ── the greeter ───────────────────────────────────────────────────────────────────────────────

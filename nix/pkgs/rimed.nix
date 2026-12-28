@@ -303,6 +303,7 @@ let
       "removing_a_computer_tells_it_and_it_removes_this_one_and_forget_on_both_pairs_them_again"
       "revoking_a_device_also_stops_it_being_woken"
       "revoking_a_device_ends_the_connection_it_is_already_holding"
+      "six_digits_make_the_phone_one_of_the_computers"
       "something_sent_waits_for_its_phone_and_is_taken_whole_over_the_link"
       "submit_turns_text_into_a_line_the_program_acts_on"
       "text_reaches_a_live_session_and_a_terminator_makes_it_a_line"
