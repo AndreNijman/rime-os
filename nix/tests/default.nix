@@ -5,6 +5,8 @@
   vm-boot = import ./vm-boot.nix { inherit pkgs self; };
   rimed = import ./rimed.nix { inherit pkgs self; };
   libexec = import ./libexec.nix { inherit pkgs self; };
+  # No VM: the package's own checkPhase is the suite (every refusal of the Pixel 7a flasher, backup and extractor).
+  mobile-provision = self.packages.x86_64-linux.rime-mobile-provision;
   desktop = import ./desktop.nix { inherit pkgs self; };
   desktop-plymouth-stuck = import ./desktop-plymouth-stuck.nix { inherit pkgs self; };
   fast-login = import ./fast-login.nix { inherit pkgs self; };
