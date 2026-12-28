@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use rimed_core::profile::{epp_rank, Profile, ProfileSet};
 use rimed_core::syswriter::{Outcome, RealWriter, SysWriter};
-use rimed_core::tier::{Action, MinFreq, Tier};
+use rimed_core::tier::{Action, CpuFloor, MinFreq, Tier};
 
 fn builtin(id: &str) -> Profile {
     ProfileSet::builtin()
@@ -316,4 +316,63 @@ fn dry_run_writes_neither_knob() {
         s.get("devices/system/cpu/cpufreq/policy0/scaling_min_freq"),
         "400000"
     );
+}
+
+// ── the phone: no EPP, so the boost raises the lowest clock ──────────────────
+
+const PHONE_FLOOR: CpuFloor = CpuFloor { big: 80, little: 0 };
+
+fn phone(extra: &str, tier_extra: &str) -> anyhow::Result<Profile> {
+    let mut toml = String::from("id = \"p\"\nkind = \"device\"\n[defaults]\nac = \"balanced\"\nbattery = \"balanced\"\n");
+    for t in ["performance", "balanced", "power-saver"] {
+        let g = if t == "performance" { "performance" } else { "schedutil" };
+        toml += &format!("[tiers.{t}]\ngovernor = \"{g}\"\n{tier_extra}\n");
+    }
+    Profile::from_toml(&(toml + "[ui_boost]\ntiers = [\"balanced\", \"performance\"]\n" + extra))
+}
+
+#[test]
+fn without_epp_the_boost_raises_the_clock_and_the_tier_puts_it_back() {
+    let floor = "cpu_floor = { big = 80, little = 0 }";
+    let p = phone(floor, "cpu_min_freq = \"cpuinfo_min\"").unwrap();
+    let plan = p.ui_boost_plan(Tier::Balanced).unwrap();
+    assert_eq!(plan.boost, vec![Action::CpuFloor(PHONE_FLOOR)]);
+    assert_eq!(plan.restore, vec![Action::CpuMinFreq(MinFreq::CpuinfoMin)]);
+    assert!(p.plan_tier(Tier::Balanced).contains(&plan.restore[0]));
+    assert_eq!(p.ui_boost_plan(Tier::PowerSaver), None, "not listed");
+    assert_eq!(p.ui_boost_plan(Tier::Performance), None, "already at the top");
+    // No floor and no EPP: nothing to raise.
+    let none = phone("", "cpu_min_freq = \"cpuinfo_min\"").unwrap();
+    assert_eq!(none.ui_boost_plan(Tier::Balanced), None);
+}
+
+#[test]
+fn a_raised_clock_that_nothing_would_lower_is_refused_at_load() {
+    let floor = "cpu_floor = { big = 80, little = 0 }";
+    assert!(phone(floor, "").unwrap_err().to_string().contains("cpu_min_freq"));
+    let over = phone("cpu_floor = { big = 101, little = 0 }", "cpu_min_freq = \"cpuinfo_min\"");
+    assert!(over.unwrap_err().to_string().contains("percent"));
+}
+
+#[test]
+fn the_clock_is_raised_on_the_big_cores_only_and_comes_back() {
+    let s = Sys::new("phone");
+    // A Pixel 7a: four little cores, two middle ones, two big ones.
+    for (policy, capacity, low, high) in [(0, 200, 300000, 1803000), (4, 822, 400000, 2348000), (6, 1024, 500000, 2850000)] {
+        s.policy(policy, &[
+            ("related_cpus", &format!("{policy} {}\n", policy + 1)),
+            ("cpuinfo_min_freq", &format!("{low}\n")),
+            ("cpuinfo_max_freq", &format!("{high}\n")),
+            ("scaling_min_freq", &format!("{low}\n")),
+        ]);
+        s.put(&format!("devices/system/cpu/cpu{policy}/cpu_capacity"), &format!("{capacity}\n"));
+    }
+    let floors = || [0, 4, 6].map(|p| s.get(&format!("devices/system/cpu/cpufreq/policy{p}/scaling_min_freq")));
+    let w = s.writer();
+    assert_eq!(w.apply(&Action::CpuFloor(PHONE_FLOOR)).unwrap(), Outcome::Landed);
+    assert_eq!(floors(), ["300000", "1878400", "2280000"]);
+    w.apply(&Action::CpuFloor(CpuFloor { big: 5, little: 100 })).unwrap();
+    assert_eq!(floors(), ["1803000", "400000", "500000"], "never below a core's own lowest");
+    w.apply(&Action::CpuMinFreq(MinFreq::CpuinfoMin)).unwrap();
+    assert_eq!(floors(), ["300000", "400000", "500000"]);
 }
