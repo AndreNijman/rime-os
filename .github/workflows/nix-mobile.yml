@@ -97,23 +97,26 @@ jobs:
         env:
           CHECK: ${{ matrix.check }}
         run: nix build "path:.#checks.aarch64-linux.$CHECK" -L --no-link
-      # The phone's Mesa is in no binary cache and takes too long to compile under emulation. Kept so that an image or an
-      # update put together on a PC can use this one. Fetch the paths in mesa.references first (nix-store -r), then:
-      # zstd -dc mesa.nar.zst | sudo nix-store --import
-      - name: Keep the phone's Mesa
-        if: matrix.check == 'mobile-graphics' && github.event_name != 'pull_request'
+      # Mesa and rimed take more than an hour to compile under emulation. What this run compiled for the phone's system is
+      # kept, so that an image or an update put together on a PC can use it. Fetch the paths in system.references first
+      # (nix-store -r), then: zstd -dc system.nar.zst | sudo nix-store --import
+      - name: Keep what was compiled for the phone's system
+        if: matrix.check == 'mobile-closure' && github.event_name != 'pull_request'
         run: |
-          mesa=$(nix build --no-link --print-out-paths \
-            path:.#nixosConfigurations.rime-mobile.config.hardware.graphics.package | head -n 1)
-          nix-store --export "$mesa" | zstd -T0 -10 > mesa.nar.zst
-          nix-store -q --references "$mesa" > mesa.references
+          system=$(nix build --no-link --print-out-paths \
+            path:.#nixosConfigurations.rime-mobile.config.system.build.toplevel)
+          nix path-info -r --sigs "$system" > closure
+          awk '!/[[:space:]]cache\.nixos\.org-1:/ { print $1 }' closure > compiled
+          awk '/[[:space:]]cache\.nixos\.org-1:/ { print $1 }' closure > system.references
+          test -s compiled
+          xargs nix-store --export < compiled | zstd -T0 -10 > system.nar.zst
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: matrix.check == 'mobile-graphics' && github.event_name != 'pull_request'
+        if: matrix.check == 'mobile-closure' && github.event_name != 'pull_request'
         with:
-          name: rime-mobile-mesa
+          name: rime-mobile-system
           path: |
-            mesa.nar.zst
-            mesa.references
+            system.nar.zst
+            system.references
           compression-level: 0
           if-no-files-found: error
           retention-days: 14
