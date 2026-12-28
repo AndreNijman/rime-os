@@ -18,7 +18,7 @@ let
 in
 pkgs.runCommand "rime-mobile-web-apps"
   {
-    nativeBuildInputs = [ (pkgs.python3.withPackages (p: [ p.playwright ])) pkgs.jq pkgs.desktop-file-utils pkgs.libxml2 ];
+    nativeBuildInputs = [ (pkgs.python3.withPackages (p: [ p.playwright ])) pkgs.jq pkgs.desktop-file-utils pkgs.libxml2 pkgs.imagemagick ];
     policy = builtins.toJSON phone.config.programs.chromium.extraOpts;
     apps = builtins.toJSON apps;
     # The phone's own Chromium, not the one this check builds: with the module, and only one of them.
@@ -52,7 +52,14 @@ pkgs.runCommand "rime-mobile-web-apps"
       grep -Fx "Exec=rime-web-app $id" "$entry" > /dev/null
       # The drawer's search reads these; an app without them is found by its name only.
       grep -E '^Keywords=.+' "$entry" > /dev/null || { echo "FAIL: $id has no keywords"; exit 1; }
-      xmllint --noout ${package}/share/icons/hicolor/scalable/apps/rime-web-$id.svg
+      # One icon each, and none that is empty or dark, which would vanish on the shell's dark tile.
+      icons=(${package}/share/icons/hicolor/*/apps/rime-web-$id.*)
+      [ ''${#icons[@]} = 1 ] || { echo "FAIL: $id has ''${#icons[@]} icons"; exit 1; }
+      case "''${icons[0]}" in
+        *.svg) xmllint --noout "''${icons[0]}" ;;
+        *) light=$(magick "''${icons[0]}" -background '#272727' -flatten -format '%[fx:max(maxima.r,max(maxima.g,maxima.b))>0.5]' info:)
+          [ "$light" = 1 ] || { echo "FAIL: $id's icon cannot be seen on a dark tile"; exit 1; } ;;
+      esac
       $run "$id" > log
       grep -Fx -- "--app=$url" log > /dev/null
       # One profile, so one browser and one sign-in for all of them.
