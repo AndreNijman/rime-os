@@ -22,10 +22,10 @@ cpu_min_freq = "cpuinfo_min"
 governor = "schedutil"
 cpu_min_freq = "cpuinfo_min"
 
-# schedutil raises the clock only as fast as the load shows. On the phone, full speed from the start opened Computers in
-# 0.89 s instead of 1.21 and Calendar in 0.78 s instead of 1.20. Off until its energy has been measured on the phone;
-# `cpu_floor` is a first guess for the same reason.
+# schedutil raises the clock only as fast as the load shows. Measured on the phone over an app's first 4 s, with the clocks
+# up for 1.2 s: Computers opens in 0.87 s instead of 1.05 and Calendar in 0.85 s instead of 1.18, for 1.2 % and 0.1 % more
+# energy. Without the little cores half of that is lost; 100 % costs 3 % for another 0.06 s. Not in power-saver.
 [ui_boost]
-enabled = false
+enabled = true
 tiers = ["balanced"]
-cpu_floor = { big = 80, little = 0 }
+cpu_floor = { big = 80, little = 80 }
