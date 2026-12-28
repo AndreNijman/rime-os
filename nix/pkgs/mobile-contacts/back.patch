@@ -1,0 +1,51 @@
+--- a/src/contacts-main-window.vala
++++ b/src/contacts-main-window.vala
+@@ -99,9 +99,6 @@
+     this.selection_model.marked.selection_changed.connect (on_marked_contacts_changed);
+     this.selection_model.marked.unselect_all (); // Call here to sync actions
+ 
+-    // Search
+-    this.filter_entry.set_key_capture_widget (this);
+-
+     // State
+     this.notify["state"].connect (on_ui_state_changed);
+ 
+@@ -109,6 +106,7 @@
+     create_list_pane ();
+     create_contact_pane ();
+     restore_window_state ();
++    update_escape ();
+ 
+     // Make sure we notify in the UI when this is an unstable development build
+     if (Config.PROFILE == "development")
+@@ -152,6 +150,13 @@
+     this.contact_pane.hexpand = true;
+     this.contact_pane.contacts_linked.connect (contact_pane_contacts_linked_cb);
+     this.contact_pane_toolbar.set_content (this.contact_pane);
++
++    // The window's own Escape shortcut comes after the navigation view, which
++    // takes the key even where it may not go back.
++    var shortcuts = new Gtk.ShortcutController ();
++    shortcuts.add_shortcut (new Gtk.Shortcut (new Gtk.KeyvalTrigger (Gdk.Key.Escape, 0),
++                                              new Gtk.NamedAction ("win.cancel")));
++    this.contact_pane_page.add_controller (shortcuts);
+   }
+ 
+   /**
+@@ -232,6 +237,16 @@
+         = !this.state.editing ();
+ 
+     this.actions_bar.reveal_child = (this.state == UiState.SELECTING);
++
++    update_escape ();
++  }
++
++  // Escape has three takers: the search, the navigation view (back a page) and
++  // the cancel action. Leave it to the one the current state is about.
++  private void update_escape () {
++    this.filter_entry.set_key_capture_widget (this.state == UiState.NORMAL ? this : null);
++    unowned var action = (SimpleAction) lookup_action ("cancel");
++    action.set_enabled (this.state.editing () || this.state == UiState.SELECTING);
+   }
+ 
+   private void edit_contact (GLib.SimpleAction action, GLib.Variant? parameter)

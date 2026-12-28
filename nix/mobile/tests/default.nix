@@ -6,10 +6,12 @@ let
   kernel = import ../kernel { inherit pkgs; };
 in
 {
-  mobile-image-boot = import ./boot-image.nix { inherit pkgs self images kernel; };
+  mobile-apps = import ./apps.nix { inherit pkgs self; };
   mobile-boot = import ./boot.nix { inherit pkgs self; };
   mobile-bt-address = import ./bt-address.nix { inherit pkgs; system = self.nixosConfigurations.rime-mobile.config; };
   mobile-closure = import ./closure.nix { inherit pkgs self; };
+  mobile-earbuds = import ../../tests/earbuds.nix { inherit pkgs; system = self.nixosConfigurations.rime-mobile.config; };
+  mobile-image-boot = import ./boot-image.nix { inherit pkgs self images kernel; };
   mobile-charging = import ./charging.nix { inherit pkgs self; };
   mobile-web-apps = import ./web-apps.nix { inherit pkgs self; };
   mobile-android = import ./android.nix { inherit pkgs self; };
@@ -18,4 +20,5 @@ in
   mobile-power-rescue = import ./power-rescue.nix { inherit pkgs; };
   mobile-power-sleep = import ./power-sleep.nix { inherit pkgs; };
   mobile-power-tool = import ./power-tool.nix { inherit pkgs; };
+  mobile-whatsapp = import ./whatsapp.nix { inherit pkgs self; };
 }

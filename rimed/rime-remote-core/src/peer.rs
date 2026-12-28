@@ -179,6 +179,8 @@ pub struct Listed {
     pub files: bool,
     #[serde(default)]
     pub handoff: bool,
+    #[serde(default)]
+    pub earbuds: bool,
     /// What THIS computer lets that one do with its agent sessions (M4):
     /// `off`, `view` or `control`, as it counts right now (off for a computer
     /// that is removed, or introduced and not allowed yet).
@@ -208,6 +210,7 @@ impl Listed {
             clipboard_receive: computer.takes_clipboard(),
             files: computer.takes_files(),
             handoff: computer.takes_handoff(),
+            earbuds: computer.takes_earbuds(),
             agents: crate::device::AgentGrant::word_of(computer.agents_grant()).to_string(),
             can_agents: off(),
             can_agents_ms: None,

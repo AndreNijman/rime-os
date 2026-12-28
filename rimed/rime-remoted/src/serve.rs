@@ -2325,7 +2325,8 @@ pub(crate) mod tests {
                 "peer_presence",
                 "peer_offer",
                 "peer_clipboard",
-                "peer_handoff"
+                "peer_handoff",
+                "peer_earbuds"
             ]
         );
         // And the agent verbs, which answer only as far as a grant goes.
@@ -2381,7 +2382,7 @@ pub(crate) mod tests {
         let mut names: Vec<&str> = every_reserved_verb();
         names.extend(crate::companion::ALLOWED_CHANNELS);
         names.extend([crate::phone::CHANNEL, crate::phone::TAKE, crate::photos::UPLOAD, "attach", "receive", "save_file"]);
-        names.extend([crate::files::FILE_VERB, "peer_file2", "PEER_FILE", "peer_clipboard", "peer_handoff"]);
+        names.extend([crate::files::FILE_VERB, "peer_file2", "PEER_FILE", "peer_clipboard", "peer_handoff", "peer_earbuds"]);
         names.extend([crate::agents::ATTACH_VERB, "peer_agent_attach2", "peer_agents", "peer_agent_peek"]);
         let mut requests: Vec<Vec<u8>> =
             names.iter().map(|n| format!(r#"{{"cmd":"{n}","id":1,"cols":80,"rows":24}}"#).into_bytes()).collect();

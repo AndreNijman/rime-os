@@ -117,3 +117,15 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 14
+      # Built even when the check refuses an app: the pictures show why.
+      - name: Collect the apps' pictures
+        if: ${{ !cancelled() && matrix.check == 'mobile-apps' }}
+        run: |
+          nix build "path:.#checks.aarch64-linux.mobile-apps.shots" -L -o shots
+          mkdir pictures && cp shots/*.png shots/report.* pictures/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() && matrix.check == 'mobile-apps' }}
+        with:
+          name: mobile-apps
+          path: pictures/
+          if-no-files-found: error

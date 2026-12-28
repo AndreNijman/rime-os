@@ -1,0 +1,8 @@
+rime-buds is derived from xmctl (https://github.com/Sylonin/xmctl, commit
+c2119e9ce84f5de83bd4ce7fe3b265817216b809), MIT, Copyright (c) 2026 Syl. LICENSE is xmctl's.
+
+The settings xmctl does not have follow libmdr, part of SonyHeadphonesClient (https://github.com/mos9527/SonyHeadphonesClient,
+commit 04fedecb36ba26f57b0523962da947a1fa80ceb4), MIT: opcodes, inquiry types and record layouts.
+
+Facts only, no code, from recordings of real WF-1000XM6 units: austin-karren/xmbuds (knowledge/), remon-nomer66/perch
+issue 31 and Omega-Destroyer/PairFree issue 33.
