@@ -83,6 +83,7 @@ release, nor a PC a phone's.
 | `mobile-power-rescue` | The script for the first firmware sleeps refuses what it should, and always leaves a way back |
 | `mobile-power-sleep` | With the screen off, logind puts the phone to sleep and back to sleep after each wake. A call holds it awake |
 | `mobile-power-tool` | `rime-power` gets its figures right and never sleeps without an alarm |
+| `mobile-start-guards` | the Pixel 7a's Trusty and Wi-Fi starts keep their order, and a start that hung stays off the next time |
 | `mobile-whatsapp` | The WhatsApp app's launcher, browser policy and phone layout ([whatsapp.md](whatsapp.md)) |
 | `rimed-cargo-test` | `rimed`'s own tests, compiled for and run on ARM |
 

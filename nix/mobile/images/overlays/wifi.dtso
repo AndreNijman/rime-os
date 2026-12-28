@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: MIT
+// Wi-Fi: the WCN6855 on PCIe, and the AoC with what starts it, because the chip only boots once the AoC's firmware
+// runs. Only for an image that has the start service and keeps the AoC's modules from loading by themselves.
+/dts-v1/;
+/plugin/;
+
+&{/trusty} {
+	status = "okay";
+};
+
+&{/soc@0/gsa@17c90000} {
+	status = "okay";
+};
+
+&{/soc@0/sysmmu@1a090000} {
+	status = "okay";
+};
+
+&{/soc@0/mailbox@18300000} {
+	status = "okay";
+};
+
+&{/soc@0/mailbox@18320000} {
+	status = "okay";
+};
+
+&{/soc@0/mailbox@18340000} {
+	status = "okay";
+};
+
+&{/soc@0/aoc@181d0000} {
+	status = "okay";
+};
+
+&{/soc@0/phy@14550000} {
+	status = "okay";
+};
+
+&{/soc@0/pcie@14520000} {
+	status = "okay";
+};
