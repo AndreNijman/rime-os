@@ -11,12 +11,17 @@
 {
   imports = [
     ./android
+    ./apps.nix
     ./bluetooth
     ./graphics
+    ./login.nix
+    ./look.nix
+    ./maps.nix
     ./power
     ./roblox
     ./session.nix
     ./web-apps
+    ./whatsapp
   ];
 
   nixpkgs.hostPlatform = "aarch64-linux";
@@ -33,6 +38,7 @@
     android.enable = true;
     roblox.enable = true;
     webApps.enable = true;
+    whatsapp.enable = true;
   };
 
   # Services whose own Linux app exists for ARM. The rest are web apps (docs/nixos/web-apps.md).

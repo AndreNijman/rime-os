@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Rime phone layout for WhatsApp Web",
+  "version": "1.0",
+  "description": "Shows one pane at a time on a narrow screen, with a back button. Reads no messages.",
+  "permissions": ["background"],
+  "content_scripts": [
+    {
+      "matches": ["https://web.whatsapp.com/*"],
+      "css": ["phone.css"],
+      "js": ["back.js"],
+      "run_at": "document_start"
+    }
+  ]
+}
