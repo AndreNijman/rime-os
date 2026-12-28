@@ -41,6 +41,7 @@ release, nor a PC a phone's.
 | `mobile-boot` | The system boots on an emulated Cortex-A76 (ARMv8.2, as the Tensor G2's cores are). `rimed` answers root and a user, the helper daemons, NetworkManager, sshd (keys only) and the firewall run, the phone's shell comes up locked and PAM takes the right PIN only, and no unit failed |
 | `mobile-closure` | No PC-only package is in the closure. `init` is the stage 2 script. Seven altered lists must each be refused |
 | `mobile-clock` | [Rime Clock](clock.md): alarms and timers ring with no app open, wake the machine, and survive a new time zone and a restart |
+| `mobile-calendar` | [Rime Calendar](calendar.md): a reminder comes with no app open, wakes the machine, survives a restart, and a press brings the app up |
 | `mobile-watch` | The phone's half of [Rime Watch](watch.md) pairs with, talks to, loses and finds a stand-in watch over two simulated radios and the real BlueZ and kernel |
 | `mobile-web-apps` | The web apps' launcher, menu entries and browser policy, and Chromium's Widevine module ([web-apps.md](web-apps.md)) |
 | `mobile-android` | Android is not started at boot, the firewall opens for it only while it runs, and Rime's changes to Waydroid work ([android-apps.md](android-apps.md)) |

@@ -27,7 +27,7 @@ class Desktop(dbus.service.Object):
     def Notify(self, app, replaces, icon, title, body, actions, hints, expire):
         if not replaces:
             self.last += 1
-        write(what="notify", id=int(replaces or self.last), title=title, actions=list(actions), urgency=int(hints["urgency"]))
+        write(what="notify", id=int(replaces or self.last), title=title, actions=list(actions), urgency=int(hints.get("urgency", 1)))
         return dbus.UInt32(replaces or self.last)
 
     @dbus.service.method(NOTES, in_signature="u")

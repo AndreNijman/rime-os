@@ -11,6 +11,7 @@
 {
   imports = [
     ./android
+    ./calendar
     ./clock
     ./graphics
     ./power
@@ -32,6 +33,7 @@
     security.enable = true;
     # A TPM2 unlock needs a TPM.
     luksTpm.enable = false;
+    calendar.enable = true;
     clock.enable = true;
     watch.enable = true;
     android.enable = true;

@@ -211,7 +211,10 @@ class Calendars:
 
     def find(self, id_):
         """(client, the component of that one time, its start, its end)"""
-        source, uid, rid, start = events.json.loads(id_)
+        try:
+            source, uid, rid, start = events.json.loads(id_)
+        except (ValueError, TypeError):
+            raise Wrong("That event isn't there any more") from None
         found = []
 
         def one(component, a, b, *_):

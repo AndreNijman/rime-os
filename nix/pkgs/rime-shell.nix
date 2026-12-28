@@ -14,6 +14,7 @@
 #   $out/bin/rime-{clock,health}-app              Clock and Health, on the phone and as windows on a desktop, with their
 #                                                 .desktop files and icons (org.rimeos.Clock, org.rimeos.Health)
 #   $out/bin/rime-computers                       with phoneApps: Rime Computers (app-computers.qml), its .desktop and icon
+#   $out/bin/rime-calendar-app                    with phoneApps: Rime Calendar, the same way
 #   $out/share/applications/org.rimeos.Settings.desktop, share/icons/hicolor/scalable/apps/org.rimeos.Settings.svg
 #   $out/share/polkit-1/actions/org.rimeos.rime.system.policy   pkexec rime install|remove <desktop> from the app
 #
@@ -309,6 +310,17 @@ stdenv.mkDerivation (finalAttrs: {
         --prefix QML2_IMPORT_PATH : $out/${qmlPrefix} \
         --prefix QT_PLUGIN_PATH : ${qtPluginPath} \
         --prefix PATH : ${lib.makeBinPath runtimeDeps}
+
+      # Its service starts it too (nix/mobile/calendar), whose own PATH is short: the launcher says where it is.
+      install -Dm0644 -t $out/share/applications dots-extra/calendar-app/*.desktop
+      install -Dm0644 -t $out/share/icons/hicolor/scalable/apps dots-extra/calendar-app/*.svg
+      sed -i 's|^Exec=rime-calendar|Exec=${systemPrefix}/bin/rime-calendar|' $out/share/applications/org.rimeos.Calendar*.desktop
+      chmod 0755 $out/share/rime-shell/bin/rime-calendar-app
+      makeWrapper $out/share/rime-shell/bin/rime-calendar-app $out/bin/rime-calendar-app \
+        --prefix QML_IMPORT_PATH : $out/${qmlPrefix} \
+        --prefix QML2_IMPORT_PATH : $out/${qmlPrefix} \
+        --prefix QT_PLUGIN_PATH : ${qtPluginPath} \
+        --prefix PATH : ${lib.makeBinPath runtimeDeps}
     ''}
 
     makeWrapper ${lib.getExe quickshell} $out/bin/rime-shell \
@@ -399,6 +411,14 @@ stdenv.mkDerivation (finalAttrs: {
       desktop-file-validate $out/share/applications/org.rimeos.Computers.desktop
       grep -x 'Exec=rime-computers' $out/share/applications/org.rimeos.Computers.desktop
       test -x $out/bin/rime-computers
+
+      test -s $out/share/rime-shell/app-calendar.qml
+      grep -F 'QS_APP_ID=org.rimeos.Calendar ' $out/share/rime-shell/bin/rime-calendar-app
+      desktop-file-validate $out/share/applications/org.rimeos.Calendar.desktop $out/share/applications/org.rimeos.CalendarOpen.desktop
+      grep -x 'Exec=${systemPrefix}/bin/rime-calendar-app' $out/share/applications/org.rimeos.Calendar.desktop
+      grep -x 'Exec=${systemPrefix}/bin/rime-calendar open %u' $out/share/applications/org.rimeos.CalendarOpen.desktop
+      grep -F 'x-scheme-handler/com.googleusercontent.apps.' $out/share/applications/org.rimeos.CalendarOpen.desktop
+      test -x $out/bin/rime-calendar-app
     ''}
 
     probe=$(mktemp -d)
