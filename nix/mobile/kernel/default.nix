@@ -12,24 +12,29 @@ let
   pin = import ./pin.nix { inherit (pkgs) fetchFromGitHub fetchurl; };
   toolchain = import ./toolchain.nix { inherit (pkgs) llvmPackages buildPackages; };
   configHas = line: lib.elem line (lib.splitString "\n" (builtins.readFile ./config));
+  kernel = pkgs.linuxManualConfig {
+    pname = "linux-rime-mobile";
+    inherit (pin) version modDirVersion src;
+    inherit (toolchain) stdenv extraMakeFlags;
+    kernelPatches = (import ./series.nix).patches;
+
+    # A path, so NixOS reads it at evaluation time without import-from-derivation.
+    configfile = ./config;
+
+    features = {
+      efiBootStub = configHas "CONFIG_EFI_STUB=y";
+      netfilterRPFilter = configHas "CONFIG_IP6_NF_MATCH_RPFILTER=m";
+    };
+
+    extraMeta = {
+      branch = lib.versions.majorMinor pin.version;
+      description = "Rime Mobile's kernel for the Pixel 7a (OmaMobile ${builtins.substring 0 12 pin.rev})";
+      platforms = [ "aarch64-linux" ];
+    };
+  };
 in
-pkgs.linuxManualConfig {
-  pname = "linux-rime-mobile";
-  inherit (pin) version modDirVersion src;
-  inherit (toolchain) stdenv extraMakeFlags;
-  kernelPatches = (import ./series.nix).patches;
-
-  # A path, so NixOS reads it at evaluation time without import-from-derivation.
-  configfile = ./config;
-
-  features = {
-    efiBootStub = configHas "CONFIG_EFI_STUB=y";
-    netfilterRPFilter = configHas "CONFIG_IP6_NF_MATCH_RPFILTER=m";
-  };
-
-  extraMeta = {
-    branch = lib.versions.majorMinor pin.version;
-    description = "Rime Mobile's kernel for the Pixel 7a (OmaMobile ${builtins.substring 0 12 pin.rev})";
-    platforms = [ "aarch64-linux" ];
-  };
-}
+# modules_install strips each module and then signs it. nixpkgs strips the output again afterwards, which cuts the
+# signature off, because it sits past the end of the ELF file.
+kernel.overrideAttrs (old: {
+  stripExclude = old.stripExclude ++ [ "*.ko" ];
+})
