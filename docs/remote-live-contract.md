@@ -1538,7 +1538,8 @@ removed computer is refused as a computer.
 {"cmd":"computer_clipboard","computer":"<id or name>","send":true,"receive":false}
 {"cmd":"computer_files","computer":"<id or name>","on":false}
 {"cmd":"computer_handoff_switch","computer":"<id or name>","on":false}
-→ {"reply":"computer_shared","id","name","clipboard_send","clipboard_receive","files","handoff"}
+{"cmd":"computer_health","computer":"<id or name>","on":true}
+→ {"reply":"computer_shared","id","name","clipboard_send","clipboard_receive","files","handoff","health"}
 {"cmd":"computer_send","computer":"<id or name>","name":"notes.txt","via":"lan"|"relay"}  + one fd (SCM_RIGHTS)
 → {"reply":"computer_sent","id","name","file":"notes (2).txt","bytes":1234}
 {"cmd":"computer_handoff","computer":"<id or name>","url":"https://…","title":"…"}   title optional
@@ -1572,13 +1573,13 @@ removed computer is refused as a computer.
   are memory only and absent for a removed computer.
 - `computer_ping` runs the exchange below after `peer_hello`; a failed
   exchange is logged, not the ping's error.
-- `computer_clipboard`, `computer_files`, `computer_handoff_switch`,
+- `computer_clipboard`, `computer_files`, `computer_handoff_switch`, `computer_health`,
   `computer_send` and `computer_handoff` need a §7 local origin, like pairing:
   what is shared with another computer, sending it a file, and putting a link
   in front of the person at it, are a person's decisions, never an agent's. A switch cannot be
   turned on for a removed computer or for an introduced one not allowed yet
   (`not allowed yet`); turning one off always works. `computers` lists each
-  record's `clipboard_send`, `clipboard_receive`, `files` and `handoff`
+  record's `clipboard_send`, `clipboard_receive`, `files`, `handoff` and `health`
   (below).
 
 **Stored.** `computers.json` beside `devices.json` (0600, same directory),
@@ -1610,11 +1611,11 @@ is a paired, not removed computer is scope `peer`.
 
 | | allowed |
 | --- | --- |
-| control verbs | `remote_hello`, `peer_hello`, `peer_tombstones`, `peer_presence`, `peer_offer`, `peer_clipboard`, `peer_handoff`; with the agents grant (M4, below) `peer_agents`, `peer_agent_peek`, `peer_agent_resize` |
+| control verbs | `remote_hello`, `peer_hello`, `peer_tombstones`, `peer_presence`, `peer_offer`, `peer_clipboard`, `peer_handoff`, `peer_health`; with the agents grant (M4, below) `peer_agents`, `peer_agent_peek`, `peer_agent_resize` |
 | channels (`Open`) | `peer_file`; with the agents grant `peer_agent_attach` |
 
 ```json
-{"cmd":"remote_hello"} → {"reply":"remote","version":1,"features":["peer_hello","peer_tombstones","peer_presence","peer_offer","peer_clipboard","peer_file","peer_handoff"],"scope":"peer"}
+{"cmd":"remote_hello"} → {"reply":"remote","version":1,"features":["peer_hello","peer_tombstones","peer_presence","peer_offer","peer_clipboard","peer_file","peer_handoff","peer_health"],"scope":"peer"}
 {"cmd":"peer_hello"}   → {"reply":"peer_hello","name":"desk","version":1,"build":"0.1.0"}
 {"cmd":"peer_tombstones","tombstones":[{"key":"<b64url>","removed_ms":…,"name":"old"}]}
                        → {"reply":"peer_tombstones","tombstones":[…]}
@@ -1644,7 +1645,7 @@ whatever `devices.json` or `computers.json` says.
 **Clipboard and files between computers (M3a, features `peer_clipboard`,
 `peer_file`).** Both are only ever between two computers paired here and not
 removed, and only with one that is trusted: paired with a code, or introduced
-by a phone and then allowed by a person here. Each record carries three
+by a phone and then allowed by a person here. Each record carries these
 switches in `computers.json`, under `share` (each left out at its default),
 set only through the control verbs above and cleared on removal:
 
@@ -1654,6 +1655,7 @@ set only through the control verbs above and cleared on removal:
 | `clipboard_receive` | false | that computer's copies are put on this clipboard |
 | `files` | absent = on | files from that computer are saved here |
 | `handoff` | absent = on | links that computer offers are shown here as cards (M3b, below) |
+| `health` | false | what this computer's watch measured goes to that one (§2.18) |
 
 An introduced computer counts as none of these until it is allowed,
 whatever the file says. An older daemon ignores the fields; a rollback keeps
@@ -2515,6 +2517,47 @@ Android asks which kinds of reading the app may see; read only. A companion
 session (§2.10) may send it, because a night is recorded while the phone is
 locked. Not covered: blood pressure and ECG results, which Samsung's own app
 keeps to itself, and anything older than 30 days.
+
+### 2.18 A watch's readings, on the person's other computers
+
+Feature `peer_health`, between two computers paired as in §2.15. The machine a
+watch is joined to (`rime-watch`) keeps its readings in
+`~/.local/share/rime/health/<UTC day>.jsonl`, files that only grow. When its
+person turns `computer_health` on for another computer, that one gets the same
+files. Off by default: it is the one switch about a person's body.
+
+At the end of the exchange (§2.15), the side that dialled sends, when the switch
+is on and the other's `features` lists it:
+
+```json
+{"cmd":"peer_health","watch":{"name":"Galaxy Watch Ultra","battery":81,"charging":false}}
+→ {"reply":"peer_health"}
+{"cmd":"peer_health","day":"2026-12-28"}
+→ {"reply":"peer_health","have":51200}
+{"cmd":"peer_health","day":"2026-12-28","from":51200,"lines":"{\"kind\":\"steps\",…}\n…"}
+→ {"reply":"peer_health","have":75710}
+```
+
+- `watch` is sent only while a watch is connected there. It is kept with the
+  time it arrived, in `peer/<computer id>/watch.json`.
+- `have` is how many bytes of that day the receiver holds. `lines` are whole
+  lines, at most 24 KiB, and are appended only when `from` equals `have`;
+  `from` 0 starts the day again. Any other `from` changes nothing and answers
+  what the receiver has. Only the last 30 days are sent, and only those that
+  grew since this service last sent them.
+- The receiver takes them only from a paired, trusted computer. Every line must
+  be `{"kind","start","end","value"}` with nothing else in it, the day must be
+  a recent date and at most 16 MiB; otherwise `bad_request` or `too_large`, and
+  nothing is written.
+- Kept in `~/.local/share/rime/health/peer/<computer id>/`, 0600 in a 0700
+  directory. Neither `peer/` nor `phone/` (§2.17) is ever sent on, so a reading
+  travels one hop.
+- **Asking.** A computer that is dialled and has readings the caller lacks dials
+  it back at once, at most every 30 seconds, so `computer_ping` from a laptop
+  is how its Health app asks for what is new.
+- Nothing about a reading is logged. A failure is logged by its kind and does
+  not fail the exchange. Removing a computer clears the switch and leaves the
+  files.
 
 ## 3. The phone
 

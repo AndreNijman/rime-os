@@ -80,14 +80,14 @@ struct Exercise {
 }
 
 /// `YYYY-MM-DD` and nothing else: it becomes a file name.
-fn is_date(s: &str) -> bool {
+pub fn is_date(s: &str) -> bool {
     s.len() == 10
         && s.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() })
         && (1..=12).contains(&s[5..7].parse().unwrap_or(0))
         && (1..=31).contains(&s[8..10].parse().unwrap_or(0))
 }
 
-fn word(s: &str) -> bool {
+pub fn word(s: &str) -> bool {
     !s.is_empty() && s.len() <= MAX_WORD && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
 }
 

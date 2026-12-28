@@ -235,6 +235,9 @@ pub enum Request {
     /// Whether links another computer offers are shown here as cards. A
     /// person at this machine only.
     ComputerHandoffSwitch { computer: String, on: bool },
+    /// Whether another computer gets what a watch joined to this one
+    /// measures (§2.18). Off unless a person at this machine turns it on.
+    ComputerHealth { computer: String, on: bool },
     /// What another computer may do with this computer's agent sessions:
     /// `off`, `view` or `control` (M4). A person at this machine only;
     /// lowering it ends that computer's live attachments here.
@@ -387,6 +390,7 @@ pub enum Reply {
         clipboard_receive: bool,
         files: bool,
         handoff: bool,
+        health: bool,
     },
     /// Whether another computer showed a link as a card, or why not:
     /// `off`, `busy`, `offline` or `unsupported`.
@@ -627,6 +631,7 @@ fn dispatch(req: Request, fds: Vec<OwnedFd>, peer: Option<crate::peer::Peer>, st
         Request::ComputerHandoffSwitch { computer, on } => {
             crate::computers::share(state, &computer, |store, c| store.set_computer_handoff(c, on))
         }
+        Request::ComputerHealth { computer, on } => crate::computers::give_health(state, &computer, on),
         Request::ComputerGrant { computer, agents } => crate::agents::grant(state, &computer, &agents),
         Request::ComputerAgents { computer } => crate::agents::agents_of(state, &computer),
         Request::ComputerAgentPeek { computer, id, bytes } => crate::agents::peek_of(state, &computer, id, bytes),
@@ -754,7 +759,10 @@ fn authorized_by(
         // What is shared with another computer, and from it: a person's
         // decision, like pairing. An agent could otherwise turn a computer's
         // clipboard into a feed.
-        Request::ComputerClipboard { .. } | Request::ComputerFiles { .. } | Request::ComputerHandoffSwitch { .. } => {
+        Request::ComputerClipboard { .. }
+        | Request::ComputerFiles { .. }
+        | Request::ComputerHandoffSwitch { .. }
+        | Request::ComputerHealth { .. } => {
             computers_caller(peer, observe, may_share)
         }
         // A card on another computer is a person's offer: an agent could
@@ -1985,6 +1993,7 @@ pub(crate) mod tests {
             Request::ComputerSend { computer: "desk".into(), name: "a.txt".into(), via: None },
             Request::ComputerHandoff { computer: "desk".into(), url: "https://example.com".into(), title: None },
             Request::ComputerHandoffSwitch { computer: "desk".into(), on: true },
+            Request::ComputerHealth { computer: "desk".into(), on: true },
             Request::ComputerGrant { computer: "desk".into(), agents: "control".into() },
             Request::ComputerAgents { computer: "desk".into() },
             Request::ComputerAgentPeek { computer: "desk".into(), id: 1, bytes: None },
@@ -2061,7 +2070,10 @@ pub(crate) mod tests {
                     rime_agent_core::origin::observe_pid(me.pid).is_ok_and(|o| may_allow(o).is_ok()),
                     "{req:?} stopped asking the origin rule"
                 ),
-                Request::ComputerClipboard { .. } | Request::ComputerFiles { .. } | Request::ComputerHandoffSwitch { .. } => {
+                Request::ComputerClipboard { .. }
+                | Request::ComputerFiles { .. }
+                | Request::ComputerHandoffSwitch { .. }
+                | Request::ComputerHealth { .. } => {
                     assert_eq!(
                         verdict.is_ok(),
                         rime_agent_core::origin::observe_pid(me.pid).is_ok_and(|o| may_share(o).is_ok()),
@@ -2121,6 +2133,8 @@ pub(crate) mod tests {
             Request::ComputerHandoffSwitch { computer: "desk".into(), on: true },
             Request::ComputerHandoffSwitch { computer: "desk".into(), on: false },
             Request::ComputerHandoff { computer: "desk".into(), url: "https://example.com".into(), title: None },
+            Request::ComputerHealth { computer: "desk".into(), on: true },
+            Request::ComputerHealth { computer: "desk".into(), on: false },
         ];
         for o in RequestOrigin::ALL {
             for req in &switches {

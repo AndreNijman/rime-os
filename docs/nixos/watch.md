@@ -61,6 +61,14 @@ They are kept in `~/.local/share/rime/health/phone/`, one file a day
 ([contract](../remote-live-contract.md), section 2.17). Android asks for each kind of reading separately, and nothing is
 written back.
 
+### On your laptop
+
+Health and Clock are apps on desktop Rime too. What the watch measured reaches a computer you
+[paired](../remote.md) with the phone once you turn it on for that computer, on the phone:
+`rime remote computers health <computer> on`, or the switch in Settings. It is off until then, and goes straight from
+one to the other. Health on the laptop also shows how the watch is: its battery, and when it was last heard of.
+Alarms are each machine's own: one set on the laptop rings on the laptop.
+
 ## Setting it up
 
 1. Install the app on the watch with `adb` over the watch's wireless debugging:
