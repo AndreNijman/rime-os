@@ -159,7 +159,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed(user + "is-active osmscout-server.socket")
 
     with subtest("text is in Rime's fonts"):
-        for family, font in {"sans-serif": "Noto Sans", "monospace": "JetBrains Mono", "emoji": "Noto Color Emoji"}.items():
+        for family, font in {"Figtree": "Figtree", "sans-serif": "Noto Sans", "monospace": "JetBrains Mono", "emoji": "Noto Color Emoji"}.items():
             assert machine.succeed(f"fc-match -f '%{{family[0]}}' {family}") == font, family
 
     with subtest("nothing failed on the way up"):

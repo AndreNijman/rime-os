@@ -33,11 +33,14 @@
     --panel-text-color: var(--rime-ink) !important;
     --panel-color: var(--rime-ink) !important;
     --panel-border-color: transparent !important;
-    --panel-separator-zap-gradient: linear-gradient(light-dark(#e9e6df, #454545), light-dark(#e9e6df, #454545)) !important;
     --panel-separator-color: light-dark(#e9e6df, #454545) !important;
     --urlbarview-background-color-hover: var(--rime-raised) !important;
     --urlbarview-background-color-selected: var(--rime-raised) !important;
     --urlbarview-text-color-selected: var(--rime-ink) !important;
+}
+
+toolbarseparator.proton-zap::before {
+    border-image: none !important;
 }
 
 @media (max-width: 700px) {

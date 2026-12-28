@@ -12,9 +12,10 @@ shim + GRUB boot chain. An assertion in `nix/mobile/default.nix` refuses a confi
 ## The starting apps
 
 `nix/mobile/apps.nix` lists them by job in `rime.mobile.apps`, with the services they call, the file types they open
-and the settings that make them fit, such as Kirigami's phone layout. `nix/mobile/look.nix` gives GTK and KDE apps the
-shell's default colours and fonts and takes away the close button. It does not follow the wallpaper. GTK's colours are
-links at `~/.config/gtk-4.0/gtk.css` and `gtk-3.0/gtk.css`, made at login where there is no such file yet.
+and the settings that make them fit, such as Kirigami's phone layout. `nix/mobile/look.nix` gives GTK and KDE apps
+Rime's charcoal and white, the Figtree font and no close button. `nix/mobile/gtk4.css` is the style sheet for the
+GNOME apps and has the light look too; GTK 3 and KDE apps are always dark. GTK reads links at
+`~/.config/gtk-4.0/gtk.css` and `gtk-3.0/gtk.css`, made at login where there is no such file yet.
 
 - **Firefox** has one row at the bottom: back, address, tabs and menu. The layout is Mobile Config for Firefox's and
   the look is Rime's (`nix/pkgs/mobile-config-firefox`). Upstream's policies, which download an extension and remove

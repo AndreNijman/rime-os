@@ -11,6 +11,17 @@ let
   # GNOME's dialogs close on Escape and ignore Alt+Left; their pages answer both.
   gnome = package: desktop: app package desktop // { backKey = "Escape"; };
 
+  # KDE's phone apps take their colours from kdeglobals (look.nix) anywhere, but their font only where the desktop says
+  # it is KDE.
+  kde = package: desktop: app
+    (pkgs.symlinkJoin {
+      inherit (package) name;
+      paths = [ package ];
+      nativeBuildInputs = [ pkgs.makeBinaryWrapper ];
+      postBuild = "wrapProgram $out/bin/${package.pname} --set XDG_CURRENT_DESKTOP KDE --set KDE_SESSION_VERSION 6";
+    })
+    desktop;
+
   # nixpkgs leaves its programs unwrapped, so the file picker aborts for want of its GSettings schema. It must not ask
   # the portal for its own settings either: the portal is waiting for it to start, and both sit out a 25 s timeout.
   portalPhosh = pkgs.xdg-desktop-portal-phosh.overrideAttrs (old: {
@@ -40,7 +51,7 @@ in
       messages = gnome pkgs.chatty "sm.puri.Chatty";
       browser = app config.programs.firefox.finalPackage "firefox";
       camera = gnome pkgs.snapshot "org.gnome.Snapshot";
-      photos = app pkgs.kdePackages.koko "org.kde.koko";
+      photos = kde pkgs.kdePackages.koko "org.kde.koko";
       clock = gnome pkgs.gnome-clocks "org.gnome.clocks";
       calendar = gnome pkgs.gnome-calendar "org.gnome.Calendar";
       contacts = gnome pkgs.rime.mobile-contacts "org.gnome.Contacts";
@@ -56,7 +67,7 @@ in
       passwords = gnome pkgs.gnome-secrets "org.gnome.World.Secrets";
       weather = gnome pkgs.gnome-weather "org.gnome.Weather";
       calculator = gnome pkgs.gnome-calculator "org.gnome.Calculator";
-      recorder = app pkgs.kdePackages.krecorder "org.kde.krecorder";
+      recorder = kde pkgs.kdePackages.krecorder "org.kde.krecorder";
     };
 
     # Rime Shell merges every file here: window's app id to key. The launcher's name is that id for each app with a
