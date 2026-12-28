@@ -1,7 +1,6 @@
 """rime_phone.py's fastboot half, with a stand-in fastboot that writes down what it is asked."""
 import hashlib
 import json
-import os
 import pathlib
 import subprocess
 import sys

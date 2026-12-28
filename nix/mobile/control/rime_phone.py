@@ -457,14 +457,16 @@ def cmd_crash(options):
             armed = link("arm")
             if armed["problems"]:
                 say("; ".join(armed["problems"]))
+        old = set(link("crashlog")["files"].values())
         answer = link("crash", how=options.how)
         say(f"crashing it: {options.how} {answer or ''}")
     started = time.monotonic()
     with wait_for(options, options.seconds, boot) as link:
         say(f"it came back by itself after {time.monotonic() - started:.0f} s")
-        kept = [name for name in link("crashlog")["files"] if "pstore" in name]
+        kept = [name for name, content in link("crashlog")["files"].items() if "pstore" in name and content not in old]
     say(f"last words kept: {', '.join(kept) or 'none'}")
-    return 0 if kept else 1
+    # A hang has nothing to say unless the kernel keeps its console too.
+    return 0 if kept or options.how == "watchdog" else 1
 
 
 def cmd_guard(options):
