@@ -16,9 +16,9 @@ and the settings that make them fit, such as Kirigami's phone layout. `nix/mobil
 shell's default colours and fonts and takes away the close button. It does not follow the wallpaper. GTK's colours are
 links at `~/.config/gtk-4.0/gtk.css` and `gtk-3.0/gtk.css`, made at login where there is no such file yet.
 
-- **Firefox** has its address bar at the bottom, from Mobile Config for Firefox
-  (`nix/pkgs/mobile-config-firefox.nix`). Only the layout is used. Upstream's policies, which download an extension
-  and remove search engines, are not.
+- **Firefox** has one row at the bottom: back, address, tabs and menu. The layout is Mobile Config for Firefox's and
+  the look is Rime's (`nix/pkgs/mobile-config-firefox`). Upstream's policies, which download an extension and remove
+  search engines, are not used.
 - **Maps** is Pure Maps, with OSM Scout Server behind it (`nix/mobile/maps.nix`). It opens on an online map, with
   search from Photon and car directions from OSRM's public server; none of them wants an account. For use without
   internet, download a region in **Offline Maps** (Australia is 2.7 GB), then choose the Offline profile in Maps' menu:
