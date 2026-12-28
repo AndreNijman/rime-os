@@ -149,7 +149,7 @@ diff -ru '--exclude=__pycache__' a/tools/helpers/gpu.py b/tools/helpers/gpu.py
          "vc4": "broadcom",
 diff -ru '--exclude=__pycache__' a/tools/helpers/images.py b/tools/helpers/images.py
 --- a/tools/helpers/images.py	2026-12-28 18:39:06.550348272 +0000
-+++ b/tools/helpers/images.py	2026-12-28 18:39:06.565711822 +0000
++++ b/tools/helpers/images.py	2026-12-28 21:30:01.419228305 +0000
 @@ -9,6 +9,7 @@
  import tools.config
  from contextlib import suppress
@@ -200,6 +200,24 @@ diff -ru '--exclude=__pycache__' a/tools/helpers/images.py b/tools/helpers/image
  
      def add_prop(key, cfg_key):
          value = cfg[cfg_key]
+@@ -159,7 +174,8 @@
+             f.write(prop + "\n")
+     os.chmod(full_props_path, 0o644)
+ 
+-def mount_rootfs(args, images_dir, session):
++def mount_rootfs(args, images_dir, session, phone_vendor="/etc/rime/android-vendor"):
++    """phone_vendor: files that the phone lays over Android's /vendor."""
+     cfg = tools.config.load(args)
+     helpers.mount.mount(args, images_dir + "/system.img",
+                         tools.config.defaults["rootfs"], umount=True)
+@@ -179,6 +195,7 @@
+                            tools.config.defaults["rootfs"] + "/vendor")
+     if cfg["waydroid"]["mount_overlays"] == "True":
+         helpers.mount.mount_overlay(args, [tools.config.defaults["overlay"] + "/vendor",
++                                           *([phone_vendor] if os.path.isdir(phone_vendor) else []),
+                                            tools.config.defaults["rootfs"] + "/vendor"],
+                                     tools.config.defaults["rootfs"] + "/vendor",
+                                     upper_dir=tools.config.defaults["overlay_rw"] + "/vendor",
 diff -ru '--exclude=__pycache__' a/tools/helpers/lxc.py b/tools/helpers/lxc.py
 --- a/tools/helpers/lxc.py	2026-12-28 18:39:06.550387716 +0000
 +++ b/tools/helpers/lxc.py	2026-12-28 19:02:43.696561496 +0000
