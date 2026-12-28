@@ -19,12 +19,18 @@ done
 # A Type-C driver looks after this itself.
 if [ -e "$sys/bus/i2c/devices/$bus-0025/driver" ]; then exit 0; fi
 
-# The chip may cut the lines a moment after the power arrives.
-for _ in 1 2 3; do
-  if [ "$(cat "$sys/class/power_supply/max77759-charger/online")" != 1 ]; then exit 0; fi
+online() { [ "$(cat "$sys/class/power_supply/max77759-charger/online")" = 1 ]; }
+
+# The chip may cut the lines a moment after the power arrives. The slow checks after that are for a supply that drops and
+# returns over and over: its events find this still running, instead of starting it every time.
+for wait in 0 1 1 1 5 5 5 5 5 5; do
+  sleep "$wait"
+  if ! online; then
+    sleep 1
+    online || exit 0
+  fi
   if [ "$(i2cget -f -y "$bus" "$controller" "$register")" != "$connected" ]; then
     i2cset -f -y "$bus" "$controller" "$register" "$connected"
     echo "connected the USB data lines"
   fi
-  sleep 1
 done
