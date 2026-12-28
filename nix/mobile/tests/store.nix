@@ -54,9 +54,10 @@ pkgs.testers.runNixOSTest {
     machine.wait_for_console_text("Reached target Multi-User System", timeout=timedelta(minutes=30))
     machine.wait_for_unit("multi-user.target", timeout=slow)
 
-    # In alice's own session, which is what polkit asks about.
+    # In alice's own session, which is what polkit asks about. By its full path: her systemd looks for a bare name
+    # elsewhere, whatever PATH the program itself is given.
     def as_alice(command):
-        return f"systemd-run --user --machine=alice@ --wait --pipe --collect --setenv=PATH=/run/current-system/sw/bin {command} 2>&1"
+        return f"systemd-run --user --machine=alice@ --wait --pipe --collect --setenv=PATH=/run/current-system/sw/bin /run/current-system/sw/bin/{command} 2>&1"
 
     def in_session(command):
         return (
