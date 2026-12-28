@@ -7,7 +7,7 @@ One flake at the rime-os root (`flake.nix`) on pinned nixos-unstable (PLAN.md D8
 ```
 flake.nix                    inputs (nixpkgs pin, rime-shell source) and outputs; the only file that knows inputs
 nix/pkgs/default.nix         the pkgs.rime.* set (overlays.default); add a line only for a NEW package
-nix/pkgs/rimed.nix           the rimed Cargo workspace (rimed, rime, rime-agentd, rime-aid, rime-secretd, rime-remoted)
+nix/pkgs/rimed.nix           the rimed Cargo workspace (rimed, rime, rime-agentd, rime-aid, rime-secretd, rime-remoted, rime-computers)
 nix/pkgs/rime-shell.nix      Rime Shell from the rime-shell input (flake = false)
 nix/pkgs/rime-libexec.nix    files/system/libexec as store paths (bootc: /usr/libexec)
 nix/pkgs/kernel/default.nix  Rime's kernel: CachyOS 7.2.9 + BORE via linuxManualConfig (nix/pkgs/kernel/README.md)
