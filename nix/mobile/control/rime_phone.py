@@ -347,14 +347,13 @@ def cmd_unpair(options):
 
 def change_root_keys(options, then):
     # The file is replaced in one step, and a key somebody else put there stays.
-    ensure_address(options.host)
     script = ("set -e; umask 077; mkdir -p /root/.ssh; f=/root/.ssh/authorized_keys; touch $f; "
               f"{{ grep -v ' {KEY_COMMENT}$' $f || test $? = 1; }} > $f.new; mv $f.new $f; {then}")
-    try:
-        link = Link(options, "root")
-        link.close()
+    with connect(options) as link:
+        user = link.user
+    if user == "root":
         command, pin = [*ssh(options, "root"), script], ""
-    except Failed:
+    else:
         # Rime's administrators need no password for sudo, unless rime.security.passwordlessSudo is off.
         free = subprocess.run([*ssh(options, options.user), "sudo -k -n true"], stdin=subprocess.DEVNULL,
                               capture_output=True, check=False, timeout=30).returncode == 0

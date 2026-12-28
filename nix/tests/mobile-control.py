@@ -49,7 +49,8 @@ with subtest("without root it says what it can't do, and does not"):
     assert shell_status()["locked"]
 
 with subtest("pairing takes the PIN, and a wrong one fails"):
-    computer.fail(f"echo 1111 | rime-phone --host {ADDRESS} --identity /root/.ssh/id_ed25519 pair")
+    out = computer.fail(f"echo 1111 | rime-phone --host {ADDRESS} --identity /root/.ssh/id_ed25519 pair 2>&1")
+    assert "the phone refused" in out and "kex_exchange" not in out, out
     phone.fail("test -s /root/.ssh/authorized_keys")
     network = phone.succeed("ip -4 -o addr show dev eth1 | awk '{print $4}'").strip()
     print(network)
@@ -74,8 +75,14 @@ with subtest("a picture without the compositor is the same picture"):
         computer.copy_from_machine(f"/tmp/{name}.png")
 
 with subtest("text reaches the app that is open"):
-    tool("tap 440 875 --settle 5000")
+    # Not by its icon, whose place depends on which apps the phone comes with.
+    tool("run -- sh -c 'setsid rime-settings > /dev/null 2>&1 &'")
+    for _ in range(60):
+        if shell_status()["front"] == "org.rimeos.Settings":
+            break
+        computer.sleep(2)
     assert shell_status()["front"] == "org.rimeos.Settings", shell_status()
+    computer.sleep(5)
     tool("type wifi")
     tool("shot /tmp/typed.png")
     computer.copy_from_machine("/tmp/typed.png")
