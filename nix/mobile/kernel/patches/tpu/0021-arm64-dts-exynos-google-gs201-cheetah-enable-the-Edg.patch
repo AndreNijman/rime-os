@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robert Z <robertzas@gmail.com>
+Date: Thu, 3 Dec 2026 11:17:24 -0700
+Subject: [PATCH] arm64: dts: exynos: google: gs201-cheetah: enable the Edge
+ TPU
+
+Enable the TPU, its SysMMU, the SysMMU's group and the power domain on
+the Pixel 7 Pro. The domain stays off until a client opens the TPU: the
+driver's runtime PM powers it on per request and off when idle. The
+driver itself is loaded by userspace once Trusty and the GSA are up.
+
+Tested on cheetah (until now through an overlay that set the same three
+status properties; the group's since 2026-12-05): 1000 of 1000 power-down/up cycles, a 30-minute soak
+of five models in parallel with no wrong output, three reboots, and 27
+s2idle sleeps with the TPU working after each wake.
+
+Signed-off-by: Robert Z <robertzas@gmail.com>
+---
+ .../boot/dts/exynos/google/gs201-cheetah.dts     | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/exynos/google/gs201-cheetah.dts b/arch/arm64/boot/dts/exynos/google/gs201-cheetah.dts
+index 8290c2dea..a6faa45e7 100644
+--- a/arch/arm64/boot/dts/exynos/google/gs201-cheetah.dts
++++ b/arch/arm64/boot/dts/exynos/google/gs201-cheetah.dts
+@@ -372,6 +372,22 @@ &gpu {
+ 	status = "okay";
+ };
+ 
++&edgetpu {
++	status = "okay";
++};
++
++&pd_tpu {
++	status = "okay";
++};
++
++&sysmmu_group {
++	status = "okay";
++};
++
++&sysmmu_tpu {
++	status = "okay";
++};
++
+ /* Touchscreen: Synaptics S3908 on USI0 SPI */
+ &usi0 {
+ 	samsung,mode = <USI_MODE_SPI>;

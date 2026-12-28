@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robert Z <robertzas@gmail.com>
+Date: Fri, 4 Dec 2026 07:19:11 -0700
+Subject: [PATCH] iommu: samsung: read the vendor properties under the
+ binding's names
+
+Google's device tree and driver spell the SysMMU v8's vendor properties
+sysmmu,*, which is not a vendor prefix, and with underscores. The
+binding names them samsung,secure-irq, samsung,secure-base,
+samsung,no-s2pf, samsung,hide-page-fault, samsung,async-fault,
+samsung,default-tlb and samsung,tlb-property; read them so.
+
+No device tree in this tree uses the old names.
+
+Signed-off-by: Robert Z <robertzas@gmail.com>
+---
+ drivers/iommu/samsung-iommu.c | 14 +++++++-------
+ 1 file changed, 7 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/iommu/samsung-iommu.c b/drivers/iommu/samsung-iommu.c
+index 7fc19af3f..782a4978e 100644
+--- a/drivers/iommu/samsung-iommu.c
++++ b/drivers/iommu/samsung-iommu.c
+@@ -1375,8 +1375,8 @@ static int sysmmu_get_hw_info(struct sysmmu_drvdata *data)
+ static int sysmmu_parse_tlb_property(struct device *dev,
+ 				     struct sysmmu_drvdata *drvdata)
+ {
+-	const char *default_props_name = "sysmmu,default_tlb";
+-	const char *props_name = "sysmmu,tlb_property";
++	const char *default_props_name = "samsung,default-tlb";
++	const char *props_name = "samsung,tlb-property";
+ 	struct tlb_props *tlb_props = &drvdata->tlb_props;
+ 	struct tlb_config *cfg;
+ 	int i, cnt, ret;
+@@ -1441,7 +1441,7 @@ static int __sysmmu_secure_irq_init(struct device *sysmmu,
+ 		return ret;
+ 	}
+ 
+-	ret = of_property_read_u32(sysmmu->of_node, "sysmmu,secure_base",
++	ret = of_property_read_u32(sysmmu->of_node, "samsung,secure-base",
+ 				   &data->secure_base);
+ 	if (ret) {
+ 		dev_err(sysmmu, "failed to get secure base\n");
+@@ -1464,10 +1464,10 @@ static int sysmmu_parse_dt(struct device *sysmmu, struct sysmmu_drvdata *data)
+ 	}
+ 
+ 	data->qos = qos;
+-	data->no_s2pf = of_property_read_bool(sysmmu->of_node, "sysmmu,no-s2pf");
++	data->no_s2pf = of_property_read_bool(sysmmu->of_node, "samsung,no-s2pf");
+ 
+ 	/* Secure IRQ */
+-	if (of_find_property(sysmmu->of_node, "sysmmu,secure-irq", NULL)) {
++	if (of_find_property(sysmmu->of_node, "samsung,secure-irq", NULL)) {
+ 		ret = __sysmmu_secure_irq_init(sysmmu, data);
+ 		if (ret) {
+ 			dev_err(sysmmu, "failed to init secure irq\n");
+@@ -1476,10 +1476,10 @@ static int sysmmu_parse_dt(struct device *sysmmu, struct sysmmu_drvdata *data)
+ 	}
+ 
+ 	data->hide_page_fault = of_property_read_bool(sysmmu->of_node,
+-						      "sysmmu,hide-page-fault");
++						      "samsung,hide-page-fault");
+ 	/* use async fault mode */
+ 	data->async_fault_mode = of_property_read_bool(sysmmu->of_node,
+-						       "sysmmu,async-fault");
++						       "samsung,async-fault");
+ 
+ 	/*
+ 	 * Without panic-action a fault no client handles is logged and

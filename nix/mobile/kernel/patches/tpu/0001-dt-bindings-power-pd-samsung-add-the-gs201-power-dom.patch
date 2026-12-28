@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robert Z <robertzas@gmail.com>
+Date: Thu, 3 Dec 2026 09:11:52 -0700
+Subject: [PATCH] dt-bindings: power: pd-samsung: add the gs201 power domain
+
+gs201's PMU power domains are gs101's: the same register layout, the
+same status bits, and the same D_TZPC save and restore through EL3
+around a power cycle. Allow "google,gs201-pd" with "google,gs101-pd" as
+its fallback, on its own and as a child of the PMU node.
+
+The first user is the TPU block's domain (BLK_TPU).
+
+Signed-off-by: Robert Z <robertzas@gmail.com>
+---
+ .../devicetree/bindings/power/pd-samsung.yaml        | 12 ++++++++----
+ .../bindings/soc/google/google,gs101-pmu.yaml        |  6 +++++-
+ 2 files changed, 13 insertions(+), 5 deletions(-)
+
+diff --git a/Documentation/devicetree/bindings/power/pd-samsung.yaml b/Documentation/devicetree/bindings/power/pd-samsung.yaml
+index 3f1a2dc17..e62eb76dc 100644
+--- a/Documentation/devicetree/bindings/power/pd-samsung.yaml
++++ b/Documentation/devicetree/bindings/power/pd-samsung.yaml
+@@ -15,10 +15,14 @@ description: |+
+ 
+ properties:
+   compatible:
+-    enum:
+-      - google,gs101-pd
+-      - samsung,exynos4210-pd
+-      - samsung,exynos5433-pd
++    oneOf:
++      - enum:
++          - google,gs101-pd
++          - samsung,exynos4210-pd
++          - samsung,exynos5433-pd
++      - items:
++          - const: google,gs201-pd
++          - const: google,gs101-pd
+ 
+   reg:
+     maxItems: 1
+diff --git a/Documentation/devicetree/bindings/soc/google/google,gs101-pmu.yaml b/Documentation/devicetree/bindings/soc/google/google,gs101-pmu.yaml
+index 77be28079..6b92d8654 100644
+--- a/Documentation/devicetree/bindings/soc/google/google,gs101-pmu.yaml
++++ b/Documentation/devicetree/bindings/soc/google/google,gs101-pmu.yaml
+@@ -79,7 +79,11 @@ patternProperties:
+ 
+     properties:
+       compatible:
+-        const: google,gs101-pd
++        oneOf:
++          - const: google,gs101-pd
++          - items:
++              - const: google,gs201-pd
++              - const: google,gs101-pd
+ 
+ required:
+   - compatible

@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robert Z <robertzas@gmail.com>
+Date: Fri, 4 Dec 2026 07:19:11 -0700
+Subject: [PATCH] edgetpu: janeiro: read the vendor properties under the
+ binding's names
+
+Google's device tree and driver name the TPU's vendor properties
+edgetpu,shareability, gsa-device, tpu_dvfs_table_size and
+tpu_dvfs_table. The binding names them google,shareability, google,gsa,
+google,tpu-dvfs-table-size and google,tpu-dvfs-table; read them so.
+
+No device tree in this tree uses the old names.
+
+Signed-off-by: Robert Z <robertzas@gmail.com>
+---
+ drivers/edgetpu/edgetpu-mobile-platform.c | 4 ++--
+ drivers/edgetpu/janeiro-platform.c        | 4 ++--
+ drivers/edgetpu/mobile-thermal.c          | 6 +++---
+ 3 files changed, 7 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/edgetpu/edgetpu-mobile-platform.c b/drivers/edgetpu/edgetpu-mobile-platform.c
+index a2cd3d8db..3779aee65 100644
+--- a/drivers/edgetpu/edgetpu-mobile-platform.c
++++ b/drivers/edgetpu/edgetpu-mobile-platform.c
+@@ -83,9 +83,9 @@ static int edgetpu_platform_setup_fw_region(struct edgetpu_mobile_platform_dev *
+ 	}
+ 
+ 	/* Get GSA device from device tree */
+-	np = of_parse_phandle(dev->of_node, "gsa-device", 0);
++	np = of_parse_phandle(dev->of_node, "google,gsa", 0);
+ 	if (!np) {
+-		dev_warn(dev, "No gsa-device in device tree. Authentication not available");
++		dev_warn(dev, "No google,gsa in the device tree. Authentication not available");
+ 	} else {
+ 		gsa_pdev = of_find_device_by_node(np);
+ 		if (!gsa_pdev) {
+diff --git a/drivers/edgetpu/janeiro-platform.c b/drivers/edgetpu/janeiro-platform.c
+index 2c504b066..9bc6a327a 100644
+--- a/drivers/edgetpu/janeiro-platform.c
++++ b/drivers/edgetpu/janeiro-platform.c
+@@ -198,9 +198,9 @@ static int janeiro_parse_set_dt_property(struct edgetpu_mobile_platform_dev *etm
+ 		return ret;
+ 	}
+ 
+-	ret = of_property_read_u32(dev->of_node, "edgetpu,shareability", &reg);
++	ret = of_property_read_u32(dev->of_node, "google,shareability", &reg);
+ 	if (ret)
+-		return dev_err_probe(dev, ret, "no edgetpu,shareability\n");
++		return dev_err_probe(dev, ret, "no google,shareability\n");
+ 	jpdev->sysreg = devm_ioremap(dev, reg, PAGE_SIZE);
+ 	if (!jpdev->sysreg)
+ 		return -ENOMEM;
+diff --git a/drivers/edgetpu/mobile-thermal.c b/drivers/edgetpu/mobile-thermal.c
+index ecf283a96..e2e10f4af 100644
+--- a/drivers/edgetpu/mobile-thermal.c
++++ b/drivers/edgetpu/mobile-thermal.c
+@@ -257,7 +257,7 @@ static int tpu_thermal_parse_dvfs_table(struct edgetpu_thermal *thermal)
+ 	int row_size, col_size, tbl_size, i;
+ 	int of_data_int_array[OF_DATA_NUM_MAX];
+ 
+-	if (of_property_read_u32_array(thermal->dev->of_node, "tpu_dvfs_table_size",
++	if (of_property_read_u32_array(thermal->dev->of_node, "google,tpu-dvfs-table-size",
+ 				       of_data_int_array, 2))
+ 		goto error;
+ 
+@@ -272,8 +272,8 @@ static int tpu_thermal_parse_dvfs_table(struct edgetpu_thermal *thermal)
+ 	if (tbl_size > OF_DATA_NUM_MAX)
+ 		goto error;
+ 
+-	if (of_property_read_u32_array(thermal->dev->of_node, "tpu_dvfs_table", of_data_int_array,
+-				       tbl_size))
++	if (of_property_read_u32_array(thermal->dev->of_node, "google,tpu-dvfs-table",
++				       of_data_int_array, tbl_size))
+ 		goto error;
+ 
+ 	thermal->tpu_num_states = row_size;

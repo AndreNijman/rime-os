@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robert Z <robertzas@gmail.com>
+Date: Thu, 3 Dec 2026 09:14:26 -0700
+Subject: [PATCH] edgetpu: mobile-pm: a positive pm_runtime_get_sync() is not
+ an error
+
+pm_runtime_get_sync() returns 1 when the device was already active.
+mobile_pwr_state_init() and mobile_pwr_state_set_locked() took any
+nonzero value as a failure, so with the TPU's power domain already on
+they dropped the reference again, failed the power-up and, at probe,
+disabled runtime PM.
+
+Test for a negative value, as the runtime PM documentation asks.
+
+Signed-off-by: Robert Z <robertzas@gmail.com>
+---
+ drivers/edgetpu/mobile-pm.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/edgetpu/mobile-pm.c b/drivers/edgetpu/mobile-pm.c
+index 1b19d82ef..4f6f99456 100644
+--- a/drivers/edgetpu/mobile-pm.c
++++ b/drivers/edgetpu/mobile-pm.c
+@@ -68,7 +68,7 @@ static int mobile_pwr_state_init(struct device *dev)
+ 
+ 	if (curr_state > TPU_OFF) {
+ 		ret = pm_runtime_get_sync(dev);
+-		if (ret) {
++		if (ret < 0) {
+ 			pm_runtime_put_noidle(dev);
+ 			pm_runtime_disable(dev);
+ 			dev_err(dev, "pm_runtime_get_sync returned %d\n", ret);
+@@ -243,7 +243,7 @@ static int mobile_pwr_state_set_locked(struct edgetpu_mobile_platform_dev *etmde
+ 
+ 	if (curr_state == TPU_OFF && val > TPU_OFF) {
+ 		ret = pm_runtime_get_sync(dev);
+-		if (ret) {
++		if (ret < 0) {
+ 			pm_runtime_put_noidle(dev);
+ 			dev_err(dev, "pm_runtime_get_sync returned %d\n", ret);
+ 			return ret;
