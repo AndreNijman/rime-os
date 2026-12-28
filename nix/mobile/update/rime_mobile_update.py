@@ -2,11 +2,14 @@
 """Update a phone that runs Rime, over ssh. Nothing is wiped, and the update before it can be put back.
 
 usage: rime-mobile-update [USER@]HOST [--system DIR] [--boot DIR]
+       rime-mobile-update [USER@]HOST --confirm
        rime-mobile-update [USER@]HOST --back
 
 DIR for --system is a system bundle (system.json and system.nar.zst): a new Rime, added beside the running one.
 DIR for --boot is a boot set, rescue excluded: the kernel, its device tree and the early-boot ramdisk. Only the images
 that differ from the phone's are written, each is read back, and only slot B is touched.
+--confirm says that the phone started well with it. Unlocking the phone's screen says the same. Without either, Rime
+restarts into fastboot 15 minutes after the start, so that a phone nobody can get into can be put right.
 --back undoes the newest update that has not been undone: its boot images and its system.
 
 The phone changes at its next start. A new kernel needs the system made for it, so give both together. The user must be
@@ -116,11 +119,12 @@ def update(phone, dev, system_dir, boot_dir):
         # Last, so that a stop before here leaves the phone with what it had.
         if system:
             phone.run("set", system["system"])
+        phone.run("unconfirmed")
     except UpdateError as error:
         print("putting the phone back as it was", file=sys.stderr, flush=True)
         phone.run("back")
         fail(f"{error}; everything is back as it was")
-    print("done: the next start runs it. To undo it: --back")
+    print("done: the next start runs it. Give --confirm within 15 minutes of that start, or --back to undo it")
 
 
 def main():
@@ -128,17 +132,21 @@ def main():
     parser.add_argument("host")
     parser.add_argument("--system")
     parser.add_argument("--boot")
+    parser.add_argument("--confirm", action="store_true")
     parser.add_argument("--back", action="store_true")
     parser.add_argument("-o", dest="ssh", action="append", default=[], help="an ssh option, as ssh -o takes it")
     # Where the checks find the phone's device tree; a test machine has none.
     parser.add_argument("--phone-root", default="", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    if args.back == bool(args.system or args.boot):
-        parser.error("give --system, --boot or both, or --back alone")
+    if sum((args.back, args.confirm, bool(args.system or args.boot))) != 1:
+        parser.error("give --system, --boot or both, or --confirm or --back alone")
     dev = images.load_device()
     phone = Phone(args.host, args.ssh, args.phone_root)
     try:
-        if args.back:
+        if args.confirm:
+            phone.run("check", dev["compatible"])
+            phone.run("confirm")
+        elif args.back:
             phone.run("check", dev["compatible"])
             print(phone.run("back").stdout, end="")
         else:

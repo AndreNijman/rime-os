@@ -81,6 +81,14 @@ case $command in
     nix-env -p "$profile" --set "$1"
     sync
     ;;
+  unconfirmed) # the next start goes to fastboot after a while, unless it is confirmed (unconfirmed.sh)
+    touch "$state/unconfirmed"
+    sync
+    ;;
+  confirm)
+    rm -f "$state/unconfirmed"
+    sync
+    ;;
   back)
     number=$(newest)
     [ -n "$number" ] || die "there is no update to undo"
@@ -93,7 +101,7 @@ case $command in
     done
     system=$(readlink -f "$kept/system")
     nix-env -p "$profile" --set "$system"
-    rm -r "$kept"
+    rm -rf "$kept" "$state/unconfirmed"
     sync
     echo "the next start runs $system"
     ;;

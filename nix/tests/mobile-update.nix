@@ -4,6 +4,8 @@
 # The phone is an x86 VM with the 7a's partition names on a second disk. Its boot sets are real ones; its "systems" are
 # made up, because this one is not started.
 #
+# mobile-unconfirmed: what an update that nobody confirms does (nix/mobile/update/unconfirmed.sh), with a made-up logind.
+#
 # mobile-display: the display driver's start (nix/mobile/display/start.sh) on a made-up /sys.
 { pkgs, self }:
 
@@ -29,6 +31,52 @@ let
   ''}/dtb"; });
 in
 {
+  mobile-unconfirmed = pkgs.runCommand "rime-mobile-unconfirmed-check" { nativeBuildInputs = [ pkgs.shellcheck-minimal ]; } ''
+    shellcheck -s bash ${../mobile/update/unconfirmed.sh}
+    export RIME_UPDATE_ROOT=$PWD/root RIME_UPDATE_STEP=0.1 PATH=$PWD/bin:$PATH
+    mkdir bin
+    # Each look at the session takes the next answer from the list, and moves the clock on by 100 seconds.
+    cat > bin/loginctl <<'END'
+    #!${pkgs.runtimeShell}
+    if [ "$1" = list-sessions ]; then
+      read -r up < root/proc/uptime
+      echo "$((''${up%% *} + 100)) 0" > root/proc/uptime
+      echo "1 1000 phone seat0"
+    else
+      sed -n 1p root/hints
+      sed -i '1{$!d}' root/hints
+      [ ! -e root/confirm ] || rm -f root/var/lib/rime-mobile-update/unconfirmed
+    fi
+    END
+    printf '%s\n' '#!${pkgs.runtimeShell}' 'echo "$*" > root/restarted' > bin/systemctl
+    sed -i 's/^    //' bin/loginctl
+    chmod +x bin/*
+    marker=root/var/lib/rime-mobile-update/unconfirmed
+    run() { # HINT…
+      rm -rf root
+      mkdir -p root/proc root/var/lib/rime-mobile-update root/sys/bus/platform/drivers/nvmem-reboot-mode/a/driver
+      echo "20 0" > root/proc/uptime
+      printf '%s\n' "$@" > root/hints
+      touch $marker
+      eval "''${before:-}"
+      bash ${../mobile/update/unconfirmed.sh}
+      [ ! -e $marker ]
+    }
+    # Unlocked after it was locked: somebody uses it.
+    run no yes yes no
+    [ ! -e root/restarted ]
+    before="touch root/confirm" run yes
+    [ ! -e root/restarted ]
+    # Still locked, or a shell that never got as far as its lock screen.
+    run yes
+    [ "$(cat root/restarted)" = "reboot --reboot-argument=bootloader" ]
+    run no
+    [ -e root/restarted ]
+    if before="rm -r root/sys" run yes; then echo "the marker went without a restart"; exit 1; fi
+    [ ! -e root/restarted ]
+    touch $out
+  '';
+
   mobile-display = pkgs.runCommand "rime-mobile-display-check" { nativeBuildInputs = [ pkgs.shellcheck-minimal ]; } ''
     shellcheck -s bash ${../mobile/display/start.sh}
     export RIME_DISPLAY_ROOT=$PWD/root PATH=$PWD/bin:$PATH
@@ -141,6 +189,9 @@ in
           assert all(holds(name, A) for name in images)
           assert profile() == "${system "a"}"
           assert disk()[5:] == first[5:], "a partition outside slot B's boot images changed"
+          phone.succeed("test -e /var/lib/rime-mobile-update/unconfirmed")
+          computer.succeed(update + "--confirm")
+          phone.fail("test -e /var/lib/rime-mobile-update/unconfirmed")
       second = disk()
 
       with subtest("other boot images alone: only the ones that differ"):
@@ -154,6 +205,7 @@ in
           assert disk() == second and profile() == "${system "a"}"
           computer.succeed(update + "--back")
           assert disk() == first and profile() == "${system "old"}"
+          phone.fail("test -e /var/lib/rime-mobile-update/unconfirmed")
           computer.fail(update + "--back")
 
       with subtest("a write that fails puts back what was written"):

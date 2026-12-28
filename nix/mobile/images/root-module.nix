@@ -3,7 +3,7 @@
 { config, ... }:
 
 {
-  imports = [ ../slot-success/module.nix ../first-start/module.nix ];
+  imports = [ ../slot-success/module.nix ../first-start/module.nix ../update/module.nix ];
 
   # The boot images carry the ramdisk (nix/mobile/stage1).
   boot.initrd.enable = false;

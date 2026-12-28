@@ -122,6 +122,7 @@ display driver instead of the bootloader's framebuffer.
 ```
 rime-mobile-update phone@172.16.42.1 --system system --boot boot
 rime-mobile-update phone@172.16.42.1 --boot bootDisplay
+rime-mobile-update phone@172.16.42.1 --confirm
 rime-mobile-update phone@172.16.42.1 --back
 ```
 
@@ -129,6 +130,10 @@ It checks everything before it writes. The system is added beside the running on
 written, each is read back from the storage, and the system profile changes last. What it replaces is kept on the phone
 in `/var/lib/rime-mobile-update`, so `--back` undoes the newest update, and again the one before it. A step that fails
 undoes the whole update. Nothing changes until the phone restarts.
+
+After that restart, `--confirm` says that the phone came up well. Unlocking its screen says the same. When neither comes
+within 15 minutes of the start, `rime-update-unconfirmed.service` restarts the phone into fastboot, once, so a phone
+without a picture or ssh can be put right over its cable. That needs a kernel with the `nvmem-reboot-mode` driver, and it does not help when the kernel hangs.
 
 `rime-display.service` starts the display driver before the session. It leaves a marker while the driver loads, so a
 driver that hangs the phone is skipped at the next start. `rime-gpu.service` gives the GPU 10 seconds; without it the
