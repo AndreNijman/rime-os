@@ -33,6 +33,32 @@
 			};
 		};
 
+		usi@109600c0 {
+			#address-cells = <1>;
+			#size-cells = <1>;
+			reg = <0x109600c0 0x20>;
+			status = "disabled";
+
+			spi@10960000 {
+				#address-cells = <1>;
+				#size-cells = <0>;
+				reg = <0x10960000 0x30>;
+				status = "disabled";
+
+				amp_top: amplifier@0 {
+					reg = <0>;
+					#sound-dai-cells = <1>;
+					status = "disabled";
+				};
+
+				amp_bottom: amplifier@1 {
+					reg = <1>;
+					#sound-dai-cells = <1>;
+					status = "disabled";
+				};
+			};
+		};
+
 		gsa@17c90000 {
 			status = "disabled";
 		};
