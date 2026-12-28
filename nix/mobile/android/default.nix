@@ -27,6 +27,25 @@ in
       "persist.waydroid.multi_windows" = "false";
       # An app's picture goes to Rime as it is, without Android copying it into a picture of the whole screen first.
       "persist.waydroid.use_subsurface" = "true";
+      # Pausing Android is rime-android-rest's. Android's own way waits a minute or more, and would pause an app that records
+      # a trip in the background.
+      "persist.waydroid.suspend" = "false";
+    };
+
+    # Waydroid starts it each time Android's container starts (waydroid.patch).
+    systemd.services.rime-android-rest = {
+      description = "Pause Android while nobody uses it";
+      bindsTo = [ "waydroid-container.service" ];
+      after = [ "waydroid-container.service" ];
+      path = [ config.virtualisation.waydroid.package ];
+      environment.PYTHONDONTWRITEBYTECODE = "1";
+      serviceConfig = {
+        ExecStart = "${pkgs.python3}/bin/python3 ${./rest}/rime_android_rest.py ${toString config.rime.mobile.session.uid}";
+        Restart = "on-failure";
+        RestartSec = 5;
+        RestartSteps = 5;
+        RestartMaxDelaySec = 300;
+      };
     };
 
     systemd.services.waydroid-container = {

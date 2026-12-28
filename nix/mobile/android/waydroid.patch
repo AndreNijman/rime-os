@@ -200,9 +200,21 @@ diff -ru '--exclude=__pycache__' a/tools/helpers/images.py b/tools/helpers/image
  
      def add_prop(key, cfg_key):
          value = cfg[cfg_key]
+diff -ru '--exclude=__pycache__' a/tools/helpers/lxc.py b/tools/helpers/lxc.py
+--- a/tools/helpers/lxc.py	2026-12-28 18:39:06.550387716 +0000
++++ b/tools/helpers/lxc.py	2026-12-28 19:02:43.696561496 +0000
+@@ -405,6 +405,8 @@
+     # Workaround lxc-start changing stdout/stderr permissions to 700
+     with suppress(OSError):
+         os.chmod(args.log, 0o666)
++    # Rime pauses Android while nobody uses it. "restart", because the one of the last start may still be on its way out.
++    tools.helpers.run.user(args, ["systemctl", "restart", "--no-block", "rime-android-rest.service"], check=False)
+ 
+ def stop(args):
+     command = ["lxc-stop", "-P",
 diff -ru '--exclude=__pycache__' a/tools/services/user_manager.py b/tools/services/user_manager.py
 --- a/tools/services/user_manager.py	2026-12-28 18:39:06.550657866 +0000
-+++ b/tools/services/user_manager.py	2026-12-28 18:39:06.580160746 +0000
++++ b/tools/services/user_manager.py	2026-12-28 19:02:43.696275067 +0000
 @@ -16,7 +16,7 @@
  def start(args, session, unlocked_cb=None):
  
@@ -212,18 +224,19 @@ diff -ru '--exclude=__pycache__' a/tools/services/user_manager.py b/tools/servic
  
      waydroid_user_state_dir = Path(session["waydroid_user_state"])
      waydroid_data_icons_dir = Path(session["waydroid_data"]) / "icons"
-@@ -30,7 +30,9 @@
+@@ -30,7 +30,10 @@
          "com.android.email",
          "com.android.gallery3d",
          "com.android.inputmethod.latin",
 -        "com.android.settings",
 +        "com.android.messaging",
++        "com.google.android.apps.messaging",
 +        "com.google.android.contacts",
 +        "com.google.android.dialer",
          "com.google.android.gms",
          "org.lineageos.aperture",
          "org.lineageos.eleven",
-@@ -115,7 +117,13 @@
+@@ -115,7 +118,13 @@
              desktop_file.load_from_file(str(desktop_file_path), flags)
  
          desktop_file.set_string("Desktop Entry", "Type", "Application")

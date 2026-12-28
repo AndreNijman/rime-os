@@ -64,7 +64,14 @@ assert props.count("ro.opengles.version=196609") == 1 and "ro.opengles.version=1
 assert "ro.sf.lcd_density=400" in props and "keep=1" in props
 assert [p for p in props if "use_subsurface" in p] == ["persist.waydroid.use_subsurface=false"]
 assert "persist.waydroid.multi_windows=false" in props, "Android would float its apps in small windows"
+assert "persist.waydroid.suspend=false" in props, "Android would pause itself under a trip being recorded"
 print("the phone's Android settings apply")
+
+
+# Every start of the container brings the service that pauses it.
+with mock.patch.object(helpers.run, "user") as run, mock.patch.object(helpers.lxc, "status", return_value="RUNNING"):
+    helpers.lxc.start(args)
+assert run.call_args.args[1] == ["systemctl", "restart", "--no-block", "rime-android-rest.service"], run.call_args
 
 
 class Android:
@@ -143,6 +150,8 @@ android.getAppsInfo.return_value = [
     {"packageName": "com.android.settings", "name": "Settings", "categories": LAUNCHER},
     {"packageName": "com.android.calculator2", "name": "Calculator", "categories": LAUNCHER},
     {"packageName": "com.google.android.dialer", "name": "Phone", "categories": LAUNCHER},
+    {"packageName": "com.google.android.contacts", "name": "Contacts", "categories": LAUNCHER},
+    {"packageName": "com.google.android.apps.messaging", "name": "Messages", "categories": LAUNCHER},
     {"packageName": "org.example.service", "name": "Service", "categories": []}]
 
 
@@ -158,7 +167,7 @@ def listed():
         user_manager.start(thread, {"xdg_data_home": str(home), "waydroid_user_state": str(work), "waydroid_data": str(data)})
         thread.user_manager.join()
     texts = [path.read_text() for path in launchers.glob("waydroid.*.desktop")]
-    assert len(texts) == 4, texts
+    assert len(texts) == 6, texts
     return sorted(text.split("Name=", 1)[1].split("\n", 1)[0] for text in texts if "NoDisplay=true" not in text)
 
 
@@ -166,5 +175,8 @@ assert listed() == ["Android Settings", "Play Store"], listed()
 # Android Settings as Waydroid itself left it, hidden.
 hidden = launchers / "waydroid.com.android.settings.desktop"
 hidden.write_text(hidden.read_text().replace("[Desktop Entry]\n", "[Desktop Entry]\nNoDisplay=true\n"))
+# And Messages as an earlier Rime left it, shown.
+shown = launchers / "waydroid.com.google.android.apps.messaging.desktop"
+shown.write_text(shown.read_text().replace("NoDisplay=true\n", ""))
 assert listed() == ["Android Settings", "Play Store"], listed()
 print("Rime's app list gets Android's apps, without a second calculator or phone")
