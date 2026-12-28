@@ -103,7 +103,8 @@ said in the same state. What is missing is a comparison with the bytes after sto
   with its own kernel, ramdisk and root image. `rimed` runs, no unit fails but the slot service, and only `userdata`
   changes.
 - `checks.mobile-first-start`: the owner tool on a built set, then its files in an x86 virtual machine with an emulated
-  USB cable: the account, ssh by key, the PIN on the serial port, and a second start.
+  USB cable: the account, ssh by key, the PIN on the serial port, a login
+  on that port with no computer there, and a second start.
 - By hand, 2026-12-28, not in CI: OmaMobile's four Pixel 7 Pro boot, init_boot, vendor_boot and vendor_kernel_boot
   images came back byte for byte from their own parts with this recipe's commands. A set with OmaMobile's published 7a
   kernel and a plain NixOS root image booted to the login prompt in the emulator, with the Nix database loaded and the

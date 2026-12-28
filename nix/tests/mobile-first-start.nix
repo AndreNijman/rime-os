@@ -89,7 +89,9 @@ in
           phone.fail(f"{ssh.replace('-i /tmp/id', '-o BatchMode=yes -o IdentityAgent=none')} true")
 
       with subtest("the PIN on the serial port"):
-          phone.wait_for_unit("serial-getty@ttyGS0.service")
+          phone.wait_for_unit("rime-usb-login.service")
+          # Until the computer's end is raw it echoes the waiting prompt back, and login takes that for a name.
+          phone.succeed("stty -F /dev/ttyACM0 raw -echo && sleep 2 && systemctl restart rime-usb-login.service")
           phone.succeed("""python3 -c '
       import os, time, tty
       fd = os.open("/dev/ttyACM0", os.O_RDWR | os.O_NOCTTY)
@@ -109,6 +111,11 @@ in
           time.sleep(2)
       '""", timeout=120)
           assert phone.succeed("stat -c %U /tmp/by-pin").strip() == "phone"
+
+      with subtest("a login on the port with no computer there does not stop systemd"):
+          phone.succeed("echo > /sys/kernel/config/usb_gadget/rime/UDC")
+          phone.succeed("systemctl restart --no-block rime-usb-login.service && sleep 10")
+          phone.succeed("timeout 30 systemd-run --wait --property=StandardInput=tty --property=TTYPath=/dev/tty9 true")
 
       with subtest("the account is there after a restart"):
           phone.shutdown()

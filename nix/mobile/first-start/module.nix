@@ -64,9 +64,31 @@ in
   };
 
   # NetworkManager's own rules leave the device end of a USB cable alone.
-  # The port's login only when the port exists: a unit wanted at every start would hold it up for 90 s without one.
+  # The port's login starts only when the port exists: a unit wanted at every start would hold it up for 90 s without one.
   services.udev.extraRules = ''
     SUBSYSTEM=="net", ENV{DEVTYPE}=="gadget", ENV{NM_UNMANAGED}="0"
-    SUBSYSTEM=="tty", KERNEL=="ttyGS0", TAG+="systemd", ENV{SYSTEMD_WANTS}+="serial-getty@ttyGS0.service"
+    SUBSYSTEM=="tty", KERNEL=="ttyGS0", TAG+="systemd", ENV{SYSTEMD_WANTS}+="rime-usb-login.service"
   '';
+
+  # Not serial-getty@: systemd resets that unit's terminal itself, under the lock PID 1 also takes to start anything on a
+  # terminal. With no computer on the cable a write to this port never ends, and PID 1 then waits for ever. Here
+  # systemd leaves the port alone, and only agetty waits.
+  systemd.services.rime-usb-login = {
+    description = "Login on the USB serial port";
+    after = [ "systemd-user-sessions.service" "rime-mobile-owner.service" ];
+    serviceConfig = {
+      ExecStart = "${pkgs.util-linux}/bin/agetty --login-program ${pkgs.shadow}/bin/login --keep-baud ttyGS0 115200 vt220";
+      StandardInput = "null";
+      StandardOutput = "journal";
+      UtmpIdentifier = "ttyGS0";
+      Restart = "always";
+      RestartSec = 1;
+      # As serial-getty@ has it.
+      KillMode = "process";
+      TimeoutStopSec = 5;
+      IgnoreSIGPIPE = false;
+      SendSIGHUP = true;
+    };
+    restartIfChanged = false;
+  };
 }
