@@ -65,8 +65,10 @@ needs the built kernel (`nix/ci/checks-not-in-ci.txt`).
 - **Firmware sleep is refused while Wi-Fi's link is up,** because nothing trains the link again. s2idle with Wi-Fi up has
   not been tried.
 - **clang from nixpkgs, where OmaMobile's releases use Android's clang build.** GCC does not compile this tree.
-- **No DWARF, BTF or ftrace.** `CONFIG_BPF_LSM` needs ftrace's events, so the `bpf` entry NixOS puts in `lsm=` has no
-  effect here.
+- **No DWARF, BTF or function tracer.** Trace events are there (`/sys/kernel/tracing`). `CONFIG_BPF_LSM` needs BTF, so the
+  `bpf` entry NixOS puts in `lsm=` has no effect here.
+- **A picture that does not change is still sent at every refresh.** `gs_decon.idle_stop=1` stops that. It is off until
+  it has run on a phone.
 - **`/dev/mem` is unrestricted** (`STRICT_DEVMEM` is off), as in OmaMobile's bring-up config. Turn it on before daily
   use.
 - **Module signatures are present and not enforced.** `modules.cer` holds the certificates; the boot image has to carry
