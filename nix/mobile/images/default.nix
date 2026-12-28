@@ -25,6 +25,7 @@ rec {
   inherit device sources testKey;
   rime-mobile-image-check = checker;
   rime-mobile-stage1 = stage1;
+  rime-mobile-set-owner = setOwner;
 
   # The checker as a command, and as a Python module at share/rime-mobile/rime_mobile_images.py.
   checker = pkgs.runCommand "rime-mobile-image-check" {
@@ -34,6 +35,18 @@ rec {
     install -Dm644 ${sources}/rime_mobile_images.py ${sources}/lynx.json -t $out/share/rime-mobile
     makeWrapper ${lib.getExe pkgs.python3} $out/bin/rime-mobile-image-check \
       --add-flags "-B $out/share/rime-mobile/rime_mobile_images.py"
+  '';
+
+  # Puts the owner's account into a set on their own computer (nix/mobile/first-start).
+  setOwner = pkgs.runCommand "rime-mobile-set-owner" {
+    nativeBuildInputs = [ pkgs.makeWrapper ];
+    meta.mainProgram = "rime-mobile-set-owner";
+  } ''
+    install -Dm644 ${../first-start/set_owner.py} $out/share/rime-mobile/set_owner.py
+    install -m644 ${sources}/rime_mobile_images.py ${sources}/lynx.json -t $out/share/rime-mobile
+    makeWrapper ${lib.getExe pkgs.python3} $out/bin/rime-mobile-set-owner \
+      --add-flags "-B $out/share/rime-mobile/set_owner.py" \
+      --prefix PATH : ${lib.makeBinPath [ pkgs.e2fsprogs pkgs.mkpasswd ]}
   '';
 
   stage1 = import ../stage1 { inherit pkgs hostPkgs; };

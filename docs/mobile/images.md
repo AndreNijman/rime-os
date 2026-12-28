@@ -61,6 +61,22 @@ It runs before anything can write to the phone:
 If any step fails it stays in rescue, with nothing mounted and a root shell on the USB serial port. The shell has no
 password: whoever holds the cable of an unlocked phone in this state is root.
 
+## The first install (`nix/mobile/first-start`)
+
+A built set has no account, so nobody can log in to it. Before flashing, on the owner's own computer, with the set
+unpacked and writable:
+
+```
+nix run path:.#rime-mobile-set-owner -- DIR NAME --ssh-key ~/.ssh/id_ed25519.pub
+```
+
+It asks for a PIN of 4 to 16 digits (or reads it from standard input), puts the name, the PIN's hash and the public
+key into `rootfs.img`, writes the new checksum into `manifest.json` and runs the checker again. A set that has an owner
+is private: do not share it. The first start makes the account (uid 1000, may use `sudo`) and removes those files.
+
+Over the USB cable the phone is `172.16.42.1`. Give the computer another address in `172.16.42.0/24`, then
+`ssh NAME@172.16.42.1`. ssh takes the key only. The USB serial port also has a login, which takes the PIN.
+
 ## Telling the bootloader that a start worked (`nix/mobile/slot-success`)
 
 After `fastboot --set-active=b` the bootloader gives slot B three starts. Each start spends one, and with none left the
@@ -86,6 +102,8 @@ said in the same state. What is missing is a comparison with the bytes after sto
 - `checks.aarch64-linux.mobile-image-boot`: the set for the phone, plus one reporting unit, starts Rime in the emulator
   with its own kernel, ramdisk and root image. `rimed` runs, no unit fails but the slot service, and only `userdata`
   changes.
+- `checks.mobile-first-start`: the owner tool on a built set, then its files in an x86 virtual machine with an emulated
+  USB cable: the account, ssh by key, the PIN on the serial port, and a second start.
 - By hand, 2026-12-28, not in CI: OmaMobile's four Pixel 7 Pro boot, init_boot, vendor_boot and vendor_kernel_boot
   images came back byte for byte from their own parts with this recipe's commands. A set with OmaMobile's published 7a
   kernel and a plain NixOS root image booted to the login prompt in the emulator, with the Nix database loaded and the
