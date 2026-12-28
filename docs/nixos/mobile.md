@@ -12,8 +12,9 @@ shim + GRUB boot chain. An assertion in `nix/mobile/default.nix` refuses a confi
 ## The contract with a boot image
 
 - The root filesystem is ext4 with the label `rime-root`.
-- After mounting it, the boot image runs `/nix/var/nix/profiles/system/init`, the ordinary NixOS stage 2 script.
-  `system.nixos-init` and the `/etc` overlay need NixOS's own initrd, so an assertion keeps both off.
+- After mounting it, the boot image runs `/nix/var/nix/profiles/system/init`, the ordinary NixOS stage 2 script. That
+  holds because `boot.initrd.enable` is off: with NixOS's own initrd, `init` is systemd and skips the activation.
+  `system.nixos-init` and the `/etc` overlay need that initrd, so an assertion keeps both off.
 - No bootloader is installed, and nothing outside the root filesystem is written.
 
 ## Updates
@@ -27,22 +28,17 @@ release, nor a PC a phone's.
 | Check | What it proves |
 | --- | --- |
 | `mobile-boot` | The system boots on an emulated Cortex-A76 (ARMv8.2, as the Tensor G2's cores are). `rimed` answers root and a user, the helper daemons, NetworkManager, sshd (keys only) and the firewall run, and no unit failed |
-| `mobile-closure` | No PC-only package is in the closure. Seven altered lists must each be refused |
+| `mobile-closure` | No PC-only package is in the closure. `init` is the stage 2 script. Seven altered lists must each be refused |
 | `rimed-cargo-test` | `rimed`'s own tests, compiled for and run on ARM |
 
-`.github/workflows/nix-mobile.yml` runs them on hosted ARM runners. By hand, on an ARM machine:
+`.github/workflows/nix-mobile.yml` runs them on hosted ARM runners. By hand they need an ARM machine:
 
 ```
 nix build path:.#checks.aarch64-linux.mobile-boot -L
 ```
 
-From an x86 machine, with QEMU running natively and only the guest's packages built for ARM:
+An x86 machine with a binfmt handler for `qemu-aarch64` cannot build them: `rimed`'s build runs its tests under
+bubblewrap, and user-mode QEMU refuses the new namespace.
 
-```
-nix build path:.#legacyPackages.x86_64-linux.mobile-boot -L
-```
-
-That needs an aarch64 builder: a remote one, or `extra-platforms = aarch64-linux` with a binfmt handler for
-`qemu-aarch64`. Under binfmt `rimed` compiles slowly; everything else comes from cache.nixos.org.
-
-The VM boots nixpkgs' stock kernel, so these checks say nothing about a phone's hardware.
+`mobile-boot` uses nixpkgs' stock kernel and NixOS's initrd, so it says nothing about a phone's hardware, and starting
+through the stage 2 script is the boot image's to test. `mobile-closure` checks that `init` is that script.

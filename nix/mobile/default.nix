@@ -24,8 +24,12 @@
   # The phone's own bootloader starts an Android boot image; NixOS installs no loader of its own.
   boot.loader.grub.enable = false;
 
+  # The boot image brings its own ramdisk. Without NixOS's, <toplevel>/init is the stage 2 script, which activates the
+  # system and then starts systemd; with it, init is systemd itself and expects the activation to be done.
+  boot.initrd.enable = false;
+
   # userdata, formatted by the installer. The label is the contract with the boot image, which mounts it and runs
-  # <system profile>/init, the ordinary stage 2 script.
+  # <system profile>/init.
   fileSystems."/" = {
     device = "/dev/disk/by-label/rime-root";
     fsType = "ext4";
@@ -41,7 +45,7 @@
   assertions = [
     {
       assertion = !(config.system.nixos-init.enable || config.system.etc.overlay.enable);
-      message = "rime-mobile: the phone's boot image runs the stage 2 script, which needs system.nixos-init and system.etc.overlay off.";
+      message = "rime-mobile: the boot image runs the stage 2 script, which needs system.nixos-init and system.etc.overlay off.";
     }
   ] ++ map (area: {
     assertion = !config.rime.${area}.enable;

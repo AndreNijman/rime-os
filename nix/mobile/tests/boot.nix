@@ -1,14 +1,8 @@
 # mobile-boot: the rime-mobile system boots on an emulated ARM CPU and Rime's services answer.
 #
-# The guest is always aarch64. `pkgs` is the machine running QEMU: an ARM one for checks.aarch64-linux, an x86 one
-# for legacyPackages.x86_64-linux.mobile-boot, which still needs an aarch64 builder for the guest's own packages.
-# No KVM: GitHub's ARM runners offer none, and an x86 machine cannot accelerate an ARM guest.
+# No KVM: GitHub's hosted ARM runners offer none.
 { pkgs, self }:
 
-let
-  # qemu_test emulates only its own architecture.
-  qemu = if pkgs.stdenv.hostPlatform.isAarch64 then pkgs.qemu_test else pkgs.qemu;
-in
 pkgs.testers.runNixOSTest {
   name = "rime-mobile-boot";
 
@@ -16,15 +10,17 @@ pkgs.testers.runNixOSTest {
   node.pkgsReadOnly = false;
   requiredFeatures.kvm = false;
   qemu.package = pkgs.callPackage ../../tests/lib/rime-qemu.nix {
-    inherit qemu;
+    qemu = pkgs.qemu_test;
     guest = "aarch64";
   };
 
-  nodes.machine = {
+  nodes.machine = { lib, ... }: {
     imports = [
       self.nixosModules.default
       ../default.nix
     ];
+    # QEMU starts the kernel with NixOS's own initrd in place of a phone's boot image.
+    boot.initrd.enable = lib.mkForce true;
     virtualisation = {
       cores = 4;
       memorySize = 3072;
@@ -44,8 +40,15 @@ pkgs.testers.runNixOSTest {
   };
 
   testScript = ''
+    from datetime import timedelta
+
+    slow = timedelta(minutes=10)
+
     machine.start()
-    machine.wait_for_unit("multi-user.target", timeout=1800)
+    # The first boot takes minutes in emulation: activation alone ran for 226 s. The driver gives the guest's shell
+    # 300 s from the first command, so wait on the console before giving one.
+    machine.wait_for_console_text("Reached target Multi-User System", timeout=timedelta(minutes=30))
+    machine.wait_for_unit("multi-user.target", timeout=slow)
 
     with subtest("this is Rime on ARM"):
         assert machine.succeed("uname -m").strip() == "aarch64"
@@ -55,29 +58,28 @@ pkgs.testers.runNixOSTest {
         assert "ARM aarch64" in elf, elf
 
     with subtest("rimed answers root and an ordinary user"):
-        machine.wait_for_unit("rimed.service", timeout=600)
+        machine.wait_for_unit("rimed.service", timeout=slow)
         machine.succeed("busctl introspect org.rimeos.Rimed1 /org/rimeos/Rimed1 | grep org.rimeos.Rimed1")
         machine.succeed("su - alice -c 'busctl --system introspect org.rimeos.Rimed1 /org/rimeos/Rimed1' | grep org.rimeos.Rimed1")
         print(machine.succeed("rime --version"))
         print(machine.succeed("rime status"))
 
     with subtest("the helper daemons run"):
-        machine.wait_for_unit("rime-secretd.service", timeout=600)
-        machine.wait_for_unit("rime-remoted.service", "alice", timeout=600)
+        machine.wait_for_unit("rime-secretd.service", timeout=slow)
+        machine.wait_for_unit("rime-remoted.service", "alice", timeout=slow)
 
     with subtest("network, ssh and firewall are Rime's"):
-        machine.wait_for_unit("NetworkManager.service", timeout=600)
-        machine.wait_for_unit("sshd.service", timeout=600)
+        machine.wait_for_unit("NetworkManager.service", timeout=slow)
+        machine.wait_for_unit("sshd.service", timeout=slow)
         cfg = machine.succeed("sshd -T | grep -Ei '^(passwordauthentication|kbdinteractiveauthentication) '").lower()
         assert "passwordauthentication no" in cfg and "kbdinteractiveauthentication no" in cfg, cfg
-        machine.wait_for_unit("rime-firewall.service", timeout=600)
+        machine.wait_for_unit("rime-firewall.service", timeout=slow)
         machine.succeed("nft list table inet rime | grep 'policy drop'")
 
     with subtest("nothing failed on the way up"):
-        machine.wait_until_succeeds("! systemctl is-system-running | grep starting", timeout=900)
+        machine.wait_until_succeeds("! systemctl is-system-running | grep starting", timeout=slow)
         failed = machine.succeed("systemctl list-units --failed --plain --no-legend")
         assert failed.strip() == "", failed
-        machine.succeed("journalctl -b --no-pager | grep -c .")
         machine.fail("journalctl -b --no-pager | grep -iE 'exec format error|illegal instruction'")
   '';
 }

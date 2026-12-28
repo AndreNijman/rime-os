@@ -17,8 +17,10 @@ pkgs.runCommand "rime-mobile-closure" { closure = pkgs.closureInfo { rootPaths =
 
   scan $closure/store-paths
   echo "closure: $(wc -l < $closure/store-paths) paths, $(cat $closure/total-nar-size) bytes NAR"
-  test -x ${top}/init
-  head -c 2 ${top}/init | grep '#!' > /dev/null
+  # What a boot image runs: the stage 2 script, not systemd (nix/mobile/default.nix, boot.initrd.enable).
+  if ! head -n 1 ${top}/init | grep -a '^#!' > /dev/null || ! grep -aF 'running activation script' ${top}/init > /dev/null; then
+    echo "FAIL: ${top}/init is not the stage 2 script"; exit 1
+  fi
 
   h=00000000000000000000000000000000
   for bad in nvidia-x11-1 steam-1 grub-2.14 rime-boot-0 rime-anticheat-1 linux-rime-7.2.9; do

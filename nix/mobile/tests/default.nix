@@ -1,4 +1,4 @@
-# rime-mobile's checks: checks.aarch64-linux.mobile-*. `pkgs` is the machine that runs the test, not the guest.
+# rime-mobile's checks: checks.aarch64-linux.mobile-*.
 { pkgs, self }:
 
 {

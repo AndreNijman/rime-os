@@ -116,8 +116,6 @@
         # nix-release.yml's matrix: the variant names and one toplevel per leg (nix/release/default.nix `matrix`).
         # Here, not in packages, so CI's per-output evaluation does not evaluate every variant once more.
         rime-release = (import ./nix/release { inherit pkgs self; }).matrix;
-        # The phone's boot test run from an x86 machine. Not a check: it needs an aarch64 builder.
-        inherit (import ./nix/mobile/tests { inherit pkgs self; }) mobile-boot;
       };
 
       checks.${system} =
