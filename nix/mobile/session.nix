@@ -16,6 +16,10 @@ let
     dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE QT_QPA_PLATFORM
     systemctl --user start rime-phone-session.target
   '';
+
+  # pam_systemd gives a session on a screen CAP_WAKE_ALARM, and every app would inherit it. The portal has no such
+  # capability, so the kernel keeps it out of the app's /proc and it turns the app away: no settings, no file picker.
+  withoutCapabilities = "${lib.getExe' pkgs.util-linux "setpriv"} --inh-caps=-all --ambient-caps=-all";
 in
 {
   options.rime.mobile.session = {
@@ -70,7 +74,7 @@ in
       serviceConfig = {
         ExecCondition = "+${lib.getExe pkgs.getent} passwd ${uid}";
         # A login shell, for the environment every other login on Rime gets.
-        ExecStart = "${pkgs.runtimeShell} -lc ${lib.escapeShellArg "exec ${lib.getExe pkgs.labwc} -C ${labwcDir} -s ${started}"}";
+        ExecStart = "${pkgs.runtimeShell} -lc ${lib.escapeShellArg "exec ${withoutCapabilities} ${lib.getExe pkgs.labwc} -C ${labwcDir} -s ${started}"}";
         WorkingDirectory = "~";
         User = cfg.uid;
         PAMName = "rime-phone";
