@@ -34,7 +34,7 @@
      return complete[0] if len(complete) == 1 else None
  
  
-@@ -2037,6 +2049,110 @@
+@@ -2037,6 +2049,113 @@
  }
  
  
@@ -50,7 +50,10 @@
 +# Google's other IMX787 modes in December's software that Rime uses, laid out
 +# as LYNX_MODES (30, 120, 60 and 240 fps), and the size Rime reads from each.
 +# All RAW10 on three C-PHY trios. Never run on hardware by Rime.
++# The full 4:3 picture is in Google's list too, without a frame length: its
++# clocks, line, columns and rows are the first mode's, read over the whole height.
 +LYNX_MORE_787 = (
++    ((4624, 2608, 2, 0x22, 9568, 4736, 4672, 230, 3, 166, 2, 450, 4), 4624, 3472),
 +    ((4624, 2608, 2, 0x22, 9568, 4736, 4672, 230, 3, 166, 2, 450, 4), 4624, 2608),
 +    ((2312, 1304, 2, 0x44, 9568, 1390, 1326, 230, 3, 195, 2, 294, 4), 2312, 1304),
 +    ((4624, 2608, 2, 0x22, 9568, 3196, 3132, 230, 3, 224, 2, 305, 2), 3840, 2160),
@@ -60,7 +63,7 @@
 +
 +
 +def lynx_crop(info, regs, width, height, blanking=LYNX_BLANKING):
-+    """The middle of a mode, by the standard (CCS) registers: rows left out at
++    """The middle of a mode, or more rows than it reads, by the standard (CCS) registers: rows left out at
 +    the array, columns by the digital crop after binning."""
 +    rd = dict(regs)
 +    binned = rd[0x0901] & 0xF if rd[0x0900] else 1
@@ -145,7 +148,7 @@
  def lynx_mode(chip, variants):
      def pairs(rows):
          if not rows or any(delay or not 0 <= v <= 255 for _, v, delay in rows):
-@@ -2050,7 +2166,7 @@
+@@ -2050,7 +2169,7 @@
          for _, rows in records:
              rd = {r: v for r, v, _ in rows}
              size = r16(rd, 0x034C), r16(rd, 0x034E)
@@ -154,7 +157,7 @@
                  matches.append((init, rows))
      if len(matches) != 1:
          die(f"expected exactly one lynx IMX{chip:x} mode, found {len(matches)}")
-@@ -2070,18 +2186,17 @@
+@@ -2070,18 +2189,17 @@
          if not info or info["pixel_rate"] != 311296000 or info["link_freq"] != 552960000:
              die("unexpected lynx IMX712 clock")
      else:

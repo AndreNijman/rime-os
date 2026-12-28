@@ -124,7 +124,7 @@ the receiver's register lists with its own code, so OmaMobile's extractor (MIT, 
 an ARM emulator and writes the lists down. It knows five modes of the main sensor and two of
 the other one, by their exact timing. If a build's camera
 software gives anything else, the command says that it left the files out and why, and writes the rest. The files have
-been made from the December 2026 image, with fewer modes; no camera has used them yet.
+been made from the December 2026 image, without the main camera's 4:3 mode; no camera has used them yet.
 
 ## Image set
 
