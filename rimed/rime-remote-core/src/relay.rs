@@ -130,6 +130,16 @@ impl std::fmt::Display for RelayError {
 
 impl std::error::Error for RelayError {}
 
+impl RelayError {
+    /// The HTTP status of a refused upgrade, read out of the refusal's text
+    /// ([`Opening::check`] writes it). `None` for any other failure.
+    pub fn refused_with(&self) -> Option<u16> {
+        let RelayError::Upgrade(why) = self else { return None };
+        let (_, status) = why.split_once("got \"")?;
+        status.split_whitespace().nth(1)?.parse().ok()
+    }
+}
+
 /// A relay's address, as configured by `rime-remoted --relay`.
 ///
 /// Parsed once at startup so that a typo is a refusal to start rather than a
