@@ -13,7 +13,7 @@ import rime_mend
 
 rest.AFTER_CLOSE, rest.AFTER_LEAVE, rest.AFTER_WAKE, rest.AFTER_START, rest.BUSY_AGAIN = 0.2, 0.6, 1.0, 1.0, 0.3
 rest.AFTER_PUSH = 0.8
-rest.NO_WINDOW = 0.4
+rest.NO_WINDOW, rest.GONE, rest.GIVE_UP = 0.4, 0.05, 2
 APP, NATIVE = "waydroid.org.example.app", "org.gnome.Calculator"
 work = Path(tempfile.mkdtemp())
 held = work / "awake"
@@ -301,6 +301,46 @@ time.sleep(0.8)
 assert len(mended) == 2, "an app with a window was taken for a late one"
 off()
 
+# The app in front loses its window, and the shell goes home. It comes back only if Android's screen went with it.
+health[0] = False
+mended.clear()
+rest.AFTER_CLOSE = 0.6      # later than the last look, as on the phone
+windows, off = run(says=True)
+windows.now(APP)
+shell(APP)
+time.sleep(0.2)
+windows.now()
+shell("")
+time.sleep(0.5)
+assert not mended, "an app that was closed came back"
+becomes(1, 1)               # and Android sleeps as after any other
+shell(APP)
+windows.now(APP)
+becomes(0, 0.3)
+health[0] = None
+windows.now()
+shell("")
+stays(0, 1)                 # its screen programs are on their way back
+health[0] = True
+time.sleep(0.6)
+assert mended == [(APP, [])], mended
+windows.now(APP)
+shell(APP)
+time.sleep(0.2)
+windows.now()               # and once more, with the person in another app by then
+shell(NATIVE)
+time.sleep(0.8)
+assert len(mended) == 1, "Android started again under another app"
+shell(APP)
+windows.now(APP)
+becomes(0, 0.3)
+health[0] = None
+windows.now()
+shell("")
+becomes(1, 5)               # it stays without a screen, and is not kept awake for that
+off()
+rest.AFTER_CLOSE = 0.2
+
 # The order in which the kernel says they started. Another container's, or the phone's own, don't count.
 proc = work / "proc"
 
@@ -324,14 +364,28 @@ assert really_lost("/sys/fs/cgroup/" + OURS, str(proc)) is True
 # What a new start does, and that it neither ends an app at work nor goes round for ever.
 did = []
 rime_mend.LAST, sys.argv[1:] = str(work / "mended"), ["1000"]
-rime_mend.as_user = lambda uid, *command, wait=True: did.append(command[:3])
+answer = ["true\n"]
+
+
+def as_user(uid, *command, wait=True):
+    did.append(command[:3])
+    return answer[0] if command[0] == "rime-shell-mobile" else ""
+
+
+rime_mend.as_user = as_user
 rime_mend.run = lambda command: did.append(tuple(command))
 really_mend(APP, ["org.example.trip"])
 assert [command[0] for command in did] == ["notify-send"], did
 did.clear()
 really_mend(APP, [])
 stop = [("waydroid", "session", "stop"), ("waydroid", "container", "stop")]
-assert did == [*stop, ("waydroid", "app", "launch")], did
+ask = ("rime-shell-mobile", "ipc", "call")
+assert did == [ask, *stop, ("waydroid", "app", "launch")], did
+Path(rime_mend.LAST).unlink()
+did.clear()
+answer[0] = "false\n"         # the person has gone on to something else
+really_mend(APP, [])
+assert did == [ask, *stop], did
 did.clear()
 really_mend(APP, [])
 assert did[:2] == stop and [command[0] for command in did[2:]] == ["notify-send"], did

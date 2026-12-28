@@ -13,8 +13,8 @@ With an app installed that receives messages (rime.android.messages), a frozen A
 service sends it, long enough to show a notification (rime_push.py). While Android is awake with none of its apps in front,
 the phone itself may not go to sleep: a message is being fetched, a call rings or a trip is being recorded.
 
-When a tap on an app brings no window because Android's screen programs died under it, it starts Android again and opens
-that app (rime_mend.py).
+When a tap on an app brings no window because Android's screen programs died under it, or they die under the app in front, it
+starts Android again and opens that app (rime_mend.py).
 
 Waydroid starts it with Android's container, and it ends with that. It waits on the kernel and never polls, except while an
 app is at work.
@@ -42,6 +42,8 @@ AFTER_WAKE = 20     # a tap wakes Android first, and the window comes later
 AFTER_START = 60    # the same, for the tap that started Android
 AFTER_PUSH = 15     # something came: time to fetch a message and say so, or for a call's foreground service to appear
 BUSY_AGAIN = 30     # how often to ask again while an app is at work
+GIVE_UP = 60        # Android's screen programs have not come back by themselves
+GONE = 1            # the app in front has lost its last window: closed, or Android's screen with it
 NO_WINDOW = 3       # a tapped app has its window within a second; later than this, look whether Android can show one at all
 HELD = "/run/rime-android-awake"
 IN_CLOSE_WRITE, IN_MOVED_TO = 0x8, 0x80
@@ -171,7 +173,9 @@ class Rest:
         if front.watch is not None:
             self.poll.register(front.watch, select.POLLIN)
         self.frozen = self.look()["frozen"] == "1"
-        self.app, self.late = None, math.inf
+        self.app, self.late = None, math.inf    # the app without a window, and when to look into it
+        self.shown, self.gone = None, 0         # the app in front with one, and until when its end is looked into
+        self.closed = 0                         # when that was
         self.used, self.opened = self.in_use()
         self.due = time.monotonic() + AFTER_START
         self.stay()
@@ -183,18 +187,30 @@ class Rest:
     def in_use(self):
         """Whether an Android app is in front, and whether one is open at all."""
         opened, front = bool(self.windows.named(of_android)), self.front.read()
-        used, before = opened if front is None else of_android(front), self.app
-        self.app = front if used and not opened else None       # tapped, and without a window so far
-        if self.app != before:
-            self.late = time.monotonic() + NO_WINDOW if self.app else math.inf
+        used, before, now = opened if front is None else of_android(front), self.app, time.monotonic()
+        if self.shown and not opened:       # the shell goes home then, or is about to
+            self.app, self.late, self.gone, self.closed = self.shown, now + GONE, now + NO_WINDOW, now
+        elif not (self.app and not opened and now < self.gone and front in ("", self.app)):
+            self.app = front if used and not opened else None       # tapped, and without a window so far
+            if self.app != before:
+                self.late, self.gone = now + NO_WINDOW if self.app else math.inf, 0
+        self.shown = front if used and opened else None
         return used, opened
 
     def show(self):
-        """The tapped app's window is late. Most often the app is only slow."""
-        lost = rime_mend.lost(self.folder)
-        self.late = time.monotonic() + NO_WINDOW if lost is None else math.inf
+        """The app has no window. Most often it is only slow, or was closed."""
+        lost, now = rime_mend.lost(self.folder), time.monotonic()
+        # Android's screen programs die one after the other, and take a moment to come back.
+        self.late = now + NO_WINDOW if lost is None else self.gone if now < self.gone and not lost else math.inf
+        if lost is None and self.gone:
+            if now > self.closed + GIVE_UP:
+                self.late = math.inf
+            else:
+                self.gone = self.late + 1
+                self.due = max(self.due, self.gone)
         if lost:
-            rime_mend.mend(self.app, working()[0])
+            app, self.gone = self.app, 0
+            rime_mend.mend(app, working()[0])
 
     def stay(self):
         if self.awake:
@@ -241,6 +257,8 @@ class Rest:
                 self.show()
         elif before or had and not opened:
             self.due = time.monotonic() + (AFTER_LEAVE if opened else AFTER_CLOSE)
+        elif not self.frozen and time.monotonic() >= self.late:
+            self.show()
         elif not self.frozen and time.monotonic() >= self.due:
             if self.push:
                 self.push.forget()      # before asking, so that nothing that comes meanwhile is missed
