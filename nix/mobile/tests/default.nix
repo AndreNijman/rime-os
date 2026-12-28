@@ -2,6 +2,7 @@
 { pkgs, self }:
 
 {
+  mobile-camera = import ./camera.nix { inherit pkgs self; };
   mobile-boot = import ./boot.nix { inherit pkgs self; };
   mobile-closure = import ./closure.nix { inherit pkgs self; };
   mobile-web-apps = import ./web-apps.nix { inherit pkgs self; };

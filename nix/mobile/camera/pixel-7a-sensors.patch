@@ -1,0 +1,244 @@
+diff --git a/src/ipa/libipa/camera_sensor_helper.cpp b/src/ipa/libipa/camera_sensor_helper.cpp
+index aab98a1..6ea5980 100644
+--- a/src/ipa/libipa/camera_sensor_helper.cpp
++++ b/src/ipa/libipa/camera_sensor_helper.cpp
+@@ -682,6 +682,36 @@ public:
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("imx708", CameraSensorHelperImx708)
+ 
++class CameraSensorHelperImx712 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperImx712()
++	{
++		/* 64 at 10 bits, as on Sony's other sensors: not measured yet. */
++		blackLevel_ = 4096;
++		/* The IMX386's register map and 0 to 480 range: not measured yet. */
++		gain_ = AnalogueGainLinear{ 0, 512, -1, 512 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("imx712", CameraSensorHelperImx712)
++
++class CameraSensorHelperImx787 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperImx787()
++	{
++		/* 64 at 10 bits, as on Sony's other sensors: not measured yet. */
++		blackLevel_ = 4096;
++		/*
++		 * A 10-bit gain register, as on Sony's other sensors of its
++		 * size: not measured yet. If the register holds 9 bits, as on
++		 * the IMX386, this is 512.
++		 */
++		gain_ = AnalogueGainLinear{ 0, 1024, -1, 1024 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("imx787", CameraSensorHelperImx787)
++
+ class CameraSensorHelperOv01a10 : public CameraSensorHelper
+ {
+ public:
+diff --git a/src/ipa/simple/data/imx712.yaml b/src/ipa/simple/data/imx712.yaml
+new file mode 100644
+index 0000000..00ddc75
+--- /dev/null
++++ b/src/ipa/simple/data/imx712.yaml
+@@ -0,0 +1,66 @@
++# SPDX-License-Identifier: CC0-1.0 AND BSD-2-Clause
++#
++# Sony IMX712 (the Pixel 7a's ultrawide and front cameras), not calibrated yet. The
++# black level comes from the sensor's helper.
++#
++# Everything else is the IMX386's, as a stand-in: its colour matrices are the
++# IMX519's, Copyright 2019-2020 Raspberry Pi Ltd, BSD-2-Clause (see imx386.yaml).
++%YAML 1.1
++---
++version: 1
++algorithms:
++  - BlackLevel:
++  - Awb:
++      # (colour temperature, R/G, B/G) for ColourTemperature
++      ctCurve: [ 2890.0, 0.7328, 0.3734,
++                 3550.0, 0.6228, 0.4763,
++                 4500.0, 0.5208, 0.5825,
++                 5700.0, 0.4467, 0.6671,
++                 7900.0, 0.3858, 0.7411 ]
++  - Ccm:
++      ccms:
++        - ct: 2890
++          ccm: [ 1.36754, -0.18448, -0.18306,
++                -0.32356,  1.44826, -0.12471,
++                -0.00412, -0.69936,  1.70348 ]
++        - ct: 2920
++          ccm: [ 1.26704,  0.01624, -0.28328,
++                -0.28516,  1.38934, -0.10419,
++                -0.04854, -0.82211,  1.87066 ]
++        - ct: 3550
++          ccm: [ 1.42836, -0.27235, -0.15601,
++                -0.28751,  1.41075, -0.12325,
++                -0.01812, -0.54849,  1.56661 ]
++        - ct: 4500
++          ccm: [ 1.36328, -0.19569, -0.16759,
++                -0.25254,  1.52248, -0.26994,
++                -0.01575, -0.53155,  1.54729 ]
++        - ct: 5700
++          ccm: [ 1.49207, -0.37245, -0.11963,
++                -0.21493,  1.40005, -0.18512,
++                -0.03781, -0.38779,  1.42561 ]
++        - ct: 7900
++          ccm: [ 1.34849, -0.05425, -0.29424,
++                -0.22182,  1.77684, -0.55502,
++                -0.07403, -0.55336,  1.62739 ]
++  # Hues, vibrance and shadow lift, tuned by eye on our own daylight shots
++  # against our own shots of the same scenes from another phone: greens
++  # towards yellow, blue skies out of violet, dull colours livelier, reds
++  # and warm colours left alone (an offline preview made gravel pink and
++  # skies cyan with more), shadows lifted (Look in algorithms/look.cpp).
++  - Look:
++      #          0  30  60  90 120 150  180  210  240 270 300  330
++      hueShift: [ -5, -2,  0,  0,  0, -5, -15, -15, -6,  0,  0, -5 ]
++      vibrance: [ 0.6, 0.4, 0.0, 0.0, 0.0, 0.3, 1.0, 1.0, 0.8, 0.4, 0.4, 0.6 ]
++      vibranceLimit: 1.0
++      toneLift: 0.45
++  # Defaults for applications that do not set the controls.
++  - Adjust:
++      contrast: 1.2
++  # Luma and chroma noise reduction and sharpening, scaled with the gain
++  - Detail:
++      sharpen: 0.6
++      denoise: 0.015
++      chromaDenoise: 0.03
++  - Agc:
++...
+diff --git a/src/ipa/simple/data/imx787.yaml b/src/ipa/simple/data/imx787.yaml
+new file mode 100644
+index 0000000..3ccca7c
+--- /dev/null
++++ b/src/ipa/simple/data/imx787.yaml
+@@ -0,0 +1,69 @@
++# SPDX-License-Identifier: CC0-1.0 AND BSD-2-Clause
++#
++# Sony IMX787 (the Pixel 7a's main camera), not calibrated yet. The
++# black level comes from the sensor's helper.
++#
++# Everything else is the IMX386's, as a stand-in: its colour matrices are the
++# IMX519's, Copyright 2019-2020 Raspberry Pi Ltd, BSD-2-Clause (see imx386.yaml).
++%YAML 1.1
++---
++version: 1
++algorithms:
++  - BlackLevel:
++  - Awb:
++      # (colour temperature, R/G, B/G) for ColourTemperature
++      ctCurve: [ 2890.0, 0.7328, 0.3734,
++                 3550.0, 0.6228, 0.4763,
++                 4500.0, 0.5208, 0.5825,
++                 5700.0, 0.4467, 0.6671,
++                 7900.0, 0.3858, 0.7411 ]
++  - Ccm:
++      ccms:
++        - ct: 2890
++          ccm: [ 1.36754, -0.18448, -0.18306,
++                -0.32356,  1.44826, -0.12471,
++                -0.00412, -0.69936,  1.70348 ]
++        - ct: 2920
++          ccm: [ 1.26704,  0.01624, -0.28328,
++                -0.28516,  1.38934, -0.10419,
++                -0.04854, -0.82211,  1.87066 ]
++        - ct: 3550
++          ccm: [ 1.42836, -0.27235, -0.15601,
++                -0.28751,  1.41075, -0.12325,
++                -0.01812, -0.54849,  1.56661 ]
++        - ct: 4500
++          ccm: [ 1.36328, -0.19569, -0.16759,
++                -0.25254,  1.52248, -0.26994,
++                -0.01575, -0.53155,  1.54729 ]
++        - ct: 5700
++          ccm: [ 1.49207, -0.37245, -0.11963,
++                -0.21493,  1.40005, -0.18512,
++                -0.03781, -0.38779,  1.42561 ]
++        - ct: 7900
++          ccm: [ 1.34849, -0.05425, -0.29424,
++                -0.22182,  1.77684, -0.55502,
++                -0.07403, -0.55336,  1.62739 ]
++  # Hues, vibrance and shadow lift, tuned by eye on our own daylight shots
++  # against our own shots of the same scenes from another phone: greens
++  # towards yellow, blue skies out of violet, dull colours livelier, reds
++  # and warm colours left alone (an offline preview made gravel pink and
++  # skies cyan with more), shadows lifted (Look in algorithms/look.cpp).
++  - Look:
++      #          0  30  60  90 120 150  180  210  240 270 300  330
++      hueShift: [ -5, -2,  0,  0,  0, -5, -15, -15, -6,  0,  0, -5 ]
++      vibrance: [ 0.6, 0.4, 0.0, 0.0, 0.0, 0.3, 1.0, 1.0, 0.8, 0.4, 0.4, 0.6 ]
++      vibranceLimit: 1.0
++      toneLift: 0.45
++  # Defaults for applications that do not set the controls.
++  - Adjust:
++      contrast: 1.2
++  # Luma and chroma noise reduction and sharpening, scaled with the gain
++  - Detail:
++      sharpen: 0.6
++      denoise: 0.015
++      chromaDenoise: 0.03
++  - Agc:
++  - Af:
++      coarseSteps: 8
++      fineSteps: 32
++...
+diff --git a/src/ipa/simple/data/meson.build b/src/ipa/simple/data/meson.build
+index eaef79f..a513bf5 100644
+--- a/src/ipa/simple/data/meson.build
++++ b/src/ipa/simple/data/meson.build
+@@ -2,6 +2,8 @@
+ 
+ conf_files = files([
+     'imx386.yaml',
++    'imx712.yaml',
++    'imx787.yaml',
+     's5k3j1.yaml',
+     's5kgm5.yaml',
+     's5kgn1.yaml',
+diff --git a/src/libcamera/sensor/camera_sensor_properties.cpp b/src/libcamera/sensor/camera_sensor_properties.cpp
+index a2502a2..7ea2db3 100644
+--- a/src/libcamera/sensor/camera_sensor_properties.cpp
++++ b/src/libcamera/sensor/camera_sensor_properties.cpp
+@@ -351,6 +351,38 @@ const CameraSensorProperties *CameraSensorProperties::get(const std::string &sen
+ 				.hblankDelay = 3
+ 			},
+ 		} },
++		{ "imx712", {
++			.unitCellSize = { 1120, 1120 },
++			.testPatternModes = {
++				{ controls::draft::TestPatternModeOff, 0 },
++				{ controls::draft::TestPatternModeSolidColor, 1 },
++				{ controls::draft::TestPatternModeColorBars, 2 },
++				{ controls::draft::TestPatternModeColorBarsFadeToGray, 3 },
++				{ controls::draft::TestPatternModePn9, 4 },
++			},
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
++				.vblankDelay = 2,
++				.hblankDelay = 2
++			},
++		} },
++		{ "imx787", {
++			.unitCellSize = { 800, 800 },
++			.testPatternModes = {
++				{ controls::draft::TestPatternModeOff, 0 },
++				{ controls::draft::TestPatternModeSolidColor, 1 },
++				{ controls::draft::TestPatternModeColorBars, 2 },
++				{ controls::draft::TestPatternModeColorBarsFadeToGray, 3 },
++				{ controls::draft::TestPatternModePn9, 4 },
++			},
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
++				.vblankDelay = 2,
++				.hblankDelay = 2
++			},
++		} },
+ 		{ "ov2685", {
+ 			.unitCellSize = { 1750, 1750 },
+ 			.testPatternModes = {
