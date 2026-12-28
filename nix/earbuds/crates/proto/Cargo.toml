@@ -1,0 +1,10 @@
+[package]
+name = "rime-buds-proto"
+description = "Sony MDR v2 wire format for the WF-1000XM5 and WF-1000XM6, with no I/O"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

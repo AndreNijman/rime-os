@@ -11,11 +11,17 @@
 {
   imports = [
     ./android
+    ./apps.nix
+    ./bluetooth
     ./clock
     ./graphics
+    ./login.nix
+    ./look.nix
+    ./maps.nix
     ./power
     ./roblox
     ./session.nix
+    ./start
     ./watch
     ./web-apps
     ./whatsapp
@@ -33,6 +39,7 @@
     luksTpm.enable = false;
     clock.enable = true;
     watch.enable = true;
+    earbuds.enable = true;
     android.enable = true;
     roblox.enable = true;
     webApps.enable = true;

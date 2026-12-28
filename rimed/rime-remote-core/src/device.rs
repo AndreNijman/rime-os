@@ -198,7 +198,7 @@ pub struct Device {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowed_ms: Option<u64>,
     /// What this computer shares with another computer, or lets a phone do.
-    /// Set by a person here (`rime remote computers clipboard|files|handoff|health|grant`,
+    /// Set by a person here (`rime remote computers clipboard|files|handoff|earbuds|health|grant`,
     /// `rime remote devices grant`) and by nothing else: never read from
     /// another computer or a phone, never sent to one, and cleared when the
     /// computer is removed or the phone revoked. See [`Share`].
@@ -232,6 +232,11 @@ pub struct Share {
     /// A card opens nothing until a person presses Open on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff: Option<bool>,
+    /// That computer may ask where the earbuds both are paired with are, and
+    /// have this one pause and let go of them. `None` is the default, which is
+    /// on for a trusted computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earbuds: Option<bool>,
     /// What a watch joined to this computer measures goes to that computer
     /// (§2.18). Off unless turned on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -431,6 +436,12 @@ impl Device {
     /// paired, trusted, and its handoff switch is not off (on by default).
     pub fn takes_handoff(&self) -> bool {
         self.is_active() && self.trusted() && self.share.handoff.unwrap_or(true)
+    }
+
+    /// This (other) computer may move the earbuds: it is paired, trusted, and
+    /// its earbuds switch is not off (on by default).
+    pub fn takes_earbuds(&self) -> bool {
+        self.is_active() && self.trusted() && self.share.earbuds.unwrap_or(true)
     }
 
     /// What this computer's watch measures goes to this (other) computer: it
@@ -1153,6 +1164,19 @@ impl DeviceStore {
             may_share_with(c)?;
         }
         c.share.handoff = Some(on);
+        Ok(c.clone())
+    }
+
+    /// `rime remote computers earbuds`: whether another computer may move the
+    /// earbuds both are paired with. Turning it on is refused like the
+    /// clipboard's.
+    pub fn set_computer_earbuds(&mut self, id_or_name: &str, on: bool) -> Result<Device, StoreError> {
+        let id = resolve_in(&self.computers, id_or_name)?;
+        let c = self.computers.get_mut(&id).expect("resolved");
+        if on {
+            may_share_with(c)?;
+        }
+        c.share.earbuds = Some(on);
         Ok(c.clone())
     }
 

@@ -179,6 +179,8 @@ pub struct Listed {
     pub files: bool,
     #[serde(default)]
     pub handoff: bool,
+    #[serde(default)]
+    pub earbuds: bool,
     /// What this computer's watch measures goes there (§2.18). Absent from an
     /// older service, which cannot send it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -212,6 +214,7 @@ impl Listed {
             clipboard_receive: computer.takes_clipboard(),
             files: computer.takes_files(),
             handoff: computer.takes_handoff(),
+            earbuds: computer.takes_earbuds(),
             health: Some(computer.gives_health()),
             agents: crate::device::AgentGrant::word_of(computer.agents_grant()).to_string(),
             can_agents: off(),
