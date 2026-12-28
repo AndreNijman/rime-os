@@ -20,7 +20,7 @@ no other. The rule is removed when the service stops.
 
 `rime-android-rest` freezes Android 5 seconds after its last window closes, and 15 seconds after you go home or the screen
 turns off with an app still open. A frozen Android keeps its memory and gets no CPU time, and going back to the app wakes
-it. It receives no messages either.
+it.
 
 An app that works in the background keeps Android awake if it shows a lasting notice, which Android requires for playing
 music, recording a trip or a Play Store download. So does an APK that is being installed.
@@ -30,6 +30,24 @@ and does not ask what an app does in the background.
 
 Rime's shell says which app is in front, in `$XDG_RUNTIME_DIR/rime-mobile/front`. With a shell that does not write that
 file, an open Android window keeps Android awake.
+
+## Messages while it is paused
+
+`rime.android.messages` names the apps whose messages and calls have to arrive anyway; WhatsApp is in it. With one of them
+installed:
+
+- Android starts with the phone, without opening a window, and is paused like any other time.
+- Google's push service holds one TCP connection to Android. The kernel keeps it open while Android is frozen, answers for
+  it and stores what arrives. `rime_push.py` has the kernel watch for that data and thaws Android for 15 seconds, enough to
+  fetch the message and show it. Nothing polls.
+- Every 19 minutes Android wakes for 5 seconds, so that Google Play services can keep that connection open.
+- The phone may not sleep while Android is awake for this, or while a call or a recorded trip runs (a logind `sleep`
+  inhibitor).
+- Waydroid passes Android's notifications to Rime. A tap on one wakes Android first.
+
+Once one such app is there, other Android apps' messages wake it too: they share the connection. Without Google Play services
+there is no such connection, and nothing arrives while Android is paused. Google also offers port 443 to networks that
+block 5228 to 5230. That is not watched, because any app uses it.
 
 ## When Android loses its screen
 
@@ -118,9 +136,11 @@ Measured on a Pixel 7a on 29 December 2026, with full-screen apps drawn by the G
 There is no battery figure yet. `rime-android-pm`, `hwcomposer.rime.so` and the new start after a lost screen have not run on
 a phone.
 
+- Messages, calls, notifications, sound and the microphone through Android have not been tried on a phone.
 - `checks.aarch64-linux.mobile-android`: nothing starts it at boot, D-Bus can, the unit's own firewall commands open
   and close the link on Rime's real policy, Rime's changes to Waydroid work, and Android is paused and woken when it
-  should be. Android itself is a stand-in.
+  should be. A stopped process with a real TCP connection gets its message through the real packet filter. Android itself is
+  a stand-in.
 - `checks.aarch64-linux.mobile-graphics`: Rime's OpenGL and Vulkan drivers accept the G710's id from a stand-in for the
   kernel driver. It does not show that they draw correctly on the real GPU.
 
