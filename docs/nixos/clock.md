@@ -1,6 +1,6 @@
 # Rime Clock (`nix/mobile/clock`)
 
-The phone's alarms and timers. `rime-clock` is a small service that keeps the list, rings, and wakes a sleeping phone.
+Alarms and timers, on the phone and on every desktop. Each machine keeps its own list. `rime-clock` is a small service that keeps the list, rings, and wakes a sleeping phone.
 The Clock app and the card with Snooze and Stop are in rime-shell (`app-clock.qml`, `src/mobile/AlarmCard.qml`); the
 watch has its own copy ([Rime Watch](watch.md)).
 
@@ -21,6 +21,9 @@ It rings only while it is open, does not wake the phone, and reads its settings 
 - It holds off sleep while it rings. After 5 minutes with no answer it falls silent and leaves "Missed".
 - Snooze is 10 minutes for an alarm and 1 minute for a timer.
 - An alarm keeps its time on the wall when the time zone changes. A clock set past an alarm rings it.
+
+On a desktop the same notification is all there is to press. A PC asleep is woken by its clock too, where its firmware
+allows it; that has not been tried.
 
 It does not ring when the phone is switched off. The 7a may be able to start itself for an alarm; nobody has looked.
 

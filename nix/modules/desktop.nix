@@ -473,7 +473,7 @@ let
 in
 {
   # The Drift-mark identity: os-release, icons, the boot splash artwork and its per-owner accent.
-  imports = [ ./branding.nix ];
+  imports = [ ./branding.nix ../mobile/clock ];
 
   options.rime.desktop = {
     enable = lib.mkEnableOption "Rime's desktop (sessions, Shell, portals)";
@@ -1098,6 +1098,9 @@ in
 
     # shell
     (lib.mkIf shellCfg.enable {
+      # The Clock app's alarms ring without it (docs/nixos/clock.md). The app and Health come with the Shell.
+      rime.clock.enable = lib.mkDefault true;
+
       environment.systemPackages = [
         shellPkg
         shellCfg.autostart
