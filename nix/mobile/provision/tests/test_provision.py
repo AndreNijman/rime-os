@@ -20,7 +20,7 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-from rime_provision import avb, backup, device, firmware, flasher, images, rescue, tpu
+from rime_provision import avb, backup, camera, device, firmware, flasher, images, rescue, tpu
 from rime_provision.__main__ import main
 from rime_provision.common import Refused
 
@@ -817,6 +817,7 @@ class Firmware(Case):
         self.vendor = self.tmp / "vendor"
         self.system = self.tmp / "system"
         self.runtime = self.tmp / "runtime"
+        self.camera = self.tmp / "camera-hal"
         for source in firmware.FIRMWARE:
             name = source.rsplit("/", 1)[-1]
             data = b"plain"
@@ -849,6 +850,24 @@ class Firmware(Case):
         for path in (tpu.LINKER, *(f"lib64/bionic/{name}" for name in tpu.BIONIC)):
             self.put(path, path.encode(), self.runtime)
         self.accept()
+        self.put(camera.SOFTWARE, b"camera software", self.camera)
+        self.extractor("")
+
+    def extractor(self, instead):
+        """A stand-in for the camera extractor. `instead` runs before it writes anything."""
+        script = self.tmp / "extractor"
+        script.write_text(
+            "import sys\nfrom pathlib import Path\n"
+            "a = sys.argv[1:]\nvalue = lambda name: a[a.index(name) + 1]\n"
+            "out, sensor = Path(value('-d')), value('--sensor')\n"
+            f"{instead}\n"
+            "data = Path(value('--hal')).read_bytes()\n"
+            "(out / f'{sensor}.bin').write_bytes(b'OSCS' + sensor.encode() + data)\n"
+            "'--no-phy' in a or Path(value('--phy-output')).write_bytes(b'ODPH' + data)\n"
+        )
+        patcher = mock.patch.dict(os.environ, {camera.EXTRACTOR: str(script)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def accept(self):
         """Makes the vendor image's own three files the accepted ones."""
@@ -877,10 +896,11 @@ class Firmware(Case):
                 (self.tmp / "sparse").rename(image)
             return image
 
-        apex = self.system / tpu.RUNTIME_APEX
-        apex.parent.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(apex, "w") as archive:
-            archive.write(build(self.runtime), "apex_payload.img")
+        for apex, tree in ((self.system / tpu.RUNTIME_APEX, self.runtime), (self.vendor / camera.PACKAGE, self.camera)):
+            if tree.exists():
+                apex.parent.mkdir(parents=True, exist_ok=True)
+                with zipfile.ZipFile(apex, "w") as archive:
+                    archive.write(build(tree), "apex_payload.img")
         inner = io.BytesIO()
         with zipfile.ZipFile(inner, "w", zipfile.ZIP_DEFLATED) as archive:
             archive.writestr("android-info.txt", self.info)
@@ -917,7 +937,7 @@ class Firmware(Case):
                 self.assertEqual(files["kernel/aoc.bin"], b"plain")
                 self.assertEqual(files["sensors/registry/sub/b.reg"], b"b")
                 self.assertEqual({f for f in files if "tpu" in f}, self.tpu_files())
-                self.assertEqual(len(files), len(firmware.FIRMWARE) + 2 + 2 + len(self.tpu_files()))
+                self.assertEqual(len(files), len(firmware.FIRMWARE) + 2 + 2 + len(self.tpu_files()) + len(camera.FILES))
                 subprocess.run(["sha256sum", "-c", "--quiet", "--strict", "SHA256SUMS"], cwd=out, check=True)
                 files.pop("stock.json")
                 files.pop("SHA256SUMS")
@@ -969,6 +989,41 @@ class Firmware(Case):
     def test_tpu_runtime_package(self):
         (self.runtime / "lib64/bionic/libc.so").unlink()
         self.refused_extract("/apex/com.android.runtime/lib64/bionic/libc.so is not in", self.factory())
+
+    def test_camera_settings(self):
+        out = self.extract(self.factory()) / camera.DIRECTORY
+        self.assertEqual({p.name: p.read_bytes() for p in out.iterdir()}, {
+            "lynx-imx712.bin": b"OSCSlynx-imx712camera software", "lynx-imx787.bin": b"OSCSlynx-imx787camera software",
+            "lynx-dcphy.bin": b"ODPHcamera software",
+        })
+
+    def test_camera_software_that_cannot_be_read(self):
+        def left_out(why):
+            out = self.tmp / "out"
+            shutil.rmtree(out, ignore_errors=True)
+            _, said = quiet(firmware.extract, self.factory(), out)
+            self.assertIn(f"The cameras' settings are left out: {why}", said)
+            self.assertFalse((out / "kernel/rime").exists())
+            self.assertTrue((out / "kernel/aoc.bin").exists())
+
+        for instead, why in (
+            ("print('a line', file=sys.stderr)\nsys.exit('error: unknown timing')", "error: unknown timing."),
+            ("sys.exit(1)", "the extractor failed"),
+            ("(out / f'{sensor}.bin').write_bytes(b'')\nsys.exit()", "the extractor did not write a sound"),
+            ("if sensor == 'lynx-imx787':\n    sys.exit('second')", "second."),
+        ):
+            with self.subTest(why=why):
+                self.extractor(instead)
+                left_out(why)
+        with mock.patch.object(camera, "TIMEOUT", 0.2):
+            self.extractor("import time\ntime.sleep(5)")
+            left_out("the extractor did not finish")
+        self.extractor("")
+        (self.camera / camera.SOFTWARE).unlink()
+        left_out("/apex/com.google.pixel.camera.hal/lib64/liblyric_hwl.so is not in")
+        shutil.rmtree(self.camera)
+        (self.vendor / camera.PACKAGE).unlink()
+        left_out("/vendor/apex/com.google.pixel.camera.hal.apex is not in")
 
     def test_stock_record_feeds_the_flasher(self):
         out = self.extract(self.factory())

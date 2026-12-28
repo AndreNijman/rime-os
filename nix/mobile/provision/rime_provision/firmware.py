@@ -9,7 +9,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-from . import avb, tpu
+from . import avb, camera, tpu
 from .common import (
     Refused, is_count, is_digest, load_json, need_space, need_tool, new_directory, sha256_file,
 )
@@ -144,16 +144,30 @@ class _Image:
             destination.write_bytes(file.read_bytes())
 
 
-def _runtime(system, work):
-    """The image inside Android's runtime package, which holds its C library and dynamic linker."""
-    package = work / "runtime.apex"
-    package.write_bytes(system.read(tpu.RUNTIME_APEX))
+def _package(source, path, root, work, name):
+    """The image inside one of Android's packages, which Android mounts at `root`."""
+    package = work / f"{name}.apex"
+    package.write_bytes(source.read(path))
     try:
         with zipfile.ZipFile(package) as archive:
-            image = _unpack(archive, r"apex_payload\.img", work / "runtime.img")
+            image = _unpack(archive, r"apex_payload\.img", work / f"{name}.img")
     except (zipfile.BadZipFile, NotImplementedError) as error:
-        raise Refused(f"/{tpu.RUNTIME_APEX} is damaged: {error}") from None
-    return _Image(image, f"/{tpu.RUNTIME}")
+        raise Refused(f"{source.root}/{path} is damaged: {error}") from None
+    return _Image(image, root)
+
+
+def _camera(vendor, staging, work):
+    """Writes the cameras' settings. Returns why not, if this build's camera software is one that can't be read."""
+    try:
+        package = _package(vendor, camera.PACKAGE, "/apex/com.google.pixel.camera.hal", work, "camera-hal")
+        files = camera.extract(package.read(camera.SOFTWARE), work)
+    except Refused as error:
+        return str(error)
+    target = staging / camera.DIRECTORY
+    target.mkdir(parents=True)
+    for name, data in files.items():
+        (target / name).write_bytes(data)
+    return None
 
 
 def _board_file(board):
@@ -256,7 +270,10 @@ def extract(factory, directory, sha256=None):
         with_tpu = tpu.accepted(vendor)
         if with_tpu:
             system = _Image(work / "system.img", "")
-            tpu.extract(vendor, system, _runtime(system, work), staging)
+            # Android's runtime package holds its C library and dynamic linker.
+            runtime = _package(system, tpu.RUNTIME_APEX, f"/{tpu.RUNTIME}", work, "runtime")
+            tpu.extract(vendor, system, runtime, staging)
+        no_camera = _camera(vendor, staging, work)
 
         stock = {
             "format": STOCK_FORMAT, "version": 1, "device": CODENAME, "build": build, "factory_sha256": digest,
@@ -269,6 +286,8 @@ def extract(factory, directory, sha256=None):
     print(f"{build}: {len(files)} files")
     if not with_tpu:
         print("The TPU's files are left out: Rime has not checked the versions in this build.")
+    if no_camera:
+        print(f"The cameras' settings are left out: {no_camera}.")
     return stock
 
 

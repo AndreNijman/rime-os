@@ -15,6 +15,7 @@
     ./bluetooth
     ./display
     ./claude-code.nix
+    ./camera
     ./graphics
     ./login.nix
     ./look.nix
@@ -41,6 +42,7 @@
     earbuds.enable = true;
     android.enable = true;
     claudeCode.enable = true;
+    camera.enable = true;
     roblox.enable = true;
     webApps.enable = true;
     whatsapp.enable = true;
