@@ -20,7 +20,7 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-from rime_provision import avb, backup, device, firmware, flasher, images, rescue
+from rime_provision import avb, backup, device, firmware, flasher, images, rescue, tpu
 from rime_provision.__main__ import main
 from rime_provision.common import Refused
 
@@ -795,10 +795,28 @@ class BusyboxRescueWrites(Busybox, RescueWrites):
     pass
 
 
+def elf(*libraries):
+    """The least that is a library linked to these, with file offsets that differ from the addresses, as in real ones."""
+    strings = b"\0" + b"".join(name.encode() + b"\0" for name in libraries)
+    entries, at = [(5, 0x10000 + 64 + 2 * 56)], 1  # DT_STRTAB
+    for name in libraries:
+        entries.append((1, at))  # DT_NEEDED
+        at += len(name) + 1
+    dynamic = b"".join(struct.pack("<QQ", *e) for e in (*entries, (0, 0)))
+    start = 64 + 2 * 56
+    header = b"\x7fELF\x02\x01".ljust(32, b"\0") + struct.pack("<QQIHHHHHH", 64, 0, 0, 64, 56, 2, 0, 0, 0)
+    size = start + len(strings) + len(dynamic)
+    load = struct.pack("<IIQQQQQQ", 1, 5, 0, 0x10000, 0, size, size, 0x4000)
+    table = struct.pack("<IIQQQQQQ", 2, 6, start + len(strings), 0, 0, len(dynamic), len(dynamic), 8)
+    return header + load + table + strings + dynamic
+
+
 class Firmware(Case):
     def setUp(self):
         super().setUp()
         self.vendor = self.tmp / "vendor"
+        self.system = self.tmp / "system"
+        self.runtime = self.tmp / "runtime"
         for source in firmware.FIRMWARE:
             name = source.rsplit("/", 1)[-1]
             data = b"plain"
@@ -815,26 +833,59 @@ class Firmware(Case):
         self.info = f"require board=lynx\nrequire version-bootloader={BOOTLOADER}\nrequire version-baseband=g5300q-1\n"
         self.indexes = {"boot": STOCK_INDEX, "init_boot": STOCK_INDEX - 1}
 
-    def put(self, path, data):
-        file = self.vendor / path
+        for path in tpu.VENDOR:
+            self.put(path, elf("libc.so"))
+        self.put(tpu.KERNEL_FIRMWARE, b"tpu firmware")
+        self.put(tpu.UTIL, elf("libboth.so", "libc.so"))
+        self.put(tpu.COMPILER, elf("libdeep.so"))
+        self.put("lib64/libboth.so", elf("libm.so"))
+        self.put("lib64/unused.so", elf())
+        self.put("etc/vintf/manifest/a.xml", b"vendor manifest")
+        for path in tpu.SYSTEM:
+            self.put(path, elf("libboth.so"), self.system)
+        self.put("system/lib64/libboth.so", elf("libboth.so"), self.system)
+        self.put("system/lib64/libdeep.so", elf("libdl.so"), self.system)
+        self.put("system/etc/vintf/b.xml", b"system manifest", self.system)
+        for path in (tpu.LINKER, *(f"lib64/bionic/{name}" for name in tpu.BIONIC)):
+            self.put(path, path.encode(), self.runtime)
+        self.accept()
+
+    def accept(self):
+        """Makes the vendor image's own three files the accepted ones."""
+        files = (tpu.KERNEL_FIRMWARE, tpu.UTIL, tpu.COMPILER)
+        hashes = tuple(hashlib.sha256((self.vendor / f).read_bytes()).hexdigest() for f in files)
+        patcher = mock.patch.object(tpu, "ACCEPTED", {hashes})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def put(self, path, data, root=None):
+        file = (root or self.vendor) / path
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_bytes(data)
 
     def factory(self, kind="ext4", sparse=False, name=None, extra=()):
-        image = self.tmp / "vendor.img"
-        image.unlink(missing_ok=True)
-        if kind == "ext4":
-            command = ["mke2fs", "-q", "-t", "ext4", "-d", str(self.vendor), str(image), "4M"]
-        else:
-            command = ["mkfs.erofs", "--quiet", str(image), str(self.vendor)]
-        subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
-        if sparse:
-            subprocess.run(["img2simg", image, self.tmp / "sparse"], check=True)
-            (self.tmp / "sparse").rename(image)
+        def build(tree, sparse=False):
+            image = self.tmp / f"{tree.name}.img"
+            image.unlink(missing_ok=True)
+            if kind == "ext4":
+                command = ["mke2fs", "-q", "-t", "ext4", "-d", str(tree), str(image), "4M"]
+            else:
+                command = ["mkfs.erofs", "--quiet", str(image), str(tree)]
+            subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
+            if sparse:
+                subprocess.run(["img2simg", image, self.tmp / "sparse"], check=True)
+                (self.tmp / "sparse").rename(image)
+            return image
+
+        apex = self.system / tpu.RUNTIME_APEX
+        apex.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(apex, "w") as archive:
+            archive.write(build(self.runtime), "apex_payload.img")
         inner = io.BytesIO()
         with zipfile.ZipFile(inner, "w", zipfile.ZIP_DEFLATED) as archive:
             archive.writestr("android-info.txt", self.info)
-            archive.write(image, "vendor.img")
+            for tree in (self.vendor, self.system):
+                archive.write(build(tree, sparse), f"{tree.name}.img")
             for boot in device.BOOT_IMAGES:
                 archive.writestr(f"{boot}.img", boot_image(boot, self.indexes.get(boot, 0)))
             for member, data in extra:
@@ -865,12 +916,59 @@ class Firmware(Case):
                 files = {str(p.relative_to(out)): p.read_bytes() for p in out.rglob("*") if p.is_file()}
                 self.assertEqual(files["kernel/aoc.bin"], b"plain")
                 self.assertEqual(files["sensors/registry/sub/b.reg"], b"b")
-                self.assertEqual(len(files), len(firmware.FIRMWARE) + 2 + 2)
+                self.assertEqual({f for f in files if "tpu" in f}, self.tpu_files())
+                self.assertEqual(len(files), len(firmware.FIRMWARE) + 2 + 2 + len(self.tpu_files()))
                 subprocess.run(["sha256sum", "-c", "--quiet", "--strict", "SHA256SUMS"], cwd=out, check=True)
                 files.pop("stock.json")
                 files.pop("SHA256SUMS")
                 results.append(files)
         self.assertTrue(all(r == results[0] for r in results))
+
+    def tpu_files(self):
+        vendor = (*tpu.VENDOR, tpu.KERNEL_FIRMWARE, "lib64/libboth.so", "etc/vintf/manifest/a.xml")
+        system = (*tpu.SYSTEM, "system/lib64/libboth.so", "system/lib64/libdeep.so", "system/etc/vintf/b.xml")
+        runtime = (tpu.LINKER, *(f"lib64/bionic/{name}" for name in tpu.BIONIC))
+        return {
+            "kernel/google/edgetpu-janeiro.fw", *(f"tpu/vendor/{f}" for f in vendor), *(f"tpu/{f}" for f in system),
+            *(f"tpu/apex/com.android.runtime/{f}" for f in runtime),
+        }
+
+    def test_tpu_tree(self):
+        out = self.extract(self.factory())
+        self.assertEqual((out / "kernel/google/edgetpu-janeiro.fw").read_bytes(), b"tpu firmware")
+        # Each side finds its own copy of a library that both have.
+        for path, root in (("tpu/vendor/lib64/libboth.so", self.vendor / "lib64"),
+                           ("tpu/system/lib64/libboth.so", self.system / "system/lib64")):
+            self.assertEqual((out / path).read_bytes(), (root / "libboth.so").read_bytes())
+        for path in ("system/bin/servicemanager", "apex/com.android.runtime/bin/linker64"):
+            self.assertTrue(os.access(out / "tpu" / path, os.X_OK))
+
+    def test_tpu_files_rime_has_not_checked(self):
+        for path in (tpu.KERNEL_FIRMWARE, tpu.UTIL, tpu.COMPILER):
+            with self.subTest(path=path):
+                old = (self.vendor / path).read_bytes()
+                for change in (lambda: self.put(path, old + b"x"), (self.vendor / path).unlink):
+                    change()
+                    out = self.extract(self.factory())
+                    self.assertFalse((out / "tpu").exists())
+                    self.assertFalse((out / "kernel/google").exists())
+                    self.assertTrue((out / "kernel/aoc.bin").exists())
+                self.put(path, old)
+
+    def test_tpu_library_missing(self):
+        for kind in ("ext4", "erofs"):
+            with self.subTest(kind=kind):
+                (self.system / "system/lib64/libdeep.so").unlink()
+                self.refused_extract("needs libdeep.so, which is not in", self.factory(kind))
+                self.put("system/lib64/libdeep.so", b"\x7fELF", self.system)
+                self.refused_extract("not a sound 64-bit", self.factory(kind))
+                self.put("system/lib64/libdeep.so", elf("../../etc/passwd"), self.system)
+                self.refused_extract("unexpected name", self.factory(kind))
+                self.put("system/lib64/libdeep.so", elf(), self.system)
+
+    def test_tpu_runtime_package(self):
+        (self.runtime / "lib64/bionic/libc.so").unlink()
+        self.refused_extract("/apex/com.android.runtime/lib64/bionic/libc.so is not in", self.factory())
 
     def test_stock_record_feeds_the_flasher(self):
         out = self.extract(self.factory())

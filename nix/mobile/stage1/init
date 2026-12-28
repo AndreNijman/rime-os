@@ -67,27 +67,37 @@ if [ -z "$wrong" ] && [ -z "$rescue" ]; then
   done
 fi
 
-partname() { sed -n 's/^PARTNAME=//p' "$1/uevent"; }
-allowed() { case " $writable " in *" $1 "*) [ -n "$1" ] ;; *) false ;; esac; }
-# Real disks have a device behind them; loop, ram, zram and device-mapper do not.
-disks() { for d in /sys/block/*; do [ -e "$d/device" ] && echo "$d"; done; }
-parts() { for p in "$1/${1##*/}"*; do [ -e "$p/partition" ] && echo "$p"; done; }
-holds_writable() { local p; for p in $(parts "$1"); do allowed "$(partname "$p")" && return 0; done; return 1; }
+# The phone has over fifty partitions to ask about, several times over, before anything else starts, so what follows runs
+# no program per partition and answers in variables instead of $(...), which forks.
 
-read_only() {
-  [ "$(cat "$1/ro")" = 1 ] || blockdev --setro "/dev/${1##*/}" 2>/dev/null
+# Sets $name.
+partname() {
+  local key value
+  name=""
+  while IFS== read -r key value; do
+    [ "$key" = PARTNAME ] && name=$value
+  done < "$1/uevent"
 }
+allowed() { case " $writable " in *" $1 "*) [ -n "$1" ] ;; *) false ;; esac; }
+# Whether the kernel says this disk or partition is read-only.
+is_ro() { local ro=""; read -r ro < "$1/ro"; [ "$ro" = 1 ]; }
+read_only() { is_ro "$1" || blockdev --setro "/dev/${1##*/}" 2>/dev/null; }
 
 guard_pass() {
-  local d p
-  for d in $(disks); do
-    for p in $(parts "$d"); do
-      allowed "$(partname "$p")" || read_only "$p"
+  local d p name holds
+  for d in /sys/block/*; do
+    # Real disks have a device behind them; loop, ram, zram and device-mapper do not.
+    [ -e "$d/device" ] || continue
+    holds=""
+    for p in "$d/${d##*/}"*; do
+      [ -e "$p/partition" ] || continue
+      partname "$p"
+      if allowed "$name"; then holds=1; else read_only "$p"; fi
     done
-    if holds_writable "$d"; then
+    if [ -n "$holds" ]; then
       # A partition is only writable on a writable disk, so the disk stays so and its node goes: nothing can then
       # write past a partition's edge by naming the disk.
-      rm -f "/dev/${d##*/}"
+      [ ! -e "/dev/${d##*/}" ] || rm -f "/dev/${d##*/}"
     else
       read_only "$d"
     fi
@@ -96,15 +106,19 @@ guard_pass() {
 
 # Everything still writable that should not be. Nothing printed means the guard holds.
 unguarded() {
-  local d p
-  for d in $(disks); do
-    for p in $(parts "$d"); do
-      allowed "$(partname "$p")" || [ "$(cat "$p/ro")" = 1 ] || echo "${p##*/}($(partname "$p"))"
+  local d p name holds
+  for d in /sys/block/*; do
+    [ -e "$d/device" ] || continue
+    holds=""
+    for p in "$d/${d##*/}"*; do
+      [ -e "$p/partition" ] || continue
+      partname "$p"
+      if allowed "$name"; then holds=1; else is_ro "$p" || echo "${p##*/}($name)"; fi
     done
-    if holds_writable "$d"; then
+    if [ -n "$holds" ]; then
       [ ! -e "/dev/${d##*/}" ] || echo "${d##*/}"
     else
-      [ "$(cat "$d/ro")" = 1 ] || echo "${d##*/}"
+      is_ro "$d" || echo "${d##*/}"
     fi
   done
 }
@@ -156,12 +170,12 @@ stay() {
 }
 
 find_userdata() {
-  local d p
+  local p name
   for _ in $(seq 1 75); do
-    for d in $(disks); do
-      for p in $(parts "$d"); do
-        [ "$(partname "$p")" = userdata ] && { echo "/dev/${p##*/}"; return; }
-      done
+    for p in /sys/block/*/*; do
+      [ -e "$p/partition" ] && [ -e "${p%/*}/device" ] || continue
+      partname "$p"
+      [ "$name" = userdata ] && { echo "/dev/${p##*/}"; return; }
     done
     sleep 0.2
   done

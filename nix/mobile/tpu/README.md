@@ -69,4 +69,5 @@ memory carve-outs, DMA window, frequency table and SysMMU settings.
 1. Keep `janeiro` from loading by itself. It has to load after Trusty and the GSA are ready, and loading it twice in one
    boot crashes the kernel.
 2. Leave the TPU off on the next boot if a boot hangs while starting it.
-3. Take the firmware from the owner's factory image. It is Google's and stays out of the Nix store.
+3. Take the firmware and the runtime from the owner's factory image, with `rime-mobile-provision firmware`. They are
+   Google's and stay out of the Nix store.
