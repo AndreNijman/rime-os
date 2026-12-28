@@ -1,0 +1,236 @@
+#!/bin/sh
+# Rime Mobile's first process: make the phone's own partitions read-only, then start Rime from userdata.
+#
+# A phone's storage holds calibration that exists nowhere else (efs, persist, modem_userdata). The kernel makes every
+# partition writable, so this runs before anything that could write: every disk and partition goes read-only except
+# the ones named in /etc/rime-mobile/writable, and Rime does not start until that has been read back and holds.
+# Anything unexpected keeps the phone here, with nothing mounted and a root shell on the USB serial port.
+#
+# /etc/rime-mobile comes from the image builder (nix/mobile/images/build_images.py), so the ramdisk knows which phone
+# and slot it was packed for: device, compatible, slot, writable, root-label, panel-trigger.
+export PATH=/bin
+conf=/etc/rime-mobile
+guard=/run/rime-guard
+
+# The ramdisk holds files only, and mount does not make its own mount points.
+mkdir -p /proc /sys /dev /run
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+mkdir -p /dev/pts
+mount -t devpts devpts /dev/pts
+mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run
+mkdir -p "$guard"
+
+say() {
+  echo "rime: $*" > /dev/kmsg
+  { echo "rime: $*" > /dev/tty0; } 2>/dev/null
+}
+
+# --- Which phone, which slot ---
+# The bootloader names the slot in /proc/bootconfig, or on the command line of older ones. Two answers are no answer.
+slot_suffix() {
+  if grep -q '^androidboot\.slot_suffix *=' /proc/bootconfig 2>/dev/null; then
+    sed -n 's/^androidboot\.slot_suffix *= *"\(.*\)" *$/\1/p' /proc/bootconfig
+  else
+    tr ' ' '\n' < /proc/cmdline | sed -n 's/^androidboot\.slot_suffix=//p'
+  fi | sort -u
+}
+
+why_not_ours() {
+  local got
+  for f in device compatible slot writable root-label; do
+    [ -s "$conf/$f" ] || { echo "the ramdisk has no $conf/$f"; return; }
+  done
+  got=$(tr '\0' '\n' < /proc/device-tree/compatible 2>/dev/null | head -n 1)
+  [ "$got" = "$(cat $conf/compatible)" ] || { echo "this board is '$got', and the image is for $(cat $conf/compatible)"; return; }
+  got=$(slot_suffix)
+  [ "$got" = "$(cat $conf/slot)" ] || { echo "started from slot '$got', and Rime runs from $(cat $conf/slot) only"; return; }
+}
+wrong=$(why_not_ours)
+
+# --- The storage guard ---
+writable=""
+if [ -z "$wrong" ]; then
+  writable=$(cat $conf/writable)
+  # The checker holds the image to this list too; a damaged ramdisk must not get past it here.
+  for p in $writable; do
+    case $p in
+      boot_b|init_boot_b|vendor_boot_b|vendor_kernel_boot_b|dtbo_b|userdata) ;;
+      *) wrong="the ramdisk would leave $p writable"; writable=""; break ;;
+    esac
+  done
+fi
+
+partname() { sed -n 's/^PARTNAME=//p' "$1/uevent"; }
+allowed() { case " $writable " in *" $1 "*) [ -n "$1" ] ;; *) false ;; esac; }
+# Real disks have a device behind them; loop, ram, zram and device-mapper do not.
+disks() { for d in /sys/block/*; do [ -e "$d/device" ] && echo "$d"; done; }
+parts() { for p in "$1/${1##*/}"*; do [ -e "$p/partition" ] && echo "$p"; done; }
+holds_writable() { local p; for p in $(parts "$1"); do allowed "$(partname "$p")" && return 0; done; return 1; }
+
+read_only() {
+  [ "$(cat "$1/ro")" = 1 ] || blockdev --setro "/dev/${1##*/}" 2>/dev/null
+}
+
+guard_pass() {
+  local d p
+  for d in $(disks); do
+    for p in $(parts "$d"); do
+      allowed "$(partname "$p")" || read_only "$p"
+    done
+    if holds_writable "$d"; then
+      # A partition is only writable on a writable disk, so the disk stays so and its node goes: nothing can then
+      # write past a partition's edge by naming the disk.
+      rm -f "/dev/${d##*/}"
+    else
+      read_only "$d"
+    fi
+  done
+}
+
+# Everything still writable that should not be. Nothing printed means the guard holds.
+unguarded() {
+  local d p
+  for d in $(disks); do
+    for p in $(parts "$d"); do
+      allowed "$(partname "$p")" || [ "$(cat "$p/ro")" = 1 ] || echo "${p##*/}($(partname "$p"))"
+    done
+    if holds_writable "$d"; then
+      [ ! -e "/dev/${d##*/}" ] || echo "${d##*/}"
+    else
+      [ "$(cat "$d/ro")" = 1 ] || echo "${d##*/}"
+    fi
+  done
+}
+
+guard_pass
+# Disks appear while the storage controller starts, so keep going round until Rime takes over.
+( while :; do guard_pass; sleep 0.2; done ) &
+guard_pid=$!
+say "storage guard on, writable: ${writable:-nothing}"
+
+# --- The screen ---
+# The panel takes a frame only when its display controller sends one, and the bootloader masks that trigger after its
+# logo. Address and value are this phone's own, so never on another board.
+if [ -z "$wrong" ] && [ -s $conf/panel-trigger ]; then
+  read -r addr value < $conf/panel-trigger
+  devmem "$addr" 32 "$value" || say "the panel trigger write failed"
+fi
+
+# --- USB: a network interface and a serial port ---
+usb_start() {
+  local g=/sys/kernel/config/usb_gadget/rime udc
+  mountpoint -q /sys/kernel/config || mount -t configfs configfs /sys/kernel/config || return 1
+  if [ ! -d $g ]; then
+    mkdir -p $g/strings/0x409 $g/configs/c.1/strings/0x409 || return 1
+    echo 0x1d6b > $g/idVendor
+    echo 0x0104 > $g/idProduct
+    echo "Rime" > $g/strings/0x409/manufacturer
+    echo "Rime Mobile" > $g/strings/0x409/product
+    cat $conf/device > $g/strings/0x409/serialnumber
+    echo "Network and serial" > $g/configs/c.1/strings/0x409/configuration
+    mkdir $g/functions/ncm.usb0 $g/functions/acm.serial || return 1
+    ln -s $g/functions/ncm.usb0 $g/functions/acm.serial $g/configs/c.1/
+  fi
+  for _ in $(seq 1 "$1"); do
+    udc=$(ls /sys/class/udc | head -n 1)
+    [ -n "$udc" ] && break
+    sleep 0.2
+  done
+  [ -n "$udc" ] || return 1
+  [ -n "$(cat $g/UDC)" ] || echo "$udc" > $g/UDC
+}
+# The kernel keeps the gadget across the switch to Rime, which gives usb0 its address.
+usb_start 10 2>/dev/null && say "USB is up" || say "no USB device controller yet"
+
+# --- Rime ---
+stay() {
+  say "$1"
+  return 1
+}
+
+find_userdata() {
+  local d p
+  for _ in $(seq 1 75); do
+    for d in $(disks); do
+      for p in $(parts "$d"); do
+        [ "$(partname "$p")" = userdata ] && { echo "/dev/${p##*/}"; return; }
+      done
+    done
+    sleep 0.2
+  done
+}
+
+field() { dumpe2fs -h "$1" 2>/dev/null | sed -n "s/^$2: *//p"; }
+
+# The image is only as large as its contents. Grow it once, to the partition.
+grow() {
+  local have want
+  have=$(( $(field "$1" 'Block count') * $(field "$1" 'Block size') ))
+  want=$(blockdev --getsize64 "$1")
+  [ $((want - have)) -gt 67108864 ] || return 0
+  say "growing the root file system from $((have >> 20)) to $((want >> 20)) MiB"
+  e2fsck -f -p "$1" > /dev/null
+  resize2fs "$1" > /run/resize.log 2>&1 || say "growing failed, starting at the old size: $(tail -n 1 /run/resize.log)"
+}
+
+# Profile links are absolute paths inside the new root, so follow them by hand.
+resolve() {
+  local path=$1 link
+  for _ in 1 2 3 4 5 6 7 8; do
+    [ -L "/newroot$path" ] || { echo "$path"; return; }
+    link=$(readlink "/newroot$path")
+    case $link in /*) path=$link ;; *) path=${path%/*}/$link ;; esac
+  done
+}
+
+start_rime() {
+  local dev label system open status
+  [ -z "$wrong" ] || { stay "$wrong"; return; }
+  dev=$(find_userdata)
+  [ -n "$dev" ] || { stay "no userdata partition"; return; }
+  label=$(field "$dev" 'Filesystem volume name')
+  [ "$label" = "$(cat $conf/root-label)" ] || { stay "userdata holds '${label:-no ext4 file system}', not Rime"; return; }
+  e2fsck -p "$dev" > /dev/null
+  status=$?
+  [ $status -le 1 ] || { stay "the root file system needs repair (e2fsck status $status)"; return; }
+  grow "$dev"
+  mkdir -p /newroot
+  mount -t ext4 -o rw,relatime "$dev" /newroot || { stay "cannot mount $dev"; return; }
+  system=$(resolve /nix/var/nix/profiles/system)
+  if [ ! -x "/newroot$system/init" ]; then
+    umount /newroot
+    stay "no system in /nix/var/nix/profiles/system"
+    return
+  fi
+
+  # The last pass, after which nothing here watches the disks. Read back what the kernel says, not what was asked.
+  kill $guard_pid 2>/dev/null
+  wait $guard_pid 2>/dev/null
+  guard_pass
+  open=$(unguarded)
+  if [ -n "$open" ]; then
+    umount /newroot
+    stay "still writable: $(echo "$open" | tr '\n' ' ')"
+    return
+  fi
+  say "starting $system"
+  for m in dev proc sys run; do
+    mkdir -p /newroot/$m
+    mount --move /$m /newroot/$m
+  done
+  exec switch_root /newroot "$system/init"
+}
+
+start_rime
+
+# --- Rescue ---
+# Only reached when Rime did not start. PID 1 must not exit, or the kernel panics.
+( while :; do guard_pass; sleep 0.2; done ) &
+usb_start 150 2>/dev/null
+say "staying in rescue: connect USB and open the serial port for a root shell"
+while :; do
+  setsid sh -c 'exec sh -l < /dev/ttyGS0 > /dev/ttyGS0 2>&1' 2>/dev/null
+  sleep 1
+done

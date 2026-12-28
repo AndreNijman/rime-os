@@ -1,0 +1,147 @@
+From e736bdda330dfccf23667e19a88b29fa4962410f Mon Sep 17 00:00:00 2001
+From: Andre Nijman <andre.perth.2010@gmail.com>
+Date: Mon, 28 Dec 2026 09:00:48 +0000
+Subject: [PATCH] drm/google: gs-decon: run the Pixel 7a at 90 Hz
+
+The DSIM had no timers for the 7a's link, so the display stayed at 60 Hz
+and the panel could not be put to sleep. Add them: the 60 Hz pair is what
+the bootloader leaves, read on a 7a, and Google's formula gives that value
+exactly for a 1102 Mbit/s link, so use it for 90 Hz too.
+
+The 7a at 90 Hz scans out less than the Pixel 7 Pro at 60 Hz, so it needs
+no memory or display clock floor. The panel driver's preferred mode stays
+60 Hz. Rates the link has no timers for are no longer offered.
+
+90 Hz has not been tried on a phone.
+---
+ drivers/gpu/drm/google/gs-decon.c    | 53 ++++++++++++++++++----------
+ drivers/gpu/drm/google/gs-dsim-cmd.c | 11 ++++++
+ 2 files changed, 46 insertions(+), 18 deletions(-)
+
+diff --git a/drivers/gpu/drm/google/gs-decon.c b/drivers/gpu/drm/google/gs-decon.c
+index fc119f6a1..10f8246ad 100644
+--- a/drivers/gpu/drm/google/gs-decon.c
++++ b/drivers/gpu/drm/google/gs-decon.c
+@@ -162,6 +162,8 @@
+  */
+ #define GS_DECON_MIF_FLOOR_HZ		1352000000UL
+ #define GS_DECON_DISP_FLOOR_HZ		310000000UL
++/* what the Pixel 7 Pro scans out at 60 Hz without them */
++#define GS_DECON_REST_PIXEL_RATE	(1440ULL * 3120 * 60)
+ 
+ enum gs_decon_stage {
+ 	GS_DECON_STAGE_READ,
+@@ -176,7 +178,7 @@ MODULE_PARM_DESC(stage,
+ 
+ static unsigned int max_refresh = 120;
+ module_param(max_refresh, uint, 0444);
+-MODULE_PARM_DESC(max_refresh, "Highest refresh rate to offer, 60 or 120 (default)");
++MODULE_PARM_DESC(max_refresh, "Highest refresh rate to offer, 60, 90 or 120 (default)");
+ 
+ static unsigned int screen_off;
+ module_param(screen_off, uint, 0644);
+@@ -329,21 +331,24 @@ static const struct gs_decon_soc_data zuma_decon_data = {
+  * Pixel 7a: 1080x2400, 32/12/26 horizontal and 12/4/26 vertical blanks.
+  * Same register layout as gs201_decon_data; only the mode differs.
+  */
++#define LYNX_DECON_MODE(hz) {						\
++	.clock = (1080 + 32 + 12 + 26) * (2400 + 12 + 4 + 26) * (hz) / 1000, \
++	.hdisplay = 1080,						\
++	.hsync_start = 1080 + 32,					\
++	.hsync_end = 1080 + 32 + 12,					\
++	.htotal = 1080 + 32 + 12 + 26,					\
++	.vdisplay = 2400,						\
++	.vsync_start = 2400 + 12,					\
++	.vsync_end = 2400 + 12 + 4,					\
++	.vtotal = 2400 + 12 + 4 + 26,					\
++	.width_mm = 64,							\
++	.height_mm = 141,						\
++	.type = DRM_MODE_TYPE_DRIVER,					\
++}
++
+ static const struct drm_display_mode gs201_lynx_decon_modes[] = {
+-	{
+-		.clock = (1080 + 32 + 12 + 26) * (2400 + 12 + 4 + 26) * 60 / 1000,
+-		.hdisplay = 1080,
+-		.hsync_start = 1080 + 32,
+-		.hsync_end = 1080 + 32 + 12,
+-		.htotal = 1080 + 32 + 12 + 26,
+-		.vdisplay = 2400,
+-		.vsync_start = 2400 + 12,
+-		.vsync_end = 2400 + 12 + 4,
+-		.vtotal = 2400 + 12 + 4 + 26,
+-		.width_mm = 64,
+-		.height_mm = 141,
+-		.type = DRM_MODE_TYPE_DRIVER,
+-	},
++	LYNX_DECON_MODE(60),
++	LYNX_DECON_MODE(90),
+ };
+ 
+ static const struct gs_decon_soc_data gs201_lynx_decon_data = {
+@@ -765,7 +770,7 @@ static void gs_decon_wait_frame_done(struct gs_decon *dc)
+  */
+ static void gs_decon_set_floors(struct gs_decon *dc, unsigned int hz)
+ {
+-	bool high = hz > GS_DECON_BOOT_HZ;
++	bool high = (u64)dc->width * dc->height * hz > GS_DECON_REST_PIXEL_RATE;
+ 	int ret;
+ 
+ 	ret = clk_set_min_rate(dc->mif, high ? GS_DECON_MIF_FLOOR_HZ : 0);
+@@ -1213,8 +1218,18 @@ static int gs_decon_connector_get_modes(struct drm_connector *connector)
+ 	return count;
+ }
+ 
++/* The panel driver lists every rate it can do; the link may do fewer. */
++static enum drm_mode_status
++gs_decon_connector_mode_valid(struct drm_connector *connector,
++			      const struct drm_display_mode *mode)
++{
++	return gs_decon_mode_hz(drm_to_decon(connector->dev), mode) ?
++	       MODE_OK : MODE_NOCLOCK;
++}
++
+ static const struct drm_connector_helper_funcs gs_decon_connector_helper_funcs = {
+ 	.get_modes = gs_decon_connector_get_modes,
++	.mode_valid = gs_decon_connector_mode_valid,
+ };
+ 
+ static const struct drm_connector_funcs gs_decon_connector_funcs = {
+@@ -1472,8 +1487,10 @@ static int gs_decon_get_dsim(struct gs_decon *dc)
+ 	if (max_refresh >= 120 && (dc->mif || dc->soc->floors_optional) &&
+ 	    gs_dsim_can_set_refresh_rate(dc->dsim, 120))
+ 		dc->max_hz = 120;
+-	else if (max_refresh >= 120)
+-		dev_info(dc->dev, "120 Hz needs the mif clock, gs_dsim_cmd.allow_tx and the panel\n");
++	else if (max_refresh >= 90 && gs_dsim_can_set_refresh_rate(dc->dsim, 90))
++		dc->max_hz = 90;
++	else if (max_refresh > GS_DECON_BOOT_HZ)
++		dev_info(dc->dev, "above 60 Hz needs gs_dsim_cmd.allow_tx, the panel and, for 120 Hz, the mif clock\n");
+ 	if (dc->hz > dc->max_hz)
+ 		dc->max_hz = dc->hz;
+ 	/* a kexec from a kernel that left 120 Hz */
+diff --git a/drivers/gpu/drm/google/gs-dsim-cmd.c b/drivers/gpu/drm/google/gs-dsim-cmd.c
+index 58d0fd999..f7ab0e963 100644
+--- a/drivers/gpu/drm/google/gs-dsim-cmd.c
++++ b/drivers/gpu/drm/google/gs-dsim-cmd.c
+@@ -133,6 +133,17 @@ static const struct gs_dsim_rate gs_dsim_rates[][2] = {
+ 		{ .hz = 60, .underrun = 0x2235, .te_ctrl1 = 0x34c53c1e },
+ 		{ .hz = 120, .underrun = 0x06a7, .te_ctrl1 = 0x1a621e0f },
+ 	},
++	/*
++	 * Pixel 7a, S6E3FC5: 4 lanes at 1102 Mbit/s (word clock 68.875 MHz),
++	 * DSC 3:1, 1080x2400, TE idle 1000 us. The 60 Hz pair was read on the
++	 * phone. Google's dsim_calc_underrun() gives that value exactly, so
++	 * the 90 Hz one is the formula's; the TE timeouts are two thirds of
++	 * the 60 Hz ones.
++	 */
++	{
++		{ .hz = 60, .underrun = 0x1cf8, .te_ctrl1 = 0x2a82306d },
++		{ .hz = 90, .underrun = 0x0e2c, .te_ctrl1 = 0x1c562049 },
++	},
+ };
+ 
+ struct gs_dsim {
+-- 
+2.43.0
+
