@@ -11,6 +11,7 @@
     ./gaming.nix
     ./security.nix
     ./packages-catalogue.nix
+    ./flathub.nix
     ./fedora-parity.nix
     ./boot.nix
     ./luks.nix
