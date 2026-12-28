@@ -24,6 +24,9 @@
         config.allowUnfree = true;
       };
 
+      # The phone kernel is cross-compiled here (nix/mobile/kernel); compiling it under emulation is not practical.
+      mobilePkgs = pkgs.pkgsCross.aarch64-multiplatform;
+
       devVm = import ./nix/dev { inherit pkgs self; };
     in
     {
@@ -35,6 +38,8 @@
 
       packages.${system} = {
         inherit (pkgs.rime) rimed rime-shell rime-libexec rime-kernel rime-kernel-config rime-scx rime-branding rime-plymouth rime-greeting rime-terminal;
+        rime-mobile-kernel = import ./nix/mobile/kernel { pkgs = mobilePkgs; };
+        rime-mobile-kernel-config = mobilePkgs.callPackage ./nix/mobile/kernel/config.nix { };
         rime-anticheat-kernel = pkgs.rime.rime-anticheat.kernel;
         rime-anticheat-kernel-config = pkgs.rime.rime-anticheat.config;
         inherit (pkgs.rime) rime-hostlayer rime-bridge rime-bridge-payload rime-equibop rime-chatgpt rime-claude-desktop rime-helium;
@@ -100,6 +105,7 @@
 
       checks.${system} =
         import ./nix/tests { pkgs = import ./nix/tests/lib/test-pkgs.nix pkgs; inherit self; }
+        // import ./nix/mobile/kernel/checks.nix { inherit pkgs mobilePkgs; }
         // {
           # No VM: the dev-vm app's shellcheck, its refusals (+ a mutant) and that the hyprland dev VM evaluates.
           dev-vm = devVm.check;
