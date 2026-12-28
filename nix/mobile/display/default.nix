@@ -5,6 +5,9 @@
 {
   # gs_decon picks the link's speed when it loads, so it must not load before the panel's commands are allowed.
   boot.blacklistedKernelModules = [ "gs_decon" ];
+  # With the screen off the panel sleeps too, which saves about 180 mW. A wake then takes 240 ms instead of 62 (both
+  # measured on a 7a).
+  boot.extraModprobeConfig = "options gs_decon screen_off=2";
 
   systemd.services.rime-display = {
     description = "Start the phone's display driver";
