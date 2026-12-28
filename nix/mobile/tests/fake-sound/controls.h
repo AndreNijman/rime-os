@@ -43,6 +43,34 @@ static struct fake_control fake_controls[] = {
 	{ "BUILDIN MIC ID CAPTURE LIST", SNDRV_CTL_ELEM_TYPE_INTEGER, 4, 3, NULL, { -1, -1, -1, -1 } },
 };
 
+/* As on the phone, the amplifiers' DSPs start with the first sound. Until then the kernel cannot read what they say of
+ * themselves, and while nothing plays they pause. */
+static bool fake_started, fake_playing;
+
+static bool fake_is_speaker(struct snd_pcm_substream *substream)
+{
+	return substream->stream == SNDRV_PCM_STREAM_PLAYBACK && substream->pcm->device == 5;
+}
+
+static void fake_dsp(struct snd_pcm_substream *substream, bool plays)
+{
+	if (!fake_is_speaker(substream))
+		return;
+	fake_playing = plays;
+	fake_started |= plays;
+}
+
+/* The speakers' PCM does not open without its route. */
+static bool fake_route(struct snd_pcm_substream *substream)
+{
+	int i;
+
+	for (i = 0; fake_is_speaker(substream) && i < ARRAY_SIZE(fake_controls); i++)
+		if (!strcmp(fake_controls[i].name, "TDM_0_RX Mixer EP6"))
+			return fake_controls[i].value[0];
+	return true;
+}
+
 static int fake_info(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_info *info)
 {
 	struct fake_control *control = &fake_controls[kcontrol->private_value];
@@ -63,8 +91,9 @@ static int fake_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *va
 	struct fake_control *control = &fake_controls[kcontrol->private_value];
 	int i;
 
-	/* The firmware's heartbeat moves while it runs. */
-	if (strstr(control->name, "HEARTBEAT"))
+	if (!fake_started && (strstr(control->name, "HALO_") || strstr(control->name, "CSPL_") || strstr(control->name, "_SET_")))
+		return -EPERM;
+	if (strstr(control->name, "HEARTBEAT") && fake_playing)
 		control->value[3] = (control->value[3] + 1) & 0xff;
 	for (i = 0; i < control->count; i++) {
 		if (control->items)
@@ -97,6 +126,7 @@ static int fake_add_controls(struct snd_card *card)
 {
 	int i, err;
 
+	fake_started = false;
 	for (i = 0; i < ARRAY_SIZE(fake_controls); i++) {
 		struct snd_kcontrol_new new = {
 			.iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = fake_controls[i].name,

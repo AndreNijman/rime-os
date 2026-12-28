@@ -85,6 +85,7 @@ pkgs.testers.runNixOSTest {
         )
         status = machine.succeed("rime-sound status")
         assert "speakers on: quiet" in status, status
+        assert status.count("protection 2/0/0, calibration 2, 30.0 C") == 2, status
         assert digital() == ["657", "657"], digital()
         assert value("Top DSP1 Protection cd CAL_R") == "0x00,0x00,0x13,0x88"
         assert "5000" not in machine.succeed("journalctl -u rime-sound")

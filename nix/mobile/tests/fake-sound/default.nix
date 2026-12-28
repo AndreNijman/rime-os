@@ -16,7 +16,10 @@ stdenv.mkDerivation {
       --replace-fail 'if (substream->pcm->device & 1)' 'if (0)' \
       --replace-fail '#define MAX_PCM_DEVICES		4' '#define MAX_PCM_DEVICES 9' \
       --replace-fail '[0 ... (SNDRV_CARDS - 1)] = 1};' '[0 ... (SNDRV_CARDS - 1)] = 9};' \
-      --replace-fail 'static int snd_dummy_probe(' $'#include "controls.h"\nstatic int snd_dummy_probe(' \
+      --replace-fail 'static int dummy_pcm_trigger(' $'#include "controls.h"\nstatic int dummy_pcm_trigger(' \
+      --replace-fail 'return get_dummy_ops(substream)->start(substream);' 'fake_dsp(substream, true); return get_dummy_ops(substream)->start(substream);' \
+      --replace-fail 'return get_dummy_ops(substream)->stop(substream);' 'fake_dsp(substream, false); return get_dummy_ops(substream)->stop(substream);' \
+      --replace-fail 'ops = &dummy_systimer_ops;' 'if (!fake_route(substream)) return -EINVAL; ops = &dummy_systimer_ops;' \
       --replace-fail 'err = snd_card_dummy_new_mixer(dummy);' 'err = fake_add_controls(card);' \
       --replace-fail 'strscpy(card->driver, "Dummy")' 'strscpy(card->driver, "aoc-snd-card")' \
       --replace-fail 'strscpy(card->shortname, "Dummy")' 'strscpy(card->shortname, "google,aoc-snd-card")' \

@@ -24,7 +24,7 @@ import time
 import wave
 from pathlib import Path
 
-from alsa import Controls
+from alsa import Controls, Silence
 
 NODES = {"Top": "amplifier@0", "Bottom": "amplifier@1"}
 FIRMWARE = "cs35l41-dsp1-spk-prot-lynx"
@@ -43,7 +43,12 @@ EARPIECE = (657, 6)
 HOTTEST = 80  # degrees C at the voice coil
 SETTLE = 2.0  # seconds the DSP gets at the start of a stream before it is judged
 STUCK = 2.0
+PATIENCE = 8.0  # seconds the DSP gets at the start to show that it works
 CHECK = 1.0  # seconds between checks while something plays
+
+# What the speakers' PCM needs before it opens, as in the UCM profile, which does this again for PipeWire.
+ROUTE = "TDM_0_RX Mixer EP6"
+LINK = {"TDM_0_RX Chan": "Four", "TDM_0_RX Format": "S32_LE", "TDM_0_RX Sample Rate": "SR_48K"}
 
 PERSIST_FILE = "/audio/speaker.cal"
 
@@ -111,6 +116,9 @@ class Phone:
 
     def controls(self, card):
         return Controls(card)
+
+    def silence(self, card, pcm):
+        return Silence(card, pcm)
 
     def speaker_pcm(self, card):
         for info in self.root.glob(f"proc/asound/card{card}/pcm*p/info"):
@@ -280,6 +288,7 @@ class Speakers:
             return
         try:
             self._protect()
+            self._prove()
             self._unmute()
         except Stop as problem:
             self.silence(str(problem))
@@ -306,6 +315,36 @@ class Speakers:
             self._set(f"{amp} DSP RX2 Source", "ASPRX1")
             self._set(f"{amp} HW Noise Gate Enable", 63)
             self._set(f"{amp} DRE Switch", 1)
+            self._set(f"{amp} PCM Source", "DSP")
+
+    def _prove(self):
+        """Plays silence, with both amplifiers still muted, until both DSPs show that they work. They only start with the
+        first sound, and the kernel cannot read their state before that."""
+        for name, value in *LINK.items(), (ROUTE, 1):
+            if not self.controls.write(name, value):
+                raise Stop(f"{name} could not be set")
+        first, start = {}, time.monotonic()
+        try:
+            with self.phone.silence(self.card, self.pcm) as silence:
+                while True:
+                    silence.play()
+                    now = time.monotonic()
+                    if broken := self.phone.broken_lines():
+                        raise Stop(broken[0])
+                    bad = []
+                    for amp in NODES:
+                        beat = self.read_dsp(amp, "HALO_HEARTBEAT")
+                        if beat is None or first.setdefault(amp, beat) == beat:
+                            bad.append((f"{amp} heartbeat", beat))
+                        bad += [(name, value) for name, value, good in self._check_dsp(amp, now, True) if not good]
+                    if not bad and now - start >= SETTLE:
+                        return
+                    if now - start >= PATIENCE:
+                        raise Stop(f"the protection did not start: {describe(bad)}")
+        except OSError as error:
+            raise Stop(str(error)) from None
+        finally:
+            self.controls.write(ROUTE, 0)
 
     def _unmute(self):
         """Sets the route's path and levels. Each amplifier is muted first and gets its level last."""
@@ -374,7 +413,7 @@ class Speakers:
         # One failed read says little, so it gets two more tries.
         self._unread = self._unread + 1 if bad and all(value is None for _, value in bad) else 0
         if bad and not 0 < self._unread < 3:
-            raise Stop("; ".join(f"{name} is {'unreadable' if value is None else value}" for name, value in bad))
+            raise Stop(describe(bad))
 
     def _check_dsp(self, amp, now, settled):
         beat = self.read_dsp(amp, "HALO_HEARTBEAT")
@@ -416,6 +455,10 @@ class Speakers:
                 )
             lines.append(line)
         return "\n".join(lines)
+
+
+def describe(bad):
+    return "; ".join(f"{name} is {'unreadable' if value is None else value}" for name, value in bad)
 
 
 def notify(text):

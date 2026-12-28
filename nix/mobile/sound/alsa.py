@@ -1,8 +1,8 @@
-"""The mixer controls of one sound card, through alsa-lib."""
+"""The mixer controls of one sound card and silence for one of its PCMs, through alsa-lib."""
 
 import ctypes
 import os
-from ctypes import byref, c_char_p, c_int, c_long, c_ubyte, c_uint, c_void_p
+from ctypes import byref, c_char_p, c_int, c_long, c_ubyte, c_uint, c_ulong, c_void_p
 
 BOOLEAN, INTEGER, ENUMERATED, BYTES = 1, 2, 3, 4
 MIXER = 2
@@ -45,7 +45,57 @@ _CALLS = {
     "snd_ctl_elem_value_get_byte": (c_ubyte, c_void_p, c_uint),
     "snd_ctl_elem_value_set_byte": (None, c_void_p, c_uint, c_ubyte),
 }
+_PCM_CALLS = {
+    "snd_pcm_open": (c_int, c_void_p, c_char_p, c_int, c_int),
+    "snd_pcm_set_params": (c_int, c_void_p, c_int, c_int, c_uint, c_uint, c_int, c_uint),
+    "snd_pcm_writei": (c_long, c_void_p, c_void_p, c_ulong),
+    "snd_pcm_recover": (c_int, c_void_p, c_int, c_int),
+    "snd_pcm_drop": (c_int, c_void_p),
+    "snd_pcm_close": (c_int, c_void_p),
+    "snd_strerror": (c_char_p, c_int),
+}
+PLAYBACK, S16_LE, READ_WRITE = 0, 2, 3
 _KINDS = {BOOLEAN: "boolean", INTEGER: "integer", ENUMERATED: "enumerated", BYTES: "byte"}
+
+
+def _library(calls):
+    library = ctypes.CDLL(os.environ.get("RIME_SOUND_ALSA", "libasound.so.2"))
+    for name, (result, *arguments) in calls.items():
+        call = getattr(library, name)
+        call.restype, call.argtypes = result, arguments
+    return library
+
+
+class Silence:
+    """Plays zeros and nothing else, as four periods of 20 ms, which is how Google opens the speakers' PCM."""
+
+    def __init__(self, card, pcm):
+        self._lib = _library(_PCM_CALLS)
+        self._pcm = c_void_p()
+        self._zeros = bytes(960 * 2 * 2)
+        self._check("open", self._lib.snd_pcm_open(byref(self._pcm), f"hw:{card},{pcm}".encode(), PLAYBACK, 0))
+        try:
+            self._check("set up", self._lib.snd_pcm_set_params(self._pcm, S16_LE, READ_WRITE, 2, 48000, 0, 80000))
+        except OSError:
+            self._lib.snd_pcm_close(self._pcm)
+            raise
+
+    def _check(self, what, result):
+        if result < 0:
+            raise OSError(f"the speakers' PCM: {what}: {self._lib.snd_strerror(result).decode()}")
+
+    def play(self):
+        """20 ms more. It returns once they fit into the buffer."""
+        written = self._lib.snd_pcm_writei(self._pcm, self._zeros, 960)
+        if written < 0:
+            self._check("play", self._lib.snd_pcm_recover(self._pcm, written, 1))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self._lib.snd_pcm_drop(self._pcm)
+        self._lib.snd_pcm_close(self._pcm)
 
 
 class Controls:
@@ -53,10 +103,7 @@ class Controls:
     the amplifiers' DSP firmware lays out its words. What cannot be read is None."""
 
     def __init__(self, card):
-        self._lib = ctypes.CDLL(os.environ.get("RIME_SOUND_ALSA", "libasound.so.2"))
-        for name, (result, *arguments) in _CALLS.items():
-            call = getattr(self._lib, name)
-            call.restype, call.argtypes = result, arguments
+        self._lib = _library(_CALLS)
         self._ctl = self._new("snd_ctl_open", f"hw:{card}".encode(), 0)
         self._id = self._new("snd_ctl_elem_id_malloc")
         self._info = self._new("snd_ctl_elem_info_malloc")

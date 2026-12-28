@@ -1,3 +1,4 @@
+import re
 import struct
 import sys
 import tempfile
@@ -26,12 +27,15 @@ class Card:
         self.refuse = set()
         self.writes = []
         self.beating = True
+        self.started = False  # the DSPs, with the first sound
         for amp in rime_sound.NODES:
             self.values.update({
                 f"{amp} Digital PCM Volume": 657, f"{amp} Analog PCM Volume": 0, f"{amp} PCM Source": "ASP",
                 f"{amp} DSP1 Firmware": "Calibration", f"{amp} DSP1 Preload Switch": 0, f"{amp} DSP RX1 Source": "None",
                 f"{amp} DSP RX2 Source": "None", f"{amp} HW Noise Gate Enable": 0, f"{amp} DRE Switch": 0,
             })
+        self.values.update({name: None for name in (rime_sound.ROUTE, *rime_sound.LINK)})
+        for amp in rime_sound.NODES:
             self.limits.update({f"{amp} Digital PCM Volume": 817, f"{amp} Analog PCM Volume": 10})
 
     def dsp(self, amp, key):
@@ -46,6 +50,8 @@ class Card:
         return self.limits.get(name)
 
     def read(self, name):
+        if not self.started and re.search("HALO|CSPL|SET_STATUS|BDLOG", name):
+            return None
         if name.endswith("HEARTBEAT") and self.beating and name in self.values:
             self.values[name] += 1
         return self.values.get(name)
@@ -66,8 +72,32 @@ class Card:
         return True
 
 
+class Silence:
+    """20 ms of a made-up clock at a time. The DSPs start with the tenth."""
+
+    def __init__(self, phone):
+        self.phone, self.played = phone, 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.phone.opened.append(self.played)
+
+    def play(self):
+        self.played += 1
+        self.phone.now += 0.02
+        assert self.phone.mixer.values[rime_sound.ROUTE] == 1
+        assert not any(self.phone.mixer.values[f"{amp} Digital PCM Volume"] for amp in rime_sound.NODES)
+        if self.played == 10 and self.phone.starts:
+            self.phone.mixer.started = True
+
+
 class FakePhone:
     def __init__(self):
+        self.now = 100.0
+        self.starts = True
+        self.opened = []
         self.mixer = Card()
         self.online = True
         self.missing = []
@@ -93,6 +123,9 @@ class FakePhone:
     def controls(self, _card):
         return self.mixer
 
+    def silence(self, _card, _pcm):
+        return Silence(self)
+
     def speaker_pcm(self, _card):
         return "5"
 
@@ -117,6 +150,9 @@ class Sound(unittest.TestCase):
         self.addCleanup(quiet.stop)
         self.phone = FakePhone()
         self.mixer = self.phone.mixer
+        clock = mock.patch("rime_sound.time.monotonic", lambda: self.phone.now)
+        clock.start()
+        self.addCleanup(clock.stop)
 
     def start(self, level="quiet"):
         speakers = Speakers(self.phone, level)
@@ -145,6 +181,36 @@ class Sound(unittest.TestCase):
         for amp, resistance in RESISTANCE.items():
             self.assertEqual(self.mixer.values[self.mixer.dsp(amp, "CAL_R")], resistance)
             self.assertEqual(self.mixer.values[f"{amp} PCM Source"], "DSP")
+
+    def test_the_dsps_prove_themselves_while_muted(self):
+        speakers = self.start()  # Silence checks that both are muted
+        self.assertEqual(speakers.report().count("protection 2/0/0"), 2)
+        self.assertGreaterEqual(self.phone.now, 100 + rime_sound.SETTLE)
+        self.assertEqual((len(self.phone.opened), self.mixer.values[rime_sound.ROUTE]), (1, 0))
+
+    def test_dsps_that_do_not_prove_themselves(self):
+        def never_start():
+            self.phone.starts = False
+
+        def stop_beating():
+            self.mixer.beating = False
+
+        def fail_later():
+            real = self.phone.broken_lines
+            self.phone.broken_lines = lambda: ["cs35l41 spi0.0: Wake failed"] if self.phone.now > 101 else real()
+
+        def busy():
+            self.phone.silence = mock.Mock(side_effect=OSError("the speakers' PCM: open: busy"))
+
+        for change, reason in (
+            (never_start, "Top HALO_STATE is unreadable"), (stop_beating, "Top heartbeat is 0"), (fail_later, "Wake failed"),
+            (busy, "busy"), (lambda: self.mixer.refuse.add(rime_sound.ROUTE), "could not be set"),
+        ):
+            with self.subTest(reason):
+                self.setUp()
+                change()
+                self.assertSilent(self.start(), reason)
+                self.assertFalse(self.mixer.values[rime_sound.ROUTE])
 
     def test_calibration_is_never_logged(self):
         self.mixer.refuse.add(self.mixer.dsp("Top", "CAL_R"))
@@ -272,11 +338,11 @@ class Turns(unittest.TestCase):
     """The guard's loop, with what wakes it given by hand."""
 
     def setUp(self):
-        for name in ("log", "os.read"):
-            patch = mock.patch(f"rime_sound.{name}")
+        self.phone = FakePhone()
+        for patch in (mock.patch("rime_sound.log"), mock.patch("rime_sound.os.read"),
+                      mock.patch("rime_sound.time.monotonic", lambda: self.phone.now)):
             patch.start()
             self.addCleanup(patch.stop)
-        self.phone = FakePhone()
         self.phone.log = "log"
         self.speakers = Speakers(self.phone, "quiet")
         self.speakers.start()

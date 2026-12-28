@@ -1,7 +1,7 @@
 # The Pixel 7a's sound
 
-Two speakers (the top one is also the earpiece) and the microphones. Nothing here has run on a 7a yet. The same drivers
-play and record on OmaMobile's Pixel 7 and 7 Pro.
+Two speakers (the top one is also the earpiece) and the microphones. The microphones work on a 7a. The speakers have
+not played there yet. The same drivers play and record on OmaMobile's Pixel 7 and 7 Pro.
 
 ## How sound gets out
 
@@ -27,11 +27,13 @@ measured and left in the phone's `persist` partition. So:
 
 - `rime-sound` alone loads the amplifiers' driver, and mutes both before anything else. PipeWire gets the card after that.
 - The speakers come on only with the firmware loaded, the factory's calibration written and read back, and the kernel's
-  own limits in place (0 dB digital, 10.5 dB analog). The level goes up last.
+  own limits in place (0 dB digital, 10.5 dB analog). Then `rime-sound` plays silence for two seconds, still muted: the DSPs
+  start with the first sound, and nothing can be read from them before. The level goes up only after both have shown that
+  they run without an error, with the calibration, and keep counting.
 - While something plays, it checks every second that both DSPs run without an error, use the calibration, stay below
   80 °C at the coil and keep counting, and that no level is above its setting. Any failure mutes both until
   `systemctl restart rime-sound`. The microphones keep working.
-- While nothing plays it sleeps. Stopping it, or a crash, mutes both.
+- While nothing plays it sleeps. The DSPs pause then, so their heartbeat stands still. Stopping it, or a crash, mutes both.
 - A start that hung the phone leaves sound off at the next one. `rime-sound retry` allows it again.
 
 The calibration is read and never written, printed or logged.
