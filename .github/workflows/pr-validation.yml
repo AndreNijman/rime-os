@@ -308,7 +308,7 @@ jobs:
           # android job is the only one that runs that suite. The gate whose
           # job is to hold the release flow would not have run on a change to
           # the release flow.
-          grep -Eq '^(android/|nix/mobile/watch/rime-watch/vectors\.json|tests/test-android-(release|signing|gradle-retry)\.sh|\.github/workflows/release-android\.yml)' <<<"$files" && android=true
+          grep -Eq '^(android/|nix/mobile/(watch/rime-watch|clock/rime-clock)/vectors\.json|tests/test-android-(release|signing|gradle-retry)\.sh|\.github/workflows/release-android\.yml)' <<<"$files" && android=true
           # The release rechunker, end to end on a real bootc image. Its own
           # job because it pulls Fedora's bootc base and re-lays it three times
           # (several minutes); only a change to the rechunker selects it. The

@@ -9,7 +9,7 @@
 { config, lib, ... }:
 
 {
-  imports = [ ./watch ];
+  imports = [ ./clock ./watch ];
 
   nixpkgs.hostPlatform = "aarch64-linux";
 
@@ -21,6 +21,7 @@
     security.enable = true;
     # A TPM2 unlock needs a TPM.
     luksTpm.enable = false;
+    clock.enable = true;
     watch.enable = true;
   };
 
