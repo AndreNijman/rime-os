@@ -1004,6 +1004,25 @@ $ rime remote photos save 1000119 --to ~/Desktop
   file's `path`. Both print `{"error":…}` with exit status 1 when they fail.
   `--before MS` (a photo's `date_ms`) gets the next page.
 
+## Your phone's health record, on the computer
+
+The sleep, blood oxygen, exercise, weight, steps and heart rate your phone
+holds can be kept on a computer too, whichever watch or app recorded them. In
+the app, tap **Display** on the computers screen, open **Health on your
+computer**, choose which readings it may see, and turn on the computers that
+should get them. None does until you pick it.
+
+- It comes from Health Connect, so the app that made the reading has to share
+  it there first. For a Galaxy Watch that is Samsung Health: its settings,
+  then Health Connect.
+- The last 30 days are sent, then whatever changes, every half hour while the
+  phone is connected. A night you correct on the phone is corrected here.
+- One file a day in `~/.local/share/rime/health/phone/`, readable by your
+  account alone. Any program you run can read your files, as with the rest of
+  your home folder. Turning the computer off in the app stops new readings
+  and leaves what is there; delete the folder to be rid of it.
+- Nothing is ever written back to the phone's record.
+
 ## What your phone is playing, on the computer
 
 The song or podcast playing on your phone can show in the Shell's player, next

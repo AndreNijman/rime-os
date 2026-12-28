@@ -40,7 +40,7 @@ the [Rime app](../remote.md) there:
 
 1. In Samsung Health on that phone: Settings > Health Connect, and allow it to write.
 2. Pair the Rime app with this machine (`rime remote pair` shows the code).
-3. In the Rime app: Settings > Health on your computer. Choose the readings, then turn this machine on.
+3. In the Rime app: Display > Health on your computer. Choose the readings, then turn this machine on.
 
 The last 30 days arrive within a minute or so and are brought up to date every half hour while the two are connected.
 They are kept in `~/.local/share/rime/health/phone/`, one file a day
