@@ -30,6 +30,7 @@
     ./gnome-keyring-client-race.nix
     ./crash.nix
     ./anticheat.nix
+    ../earbuds
   ];
 
   nixpkgs.overlays = [ overlay ];

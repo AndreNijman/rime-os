@@ -12,6 +12,7 @@
   imports = [
     ./android
     ./apps.nix
+    ./bluetooth
     ./claude-code.nix
     ./graphics
     ./login.nix
@@ -35,6 +36,7 @@
     security.enable = true;
     # A TPM2 unlock needs a TPM.
     luksTpm.enable = false;
+    earbuds.enable = true;
     android.enable = true;
     claudeCode.enable = true;
     roblox.enable = true;
