@@ -112,6 +112,9 @@ in
       alsa.enable = lib.mkDefault true;
       pulse.enable = lib.mkDefault true;
       wireplumber.enable = lib.mkDefault true;
+      # As on the desktop (nix/modules/desktop.nix): the X11 bell starts Xwayland, and crashes PipeWire when labwc stops
+      # it again.
+      extraConfig.pipewire."90-rime-no-x11-bell"."context.properties"."module.x11.bell" = false;
     };
   };
 }

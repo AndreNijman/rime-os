@@ -157,6 +157,7 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_succeeds("! systemctl is-system-running | grep starting", timeout=slow)
         failed = machine.succeed("systemctl list-units --failed --plain --no-legend")
         assert failed.strip() == "", failed
+        machine.fail("coredumpctl list --no-pager pipewire")
         machine.fail("journalctl -b --no-pager | grep -iE 'exec format error|illegal instruction'")
   '';
 }
