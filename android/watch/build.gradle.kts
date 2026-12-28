@@ -53,6 +53,9 @@ tasks.withType<Test>().configureEach {
     val vectors = rootProject.file("../nix/mobile/watch/rime-watch/vectors.json")
     inputs.file(vectors)
     systemProperty("rime.watch.vectors", vectors.path)
+    val clock = rootProject.file("../nix/mobile/clock/rime-clock/vectors.json")
+    inputs.file(clock)
+    systemProperty("rime.clock.vectors", clock.path)
     testLogging {
         events("failed")
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL

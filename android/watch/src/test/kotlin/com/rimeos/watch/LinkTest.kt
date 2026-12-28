@@ -28,7 +28,7 @@ class LinkTest {
             assertEquals(v, Wire.json.encodeToJsonElement(ToWatch.serializer(), m!!))
             v.jsonObject["t"]!!.jsonPrimitive.content
         }
-        assertEquals(13, seen.toSet().size)
+        assertEquals(14, seen.toSet().size)
     }
 
     @Test
@@ -38,7 +38,7 @@ class LinkTest {
             assertEquals(v, Wire.json.parseToJsonElement(Wire.line(m).decodeToString()))
             v.jsonObject["t"]!!.jsonPrimitive.content
         }
-        assertEquals(9, seen.toSet().size)
+        assertEquals(10, seen.toSet().size)
     }
 
     @Test

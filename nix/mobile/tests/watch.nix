@@ -21,7 +21,8 @@ pkgs.testers.runNixOSTest {
   requiredFeatures.kvm = false;
 
   nodes.machine = { lib, ... }: {
-    imports = [ ../watch ];
+    imports = [ ../clock ../watch ];
+    rime.clock.enable = true;
     rime.watch.enable = true;
     boot.kernelModules = [ "hci_vhci" ];
     environment.systemPackages = [ btvirt python pkgs.jq pkgs.bluez ];
@@ -134,6 +135,20 @@ pkgs.testers.runNixOSTest {
         heard('{"t":"health_ack","seq":3}')
         saved = machine.succeed("cat /home/alice/.local/share/rime/health/2026-12-28.jsonl")
         assert json.loads(saved)["value"] == 84, saved
+
+    with subtest("alarms and timers are the same at both ends"):
+        machine.succeed(alice("rime-clock timer 1h Eggs"))
+        heard('"label":"Eggs"')
+        tell('{"t":"clock","items":[{"id":"w1","kind":"alarm","changed":1,"label":"From the watch","next":1,"hour":7,"minute":30,"days":31}]}')
+        machine.wait_until_succeeds(alice("rime-clock") + " | grep '07:30 mon,tue,wed,thu,fri .* From the watch'", timeout=slow)
+        before = lines()
+        machine.succeed(alice("rime-clock off w1"))
+        heard('"id":"w1"', before)
+
+    with subtest("calls and media can be kept off the watch, and stay so"):
+        shell('{"t":"calls","on":false}')
+        shell_got('"calls":false')
+        machine.succeed("grep '\"calls\":false' /home/alice/.config/rime/watch.json")
 
     with subtest("a long message arrives whole"):
         text = "x" * 990

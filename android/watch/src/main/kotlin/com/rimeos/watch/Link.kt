@@ -39,6 +39,7 @@ object Link {
         paired.value = phone != null
         state.value = Phone(name = prefs.getString("name", "").orEmpty())
         Show.channels(c)
+        Clocks.start(c.applicationContext)
     }
 
     /** The paired phone's Bluetooth address. */
@@ -58,6 +59,7 @@ object Link {
         state.value = state.value.copy(connected = true)
         s.send(FromWatch.Hello(Wire.VERSION, Build.MODEL))
         outbox.take().forEach { s.send(it) }
+        s.send(FromWatch.Clock(Clocks.items.value))
         sendHealth()
     }
 
@@ -85,6 +87,11 @@ object Link {
         if (outbox.hold(m)) service?.knock()
     }
 
+    /** The phone gets the whole list when it is next here; a new alarm is worth waking it for. */
+    fun sayClock(items: List<Item>) {
+        if (service?.send(FromWatch.Clock(items)) != true) service?.knock()
+    }
+
     fun find(on: Boolean) {
         finding.value = on
         say(FromWatch.Ring(on))
@@ -110,6 +117,7 @@ object Link {
                 health.acknowledged(m.seq)
                 sendHealth()
             }
+            is ToWatch.Clock -> Clocks.heard(m.items)
             ToWatch.Unpair -> LinkService.run(c, LinkService.FORGET)
         }
     }
@@ -145,5 +153,6 @@ class Boot : BroadcastReceiver() {
         Link.start(c)
         if (Link.phone != null && Link.permitted(c)) LinkService.run(c)
         Health.apply(c)
+        Clocks.tick()
     }
 }

@@ -15,6 +15,7 @@ import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.os.Handler
 import android.os.Looper
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.VibratorManager
 import java.io.IOException
@@ -26,6 +27,8 @@ object Show {
     const val MEDIA = 3
     private const val NOTE = 4
     private const val FOUND = 5
+    const val RING = 6
+    private const val MISSED = 7
     private const val PREFIX = "note:"
 
     private const val CH_LINK = "link"
@@ -33,6 +36,7 @@ object Show {
     private const val CH_URGENT = "urgent"
     private const val CH_SILENT = "silent"
     private const val CH_CALL = "calls"
+    private const val CH_CLOCK = "clock"
 
     private fun manager(c: Context) = c.getSystemService(NotificationManager::class.java)
 
@@ -47,6 +51,11 @@ object Show {
                 vibrationPattern = longArrayOf(0, 250, 120, 250)
             },
             make(CH_SILENT, R.string.ch_silent, NotificationManager.IMPORTANCE_LOW),
+            // Silent: RingService makes the noise, for as long as it is needed.
+            make(CH_CLOCK, R.string.clock, NotificationManager.IMPORTANCE_HIGH) {
+                setSound(null, null)
+                setBypassDnd(true)
+            },
             make(CH_CALL, R.string.ch_calls, NotificationManager.IMPORTANCE_HIGH) {
                 setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
                     AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build())
@@ -114,6 +123,19 @@ object Show {
             .setCategory(Notification.CATEGORY_ALARM).setOngoing(true).setContentIntent(open).setFullScreenIntent(open, true).build())
     }
 
+    // ── Alarms and timers ────────────────────────────────────────────────────
+
+    fun ringing(c: Context, items: List<Item>): Notification {
+        val open = PendingIntent.getActivity(c, 3, Intent(c, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        fun action(text: Int, what: String) = Notification.Action.Builder(null, c.getString(text), tap(c, what, "")).build()
+        return builder(c, CH_CLOCK).setContentTitle(items.joinToString { Words.title(c, it) })
+            .setCategory(Notification.CATEGORY_ALARM).setOngoing(true).setContentIntent(open).setFullScreenIntent(open, true)
+            .addAction(action(R.string.stop, Taps.STOP)).addAction(action(R.string.snooze, Taps.SNOOZE)).build()
+    }
+
+    fun missed(c: Context, i: Item) = manager(c).notify(i.id, MISSED,
+        builder(c, CH_SILENT).setContentTitle(c.getString(R.string.missed, Words.title(c, i))).setAutoCancel(true).build())
+
     // ── Calls ────────────────────────────────────────────────────────────────
 
     private var ringing: String? = null
@@ -154,6 +176,8 @@ class Taps : BroadcastReceiver() {
         when (i.action) {
             DISMISS -> Link.say(FromWatch.Dismiss(key))
             ANSWER -> Link.say(FromWatch.Call(key, CallCmd.Answer))
+            STOP -> Clocks.stop()
+            SNOOZE -> Clocks.snooze()
             HANGUP -> Link.say(FromWatch.Call(key, CallCmd.Hangup))
             ACT -> {
                 val text = RemoteInput.getResultsFromIntent(i)?.getCharSequence(TEXT)?.toString()
@@ -169,35 +193,23 @@ class Taps : BroadcastReceiver() {
         const val ACT = "act"
         const val ANSWER = "answer"
         const val HANGUP = "hangup"
+        const val STOP = "stop"
+        const val SNOOZE = "snooze"
         const val TEXT = "text"
     }
 }
 
-/** "Find my watch": loud and shaking until it is stopped or a minute has passed. */
-object Alarm {
-    val on = kotlinx.coroutines.flow.MutableStateFlow(false)
-    private var player: MediaPlayer? = null
-    private val main = Handler(Looper.getMainLooper())
-    private var stop: Runnable? = null
+/** An alarm's sound and shaking, for whoever asks. */
+class Noise(private val c: Context) {
+    private val vibrator = c.getSystemService(VibratorManager::class.java).defaultVibrator
+    private val player: MediaPlayer?
 
-    fun set(c: Context, ring: Boolean) {
-        if (ring == on.value) return
-        on.value = ring
-        Show.found(c, ring)
-        val vibrator = c.getSystemService(VibratorManager::class.java).defaultVibrator
-        stop?.let(main::removeCallbacks)
-        if (!ring) {
-            vibrator.cancel()
-            player?.release()
-            player = null
-            return
-        }
-        val usage = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build()
+    init {
         vibrator.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 600, 400), 0),
-            android.os.VibrationAttributes.createForUsage(android.os.VibrationAttributes.USAGE_ALARM))
+            VibrationAttributes.createForUsage(VibrationAttributes.USAGE_ALARM))
         player = try {
             MediaPlayer().apply {
-                setAudioAttributes(usage)
+                setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build())
                 setDataSource(c, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM))
                 isLooping = true
                 prepare()
@@ -206,7 +218,31 @@ object Alarm {
         } catch (_: IOException) {
             null // No alarm sound on this watch. It still shakes.
         }
+    }
+
+    fun stop() {
+        vibrator.cancel()
+        player?.release()
+    }
+}
+
+/** "Find my watch": loud and shaking until it is stopped or a minute has passed. */
+object Alarm {
+    val on = kotlinx.coroutines.flow.MutableStateFlow(false)
+    private var noise: Noise? = null
+    private val main = Handler(Looper.getMainLooper())
+    private var stop: Runnable? = null
+
+    fun set(c: Context, ring: Boolean) {
+        if (ring == on.value) return
+        on.value = ring
+        Show.found(c, ring)
+        stop?.let(main::removeCallbacks)
+        noise?.stop()
+        noise = null
+        if (!ring) return
         val app = c.applicationContext
+        noise = Noise(app)
         stop = Runnable { silence(app) }.also { main.postDelayed(it, 60_000) }
     }
 

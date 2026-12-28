@@ -5,6 +5,7 @@
 //!     rime-watch status|pair|forget|find|quiet
 
 mod bluez;
+mod clock;
 mod desk;
 mod hub;
 mod proto;
@@ -20,7 +21,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{broadcast, mpsc};
 
-use hub::{Do, Event, FromShell, Hub, ToShell};
+use hub::{Do, Event, FromShell, Hub, Share, ToShell};
 use proto::ToWatch;
 
 fn home(var: &str, fallback: &str) -> PathBuf {
@@ -90,8 +91,7 @@ async fn client(stream: UnixStream, events: mpsc::UnboundedSender<Event>, mut ne
 async fn daemon() -> Result<()> {
     let listener = listener()?;
     let settings = home("XDG_CONFIG_HOME", ".config").join("rime/watch.json");
-    let notify = std::fs::read(&settings).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-        .and_then(|v| v["notify"].as_bool()).unwrap_or(true);
+    let share: Share = std::fs::read(&settings).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let health = Arc::new(desk::Health(home("XDG_DATA_HOME", ".local/share").join("rime/health")));
     let name = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default().trim().to_string();
 
@@ -114,9 +114,14 @@ async fn daemon() -> Result<()> {
         let (s, e) = (system.clone(), events.clone());
         keep("battery", move || desk::watch_battery(s.clone(), e.clone()));
     }
+    let clock = clock::Clock::new();
+    {
+        let (c, e) = (clock.clone(), events.clone());
+        keep("alarms", move || c.clone().run(e.clone()));
+    }
 
     let mut ringer = desk::Ringer::default();
-    let mut hub = Hub::new(name, notify);
+    let mut hub = Hub::new(name, share);
     let mut end = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     loop {
         let event = tokio::select! {
@@ -145,7 +150,8 @@ async fn daemon() -> Result<()> {
                     // Not acknowledged, so the watch keeps the batch and sends it again.
                     Err(e) => eprintln!("rime-watch: health readings were not saved: {e:#}"),
                 },
-                Do::Remember { notify } => report("settings", remember(&settings, notify)),
+                Do::Clock(items) => clock.send(items),
+                Do::Remember(share) => report("settings", remember(&settings, share)),
                 Do::Pair => bluez.pair(),
                 Do::Confirm(ok) => bluez.confirm(ok),
                 Do::Forget => {
@@ -157,10 +163,10 @@ async fn daemon() -> Result<()> {
     }
 }
 
-fn remember(path: &std::path::Path, notify: bool) -> Result<()> {
+fn remember(path: &std::path::Path, share: Share) -> Result<()> {
     std::fs::create_dir_all(path.parent().context("no settings directory")?)?;
     let new = path.with_extension("new");
-    std::fs::write(&new, serde_json::to_vec(&serde_json::json!({ "notify": notify }))?)?;
+    std::fs::write(&new, serde_json::to_vec(&share)?)?;
     Ok(std::fs::rename(new, path)?)
 }
 

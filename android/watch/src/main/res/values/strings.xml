@@ -25,6 +25,26 @@
     <string name="forget">Forget phone</string>
     <string name="found_title">Your phone is looking for this watch</string>
     <string name="stop">Stop</string>
+    <string name="snooze">Snooze</string>
+    <string name="missed">Missed: %1$s</string>
+    <string name="clock">Alarms and timers</string>
+    <string name="alarm_at">Alarm, %1$s</string>
+    <string name="timer_of">Timer, %1$s</string>
+    <string name="new_alarm">New alarm</string>
+    <string name="new_timer">New timer</string>
+    <string name="other_time">Another time</string>
+    <string name="change_time">Change time</string>
+    <string name="remove">Remove</string>
+    <string name="pause">Pause</string>
+    <string name="resume">Resume</string>
+    <string name="paused">Paused</string>
+    <string name="snoozed_until">Snoozed until %1$s</string>
+    <string name="once">Once</string>
+    <string name="every_day">Every day</string>
+    <plurals name="minutes">
+        <item quantity="one">%1$d minute</item>
+        <item quantity="other">%1$d minutes</item>
+    </plurals>
     <string-array name="quick_replies">
         <item>Yes</item>
         <item>No</item>

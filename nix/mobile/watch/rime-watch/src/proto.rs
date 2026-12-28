@@ -89,6 +89,8 @@ pub enum ToWatch {
     /// Make the watch ring.
     Ring { on: bool },
     HealthAck { seq: u64 },
+    /// Every alarm and timer. rime-clock's model.rs says what an item is and how two lists become one.
+    Clock { items: Vec<serde_json::Value> },
     /// The phone has forgotten this watch.
     Unpair,
     #[serde(other)]
@@ -141,6 +143,8 @@ pub enum FromWatch {
     Ring { on: bool },
     /// Sent again until `seq` is acknowledged.
     Health { seq: u64, samples: Vec<Sample> },
+    /// As the phone's.
+    Clock { items: Vec<serde_json::Value> },
     #[serde(other)]
     Unknown,
 }
@@ -229,7 +233,7 @@ mod tests {
             assert_eq!(&serde_json::to_value(&m).unwrap(), v);
             seen.insert(format!("from {}", v["t"].as_str().unwrap()));
         }
-        assert_eq!(seen.len(), 13 + 9, "{seen:?}");
+        assert_eq!(seen.len(), 14 + 10, "{seen:?}");
     }
 
     #[test]

@@ -23,14 +23,16 @@ reset, and stays paired with its Android phone.** Several iPhone bridges work th
 | Media | Title, play, pause, next, previous, volume, for any MPRIS player |
 | Find | The watch rings the phone, the phone rings the watch |
 | Do Not Disturb | One switch for both |
+| Alarms and timers | One list on both. Each rings by itself, and stopping one stops both ([Rime Clock](clock.md)) |
 | Battery | Each shows the other's |
 | Health | Steps, heart rate, calories, distance, floors, and when the wearer slept and woke. Off until switched on in the app |
 
-What it cannot do, because Samsung or Google keep it to their own apps: ECG and blood pressure, sleep stages and
-Samsung Health's history, setting up the watch's mobile plan, installing watch faces and apps from the phone, and
-changing the watch's own settings from the phone. The watch updates itself under Settings > Software update.
+Notifications, calls and media can each be kept off the watch.
 
-Alarms are not synced: a phone alarm reaches the watch as an urgent notification.
+What it cannot do, because Samsung or Google keep it to their own apps: blood pressure and Samsung's ECG result,
+setting up the watch's mobile plan, and installing other apps from the phone. Not done yet: sleep stages, blood oxygen
+and exercise from Samsung Health, watch faces, and the few watch settings an app may change. The watch updates itself
+under Settings > Software update.
 
 ## Setting it up
 
@@ -83,12 +85,13 @@ at once. `rime-watch status|pair|forget|find|quiet` does the same from a termina
 | `{"t":"notes","list":[…]}` | Every notification, after connecting |
 | `{"t":"note","key","app","title","text","time","urgent","silent","actions":[{"id","label","reply"}]}` | A new or changed one |
 | `{"t":"gone","key"}` | |
-| `{"t":"dnd","on"}`, `{"t":"find","on"}`, `{"t":"notify","on"}`, `{"t":"quiet"}` | Do Not Disturb, ring the watch, send notifications, stop the phone ringing |
+| `{"t":"dnd","on"}`, `{"t":"find","on"}`, `{"t":"quiet"}` | Do Not Disturb, ring the watch, stop the phone ringing |
+| `{"t":"notify","on"}`, `{"t":"calls","on"}`, `{"t":"media","on"}` | What goes to the watch. Remembered |
 | `{"t":"pair"}`, `{"t":"confirm","ok"}`, `{"t":"forget"}` | |
 
 | From the daemon | |
 | --- | --- |
-| `{"t":"status","paired","connected","name","battery","charging","notify","finding","ringing"}` | On every change |
+| `{"t":"status","paired","connected","name","battery","charging","notify","calls","media","finding","ringing"}` | On every change |
 | `{"t":"dismiss","key"}`, `{"t":"act","key","action","text"}`, `{"t":"dnd","on"}` | Done on the watch |
 | `{"t":"pairing","state":"searching\|confirm\|done\|failed","code","why"}` | |
 
@@ -109,7 +112,7 @@ No figure here has been measured on hardware.
 ## What has been checked
 
 - `mobile-watch`: `rime-watch`, BlueZ and the kernel against a stand-in watch over two simulated radios. Pairing and
-  refusing a code, every kind of message, losing and finding the watch, the slower interval, the wake flags.
-- The app compiles, lints, and its protocol and storage pass unit tests. Its Bluetooth, screens and notifications have
+  refusing a code, every kind of message, alarms set and stopped at either end, losing and finding the watch, the slower interval, the wake flags.
+- The app compiles, lints, and its protocol, storage and alarm rules pass unit tests. Its Bluetooth, screens and notifications have
   never run.
 - Not checked at all: ARM, a real radio, suspend, calls through a real modem, ringing the phone's speaker.

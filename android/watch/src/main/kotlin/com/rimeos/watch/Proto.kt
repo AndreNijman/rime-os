@@ -84,6 +84,8 @@ sealed interface ToWatch {
     data class Ring(val on: Boolean) : ToWatch
     @Serializable @SerialName("health_ack")
     data class HealthAck(val seq: Long) : ToWatch
+    @Serializable @SerialName("clock")
+    data class Clock(val items: List<Item>) : ToWatch
     @Serializable @SerialName("unpair")
     data object Unpair : ToWatch
 }
@@ -110,6 +112,8 @@ sealed interface FromWatch {
     data class Ring(val on: Boolean) : FromWatch
     @Serializable @SerialName("health")
     data class Health(val seq: Long, val samples: List<Sample>) : FromWatch
+    @Serializable @SerialName("clock")
+    data class Clock(val items: List<Item>) : FromWatch
 }
 
 @OptIn(ExperimentalSerializationApi::class)

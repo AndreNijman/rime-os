@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::proto::*;
 
@@ -19,6 +20,9 @@ pub enum FromShell {
     Find { on: bool },
     /// Whether notifications go to the watch.
     Notify { on: bool },
+    /// Whether calls, and what is playing, go to the watch.
+    Calls { on: bool },
+    Media { on: bool },
     /// Stop the phone ringing.
     Quiet,
     Pair,
@@ -49,6 +53,21 @@ pub enum Pairing {
     Failed { why: String },
 }
 
+/// What goes to the watch, kept in `~/.config/rime/watch.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Share {
+    pub notify: bool,
+    pub calls: bool,
+    pub media: bool,
+}
+
+impl Default for Share {
+    fn default() -> Share {
+        Share { notify: true, calls: true, media: true }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Status {
     pub paired: bool,
@@ -56,7 +75,8 @@ pub struct Status {
     pub name: String,
     pub battery: Option<u8>,
     pub charging: bool,
-    pub notify: bool,
+    #[serde(flatten)]
+    pub share: Share,
     /// The watch is ringing.
     pub finding: bool,
     /// The phone is ringing.
@@ -76,6 +96,8 @@ pub enum Event {
     Media(Option<Media>),
     Calls(Vec<Call>),
     Battery { pct: u8, charging: bool },
+    /// Every alarm and timer on the phone.
+    Clock(Vec<Value>),
     RingEnded,
 }
 
@@ -88,7 +110,9 @@ pub enum Do {
     RingPhone(bool),
     /// Write the samples down, then acknowledge `seq`.
     Health(u64, Vec<Sample>),
-    Remember { notify: bool },
+    /// The watch's alarms and timers, for rime-clock.
+    Clock(Vec<Value>),
+    Remember(Share),
     Pair,
     Confirm(bool),
     Forget,
@@ -105,18 +129,20 @@ pub struct Hub {
     calls: Vec<Call>,
     dnd: bool,
     battery: Option<(u8, bool)>,
+    clock: Option<Vec<Value>>,
 }
 
 impl Hub {
-    pub fn new(phone: String, notify: bool) -> Hub {
+    pub fn new(phone: String, share: Share) -> Hub {
         Hub {
             phone,
-            status: Status { notify, ..Status::default() },
+            status: Status { share, ..Status::default() },
             notes: BTreeMap::new(),
             media: None,
             calls: Vec::new(),
             dnd: false,
             battery: None,
+            clock: None,
         }
     }
 
@@ -144,7 +170,7 @@ impl Hub {
                 if let Some(n) = name {
                     self.status.name = n;
                 } else {
-                    self.status = Status { notify: self.status.notify, ringing: self.status.ringing, ..Status::default() };
+                    self.status = Status { share: self.status.share, ringing: self.status.ringing, ..Status::default() };
                 }
                 vec![]
             }
@@ -155,8 +181,11 @@ impl Hub {
                 out.extend(self.battery.map(|(pct, charging)| Do::Watch(W::Battery { pct, charging })));
                 out.push(Do::Watch(W::Dnd { on: self.dnd }));
                 out.extend(self.all_notes());
-                out.extend(self.calls.iter().cloned().map(|c| Do::Watch(W::Call(c))));
-                out.push(Do::Watch(self.media.clone().map_or(W::MediaGone, W::Media)));
+                out.extend(self.clock.clone().map(|items| Do::Watch(W::Clock { items })));
+                if self.status.share.calls {
+                    out.extend(self.calls.iter().cloned().map(|c| Do::Watch(W::Call(c))));
+                }
+                out.push(self.playing());
                 out
             }
             Event::Down => {
@@ -168,8 +197,8 @@ impl Hub {
                 if m == self.media {
                     return vec![];
                 }
-                self.media = m.clone();
-                vec![Do::Watch(m.map_or(W::MediaGone, W::Media))]
+                self.media = m;
+                if self.status.share.media { vec![self.playing()] } else { vec![] }
             }
             Event::Calls(now) => {
                 let mut out = Vec::new();
@@ -180,7 +209,11 @@ impl Hub {
                 }
                 out.extend(now.iter().filter(|c| !self.calls.contains(c)).cloned().map(|c| Do::Watch(W::Call(c))));
                 self.calls = now;
-                out
+                if self.status.share.calls { out } else { vec![] }
+            }
+            Event::Clock(items) => {
+                self.clock = Some(items.clone());
+                vec![Do::Watch(W::Clock { items })]
             }
             Event::Battery { pct, charging } => {
                 if self.battery.replace((pct, charging)) == Some((pct, charging)) {
@@ -195,8 +228,13 @@ impl Hub {
         }
     }
 
+    fn playing(&self) -> Do {
+        let m = self.media.clone().filter(|_| self.status.share.media);
+        Do::Watch(m.map_or(ToWatch::MediaGone, ToWatch::Media))
+    }
+
     fn all_notes(&self) -> Vec<Do> {
-        let shown: Vec<&Note> = if self.status.notify { self.notes.values().collect() } else { vec![] };
+        let shown: Vec<&Note> = if self.status.share.notify { self.notes.values().collect() } else { vec![] };
         let mut out = vec![Do::Watch(ToWatch::Sync { keys: shown.iter().map(|n| n.key.clone()).collect() })];
         out.extend(shown.into_iter().cloned().map(|n| Do::Watch(ToWatch::Note(n))));
         out
@@ -233,13 +271,13 @@ impl Hub {
             }
             FromShell::Note(n) => {
                 let key = n.key.clone();
-                if !self.keep(n) || !self.status.notify {
+                if !self.keep(n) || !self.status.share.notify {
                     return vec![];
                 }
                 self.notes.get(&key).cloned().map(|n| Do::Watch(ToWatch::Note(n))).into_iter().collect()
             }
             FromShell::Gone { key } => match self.notes.remove(&key) {
-                Some(_) if self.status.notify => vec![Do::Watch(ToWatch::Gone { key })],
+                Some(_) if self.status.share.notify => vec![Do::Watch(ToWatch::Gone { key })],
                 _ => vec![],
             },
             FromShell::Dnd { on } => {
@@ -254,13 +292,31 @@ impl Hub {
                 vec![Do::Watch(ToWatch::Ring { on })]
             }
             FromShell::Notify { on } => {
-                if self.status.notify == on {
+                if self.status.share.notify == on {
                     return vec![];
                 }
-                self.status.notify = on;
-                let mut out = vec![Do::Remember { notify: on }];
+                self.status.share.notify = on;
+                let mut out = vec![Do::Remember(self.status.share)];
                 out.extend(self.all_notes());
                 out
+            }
+            FromShell::Calls { on } => {
+                if self.status.share.calls == on {
+                    return vec![];
+                }
+                self.status.share.calls = on;
+                let mut out = vec![Do::Remember(self.status.share)];
+                out.extend(self.calls.iter().cloned().map(|c| {
+                    Do::Watch(if on { ToWatch::Call(c) } else { ToWatch::CallGone { id: c.id } })
+                }));
+                out
+            }
+            FromShell::Media { on } => {
+                if self.status.share.media == on {
+                    return vec![];
+                }
+                self.status.share.media = on;
+                vec![Do::Remember(self.status.share), self.playing()]
             }
             FromShell::Quiet => self.ring_phone(false),
             FromShell::Pair => vec![Do::Pair],
@@ -322,6 +378,7 @@ impl Hub {
                 self.ring_phone(on)
             }
             FromWatch::Health { seq, samples } => vec![Do::Health(seq, samples)],
+            FromWatch::Clock { items } => vec![Do::Clock(items)],
         }
     }
 }
@@ -341,7 +398,7 @@ mod tests {
         }
     }
     fn up() -> Hub {
-        let mut h = Hub::new("Pixel".into(), true);
+        let mut h = Hub::new("Pixel".into(), Share::default());
         h.handle(Event::Paired(Some("Watch".into())));
         h.handle(Event::Up);
         h
@@ -355,7 +412,7 @@ mod tests {
 
     #[test]
     fn a_watch_that_was_away_gets_what_is_still_true() {
-        let mut h = Hub::new("Pixel".into(), true);
+        let mut h = Hub::new("Pixel".into(), Share::default());
         assert!(sent(&h.handle(Event::Shell(FromShell::Note(note("a", 1))))).is_empty());
         h.handle(Event::Shell(FromShell::Note(note("b", 2))));
         h.handle(Event::Shell(FromShell::Gone { key: "a".into() }));
@@ -404,7 +461,7 @@ mod tests {
         let mut h = up();
         h.handle(Event::Shell(FromShell::Note(note("a", 1))));
         let off = h.handle(Event::Shell(FromShell::Notify { on: false }));
-        assert_eq!(off[0], Do::Remember { notify: false });
+        assert_eq!(off[0], Do::Remember(Share { notify: false, ..Share::default() }));
         assert!(off.contains(&Do::Watch(ToWatch::Sync { keys: vec![] })));
         assert!(h.handle(Event::Shell(FromShell::Note(note("b", 2)))).is_empty());
         assert_eq!(sent(&h.handle(Event::Shell(FromShell::Notify { on: true }))), ["sync", "note", "note"]);
@@ -423,6 +480,32 @@ mod tests {
     }
 
     #[test]
+    fn calls_and_media_have_switches_of_their_own() {
+        let mut h = up();
+        let c = Call { id: "7".into(), who: "Mia".into(), state: CallState::Active };
+        let m = Media { title: "Song".into(), artist: String::new(), app: String::new(), playing: true, position: 0, length: 0 };
+        h.handle(Event::Calls(vec![c.clone()]));
+        h.handle(Event::Media(Some(m.clone())));
+        assert_eq!(sent(&h.handle(Event::Shell(FromShell::Calls { on: false }))), ["call_gone"]);
+        assert_eq!(sent(&h.handle(Event::Shell(FromShell::Media { on: false }))), ["media_gone"]);
+        assert!(sent(&h.handle(Event::Calls(vec![]))).is_empty());
+        assert!(sent(&h.handle(Event::Calls(vec![c]))).is_empty());
+        assert!(sent(&h.handle(Event::Media(Some(Media { playing: false, ..m })))).is_empty());
+        assert_eq!(sent(&h.handle(Event::Up)), ["hello", "dnd", "sync", "media_gone"]);
+        assert_eq!(sent(&h.handle(Event::Shell(FromShell::Calls { on: true }))), ["call"]);
+        assert_eq!(sent(&h.handle(Event::Shell(FromShell::Media { on: true }))), ["media"]);
+    }
+
+    #[test]
+    fn the_watch_gets_the_alarms_when_it_comes_back() {
+        let mut h = Hub::new("Pixel".into(), Share::default());
+        assert!(h.handle(Event::Clock(vec![Value::from(1)])).is_empty());
+        assert!(h.handle(Event::Up).contains(&Do::Watch(ToWatch::Clock { items: vec![Value::from(1)] })));
+        let theirs = vec![Value::from(2)];
+        assert_eq!(h.handle(Event::Watch(FromWatch::Clock { items: theirs.clone() })), [Do::Clock(theirs)]);
+    }
+
+    #[test]
     fn the_status_says_what_a_settings_page_needs() {
         let mut h = up();
         let out = h.handle(Event::Watch(FromWatch::Battery { pct: 64, charging: true }));
@@ -434,7 +517,7 @@ mod tests {
         let [Do::Shell(ToShell::Status(s))] = &out[..] else { panic!("{out:?}") };
         assert!(!s.connected && !s.finding && s.paired);
         h.handle(Event::Paired(None));
-        assert!(!h.status.paired && h.status.notify && h.status.name.is_empty());
+        assert!(!h.status.paired && h.status.share.notify && h.status.name.is_empty());
     }
 
     #[test]
