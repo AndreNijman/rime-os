@@ -20,6 +20,8 @@ mount -t devtmpfs devtmpfs /dev
 mkdir -p /dev/pts
 mount -t devpts devpts /dev/pts
 mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run
+# NixOS's own init logs through a bash process substitution, which needs this. /dev moves to Rime with it.
+ln -s /proc/self/fd /dev/fd
 mkdir -p "$guard"
 
 say() {
