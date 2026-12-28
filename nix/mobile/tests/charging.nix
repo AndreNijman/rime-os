@@ -5,6 +5,7 @@ let
   toplevel = self.nixosConfigurations.rime-mobile.config.system.build.toplevel;
 in
 pkgs.runCommand "rime-mobile-charging" { } ''
+  # -R, not -r: /etc is made of links, and -r steps over those.
   for line in \
     'options max77759_charger default_ilim_ua=500000 temp_guard=1' \
     'softdep max77759_charger pre: max17042_battery' \

@@ -25,6 +25,7 @@
     ./session.nix
     ./sound
     ./start
+    ./store
     ./web-apps
     ./whatsapp
     ./wifi
