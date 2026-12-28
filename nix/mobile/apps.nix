@@ -71,6 +71,7 @@ in
       pkgs.adwaita-icon-theme
       pkgs.kdePackages.breeze-icons # Photos and Recorder name their icons after it
       pkgs.kdePackages.kio-extras # Photos' thumbnails
+      pkgs.glib.bin # gapplication, which Weather's launcher runs
     ];
 
     # Chatty links libolm for Matrix, and libolm is unmaintained with known side-channel flaws. SMS never reaches that

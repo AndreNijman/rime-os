@@ -58,6 +58,10 @@ let
     }
   '';
 
+  font = "Noto Sans 11";
+  # No window buttons: the switcher closes apps, and the close button sits where a thumb reaches for the menu.
+  buttons = "appmenu:";
+
   # GTK 3's Adwaita: Mail.
   gtk3 = pkgs.writeText "rime-gtk3.css" ''
     @define-color theme_bg_color ${role.background};
@@ -137,12 +141,11 @@ in
       settings = {
         "org/gnome/desktop/interface" = {
           color-scheme = "prefer-dark";
-          font-name = "Noto Sans 11";
-          document-font-name = "Noto Sans 11";
+          font-name = font;
+          document-font-name = font;
           monospace-font-name = "JetBrains Mono 11";
         };
-        # No close button: the switcher closes apps, and the button sits where a thumb reaches for the menu.
-        "org/gnome/desktop/wm/preferences".button-layout = "appmenu:";
+        "org/gnome/desktop/wm/preferences".button-layout = buttons;
         # Music draws its cover art blurred behind the whole window otherwise.
         "com/github/neithern/g4music".blur-mode = lib.gvariant.mkUint32 0;
       };
@@ -166,10 +169,19 @@ in
     "L %h/.config/gtk-3.0/gtk.css - - - - ${gtk3}"
   ];
   environment.etc = {
+    # GTK 4 learns the desktop's settings from the portal alone. With no answer it falls back on this file, and without
+    # the file on a PC's three window buttons.
+    "xdg/gtk-4.0/settings.ini".text = ''
+      [Settings]
+      gtk-decoration-layout=${buttons}
+      gtk-font-name=${font}
+    '';
     # Mail is GTK 3, which has no light or dark setting to follow.
     "xdg/gtk-3.0/settings.ini".text = ''
       [Settings]
       gtk-application-prefer-dark-theme=1
+      gtk-decoration-layout=${buttons}
+      gtk-font-name=${font}
     '';
     "xdg/kdeglobals".text = kdeglobals;
   };
