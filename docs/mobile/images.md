@@ -27,7 +27,7 @@ in mobile.forSystem { nixosSystem = …; kernel = …; sourceRevision = self.rev
 
 `packages.aarch64-linux.rime-mobile-images-lynx` is that call for Rime's phone system and phone kernel. It needs an ARM
 machine. `nix-mobile.yml` builds it on main and when started by hand, and keeps it for 14 days as the artifact
-`rime-mobile-images-lynx`, with `rootfs.img` compressed: run `zstd -d --rm rootfs.img.zst` before checking or flashing.
+`rime-mobile-images-lynx`, with `rootfs.img` compressed. The artifact is there before the emulated boot has passed, so take one from a green run, then run `zstd -d --rm rootfs.img.zst` before checking or flashing.
 
 `forSystem` gives the system that kernel's modules. `mkImageSet` takes a kernel image, a device tree and a root image
 directly. An x86 machine builds a set without an ARM emulator, except for the NixOS system itself.

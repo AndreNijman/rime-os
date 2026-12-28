@@ -74,12 +74,9 @@ jobs:
           enable_kvm: false
           extra_nix_config: |
             system-features = nixos-test benchmark big-parallel
-      - name: Build ${{ matrix.check }}
-        env:
-          CHECK: ${{ matrix.check }}
-        run: nix build "path:.#checks.aarch64-linux.$CHECK" -L --no-link
-      # The set for the phone differs from the one just booted only by the test's reporting unit. main and a dispatched
-      # run keep it, so that a phone gets images made here and not on somebody's machine.
+      # main and a run started by hand keep the phone's images, so that a phone gets images made here and not on
+      # somebody's machine. They are kept before the emulated boot, which is slow: flash only those of a green run. What
+      # boots below differs from them only by the test's reporting unit.
       - name: Build the phone's images
         if: matrix.check == 'mobile-image-boot' && github.event_name != 'pull_request'
         run: |
@@ -96,3 +93,7 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 14
+      - name: Build ${{ matrix.check }}
+        env:
+          CHECK: ${{ matrix.check }}
+        run: nix build "path:.#checks.aarch64-linux.$CHECK" -L --no-link
