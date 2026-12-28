@@ -39,6 +39,8 @@ pkgs.testers.runNixOSTest {
       uid = 1000;
       password = "2580";
     };
+    # Root's own manager runs beside the user's, as when someone logs in over the cable. It must take nothing of theirs.
+    users.users.root.linger = true;
     # pamtester asks PAM what the lock screen asks it; secret-tool asks the keyring what Mail asks it.
     environment.systemPackages = [ pkgs.pamtester pkgs.libsecret ];
   };
