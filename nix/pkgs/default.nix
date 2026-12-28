@@ -51,4 +51,6 @@
   rime-gnome-extension = callPackage ../integrations/gnome { };
   rime-plasma-applet = callPackage ../integrations/kde { };
   rime-cosmic-applet = callPackage ../integrations/cosmic { };
+  # The Pixel 7a's firmware, backup and flashing tool, run on the owner's computer (nix/mobile/provision/README.md).
+  rime-mobile-provision = callPackage ../mobile/provision { };
 }

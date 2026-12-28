@@ -1,0 +1,248 @@
+diff --git a/crates/cordial-runtime/src/android/asset.rs b/crates/cordial-runtime/src/android/asset.rs
+index 8b9f7d9..bf108ec 100644
+--- a/crates/cordial-runtime/src/android/asset.rs
++++ b/crates/cordial-runtime/src/android/asset.rs
+@@ -345,9 +345,8 @@ static NO_OVERLAY: AtomicBool = AtomicBool::new(false);
+ /// user, whose explicit choice beats anything installed (as in
+ /// [`crate::flags::resolve`]).
+ fn layers() -> Vec<OverlayLayer> {
+-    let mut layers = PLUGIN_OVERLAYS.lock().map(|s| s.clone()).unwrap_or_default();
+-    layers.push(OverlayLayer { source: OverlaySource::User, root: user_root() });
+-    layers
++    // Rime: assets come from Roblox's own archives and nowhere else.
++    Vec::new()
+ }
+ 
+ /// Every file under `root`, as names relative to it with `/` separators. A
+diff --git a/crates/cordial-runtime/src/bin/load/args.rs b/crates/cordial-runtime/src/bin/load/args.rs
+index 7ac7f82..9b50ee4 100644
+--- a/crates/cordial-runtime/src/bin/load/args.rs
++++ b/crates/cordial-runtime/src/bin/load/args.rs
+@@ -303,12 +303,9 @@ pub(crate) fn parse() -> Result<Options, String> {
+                 opt.profile = Some(name);
+             }
+             "--read-asset" => opt.read_asset = Some(args.next().ok_or("--read-asset needs a name")?),
+-            "--check-overlays" => opt.check_overlays = true,
+-            "--flag-overrides" => {
+-                let p = args.next().ok_or("--flag-overrides needs a path")?;
+-                opt.flag_overrides = Some(std::fs::read_to_string(&p).map_err(|e| format!("{p}: {e}"))?);
++            "--check-overlays" | "--flag-overrides" | "--client-settings" | "--guest-arm64" => {
++                return Err(format!("{arg} is not in Rime's build"))
+             }
+-            "--client-settings" => opt.client_settings = Some(args.next().ok_or("--client-settings needs a path")?),
+             "--gl-probe" => opt.gl_probe = true,
+             "--window" => {
+                 let v = args.next().ok_or("--window needs a duration in seconds")?;
+@@ -348,7 +345,6 @@ pub(crate) fn parse() -> Result<Options, String> {
+                 opt.jni_onload = true;
+                 opt.dump_classes = Some(args.next().ok_or("--dump-classes needs a path")?);
+             }
+-            "--guest-arm64" => opt.guest_arm64 = true,
+             "-v" | "--verbose" => opt.verbose = true,
+             "-h" | "--help" => return Err(String::new()),
+             other => return Err(format!("unrecognised argument: {other}")),
+diff --git a/crates/cordial-runtime/src/bin/load/early.rs b/crates/cordial-runtime/src/bin/load/early.rs
+index 81fb8cd..28f749c 100644
+--- a/crates/cordial-runtime/src/bin/load/early.rs
++++ b/crates/cordial-runtime/src/bin/load/early.rs
+@@ -8,6 +8,16 @@ use crate::args::{parse, Options, USAGE};
+ /// Set the process up while it is still single-threaded, and hand over to the
+ /// Vulkan probe or the nested compositor if this process is for one of those.
+ pub(crate) fn enter_process() -> Result<(), ExitCode> {
++    // Rime: before anything reads one, and while there is one thread. Cordial's
++    // variables can change what the client says it is, what it loads and what it
++    // is told, so only these few get through.
++    const KEPT: [&str; 4] =
++        ["CORDIAL_LOG", "CORDIAL_PRESENT_MODE", "CORDIAL_SECRET_STORE", "CORDIAL_TOUCHSCREEN"];
++    for (name, _) in std::env::vars_os() {
++        if name.to_str().is_some_and(|n| n.starts_with("CORDIAL_") && !KEPT.contains(&n)) {
++            std::env::remove_var(name);
++        }
++    }
+     // First, so nothing logs before the filter exists (ADR-075). The
+     // engine's own `liblog` output goes through it too.
+     cordial_log::init(true);
+diff --git a/crates/cordial-runtime/src/flags.rs b/crates/cordial-runtime/src/flags.rs
+index e39c42b..963ad20 100644
+--- a/crates/cordial-runtime/src/flags.rs
++++ b/crates/cordial-runtime/src/flags.rs
+@@ -423,74 +423,9 @@ fn newly_shadowing(dir: &std::path::Path) -> bool {
+ /// can overrule them, then plugins (alphabetically, so the outcome does not
+ /// depend on directory iteration order), then the user.
+ pub fn collect() -> Vec<Layer> {
+-    // The move happens here because every reader of the user's overrides passes
+-    // through. Once per process, since `collect` runs again for each `flags.list`.
+-    static MIGRATED: std::sync::Once = std::sync::Once::new();
+-    MIGRATED.call_once(|| {
+-        migrate_legacy_user_file(&crate::profile::active());
+-    });
+-
+-    let mut layers = vec![builtin_layer(), performance_layer(), display_refresh_layer()];
+-
+-    // System first, so a first-party id is claimed before the user directory is
+-    // read and a same-id user directory cannot take it. Sorted within each root
+-    // so the outcome does not depend on directory iteration order.
+-    let mut seen: std::collections::BTreeMap<String, PathBuf> = Default::default();
+-    for root in plugin_dirs() {
+-        let mut ids: Vec<String> = std::fs::read_dir(&root)
+-            .into_iter()
+-            .flatten()
+-            .flatten()
+-            .filter(|e| e.path().is_dir())
+-            .filter_map(|e| e.file_name().into_string().ok())
+-            .collect();
+-        ids.sort();
+-        for id in ids {
+-            if let Some(kept) = seen.get(&id) {
+-                // Loud, and naming both paths, because the quiet version of
+-                // this is indistinguishable from the plugin simply working.
+-                if newly_shadowing(&root.join(&id)) {
+-                    tracing::warn!(
+-                        target: "plugins",
+-                        "ignoring {} because the id {id} is already \
+-                         provided by {} -- a user plugin may not replace a \
+-                         first-party one, only be disabled",
+-                        root.join(&id).display(),
+-                        kept.display()
+-                    );
+-                }
+-                continue;
+-            }
+-            seen.insert(id, root.clone());
+-        }
+-    }
+-
+-    // A plugin switched off in Settings contributes no flags either, or "off"
+-    // would stop its code but not its overrides.
+-    let profile = crate::profile::active();
+-    for (id, root) in seen {
+-        if !cordial_plugins::enablement::is_enabled(&profile, &id) {
+-            tracing::debug!(target: "plugins", "{id} is switched off; its flags.json is not read");
+-            continue;
+-        }
+-        let shipped = root.join(&id).join("flags.json");
+-        // [`write_plugin_layer`] puts a built-in plugin's flags in the user's folder.
+-        // A folder there with a manifest is a plugin of its own, which is ignored.
+-        let written = plugin_dir().join(&id);
+-        let path = if shipped.is_file() || written.join("plugin.json").exists() {
+-            shipped
+-        } else {
+-            written.join("flags.json")
+-        };
+-        if let Some(layer) = read_layer(&path, Source::Plugin(id)) {
+-            layers.push(layer);
+-        }
+-    }
+-
+-    if let Some(layer) = read_layer(&user_path(), Source::User) {
+-        layers.push(layer);
+-    }
+-    layers
++    // Rime: Roblox's settings reach the engine as Roblox sent them. Its own
++    // defaults, the user's file and plugins contribute nothing.
++    Vec::new()
+ }
+ 
+ /// Which device Cordial claims to be to the engine. A switch because which
+diff --git a/crates/cordial-runtime/src/plugin_host.rs b/crates/cordial-runtime/src/plugin_host.rs
+index 1f38db3..8cf7b74 100644
+--- a/crates/cordial-runtime/src/plugin_host.rs
++++ b/crates/cordial-runtime/src/plugin_host.rs
+@@ -59,20 +59,19 @@ fn ready() {
+ 
+ /// Start every approved plugin. Returns how many are running.
+ pub fn start_all() -> usize {
+-    ready();
+-    host::start_all()
++    // Rime: no plugins.
++    0
+ }
+ 
+ /// Register every enabled plugin's overlay before the engine opens an asset.
+ pub fn register_static_overlays() -> usize {
+-    ready();
+-    host::register_static_overlays()
++    // Rime: no plugins.
++    0
+ }
+ 
+ /// Reconcile running plugins against what is installed and approved.
+ pub fn start_reconciler() {
+-    ready();
+-    host::start_reconciler()
++    // Rime: no plugins.
+ }
+ 
+ /// Publish a core event to every plugin holding its capability, and to the
+diff --git a/crates/cordial-update/src/apk_signature.rs b/crates/cordial-update/src/apk_signature.rs
+index 83c2066..417c1d0 100644
+--- a/crates/cordial-update/src/apk_signature.rs
++++ b/crates/cordial-update/src/apk_signature.rs
+@@ -528,24 +528,8 @@ pub fn pinned_quest() -> Vec<String> {
+ fn pinned_under(key: &str) -> Vec<String> {
+     const BUILT_IN: &str = include_str!("../../../packaging/trust/roblox-signing-certificates.json");
+ 
+-    let owned;
+-    let text = match std::env::var_os("CORDIAL_TRUSTED_CERTIFICATES") {
+-        Some(path) => match std::fs::read_to_string(&path) {
+-            Ok(t) => {
+-                owned = t;
+-                owned.as_str()
+-            }
+-            Err(e) => {
+-                tracing::warn!(
+-                    target: "update",
+-                    "could not read the certificate list at {}: {e}",
+-                    Path::new(&path).display()
+-                );
+-                return Vec::new();
+-            }
+-        },
+-        None => BUILT_IN,
+-    };
++    // Rime: the built-in list only.
++    let text = BUILT_IN;
+ 
+     let Ok(parsed) = serde_json::from_str::<serde_json::Value>(text) else {
+         tracing::warn!(target: "update", "the trusted-certificate list is not valid JSON");
+diff --git a/native/init_params.cpp b/native/init_params.cpp
+index 94c52fd..3702ad9 100644
+--- a/native/init_params.cpp
++++ b/native/init_params.cpp
+@@ -145,34 +145,8 @@ std::shared_ptr<Insets> cordial_make_zero_insets(ENV* env);
+ enum class DeviceIdentity { RobloxApp, AndroidTablet, PcWindows11, MetaQuest };
+ 
+ static DeviceIdentity device_identity() {
+-    static const DeviceIdentity v = [] {
+-        const char* e = getenv("CORDIAL_DEVICE_PROFILE");
+-        if (!e) return DeviceIdentity::RobloxApp;
+-        std::string s(e);
+-        for (char& c : s) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+-        while (!s.empty() && isspace(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
+-        while (!s.empty() && isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
+-        if (s.empty() || s == "roblox-app" || s == "app" || s == "roblox") {
+-            return DeviceIdentity::RobloxApp;
+-        }
+-        if (s == "android-tablet" || s == "android" || s == "tablet") {
+-            return DeviceIdentity::AndroidTablet;
+-        }
+-        if (s == "pc" || s == "pc-windows-11" || s == "windows" || s == "windows-11") {
+-            return DeviceIdentity::PcWindows11;
+-        }
+-        if (s == "meta-quest" || s == "quest" || s == "metaos") {
+-            return DeviceIdentity::MetaQuest;
+-        }
+-        // Reported here and not only in `flags.rs`, because this is what
+-        // reaches the engine and a run of the client alone has to show it.
+-        cordial_logf(CORDIAL_LOG_WARN, "cordial",
+-                "CORDIAL_DEVICE_PROFILE=\"%s\" is not a device profile; using "
+-                "roblox-app. Known: roblox-app, android-tablet, pc-windows-11, meta-quest",
+-                e);
+-        return DeviceIdentity::RobloxApp;
+-    }();
+-    return v;
++    // Rime: Cordial's own name and no other device's.
++    return DeviceIdentity::RobloxApp;
+ }
+ 
+ static const char* device_identity_label() {
