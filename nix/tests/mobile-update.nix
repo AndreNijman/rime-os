@@ -106,7 +106,7 @@ in
 
     fresh sdc-s6e3fc5.0a; start
     [ "$(cat root/allowed-at-load)" = 1 ]
-    [ "$(xargs < root/loaded)" = "gs_dsim_cmd gs_decon" ]
+    [ "$(xargs < root/loaded)" = "gs_dsim_cmd panel_samsung_s6e3fc5 gs_decon" ]
     [ ! -e $marker ]
     # The brightness is restored once the panel takes commands.
     [ "$(xargs < root/brightness)" = "1 start systemd-backlight@backlight:1c2c0000.dsi.0.service" ]

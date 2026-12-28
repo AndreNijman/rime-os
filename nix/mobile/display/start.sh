@@ -30,6 +30,8 @@ case $panel in
       # The saved brightness could not reach the panel before now (default.nix).
       mkdir -p "$root/run/rime"
       touch "$root/run/rime/panel-commands"
+      # The controller waits for the panel, which udev may take a second to reach. Only now: it must find commands allowed.
+      modprobe panel_samsung_s6e3fc5 || true
       systemctl start "systemd-backlight@backlight:1c2c0000.dsi.0.service" || echo "the saved brightness was not restored"
     fi
     ;;
@@ -38,9 +40,9 @@ esac
 
 status=1
 if modprobe gs_decon; then
-  for _ in $(seq 60); do
+  for _ in $(seq 300); do
     case $(readlink -f "$controller/driver") in */gs-decon) status=0; break ;; esac
-    sleep 0.25
+    sleep 0.05
   done
 fi
 if [ "$status" = 0 ]; then echo "the display driver is up"; else echo "the display driver did not start; dmesg says why"; fi
