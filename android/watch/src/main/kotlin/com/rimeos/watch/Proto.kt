@@ -18,6 +18,12 @@ data class Action(val id: String, val label: String, val reply: Boolean = false)
 data class Sample(val kind: String, val start: Long, val end: Long, val value: Double)
 
 @Serializable
+data class Face(val id: String, val name: String)
+
+@Serializable
+data class Setting(val name: String, val value: Int, val min: Int, val max: Int)
+
+@Serializable
 enum class CallState {
     @SerialName("incoming") Incoming,
     @SerialName("outgoing") Outgoing,
@@ -86,6 +92,10 @@ sealed interface ToWatch {
     data class HealthAck(val seq: Long) : ToWatch
     @Serializable @SerialName("clock")
     data class Clock(val items: List<Item>) : ToWatch
+    @Serializable @SerialName("face")
+    data class Face(val id: String) : ToWatch
+    @Serializable @SerialName("set")
+    data class Set(val name: String, val value: Int) : ToWatch
     @Serializable @SerialName("unpair")
     data object Unpair : ToWatch
 }
@@ -114,6 +124,10 @@ sealed interface FromWatch {
     data class Health(val seq: Long, val samples: List<Sample>) : FromWatch
     @Serializable @SerialName("clock")
     data class Clock(val items: List<Item>) : FromWatch
+    @Serializable @SerialName("faces")
+    data class Faces(val list: List<Face>, val current: String? = null, val shown: Boolean, val failed: Boolean = false) : FromWatch
+    @Serializable @SerialName("settings")
+    data class Settings(val list: List<Setting>) : FromWatch
 }
 
 @OptIn(ExperimentalSerializationApi::class)

@@ -72,6 +72,34 @@ pub struct Call {
     pub state: CallState,
 }
 
+/// One of Rime's own watch faces.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Face {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Faces {
+    pub list: Vec<Face>,
+    /// The one installed. The watch holds one at a time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<String>,
+    /// The watch is showing it. If not, the wearer has to choose it on the watch: an app may do that only once.
+    pub shown: bool,
+    #[serde(default)]
+    pub failed: bool,
+}
+
+/// A setting of the watch's that its app may change. A switch goes from 0 to 1.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Setting {
+    pub name: String,
+    pub value: i32,
+    pub min: i32,
+    pub max: i32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum ToWatch {
@@ -91,6 +119,9 @@ pub enum ToWatch {
     HealthAck { seq: u64 },
     /// Every alarm and timer. rime-clock's model.rs says what an item is and how two lists become one.
     Clock { items: Vec<serde_json::Value> },
+    /// Wear this one.
+    Face { id: String },
+    Set { name: String, value: i32 },
     /// The phone has forgotten this watch.
     Unpair,
     #[serde(other)]
@@ -145,6 +176,10 @@ pub enum FromWatch {
     Health { seq: u64, samples: Vec<Sample> },
     /// As the phone's.
     Clock { items: Vec<serde_json::Value> },
+    /// On joining and on every change. A watch that cannot take a face never says this.
+    Faces(Faces),
+    /// Likewise; and after every `set`, whether or not it took.
+    Settings { list: Vec<Setting> },
     #[serde(other)]
     Unknown,
 }
@@ -233,7 +268,7 @@ mod tests {
             assert_eq!(&serde_json::to_value(&m).unwrap(), v);
             seen.insert(format!("from {}", v["t"].as_str().unwrap()));
         }
-        assert_eq!(seen.len(), 14 + 10, "{seen:?}");
+        assert_eq!(seen.len(), 16 + 12, "{seen:?}");
     }
 
     #[test]

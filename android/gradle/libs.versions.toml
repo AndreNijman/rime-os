@@ -48,6 +48,8 @@ zxing = "3.5.4"
 # Rime Watch (:watch).
 wearCompose = "1.6.2"
 healthServices = "1.1.0"
+watchFacePush = "1.0.0"
+watchFaceValidator = "1.1.0-alpha01"
 healthConnect = "1.1.0"
 
 # Instrumented tests — the ones that run ON a phone. Added for P1-060's first
@@ -103,6 +105,8 @@ androidx-camera-view = { module = "androidx.camera:camera-view", version.ref = "
 androidx-navigation-compose = { module = "androidx.navigation:navigation-compose", version.ref = "navigationCompose" }
 androidx-wear-compose-foundation = { module = "androidx.wear.compose:compose-foundation", version.ref = "wearCompose" }
 androidx-wear-compose-material3 = { module = "androidx.wear.compose:compose-material3", version.ref = "wearCompose" }
+androidx-watchfacepush = { module = "androidx.wear.watchfacepush:watchfacepush", version.ref = "watchFacePush" }
+watchface-validator = { module = "com.google.android.wearable.watchface.validator:validator-push-cli", version.ref = "watchFaceValidator" }
 androidx-health-services = { module = "androidx.health:health-services-client", version.ref = "healthServices" }
 androidx-health-connect = { module = "androidx.health.connect:connect-client", version.ref = "healthConnect" }
 zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }

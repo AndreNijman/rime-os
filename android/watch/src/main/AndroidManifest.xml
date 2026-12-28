@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <uses-feature android:name="android.hardware.type.watch" />
     <uses-feature android:name="android.hardware.bluetooth_le" />
 
@@ -24,6 +25,13 @@
     <uses-permission android:name="android.permission.BODY_SENSORS_BACKGROUND" android:maxSdkVersion="35" />
     <uses-permission android:name="android.permission.health.READ_HEART_RATE" />
     <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND" />
+    <!-- Rime's own watch faces, through Watch Face Push (Wear OS 6). The second is asked for when one is chosen. -->
+    <uses-permission android:name="com.google.wear.permission.PUSH_WATCH_FACES" />
+    <uses-permission android:name="com.google.wear.permission.SET_PUSHED_WATCH_FACE_AS_ACTIVE" />
+    <!-- The watch's own settings, from the phone. Each is given once with adb (docs/nixos/watch.md); without them the
+         phone is not offered those settings. -->
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
 
     <application
         android:allowBackup="false"
@@ -31,6 +39,9 @@
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.DeviceDefault">
+
+        <!-- Watch Face Push asks for this; a watch without it goes without faces, not without the app. -->
+        <uses-library android:name="wear-sdk" android:required="false" tools:replace="android:required" />
 
         <!-- Nothing here is for a phone's companion app: the watch works alone. -->
         <meta-data android:name="com.google.android.wearable.standalone" android:value="true" />
@@ -57,6 +68,7 @@
             android:foregroundServiceType="connectedDevice" />
 
         <activity android:name=".ClockActivity" android:exported="false" android:taskAffinity="" />
+        <activity android:name=".FacesActivity" android:exported="false" android:taskAffinity="" />
         <activity android:name=".ItemActivity" android:exported="false" android:taskAffinity="" />
 
         <service

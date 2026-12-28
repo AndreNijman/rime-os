@@ -40,6 +40,7 @@ object Link {
         state.value = Phone(name = prefs.getString("name", "").orEmpty())
         Show.channels(c)
         Clocks.start(c.applicationContext)
+        Faces.look(c.applicationContext)
     }
 
     /** The paired phone's Bluetooth address. */
@@ -61,9 +62,12 @@ object Link {
         outbox.take().forEach { s.send(it) }
         s.send(FromWatch.Clock(Clocks.items.value))
         sendHealth()
+        Faces.look(s.applicationContext)
+        Tuning.start(s.applicationContext)
     }
 
     fun down(c: Context) {
+        Tuning.stop(c)
         state.value = state.value.copy(connected = false, battery = null)
         finding.value = false
         // Notifications stay: they are still news. Controls that would do nothing go.
@@ -118,6 +122,8 @@ object Link {
                 sendHealth()
             }
             is ToWatch.Clock -> Clocks.heard(m.items)
+            is ToWatch.Face -> Faces.choose(c.applicationContext, m.id)
+            is ToWatch.Set -> Tuning.set(c.applicationContext, m.name, m.value)
             ToWatch.Unpair -> LinkService.run(c, LinkService.FORGET)
         }
     }

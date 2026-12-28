@@ -87,6 +87,7 @@ private fun Home() {
     val paired by Link.paired.collectAsStateWithLifecycle()
     val pairing by Link.pairing.collectAsStateWithLifecycle()
     val finding by Link.finding.collectAsStateWithLifecycle()
+    val faces by Faces.state.collectAsStateWithLifecycle()
     var health by remember { mutableStateOf(Health.wanted(c)) }
     val ask = rememberLauncherForActivityResult(RequestMultiplePermissions()) {
         if (Link.permitted(c)) LinkService.run(c, LinkService.PAIR)
@@ -122,6 +123,11 @@ private fun Home() {
             item {
                 FilledTonalButton(onClick = { c.startActivity(Intent(c, ClockActivity::class.java)) }, Modifier.fillMaxWidth()) {
                     Text(stringResource(R.string.clock))
+                }
+            }
+            if (faces != null) item {
+                FilledTonalButton(onClick = { c.startActivity(Intent(c, FacesActivity::class.java)) }, Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.faces))
                 }
             }
             if (paired) {

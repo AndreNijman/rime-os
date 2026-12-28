@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Every face, built by watch/build.gradle.kts, which gives each its package. A pushed face may hold these tags only. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.rimeos.watch.watchfacepush.face">
+    <uses-feature android:name="android.hardware.type.watch" />
+    <uses-sdk android:minSdkVersion="34" android:targetSdkVersion="36" />
+    <application android:label="@string/name" android:hasCode="false">
+        <meta-data android:name="com.google.android.wearable.standalone" android:value="true" />
+        <property android:name="com.google.wear.watchface.format.version" android:value="2" />
+    </application>
+</manifest>

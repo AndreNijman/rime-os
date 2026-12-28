@@ -145,6 +145,18 @@ pkgs.testers.runNixOSTest {
         machine.succeed(alice("rime-clock off w1"))
         heard('"id":"w1"', before)
 
+    with subtest("a watch face and a setting are chosen on the phone"):
+        tell('{"t":"faces","list":[{"id":"line","name":"Rime Line"},{"id":"stack","name":"Rime Stack"}],"shown":false}')
+        tell('{"t":"settings","list":[{"name":"always_on","value":0,"min":0,"max":1}]}')
+        shell_got('"name":"always_on","value":0')
+        shell('{"t":"face","id":"stack"}')
+        heard('{"t":"face","id":"stack"}')
+        shell('{"t":"set","name":"always_on","value":1}')
+        heard('{"t":"set","name":"always_on","value":1}')
+        assert status()["changing"], status()
+        tell('{"t":"faces","list":[{"id":"stack","name":"Rime Stack"}],"current":"stack","shown":true}')
+        machine.wait_until_succeeds(alice("rime-watch status") + " | jq -e '.faces.shown and .changing == false and .settings[0].value == 1'", timeout=slow)
+
     with subtest("calls and media can be kept off the watch, and stay so"):
         shell('{"t":"calls","on":false}')
         shell_got('"calls":false')

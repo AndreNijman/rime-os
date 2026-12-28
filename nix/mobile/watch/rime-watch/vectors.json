@@ -13,6 +13,8 @@
     {"t": "ring", "on": true},
     {"t": "health_ack", "seq": 12},
     {"t": "clock", "items": [{"id": "p1", "kind": "alarm", "changed": 1798430000000, "gone": false, "label": "Work", "next": 1798486200000, "snoozed": false, "hour": 7, "minute": 30, "days": 31, "length": 0, "left": 0}]},
+    {"t": "face", "id": "stack"},
+    {"t": "set", "name": "always_on", "value": 1},
     {"t": "unpair"}
   ],
   "from_watch": [
@@ -25,6 +27,8 @@
     {"t": "battery", "pct": 64, "charging": true},
     {"t": "ring", "on": true},
     {"t": "health", "seq": 12, "samples": [{"kind": "steps", "start": 1798440000000, "end": 1798440060000, "value": 84.0}]},
-    {"t": "clock", "items": [{"id": "w1", "kind": "timer", "changed": 1798440000000, "gone": false, "label": "", "next": 1798440300000, "snoozed": false, "hour": 0, "minute": 0, "days": 0, "length": 300000, "left": 0}]}
+    {"t": "clock", "items": [{"id": "w1", "kind": "timer", "changed": 1798440000000, "gone": false, "label": "", "next": 1798440300000, "snoozed": false, "hour": 0, "minute": 0, "days": 0, "length": 300000, "left": 0}]},
+    {"t": "faces", "list": [{"id": "line", "name": "Rime Line"}, {"id": "stack", "name": "Rime Stack"}], "current": "line", "shown": true, "failed": false},
+    {"t": "settings", "list": [{"name": "always_on", "value": 1, "min": 0, "max": 1}, {"name": "brightness", "value": 120, "min": 1, "max": 255}]}
   ]
 }

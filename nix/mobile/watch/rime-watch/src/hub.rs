@@ -23,6 +23,10 @@ pub enum FromShell {
     /// Whether calls, and what is playing, go to the watch.
     Calls { on: bool },
     Media { on: bool },
+    /// Put this face on the watch.
+    Face { id: String },
+    /// Change one of the watch's settings.
+    Set { name: String, value: i32 },
     /// Stop the phone ringing.
     Quiet,
     Pair,
@@ -81,6 +85,11 @@ pub struct Status {
     pub finding: bool,
     /// The phone is ringing.
     pub ringing: bool,
+    /// As the watch last said, or as it was last asked for. `None` from a watch that takes no faces.
+    pub faces: Option<Faces>,
+    /// A face is on its way.
+    pub changing: bool,
+    pub settings: Vec<Setting>,
 }
 
 #[derive(Debug)]
@@ -191,6 +200,7 @@ impl Hub {
             Event::Down => {
                 self.status.connected = false;
                 self.status.finding = false;
+                self.status.changing = false;
                 vec![]
             }
             Event::Media(m) => {
@@ -318,6 +328,23 @@ impl Hub {
                 self.status.share.media = on;
                 vec![Do::Remember(self.status.share), self.playing()]
             }
+            FromShell::Face { id } => match &mut self.status.faces {
+                Some(f) if self.status.connected && f.list.iter().any(|x| x.id == id) => {
+                    f.current = Some(id.clone());
+                    f.failed = false;
+                    self.status.changing = true;
+                    vec![Do::Watch(ToWatch::Face { id })]
+                }
+                _ => vec![],
+            },
+            // Shown as asked until the watch says what it did.
+            FromShell::Set { name, value } => match self.status.settings.iter_mut().find(|s| s.name == name) {
+                Some(s) if self.status.connected => {
+                    s.value = value.max(s.min).min(s.max);
+                    vec![Do::Watch(ToWatch::Set { name, value: s.value })]
+                }
+                _ => vec![],
+            },
             FromShell::Quiet => self.ring_phone(false),
             FromShell::Pair => vec![Do::Pair],
             FromShell::Confirm { ok } => vec![Do::Confirm(ok)],
@@ -379,6 +406,15 @@ impl Hub {
             }
             FromWatch::Health { seq, samples } => vec![Do::Health(seq, samples)],
             FromWatch::Clock { items } => vec![Do::Clock(items)],
+            FromWatch::Faces(f) => {
+                self.status.faces = Some(f);
+                self.status.changing = false;
+                vec![]
+            }
+            FromWatch::Settings { list } => {
+                self.status.settings = list;
+                vec![]
+            }
         }
     }
 }
@@ -518,6 +554,41 @@ mod tests {
         assert!(!s.connected && !s.finding && s.paired);
         h.handle(Event::Paired(None));
         assert!(!h.status.paired && h.status.share.notify && h.status.name.is_empty());
+    }
+
+    #[test]
+    fn a_face_is_asked_for_only_from_a_watch_that_offers_it() {
+        let mut h = up();
+        let ask = |id: &str| Event::Shell(FromShell::Face { id: id.into() });
+        assert!(h.handle(ask("line")).is_empty());
+        let has = |current: Option<&str>, shown| Event::Watch(FromWatch::Faces(Faces {
+            list: vec![Face { id: "line".into(), name: "Rime Line".into() }], current: current.map(String::from), shown, failed: false,
+        }));
+        h.handle(has(None, false));
+        assert!(h.handle(ask("other")).is_empty());
+        assert_eq!(sent(&h.handle(ask("line"))), ["face"]);
+        assert!(h.status.changing && !h.status.faces.as_ref().unwrap().shown);
+        h.handle(has(Some("line"), true));
+        assert!(!h.status.changing && h.status.faces.as_ref().unwrap().shown);
+        h.handle(ask("line"));
+        h.handle(Event::Down);
+        assert!(!h.status.changing);
+        assert!(h.handle(ask("line")).is_empty());
+    }
+
+    #[test]
+    fn a_setting_shows_what_the_watch_did_with_it() {
+        let mut h = up();
+        let set = |name: &str, value| Event::Shell(FromShell::Set { name: name.into(), value });
+        let says = |value| Event::Watch(FromWatch::Settings { list: vec![Setting { name: "brightness".into(), value, min: 1, max: 255 }] });
+        assert!(h.handle(set("brightness", 5)).is_empty());
+        h.handle(says(100));
+        assert!(h.handle(set("reset", 1)).is_empty());
+        let out = h.handle(set("brightness", 900));
+        assert_eq!(out[0], Do::Watch(ToWatch::Set { name: "brightness".into(), value: 255 }));
+        assert!(matches!(&out[1], Do::Shell(ToShell::Status(s)) if s.settings[0].value == 255));
+        // It put it back: everybody hears.
+        assert!(matches!(&h.handle(says(100))[..], [Do::Shell(ToShell::Status(s))] if s.settings[0].value == 100));
     }
 
     #[test]
