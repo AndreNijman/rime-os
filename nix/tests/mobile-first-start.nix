@@ -49,7 +49,6 @@ in
         enable = true;
         settings.PasswordAuthentication = false;
       };
-      programs.zsh.enable = true;
       environment.systemPackages = [ pkgs.python3Minimal ];
       boot.kernelModules = [ "dummy_hcd" "libcomposite" "cdc_ncm" "cdc_acm" ];
       systemd.tmpfiles.settings.owner = lib.mapAttrs' (file: mode: lib.nameValuePair "/var/lib/rime-mobile-owner/${file}" { C = { inherit mode; argument = "${owner}/${file}"; }; })
@@ -104,9 +103,10 @@ in
       os.write(fd, b"phone\\r")
       until(b"assword: ")
       os.write(fd, b"1234\\r")
-      time.sleep(5)
-      os.write(fd, b"touch /tmp/by-pin\\r")
-      time.sleep(30)
+      # What is typed before the shell is ready can be lost.
+      while not os.path.exists("/tmp/by-pin"):
+          os.write(fd, b"touch /tmp/by-pin\\r")
+          time.sleep(2)
       '""", timeout=120)
           assert phone.succeed("stat -c %U /tmp/by-pin").strip() == "phone"
 
