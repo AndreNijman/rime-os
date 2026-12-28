@@ -1,0 +1,896 @@
+"""Runs the real tools against made-up images, a made-up phone file tree and a stand-in fastboot.
+
+Needs mke2fs, debugfs, mkfs.erofs, fsck.erofs, img2simg, simg2img, busybox and ssh: a missing one fails the run, never skips it.
+"""
+
+import contextlib
+import hashlib
+import io
+import json
+import os
+import shutil
+import struct
+import subprocess
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest import mock
+
+from rime_provision import avb, backup, device, firmware, flasher, images, rescue
+from rime_provision.__main__ import main
+from rime_provision.common import Refused
+
+SERIAL = "38TEST"
+BOOTLOADER = "lynx-17.0-15199429"
+STOCK_INDEX = 1783209600
+SIZES = {"boot": 65536, "init_boot": 32768, "vendor_boot": 65536, "vendor_kernel_boot": 65536, "dtbo": 32768}
+MAGIC = {"boot": b"ANDROID!", "init_boot": b"ANDROID!", "vendor_boot": b"VNDRBOOT",
+         "vendor_kernel_boot": b"VNDRBOOT", "dtbo": b"\xd7\xb7\xab\x1e"}
+# What a real 7a has beside the partitions Rime may write; none of these may ever be a flash target.
+FORBIDDEN = [
+    *(f"{n}_a" for n in device.BOOT_IMAGES), *device.BOOT_IMAGES, "super", "metadata", "misc", "frp", "devinfo",
+    "persist", "efs", "efs_backup", "modem_userdata", "modem", "modem_a", "modem_b", "radio", "bootloader",
+    "vbmeta", "vbmeta_a", "vbmeta_b", "vbmeta_system_b", "vbmeta_vendor_b", "abl_a", "abl_b", "bl1_b", "bl2_b",
+    "bl31_b", "pbl_b", "tzsw_b", "gsa_b", "ldfw_b", "mfg_data", "avb_custom_key", "gpt", "all", "",
+    "userdata ", " userdata", "USERDATA", "Boot_b", "boot_b\n", "boot_b:modem_b", "boot_b,persist",
+]
+
+
+def footered(body, size, index):
+    """An image padded to `size` with an unsigned vbmeta header and an AVB footer."""
+    header = bytearray(256)
+    header[:4] = b"AVB0"
+    struct.pack_into(">Q", header, 112, index)
+    data = bytearray(size)
+    data[: len(body)] = body
+    data[4096 : 4096 + 256] = header
+    data[-64:] = struct.pack(">4sIIQQQ28x", b"AVBf", 1, 0, 4096, 4096, 256)
+    return bytes(data)
+
+
+def boot_image(name, index=STOCK_INDEX):
+    if name in device.FOOTER_REQUIRED:
+        return footered(MAGIC[name] + b"kernel", SIZES[name], index)
+    return MAGIC[name] + bytes(4096)
+
+
+def quiet(function, *args, **kwargs):
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        result = function(*args, **kwargs)
+    return result, out.getvalue()
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="provision test "))
+        self.addCleanup(shutil.rmtree, self.tmp)
+
+    def refused(self, words, function, *args, **kwargs):
+        with self.assertRaises(Refused) as caught:
+            quiet(function, *args, **kwargs)
+        self.assertIn(words, str(caught.exception))
+
+
+def make_backup(directory, serial=SERIAL):
+    directory.mkdir()
+    entries = []
+    for name in sorted(device.BACKUP_REQUIRED):
+        data = name.encode() * 100
+        (directory / f"{name}.img").write_bytes(data)
+        entries.append({"partition": name, "file": f"{name}.img", "size": len(data),
+                        "sha256": hashlib.sha256(data).hexdigest()})
+    (directory / "manifest.json").write_text(json.dumps({
+        "format": "rime-mobile-backup", "version": 1, "device": "lynx", "serial": serial,
+        "taken": "2026-12-28T00:00:00+00:00", "partitions": entries}))
+
+
+class FlashCase(Case):
+    def setUp(self):
+        super().setUp()
+        self.set = self.tmp / "set"
+        self.set.mkdir()
+        for name in device.BOOT_IMAGES:
+            (self.set / f"{name}.img").write_bytes(boot_image(name))
+        root = bytearray(8192)
+        root[1024 + 0x38 : 1024 + 0x3A] = b"\x53\xef"
+        root[1024 + 0x78 : 1024 + 0x81] = b"rime-root"
+        (self.set / "rootfs.img").write_bytes(root)
+        self.write_manifest()
+
+        self.stock = self.tmp / "stock.json"
+        self.stock_data = {
+            "format": "rime-mobile-stock", "version": 1, "device": "lynx", "build": "google/lynx", "baseband": "g5300",
+            "factory_sha256": "0" * 64, "bootloader": BOOTLOADER,
+            "rollback_index": {n: STOCK_INDEX if n in device.FOOTER_REQUIRED else 0 for n in device.BOOT_IMAGES}}
+        self.stock.write_text(json.dumps(self.stock_data))
+        self.backup = self.tmp / "backup"
+        make_backup(self.backup)
+
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        shutil.copy(Path(__file__).parent / "fake-fastboot", bin_dir / "fastboot")
+        self.log = self.tmp / "log"
+        self.vars = {
+            "product": "lynx", "serialno": SERIAL, "unlocked": "yes", "is-userspace": "no", "current-slot": "a",
+            "version-bootloader": BOOTLOADER, "battery-soc-ok": "yes", "partition-size:userdata": "0x1000000",
+            **{f"partition-size:{n}_b": hex(s) for n, s in SIZES.items()}}
+        env = mock.patch.dict(os.environ, {"PATH": f"{bin_dir}:{os.environ['PATH']}", "FAKE_LOG": str(self.log)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def write_manifest(self, **changes):
+        entries = []
+        for partition, file in images.FILES.items():
+            data = (self.set / file).read_bytes()
+            entries.append({"partition": partition, "file": file, "size": len(data),
+                            "sha256": hashlib.sha256(data).hexdigest()})
+        manifest = {"format": "rime-mobile-images", "version": 1, "device": "lynx", "slot": "b",
+                    "rollback_index": STOCK_INDEX, "source_revision": "a" * 40, "images": entries, **changes}
+        (self.set / "manifest.json").write_text(json.dumps(manifest))
+        return manifest
+
+    def flash(self, **options):
+        options = {"slot_b_bootloader": BOOTLOADER, "backup_is_current": True, "ask": lambda _prompt: SERIAL, **options}
+        os.environ["FAKE_VARS"] = json.dumps(self.vars)
+        return flasher.flash(self.set, self.stock, self.backup, SERIAL, **options)
+
+    def writes(self):
+        calls = [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+        return [c for c in calls if c != ["devices"] and c != ["-s", SERIAL, "getvar", "all"]]
+
+    def refused_flash(self, words, **options):
+        """Refused in a dry run and in a real one, and neither sent the phone anything but queries."""
+        self.refused(words, self.flash, **options)
+        self.refused(words, self.flash, write=True, **options)
+        self.assertEqual(self.writes(), [])
+
+
+class Allowlist(FlashCase):
+    def test_list_is_exactly_slot_b_and_userdata(self):
+        self.assertEqual(device.WRITABLE, {
+            "boot_b", "init_boot_b", "vendor_boot_b", "vendor_kernel_boot_b", "dtbo_b", "userdata"})
+        self.assertFalse(device.WRITABLE & device.BACKUP_REQUIRED)
+
+    def test_every_other_partition_is_refused_at_the_gate(self):
+        phone = flasher.Fastboot(SERIAL, write=True)
+        for name in FORBIDDEN:
+            with self.subTest(partition=name):
+                self.refused("allowlist", phone.change, "flash", name, "/tmp/x.img")
+        self.assertEqual(self.writes(), [])
+
+    def test_every_other_command_is_refused_at_the_gate(self):
+        phone = flasher.Fastboot(SERIAL, write=True)
+        for argv in (
+            ["erase", "userdata"], ["format", "userdata"], ["-w"], ["flashing", "lock"], ["flashing", "lock_critical"],
+            ["flashing", "unlock"], ["oem", "disable-verity"], ["--set-active=a"], ["--set-active=b", "reboot"],
+            ["flash", "boot_b"], ["flash", "boot_b", "/x", "flash", "persist", "/y"], ["flashall"], ["update", "/x"],
+            ["--slot=all", "flash", "boot_b", "/x"], ["flash", "boot_b", "--slot=a"], ["flash:raw", "boot_b", "/x"],
+            ["boot", "/x"], ["set_active", "a"], ["snapshot-update", "cancel"], ["wipe-super"], ["reboot"], [],
+        ):
+            with self.subTest(argv=argv):
+                self.refused("refusing", phone.change, *argv)
+        self.assertEqual(self.writes(), [])
+
+    def test_image_set_naming_another_partition_is_refused(self):
+        for name in FORBIDDEN:
+            with self.subTest(partition=name):
+                manifest = self.write_manifest()
+                manifest["images"][0]["partition"] = name
+                (self.set / "manifest.json").write_text(json.dumps(manifest))
+                self.refused_flash("allowlist")
+
+
+class Flashing(FlashCase):
+    expected = [f"{n}_b" for n in device.BOOT_IMAGES]
+
+    def test_default_is_a_dry_run(self):
+        _, out = quiet(self.flash, ask=lambda _p: self.fail("a dry run must not ask"))
+        self.assertEqual(self.writes(), [])
+        self.assertIn("Dry run: nothing was written", out)
+        self.assertEqual(out.count("would run:"), 7)
+
+    def test_command_line_default_is_a_dry_run(self):
+        os.environ["FAKE_VARS"] = json.dumps(self.vars)
+        status, _ = quiet(main, ["flash", str(self.set), "--stock", str(self.stock), "--backup", str(self.backup),
+                                 "--serial", SERIAL, "--slot-b-bootloader", BOOTLOADER,
+                                 "--backup-is-current"])
+        self.assertEqual((status, self.writes()), (0, []))
+
+    def test_write_sends_exactly_the_plan(self):
+        quiet(self.flash, write=True)
+        files = {**images.FILES}
+        self.assertEqual(self.writes(), [
+            *(["-s", SERIAL, "flash", p, str(self.set / files[p])] for p in [*self.expected, "userdata"]),
+            ["-s", SERIAL, "--set-active=b"]])
+
+    def test_keep_userdata(self):
+        quiet(self.flash, write=True, keep_userdata=True)
+        self.assertEqual([c[3] for c in self.writes()[:-1]], self.expected)
+
+    def test_wrong_confirmation(self):
+        for answer in ("", "yes", "lynx", SERIAL.lower()):
+            self.refused("not confirmed", self.flash, write=True, ask=lambda _p, a=answer: a)
+
+        def closed(_prompt):
+            raise EOFError
+        self.refused("not confirmed", self.flash, write=True, ask=closed)
+        self.assertEqual(self.writes(), [])
+
+    def test_failure_stops_before_the_slot_switch(self):
+        with mock.patch.dict(os.environ, {"FAKE_FAIL": "vendor_boot_b"}):
+            self.refused("Stopped at vendor_boot_b; written before it: boot_b, init_boot_b", self.flash, write=True)
+        self.assertEqual([c[3] for c in self.writes()], self.expected[:3])
+
+    def test_image_changed_while_waiting_for_the_answer(self):
+        def swap(_prompt):
+            (self.set / "boot.img").write_bytes(boot_image("boot", STOCK_INDEX + 1))
+            return SERIAL
+        self.refused("does not match", self.flash, write=True, ask=swap)
+        self.assertEqual(self.writes(), [])
+
+
+class PhoneState(FlashCase):
+    def test_wrong_state(self):
+        for name, value, words in (
+            ("product", "cheetah", "wrong phone"), ("serialno", "OTHER1", "serial"), ("unlocked", "no", "unlock"),
+            ("is-userspace", "yes", "fastbootd"), ("battery-soc-ok", "no", "battery"),
+            ("version-bootloader", "lynx-16.0-1", "different factory image"), ("current-slot", "b", "--reinstall"),
+            ("current-slot", "", "current slot"), ("partition-size:boot_b", "0x8000", "only 32768"),
+            ("partition-size:boot_b", "0x20000", "misplaced"), ("partition-size:dtbo_b", "junk", "no size"),
+            ("partition-size:userdata", "0x1000", "only 4096"),
+        ):
+            with self.subTest(name=name, value=value), mock.patch.dict(self.vars, {name: value}):
+                self.refused_flash(words)
+
+    def test_missing_answers(self):
+        for name in ("product", "unlocked", "version-bootloader", "current-slot", "partition-size:boot_b"):
+            with self.subTest(name=name), mock.patch.dict(self.vars):
+                del self.vars[name]
+                self.refused_flash("the phone reports")
+
+    def test_which_phone(self):
+        for found in ([], ["OTHER1"], [SERIAL, "OTHER1"]):
+            with self.subTest(found=found), mock.patch.dict(os.environ, {"FAKE_DEVICES": json.dumps(found)}):
+                self.refused_flash("expected only")
+
+    def test_slot_b_bootloader(self):
+        self.refused_flash("--slot-b-bootloader", slot_b_bootloader=None)
+        self.refused_flash("they must match", slot_b_bootloader="lynx-16.0-1")
+
+    def test_owner_must_say_the_backup_is_current(self):
+        self.refused_flash("--backup-is-current", backup_is_current=False)
+        self.refused_flash("--backup-is-current", backup_is_current=False, keep_userdata=True)
+
+    def test_reinstall_from_slot_b(self):
+        self.vars["current-slot"] = "b"
+        quiet(self.flash, write=True, reinstall=True, slot_b_bootloader=None)
+        self.assertEqual(len(self.writes()), 7)
+
+    def test_backup_is_required_and_must_be_this_phones(self):
+        with open(self.backup / "persist.img", "ab") as file:
+            file.write(b"x")
+        self.refused_flash("damaged")
+        shutil.rmtree(self.backup)
+        self.refused_flash("cannot read")
+        make_backup(self.backup, serial="OTHER1")
+        self.refused_flash("the backup is of phone OTHER1")
+
+
+class ImageSet(FlashCase):
+    def test_rollback_index_above_stock(self):
+        for name in sorted(device.FOOTER_REQUIRED):
+            with self.subTest(name=name):
+                (self.set / f"{name}.img").write_bytes(boot_image(name, STOCK_INDEX + 1))
+                self.write_manifest(rollback_index=STOCK_INDEX + 1)
+                self.refused_flash("above stock's")
+                (self.set / f"{name}.img").write_bytes(boot_image(name))
+
+    def test_rollback_index_on_an_image_stock_leaves_at_zero(self):
+        (self.set / "dtbo.img").write_bytes(footered(MAGIC["dtbo"], SIZES["dtbo"], 1))
+        self.write_manifest()
+        self.refused_flash("above stock's 0")
+
+    def test_manifest_understates_the_index(self):
+        self.write_manifest(rollback_index=0)
+        self.refused_flash("the images say")
+
+    def test_footer(self):
+        (self.set / "boot.img").write_bytes(MAGIC["boot"] + bytes(SIZES["boot"] - 8))
+        self.write_manifest()
+        self.refused_flash("no AVB footer")
+        broken = bytearray(boot_image("boot"))
+        broken[4096:4100] = b"XXXX"
+        (self.set / "boot.img").write_bytes(broken)
+        self.write_manifest()
+        self.refused_flash("no vbmeta header")
+
+    def test_wrong_slot_device_or_format(self):
+        for changes, words in (({"slot": "a"}, "slot"), ({"device": "cheetah"}, "cheetah"), ({"version": 2}, "version 1"),
+                               ({"version": True}, "version 1"), ({"extra": 1}, "expected keys"),
+                               ({"source_revision": "main"}, "source revision"), ({"images": []}, "exactly once")):
+            with self.subTest(changes=changes):
+                self.write_manifest(**changes)
+                self.refused_flash(words)
+
+    def test_files(self):
+        manifest = self.write_manifest()
+        text = json.dumps(manifest)
+        (self.set / "manifest.json").write_text(text.replace('"slot": "b"', '"slot": "a", "slot": "b"'))
+        self.refused_flash("appears twice")
+        self.write_manifest()
+        (self.set / "modem.img").write_bytes(b"x")
+        self.refused_flash("unexpected or missing")
+        (self.set / "modem.img").unlink()
+        (self.set / "boot.img").rename(self.tmp / "boot.img")
+        (self.set / "boot.img").symlink_to(self.tmp / "boot.img")
+        self.refused_flash("does not match")
+
+    def test_swapped_images(self):
+        a, b = self.set / "vendor_boot.img", self.set / "dtbo.img"
+        data = a.read_bytes()
+        a.write_bytes(b.read_bytes())
+        b.write_bytes(data)
+        self.write_manifest()
+        self.refused_flash("is not a vendor_boot image")
+
+    def test_foreign_root_image(self):
+        root = bytearray((self.set / "rootfs.img").read_bytes())
+        root[1024 + 0x78 : 1024 + 0x81] = b"other-roo"
+        (self.set / "rootfs.img").write_bytes(root)
+        self.write_manifest()
+        self.refused_flash("rime-root")
+
+
+class LocalPhone(rescue.Rescue):
+    """The real probe and read scripts, run here against a file tree instead of over SSH."""
+
+    def __init__(self, root):
+        super().__init__("unused", root=str(root), kind="file")
+        self.after = None
+        self.shell = ["sh", "-c"]
+
+    def command(self, script):
+        return [*self.shell, script]
+
+    def run(self, script, data=b""):
+        result = super().run(script, data)
+        return self.after(script, result) if self.after else result
+
+
+class PhoneTree(Case):
+    """A made-up /proc, /sys and /dev, and a phone that reads and writes them."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.tmp / "phone"
+        for path in ("proc/device-tree", "proc/self", "dev", "sys/class/block"):
+            (self.root / path).mkdir(parents=True)
+        (self.root / "proc/device-tree/compatible").write_bytes(b"google,gs201-lynx\0google,gs201\0")
+        (self.root / "proc/bootconfig").write_text(f'androidboot.serialno = "{SERIAL}"\nandroidboot.x = "y"\n')
+        (self.root / "proc/self/mountinfo").write_text("20 1 8:99 / / rw - ext4 /dev/root rw\n")
+        self.count = 0
+        for name in sorted(device.BACKUP_REQUIRED | {"mfg_data", "boot_a", "misc"}):
+            self.add(name, name.encode() * 64)
+        self.add("persist_big", os.urandom(backup.MIB + 512))
+        for name in ("userdata", "super", "boot_b"):
+            self.add(name, b"rime" * 128, read_only=0, number="8:99")
+        self.phone = LocalPhone(self.root)
+        self.out = self.tmp / "out/backup"
+        patch = mock.patch("time.sleep")
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def add(self, name, data, read_only=1, number=None, node=None):
+        self.count += 1
+        node = node or f"sda{self.count}"
+        data = data + bytes(-len(data) % 512)
+        sys_dir = self.root / "sys/class/block" / node
+        (sys_dir / "holders").mkdir(parents=True)
+        (sys_dir / "uevent").write_text(f"DEVNAME={node}\nPARTNAME={name}\n")
+        (sys_dir / "ro").write_text(f"{read_only}\n")
+        (sys_dir / "size").write_text(f"{len(data) // 512}\n")
+        (sys_dir / "dev").write_text(f"{number or f'8:{self.count}'}\n")
+        (self.root / "dev" / node).write_bytes(data)
+        return node
+
+    def node(self, name):
+        for uevent in self.root.glob("sys/class/block/*/uevent"):
+            if f"PARTNAME={name}\n" in uevent.read_text():
+                return uevent.parent
+        raise KeyError(name)
+
+    def content(self, name):
+        return (self.root / "dev" / self.node(name).name).read_bytes()
+
+
+class Backup(PhoneTree):
+    def take(self, **options):
+        return quiet(backup.take, self.phone, self.out, **options)
+
+    def refused_take(self, words, **options):
+        self.refused(words, backup.take, self.phone, self.out, **options)
+        self.assertFalse(self.out.exists())
+        self.assertEqual(list(self.out.parent.iterdir()) if self.out.parent.exists() else [], [])
+
+    def test_copies_everything_but_ours_and_super(self):
+        before = {p: p.read_bytes() for p in (self.root / "dev").iterdir()}
+        self.take()
+        manifest = backup.verify(self.out)
+        names = {e["partition"] for e in manifest["partitions"]}
+        self.assertEqual(names, device.BACKUP_REQUIRED | {"mfg_data", "boot_a", "misc", "persist_big"})
+        self.assertEqual(manifest["serial"], SERIAL)
+        for name in names:
+            self.assertEqual((self.out / f"{name}.img").read_bytes(), before[self.root / "dev" / self.node(name).name])
+        self.assertEqual(before, {p: p.read_bytes() for p in (self.root / "dev").iterdir()})
+        self.assertEqual({oct(p.stat().st_mode & 0o777) for p in self.out.iterdir()}, {"0o600"})
+        self.assertEqual(self.out.stat().st_mode & 0o777, 0o700)
+        subprocess.run(["sha256sum", "-c", "--quiet", "--strict", "SHA256SUMS"], cwd=self.out, check=True)
+
+    def test_chunks(self):
+        with mock.patch.object(backup, "CHUNK_MIB", 1):
+            self.take()
+        self.assertEqual((self.out / "persist_big.img").stat().st_size, backup.MIB + 512)
+
+    def test_unsafe_partition(self):
+        for file, value, words in (("ro", "0\n", "writable"), ("size", "0\n", "no size"), ("dev", "8:99\n", "in use")):
+            with self.subTest(file=file):
+                path = self.node("efs") / file
+                old = path.read_text()
+                path.write_text(value)
+                self.refused_take(words)
+                path.write_text(old)
+        (self.node("efs") / "holders/dm-0").mkdir()
+        self.refused_take("in use")
+
+    def test_missing_or_doubled_partition(self):
+        self.add("efs", b"second", node="sdb1")
+        self.refused_take("efs: found 2 times")
+        shutil.rmtree(self.root / "sys/class/block/sdb1")
+        shutil.rmtree(self.node("persist"))
+        self.refused_take("persist: found 0 times")
+
+    def test_doubled_optional_partition_keeps_both(self):
+        self.add("spare", b"one", node="sdb1")
+        self.add("spare", b"two", node="sdc1")
+        self.take()
+        self.assertTrue((self.out / "spare.sdb1.img").exists() and (self.out / "spare.sdc1.img").exists())
+
+    def test_wrong_phone_or_serial(self):
+        self.refused_take("not OTHER1", serial="OTHER1")
+        (self.root / "proc/bootconfig").write_text("")
+        self.refused_take("--serial")
+        self.take(serial=SERIAL)
+        self.assertEqual(backup.verify(self.out)["serial"], SERIAL)
+        (self.root / "proc/device-tree/compatible").write_bytes(b"google,gs201-cheetah\0")
+        self.refused("not google,gs201-lynx", backup.take, self.phone, self.tmp / "second")
+
+    def test_short_reads_are_retried_then_refused(self):
+        failures = [2]
+
+        def flaky(script, data):
+            if script.startswith("dd") and failures[0]:
+                failures[0] -= 1
+                return data[:-1]
+            return data
+        self.phone.after = flaky
+        self.take()
+        shutil.rmtree(self.out)
+        failures[0] = -1
+        self.refused_take("failed 5 times")
+
+    def test_corrupted_transfer(self):
+        self.phone.after = lambda script, data: b"\xff" + data[1:] if script.startswith("dd") else data
+        self.refused_take("read back differently")
+
+    def test_change_during_the_copy(self):
+        def remount(script, data):
+            if script.startswith("sha256sum"):
+                (self.node("efs") / "ro").write_text("0\n")
+            return data
+        self.phone.after = remount
+        self.refused_take("writable")
+
+    def test_probe_cut_short(self):
+        self.phone.after = lambda script, data: data.removesuffix(b"end\n")
+        self.refused_take("cut short")
+
+    def test_output_directory(self):
+        self.out.mkdir(parents=True)
+        self.refused("already exists", backup.take, self.phone, self.out)
+        (self.tmp / "repo/.git").mkdir(parents=True)
+        self.refused("git work tree", backup.take, self.phone, self.tmp / "repo/a/b")
+
+    def test_compare(self):
+        self.take()
+        self.assertTrue(quiet(backup.compare, self.phone, self.out)[0])
+        (self.root / "dev" / self.node("devinfo").name).write_bytes(b"flags".ljust(512, b"\0"))
+        self.assertTrue(quiet(backup.compare, self.phone, self.out)[0])
+        (self.root / "dev" / self.node("mfg_data").name).write_bytes(b"changed".ljust(512, b"\0"))
+        same, out = quiet(backup.compare, self.phone, self.out)
+        self.assertFalse(same)
+        self.assertIn("mfg_data.img: DIFFERENT", out)
+
+    def test_real_command_is_ssh_with_the_host_as_an_argument(self):
+        phone = backup.Phone("-oProxyCommand=x")
+        command = phone.command("true")
+        phone._control.cleanup()
+        self.assertEqual((command[0], command[-3:]), ("ssh", ["--", "-oProxyCommand=x", "true"]))
+
+    def test_ssh_reads_the_key_and_known_hosts_options_as_meant(self):
+        """Asks the real ssh what it made of them, with a path that has a space and a % in it."""
+        folder = self.tmp / "keys 100%h"
+        folder.mkdir()
+        (folder / "id").write_text("key")
+        phone = backup.Phone("root@192.0.2.1", str(folder / "id"), str(folder / "hosts"))
+        command = phone.command("true")
+        phone._control.cleanup()
+        self.assertEqual(command[-3:], ["--", "root@192.0.2.1", "true"])
+        shown = subprocess.run([command[0], "-F", "none", "-G", *command[1:-1]], check=True, capture_output=True, text=True)
+        settings = shown.stdout.splitlines()
+        self.assertEqual([s for s in settings if s.startswith("identityfile")],
+                         [f"identityfile {str(folder).replace('%', '%%')}/id"])
+        for line in ("identitiesonly yes", "stricthostkeychecking accept-new", "globalknownhostsfile /dev/null"):
+            self.assertIn(line, settings)
+        self.assertEqual([s for s in settings if s.startswith("userknownhostsfile") and "keys 100" in s and "/hosts" in s],
+                         [s for s in settings if s.startswith("userknownhostsfile")])
+
+    def test_ssh_options_that_cannot_work(self):
+        self.refused("no SSH key", backup.Phone, "root@192.0.2.1", str(self.tmp / "missing"))
+        self.refused("not a directory", backup.Phone, "root@192.0.2.1", None, str(self.tmp / "missing/hosts"))
+
+
+class RescueWrites(PhoneTree, FlashCase):
+    """`flash --rescue`: the real probe, write and read-back scripts on the made-up phone."""
+
+    order = ["userdata", *device.BOOT_PARTITIONS]
+
+    def setUp(self):
+        super().setUp()
+        for uevent in list(self.root.glob("sys/class/block/*/uevent")):
+            if any(f"PARTNAME={n}\n" in uevent.read_text() for n in ("userdata", "boot_b", "boot_a")):
+                (self.root / "dev" / uevent.parent.name).unlink()
+                shutil.rmtree(uevent.parent)
+        # Not a whole number of MiB, and longer than one piece.
+        self.rootfs = (self.set / "rootfs.img").read_bytes() + os.urandom(2 * backup.MIB + 4096)
+        (self.set / "rootfs.img").write_bytes(self.rootfs)
+        self.write_manifest()
+        self.add("userdata", b"\xee" * (4 * backup.MIB), read_only=0)
+        for name, size in SIZES.items():
+            self.add(f"{name}_b", b"\xee" * size, read_only=0)
+            self.add(f"{name}_a", boot_image(name))
+        (self.root / "proc/sys/vm").mkdir(parents=True)
+        self.boot = {"serialno": SERIAL, "bootloader": BOOTLOADER, "bootloader.el3": "other", "slot_suffix": "_b",
+                     "vbmeta.device_state": "unlocked", "verifiedbootstate": "orange"}
+        self.write_boot()
+        chunk = mock.patch.object(backup, "CHUNK_MIB", 1)
+        chunk.start()
+        self.addCleanup(chunk.stop)
+        shutil.rmtree(self.backup)
+        quiet(backup.take, self.phone, self.backup)
+        self.before = self.devices()
+
+    def write_boot(self, **changes):
+        self.boot.update({key.replace("__", "."): value for key, value in changes.items()})
+        (self.root / "proc/bootconfig").write_text(
+            "".join(f'androidboot.{k} = "{v}"\n' for k, v in self.boot.items() if v is not None))
+
+    def devices(self):
+        return {p.name: p.read_bytes() for p in (self.root / "dev").iterdir()}
+
+    def install(self, **options):
+        options = {"ask": lambda _prompt: SERIAL, **options}
+        return rescue.install(self.phone, self.set, self.stock, self.backup, SERIAL, **options)
+
+    def refused_install(self, words, **options):
+        """Refused in a dry run and in a real one, and nothing on the phone changed."""
+        before = self.devices()
+        self.refused(words, self.install, **options)
+        self.refused(words, self.install, write=True, **options)
+        self.assertEqual(self.devices(), before)
+
+    def test_default_is_a_dry_run(self):
+        _, out = quiet(self.install, ask=lambda _p: self.fail("a dry run must not ask"))
+        self.assertIn("Dry run: nothing was written", out)
+        self.assertEqual(self.devices(), self.before)
+
+    def test_writes_the_six_images_and_nothing_else(self):
+        _, out = quiet(self.install, write=True)
+        ours = {self.node(name).name for name in device.WRITABLE}
+        for name in self.order:
+            image = (self.set / images.FILES[name]).read_bytes()
+            old = self.before[self.node(name).name]
+            self.assertEqual(self.content(name), image + old[len(image):], name)
+        after = self.devices()
+        self.assertEqual({n: d for n, d in after.items() if n not in ours},
+                         {n: d for n, d in self.before.items() if n not in ours})
+        self.assertEqual(out.count("read back, matches"), 6)
+        self.assertIn(f"fastboot -s {SERIAL} --set-active=b", out)
+        self.assertNotIn("reboot bootloader", out)
+        self.assertEqual((self.root / "proc/sys/vm/drop_caches").read_text(), "3\n")
+        self.assertEqual([line.split(":")[0].strip() for line in out.splitlines() if "writing" in line], self.order)
+
+    def test_keep_userdata(self):
+        quiet(self.install, write=True, keep_userdata=True)
+        self.assertEqual(self.content("userdata"), b"\xee" * (4 * backup.MIB))
+        self.assertTrue(self.content("dtbo_b").startswith(MAGIC["dtbo"]))
+
+    def test_wrong_confirmation(self):
+        self.refused("not confirmed", self.install, write=True, ask=lambda _p: "yes")
+        self.assertEqual(self.devices(), self.before)
+
+    def test_every_other_partition_is_refused_at_the_gate(self):
+        for name in FORBIDDEN:
+            self.refused("not on the allowlist", self.phone.write_chunk, backup.Partition(name, "sda1", 1 << 30), 0, b"x")
+        self.refused("refusing to write", self.phone.write_chunk, backup.Partition("dtbo_b", "sda1", 512), 0, bytes(513))
+        self.refused("refusing to write", self.phone.write_chunk, backup.Partition("dtbo_b", "sda1", 4096), 512, b"x")
+        self.assertEqual(self.devices(), self.before)
+
+    def test_node_that_became_another_partition(self):
+        efs = backup.Partition("dtbo_b", self.node("efs").name, 1 << 20)
+        self.refused("no longer a writable dtbo_b", self.phone.write_chunk, efs, 0, b"x")
+        node = self.node("dtbo_b")
+        (node / "ro").write_text("1\n")
+        self.refused("no longer a writable", self.phone.write_chunk, backup.Partition("dtbo_b", node.name, 512), 0, b"x")
+        self.assertEqual(self.devices(), self.before)
+
+    def test_how_the_phone_started(self):
+        for words, change in (("started from slot '_a'", {"slot_suffix": "_a"}), ("'locked'", {"vbmeta__device_state": "locked"}),
+                              ("slot b has bootloader", {"bootloader": "lynx-16.4-1"}), ("0 times", {"bootloader": None}),
+                              ("0 times", {"slot_suffix": None}), ("0 times", {"vbmeta__device_state": None}),
+                              ("the backup is of phone", {"serialno": "OTHER1"})):
+            with self.subTest(words=words, change=change):
+                old = dict(self.boot)
+                self.write_boot(**change)
+                self.refused_install(words)
+                self.boot = old
+                self.write_boot()
+
+    def test_target_partitions(self):
+        for file, value, words in (("ro", "1", "userdata: /dev/"), ("dev", "8:99", "mounted or in use")):
+            old = (self.node("userdata") / file).read_text()
+            (self.node("userdata") / file).write_text(value + "\n")
+            self.refused_install(words)
+            (self.node("userdata") / file).write_text(old)
+        self.add("dtbo_b", b"second", read_only=0)
+        self.refused_install("dtbo_b: found 2 times")
+
+    def test_protected_partition_left_writable(self):
+        (self.node("efs") / "ro").write_text("0\n")
+        self.refused_install("efs: /dev/")
+
+    def test_stale_backup(self):
+        (self.root / "dev" / self.node("efs").name).write_bytes(b"new".ljust(len(self.content("efs")), b"\0"))
+        self.refused_install("differ from the backup")
+
+    def test_rollback_index_of_the_stock_really_on_slot_a(self):
+        (self.root / "dev" / self.node("boot_a").name).write_bytes(boot_image("boot", STOCK_INDEX - 1))
+        shutil.rmtree(self.backup)
+        quiet(backup.take, self.phone, self.backup)
+        self.refused_install("rollback index")
+        self.assertEqual(rescue.slot_a_rollback(self.backup)["boot"], STOCK_INDEX - 1)
+
+    def test_image_larger_than_its_partition(self):
+        (self.node("userdata") / "size").write_text("8\n")
+        self.refused_install("userdata is only 4096")
+
+    def test_dropped_connection_is_retried(self):
+        failures = [OSError("gone")] * 3
+
+        def drop(script, data):
+            if "gzip -dc" in script and failures:
+                raise failures.pop()
+            return data
+        self.phone.after = drop
+        quiet(self.install, write=True)
+        self.assertEqual(failures, [])
+        self.assertTrue(self.content("userdata").startswith(self.rootfs))
+
+    def test_dead_connection_stops_and_says_where(self):
+        def dead(script, data):
+            if "gzip -dc" in script and "init_boot_b" in script:
+                raise OSError("gone")
+            return data
+        self.phone.after = dead
+        self.refused("Stopped at init_boot_b; written before it: userdata, boot_b. Don't restart", self.install, write=True)
+        self.assertEqual(self.content("vendor_boot_b"), b"\xee" * SIZES["vendor_boot"])
+
+    def test_bad_storage_is_caught_by_the_read_back(self):
+        def corrupt(script, data):
+            if "gzip -dc" in script and "userdata" in script:
+                with open(self.root / "dev" / self.node("userdata").name, "r+b") as file:
+                    file.seek(5000)
+                    file.write(b"bad")
+            return data
+        self.phone.after = corrupt
+        self.refused("userdata read back differently", self.install, write=True)
+        self.assertEqual(self.content("boot_b"), b"\xee" * SIZES["boot"])
+
+    def test_command_line(self):
+        base = ["flash", str(self.set), "--stock", str(self.stock), "--backup", str(self.backup), "--serial", SERIAL]
+        with mock.patch.object(rescue, "Rescue", lambda *args: self.phone):
+            self.assertEqual(quiet(main, [*base, "--rescue", "root@192.0.2.1"])[0], 0)
+            self.assertEqual(self.devices(), self.before)
+            for extra in (["--reinstall"], ["--backup-is-current"], ["--slot-b-bootloader", BOOTLOADER]):
+                self.assertEqual(quiet(main, [*base, "--rescue", "root@192.0.2.1", *extra])[0], 1)
+        self.assertEqual(quiet(main, [*base, "--identity", "key"])[0], 1)
+        self.assertEqual(self.writes(), [])
+
+
+class Busybox:
+    """The same suite with nothing but busybox on the phone's side, as in the RAM rescue the README describes."""
+
+    def setUp(self):
+        super().setUp()
+        busybox = shutil.which("busybox")
+        self.assertIsNotNone(busybox, "busybox is not on PATH")
+        applets = self.tmp / "applets"
+        applets.mkdir()
+        subprocess.run([busybox, "--install", "-s", str(applets)], check=True)
+        self.phone.shell = [shutil.which("env"), "-i", f"PATH={applets}", busybox, "sh", "-c"]
+
+
+class BusyboxBackup(Busybox, Backup):
+    pass
+
+
+class BusyboxRescueWrites(Busybox, RescueWrites):
+    pass
+
+
+class Firmware(Case):
+    def setUp(self):
+        super().setUp()
+        self.vendor = self.tmp / "vendor"
+        for source in firmware.FIRMWARE:
+            name = source.rsplit("/", 1)[-1]
+            data = b"plain"
+            if name.endswith(".wmfw"):
+                data = b"WMFW" + bytes(6) + b"\x04" + b"FIRMWARE_CS40L26"
+            elif name.startswith("cs40l26"):
+                data = b"WMDR data"
+            elif name in ("amss20.bin", "m3.bin", "bdwlan.elf"):
+                data = b"\x7fELF QC_IMAGE_VERSION_STRING=WLAN.HSP.1.1" + bytes(9000)
+            self.put(source, data)
+        self.put("build.prop", b"ro.product.vendor.device=lynx\nro.vendor.build.fingerprint=google/lynx/lynx:17/TEST\n")
+        self.put("etc/sensors/registry/lynx_a.reg", b"a")
+        self.put("etc/sensors/registry/sub/b.reg", b"b")
+        self.info = f"require board=lynx\nrequire version-bootloader={BOOTLOADER}\nrequire version-baseband=g5300q-1\n"
+        self.indexes = {"boot": STOCK_INDEX, "init_boot": STOCK_INDEX - 1}
+
+    def put(self, path, data):
+        file = self.vendor / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(data)
+
+    def factory(self, kind="ext4", sparse=False, name=None, extra=()):
+        image = self.tmp / "vendor.img"
+        image.unlink(missing_ok=True)
+        if kind == "ext4":
+            command = ["mke2fs", "-q", "-t", "ext4", "-d", str(self.vendor), str(image), "4M"]
+        else:
+            command = ["mkfs.erofs", "--quiet", str(image), str(self.vendor)]
+        subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
+        if sparse:
+            subprocess.run(["img2simg", image, self.tmp / "sparse"], check=True)
+            (self.tmp / "sparse").rename(image)
+        inner = io.BytesIO()
+        with zipfile.ZipFile(inner, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("android-info.txt", self.info)
+            archive.write(image, "vendor.img")
+            for boot in device.BOOT_IMAGES:
+                archive.writestr(f"{boot}.img", boot_image(boot, self.indexes.get(boot, 0)))
+            for member, data in extra:
+                archive.writestr(member, data)
+        path = self.tmp / "unnamed.zip"
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("lynx-test/image-lynx-test.zip", inner.getvalue())
+            archive.writestr("lynx-test/radio-lynx.img", b"radio")
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        return path.rename(self.tmp / (name or f"lynx-test-factory-{digest[:8]}.zip"))
+
+    def extract(self, factory, **options):
+        out = self.tmp / "out"
+        shutil.rmtree(out, ignore_errors=True)
+        quiet(firmware.extract, factory, out, **options)
+        return out
+
+    def refused_extract(self, words, factory, **options):
+        self.refused(words, self.extract, factory, **options)
+        self.assertFalse((self.tmp / "out").exists())
+        self.assertEqual([p.name for p in self.tmp.iterdir() if p.name.startswith(".")], [])
+
+    def test_every_image_type_gives_the_same_files(self):
+        results = []
+        for kind, sparse in (("ext4", False), ("ext4", True), ("erofs", False), ("erofs", True)):
+            with self.subTest(kind=kind, sparse=sparse):
+                out = self.extract(self.factory(kind, sparse))
+                files = {str(p.relative_to(out)): p.read_bytes() for p in out.rglob("*") if p.is_file()}
+                self.assertEqual(files["kernel/aoc.bin"], b"plain")
+                self.assertEqual(files["sensors/registry/sub/b.reg"], b"b")
+                self.assertEqual(len(files), len(firmware.FIRMWARE) + 2 + 2)
+                subprocess.run(["sha256sum", "-c", "--quiet", "--strict", "SHA256SUMS"], cwd=out, check=True)
+                files.pop("stock.json")
+                files.pop("SHA256SUMS")
+                results.append(files)
+        self.assertTrue(all(r == results[0] for r in results))
+
+    def test_stock_record_feeds_the_flasher(self):
+        out = self.extract(self.factory())
+        stock = firmware.load_stock(out / "stock.json")
+        self.assertEqual(stock["bootloader"], BOOTLOADER)
+        self.assertEqual(stock["rollback_index"], {"boot": STOCK_INDEX, "init_boot": STOCK_INDEX - 1, "vendor_boot": 0,
+                                                   "vendor_kernel_boot": 0, "dtbo": 0})
+
+    def test_board_file_layout(self):
+        data = (self.extract(self.factory()) / f"kernel/{firmware.ATH11K}/board-2.bin").read_bytes()
+        self.assertEqual(data[:20], b"QCA-ATH11K-BOARD\0\0\0\0")
+        kind, length = struct.unpack_from("<II", data, 20)
+        self.assertEqual((kind, length), (0, len(data) - 28))
+        kind, length = struct.unpack_from("<II", data, 28)
+        name = data[36 : 36 + length]
+        self.assertEqual(kind, 0)
+        self.assertTrue(name.endswith(b"variant=google,gs201-lynx"))
+        at = 36 + length + (-length % 4)
+        kind, length = struct.unpack_from("<II", data, at)
+        self.assertEqual(kind, 1)
+        self.assertEqual(data[at + 8 : at + 8 + length], (self.vendor / "firmware/bdwlan.elf").read_bytes())
+
+    def test_checksum(self):
+        good = self.factory()
+        digest = hashlib.sha256(good.read_bytes()).hexdigest()
+        renamed = shutil.copy(good, self.tmp / "image.zip")
+        self.refused_extract("--sha256", renamed)
+        self.refused_extract("not " + "0" * 64, renamed, sha256="0" * 64)
+        self.extract(renamed, sha256=digest.upper())
+        shutil.rmtree(self.tmp / "out")
+        with open(good, "ab") as file:
+            file.write(b"x")
+        self.refused_extract("damaged", good)
+
+    def test_another_phones_image(self):
+        self.info = self.info.replace("board=lynx", "board=cheetah")
+        self.refused_extract("not for the Pixel 7a", self.factory())
+        self.info = self.info.replace("board=cheetah", "board=lynx")
+        self.put("build.prop", b"ro.product.vendor.device=cheetah\nro.vendor.build.fingerprint=x\n")
+        self.refused_extract("the vendor image is for 'cheetah'", self.factory())
+
+    def test_missing_or_wrong_firmware(self):
+        for kind in ("ext4", "erofs"):
+            with self.subTest(kind=kind):
+                self.put("firmware/aoc.bin", b"")
+                self.refused_extract("aoc.bin", self.factory(kind))
+                (self.vendor / "firmware/aoc.bin").unlink()
+                self.refused_extract("aoc.bin is not in", self.factory(kind))
+                self.put("firmware/aoc.bin", b"plain")
+                self.put("firmware/m3.bin", b"not elf")
+                self.refused_extract("m3.bin is not the kind", self.factory(kind))
+                self.put("firmware/m3.bin", b"\x7fELF")
+
+    def test_links_out_of_the_image(self):
+        secret = self.tmp / "secret"
+        secret.write_bytes(b"this computer's file")
+        for kind in ("ext4", "erofs"):
+            for path in ("firmware/aoc.bin", "etc/sensors/registry/lynx_a.reg"):
+                with self.subTest(kind=kind, path=path):
+                    old = (self.vendor / path).read_bytes()
+                    (self.vendor / path).unlink()
+                    (self.vendor / path).symlink_to(secret)
+                    self.refused_extract("", self.factory(kind))
+                    (self.vendor / path).unlink()
+                    self.put(path, old)
+
+    def test_duplicate_member(self):
+        self.refused_extract("expected one", self.factory(extra=[("other/vendor.img", b"x")]))
+
+    def test_damaged_footer_is_not_read_as_no_footer(self):
+        image = self.tmp / "x.img"
+        image.write_bytes(bytes(100))
+        self.assertIsNone(avb.rollback_index(image))
+        image.write_bytes(bytes(100) + struct.pack(">4sIIQQQ28x", b"AVBf", 1, 0, 0, 4096, 256))
+        self.refused("damaged AVB footer", avb.rollback_index, image)
+
+
+if __name__ == "__main__":
+    unittest.main()

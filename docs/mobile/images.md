@@ -57,6 +57,25 @@ It runs before anything can write to the phone:
 If any step fails it stays in rescue, with nothing mounted and a root shell on the USB serial port. The shell has no
 password: whoever holds the cable of an unlocked phone in this state is root.
 
+## Telling the bootloader that a start worked (`nix/mobile/slot-success`)
+
+After `fastboot --set-active=b` the bootloader gives slot B three starts. Each start spends one, and with none left the
+phone goes back to slot A. `rime-slot-success.service` runs once the system is up and sets slot B's "successful" bit in
+the `devinfo` partition, which stops the count. A system that never gets that far still falls back.
+
+**The write is off.** The service refuses every `devinfo` version until that version is in `CONFIRMED` in
+`rime_slot_success.py`, so today it fails on the phone and says why. `fastboot --set-active=b` gives three more starts.
+What is known, for a 7a with the December 2026 bootloader (`devinfo` version 3.19):
+
+- Its slot bytes agreed with `fastboot getvar` before and after stock Android marked slot A on 2026-12-28: flags `00`
+  became `0a`, and `successful` went from no to yes.
+- Google's boot control service (`gs-common`, `bootctrl/aidl/BootControl.cpp`) marks a slot from version 3.3 on by
+  setting that one bit in the first 128 bytes and writing them back. It updates no checksum.
+- Between the same two readings `0x6d`, `0x6f`, `0x70`, `0x1020` and `0x1021` changed too. That service changes none of
+  them. The bootloader ran several times in between, but what they mean is not known.
+
+The first write on a phone is a test of its own, with fastboot within reach. It has not been done.
+
 ## What has been verified
 
 - `checks.mobile-images`: a set from the real builder passes, and is refused after each of the changes above. Its
@@ -65,6 +84,8 @@ password: whoever holds the cable of an unlocked phone in this state is root.
 - `checks.mobile-stage1`: the ramdisk runs in an emulated arm64 machine with a disk laid out like the phone's. The disk
   is compared from outside afterwards. A wrong slot, a wrong board and an Android `userdata` each change nothing, and
   the rescue shell answers over an emulated USB cable.
+- `checks.mobile-slot-success`, and the same tool in `checks.mobile-stage1`: as shipped it leaves `devinfo` unchanged.
+  Told that 3.19 is confirmed, it changes one bit of a made-up partition and leaves it read-only again.
 - By hand, 2026-12-28, not in CI: OmaMobile's four Pixel 7 Pro boot, init_boot, vendor_boot and vendor_kernel_boot
   images came back byte for byte from their own parts with this recipe's commands. A set with OmaMobile's published 7a
   kernel and a plain NixOS root image booted to the login prompt in the emulator, with the Nix database loaded and the
