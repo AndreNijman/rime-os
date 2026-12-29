@@ -45,6 +45,7 @@
 #        RIME_EVAL_ATTRS_FILE  read the item list from this file instead of the flake (the tests)
 #        RIME_EVAL_COST  the cost table (default nix/ci/eval-cost.tsv)
 #        RIME_EVAL_TOGETHER  the groups (default nix/ci/eval-together.txt)
+#        RIME_EVAL_GROUP_GC  GC_FREE_SPACE_DIVISOR of a group's evaluator (default 10; higher: less memory, more CPU)
 #        RIME_EVAL_DEFAULT_SECONDS  the weight of an item the cost table does not name (default 45)
 # Prints one line per attribute: OK|FAIL <attr> <seconds>s <max RSS MiB>. Exit 1 if any attribute fails.
 set -uo pipefail
@@ -353,7 +354,10 @@ together() {
     t0=$(date +%s)
     # The list is evaluated in order, and each item says its name first.
     for item in "$@"; do expr+=" (builtins.trace \"eval-each at $item\" i.$item )"; done
-    nix eval --raw "${NIX_ARGS[@]}" "$FLAKE#legacyPackages.$SYSTEM.eval-items" \
+    # Collect garbage sooner than the default (3) does. The peak differs from run to run: 9 to 17 GB by default, 7.6 and
+    # 8.7 GB with 10, for about a minute more on 4 cores (2026-12-29). The runner has 16.
+    GC_FREE_SPACE_DIVISOR="${RIME_EVAL_GROUP_GC:-10}" \
+        nix eval --raw "${NIX_ARGS[@]}" "$FLAKE#legacyPackages.$SYSTEM.eval-items" \
         --apply "i: builtins.concatStringsSep \"\\n\" [$expr ]" > "$work/together.val" 2> "$work/together.err" &
     watch $!; rc=$?
     [ "$rc" = 0 ] && mapfile -t got < "$work/together.val"
