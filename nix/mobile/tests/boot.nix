@@ -69,6 +69,13 @@ pkgs.testers.runNixOSTest {
         print(machine.succeed("rime --version"))
         print(machine.succeed("rime status"))
 
+    with subtest("the screen was there before the session asked for it"):
+        # session.nix triggers the screen's devices first. When that did not work, the session ended and started again
+        # every 13 s, 4 to 24 times a boot, and this test passed anyway.
+        machine.wait_for_unit("rime-phone.service", timeout=slow)
+        restarts = machine.succeed("systemctl show -P NRestarts rime-phone.service").strip()
+        assert restarts == "0", f"the phone's session restarted {restarts} times"
+
     with subtest("the helper daemons run"):
         machine.wait_for_unit("rime-secretd.service", timeout=slow)
         machine.wait_for_unit("rime-remoted.service", "alice", timeout=slow)
