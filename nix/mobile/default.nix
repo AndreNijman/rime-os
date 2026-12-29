@@ -11,9 +11,14 @@
 {
   imports = [
     ./android
+    ./apps.nix
+    ./bluetooth
     ./calendar
     ./clock
     ./graphics
+    ./login.nix
+    ./look.nix
+    ./maps.nix
     ./power
     ./roblox
     ./session.nix
@@ -36,6 +41,7 @@
     calendar.enable = true;
     clock.enable = true;
     watch.enable = true;
+    earbuds.enable = true;
     android.enable = true;
     roblox.enable = true;
     webApps.enable = true;

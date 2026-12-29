@@ -25,7 +25,9 @@ MODULES = """
 panthor panel_samsung_s6e3fc5 gs_dsim_cmd gs_decon goodix_berlin_core goodix_berlin_spi hci_uart rfcomm
 pwrseq_qcom_wcn ath11k_pci
 max77759_charger max17042_battery cs40l26_vibra leds_lm3644 snd_soc_cs35l41_spi bcm4775x_gnss goodix_fp
-aoc_core pcie_gs201 pcie_gs201_cp janeiro samsung_iommu samsung_iommu_group
+trusty_core trusty_log trusty_ipc trusty_virtio gsa
+gs201_aoc_rails gs201_aoc_sysmmu mailbox_wc aoc_core aoc_channel_dev aoc_alsa_dev aoc_char_dev
+phy_gs201_pcie pci_pwrctrl_pwrseq pcie_gs201 pcie_gs201_cp janeiro samsung_iommu samsung_iommu_group
 """.split()
 
 # What gs201-lynx-tpu.dtbo turns on, and nothing else.
@@ -39,10 +41,15 @@ DISABLED_NODES = """
 /trusty /soc@0/gsa@17c90000 /soc@0/sysmmu@1a090000 /soc@0/aoc@181d0000
 /soc@0/mailbox@18300000 /soc@0/mailbox@18320000 /soc@0/mailbox@18340000
 /soc@0/pcie@11920000 /soc@0/phy@11950000 /soc@0/usi@10da00c0
+/soc@0/pcie@14520000 /soc@0/phy@14550000 /soc@0/sysmmu@145c0000
 /soc@0/janeiro@1ce00000 /soc@0/sysmmu@1cc40000 /sysmmu-group
 /soc@0/system-controller@18060000/power-domain@2900
 /soc@0/dsi@1c2c0000 /soc@0/display-controller@1c240000
 """.split()
+
+# Bluetooth loads the first at boot. Neither may bring the AoC with it: only the Wi-Fi start service starts that.
+WAIT_FOR_AOC = ["pwrseq_qcom_wcn", "pcie_gs201"]
+AOC_MODULES = {"aoc_core", "gsa", "trusty_core", "trusty_ipc", "trusty_virtio"}
 
 BOOT_PARTITION = 64 * 1024 * 1024  # boot_b on the 7a
 
@@ -109,6 +116,14 @@ def main(kernel, dev, modules, release, committed):
     expect(len(files) > 1000, f"{len(files)} modules")
     for name in MODULES:
         expect(name in files, f"module {name}")
+    for name in WAIT_FOR_AOC:
+        needs, queue = set(), [name]
+        while queue:
+            for dep in run("modinfo", "-F", "depends", files[queue.pop()]).replace("-", "_").split(","):
+                if dep and dep not in needs:
+                    needs.add(dep)
+                    queue.append(dep)
+        expect(not needs & AOC_MODULES, f"{name} loads without the AoC (needs: {sorted(needs)})")
     unsigned = [n for n, p in files.items() if run("modinfo", "-F", "sig_id", p) != "PKCS#7"]
     expect(not unsigned, f"every module is signed (unsigned: {unsigned[:5]})")
     foreign = [n for n, p in files.items() if run("modinfo", "-F", "vermagic", p).split()[0] != release]

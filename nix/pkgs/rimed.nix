@@ -295,6 +295,7 @@ let
       "an_unknown_target_is_refused_before_anything_is_written"
       "an_upload_is_refused_before_a_byte_of_it_is_sent"
       "changed_files_name_the_base_they_were_measured_against"
+      "earbuds_move_from_one_paired_computer_to_the_other_and_the_music_there_pauses"
       "only_the_outgoing_sessions_system_grants_are_listed"
       "paired_computers_exchange_presence_and_a_peer_sending_garbage_has_nothing_kept"
       "paired_computers_share_a_copy_only_where_both_turned_it_on_and_it_never_comes_back"
