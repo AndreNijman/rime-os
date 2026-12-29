@@ -14,6 +14,8 @@
 #  Same harness rules as mutate-greet-atspi.sh: restores are `git checkout --`,
 #  and the file set is compared against HEAD after every mutate and restore.
 #  Run it on a clean checkout: ./tests/mutate-greet-power.sh
+#  ./tests/mutate-greet-power.sh K/N runs every Nth mutant from the Kth, for
+#  mutate-greet-all.sh, which checks that the shards add up to all of them.
 # ─────────────────────────────────────────────────────────────────────────────
 set -uo pipefail
 pipe_has() { grep "$@" >/dev/null; }
@@ -26,7 +28,14 @@ FILES="$SURFACE $POWERJS $CONTEXT"
 A11Y="./tests/test-rime-greet-a11y.sh"
 CTX="./tests/test-rime-greet-context.sh"
 
-applied=0; noapply=0; caught=0; survived=0
+SHARD=1; SHARDS=1
+if [ $# -gt 0 ]; then
+    [[ "$1" =~ ^([1-9][0-9]?)/([1-9][0-9]?)$ ]] || { echo "usage: $0 [K/N]" >&2; exit 2; }
+    SHARD="${BASH_REMATCH[1]}"; SHARDS="${BASH_REMATCH[2]}"
+    [ "$SHARD" -le "$SHARDS" ] || { echo "$0: there is no shard $1" >&2; exit 2; }
+fi
+
+written=0; applied=0; noapply=0; caught=0; survived=0
 
 tree_clean() { [ -z "$(git diff --name-only -- $FILES 2>/dev/null)" ]; }
 
@@ -51,6 +60,8 @@ run_suite() {
 # mutate <id> <file> <from> <to> <test function that must go red> [suite]
 mutate() {
     local id="$1" file="$2" from="$3" to="$4" want="$5" suite="${6:-$A11Y}"
+    written=$((written + 1))
+    [ $(((written - 1) % SHARDS + 1)) -eq "$SHARD" ] || return 0
     if ! tree_clean; then echo "ABORT: tree dirty BEFORE $id" >&2; exit 3; fi
     if ! grep -qF -- "$from" "$file"; then
         printf '%-4s NO-APPLY  the anchor is not in %s; this mutant proves nothing\n' "$id" "$file"

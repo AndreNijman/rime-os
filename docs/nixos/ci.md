@@ -102,6 +102,11 @@ derivations; rime-buds is in the dev cache; `mobile-control` (2,900 s of patched
 of a Hyprland variant) keep their private builds in a cache of their own. `nix/tests/kernel-sign.nix` no longer evaluates
 its four systems for every other check: looking up any check cost 17 s and 1.7 GB of a hosted runner before its own work.
 
+After (the change's own run, 52590045386): the 88 checks that both runs built took 634 runner-minutes as single legs and
+340 in groups, a figure that includes five checks more, so at least 46 % less. The two runs' totals, 874 and 398, do not
+compare: the first built 115 checks and the second 93. The longest group ran 26 min. From push to the summary took more
+than 111 min all the same, because the jobs waited a median 22 min for a runner; the gain in time to green is not shown yet.
+
 Why not batch the light evaluations too: measured on a hosted runner, one check took 25 CPU seconds, four in one process
 61 and eight 90, but at 4.5 and 7.8 GB, so fewer of them fit beside each other and four runs of one were as fast.
 

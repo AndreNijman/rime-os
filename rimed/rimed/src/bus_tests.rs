@@ -554,6 +554,115 @@ async fn game_mode_is_a_performance_hold_and_a_write_sets_where_it_returns() {
     assert!(holds(&c).await.is_empty());
 }
 
+/// A game started on AC and ended on battery: nothing acts on the plug during the session (auto-switch is off for it),
+/// so its end is what has to move the machine to the battery tier, and not to the one saved on AC.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_game_ends_on_the_tier_of_the_power_source_the_machine_is_on_then() {
+    let r = rig("game-unplug").await;
+    let c = client(&r.bus).await;
+    let secs = Duration::from_secs;
+    let game = |on: bool| {
+        let c = c.clone();
+        async move {
+            c.call_method(Some(RIMED), RIMED_PATH, Some("org.rimeos.Rimed1.GameMode"), "SetActive", &(on)).await.unwrap();
+        }
+    };
+    let mut degraded = String::new();
+    let mut settle = crate::AcSettle::new(crate::AC_UNPLUG_SETTLE);
+    let mut at = Instant::now();
+    // Plug or unplug, and let the settle time pass.
+    macro_rules! plug {
+        ($on:expr) => {{
+            set_ac(&r.sys, $on);
+            crate::ac_tick(&r.ctx, &r.rimed, &mut degraded, &mut settle, at).await;
+            at += secs(12);
+            crate::ac_tick(&r.ctx, &r.rimed, &mut degraded, &mut settle, at).await;
+        }};
+    }
+
+    game(true).await;
+    plug!(false);
+    assert_eq!(active(&c).await, "performance", "the session keeps its tier");
+    game(false).await;
+    assert_eq!(active(&c).await, "power-saver", "AC game, unplug, exit: the battery tier");
+    assert!(r.ctx.state.lock().await.auto_switch);
+
+    game(true).await;
+    plug!(true);
+    game(false).await;
+    assert_eq!(active(&c).await, "balanced", "and the other way round");
+
+    game(true).await;
+    plug!(false);
+    plug!(true);
+    game(false).await;
+    assert_eq!(active(&c).await, "balanced", "unplugged and back: the tier before the game");
+
+    // Started within the settle time of an unplug, while the machine is still on the AC tier.
+    set_ac(&r.sys, false);
+    crate::ac_tick(&r.ctx, &r.rimed, &mut degraded, &mut settle, at).await;
+    assert_eq!(active(&c).await, "balanced");
+    game(true).await;
+    at += secs(12);
+    crate::ac_tick(&r.ctx, &r.rimed, &mut degraded, &mut settle, at).await;
+    game(false).await;
+    assert_eq!(active(&c).await, "power-saver", "the unplug still counts");
+
+    // A hold outlives the game, and its release lands on this source's tier.
+    game(true).await;
+    let held = hold(&c, "performance", "org.example.Build").await.unwrap();
+    plug!(true);
+    game(false).await;
+    assert_eq!(active(&c).await, "performance", "the hold stands");
+    c.call_method(Some(ppd::NAME), ppd::PATH, Some(ppd::NAME), "ReleaseProfile", &(held)).await.unwrap();
+    assert_eq!(active(&c).await, "balanced", "the AC tier, not the battery one from before the game");
+
+    // Picked during the game, on battery: that is a battery choice, and the exit keeps it.
+    game(true).await;
+    plug!(false);
+    set_prop(&c, ppd::NAME, ppd::PATH, ppd::NAME, "ActiveProfile", Value::from("balanced")).await.unwrap();
+    game(false).await;
+    assert_eq!(active(&c).await, "balanced", "the user's pick stands");
+    // Nothing recorded that pick, and a second game must not lose it either.
+    game(true).await;
+    game(false).await;
+    assert_eq!(active(&c).await, "balanced", "and stands through the next game");
+
+    // The same with the unplug still settling when the game ends: its end was the switch to battery, so the settle
+    // time running out changes nothing.
+    plug!(true);
+    set_ac(&r.sys, false);
+    crate::ac_tick(&r.ctx, &r.rimed, &mut degraded, &mut settle, at).await;
+    game(true).await;
+    set_prop(&c, ppd::NAME, ppd::PATH, ppd::NAME, "ActiveProfile", Value::from("balanced")).await.unwrap();
+    game(false).await;
+    at += secs(12);
+    crate::ac_tick(&r.ctx, &r.rimed, &mut degraded, &mut settle, at).await;
+    assert_eq!(active(&c).await, "balanced", "the pick outlives the settle time");
+
+    // An app's hold on AC, an unplug, and a game started while that settles: where the hold returns is battery.
+    plug!(true);
+    assert_eq!(active(&c).await, "balanced");
+    for hold_ends_first in [false, true] {
+        let held = hold(&c, "performance", "org.example.Build").await.unwrap();
+        let release = || c.call_method(Some(ppd::NAME), ppd::PATH, Some(ppd::NAME), "ReleaseProfile", &(held));
+        set_ac(&r.sys, false);
+        crate::ac_tick(&r.ctx, &r.rimed, &mut degraded, &mut settle, at).await;
+        game(true).await;
+        at += secs(12);
+        crate::ac_tick(&r.ctx, &r.rimed, &mut degraded, &mut settle, at).await;
+        if hold_ends_first {
+            release().await.unwrap();
+            game(false).await;
+        } else {
+            game(false).await;
+            release().await.unwrap();
+        }
+        assert_eq!(active(&c).await, "power-saver", "hold ends first: {hold_ends_first}");
+        plug!(true);
+    }
+}
+
 /// docs/nixos/desktops.md §7 / §12.5a: a power-saver hold beats game mode's performance as it beats every other
 /// performance hold. Gaming stays on (`Mode.Active` stays `gaming`, game mode's own hold stays listed), the machine runs
 /// power-saver until the hold goes, and game mode ending with the hold still standing keeps power-saver.

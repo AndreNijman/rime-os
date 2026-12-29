@@ -246,16 +246,17 @@ on purpose. In rough priority order:
    irqbalance.service`), because a static `IRQBALANCE_BANNED_CPULIST` cannot
    track a cpuset rimed computes at runtime. rimed detects a running irqbalance
    and reports it in `rime game status`, but does not try to stop it.
-4. **`gamemoded` must not fight rimed for the governor.** The image ships no
-   `/etc/gamemode.ini` today, so gamemoded's default `desiredgov=performance`
-   writes `scaling_governor` behind rimed's back. Ship `/etc/gamemode.ini` with:
+4. **`gamemoded` must not touch the governor.** No `gamemode.ini` setting makes
+   it leave `scaling_governor` alone: it writes `desiredgov` (default
+   `performance`) when a game starts, and when it closes `defaultgov`, or
+   without one the governor it found at the start. That write stays until rimed
+   next applies a tier, which it does not when the `rime game stop` that follows
+   is refused by a held Gaming mode. So polkit refuses gamemoded's governor
+   helper (`files/system/polkit-1/rules.d/10-rime-gamemode-governor.rules`, in
+   both editions; `tests/test-gamemode-governor.sh`), and the governor lines in
+   bootc's `/etc/gamemode.ini` have no effect. The part of the file that
+   matters:
    ```ini
-   [general]
-   ; rimed owns the governor; do not let gamemoded touch it
-   desiredgov=performance
-   defaultgov=performance
-   igpu_desiredgov=performance
-
    [custom]
    start=/usr/bin/rime game start
    end=/usr/bin/rime game stop

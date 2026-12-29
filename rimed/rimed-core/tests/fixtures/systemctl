@@ -1,0 +1,37 @@
+#!/bin/sh
+# systemctl as the power limit tests need it: one unit, thermald, whose state is files under ctl/ beside the link this
+# is started through. It behaves as systemd does on NixOS, where thermald.service is in /etc and a runtime mask is
+# outranked by it, and like thermald in writing the firmware's 200 W back to the MSR zone when it exits.
+#
+# Checked in and linked to, not written by each test: executing a file that some other test's fork still has open for
+# writing fails with ETXTBSY.
+root=${0%/*} ctl=${0%/*}/ctl mask=${0%/*}/run/systemd/system/thermald.service
+mkdir -p "$ctl"
+echo "$*" >> "$ctl/log"
+stop() {
+  [ -e "$ctl/active" ] || return 0
+  rm "$ctl/active"
+  msr=$root/class/powercap/intel-rapl:0/constraint_0_power_limit_uw
+  if [ -e "$msr" ]; then echo 200000000 > "$msr"; fi
+}
+case "$1" in
+  is-active) if [ -e "$ctl/active" ]; then echo active; else echo inactive; exit 3; fi ;;
+  # ctl/enabled holds the answer (enabled, linked...); none is disabled. With ctl/usr the unit is in /usr, as on the
+  # bootc image, and the runtime mask counts.
+  is-enabled)
+    if [ -e "$ctl/usr" ] && [ -L "$mask" ]; then echo masked-runtime; exit 1; fi
+    state=disabled
+    if [ -e "$ctl/enabled" ]; then read -r state < "$ctl/enabled"; fi
+    echo "$state"; [ "$state" = enabled ] ;;
+  stop) if [ -e "$ctl/no-stop" ]; then exit 1; fi; stop ;;
+  mask) mkdir -p "$root/run/systemd/system"; ln -sf /dev/null "$mask"; stop ;;
+  unmask) rm -f "$mask" ;;
+  start)
+    if [ -e "$ctl/no-start" ]; then exit 1; fi
+    if [ -e "$ctl/usr" ] && [ -L "$mask" ]; then exit 1; fi
+    [ -e "$root/run/rimed/cpu-limits-held" ] && exit 0
+    # systemd's start limit. The refusal is the unit's: `start --no-block` still answers success.
+    echo >> "$ctl/starts"
+    if [ "$(wc -l < "$ctl/starts")" -le 5 ]; then : > "$ctl/active"; fi ;;
+  reset-failed) rm -f "$ctl/starts" ;;
+esac

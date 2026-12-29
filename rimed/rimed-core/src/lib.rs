@@ -66,6 +66,8 @@ pub mod irq;
 // Rime does not own, and Gaming Mode's `not loaded` needed a way to say which
 // kind of "not loaded" it is.
 pub mod kernelbtf;
+// What rimed holds, on disk, for whoever has to give it back when rimed cannot.
+pub mod leftover;
 // P1-063's lid policy. Pure, like its neighbours: the decision is a total
 // function over injected readings, because the act it authorises is a laptop
 // going to sleep in someone's bag and the only machine that could exercise it
