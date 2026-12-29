@@ -44,6 +44,8 @@ in
       "persist.waydroid.suspend" = "false";
       # hwcomposer.rime.so, below.
       "ro.hardware.hwcomposer" = "rime";
+      # Android's own start picture. Nobody sees it, and Android waits for it to play to its end.
+      "debug.sf.nobootanimation" = 1;
     };
     # Laid over Android's /vendor (waydroid.patch).
     environment.etc."rime/android-vendor".source = "${pkgs.callPackage ./hwc { }}/vendor";

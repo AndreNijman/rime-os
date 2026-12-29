@@ -129,6 +129,9 @@ class Android:
     def getAppsInfo(self):
         return self.apps
 
+    def getprop(self, name, other):
+        return "1" if name == "sys.boot_completed" else other
+
     def installApp(self, path):
         self.calls.append((data / "waydroid_tmp/base.apk").read_bytes())
         if self.new:
@@ -187,10 +190,14 @@ assert starts == [True, False], starts
 print("an APK installs whether Android is off, asleep or awake, and a refusal is reported")
 
 # An app opened from Rime shows none of Android's own bars.
+# Android was started by somebody else a moment ago: the app waits for the end of that.
 android = mock.Mock()
+android.getprop.side_effect = ["0", None, "1"]
 with mock.patch.object(helpers.ipc, "DBusContainerService"), mock.patch.object(helpers.ipc, "DBusSessionService"), \
+     mock.patch.object(app_manager.time, "sleep", lambda _: android.launchApp.assert_not_called()), \
      mock.patch.object(app_manager.IPlatform, "get_service", return_value=android):
     app_manager.launch(types.SimpleNamespace(PACKAGE="org.example.new"))
+assert android.getprop.call_count == 3
 android.launchApp.assert_called_once_with("org.example.new")
 android.settingsPutString.assert_called_once_with(2, "policy_control", "immersive.full=*")
 print("an app opens without Android's bars")
