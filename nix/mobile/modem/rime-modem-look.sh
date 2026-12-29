@@ -1,8 +1,11 @@
 # Ask the running modem what it sees, with its radio off. Nothing is sent over the air, and no number of the phone or the
 # SIM is printed. Run as root.
 #
-#   rime-modem-look     the radio, the SIM, and the names of the profiles on the eSIM chip
+#   rime-modem-look           the radio, the SIM in the tray, and the names of the lines on the eSIM chip
+#   rime-modem-look --esim    first puts the eSIM chip in the tray's place, until the phone restarts. Then the SIM is the line that
+#                             is switched on there
 
+[[ $# == 0 || $* == --esim ]] || { echo "usage: rime-modem-look [--esim]" >&2; exit 2; }
 [[ $EUID == 0 ]] || { echo "rime-modem-look: run it as root" >&2; exit 1; }
 if systemctl is-active --quiet omamobile-sitd; then
   echo "omamobile-sitd is running; its own answer:"
@@ -18,6 +21,10 @@ export OMAMOBILE_SIT_RUN=$dir/run OMAMOBILE_SIT_STATE=$dir/state
 sitd=
 trap '[[ -z $sitd ]] || { kill "$sitd" 2>/dev/null; wait "$sitd"; }; rm -rf "$dir"' EXIT
 
+if [[ ${1:-} == --esim ]]; then
+  python3 "$slot" || { echo "rime-modem-look: the eSIM was not chosen" >&2; exit 1; }
+fi
+
 # Without --bringup sitd only asks: no registration, no data, and the radio stays as it is.
 omamobile-sitd > "$log" 2>&1 &
 sitd=$!
@@ -30,6 +37,9 @@ for _ in $(seq 60); do
 done
 jq -e .modem <<< "$state" > /dev/null || { cat "$log" >&2; echo "rime-modem-look: no answer from the modem" >&2; exit 1; }
 jq -r '.modem | "radio: \(.radio // "unknown")\nSIM: \(.sim.state // "unknown")"' <<< "$state"
+
+# sitd holds the eSIM chip's channel now, and the list was there without --esim.
+[[ ${1:-} != --esim ]] || exit 0
 
 # Each profile has an ICCID, which belongs to a contract: names and states only.
 if profiles=$(timeout 60 omamobile-esim profile list 2>/dev/null | jq -ec 'select(.type == "lpa" and .payload.code == 0) | .payload.data'); then

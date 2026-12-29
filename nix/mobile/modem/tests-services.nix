@@ -2,6 +2,10 @@
 # the modem's place. The real sitd and the real D-Bus bridge run, and ModemManager's own client talks to them.
 { pkgs, source }:
 
+let
+  # With slot.patch it has an eSIM chip too.
+  simulator = pkgs.applyPatches { name = "sit-sim"; src = source; patches = [ ./slot.patch ]; };
+in
 pkgs.testers.runNixOSTest {
   name = "rime-mobile-modem-services";
   requiredFeatures.kvm = false;
@@ -20,7 +24,7 @@ pkgs.testers.runNixOSTest {
 
     # The simulator for the test's second half, and what points sitd at it.
     systemd.services.simulated-modem = {
-      serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 ${source}/tools/sit-sim --ipc /run/sim/ipc --router /run/sim/router --control /run/sim/control --transcript /run/sim/transcript --imsi-plmn 50501";
+      serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 ${simulator}/tools/sit-sim --esim on --ipc /run/sim/ipc --router /run/sim/router --control /run/sim/control --transcript /run/sim/transcript --imsi-plmn 50501";
       serviceConfig.RuntimeDirectory = "sim";
     };
   };
@@ -69,13 +73,17 @@ pkgs.testers.runNixOSTest {
             "systemctl daemon-reload",
         )
         machine.wait_until_succeeds("test -S /run/sim/router")
-        seen = machine.succeed(
-            "OMAMOBILE_SIT_DEVICE=unix:/run/sim/ipc OMAMOBILE_SIT_ROUTER=unix:/run/sim/router OMAMOBILE_SIT_BOOT=none rime-modem-look"
-        )
+        sim = "OMAMOBILE_SIT_DEVICE=unix:/run/sim/ipc OMAMOBILE_SIT_ROUTER=unix:/run/sim/router OMAMOBILE_SIT_BOOT=none "
+        seen = machine.succeed(sim + "rime-modem-look")
         assert "radio: off" in seen and "SIM: ready" in seen, seen
         # Only questions so far, and none that turns the radio on.
         asked = {e["id"] for e in map(json.loads, machine.succeed("cat /run/sim/transcript").splitlines()) if e.get("type") == "req"}
         assert asked <= {0x0200, 0x0701, 0x0801}, asked
+        # The eSIM chip in the tray's place: one change, and the radio stays off.
+        seen = machine.succeed(sim + "rime-modem-look --esim")
+        assert "switched to the eSIM" in seen and "radio: off" in seen and "SIM: ready" in seen, seen
+        asked = [e["id"] for e in map(json.loads, machine.succeed("cat /run/sim/transcript").splitlines()) if e.get("type") == "req"]
+        assert asked.count(0x0250) == 1, asked
         machine.fail("grep CFUN /run/sim/transcript")
         machine.succeed("systemctl start omamobile-sitd", timeout=300)
         machine.wait_until_succeeds("mmcli -m any | grep -i connected", timeout=60)
