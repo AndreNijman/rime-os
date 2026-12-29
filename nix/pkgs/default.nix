@@ -5,6 +5,8 @@
 {
   rimed = callPackage ./rimed.nix { };
   rime-shell = callPackage ./rime-shell.nix { src = rime-shell-src; };
+  # The phone's Camera app (nix/mobile/apps.nix).
+  rime-camera = callPackage ./rime-camera.nix { inherit rime-shell-src; };
   rime-libexec = callPackage ./rime-libexec.nix { inherit (pkgs.rime) rime-ridge-files; };
   # The Drift identity: masters, exports, hicolor icons (files/branding/ridge).
   rime-branding = callPackage ./rime-branding.nix { };
