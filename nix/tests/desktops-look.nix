@@ -552,7 +552,7 @@ let
                 machine.wait_until_succeeds(f"[ \"$({LOCKED_HINT})\" = yes ]", timeout=60)
             machine.sleep(10 if ID != "cosmic" else 20)
             if ID == "gnome":
-                machine.send_key("shift")  # lifts GNOME's curtain without typing
+                machine.send_key("ctrl")  # lifts GNOME's curtain without typing
                 machine.sleep(3)
             numlock_leds(f"at the lock screen, {tag}")
             for d in "2580":
@@ -660,7 +660,7 @@ let
 
         with subtest("the keypad types digits after the first login, in an app and at the lock screen"):
             if ID == "gnome":
-                machine.send_key("shift")
+                machine.send_key("ctrl")  # raises the prompt; GNOME ignores Shift (nix/tests/desktop-lock.nix)
                 machine.sleep(3)
             machine.send_chars("rime\n")  # unlock the screenshot's lock
             wait_unlocked("unlock")

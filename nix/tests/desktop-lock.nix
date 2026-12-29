@@ -196,9 +196,10 @@ let
             kde_prompts_answered[0] = sum(1 for l in lines if l.startswith("[PAM worker kde]"))
 
         def type_password(password):
-            # Shift wakes a blanked screen and types nothing. GNOME's lock screen ignores it (js/ui/unlockDialog.js:678)
-            # and raises its prompt on the first character, which it keeps.
-            machine.send_key("shift")
+            # A modifier wakes a blanked screen and types nothing. GNOME's lock screen ignores Shift, so Ctrl there: it
+            # raises the prompt first. GNOME 51 hangs when the whole password and Enter arrive before its prompt has
+            # started the conversation (unlockDialog.js _selectAuthMechanism), which only a machine types fast enough for.
+            machine.send_key("ctrl" if ID == "gnome" else "shift")
             if ID == "kde":
                 kde_wait_for_prompt()
             else:
