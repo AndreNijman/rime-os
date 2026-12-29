@@ -706,6 +706,20 @@ RUN set -eux; \
     echo "firmware: iwlwifi $(find /usr/lib/firmware -name 'iwlwifi*' | wc -l) files, SOF + UCM2 present"; \
     dnf5 clean all
 
+# MT7925 Wi-Fi firmware, held at build 20260813: the next one is reported to cut downloads to 16-30 Mbit/s
+# (nix/pkgs/mt7925-firmware.nix says which and when to drop this; checks.wifi-firmware keeps the two pins equal).
+# firmware/updates is searched before the packaged files, and an uncompressed file before a compressed one.
+RUN set -eux; \
+    d=/usr/lib/firmware/updates/mediatek/mt7925; mkdir -p "$d"; cd "$d"; \
+    for f in WIFI_MT7925_PATCH_MCU_1_1_hdr.bin WIFI_RAM_CODE_MT7925_1_1.bin; do \
+        curl -fsSL --retry 3 -o "$f" "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/a2dcb924f0897368b0b4f305cbf9808cdda90ce0/mediatek/mt7925/$f"; \
+    done; \
+    printf '%s\n' \
+        '8eb46014d2a6b4124472eee7476d995008a6f40b1daffef87eb42f30d98699e1  WIFI_MT7925_PATCH_MCU_1_1_hdr.bin' \
+        '23ff53b4bb639b30481e2e06bb1688569ad1ba971b897936db539882abfbd120  WIFI_RAM_CODE_MT7925_1_1.bin' \
+        | sha256sum -c -; \
+    chmod 0644 ./*.bin
+
 # ── Stage 1a2: the disk-unlock chain is an EXPLICIT dependency ─────────────
 #
 # cryptsetup was in this image, and nothing asked for it. `rpm -q --whatrequires

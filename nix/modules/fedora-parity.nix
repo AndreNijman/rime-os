@@ -37,6 +37,10 @@ in
       # Without it: no Intel/MediaTek/Realtek Wi-Fi, no Bluetooth, no AMD/Intel GPU firmware.
       # CPU microcode is NOT set here: it is per CPU vendor, and the host layer (D2) owns hardware facts.
       hardware.enableRedistributableFirmware = lib.mkDefault true;
+      # The first package with a file wins (checks.wifi-firmware).
+      hardware.firmware = lib.mkIf config.hardware.enableRedistributableFirmware (
+        lib.mkBefore [ (pkgs.callPackage ../pkgs/mt7925-firmware.nix { }) ]
+      );
 
       # zram-generator-defaults (Containerfile.core:1296-1310): katana's /usr/lib/systemd/zram-generator.conf
       # is `zram-size = min(ram, 8192)`, zstd. Without swap systemd-oomd degrades and OOM is abrupt.

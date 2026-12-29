@@ -36,6 +36,7 @@
   terminal-migrate = import ./terminal-migrate.nix { inherit pkgs self; };
   terminal-look = import ./terminal-look.nix { inherit pkgs self; };
   delta = import ./delta.nix { inherit pkgs self; };
+  wifi-firmware = import ./wifi-firmware.nix { inherit pkgs self; };
   unit-docs = import ./unit-docs.nix { inherit pkgs self; };
   rimed-session = import ./rimed-session.nix { inherit pkgs self; };
   earbuds = import ./earbuds.nix { inherit pkgs; system = self.nixosConfigurations.rime-vm.config; };
