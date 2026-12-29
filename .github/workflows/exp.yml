@@ -1,0 +1,40 @@
+name: Experiment (evaluation memory)
+on:
+  push:
+    branches: [exp/ci-eval-measure]
+permissions:
+  contents: read
+env:
+  # The same flake reference a local run uses (a worktree whose .git points outside the tree needs path:).
+  FLAKE: path:.
+  # What `run-checks.sh fresh` reads: the branch, the head commit's message (a PR's head is HEAD^2 of the merge
+  # commit, hence fetch-depth 2 where it is asked) and the dispatch input.
+  RIME_REF: ${{ github.head_ref || github.ref_name }}
+  RIME_FRESH_INPUT: false
+
+jobs:
+  memory:
+    name: Peak memory (${{ matrix.v }}, divisor ${{ matrix.div }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {v: broken, div: 10}
+          - {v: good, div: 10}
+          - {v: broken, div: 3}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+      - env:
+          V: ${{ matrix.v }}
+          RIME_EVAL_GROUP_GC: ${{ matrix.div }}
+        run: |
+          [ "$V" = good ] || sed -i 's/^  plan = release.rime-release-plan;/  plan = throw "broken on purpose";/' nix/tests/release-unit.nix
+          git diff --stat
+          tail -1 nix/ci/eval-together.txt | tr ' ' '\n' | sed 's/$/.drvPath/' > "$RUNNER_TEMP/four.txt"
+          ( while sleep 10; do free -m | awk 'NR==2 {print "RES used "$3" avail "$7}'; done ) & mon=$!
+          rc=0; RIME_EVAL_ATTRS_FILE="$RUNNER_TEMP/four.txt" nix/ci/eval-each.sh --shard 1/1 "$FLAKE" || rc=$?
+          kill "$mon"; echo "rc $rc"
+          if [ "$V" = good ]; then exit "$rc"; else [ "$rc" != 0 ]; fi
