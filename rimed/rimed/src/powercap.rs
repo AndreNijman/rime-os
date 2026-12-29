@@ -143,6 +143,21 @@ impl Watch {
     }
 }
 
+/// rimed's first tier. A zone that registers from the moment `open` returns is heard, whichever side of the tier it
+/// falls. Only a profile that sets power limits has anything to do with one.
+pub async fn apply_first_tier(ctx: &Arc<Ctx>, open: impl FnOnce() -> Watch) {
+    let zones = ctx.profile().sets_cpu_power_limits().then(open);
+    // The user's tier for this power source wins over the profile's default (choice.rs): a restart or a live update
+    // must not undo their pick.
+    let tier = ctx.auto_target().await;
+    if let Err(e) = ctx.apply_tier(tier).await {
+        eprintln!("rimed: starting tier {tier} failed: {e:#}");
+    }
+    if let Some(zones) = zones {
+        tokio::spawn(zones.run(ctx.clone()));
+    }
+}
+
 impl Ctx {
     /// Apply the current tier's CPU power limits again, and nothing else of the tier. A tier without limits needs
     /// nothing: the zones are the firmware's already.
@@ -333,6 +348,26 @@ mod tests {
 
         drop(tx);
         watch.await.unwrap();
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// rimed's own start: it listens before the first tier, and goes on listening after it.
+    #[tokio::test]
+    async fn the_start_hears_a_zone_that_registers_before_or_after_the_first_tier() {
+        let (root, ctx) = machine("start");
+        ctx.choice.lock().await.ac = Some(Tier::Performance);
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        apply_first_tier(&ctx, || {
+            // Already registered when the tier is applied, had the listening begun first.
+            add_zone(&root, "intel-rapl:0", 50, 200);
+            Watch(Some(rx))
+        })
+        .await;
+        assert_eq!(limits(&root, "intel-rapl:0"), (45, 65));
+
+        add_zone(&root, "intel-rapl-mmio:0", 80, 121);
+        tx.send(()).unwrap();
+        until("the MMIO zone holds the limits", || limits(&root, "intel-rapl-mmio:0") == (45, 65)).await;
         std::fs::remove_dir_all(&root).ok();
     }
 
