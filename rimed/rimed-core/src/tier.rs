@@ -126,7 +126,7 @@ impl MinFreq {
 /// these; the `SysWriter` trait is the only thing that turns them into real
 /// sysfs writes or process execs, which is what makes the whole engine
 /// testable with a `MockWriter`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Action {
     /// Write `scaling_governor` on every cpufreq policy.
     Governor(String),
@@ -235,6 +235,11 @@ pub enum Action {
     /// Move a PID into the cgroup at `path` (writes `<path>/cgroup.procs`).
     /// Used both to pin a game and — with the recorded prior path — to restore.
     CgroupAttach { path: String, pid: u32 },
+    /// Move every process still in the cgroup at `path` to the one at `to`: what
+    /// a pinned game started is in the session's cgroup too, and nobody
+    /// recorded those PIDs. Runs after the recorded ones went home, and before
+    /// the [`Action::CgroupRemove`] that a single process left behind refuses.
+    CgroupEvacuate { path: String, to: String },
     /// Remove an emptied cgroup directory (best-effort).
     CgroupRemove { path: String },
 
@@ -346,6 +351,7 @@ impl Action {
                 format!("cgroup {path}: cpuset.cpus={cpus} cpuset.mems={mems}")
             }
             Action::CgroupAttach { path, pid } => format!("cgroup {path}: attach pid {pid}"),
+            Action::CgroupEvacuate { path, to } => format!("cgroup {path}: move what is left to {to}"),
             Action::CgroupRemove { path } => format!("cgroup {path}: remove"),
         }
     }

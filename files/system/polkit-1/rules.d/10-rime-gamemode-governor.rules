@@ -1,0 +1,17 @@
+// Rime OS: gamemoded does not write the CPU governor. rimed owns it (the power
+// tiers), and gamemoded has no setting that leaves it alone: with defaultgov
+// set it writes that governor when a game closes, and without it the one it
+// found when the game started, which is out of date after an unplug or a tier
+// change. Whatever it writes stays until rimed next applies a tier, and rimed
+// does not when the "rime game stop" that follows ends nothing (a held Gaming
+// mode refuses it).
+//
+// Refused here, gamemoded logs the failure and carries on: the start and end
+// hooks that drive rimed, and everything else it does, are other actions.
+// Ordered 10- so it precedes the gamemode.rules that gamemode ships, which
+// allows this action to the gamemode group; polkit takes the first answer.
+polkit.addRule(function(action, subject) {
+    if (action.id == "com.feralinteractive.GameMode.governor-helper") {
+        return polkit.Result.NO;
+    }
+});

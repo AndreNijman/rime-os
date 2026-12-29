@@ -2,6 +2,16 @@
 # rimed answers on the system bus, and the CLI talks to it.
 { pkgs, self }:
 
+let
+  # services.thermald.enable = false leaves no thermald unit behind: a unit made of Rime's conditions alone has no
+  # program to run, and rimed would find it.
+  withoutThermald = (self.nixosConfigurations.rime-vm.extendModules {
+    modules = [ ({ lib, ... }: { services.thermald.enable = lib.mkForce false; }) ];
+  }).config.systemd.services;
+in
+assert self.nixosConfigurations.rime-vm.config.systemd.services ? thermald;
+assert !(withoutThermald ? thermald);
+
 pkgs.testers.runNixOSTest {
   name = "rime-rimed";
 
@@ -16,6 +26,12 @@ pkgs.testers.runNixOSTest {
       isNormalUser = true;
       uid = 1000;
       linger = true;
+    };
+    # In thermald's place: the real one does not start in a VM (nix/modules/desktop.nix, whose condition this is).
+    systemd.services.thermald = {
+      wantedBy = [ "multi-user.target" ];
+      unitConfig.ConditionPathExists = "!/run/rimed/cpu-limits-held";
+      serviceConfig.ExecStart = "${pkgs.coreutils}/bin/sleep infinity";
     };
   };
 
@@ -41,6 +57,30 @@ pkgs.testers.runNixOSTest {
         machine.fail("systemctl is-active rimed.service")
         user("busctl --system introspect org.rimeos.Rimed1 /org/rimeos/Rimed1 >/dev/null")
         assert machine.succeed("systemctl is-active rimed.service").strip() == "active"
+
+    # What a killed rimed held, given back by systemd (ExecStopPost=rimed --release). The unit tests show what the
+    # release does; only a running systemd shows that it runs after a SIGKILL, that /run/rimed outlives the service,
+    # and that thermald's condition and start work on units in /etc.
+    with subtest("a killed rimed gives thermald and the game settings back"):
+        machine.wait_for_unit("rimed.service")
+        machine.succeed("echo 1 > /tmp/knob")
+        machine.succeed("""echo '{"thermald_paused":true,"thermald_enabled":true,"before":[]}' > /run/rimed/cpu-limits.json""")
+        machine.succeed("""echo '[{"IrqAffinity":{"path":"/tmp/knob","cpus":"0-3"}}]' > /run/rimed/game.json""")
+        machine.succeed("touch /run/rimed/cpu-limits-held")
+        machine.succeed("systemctl stop thermald.service")
+        machine.succeed("systemctl start thermald.service")
+        machine.fail("systemctl is-active thermald.service")
+        # Not started again by systemd, so what follows is the stop's doing and not the next start's.
+        machine.succeed("mkdir -p /run/systemd/system/rimed.service.d")
+        machine.succeed("printf '[Service]\nRestart=no\n' > /run/systemd/system/rimed.service.d/test.conf")
+        machine.succeed("systemctl daemon-reload")
+        machine.succeed("systemctl kill -s KILL rimed.service")
+        machine.wait_until_succeeds("systemctl is-active thermald.service", timeout=30)
+        machine.wait_until_fails("systemctl is-active rimed.service", timeout=30)
+        assert machine.succeed("cat /tmp/knob").strip() == "0-3"
+        assert machine.succeed("ls -A /run/rimed").strip() == "", machine.succeed("ls -A /run/rimed")
+        machine.succeed("rm -r /run/systemd/system/rimed.service.d && systemctl daemon-reload")
+        machine.succeed("systemctl reset-failed rimed.service && systemctl start rimed.service")
 
     with subtest("the rime CLI"):
         print(machine.succeed("rime --version"))

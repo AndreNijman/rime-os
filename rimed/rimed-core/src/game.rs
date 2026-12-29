@@ -554,6 +554,9 @@ pub fn plan(inputs: &GameInputs<'_>) -> GamePlan {
                 });
             }
         }
+        if let Some(to) = inputs.pids.iter().find_map(|p| p.prior_cgroup.clone()) {
+            exit.push(Action::CgroupEvacuate { path: cfg.cgroup.clone(), to });
+        }
         exit.push(Action::CgroupRemove {
             path: cfg.cgroup.clone(),
         });

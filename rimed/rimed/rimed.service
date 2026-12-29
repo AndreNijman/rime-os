@@ -13,6 +13,11 @@ ExecStart=/usr/bin/rimed
 # It re-discovers the fans and hands every one of them back to firmware control
 # without needing the daemon or the bus. See docs/m6-notes.md.
 ExecStopPost=-/usr/bin/rime fan restore --local
+# The same net for what else rimed holds: the CPU power limits, and the thermald
+# it stopped to hold them. Reads the records in /run/rimed (rimed-core/src/
+# leftover.rs), so it can undo what a killed rimed did; after a clean stop there
+# are none and it does nothing.
+ExecStopPost=-/usr/bin/rimed --release
 Restart=on-failure
 RestartSec=2
 # rimed needs raw sysfs writes (cpufreq, platform_profile, charge thresholds,
@@ -23,6 +28,10 @@ Environment=RUST_BACKTRACE=1
 # /var/lib/rimed/mode: the mode the user chose (Settings → Gaming), put back at
 # every start. See rimed/rimed/src/hold.rs.
 StateDirectory=rimed
+# /run/rimed: the records above. Preserved, because thermald.service's condition
+# and the next start read it after this unit has stopped.
+RuntimeDirectory=rimed
+RuntimeDirectoryPreserve=yes
 ProtectHome=yes
 # NOT ProtectControlGroups: M6 game mode creates a cgroup-v2 cpuset
 # (/sys/fs/cgroup/rime-game) and moves the game's PIDs into it, which needs
