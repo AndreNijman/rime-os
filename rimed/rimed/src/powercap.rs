@@ -231,7 +231,7 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
         std::fs::create_dir_all(root.join("ctl")).unwrap();
         std::fs::write(root.join("ctl/active"), "").unwrap();
-        std::fs::write(root.join("ctl/enabled"), "").unwrap();
+        std::fs::write(root.join("ctl/enabled"), "enabled\n").unwrap();
         std::os::unix::fs::symlink(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../rimed-core/tests/fixtures/systemctl"),
             root.join("systemctl"),

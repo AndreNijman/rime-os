@@ -2,6 +2,16 @@
 # rimed answers on the system bus, and the CLI talks to it.
 { pkgs, self }:
 
+let
+  # services.thermald.enable = false leaves no thermald unit behind: a unit made of Rime's conditions alone has no
+  # program to run, and rimed would find it.
+  withoutThermald = (self.nixosConfigurations.rime-vm.extendModules {
+    modules = [ ({ lib, ... }: { services.thermald.enable = lib.mkForce false; }) ];
+  }).config.systemd.services;
+in
+assert self.nixosConfigurations.rime-vm.config.systemd.services ? thermald;
+assert !(withoutThermald ? thermald);
+
 pkgs.testers.runNixOSTest {
   name = "rime-rimed";
 
@@ -54,7 +64,7 @@ pkgs.testers.runNixOSTest {
     with subtest("a killed rimed gives thermald and the game settings back"):
         machine.wait_for_unit("rimed.service")
         machine.succeed("echo 1 > /tmp/knob")
-        machine.succeed("""echo '{"thermald_paused":true,"before":[]}' > /run/rimed/cpu-limits.json""")
+        machine.succeed("""echo '{"thermald_paused":true,"thermald_enabled":true,"before":[]}' > /run/rimed/cpu-limits.json""")
         machine.succeed("""echo '[{"IrqAffinity":{"path":"/tmp/knob","cpus":"0-3"}}]' > /run/rimed/game.json""")
         machine.succeed("touch /run/rimed/cpu-limits-held")
         machine.succeed("systemctl stop thermald.service")

@@ -5,7 +5,7 @@
 #
 # Checked in and linked to, not written by each test: executing a file that some other test's fork still has open for
 # writing fails with ETXTBSY.
-root=${0%/*} ctl=${0%/*}/ctl
+root=${0%/*} ctl=${0%/*}/ctl mask=${0%/*}/run/systemd/system/thermald.service
 mkdir -p "$ctl"
 echo "$*" >> "$ctl/log"
 stop() {
@@ -16,12 +16,19 @@ stop() {
 }
 case "$1" in
   is-active) if [ -e "$ctl/active" ]; then echo active; else echo inactive; exit 3; fi ;;
-  is-enabled) if [ -e "$ctl/enabled" ]; then echo enabled; else echo disabled; exit 1; fi ;;
+  # ctl/enabled holds the answer (enabled, linked...); none is disabled. With ctl/usr the unit is in /usr, as on the
+  # bootc image, and the runtime mask counts.
+  is-enabled)
+    if [ -e "$ctl/usr" ] && [ -L "$mask" ]; then echo masked-runtime; exit 1; fi
+    state=disabled
+    if [ -e "$ctl/enabled" ]; then read -r state < "$ctl/enabled"; fi
+    echo "$state"; [ "$state" = enabled ] ;;
   stop) if [ -e "$ctl/no-stop" ]; then exit 1; fi; stop ;;
-  mask) mkdir -p "$root/run/systemd/system"; ln -sf /dev/null "$root/run/systemd/system/thermald.service"; stop ;;
-  unmask) rm -f "$root/run/systemd/system/thermald.service" ;;
+  mask) mkdir -p "$root/run/systemd/system"; ln -sf /dev/null "$mask"; stop ;;
+  unmask) rm -f "$mask" ;;
   start)
     if [ -e "$ctl/no-start" ]; then exit 1; fi
+    if [ -e "$ctl/usr" ] && [ -L "$mask" ]; then exit 1; fi
     [ -e "$root/run/rimed/cpu-limits-held" ] && exit 0
     # systemd's start limit. The refusal is the unit's: `start --no-block` still answers success.
     echo >> "$ctl/starts"

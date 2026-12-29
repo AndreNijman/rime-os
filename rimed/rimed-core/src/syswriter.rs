@@ -737,9 +737,15 @@ impl RealWriter {
         }
     }
 
+    /// `systemctl is-enabled thermald.service`; empty when it cannot be asked.
+    fn thermald_state(&self) -> String {
+        self.systemctl(&["is-enabled", THERMALD]).map(|(_, s)| s).unwrap_or_default()
+    }
+
     /// Stop thermald and keep it stopped, recording first that it is owed a
-    /// start. A thermald that neither runs nor is due to run (disabled by an
-    /// administrator, not installed) is left alone and never started later.
+    /// start. A thermald that neither runs nor is enabled is somebody's choice:
+    /// it is left alone and never started later. `linked` is not enabled: it is
+    /// what a NixOS unit that nothing wants answers.
     ///
     /// "Kept stopped" is `ConditionPathExists=!` in thermald.service against
     /// [`leftover::CPU_LIMITS_MARKER`], not `systemctl mask --runtime`: a mask
@@ -747,32 +753,27 @@ impl RealWriter {
     /// outranks it, so the mask did nothing and thermald was never recognised
     /// as paused by rimed when the time came to start it again.
     fn pause_thermald(&self, held: &mut HeldCpuLimits) -> std::result::Result<(), String> {
-        let old_mask = self.old_thermald_mask();
-        // Running OR due to run: at boot rimed can get here before thermald
-        // has started, and the stop below also cancels a queued start.
+        self.adopt_old_mask(held);
+        // Running or enabled: at boot rimed can get here before thermald has
+        // started, and the stop below also cancels a queued start.
         let running = matches!(
             self.systemctl(&["is-active", THERMALD]),
             Some((_, s)) if matches!(s.as_str(), "active" | "activating" | "reloading")
         );
         let first = !held.thermald_paused;
         if first {
-            let enabled = matches!(
-                self.systemctl(&["is-enabled", THERMALD]),
-                Some((_, s)) if matches!(s.as_str(), "enabled" | "enabled-runtime" | "static" | "indirect" | "alias" | "linked" | "linked-runtime")
-            );
-            if !(running || enabled || old_mask) {
+            let enabled = is_enabled(&self.thermald_state());
+            if !(running || enabled) {
                 return Ok(());
             }
             held.thermald_paused = true;
+            held.thermald_enabled = enabled;
             self.record_limits(held)
                 .map_err(|e| format!("cannot record that thermald is paused: {e}"))?;
         }
         if let Some(dir) = self.run_dir() {
             std::fs::write(dir.join(leftover::CPU_LIMITS_MARKER), "")
                 .map_err(|e| format!("cannot keep thermald from starting: {e}"))?;
-        }
-        if old_mask {
-            self.systemctl(&["unmask", "--runtime", THERMALD]);
         }
         if first || running {
             match self.systemctl(&["stop", THERMALD]) {
@@ -795,44 +796,55 @@ impl RealWriter {
         }
         let mut guard = self.held_limits.lock().unwrap_or_else(|e| e.into_inner());
         let held = guard.get_or_insert_with(|| self.recorded_limits());
+        self.adopt_old_mask(held);
         self.hand_back_limits(held)
     }
 
     fn hand_back_limits(&self, held: &mut HeldCpuLimits) -> Outcome {
-        let old_mask = self.old_thermald_mask();
-        if held.is_empty() && !old_mask {
+        if held.is_empty() {
             return Outcome::Landed;
         }
-        for (path, value) in held.before.iter().rev() {
-            self.write_tolerant(path, value, "rapl");
-        }
-        held.before.clear();
         let mut out = Outcome::Landed;
-        if held.thermald_paused || old_mask {
+        // A value that is refused stays remembered: without it the next hold
+        // would take rimed's own limit for the firmware's. One whose attribute
+        // is gone (its driver was unloaded) has nothing left to put back.
+        let mut kept = Vec::new();
+        for (path, value) in std::mem::take(&mut held.before).into_iter().rev() {
+            if !path.exists() || read_u64(&path) == value.parse().ok() {
+                continue;
+            }
+            let wrote = self.write_tolerant(&path, &value, "rapl");
+            if !wrote.landed() {
+                out = wrote;
+                kept.push((path, value));
+            }
+        }
+        kept.reverse();
+        held.before = kept;
+        if held.thermald_paused {
             if let Some(dir) = self.run_dir() {
                 leftover::remove(&dir.join(leftover::CPU_LIMITS_MARKER));
             }
-            if old_mask {
-                self.systemctl(&["unmask", "--runtime", THERMALD]);
-            }
-            // Tier changes in quick succession must not use up thermald's start
-            // limit (5 in 10 s by default): the start after that would leave the
-            // machine with neither the limits nor thermald.
-            self.systemctl(&["reset-failed", THERMALD]);
-            // --no-block: this also runs while rimed itself is being started
-            // or stopped, and a start that waits for another unit's job there
-            // is how a boot hangs. systemd refuses the request outright when
-            // it cannot be queued (the machine is shutting down).
-            match self.systemctl(&["start", "--no-block", THERMALD]) {
-                Some((true, _)) => {
-                    held.thermald_paused = false;
-                    eprintln!("rimed: thermald resumed; the firmware's CPU power limits apply");
-                }
-                // Still owed: the record keeps saying so, and the next tier
-                // change, rimed's exit and its next start each try again.
-                _ => {
-                    held.thermald_paused = true;
-                    out = Outcome::Refused("CPU power limits: thermald could not be started again".into());
+            if self.thermald_turned_off(held) {
+                held.thermald_paused = false;
+                eprintln!("rimed: thermald was turned off while it was paused; leaving it off");
+            } else {
+                // Tier changes in quick succession must not use up thermald's
+                // start limit (5 in 10 s by default): the start after that would
+                // leave the machine with neither the limits nor thermald.
+                self.systemctl(&["reset-failed", THERMALD]);
+                // --no-block: this also runs while rimed itself is being started
+                // or stopped, and a start that waits for another unit's job there
+                // is how a boot hangs. systemd refuses the request outright when
+                // it cannot be queued (the machine is shutting down).
+                match self.systemctl(&["start", "--no-block", THERMALD]) {
+                    Some((true, _)) => {
+                        held.thermald_paused = false;
+                        eprintln!("rimed: thermald resumed; the firmware's CPU power limits apply");
+                    }
+                    // Still owed: the record keeps saying so, and the next tier
+                    // change, rimed's exit and its next start each try again.
+                    _ => out = Outcome::Refused("CPU power limits: thermald could not be started again".into()),
                 }
             }
         }
@@ -840,6 +852,17 @@ impl RealWriter {
             eprintln!("rimed: cannot update the record of the held CPU power limits: {e}");
         }
         out
+    }
+
+    /// Whether somebody disabled, masked or removed thermald while it was
+    /// paused. One that was started by hand was never enabled, so for that only
+    /// a mask or a missing unit says so. No answer is not a no.
+    fn thermald_turned_off(&self, held: &HeldCpuLimits) -> bool {
+        match self.thermald_state().as_str() {
+            "" => false,
+            "masked" | "masked-runtime" | "not-found" => true,
+            s => held.thermald_enabled && !is_enabled(s),
+        }
     }
 
     /// Give back everything a rimed that is gone still held, from the records
@@ -864,7 +887,11 @@ impl RealWriter {
             }
             leftover::remove(&path);
         }
-        if let Outcome::Refused(why) | Outcome::Unknown(why) = self.apply_cpu_power_firmware() {
+        // Not apply_cpu_power_firmware: this runs on every machine, and a mask
+        // on one whose profile sets no power limits is not rimed's to lift.
+        let mut guard = self.held_limits.lock().unwrap_or_else(|e| e.into_inner());
+        let held = guard.get_or_insert_with(|| self.recorded_limits());
+        if let Outcome::Refused(why) | Outcome::Unknown(why) = self.hand_back_limits(held) {
             complain(why);
         }
     }
@@ -905,14 +932,27 @@ impl RealWriter {
         leftover::write(&path, held)
     }
 
-    /// Whether the runtime mask an earlier rimed paused thermald with is still
-    /// there (an update restarts rimed, and on NixOS the old one never lifted
-    /// it). Nothing else in Rime sets one; a mask in /etc is an
-    /// administrator's and is not looked at.
-    fn old_thermald_mask(&self) -> bool {
-        self.run_root.as_ref().is_some_and(|r| {
-            std::fs::read_link(r.join("systemd/system").join(THERMALD)).is_ok_and(|t| t == Path::new("/dev/null"))
-        })
+    /// Take over from an earlier rimed that paused thermald with a runtime mask
+    /// (an update restarts rimed, and on NixOS the old one never lifted it): the
+    /// mask goes, and thermald is owed a start instead. Only reached with a
+    /// profile that sets power limits, the only ones that rimed ever masked it
+    /// for. A mask in /etc is an administrator's and is not looked at.
+    fn adopt_old_mask(&self, held: &mut HeldCpuLimits) {
+        let Some(run) = &self.run_root else { return };
+        let mask = run.join("systemd/system").join(THERMALD);
+        if !std::fs::read_link(mask).is_ok_and(|t| t == Path::new("/dev/null")) {
+            return;
+        }
+        if !held.thermald_paused {
+            held.thermald_paused = true;
+            // Checked against the unit's real state before it is started: the
+            // mask hides that on an image whose units are in /usr.
+            held.thermald_enabled = true;
+            if let Err(e) = self.record_limits(held) {
+                eprintln!("rimed: cannot record that thermald is paused: {e}");
+            }
+        }
+        self.systemctl(&["unmask", "--runtime", THERMALD]);
     }
 
     /// Write a value to an absolute path, treating both a missing attribute and
@@ -1959,6 +1999,11 @@ impl SysWriter for RealWriter {
 }
 
 // ── capability probing: what does this kernel actually accept? ───────────────
+
+/// Whether `systemctl is-enabled`'s answer means that the unit starts at boot.
+fn is_enabled(state: &str) -> bool {
+    matches!(state, "enabled" | "enabled-runtime")
+}
 
 fn read_u64(path: &Path) -> Option<u64> {
     std::fs::read_to_string(path).ok()?.trim().parse().ok()

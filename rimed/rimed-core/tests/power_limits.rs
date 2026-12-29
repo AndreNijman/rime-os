@@ -181,7 +181,7 @@ impl Machine {
         let ctl = f.0.join("ctl");
         fs::create_dir_all(&ctl).unwrap();
         fs::write(ctl.join("active"), "").unwrap();
-        fs::write(ctl.join("enabled"), "").unwrap();
+        fs::write(ctl.join("enabled"), "enabled\n").unwrap();
         std::os::unix::fs::symlink(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/systemctl"),
             f.0.join("systemctl"),
@@ -206,6 +206,21 @@ impl Machine {
         } else {
             fs::remove_file(p).unwrap();
         }
+    }
+
+    /// What `systemctl is-enabled thermald.service` answers.
+    fn answer(&self, state: &str) {
+        fs::write(self.f.0.join("ctl/enabled"), format!("{state}\n")).unwrap();
+    }
+
+    /// As the rimed before /run/rimed paused thermald.
+    fn mask(&self) {
+        let mut c = std::process::Command::new(self.f.0.join("systemctl"));
+        assert!(c.args(["mask", "--runtime", "--now", "thermald.service"]).status().unwrap().success());
+    }
+
+    fn masked(&self) -> bool {
+        self.f.0.join("run/systemd/system/thermald.service").is_symlink()
     }
 
     fn calls(&self, verb: &str) -> usize {
@@ -348,15 +363,105 @@ fn a_thermald_an_administrator_turned_off_is_never_started() {
     assert_eq!(m.limits(&m.mmio), (80, 121));
 }
 
+/// What a NixOS unit answers that nothing wants, for instance with `services.thermald.enable = false`.
+#[test]
+fn a_thermald_that_is_only_linked_is_not_one_that_starts() {
+    let m = Machine::new("linked");
+    m.set("active", false);
+    m.answer("linked");
+    let w = m.rimed();
+    assert_eq!(w.apply(&HOLD).unwrap(), Outcome::Landed);
+    assert_eq!(w.apply(&Action::CpuPowerFirmware).unwrap(), Outcome::Landed);
+    assert!(!m.thermald_runs());
+    assert_eq!(m.calls("start"), 0);
+    assert!(m.records().is_empty(), "{:?}", m.records());
+
+    // Started by hand, it runs now, and is started again.
+    m.set("active", true);
+    w.apply(&HOLD).unwrap();
+    assert!(!m.thermald_runs());
+    w.apply(&Action::CpuPowerFirmware).unwrap();
+    m.assert_handed_back("started by hand");
+}
+
+#[test]
+fn a_thermald_turned_off_while_it_was_paused_stays_off() {
+    for answer in ["linked", "disabled", "masked"] {
+        let m = Machine::new(&format!("off-{answer}"));
+        let w = m.rimed();
+        w.apply(&HOLD).unwrap();
+        m.answer(answer);
+        assert_eq!(w.apply(&Action::CpuPowerFirmware).unwrap(), Outcome::Landed);
+        assert!(!m.thermald_runs(), "{answer}");
+        assert!(m.records().is_empty(), "{answer}: nothing is owed: {:?}", m.records());
+        assert_eq!(m.limits(&m.mmio), (80, 121));
+    }
+}
+
+/// The firmware's value is not forgotten because writing it back failed once.
+#[test]
+fn a_limit_that_could_not_be_put_back_is_still_owed() {
+    let m = Machine::new("refused");
+    let w = m.rimed();
+    w.apply(&HOLD).unwrap();
+    let pl1 = m.mmio.join("constraint_0_power_limit_uw");
+    let writable = |on: bool| {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&pl1, fs::Permissions::from_mode(if on { 0o644 } else { 0o444 })).unwrap();
+        assert_eq!(fs::OpenOptions::new().write(true).open(&pl1).is_ok(), on, "this test cannot run as root");
+    };
+    writable(false);
+    assert!(matches!(w.apply(&Action::CpuPowerFirmware).unwrap(), Outcome::Refused(_)));
+    assert!(m.thermald_runs(), "thermald comes back all the same");
+    assert_eq!(m.limits(&m.mmio), (45, 121));
+    assert_eq!(m.records(), ["cpu-limits.json"]);
+
+    writable(true);
+    // The next hold does not take 45 W for the firmware's, and neither does the next process.
+    w.apply(&HOLD).unwrap();
+    m.rimed().release_leftovers();
+    m.assert_handed_back("the next release");
+
+    // An attribute that is gone is not owed anything.
+    let w = m.rimed();
+    w.apply(&HOLD).unwrap();
+    fs::remove_file(&pl1).unwrap();
+    assert_eq!(w.apply(&Action::CpuPowerFirmware).unwrap(), Outcome::Landed);
+    assert!(m.records().is_empty());
+}
+
+/// Both editions: the unit in /etc, where the mask did nothing, and in /usr, where it hid the unit's own state.
 #[test]
 fn an_update_from_a_rimed_that_masked_thermald_brings_it_back() {
-    let m = Machine::new("old-mask");
-    std::process::Command::new(m.f.0.join("systemctl"))
-        .args(["mask", "--runtime", "--now", "thermald.service"])
-        .status()
-        .unwrap();
-    assert!(!m.thermald_runs());
+    for usr in [false, true] {
+        for hold_first in [false, true] {
+            let m = Machine::new(&format!("old-mask-{usr}-{hold_first}"));
+            if usr {
+                m.set("usr", true);
+            }
+            m.mask();
+            assert!(!m.thermald_runs());
+            // What rimed's start does: the leftovers, then the first tier.
+            let w = m.rimed();
+            w.release_leftovers();
+            if hold_first {
+                w.apply(&HOLD).unwrap();
+                assert!(!m.thermald_runs());
+            }
+            w.apply(&Action::CpuPowerFirmware).unwrap();
+            assert!(m.thermald_runs(), "usr {usr}, hold first {hold_first}");
+            assert!(!m.masked());
+        }
+    }
+}
+
+/// On a machine whose profile sets no power limits only the leftovers run, and a mask there is somebody else's.
+#[test]
+fn a_runtime_mask_is_lifted_only_for_a_profile_with_power_limits() {
+    let m = Machine::new("foreign-mask");
+    m.mask();
     m.rimed().release_leftovers();
-    assert!(m.thermald_runs());
-    assert!(!m.f.0.join("run/systemd/system/thermald.service").is_symlink());
+    assert!(m.masked());
+    assert!(!m.thermald_runs());
+    assert_eq!(m.calls("start"), 0);
 }

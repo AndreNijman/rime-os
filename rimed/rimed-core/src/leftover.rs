@@ -32,6 +32,9 @@ pub const GAME_FILE: &str = "game.json";
 pub struct HeldCpuLimits {
     /// thermald was running or due to run, and is owed a start.
     pub thermald_paused: bool,
+    /// It was enabled then. Otherwise somebody had started it by hand.
+    #[serde(default)]
+    pub thermald_enabled: bool,
     /// (attribute, value before rimed's first write), in the order first written.
     pub before: Vec<(PathBuf, String)>,
 }
