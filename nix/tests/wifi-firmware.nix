@@ -11,8 +11,8 @@ pkgs.runCommand "rime-wifi-firmware" { nativeBuildInputs = [ pkgs.zstd pkgs.xz ]
     found=$(find -L "$dir" -maxdepth 1 -name "$name*")
     [ "$(wc -l <<<"$found")" = 1 ] && [ -n "$found" ] || { echo "FAIL: not exactly one $name in $dir: $found"; exit 1; }
     case "$found" in
-      *.zst) zstd -dcq "$found" > f ;;
-      *.xz) xz -dc "$found" > f ;;
+      *.zst) zstd -dc < "$found" > f ;; # stdin: zstd skips a symlink
+      *.xz) xz -dc < "$found" > f ;;
       *) cat "$found" > f ;;
     esac
     got=$(sha256sum f | cut -d' ' -f1)
