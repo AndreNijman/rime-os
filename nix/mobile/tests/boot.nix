@@ -81,7 +81,9 @@ pkgs.testers.runNixOSTest {
 
     with subtest("the helper daemons run"):
         machine.wait_for_unit("rime-secretd.service", timeout=slow)
-        machine.wait_for_unit("rime-remoted.service", "alice", timeout=slow)
+        # Asked again and again: until udev has set up the screen, which takes minutes here, the session starts and ends a few
+        # times, and between two tries there is no user manager to answer.
+        machine.wait_until_succeeds("systemctl --user --machine=alice@ is-active rime-remoted.service", timeout=slow)
 
     with subtest("the earbud service answers from inside its sandbox, with no Bluetooth"):
         machine.wait_until_succeeds("su - alice -c 'XDG_RUNTIME_DIR=/run/user/1000 rime-buds status --json' | grep '\"daemon\":true'", timeout=slow)
