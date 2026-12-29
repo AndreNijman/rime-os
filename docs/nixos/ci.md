@@ -76,10 +76,16 @@ single ~12 GB, ~100 s evaluations that neither can split.
 By December the longest shard took 500 s and the outputs 3,577 s of runner time (heavy items plus a quarter of the light
 ones). Four of them, `rime-release-plan`, `rime-release-toplevels`, `release-plan` and `release-unit`, each evaluated all
 48 release systems, 378 to 500 s apiece, for the same facts. `nix/release/default.nix` now reads those facts once
-(`facts`), and `eval-each.sh` gives the four to one evaluator (`nix/ci/eval-together.txt`). On one machine
-`rime-release-plan` alone took 623 CPU seconds and 10.6 GiB before; all four together take 615 and 11.2, and the plan's
-derivation is the same. That leaves 2,332 s, which five shards do as soon as eight: the longest is still 500 s. What
-sets it now is that group and `release-licences` (492 s), which evaluates the 48 systems with another configuration.
+(`facts`), and `eval-each.sh` gives the four to one evaluator (`nix/ci/eval-together.txt`): 433, 521 and 509 s on hosted
+runners, for all four. That leaves about 2,300 s, which five shards do as soon as eight.
+
+Memory of that evaluator on the 16 GB runner: 9.8, 9.4 and 10.7 GB, with 4.2 GB free at the least. A machine with more
+memory and cores shows more (12.7 to 17.2 GB on one with 62 GB). Above 12 GB `eval-each.sh` warns.
+`RIME_EVAL_GROUP_GC=10` brings it to 6.7 to 7.8 GB and costs about 90 s. When one of the four is broken, the group says
+where it was, that item is evaluated alone and named, and the rest go again together: 17 min in all, under the shard's 25.
+
+What sets the longest shard now is that group and `release-licences` (407 to 492 s), which evaluates the 48 systems with
+another configuration.
 
 ## Warm groups (12-29)
 
