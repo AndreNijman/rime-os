@@ -1,0 +1,142 @@
+diff --git a/include/last-used.h b/include/last-used.h
+new file mode 100644
+index 0000000..0e842d6
+--- /dev/null
++++ b/include/last-used.h
+@@ -0,0 +1,10 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef LABWC_LAST_USED_H
++#define LABWC_LAST_USED_H
++
++struct view;
++
++/* Called when a window comes to the front */
++void last_used_view(struct view *view);
++
++#endif /* LABWC_LAST_USED_H */
+diff --git a/src/last-used.c b/src/last-used.c
+new file mode 100644
+index 0000000..3f1b4d7
+--- /dev/null
++++ b/src/last-used.c
+@@ -0,0 +1,88 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * With LABWC_LAST_USED=1, each app's oom_score_adj says how long ago it was in
++ * front: FRONT for the app in use, then OLDER_FROM and up, the most for the one
++ * left longest. The kernel, and rime-memory before it, end the highest first
++ * when memory runs out. Without this all programs of a session count alike, and
++ * the largest goes, which is the app in use or the shell.
++ */
++#define _GNU_SOURCE
++#include <fcntl.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++#include <wlr/types/wlr_compositor.h>
++#include "last-used.h"
++#include "view.h"
++
++#define FRONT 200
++#define OLDER_FROM 400
++#define STEP 50
++#define MOST 900
++#define KEEP 32
++
++/* The app in front first */
++static pid_t used[KEEP];
++
++/* Android's windows belong to one of its services, and it orders its own apps. */
++static bool
++is_android(pid_t pid)
++{
++	char path[32], text[512];
++	snprintf(path, sizeof(path), "/proc/%d/cgroup", (int)pid);
++	int fd = open(path, O_RDONLY | O_CLOEXEC);
++	if (fd < 0) {
++		return true; /* gone */
++	}
++	ssize_t size = read(fd, text, sizeof(text) - 1);
++	close(fd);
++	text[size > 0 ? size : 0] = '\0';
++	return strstr(text, "lxc") || strstr(text, "waydroid");
++}
++
++/* Returns false if the program is gone */
++static bool
++set_score(pid_t pid, int score)
++{
++	char path[40], text[8];
++	snprintf(path, sizeof(path), "/proc/%d/oom_score_adj", (int)pid);
++	int fd = open(path, O_WRONLY | O_CLOEXEC);
++	if (fd < 0) {
++		return false;
++	}
++	int size = snprintf(text, sizeof(text), "%d", score);
++	bool done = write(fd, text, size) == size;
++	close(fd);
++	return done;
++}
++
++void
++last_used_view(struct view *view)
++{
++	static int on = -1;
++	if (on < 0) {
++		const char *s = getenv("LABWC_LAST_USED");
++		on = s && !strcmp(s, "1");
++	}
++	if (!on || !view || !view->surface) {
++		return;
++	}
++	pid_t pid = 0;
++	wl_client_get_credentials(wl_resource_get_client(view->surface->resource),
++		&pid, NULL, NULL);
++	if (pid <= 0 || pid == getpid() || pid == used[0] || is_android(pid)) {
++		return;
++	}
++
++	pid_t now[KEEP] = { pid };
++	int count = 1;
++	set_score(pid, FRONT);
++	for (int i = 0; i < KEEP && used[i] && count < KEEP; i++) {
++		int score = OLDER_FROM + (count - 1) * STEP;
++		if (used[i] != pid && set_score(used[i], score < MOST ? score : MOST)) {
++			now[count++] = used[i];
++		}
++	}
++	memcpy(used, now, sizeof(used));
++}
+diff --git a/src/meson.build b/src/meson.build
+index 05163cf..2be021c 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -27,6 +27,7 @@ labwc_sources = files(
+   'snap.c',
+   'tearing.c',
+   'theme.c',
++  'last-used.c',
+   'view.c',
+   'view-impl-common.c',
+   'window-rules.c',
+diff --git a/src/seat.c b/src/seat.c
+index fe85dc2..59ff53a 100644
+--- a/src/seat.c
++++ b/src/seat.c
+@@ -27,6 +27,7 @@
+ #include "input/keyboard.h"
+ #include "input/key-state.h"
+ #include "labwc.h"
++#include "last-used.h"
+ #include "output.h"
+ #include "session-lock.h"
+ #include "view.h"
+@@ -641,6 +642,7 @@ handle_focus_change(struct wl_listener *listener, void *data)
+ 			tablet_pad_enter_surface(seat, surface);
+ 		}
+ 		server.active_view = view;
++		last_used_view(view);
+ 	}
+ }
+ 
