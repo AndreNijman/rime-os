@@ -11,6 +11,7 @@ With build 6 Wi-Fi came up and scanned, next to Bluetooth; it has not joined a n
 | `patches/tpu/`, `tpu.config` | the Tensor G2's TPU driver and its options (`../tpu/README.md`) |
 | `patches/display/` | the 7a's panel driver, its 90 Hz mode and the GPU's node |
 | `patches/wifi/` | the 7a's Wi-Fi chip on PCIe, held back until the AoC's firmware runs |
+| `patches/video/` | the video decoder behind its SysMMUs, off until an overlay turns it on |
 | `rime.config` | Rime's options: reproducible module signing, NixOS's needs, boot drivers built in |
 | `patches/sleep/` | firmware sleep for the Tensor G2 |
 | `gen-gs201-sleep.py` | writes the register tables in `patches/sleep/0003-gs201-sleep.patch` from Google's published sources; `--check` compares |
@@ -46,6 +47,9 @@ needs the built kernel (`nix/ci/checks-not-in-ci.txt`).
 ## What to know about this kernel
 
 - **Suspend defaults to s2idle,** because the phone cannot wake from firmware sleep yet.
+- **A panic restarts warm, everything else cold.** After a cold restart the ramoops region was empty on the 7a, so the log
+  of the panic was gone. The bootloader writes its own log to the start of that region, so look for the panic in
+  `console-ramoops-0`; there is no `dmesg-ramoops` file. After a hang the watchdog's reset left no log either.
 - **Firmware sleep is built in and refused.** `gs201-sleep.deep_tries` counts the tries still allowed (0 by default, -1
   for no limit), and `mem_sleep` has to be `deep`. It has not been tried on a phone.
 - **The device tree carries symbols, and its bring-up nodes stay off** (Trusty, GSA, AoC, PCIe, torch, TPU,
@@ -54,19 +58,24 @@ needs the built kernel (`nix/ci/checks-not-in-ci.txt`).
   leaves running. An overlay that enables `decon0` and `dsi0` hands it to the panel driver, which sends nothing to the
   panel until `gs_dsim_cmd.allow_tx=1`. Set that before `gs_decon` loads.
 - **The panel starts at 60 Hz and can switch to 90 Hz.** The link timers were read on a 7a and worked out from Google's
-  formula. With the screen off the panel shows black but stays awake; `gs_decon.screen_off=2` puts it to sleep, which
-  has to be tried on the phone before it becomes the default.
+  formula. With the screen off no frames are sent, and the panel shows black but stays awake. That saves about 0.09 W.
+  `gs_decon.screen_off=2` puts the panel to sleep, which has to be tried on the phone before it becomes the default.
 - **Wi-Fi needs the AoC first.** The WCN6855's boot ROM stalls unless the audio and sensor processor runs its firmware, so
   `pcie_gs201` defers until then. The nodes stay off: they go on with `../images/overlays/wifi.dtso`, together with the
   start service in `../wifi`. Nothing in the kernel holds Bluetooth back, but it is on the same chip, and side by
-  side Wi-Fi stalled on one of two starts, so `../wifi` starts it second.
+  side Wi-Fi stalled on one of two starts, so `../wifi` starts it second. With that, ten starts in a row were good.
 - **The Wi-Fi chip can reach all of RAM.** `pcie_1_sysmmu` is off, as in the only setup that has connected on a 7a, and a
   restricted DMA pool is too small for ath11k's buffers. Close this before daily use.
 - **Firmware sleep is refused while Wi-Fi's link is up,** because nothing trains the link again. s2idle with Wi-Fi up has
   not been tried.
+- **The video decoder is off, and has not run on a 7a.** With `gs201-lynx-mfc.dtbo` the driver starts only if its SysMMUs
+  translate. Its firmware is Google's and has to come from the owner's phone. Nothing has shown that the block has its
+  clock and power at start: if it doesn't, the first register read hangs the phone.
 - **clang from nixpkgs, where OmaMobile's releases use Android's clang build.** GCC does not compile this tree.
-- **No DWARF, BTF or ftrace.** `CONFIG_BPF_LSM` needs ftrace's events, so the `bpf` entry NixOS puts in `lsm=` has no
-  effect here.
+- **No DWARF, BTF or function tracer.** Trace events are there (`/sys/kernel/tracing`). `CONFIG_BPF_LSM` needs BTF, so the
+  `bpf` entry NixOS puts in `lsm=` has no effect here.
+- **A picture that does not change is still sent at every refresh.** `gs_decon.idle_stop=1` stops that. It is off until
+  it has run on a phone.
 - **`/dev/mem` is unrestricted** (`STRICT_DEVMEM` is off), as in OmaMobile's bring-up config. Turn it on before daily
   use.
 - **Module signatures are present and not enforced.** `modules.cer` holds the certificates; the boot image has to carry
