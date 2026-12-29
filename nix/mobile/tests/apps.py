@@ -328,7 +328,7 @@ def settings(files):
     phone = Phone("settings", files)
     ask = ["dbus-send", "--session", "--print-reply", "--reply-timeout=5000", "--dest=org.freedesktop.portal.Desktop",
            "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings.Read",
-           "string:org.gnome.desktop.interface", "string:font-name"]
+           "string:org.gnome.desktop.interface", "string:icon-theme"]
 
     def first(n):
         address = f"unix:path={phone.dir}/bus{n}"
@@ -340,7 +340,7 @@ def settings(files):
             # As above: the socket's file is there too early.
             bus.stdout.readline()
             answer = subprocess.run([tool(ask[0]), *ask[1:]], env=env, capture_output=True, text=True)
-            return "" if "Figtree" in answer.stdout else answer.stderr.strip() or answer.stdout
+            return "" if "Rime" in answer.stdout else answer.stderr.strip() or answer.stdout
         finally:
             os.killpg(bus.pid, signal.SIGKILL)
             bus.wait()
