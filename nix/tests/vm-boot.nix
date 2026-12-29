@@ -194,8 +194,9 @@ pkgs.testers.runNixOSTest {
             "sshpass -p rime ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "
             "-o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive "
             "-o ConnectTimeout=10 rime@127.0.0.1 true 2>&1")
-        print(f"password login with the correct password: rc={rc} {out}")
-        assert rc != 0 and "Permission denied" in out, "sshd accepted a password"
+        print(f"password login with the correct password: rc={rc} {out!r}")
+        assert rc != 0, "sshd accepted a password"
+        assert "Permission denied" in out, f"sshd did not get as far as refusing the password: {out!r}"
 
     with subtest("rime-firewall is the firewall, and its table is loaded"):
         machine.wait_for_unit("rime-firewall.service")
