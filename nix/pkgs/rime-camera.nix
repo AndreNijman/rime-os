@@ -19,6 +19,8 @@
   quickshell,
   pipewire,
   libjpeg,
+  libheif,
+  libjxl,
   ffmpeg-headless,
   glib,
   xdg-utils,
@@ -39,7 +41,7 @@ stdenv.mkDerivation (finalAttrs: {
 
   nativeBuildInputs = [ pkg-config qt6.qtshadertools ];
   # The Qt quickshell runs on, or the plugin does not load.
-  buildInputs = [ qt6.qtbase qt6.qtdeclarative pipewire libjpeg ];
+  buildInputs = [ qt6.qtbase qt6.qtdeclarative pipewire libjpeg libheif libjxl ];
   dontWrapQtApps = true; # rime-photo has no window
 
   buildPhase = ''
@@ -71,6 +73,8 @@ stdenv.mkDerivation (finalAttrs: {
       ${lib.getExe ffmpeg-headless} -v error -hide_banner -h encoder=$encoder | grep "Encoder $encoder"
     done
     $out/bin/rime-photo looks | grep '"id"' > /dev/null
+    # Every kind of photo the app can offer.
+    [ "$($out/bin/rime-photo formats)" = '["jpg","heic","avif","jxl"]' ]
     runHook postInstallCheck
   '';
 
