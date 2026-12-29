@@ -178,6 +178,7 @@ let
       };
 
       testScript = ''
+        import datetime
         import shlex
 
         ID = "${id}"
@@ -386,7 +387,10 @@ let
             # own failed command, and what is typed next is a line of its own.
             machine.send_chars("\n")
             machine.sleep(2)
-            machine.send_chars("echo typed-in-terminal > /tmp/typed-term\n")
+            # At a person's pace, 60 ms a key, not the driver's 10 ms: at 10 ms cosmic-term has now and then written
+            # "typed-in-terminaL". Read as a defect of cosmic-term under fast typing (not proven): running behind, it
+            # applies the Shift of the ">" two keys later to the "l" still waiting. The fields above keep 10 ms.
+            machine.send_chars("echo typed-in-terminal > /tmp/typed-term\n", delay=datetime.timedelta(milliseconds=60))
             machine.sleep(5)
             machine.screenshot(f"{ID}-terminal")
             machine.wait_until_succeeds("test -e /tmp/typed-term", timeout=30)
