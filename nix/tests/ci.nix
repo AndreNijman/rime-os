@@ -8,7 +8,8 @@
 #              (nix/ci/fixtures) and its single download retry with a stub nix; the dev cache and check reuse
 #              (prebuild, REUSED, export-result, results-merge, fresh runs, metrics) with a stub nix, and
 #              nix/ci/check-cache-isolation.py (no release builds from a CI cache), and the evaluation shards
-#              (nix/ci/test-eval-shard.sh), each with mutants.
+#              (nix/ci/test-eval-shard.sh), and the matrix's warm groups lose no check (nix/ci/test-groups.sh), each with
+#              mutants.
 { pkgs, self }:
 
 let
@@ -89,6 +90,8 @@ in
       # The evaluation shards: every flake output in exactly one shard, --merge refuses less, the job graph gates the
       # plan and the summary (nix/ci/test-eval-shard.sh, a stub nix, with its own mutants).
       expect 0 "eval-each.sh shards and --merge, nix.yml's shard graph (nix/ci/test-eval-shard.sh)" -- bash nix/ci/test-eval-shard.sh
+      # The matrix's warm groups: no check lost by the packing or by a neighbour's failure (a stub nix, with mutants).
+      expect 0 "warm groups (nix/ci/test-groups.sh)" -- bash nix/ci/test-groups.sh
       # rimed is only compiled; its cargo test (checks.rimed-cargo-test) stops a release only because nix-release builds it.
       gates_rimed() { grep -E '^\s*python3 nix/release/cache_gate\.py retry --ensure -- nix build .*\.#checks\.x86_64-linux\.rimed-cargo-test\s*$' "$1" > /dev/null; }
       if gates_rimed .github/workflows/nix-release.yml; then ok "nix-release builds rimed-cargo-test before it publishes"
@@ -301,7 +304,19 @@ in
             printf '}\n'
           fi
           exit 0 ;;
-        eval) a=$2; h=$(printf '%s' "$a$4" | sha256sum | cut -c1-32); n=''${a##*.}; printf '/nix/store/%s-%s.drv' "$h" "$n" ;;
+        eval)
+          # prebuild-plan: one evaluation per output set, {"<name>": "<drvPath>"} for each name in its expression.
+          if [ "$1" = --json ]; then
+            set=''${2#*#}; body=''${4##*in \{}; sep=; printf '{'
+            while IFS= read -r l; do
+              n=''${l%% = *}; n=''${n//[\" ]/}
+              [ -n "$n" ] || continue
+              case " ''${STUB_NO_EVAL:-} " in *" $n "*) echo "error: $n is broken (stub)" >&2; exit 1 ;; esac
+              h=$(printf '%s' "$set$l" | sha256sum | cut -c1-32); printf '%s"%s":"/nix/store/%s-%s.drv"' "$sep" "$n" "$h" "$n"; sep=,
+            done < <(printf '%s' "''${body%\}*}" | tr ';' '\n')
+            printf '}\n'; exit 0
+          fi
+          a=$2; h=$(printf '%s' "$a$4" | sha256sum | cut -c1-32); n=''${a##*.}; printf '/nix/store/%s-%s.drv' "$h" "$n" ;;
         build) echo "stub nix build $*" >> "$NIX_BUILD_TOP/stub2.builds"
                if [ "$1" = --dry-run ]; then printf '%s\n' "''${STUB_DRYRUN:-}" >&2; exit 0; fi
                exit "''${STUB_BUILD_RC:-0}" ;;
@@ -382,7 +397,7 @@ in
       set +e; env PATH="$S:$PATH" RIME_CI_DIR="$PWD/nix/ci" bash "$NIX_BUILD_TOP/rc-m-export.sh" export-result shell "$X" "$NIX_BUILD_TOP/xm" > /dev/null 2>&1; set -e
       [ -f "$NIX_BUILD_TOP/xm/rime-results/shell.tsv" ] && ok "killed: the mutant kept a failed check" || bad "mutant not caught"
       # results-merge: a forged pass for shell (failed in this run) arrives with rimed's real one
-      cp -r "$NIX_BUILD_TOP/xm/rime-results/shell.tsv" "$X/pass/rime-results/"; cp "$NIX_BUILD_TOP"/xm/*.narinfo "$X/pass/"; cp -r "$NIX_BUILD_TOP/xm/nar/." "$X/pass/nar/"
+      cp -r "$NIX_BUILD_TOP/xm/rime-results/shell.tsv" "$X/pass/rime-results/"; cp "$NIX_BUILD_TOP"/xm/*.narinfo "$X/pass/"
       C=$NIX_BUILD_TOP/merged; cp -r "$R" "$C"
       printf 'libexec\t/nix/store/0ddddddddddddddddddddddddddddddd-x\t100\n' > "$C/rime-results/libexec.tsv"
       printf 'libexec\t/nix/store/0ddddddddddddddddddddddddddddddd-x\t100\n' > "$NIX_BUILD_TOP/rp/prior.tsv"
@@ -410,6 +425,9 @@ in
       echo "dup  packages.x86_64-linux.rimed" >> nix/ci/prebuild.txt; echo "dup  packages.x86_64-linux.shell" >> nix/ci/prebuild.txt
       expect nonzero "a name listed twice" -- env PATH="$S:$PATH" bash nix/ci/run-checks.sh prebuild-plan "$NIX_BUILD_TOP/pre-dup"
       has "'dup' listed twice"
+      fresh
+      expect nonzero "an item that does not evaluate" -- env PATH="$S:$PATH" STUB_NO_EVAL=rimed bash nix/ci/run-checks.sh prebuild-plan "$NIX_BUILD_TOP/pre-bad"
+      has "prebuild item rimed (packages.x86_64-linux.rimed) has no derivation"
       fresh
       rimedout=$(awk -F'\t' '$1 == "rimed" { print $3 }' "$P/items.tsv")
       mkdir -p "$rimedout"

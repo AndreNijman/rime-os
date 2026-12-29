@@ -1,102 +1,132 @@
-# What each flake check's leg costs, for the ORDER of nix.yml's check matrix (nix/ci/run-checks.sh plan): the longest
-# first, so the legs that decide a run's wall clock start before the account's 20 runners fill up. It never changes
-# which checks run (plan refuses an ordering that does), a check missing here gets RIME_CHECK_DEFAULT_SECONDS (600)
-# and starts early, and a stale line only starts a leg a little early or late.
-# <check><TAB><seconds>: the median of the "Build <check>" step of the passing legs of Nix runs 49596721725,
-# 49598289538, 49599644579, 49612133749, 49621447257, 49634653365, 49640408706 and 49645402409 (hosted ubuntu-24.04,
-# 2026-12-15). Refresh from nix/ci/ci-timings.py or the run's metrics artifact.
-# desktops-look-{cosmic,kde,gnome}: one passing leg each (Nix run 50385083007, 2026-12-18), not yet a median.
-# desktops-cosmic-logout: one passing leg (Nix run 50432468891, 2026-12-19), not yet a median.
-# desktops-plasma-upgrade, desktops-qt6ct-repair: one passing leg each (Nix run 50463856984, 2026-12-19), not yet a median.
-# installed-app-launch: one passing leg (Nix run 50497293944, 2026-12-19), not yet a median.
-release-unit	1300
-terminal-look	1265
-update-e2e	1112
-rimed-cargo-test	1102
-rimed-session	1060
-desktops-plasma-upgrade	902
-desktops-cosmic-logout	884
-desktops-look-cosmic	850
-update-client	815
-desktops-look-kde	782
-desktops-look-gnome	745
-desktops-screen-reader-gnome	730
-security	665
-installer-nixos	480
-shell-kept	428
-desktops-background-gnome	425
-desktops-background-kde	422
-desktop-lock-gnome	420
-polish	405
-desktops-typing-gnome	404
-desktops-typing-gnome-gaming	394
-desktops-typing-gnome-screen-reader	394
-desktops-background-cosmic	353
-branding-surfaces	348
-desktops-screen-reader-cosmic	346
-hostgates-net	341
-update-delta	335
-desktop-lock-cosmic	304
-hostgates-disks	302
-greet-lock-edges-gnome	300
-desktops-typing-cosmic	294
-seamless-boot-luks-root	292
-desktops-typing-kde	284
-settings-app-gnome	278
-desktop-lock-kde	277
-vendor-apps	266
-activation	259
-hypr-lua	259
-settings-app-kde	245
-greet-lock-edges-cosmic	240
-greeting-vm	236
-greet-lock-edges-kde	235
-desktop	230
-luks-boot	227
-seamless-boot	218
-settings-app-cosmic	217
-greet-lock-edges	216
-hostlayer	204
-shell-start	204
-greeter-sessions	202
-release-plan	200
-hostname-default	196
-fast-login	195
-desktops-eval	192
-fedora-parity	189
-release-licences	188
-boot-loader-scan	178
-desktop-plymouth-stuck	178
-boot-microcode	172
-keymap-luks	172
-greet-retry	170
-installed-app-launch	170
-seamless-boot-luks	167
-libexec	160
-gaming-launch	156
-release-standin	147
-size	147
-unit-docs	146
-gaming	145
-shell	143
-claude-code-npm	132
-equibop	129
-boot-esp-prune	127
-luks-tpm-rebind	121
-ci	113
-catalogue	112
-virtualization	110
-rimed	99
-terminal-migrate	99
-boot-hook-vm	89
-fwupd-esp	89
-greeting	52
-dev-vm	43
-installer-target-eval	40
-eval	36
-branding-surfaces-static	34
-desktops-qt6ct-repair	31
-libexec-pycache	28
-pkg-translate	28
-boot-hook-unit	22
-catalogue-data	22
+# What each flake check costs in nix.yml (nix/ci/run-checks.sh plan): <check><TAB><cold s><TAB><warm s><TAB><family>.
+# cold: a runner that starts empty, for the ORDER of run.txt (the longest first). warm: added to a runner that already
+# holds the family's packages; warm and family pack the checks into the matrix's warm groups (cihelp.py group). Neither
+# ever changes WHICH checks run (plan refuses an ordering or a packing that does); a check missing here gets defaults
+# (600 s cold, 300 s warm) and a stale line only skews the balance.
+# family: none | base | desktop | gnome | kde | cosmic, by the packages fetched (none < 600 paths, base < 1700).
+# cold: the median build step of the passing legs of Nix runs 52404600846, 52423854454, 52432584789 and 52561619502
+# (hosted ubuntu-24.04, 2026-12-29), older medians (2026-12-15..19) for checks those runs reused. warm: ESTIMATED from the
+# same runs as the VM test's own time plus the builds only that check has. Refresh both from the `metrics` artifacts:
+#   python3 nix/ci/cihelp.py cost-table nix/ci/check-cost.tsv DIR... (one directory per run; keep this header)
+mobile-control	2900	2900	desktop
+release-unit	1412	1018	none
+rimed-cargo-test	1186	1166	none
+rimed-session	1093	1079	base
+update-e2e	1032	1070	base
+terminal-look	1024	991	base
+desktops-cosmic-logout	1023	808	cosmic
+desktops-eval	982	60	desktop
+desktops-look-kde	958	706	kde
+desktops-plasma-upgrade	952	739	kde
+desktops-look-cosmic	938	763	cosmic
+desktops-look-gnome	935	693	gnome
+security	800	113	base
+desktops-screen-reader-gnome	796	607	gnome
+update-client	663	671	base
+anticheat-update	571	591	base
+polish	568	302	desktop
+shell-kept	545	317	desktop
+desktops-background-kde	537	325	kde
+installer-nixos	523	461	base
+bridge-unit	508	490	none
+desktop-lock-gnome	503	299	gnome
+desktops-background-gnome	496	287	gnome
+greet-power-key	490	268	desktop
+desktops-typing-gnome-gaming	482	222	gnome
+desktops-background-cosmic	478	262	cosmic
+desktops-screen-reader-cosmic	474	255	cosmic
+update-delta	468	449	base
+desktops-typing-gnome	444	240	gnome
+desktops-typing-gnome-screen-reader	442	247	gnome
+gnome-first-login	425	184	gnome
+desktops-typing-kde	416	186	kde
+desktop-lock-cosmic	413	175	cosmic
+desktop-lock-kde	398	164	kde
+release-plan	398	10	none
+desktops-typing-cosmic	390	183	cosmic
+greet-lock-edges-kde	390	126	kde
+hostlayer	388	131	desktop
+branding-surfaces	382	191	desktop
+hostgates-net	381	177	desktop
+seamless-boot-luks-root	375	192	desktop
+settings-app-kde	372	156	kde
+hypr-lua	366	171	desktop
+release-licences	366	10	none
+settings-app-cosmic	366	144	cosmic
+greet-lock-edges-gnome	364	141	gnome
+desktop	360	136	desktop
+activation	358	128	desktop
+greet-lock-edges	358	130	desktop
+greet-lock-edges-cosmic	358	126	cosmic
+greeting-vm	357	161	desktop
+seamless-boot	356	146	desktop
+hostgates-disks	341	160	desktop
+fast-login	340	120	desktop
+fedora-parity	323	107	desktop
+hostname-default	315	81	desktop
+seamless-boot-luks	312	108	desktop
+libexec	311	102	desktop
+settings-app-gnome	304	130	gnome
+settings-integrations-eval	301	10	none
+boot-loader-scan	296	10	desktop
+desktop-plymouth-stuck	288	85	desktop
+unit-docs	283	10	desktop
+vendor-apps	278	249	base
+earbuds	276	10	desktop
+shell-start	274	95	desktop
+installed-app-launch	272	82	desktop
+boot-microcode	262	14	desktop
+greet-retry	262	102	desktop
+greeter-sessions	258	101	desktop
+size	246	10	desktop
+boot-good-moved	232	154	base
+luks-boot	222	143	base
+le-audio	192	117	base
+shell	189	99	base
+bridge-refusals	174	162	base
+keymap-luks	171	125	base
+boot-esp-prune	166	94	base
+equibop	153	110	base
+gaming-launch	153	105	base
+mobile-update	150	130	base
+ci	138	116	none
+gaming	134	76	base
+anticheat-entry	131	126	base
+rootfs-boot-vm	130	105	base
+settings-quicksettings-cosmic	129	104	cosmic
+luks-tpm-rebind	126	88	base
+release-standin	126	117	base
+mobile-kernel-config-fresh	123	11	none
+virtualization	122	79	base
+terminal-migrate	117	70	base
+mobile-provision	114	95	none
+rimed	111	68	base
+catalogue	110	108	base
+fwupd-esp	106	74	base
+mobile-stage1	106	60	none
+mobile-modem-services	103	87	base
+mobile-first-start	102	92	base
+claude-code-npm	98	78	base
+boot-hook-vm	92	66	base
+mobile-modem-calls	90	70	none
+mobile-images	84	48	none
+mobile-modem-radio	75	61	none
+dev-vm	52	20	none
+bridge-payload	50	21	none
+greeting	50	23	none
+settings-quicksettings-kde	46	15	kde
+installer-target-eval	42	10	none
+mobile-modem	42	14	none
+mobile-control-refuses	37	14	none
+boot-hook-unit	36	16	none
+catalogue-data	36	10	none
+eval	35	10	none
+settings-quicksettings-gnome	34	22	gnome
+branding-surfaces-static	33	19	none
+pkg-translate	33	11	none
+mobile-slot-success	32	10	none
+libexec-pycache	31	14	none
+mobile-display	30	10	none
+mobile-unconfirmed	29	13	none
+greet-lock-edges-pin	27	10	none
+desktops-qt6ct-repair	25	10	none
