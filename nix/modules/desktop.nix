@@ -824,6 +824,10 @@ in
       # A virtual machine exposes the host's GenuineIntel but no thermal sensors, and thermald exits 1 ("No thermal
       # sensors found") there: real hardware only, skipped rather than failed.
       systemd.services.thermald.unitConfig.ConditionVirtualization = "no";
+      # Kept stopped while rimed holds the CPU's power limits (bootc: files/system/units/20-rime-cpu-limits.conf). Not a
+      # runtime mask: NixOS units are in /etc, which outranks a mask in /run. Nothing holds the file in a system
+      # without rimed.
+      systemd.services.thermald.unitConfig.ConditionPathExists = "!/run/rimed/cpu-limits-held";
       services.upower.enable = true;
       services.udisks2.enable = true;
       services.gvfs.enable = true;

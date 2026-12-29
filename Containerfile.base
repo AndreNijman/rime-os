@@ -295,6 +295,8 @@ FROM ${CORE}
 # keep their cheap early position.
 COPY config/sysprofiles/ /usr/share/rimeos/sysprofiles/
 COPY rimed/rimed/rimed.service /usr/lib/systemd/system/rimed.service
+COPY files/system/units/20-rime-cpu-limits.conf \
+     /usr/lib/systemd/system/thermald.service.d/20-rime-cpu-limits.conf
 COPY files/system/dbus-1/system-services/org.rimeos.Rimed1.service \
      /usr/share/dbus-1/system-services/org.rimeos.Rimed1.service
 COPY files/system/dbus-1/system.d/org.rimeos.Rimed1.conf \
@@ -318,6 +320,11 @@ RUN set -eux; \
     for f in /usr/share/polkit-1/actions/org.rimeos.*.policy; do \
         xmllint --noout --nonet "$f"; \
     done; \
+    # rimed stops thermald while it holds the CPU's power limits. Without this
+    # condition anything could start it again meanwhile.
+    test -f /usr/lib/systemd/system/thermald.service; \
+    grep -x 'ConditionPathExists=!/run/rimed/cpu-limits-held' \
+        /usr/lib/systemd/system/thermald.service.d/20-rime-cpu-limits.conf; \
     # The four action ids the runtime and the daemon actually name. A renamed
     # action registers cleanly and authorises nothing, which is the same
     # silence in a different place.

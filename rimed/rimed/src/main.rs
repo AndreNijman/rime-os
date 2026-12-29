@@ -45,6 +45,13 @@ use crate::state::{read_ac_online, Ctx, State};
 async fn main() -> Result<()> {
     let dry_run = rimed_core::dry_run_from_env() || std::env::args().any(|a| a == "--dry-run");
 
+    // `rimed --release`: give back what a rimed that is gone still held, and exit. rimed.service's ExecStopPost=
+    // runs it however rimed ended, a SIGKILL included.
+    if std::env::args().any(|a| a == "--release") {
+        RealWriter::for_daemon(dry_run).release_leftovers();
+        return Ok(());
+    }
+
     // Detect + select (read-only).
     let fingerprint = Fingerprint::detect();
     let profiles = ProfileSet::load(Some(Path::new(rimed_core::PROFILE_DIR)))
@@ -62,7 +69,11 @@ async fn main() -> Result<()> {
     );
 
     // Writer: real sysfs, gated by dry-run.
-    let writer: Arc<dyn SysWriter> = Arc::new(RealWriter::for_daemon(dry_run));
+    let real = RealWriter::for_daemon(dry_run);
+    // Before anything is read as "the state before rimed": whatever a killed rimed left behind is not that. Usually
+    // nothing, because ExecStopPost= has been here already.
+    real.release_leftovers();
+    let writer: Arc<dyn SysWriter> = Arc::new(real);
 
     // Initial state.
     let on_ac = read_ac_online(Path::new("/sys"));

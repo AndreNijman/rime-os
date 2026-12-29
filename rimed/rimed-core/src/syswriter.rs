@@ -11,6 +11,7 @@ use std::sync::Mutex;
 
 use anyhow::Result;
 
+use crate::leftover::{self, HeldCpuLimits};
 use crate::tier::{Action, MinFreq};
 
 /// What applying one [`Action`] actually did to the machine.
@@ -446,10 +447,16 @@ pub struct RealWriter {
     /// the daemon and the CLI; `None` for a fixture writer, which must never
     /// report the HOST's kernel log as the fixture's.
     kmsg_path: Option<PathBuf>,
-    /// RAPL limits this writer RAISED on a zone it does not own outright (the
-    /// MSR package zone), as (attribute path, value before), so handing the
-    /// limits back to the firmware puts exactly those values back.
-    rapl_raised: Mutex<Vec<(PathBuf, String)>>,
+    /// The `systemctl` to run. `None` = the one on PATH, and only when
+    /// `host_commands` allows it; a fixture writer is handed its own.
+    systemctl_bin: Option<PathBuf>,
+    /// `/run` (or a fixture's), where what this writer holds is recorded (see
+    /// [`crate::leftover`]). `None` = nothing is recorded: a writer that is
+    /// not the daemon's.
+    run_root: Option<PathBuf>,
+    /// The CPU power limits this writer holds. `None` until first needed, when
+    /// the record a previous process left is read.
+    held_limits: Mutex<Option<HeldCpuLimits>>,
 }
 
 /// How long the daemon waits for a started sched-ext scheduler to attach.
@@ -476,6 +483,9 @@ pub struct RealWriter {
 /// longer grace before calling it a failure.
 const SCX_SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// The service whose limits [`RealWriter::apply_cpu_power_limit`] replaces.
+const THERMALD: &str = "thermald.service";
+
 /// The words [`RealWriter::scx_load`]'s refusal ends with when `scxctl` said
 /// yes and the kernel had not attached a scheduler within [`SCX_SETTLE`]. That
 /// is "not attached YET", not "failed", and the daemon must be able to tell.
@@ -500,7 +510,9 @@ impl RealWriter {
             scxctl_bin: None,
             scx_settle: SCX_SETTLE,
             kmsg_path: Some(PathBuf::from("/dev/kmsg")),
-            rapl_raised: Mutex::new(Vec::new()),
+            systemctl_bin: None,
+            run_root: None,
+            held_limits: Mutex::new(None),
         }
     }
 
@@ -518,7 +530,9 @@ impl RealWriter {
             scxctl_bin: None,
             scx_settle: SCX_SETTLE,
             kmsg_path: Some(PathBuf::from("/dev/kmsg")),
-            rapl_raised: Mutex::new(Vec::new()),
+            systemctl_bin: None,
+            run_root: Some(PathBuf::from("/run")),
+            held_limits: Mutex::new(None),
         }
     }
 
@@ -532,7 +546,24 @@ impl RealWriter {
             scxctl_bin: None,
             scx_settle: SCX_SETTLE,
             kmsg_path: None,
-            rapl_raised: Mutex::new(Vec::new()),
+            systemctl_bin: None,
+            run_root: None,
+            held_limits: Mutex::new(None),
+        }
+    }
+
+    /// A live writer on a fixture machine: its sysfs, its `/run`, and the one
+    /// host command the CPU power limits need, a stand-in `systemctl`. It can
+    /// run nothing else, so no test reaches the host's thermald through it.
+    pub fn for_fixture(
+        sys_root: impl Into<PathBuf>,
+        run_root: impl Into<PathBuf>,
+        systemctl_bin: impl Into<PathBuf>,
+    ) -> RealWriter {
+        RealWriter {
+            systemctl_bin: Some(systemctl_bin.into()),
+            run_root: Some(run_root.into()),
+            ..RealWriter::with_root(false, sys_root)
         }
     }
 
@@ -557,7 +588,9 @@ impl RealWriter {
             scxctl_bin: Some(scxctl_bin.into()),
             scx_settle,
             kmsg_path: None,
-            rapl_raised: Mutex::new(Vec::new()),
+            systemctl_bin: None,
+            run_root: None,
+            held_limits: Mutex::new(None),
         }
     }
 
@@ -596,11 +629,15 @@ impl RealWriter {
     /// Run `systemctl <args>` (host command), returning (success, stdout).
     /// `None` when this writer may not run host commands.
     fn systemctl(&self, args: &[&str]) -> Option<(bool, String)> {
-        if !self.host_commands {
-            eprintln!("rimed: skip (host commands not enabled for this writer) systemctl {}", args.join(" "));
-            return None;
-        }
-        match std::process::Command::new("systemctl").args(args).output() {
+        let bin = match &self.systemctl_bin {
+            Some(b) => b.as_path(),
+            None if self.host_commands => Path::new("systemctl"),
+            None => {
+                eprintln!("rimed: skip (host commands not enabled for this writer) systemctl {}", args.join(" "));
+                return None;
+            }
+        };
+        match std::process::Command::new(bin).args(args).output() {
             Ok(o) => Some((o.status.success(), String::from_utf8_lossy(&o.stdout).trim().to_string())),
             Err(e) => {
                 eprintln!("rimed: cannot run systemctl {}: {e}", args.join(" "));
@@ -613,14 +650,18 @@ impl RealWriter {
     ///
     /// thermald's adaptive mode re-applies the firmware's limits within
     /// seconds (measured on katana: a written PL1 of 55 W was back at 38 W in
-    /// under 20 s, and stayed at 55 W with thermald stopped), so a running
-    /// thermald is paused with a RUNTIME mask: it cannot be restarted behind
-    /// our back, and a reboot clears it whatever happens to this daemon.
-    /// [`RealWriter::apply_cpu_power_firmware`] lifts it again.
+    /// under 20 s, and stayed at 55 W with thermald stopped), so thermald is
+    /// paused for as long as the limits are held (see
+    /// [`RealWriter::pause_thermald`]). Either the limits are held or thermald
+    /// runs: when nothing could be written, thermald is started again.
     ///
     /// The MMIO zone is set exactly. The MSR zone is only ever RAISED to the
     /// requested values (the lower of the two zones binds, so a lower MSR
-    /// limit would silently cap the request), and what it held is remembered.
+    /// limit would silently cap the request). What each attribute held is
+    /// recorded first, and read only once thermald has exited, because
+    /// thermald puts back the PL1 it found when it started: on katana the MSR
+    /// zone goes from thermald's 50 W to the firmware's 200 W at that moment.
+    /// That 200 W is never this function's doing, and does not bind.
     fn apply_cpu_power_limit(&self, pl1_w: u32, pl2_w: u32) -> Outcome {
         let zones = self.rapl_package_zones();
         if zones.is_empty() {
@@ -631,76 +672,208 @@ impl RealWriter {
             eprintln!("rimed: [dry-run] pause thermald; CPU power limits {pl1_w} W / {pl2_w} W");
             return Outcome::Landed;
         }
-        // Running OR due to run: at boot rimed can apply this tier before
-        // thermald has started, and a thermald that starts afterwards would
-        // overwrite the limits. A runtime mask stops a running one and fails
-        // a queued start.
-        let active = matches!(self.systemctl(&["is-active", "thermald.service"]), Some((_, s)) if s == "active");
-        let enabled = matches!(
-            self.systemctl(&["is-enabled", "thermald.service"]),
-            Some((_, s)) if matches!(s.as_str(), "enabled" | "enabled-runtime" | "static" | "indirect" | "alias" | "linked" | "linked-runtime")
-        );
-        if active || enabled {
-            match self.systemctl(&["mask", "--runtime", "--now", "thermald.service"]) {
-                Some((true, _)) => eprintln!("rimed: thermald paused (runtime mask) while CPU power limits are held"),
-                _ => {
-                    return Outcome::Refused(
-                        "CPU power limits: thermald could not be paused, and it would undo them".into(),
-                    )
-                }
-            }
+        let mut guard = self.held_limits.lock().unwrap_or_else(|e| e.into_inner());
+        let held = guard.get_or_insert_with(|| self.recorded_limits());
+        if let Err(why) = self.pause_thermald(held) {
+            self.hand_back_limits(held);
+            return Outcome::Refused(format!("CPU power limits: {why}"));
         }
-        let mut landed = false;
-        let mut last = Outcome::Refused("CPU power limits: nothing written".into());
+
+        let has_mmio = zones.iter().any(|(_, mmio)| *mmio);
+        // (attribute, what it holds, what it should hold, whether it binds)
+        let mut wanted = Vec::new();
         for (dir, mmio) in zones {
             for (attr, watts) in [("constraint_0_power_limit_uw", pl1_w), ("constraint_1_power_limit_uw", pl2_w)] {
                 let path = dir.join(attr);
                 let want = u64::from(watts) * 1_000_000;
-                let current = std::fs::read_to_string(&path).ok().and_then(|v| v.trim().parse::<u64>().ok());
-                if !mmio {
-                    match current {
-                        Some(c) if c >= want => continue,
-                        Some(c) => self.rapl_raised.lock().unwrap().push((path.clone(), c.to_string())),
-                        None => continue,
-                    }
+                let Some(current) = read_u64(&path) else { continue };
+                let before = held
+                    .before
+                    .iter()
+                    .find(|(p, _)| *p == path)
+                    .and_then(|(_, v)| v.parse().ok());
+                let target = if mmio { want } else { want.max(before.unwrap_or(current)) };
+                if before.is_none() && target != current {
+                    held.before.push((path.clone(), current.to_string()));
                 }
-                last = self.write_tolerant(&path, &want.to_string(), "rapl");
-                landed |= last.landed();
+                wanted.push((path, current, target, mmio || !has_mmio));
+            }
+        }
+        if let Err(e) = self.record_limits(held) {
+            self.hand_back_limits(held);
+            return Outcome::Refused(format!("CPU power limits: cannot record what they were: {e}"));
+        }
+        let mut landed = false;
+        let mut last = Outcome::Refused("CPU power limits: no zone that binds could be written".into());
+        for (path, current, target, binds) in wanted {
+            let out = if current == target {
+                Outcome::Landed
+            } else {
+                self.write_tolerant(&path, &target.to_string(), "rapl")
+            };
+            landed |= binds && out.landed();
+            if !out.landed() {
+                last = out;
             }
         }
         if landed {
             eprintln!("rimed: CPU power limits {pl1_w} W sustained / {pl2_w} W burst");
             Outcome::Landed
         } else {
+            self.hand_back_limits(held);
             last
         }
     }
 
-    /// Hand the CPU package's power limits back to the firmware: put back any
-    /// MSR-zone values [`RealWriter::apply_cpu_power_limit`] raised, and lift
-    /// thermald's runtime mask and start it (it re-applies the firmware's
-    /// limits itself). Nothing held is a no-op that landed.
+    /// Stop thermald and keep it stopped, recording first that it is owed a
+    /// start. A thermald that neither runs nor is due to run (disabled by an
+    /// administrator, not installed) is left alone and never started later.
+    ///
+    /// "Kept stopped" is `ConditionPathExists=!` in thermald.service against
+    /// [`leftover::CPU_LIMITS_MARKER`], not `systemctl mask --runtime`: a mask
+    /// is a link in /run, and on NixOS the unit itself is in /etc, which
+    /// outranks it, so the mask did nothing and thermald was never recognised
+    /// as paused by rimed when the time came to start it again.
+    fn pause_thermald(&self, held: &mut HeldCpuLimits) -> std::result::Result<(), String> {
+        let old_mask = self.old_thermald_mask();
+        // Running OR due to run: at boot rimed can get here before thermald
+        // has started, and the stop below also cancels a queued start.
+        let running = matches!(
+            self.systemctl(&["is-active", THERMALD]),
+            Some((_, s)) if matches!(s.as_str(), "active" | "activating" | "reloading")
+        );
+        let first = !held.thermald_paused;
+        if first {
+            let enabled = matches!(
+                self.systemctl(&["is-enabled", THERMALD]),
+                Some((_, s)) if matches!(s.as_str(), "enabled" | "enabled-runtime" | "static" | "indirect" | "alias" | "linked" | "linked-runtime")
+            );
+            if !(running || enabled || old_mask) {
+                return Ok(());
+            }
+            held.thermald_paused = true;
+            self.record_limits(held)
+                .map_err(|e| format!("cannot record that thermald is paused: {e}"))?;
+        }
+        if let Some(dir) = self.run_dir() {
+            std::fs::write(dir.join(leftover::CPU_LIMITS_MARKER), "")
+                .map_err(|e| format!("cannot keep thermald from starting: {e}"))?;
+        }
+        if old_mask {
+            self.systemctl(&["unmask", "--runtime", THERMALD]);
+        }
+        if first || running {
+            match self.systemctl(&["stop", THERMALD]) {
+                Some((true, _)) => eprintln!("rimed: thermald paused while CPU power limits are held"),
+                _ => return Err("thermald could not be paused, and it would undo them".into()),
+            }
+        }
+        Ok(())
+    }
+
+    /// Hand the CPU package's power limits back to the firmware: put back
+    /// every value [`RealWriter::apply_cpu_power_limit`] changed, and start
+    /// thermald if it was paused (it re-applies the firmware's policy itself).
+    /// Works from the record, so it also undoes what a process that no longer
+    /// exists held. Nothing held is a no-op that landed.
     fn apply_cpu_power_firmware(&self) -> Outcome {
         if self.dry_run {
             eprintln!("rimed: [dry-run] CPU power limits back to the firmware");
             return Outcome::Landed;
         }
-        let raised: Vec<(PathBuf, String)> = std::mem::take(&mut *self.rapl_raised.lock().unwrap());
-        for (path, value) in raised.iter().rev() {
+        let mut guard = self.held_limits.lock().unwrap_or_else(|e| e.into_inner());
+        let held = guard.get_or_insert_with(|| self.recorded_limits());
+        self.hand_back_limits(held)
+    }
+
+    fn hand_back_limits(&self, held: &mut HeldCpuLimits) -> Outcome {
+        let old_mask = self.old_thermald_mask();
+        if held.is_empty() && !old_mask {
+            return Outcome::Landed;
+        }
+        for (path, value) in held.before.iter().rev() {
             self.write_tolerant(path, value, "rapl");
         }
-        if let Some((_, state)) = self.systemctl(&["is-enabled", "thermald.service"]) {
-            // Only a runtime mask is ours: nothing else in Rime sets one, and
-            // a mask an administrator set persistently is left alone.
-            if state == "masked-runtime" {
-                self.systemctl(&["unmask", "--runtime", "thermald.service"]);
-                match self.systemctl(&["start", "thermald.service"]) {
-                    Some((true, _)) => eprintln!("rimed: thermald resumed; the firmware's CPU power limits apply"),
-                    _ => return Outcome::Refused("CPU power limits: thermald could not be restarted".into()),
+        held.before.clear();
+        let mut out = Outcome::Landed;
+        if held.thermald_paused || old_mask {
+            if let Some(dir) = self.run_dir() {
+                leftover::remove(&dir.join(leftover::CPU_LIMITS_MARKER));
+            }
+            if old_mask {
+                self.systemctl(&["unmask", "--runtime", THERMALD]);
+            }
+            // Tier changes in quick succession must not use up thermald's start
+            // limit (5 in 10 s by default): the start after that would leave the
+            // machine with neither the limits nor thermald.
+            self.systemctl(&["reset-failed", THERMALD]);
+            // --no-block: this also runs while rimed itself is being started
+            // or stopped, and a start that waits for another unit's job there
+            // is how a boot hangs. systemd refuses the request outright when
+            // it cannot be queued (the machine is shutting down).
+            match self.systemctl(&["start", "--no-block", THERMALD]) {
+                Some((true, _)) => {
+                    held.thermald_paused = false;
+                    eprintln!("rimed: thermald resumed; the firmware's CPU power limits apply");
+                }
+                // Still owed: the record keeps saying so, and the next tier
+                // change, rimed's exit and its next start each try again.
+                _ => {
+                    held.thermald_paused = true;
+                    out = Outcome::Refused("CPU power limits: thermald could not be started again".into());
                 }
             }
         }
-        Outcome::Landed
+        if let Err(e) = self.record_limits(held) {
+            eprintln!("rimed: cannot update the record of the held CPU power limits: {e}");
+        }
+        out
+    }
+
+    /// Give back everything a rimed that is gone still held, from the records
+    /// in `/run/rimed`. Runs at rimed's start and as `rimed --release` after
+    /// it stopped for any reason. Nothing recorded, nothing done.
+    pub fn release_leftovers(&self) {
+        if self.dry_run {
+            return;
+        }
+        if let Outcome::Refused(why) | Outcome::Unknown(why) = self.apply_cpu_power_firmware() {
+            eprintln!("rimed: releasing what a previous rimed held: {why}");
+        }
+    }
+
+    /// `/run/rimed`, for a writer that records what it holds.
+    fn run_dir(&self) -> Option<PathBuf> {
+        self.run_root.as_ref().map(|r| r.join(leftover::RUN_SUBDIR))
+    }
+
+    /// The limits a previous process recorded as held. The marker alone (a
+    /// damaged record) still says thermald is owed a start.
+    fn recorded_limits(&self) -> HeldCpuLimits {
+        let Some(dir) = self.run_dir() else { return HeldCpuLimits::default() };
+        let mut held: HeldCpuLimits = leftover::read(&dir.join(leftover::CPU_LIMITS_FILE)).unwrap_or_default();
+        held.thermald_paused |= dir.join(leftover::CPU_LIMITS_MARKER).exists();
+        held
+    }
+
+    fn record_limits(&self, held: &HeldCpuLimits) -> std::io::Result<()> {
+        let Some(dir) = self.run_dir() else { return Ok(()) };
+        let path = dir.join(leftover::CPU_LIMITS_FILE);
+        if held.is_empty() {
+            leftover::remove(&path);
+            return Ok(());
+        }
+        leftover::write(&path, held)
+    }
+
+    /// Whether the runtime mask an earlier rimed paused thermald with is still
+    /// there (an update restarts rimed, and on NixOS the old one never lifted
+    /// it). Nothing else in Rime sets one; a mask in /etc is an
+    /// administrator's and is not looked at.
+    fn old_thermald_mask(&self) -> bool {
+        self.run_root.as_ref().is_some_and(|r| {
+            std::fs::read_link(r.join("systemd/system").join(THERMALD)).is_ok_and(|t| t == Path::new("/dev/null"))
+        })
     }
 
     /// Write a value to an absolute path, treating both a missing attribute and
@@ -1690,6 +1863,10 @@ impl SysWriter for RealWriter {
 }
 
 // ── capability probing: what does this kernel actually accept? ───────────────
+
+fn read_u64(path: &Path) -> Option<u64> {
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
+}
 
 /// Read a whitespace-separated sysfs list (`scaling_available_governors` and
 /// friends). `None` when the attribute does not exist — which means "the driver
