@@ -42,7 +42,7 @@
   # rimed's cargo test (nix/pkgs/rimed.nix cargoTest; the packages rimed is only compiled). nix-release builds it too.
   rimed-cargo-test = pkgs.rime.rimed.cargoTest;
 }
-# kernel-config-fresh, kernel-gate, kernel-vm, kernel-boot-budget
+# kernel-config-fresh, kernel-nvidia-pairing, kernel-gate, kernel-vm, kernel-boot-budget
 // import ./kernel.nix { inherit pkgs self; }
 # ci, ci-userns
 // import ./ci.nix { inherit pkgs self; }

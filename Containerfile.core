@@ -296,6 +296,8 @@ FROM ${RIME_KERNEL_IMAGE} AS kernel-rpms
 # scx-builder` builds only this and the kernel tier.
 FROM quay.io/fedora/fedora-bootc:45 AS scx-builder
 ENV CARGO_HOME=/build/.cargo
+# Held at 1.1.4 with the 7.2.11 kernel (2026-12-29; nix/pkgs/kernel/kernel.pin says why): the scheduler set is
+# only ever proven against the kernel it ships with. NixOS has 1.1.5 on 7.3.
 ARG SCX_VERSION=1.1.4
 ARG SCX_SHA256=efce300f7816c2ef14028acee58150c792dadf4ebe4950aff263b54771adb2f4
 # scx_loader + scxctl live in their own repository since scx 1.0.18. Same tag

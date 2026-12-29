@@ -7,7 +7,7 @@
 #   msi-ec, msi-wmi  stage 1d msi-ec build + stage 1g modules-load.d/rime-msi.conf, modprobe.d/51-rime-msi.conf
 #   xone, xpadneo    stage 1d akmod-xone / akmod-xpadneo
 #   ntsync           Containerfile.rime modules-load.d/rime-ntsync.conf
-#   scx              Containerfile.core scx-builder (16 schedulers + scx_loader/scxctl)
+#   scx              nix/pkgs/kernel/scx.nix (15 schedulers) + scx_loader/scxctl
 #   signing          stage 1b sbsign + stage 1d sign-file loop, replaced by kmodigest (D7), see `signing` below
 #
 # Off by default so VMs and tests that do not ask for it boot nixpkgs' default (cached) kernel.
@@ -125,7 +125,7 @@ in
       defaultText = lib.literalExpression "config.rime.kernel.enable";
       description = ''
         NVIDIA with the open kernel modules (Turing and newer), at the version of the kernel packages' rimeNvidia:
-        615.78.08 with Rime's kernel (nix/pkgs/kernel/packages.nix), 620.85.02 in the anti-cheat game entry, whose
+        620.85.02 with Rime's kernel (nix/pkgs/kernel/packages.nix) and in the anti-cheat game entry, whose
         signed kmod fixes it (nix/pkgs/anticheat-kernel/pin.nix). Eager module loading is gated on an
         NVIDIA display controller being present. Pre-Turing cards get no driver, as on bootc; the warning about
         them comes from rimed (`rime doctor`), not from this module.
@@ -136,7 +136,7 @@ in
       type = lib.types.bool;
       default = cfg.enable;
       defaultText = lib.literalExpression "config.rime.kernel.enable";
-      description = "msi-ec (BeardOverflow d7fbbd88, Cooler Boost + fan mode + charge limits) and msi-wmi-platform.";
+      description = "msi-ec (BeardOverflow 92102fc1, Cooler Boost + fan mode + charge limits) and msi-wmi-platform.";
     };
 
     controllers.enable = lib.mkOption {
@@ -158,7 +158,7 @@ in
       default = cfg.enable;
       defaultText = lib.literalExpression "config.rime.kernel.enable";
       description = ''
-        scx_loader (D-Bus) with Rime's 16 shipped sched-ext schedulers (pkgs.rime.rime-scx). No default
+        scx_loader (D-Bus) with Rime's 15 shipped sched-ext schedulers (pkgs.rime.rime-scx). No default
         scheduler: rimed picks one per profile (`scx = "auto"`), and the kernel's BORE runs otherwise.
       '';
     };
@@ -284,6 +284,16 @@ in
     # this policy, with kp.rimeNvidia from its own kernel packages. nvidia.enable defaults to cfg.enable. Kept
     # between the blocks it sat between before, so the default entry's modprobe.conf keeps its byte order.
     (lib.mkIf cfg.nvidia.enable {
+      assertions = [
+        {
+          # From 7.3 a kernel thread has an empty root, so an older driver cannot read the card's PCI config at probe
+          # and turns runtime power-down off without a word: a hybrid laptop's NVIDIA card never sleeps.
+          # checks.kernel-nvidia-pairing holds this to both boot entries.
+          assertion =
+            lib.versionAtLeast kernel.version "7.3" -> lib.versionAtLeast config.hardware.nvidia.package.version "620.85.02";
+          message = "Linux ${kernel.version} needs NVIDIA 620.85.02 or newer, not ${config.hardware.nvidia.package.version}: older drivers never power the card down on 7.3.";
+        }
+      ];
       services.xserver.videoDrivers = [ "nvidia" ];
       hardware.graphics.enable = lib.mkDefault true;
       hardware.nvidia = {
