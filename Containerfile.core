@@ -914,6 +914,11 @@ RUN --mount=type=secret,id=rime_sb_key --mount=type=secret,id=rime_sb_crt \
     dnf5 -y copr enable shdwchn10/xpadneo; \
     dnf5 -y install akmods kmodtool gcc make curl zstd; \
     dnf5 -y install akmod-nvidia akmod-xone akmod-xpadneo; \
+    NV="$(rpm -q --qf '%{VERSION}' akmod-nvidia)"; \
+    if [ "$(printf '%s\n' 7.3 "${KVER}" | sort -V | head -1)" = 7.3 ] \
+        && [ "$(printf '%s\n' 620.85.02 "${NV}" | sort -V | head -1)" != 620.85.02 ]; then \
+        echo "FATAL: Linux ${KVER} needs NVIDIA 620.85.02 or newer, not ${NV}: older drivers never power the card down on 7.3"; exit 1; \
+    fi; \
     for k in ${RIME_AKMODS}; do \
         echo "=== akmods: building ${k} for ${KVER} ==="; \
         akmods_rc=0; \
