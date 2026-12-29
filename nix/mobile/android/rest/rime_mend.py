@@ -69,6 +69,12 @@ def tell(text):
     as_user(int(sys.argv[1]), "notify-send", "--app-name=Android", "Android", text)
 
 
+def stop():
+    # The session first: it is what a new start would find and take for a running Android.
+    as_user(int(sys.argv[1]), "waydroid", "session", "stop")
+    run(["waydroid", "container", "stop"])
+
+
 def mend(app, working):
     """app: the desktop id that was tapped, or was in front. working: apps with something under way, such as a trip, that this would end."""
     if working:
@@ -85,9 +91,7 @@ def mend(app, working):
     # The shell keeps the app's opening card up, or puts it back, unless the person has gone on to something else. Then
     # nothing opens. A shell that doesn't know the question opens the late window itself, if it is still waited for.
     wanted = not again and "." in app and "false" not in as_user(uid, "rime-shell-mobile", "ipc", "call", "mobile", "waitFor", app)
-    # The session first: it is what a new start would find and take for a running Android.
-    as_user(uid, "waydroid", "session", "stop")
-    run(["waydroid", "container", "stop"])
+    stop()
     if again:
         tell("Android stopped twice in a few minutes. It starts again when an Android app is opened.")
     elif wanted:

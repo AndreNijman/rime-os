@@ -16,6 +16,8 @@ the phone itself may not go to sleep: a message is being fetched, a call rings o
 When a tap on an app brings no window because Android's screen programs died under it, or they die under the app in front, it
 starts Android again and opens that app (rime_mend.py).
 
+A paused Android's memory is squeezed, and given up altogether when the phone needs it (rime_memory.py).
+
 Waydroid starts it with Android's container, and it ends with that. It waits on the kernel and never polls, except while an
 app is at work.
 """
@@ -32,6 +34,7 @@ import subprocess
 import sys
 import time
 
+import rime_memory
 import rime_mend
 import rime_push
 import rime_windows
@@ -175,9 +178,10 @@ class Awake:
 
 
 class Rest:
-    def __init__(self, folder, windows, front, apk, messages=(), push=None, awake=None):
+    def __init__(self, folder, windows, front, apk, messages=(), push=None, awake=None, memory=None):
         self.folder, self.windows, self.front, self.apk, self.apps = folder, windows, front, apk, []
         self.messages, self.push, self.awake = messages, push, awake
+        self.memory, self.receives, self.squeezed = memory or rime_memory.Memory(folder), False, False
         self.events = os.open(folder + "/cgroup.events", os.O_RDONLY)
         self.poll = select.poll()
         self.poll.register(windows.link, select.POLLIN)
@@ -228,6 +232,12 @@ class Rest:
         if self.awake:
             self.awake.hold(not self.frozen and not self.used)
 
+    def rest(self):
+        """Tells the memory's keeper when Android falls asleep and when it wakes."""
+        if self.frozen != self.squeezed:
+            self.squeezed = self.frozen
+            (self.memory.paused if self.frozen else self.memory.awake)(self.poll)
+
     def listen(self, on):
         for source in (self.push.packets, self.push.timer) if self.push else ():
             if on:
@@ -241,11 +251,14 @@ class Rest:
     def turn(self):
         """One wait and what follows from it. False once Android is off."""
         next_look = min(self.late, math.inf if self.used or self.frozen else self.due)
-        left = None if next_look == math.inf else int(max(0, next_look - time.monotonic()) * 1000) + 1
+        wait = min(next_look - time.monotonic(), self.memory.wait(self.opened or self.receives))
+        left = None if wait == math.inf else int(max(0, wait) * 1000) + 1
         arrived = None
         for source, _ in self.poll.poll(left):
             if source == self.windows.link.fileno():
                 self.windows.take()
+            elif source == self.memory.short:
+                self.memory.ran_short = True
             elif self.push and source in (self.push.packets.fileno(), self.push.timer):
                 arrived = AFTER_PUSH if source == self.push.packets.fileno() else arrived or AFTER_CLOSE
         now = self.look()
@@ -287,7 +300,11 @@ class Rest:
                     # When it is awake at the next look, somebody woke it, and that starts the time again.
                     self.frozen = free and waydroid("container", "freeze") is not None
                 self.due = time.monotonic() + (AFTER_CLOSE if self.frozen else BUSY_AGAIN)
+                self.receives = receives
                 self.listen(self.frozen and receives)
+        self.rest()
+        if self.frozen and not used and self.memory.turn(opened or self.receives, self.receives, self.poll):
+            return False
         self.stay()
         return True
 
@@ -302,7 +319,7 @@ def main():
     messages = sys.argv[2:]
     rest = Rest(folder, rime_windows.of_session(uid), Front(f"/run/user/{uid}/rime-mobile"),
                 pwd.getpwuid(uid).pw_dir + "/.local/share/waydroid/data/waydroid_tmp/base.apk",
-                messages, rime_push.Push() if messages else None, Awake())
+                messages, rime_push.Push() if messages else None, Awake(), rime_memory.Memory(folder, rime_memory.pressure()))
     while rest.turn():
         pass
 

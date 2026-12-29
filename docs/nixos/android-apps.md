@@ -31,6 +31,19 @@ and does not ask what an app does in the background.
 Rime's shell says which app is in front, in `$XDG_RUNTIME_DIR/rime-mobile/front`. With a shell that does not write that
 file, an open Android window keeps Android awake.
 
+## Memory while it is paused
+
+Android takes about 2 GB, and a frozen program keeps all of its memory. So `rime_memory.py` gives it up in three steps:
+
+- After a minute, three quarters of Android's own memory go into the phone's compressed swap, coldest first. That is done in
+  small parts, and a tap comes through in between. What the app then needs comes back page by page.
+- When programs have to wait for memory and less than 1000 MB is to be had, the rest follows. If that leaves less than 750 MB,
+  Android is stopped. An app of Rime's that is open never goes before it.
+- Paused for an hour with no app open, Android is stopped, unless an app that receives messages is installed. The next app
+  then starts it again.
+
+An Android that is in use, or works in the background, is left alone.
+
 ## Messages while it is paused
 
 `rime.android.messages` names the apps whose messages and calls have to arrive anyway; WhatsApp is in it. With one of them

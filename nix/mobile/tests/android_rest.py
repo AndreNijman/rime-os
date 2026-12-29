@@ -9,6 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, sys.argv[1])
 import rime_android_rest as rest
+import rime_memory
 import rime_mend
 
 rest.AFTER_CLOSE, rest.AFTER_LEAVE, rest.AFTER_WAKE, rest.AFTER_START, rest.BUSY_AGAIN = 0.2, 0.6, 1.0, 1.0, 0.3
@@ -115,7 +116,7 @@ def becomes(frozen, seconds):
         time.sleep(0.02)
 
 
-def run(says, messages=(), push=None, awake=None):
+def run(says, messages=(), push=None, awake=None, memory=None):
     """Starts it as Android's start does, with a shell that says what is in front, or with one that doesn't."""
     services.clear()
     kernel(frozen=0, populated=1)
@@ -124,7 +125,7 @@ def run(says, messages=(), push=None, awake=None):
         shell("")
     windows = Windows()
     service = rest.Rest(str(work), windows, rest.Front(str(front.parent)), str(work / "base.apk"),
-                        messages, push, awake)
+                        messages, push, awake, memory)
     problem = []
     threading.excepthook = lambda failure: problem.append(failure.exc_value)
 
@@ -355,6 +356,143 @@ shell("")
 becomes(1, 5)               # it stays without a screen, and is not kept awake for that
 off()
 rest.AFTER_CLOSE = 0.2
+
+# A paused Android's memory: the kernel's files are stand-ins, and "asked" is what was written to them.
+asked, stopped, told_of = [], [], []
+really_stop, rime_mend.stop = rime_mend.stop, lambda: (stopped.append(1), kernel(populated=0))
+rime_mend.tell, really_tell = told_of.append, rime_mend.tell
+rime_memory.SQUEEZE_AFTER, rime_memory.LET_GO_AFTER = 0.4, 1.2
+M = 1 << 20
+
+
+def writes(path, mode="r"):
+    if mode == "r":
+        return open(path)
+    name = Path(path).name
+    assert name in ("memory.reclaim", "cgroup.kill"), path
+
+    class File:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def write(self, text):
+            asked.append(text if name == "memory.reclaim" else "kill")
+            if name == "memory.reclaim":
+                size, how = text.split(" ")
+                assert how == "swappiness=max", "Android's cached files would go as well"
+                holds(own[0] - int(size), own[1] + int(size))
+            on_write()
+    return File()
+
+
+def holds(anon, swapped):
+    own[:] = anon, swapped
+    (work / "memory.stat").write_text(f"anon {anon}\nfile {900 * M}\n")
+    (work / "memory.swap.current").write_text(f"{swapped}\n")
+
+
+def phone_has(megabytes):
+    (work / "meminfo").write_text(f"MemTotal: 7654321 kB\nMemFree: 1 kB\nMemAvailable: {megabytes * 1024} kB\n")
+
+
+class Kernel(rime_memory.Memory):
+    """A pressure notice that polls like a socket: the test's word for the kernel's."""
+    def __init__(self):
+        self.near, self.far = socket.socketpair()
+        self.near.setblocking(False)
+        super().__init__(str(work), self.near.fileno(), str(work / "meminfo"))
+
+    def paused(self, poll):
+        super().paused(poll)
+        poll.modify(self.short, rest.select.POLLIN)
+
+    def turn(self, *more):
+        try:
+            self.near.recv(100)
+        except BlockingIOError:
+            pass
+        return super().turn(*more)
+
+
+own, on_write = [0, 0], lambda: None
+rime_memory.open = writes
+phone_has(4000)
+holds(800 * M, 0)
+memory = Kernel()
+windows, off = run(says=True, memory=memory)
+windows.now(APP)
+shell(APP)
+time.sleep(0.2)
+memory.far.send(b"!")           # short of memory with an app in front: not this one's to give
+time.sleep(0.2)
+shell("")
+becomes(1, 1)
+time.sleep(0.2)
+assert not asked, "squeezed at once: going back soon after would be slower"
+time.sleep(0.8)
+assert own == [200 * M, 600 * M] and len(asked) == 10 and not stopped, (own, asked, stopped)
+time.sleep(1)
+assert not stopped, "an app was open, and Android went away under it"
+shell(APP)
+becomes(0, 0.3)
+holds(500 * M, 300 * M)         # what it used came back
+asked.clear()
+shell("")
+becomes(1, 1)
+time.sleep(1)
+assert own == [200 * M, 600 * M], own
+memory.far.send(b"!")
+time.sleep(0.3)
+assert own == [200 * M, 600 * M] and not stopped, "programs waited, but there is memory to be had"
+phone_has(900)
+memory.far.send(b"!")
+time.sleep(0.3)
+assert own == [0, 800 * M] and not stopped, (own, stopped)
+phone_has(300)
+asked.clear()
+memory.far.send(b"!")
+time.sleep(0.5)
+assert asked == ["kill"] and stopped == [1] and not told_of, (asked, stopped, told_of)
+off()
+
+# A tap comes through in the middle of it, and nobody using Android at all ends it.
+phone_has(4000)
+holds(800 * M, 0)
+asked.clear()
+stopped.clear()
+windows, off = run(says=True, memory=Kernel())
+windows.now(APP)
+becomes(1, 2)
+on_write = lambda: shell(APP) if len(asked) == 2 else None
+becomes(0, 1)
+assert len(asked) == 2, "the tap waited for the squeezing"
+on_write = lambda: None
+shell("")
+windows.now()
+becomes(1, 2)
+time.sleep(1.6)
+assert stopped == [1] and "kill" not in asked, (stopped, asked)
+off()
+
+# With an app that receives messages it stays, except when the phone needs its memory. That is said.
+stopped.clear()
+installed.append(CHAT)
+memory = Kernel()
+windows, off = run(says=True, messages=[CHAT], push=Push(), memory=memory)
+becomes(1, 2)
+time.sleep(1.6)
+assert not stopped, "messages stopped arriving"
+phone_has(300)
+memory.far.send(b"!")
+time.sleep(0.5)
+assert stopped == [1] and len(told_of) == 1 and "Messages" in told_of[0], (stopped, told_of)
+installed.remove(CHAT)
+off()
+rime_mend.tell, rime_mend.stop = really_tell, really_stop
+print("a paused Android's memory is squeezed, and it goes before anything that is open")
 
 # The order in which the kernel says they started. Another container's, or the phone's own, don't count.
 proc = work / "proc"
