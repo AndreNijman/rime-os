@@ -23,6 +23,7 @@ pkgs.makeInitrdNG {
     { source = lib.getExe' hostPkgs.e2fsprogs "dumpe2fs"; target = "/bin/dumpe2fs"; }
     { source = lib.getExe' hostPkgs.e2fsprogs "e2fsck"; target = "/bin/e2fsck"; }
     { source = lib.getExe' hostPkgs.e2fsprogs "resize2fs"; target = "/bin/resize2fs"; }
+    { source = lib.getExe (import ../reboot-to { inherit pkgs; }); target = "/bin/reboot-to"; }
   ]
   ++ map (name: { source = "${hostPkgs.busybox}/bin/${name}"; target = "/bin/${name}"; }) applets;
 }

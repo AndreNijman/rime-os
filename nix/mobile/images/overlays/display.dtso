@@ -1,0 +1,12 @@
+// The Pixel 7a's panel and its display controller, for the second pair of boot images only (default.nix, bootDisplay).
+// Without it the screen stays on the framebuffer that the bootloader leaves running. Paths, not labels.
+/dts-v1/;
+/plugin/;
+
+&{/soc@0/dsi@1c2c0000} {
+	status = "okay";
+};
+
+&{/soc@0/display-controller@1c240000} {
+	status = "okay";
+};

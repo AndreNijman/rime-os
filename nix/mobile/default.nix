@@ -13,6 +13,7 @@
     ./android
     ./apps.nix
     ./bluetooth
+    ./display
     ./graphics
     ./login.nix
     ./look.nix

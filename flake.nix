@@ -54,11 +54,17 @@
         inherit (pkgs.rime) rime-mobile-provision;
         inherit (import ./nix/release { inherit pkgs self; }) rime-nix-release rime-release-plan rime-release-toplevels rime-release-catalogue rime-release-standin rime-bridge-payload-closure;
         # The Pixel 7a's boot and root image checker, and its early-boot ramdisk (nix/mobile/images, docs/mobile/images.md).
-        inherit (import ./nix/mobile/images { inherit pkgs; hostPkgs = import nixpkgs { system = "aarch64-linux"; }; }) rime-mobile-image-check rime-mobile-stage1;
+        inherit (import ./nix/mobile/images { inherit pkgs; hostPkgs = import nixpkgs { system = "aarch64-linux"; }; }) rime-mobile-image-check rime-mobile-stage1 rime-mobile-set-owner rime-mobile-update;
       };
 
       packages.${mobileSystem} = {
         inherit (armPkgs.rime) rimed rime-libexec rime-hostlayer rime-branding;
+        # What the flasher writes to a Pixel 7a (docs/mobile/images.md).
+        rime-mobile-images-lynx = (import ./nix/mobile/images { pkgs = armPkgs; hostPkgs = armPkgs; }).forSystem {
+          nixosSystem = self.nixosConfigurations.rime-mobile;
+          kernel = import ./nix/mobile/kernel { pkgs = armPkgs; };
+          sourceRevision = self.rev or null;
+        };
       };
 
       nixosModules = {
