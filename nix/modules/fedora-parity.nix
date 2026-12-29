@@ -46,6 +46,11 @@ in
         memoryPercent = lib.mkDefault 100;
         memoryMax = lib.mkDefault (8 * 1024 * 1024 * 1024);
       };
+      # zram already compresses; the kernel's zswap in front of it does so a second time (docs/swap.md).
+      systemd.tmpfiles.rules = lib.mkIf config.zramSwap.enable (
+        lib.filter (line: line != "" && !lib.hasPrefix "#" line)
+          (lib.splitString "\n" (builtins.readFile ../../files/system/tmpfiles.d/rime-zswap.conf))
+      );
 
       # Fedora mounts /tmp as tmpfs (systemd's tmp.mount; katana: `tmpfs /tmp`), so it is empty after every
       # boot. NixOS keeps /tmp on the root filesystem and never clears it. Nix builds go to /var/tmp instead of

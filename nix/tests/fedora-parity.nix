@@ -47,6 +47,8 @@ pkgs.testers.runNixOSTest {
         ram = int(machine.succeed("awk '/MemTotal/ {print $2 * 1024}' /proc/meminfo").strip())
         disk = int(machine.succeed("zramctl --bytes --output DISKSIZE --noheadings /dev/zram0").strip())
         assert abs(disk - min(ram, 8 * 1024**3)) < 64 * 1024**2, f"zram {disk} != min(ram {ram}, 8G)"
+        # Swapped pages are compressed once: by zram, not by zswap first (docs/swap.md).
+        machine.succeed("grep -x N /sys/module/zswap/parameters/enabled")
 
     with subtest("/tmp is a tmpfs; nix builds go to /var/tmp"):
         machine.succeed("findmnt -no FSTYPE /tmp | grep -x tmpfs")
