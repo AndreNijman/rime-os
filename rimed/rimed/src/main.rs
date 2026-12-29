@@ -28,6 +28,7 @@ mod updates;
 mod bus_tests;
 
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -285,6 +286,9 @@ pub async fn ac_tick(
         let mut st = ctx.state.lock().await;
         let changed = st.on_ac != now;
         st.on_ac = now;
+        if changed {
+            ctx.unplug_settling.store(!now, Ordering::Relaxed);
+        }
         (changed, st.auto_switch)
     };
     if changed {
@@ -309,7 +313,13 @@ pub async fn ac_tick(
     }
     if !now {
         match settle.off_since {
-            Some(since) if at.saturating_duration_since(since) >= settle.delay => settle.off_since = None,
+            Some(since) if at.saturating_duration_since(since) >= settle.delay => {
+                settle.off_since = None;
+                // The end of a game in the meantime has already put the machine on its battery tier.
+                if !ctx.unplug_settling.swap(false, Ordering::Relaxed) {
+                    return;
+                }
+            }
             _ => return,
         }
     } else if !changed {

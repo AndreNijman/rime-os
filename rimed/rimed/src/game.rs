@@ -29,6 +29,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use anyhow::{bail, Result};
@@ -542,9 +543,10 @@ impl Ctx {
         });
 
         // ── prior state (0 -> 1 only) ────────────────────────────────────────
-        let (mut prior_tier, prior_on_ac, prior_auto_switch) = {
+        let (mut prior_tier, prior_on_ac, prior_auto_switch, settling) = {
             let mut st = self.state.lock().await;
-            let prior = (st.tier, st.on_ac, st.auto_switch);
+            let settling = self.unplug_settling.load(Ordering::Relaxed);
+            let prior = (st.tier, st.on_ac, st.auto_switch, settling);
             // A tier change from the AC loop mid-session would desynchronise the
             // recorded prior tier; hold auto-switch off until exit.
             st.auto_switch = false;
@@ -558,9 +560,14 @@ impl Ctx {
         let held = self.ppd.lock().await.effective();
         // A game started within the settle time of an unplug (`AcSettle`) finds
         // the machine still on the AC tier. The tier to return to is the one
-        // auto-switch was about to apply.
-        if prior_auto_switch && held.is_none() {
-            prior_tier = self.auto_target().await;
+        // auto-switch was about to apply; with holds, it is where they return.
+        // Only then: at any other time the tier in force is the right one, and
+        // may be a pick made during the last game, which is recorded nowhere.
+        if prior_auto_switch && settling {
+            let target = self.auto_target().await;
+            if !self.ppd_absorb(target).await {
+                prior_tier = target;
+            }
         }
         let live = crate::ppd::live_in_game(cfg.tier, held);
         if let Err(e) = self.apply_tier(live).await {
@@ -1054,6 +1061,11 @@ impl Ctx {
         let on_ac = {
             let mut st = self.state.lock().await;
             st.auto_switch = session.prior_auto_switch;
+            if session.prior_auto_switch {
+                // The tier below is the one for the power source in use, so an
+                // unplug that is still settling has nothing left to do.
+                self.unplug_settling.store(false, Ordering::Relaxed);
+            }
             st.on_ac
         };
         let mut tier = session.prior_tier;

@@ -91,6 +91,10 @@ pub struct Ctx {
     pub ui_boost: Mutex<BoostCell>,
     /// Who may call the unprivileged per-session methods (`session.rs`).
     pub callers: CallerPolicy,
+    /// AC went off and the battery tier is not applied yet (`main.rs`
+    /// `AcSettle`), so the tier in force is still the AC one. Read and written
+    /// with `state` locked: it belongs to `state.on_ac`.
+    pub unplug_settling: std::sync::atomic::AtomicBool,
     /// The tier the user picked per power source (`choice.rs`), which
     /// auto-switch follows before the profile's defaults.
     pub choice: Mutex<Choice>,
@@ -139,6 +143,7 @@ impl Ctx {
             state: Mutex::new(initial),
             held: Mutex::new(None),
             ppd: Mutex::new(Holds::default()),
+            unplug_settling: std::sync::atomic::AtomicBool::new(false),
             choice: Mutex::new(crate::choice::read(&choice_file)),
             choice_file,
             mode_file,

@@ -623,6 +623,44 @@ async fn a_game_ends_on_the_tier_of_the_power_source_the_machine_is_on_then() {
     set_prop(&c, ppd::NAME, ppd::PATH, ppd::NAME, "ActiveProfile", Value::from("balanced")).await.unwrap();
     game(false).await;
     assert_eq!(active(&c).await, "balanced", "the user's pick stands");
+    // Nothing recorded that pick, and a second game must not lose it either.
+    game(true).await;
+    game(false).await;
+    assert_eq!(active(&c).await, "balanced", "and stands through the next game");
+
+    // The same with the unplug still settling when the game ends: its end was the switch to battery, so the settle
+    // time running out changes nothing.
+    plug!(true);
+    set_ac(&r.sys, false);
+    crate::ac_tick(&r.ctx, &r.rimed, &mut degraded, &mut settle, at).await;
+    game(true).await;
+    set_prop(&c, ppd::NAME, ppd::PATH, ppd::NAME, "ActiveProfile", Value::from("balanced")).await.unwrap();
+    game(false).await;
+    at += secs(12);
+    crate::ac_tick(&r.ctx, &r.rimed, &mut degraded, &mut settle, at).await;
+    assert_eq!(active(&c).await, "balanced", "the pick outlives the settle time");
+
+    // An app's hold on AC, an unplug, and a game started while that settles: where the hold returns is battery.
+    plug!(true);
+    assert_eq!(active(&c).await, "balanced");
+    for hold_ends_first in [false, true] {
+        let held = hold(&c, "performance", "org.example.Build").await.unwrap();
+        let release = || c.call_method(Some(ppd::NAME), ppd::PATH, Some(ppd::NAME), "ReleaseProfile", &(held));
+        set_ac(&r.sys, false);
+        crate::ac_tick(&r.ctx, &r.rimed, &mut degraded, &mut settle, at).await;
+        game(true).await;
+        at += secs(12);
+        crate::ac_tick(&r.ctx, &r.rimed, &mut degraded, &mut settle, at).await;
+        if hold_ends_first {
+            release().await.unwrap();
+            game(false).await;
+        } else {
+            game(false).await;
+            release().await.unwrap();
+        }
+        assert_eq!(active(&c).await, "power-saver", "hold ends first: {hold_ends_first}");
+        plug!(true);
+    }
 }
 
 /// docs/nixos/desktops.md §7 / §12.5a: a power-saver hold beats game mode's performance as it beats every other
