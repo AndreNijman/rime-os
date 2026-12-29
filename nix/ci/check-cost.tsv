@@ -22,6 +22,7 @@ desktops-look-cosmic	938	763	cosmic
 desktops-look-gnome	935	693	gnome
 security	800	113	base
 desktops-screen-reader-gnome	796	607	gnome
+desktops-screen-reader-kde	750	560	kde
 update-client	663	671	base
 anticheat-update	571	591	base
 polish	568	302	desktop
