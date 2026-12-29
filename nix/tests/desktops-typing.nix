@@ -389,9 +389,10 @@ let
             # own failed command, and what is typed next is a line of its own.
             machine.send_chars("\n")
             machine.sleep(2)
-            # At a person's pace, 60 ms a key, not the driver's 10 ms: at 10 ms cosmic-term has now and then written
-            # "typed-in-terminaL". Read as a defect of cosmic-term under fast typing (not proven): running behind, it
-            # applies the Shift of the ">" two keys later to the "l" still waiting. The fields above keep 10 ms.
+            # At a person's pace, 60 ms a key, not the driver's 10 ms: a defect of cosmic-term under fast typing, not a
+            # slow VM. At 10 ms COSMIC 1.12's wrote "typed-in-terminaL" or "typed-in-terminAL" in 3 of 60 lines. The
+            # reading that fits (not proven in its source): running behind, it applies the Shift of the ">" two keys
+            # later to letters still waiting. The fields above keep 10 ms.
             machine.send_chars("echo typed-in-terminal > /tmp/typed-term\n", delay=datetime.timedelta(milliseconds=60))
             machine.sleep(5)
             machine.screenshot(f"{ID}-terminal")
