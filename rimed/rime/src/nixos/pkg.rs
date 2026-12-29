@@ -26,8 +26,9 @@ use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// The catalogue the system was built with.
 pub const CATALOGUE: &str = "/etc/rime/catalogue.json";
@@ -581,6 +582,49 @@ fn plan_install(cat: &Catalogue, names: &[String], source: Option<&str>) -> (Vec
     (plan, refused)
 }
 
+/// An Android app in a file, by its name: a package, or one of the bundles its parts are handed around in.
+pub fn is_android_file(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .is_some_and(|e| ["apk", "apks", "apkm", "xapk"].iter().any(|k| e.eq_ignore_ascii_case(k)))
+}
+
+/// Open an app file in Rime Apps, which shows what it is and who signed it. The install itself is a tap there, never
+/// a command's.
+fn android_file(names: &[String]) -> i32 {
+    let [name] = names else {
+        return fail("an Android app file is installed on its own: rime install app.apk");
+    };
+    // The screens belong to whoever is at the phone, and root has none.
+    if unsafe { libc::geteuid() } == 0 {
+        return fail(format!("run it without sudo: rime install {name}"));
+    }
+    let apps = sys("rime-apps");
+    if !Path::new(&apps).exists() {
+        return fail(format!("{name} is an Android app, and only Rime on a phone installs those"));
+    }
+    let path = match fs::canonicalize(name) {
+        Ok(p) => p,
+        Err(e) => return fail(format!("{name}: {e}")),
+    };
+    // A process group of its own: the app stays open when the terminal goes.
+    let opened = Command::new(&apps)
+        .arg("file")
+        .arg(&path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn();
+    match opened {
+        Ok(_) => {
+            say(format!("{} is open in Apps. Install it from there.", path.file_name().unwrap_or_default().to_string_lossy()));
+            0
+        }
+        Err(e) => fail(format!("cannot open Apps: {e}")),
+    }
+}
+
 fn install(cat: &Catalogue, args: &[String]) -> i32 {
     let a = parse_install(args);
     for n in &a.notes {
@@ -597,6 +641,9 @@ fn install(cat: &Catalogue, args: &[String]) -> i32 {
     }
     if a.source.as_deref() == Some("capsule") {
         return capsule(&a.names, a.env.as_deref());
+    }
+    if a.names.iter().any(|n| is_android_file(n)) {
+        return android_file(&a.names);
     }
     let (plan, refused) = plan_install(cat, &a.names, a.source.as_deref());
     if !refused.is_empty() {
@@ -1356,6 +1403,16 @@ mod tests {
             }"#,
         )
         .expect("fixture parses")
+    }
+
+    #[test]
+    fn app_files_are_known_by_name() {
+        for n in ["a.apk", "/home/x/Some App.APK", "./b.apks", "c.apkm", "d.xapk"] {
+            assert!(is_android_file(n), "{n}");
+        }
+        for n in ["gimp", "org.gimp.GIMP", "a.rpm", "apk", ".apk", "a.apk.zip"] {
+            assert!(!is_android_file(n), "{n}");
+        }
     }
 
     #[test]

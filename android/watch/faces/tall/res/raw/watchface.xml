@@ -1,0 +1,109 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Drawn by the watch, not by an app: nothing of Rime's runs. Nothing here moves or shows seconds, so awake it is redrawn
+  when the minute, the steps or the battery change, and always-on once a minute. Unlit is black, which costs an OLED
+  screen nothing.
+-->
+<WatchFace width="480" height="480" clipShape="CIRCLE">
+    <Metadata key="CLOCK_TYPE" value="DIGITAL" />
+    <Metadata key="PREVIEW_TIME" value="10:42:00" />
+    <UserConfigurations>
+        <ColorConfiguration id="accent" displayName="accent" defaultValue="0">
+            <ColorOption id="0" displayName="peach" colors="#ffffb48f" />
+            <ColorOption id="1" displayName="blue" colors="#ff91c2dc" />
+            <ColorOption id="2" displayName="lime" colors="#ffd9f99d" />
+            <ColorOption id="3" displayName="white" colors="#ffffffff" />
+        </ColorConfiguration>
+        <BooleanConfiguration id="steps" displayName="steps" defaultValue="TRUE" />
+    </UserConfigurations>
+    <Scene backgroundColor="#ff000000">
+        <!-- Awake -->
+        <PartText x="120" y="82" width="240" height="40">
+            <Variant mode="AMBIENT" target="alpha" value="0" />
+            <Launch target="CALENDAR" />
+            <Text align="CENTER" maxLines="1">
+                <Font family="small" size="30" color="#ffa3a3a3"><Template>%s <Parameter expression="[DAY_OF_WEEK_S]" /></Template></Font>
+                <Font family="small" size="30" color="#ffffffff"><Template>%s<Parameter expression="[DAY]" /></Template></Font>
+            </Text>
+        </PartText>
+        <BooleanConfiguration id="steps">
+            <BooleanOption id="TRUE">
+                <!-- One block for each 2,000 steps. The first 400 of a block are not drawn: they look like a slip. -->
+                <PartDraw x="132" y="368" width="216" height="18">
+                    <Variant mode="AMBIENT" target="alpha" value="0" />
+                    <RoundRectangle x="0" y="0" width="40" height="18" cornerRadiusX="7" cornerRadiusY="7"><Fill color="#ff343434" /></RoundRectangle>
+                    <RoundRectangle x="44" y="0" width="40" height="18" cornerRadiusX="7" cornerRadiusY="7"><Fill color="#ff343434" /></RoundRectangle>
+                    <RoundRectangle x="88" y="0" width="40" height="18" cornerRadiusX="7" cornerRadiusY="7"><Fill color="#ff343434" /></RoundRectangle>
+                    <RoundRectangle x="132" y="0" width="40" height="18" cornerRadiusX="7" cornerRadiusY="7"><Fill color="#ff343434" /></RoundRectangle>
+                    <RoundRectangle x="176" y="0" width="40" height="18" cornerRadiusX="7" cornerRadiusY="7"><Fill color="#ff343434" /></RoundRectangle>
+                    <RoundRectangle x="0" y="0" width="0" height="18" cornerRadiusX="7" cornerRadiusY="7">
+                        <Fill color="[CONFIGURATION.accent.0]" />
+                        <Transform target="width" value="[STEP_COUNT] &lt; 400 ? 0 : clamp([STEP_COUNT] / 2000 - 0, 0, 1) * 40" />
+                    </RoundRectangle>
+                    <RoundRectangle x="44" y="0" width="0" height="18" cornerRadiusX="7" cornerRadiusY="7">
+                        <Fill color="[CONFIGURATION.accent.0]" />
+                        <Transform target="width" value="[STEP_COUNT] &lt; 2400 ? 0 : clamp([STEP_COUNT] / 2000 - 1, 0, 1) * 40" />
+                    </RoundRectangle>
+                    <RoundRectangle x="88" y="0" width="0" height="18" cornerRadiusX="7" cornerRadiusY="7">
+                        <Fill color="[CONFIGURATION.accent.0]" />
+                        <Transform target="width" value="[STEP_COUNT] &lt; 4400 ? 0 : clamp([STEP_COUNT] / 2000 - 2, 0, 1) * 40" />
+                    </RoundRectangle>
+                    <RoundRectangle x="132" y="0" width="0" height="18" cornerRadiusX="7" cornerRadiusY="7">
+                        <Fill color="[CONFIGURATION.accent.0]" />
+                        <Transform target="width" value="[STEP_COUNT] &lt; 6400 ? 0 : clamp([STEP_COUNT] / 2000 - 3, 0, 1) * 40" />
+                    </RoundRectangle>
+                    <RoundRectangle x="176" y="0" width="0" height="18" cornerRadiusX="7" cornerRadiusY="7">
+                        <Fill color="[CONFIGURATION.accent.0]" />
+                        <Transform target="width" value="[STEP_COUNT] &lt; 8400 ? 0 : clamp([STEP_COUNT] / 2000 - 4, 0, 1) * 40" />
+                    </RoundRectangle>
+                </PartDraw>
+            </BooleanOption>
+        </BooleanConfiguration>
+        <Condition>
+            <Expressions>
+                <Expression name="low">[BATTERY_PERCENT] &lt;= 20</Expression>
+            </Expressions>
+            <!-- A low battery takes the place of the number of steps. -->
+            <Compare expression="low">
+                <PartText x="120" y="398" width="240" height="34">
+                    <Variant mode="AMBIENT" target="alpha" value="0" />
+                    <Launch target="BATTERY_STATUS" />
+                    <Text align="CENTER" maxLines="1">
+                        <Font family="small" size="24" color="#ffffffff"><Template>Battery %d%%<Parameter expression="[BATTERY_PERCENT]" /></Template></Font>
+                    </Text>
+                </PartText>
+            </Compare>
+            <Default>
+                <Group name="count" x="120" y="398" width="240" height="34">
+                    <BooleanConfiguration id="steps">
+                        <BooleanOption id="TRUE">
+                            <PartText x="0" y="0" width="240" height="34">
+                                <Variant mode="AMBIENT" target="alpha" value="0" />
+                                <Text align="CENTER" maxLines="1">
+                                    <Font family="small" size="24" color="#ffa3a3a3"><Template>%s steps<Parameter expression="numberFormat(&quot;#,###&quot;, [STEP_COUNT])" /></Template></Font>
+                                </Text>
+                            </PartText>
+                        </BooleanOption>
+                    </BooleanConfiguration>
+                </Group>
+            </Default>
+        </Condition>
+        <DigitalClock x="20" y="144" width="440" height="192">
+            <TimeText format="hh:mm" hourFormat="SYNC_TO_DEVICE" align="CENTER" x="0" y="0" width="440" height="192" alpha="255">
+                <Variant mode="AMBIENT" target="alpha" value="0" />
+                <Font family="tall" size="192" color="#ffffffff" />
+            </TimeText>
+            <!-- Always-on: the same numerals in the same place, with a quarter of the stroke -->
+            <TimeText format="hh:mm" hourFormat="SYNC_TO_DEVICE" align="CENTER" x="0" y="0" width="440" height="192" alpha="0">
+                <Variant mode="AMBIENT" target="alpha" value="255" />
+                <Font family="tall_thin" size="192" color="#ffffffff" />
+            </TimeText>
+        </DigitalClock>
+        <PartText x="120" y="82" width="240" height="40" alpha="0">
+            <Variant mode="AMBIENT" target="alpha" value="255" />
+            <Text align="CENTER" maxLines="1">
+                <Font family="small" size="30" color="#ff8c8c8c"><Template>%s %s<Parameter expression="[DAY_OF_WEEK_S]" /><Parameter expression="[DAY]" /></Template></Font>
+            </Text>
+        </PartText>
+    </Scene>
+</WatchFace>

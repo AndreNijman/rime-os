@@ -20,7 +20,7 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-from rime_provision import avb, backup, device, firmware, flasher, images, rescue, tpu
+from rime_provision import avb, backup, camera, device, firmware, flasher, images, modem, rescue, tpu
 from rime_provision.__main__ import main
 from rime_provision.common import Refused
 
@@ -817,13 +817,18 @@ class Firmware(Case):
         self.vendor = self.tmp / "vendor"
         self.system = self.tmp / "system"
         self.runtime = self.tmp / "runtime"
+        self.camera = self.tmp / "camera-hal"
         for source in firmware.FIRMWARE:
             name = source.rsplit("/", 1)[-1]
             data = b"plain"
-            if name.endswith(".wmfw"):
+            if name.startswith("cs35l41"):
+                data = b"WMFW" + bytes(6) + b"\x04" + b"FIRMWARE_HALO_CSPL CAL_CHECKSUM"
+            elif name.endswith(".wmfw"):
                 data = b"WMFW" + bytes(6) + b"\x04" + b"FIRMWARE_CS40L26"
             elif name.startswith("cs40l26"):
                 data = b"WMDR data"
+            if name.endswith("spk-prot.bin"):
+                data = b"WMDR " + name.encode()
             elif name in ("amss20.bin", "m3.bin", "bdwlan.elf"):
                 data = b"\x7fELF QC_IMAGE_VERSION_STRING=WLAN.HSP.1.1" + bytes(9000)
             self.put(source, data)
@@ -848,15 +853,42 @@ class Firmware(Case):
         self.put("system/etc/vintf/b.xml", b"system manifest", self.system)
         for path in (tpu.LINKER, *(f"lib64/bionic/{name}" for name in tpu.BIONIC)):
             self.put(path, path.encode(), self.runtime)
-        self.accept()
 
-    def accept(self):
-        """Makes the vendor image's own three files the accepted ones."""
-        files = (tpu.KERNEL_FIRMWARE, tpu.UTIL, tpu.COMPILER)
-        hashes = tuple(hashlib.sha256((self.vendor / f).read_bytes()).hexdigest() for f in files)
-        patcher = mock.patch.object(tpu, "ACCEPTED", {hashes})
+        self.put(modem.BOOT, elf("libmodem.so", "libc.so"))
+        self.put(modem.FILES, elf("libboth.so"))
+        self.put("lib64/libmodem.so", elf("libdeep.so"))
+        self.put("firmware/carrierconfig/cfg.db", b"networks")
+        self.put("firmware/carrierconfig/one/a.bin", b"a network")
+        for path in modem.PROGRAMS:
+            self.put(path, elf("libdeep.so"), self.system)
+        self.put("system/build.prop", b"ro.build=system\n", self.system)
+        self.accept()
+        self.put(camera.SOFTWARE, b"camera software", self.camera)
+        self.extractor("")
+
+    def extractor(self, instead):
+        """A stand-in for the camera extractor. `instead` runs before it writes anything."""
+        script = self.tmp / "extractor"
+        script.write_text(
+            "import sys\nfrom pathlib import Path\n"
+            "a = sys.argv[1:]\nvalue = lambda name: a[a.index(name) + 1]\n"
+            "out, sensor = Path(value('-d')), value('--sensor')\n"
+            f"{instead}\n"
+            "data = Path(value('--hal')).read_bytes()\n"
+            "(out / f'{sensor}.bin').write_bytes(b'OSCS' + sensor.encode() + data)\n"
+            "'--no-phy' in a or Path(value('--phy-output')).write_bytes(b'ODPH' + data)\n"
+        )
+        patcher = mock.patch.dict(os.environ, {camera.EXTRACTOR: str(script)})
         patcher.start()
         self.addCleanup(patcher.stop)
+
+    def accept(self):
+        """Makes the vendor image's own files the accepted ones."""
+        for part, files in ((tpu, (tpu.KERNEL_FIRMWARE, tpu.UTIL, tpu.COMPILER)), (modem, (modem.BOOT, modem.FILES))):
+            hashes = tuple(hashlib.sha256((self.vendor / f).read_bytes()).hexdigest() for f in files)
+            patcher = mock.patch.object(part, "ACCEPTED", {hashes})
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def put(self, path, data, root=None):
         file = (root or self.vendor) / path
@@ -877,10 +909,11 @@ class Firmware(Case):
                 (self.tmp / "sparse").rename(image)
             return image
 
-        apex = self.system / tpu.RUNTIME_APEX
-        apex.parent.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(apex, "w") as archive:
-            archive.write(build(self.runtime), "apex_payload.img")
+        for apex, tree in ((self.system / tpu.RUNTIME_APEX, self.runtime), (self.vendor / camera.PACKAGE, self.camera)):
+            if tree.exists():
+                apex.parent.mkdir(parents=True, exist_ok=True)
+                with zipfile.ZipFile(apex, "w") as archive:
+                    archive.write(build(tree), "apex_payload.img")
         inner = io.BytesIO()
         with zipfile.ZipFile(inner, "w", zipfile.ZIP_DEFLATED) as archive:
             archive.writestr("android-info.txt", self.info)
@@ -917,7 +950,9 @@ class Firmware(Case):
                 self.assertEqual(files["kernel/aoc.bin"], b"plain")
                 self.assertEqual(files["sensors/registry/sub/b.reg"], b"b")
                 self.assertEqual({f for f in files if "tpu" in f}, self.tpu_files())
-                self.assertEqual(len(files), len(firmware.FIRMWARE) + 2 + 2 + len(self.tpu_files()))
+                self.assertEqual({f for f in files if f.startswith("modem/")}, self.modem_files())
+                self.assertEqual(len(files), len(firmware.FIRMWARE) + 2 + 2 + len(self.tpu_files()) + len(self.modem_files())
+                                 + len(camera.FILES))
                 subprocess.run(["sha256sum", "-c", "--quiet", "--strict", "SHA256SUMS"], cwd=out, check=True)
                 files.pop("stock.json")
                 files.pop("SHA256SUMS")
@@ -932,6 +967,32 @@ class Firmware(Case):
             "kernel/google/edgetpu-janeiro.fw", *(f"tpu/vendor/{f}" for f in vendor), *(f"tpu/{f}" for f in system),
             *(f"tpu/apex/com.android.runtime/{f}" for f in runtime),
         }
+
+    def modem_files(self):
+        vendor = (modem.BOOT, modem.FILES, "build.prop", "lib64/libmodem.so", "lib64/libboth.so",
+                  "firmware/carrierconfig/cfg.db", "firmware/carrierconfig/one/a.bin")
+        system = (*modem.PROGRAMS, "system/build.prop", "system/lib64/libdeep.so")
+        runtime = (tpu.LINKER, *(f"lib64/bionic/{name}" for name in tpu.BIONIC))
+        return {
+            *(f"modem/vendor/{f}" for f in vendor), *(f"modem/{f}" for f in system),
+            *(f"modem/apex/com.android.runtime/{f}" for f in runtime),
+        }
+
+    def test_modem_programs_can_run(self):
+        out = self.extract(self.factory()) / "modem"
+        for path in ("vendor/bin/cbd", "vendor/bin/rfsd", *modem.PROGRAMS, "apex/com.android.runtime/bin/linker64"):
+            self.assertTrue(os.access(out / path, os.X_OK), path)
+
+    def test_modem_files_rime_has_not_checked(self):
+        for path in (modem.BOOT, modem.FILES):
+            with self.subTest(path=path):
+                old = (self.vendor / path).read_bytes()
+                for change in (lambda: self.put(path, old + b"x"), (self.vendor / path).unlink):
+                    change()
+                    out = self.extract(self.factory())
+                    self.assertFalse((out / "modem").exists())
+                    self.assertTrue((out / "tpu").exists())
+                self.put(path, old)
 
     def test_tpu_tree(self):
         out = self.extract(self.factory())
@@ -969,6 +1030,41 @@ class Firmware(Case):
     def test_tpu_runtime_package(self):
         (self.runtime / "lib64/bionic/libc.so").unlink()
         self.refused_extract("/apex/com.android.runtime/lib64/bionic/libc.so is not in", self.factory())
+
+    def test_camera_settings(self):
+        out = self.extract(self.factory()) / camera.DIRECTORY
+        self.assertEqual({p.name: p.read_bytes() for p in out.iterdir()}, {
+            "lynx-imx712.bin": b"OSCSlynx-imx712camera software", "lynx-imx787.bin": b"OSCSlynx-imx787camera software",
+            "lynx-dcphy.bin": b"ODPHcamera software",
+        })
+
+    def test_camera_software_that_cannot_be_read(self):
+        def left_out(why):
+            out = self.tmp / "out"
+            shutil.rmtree(out, ignore_errors=True)
+            _, said = quiet(firmware.extract, self.factory(), out)
+            self.assertIn(f"The cameras' settings are left out: {why}", said)
+            self.assertFalse((out / "kernel/rime").exists())
+            self.assertTrue((out / "kernel/aoc.bin").exists())
+
+        for instead, why in (
+            ("print('a line', file=sys.stderr)\nsys.exit('error: unknown timing')", "error: unknown timing."),
+            ("sys.exit(1)", "the extractor failed"),
+            ("(out / f'{sensor}.bin').write_bytes(b'')\nsys.exit()", "the extractor did not write a sound"),
+            ("if sensor == 'lynx-imx787':\n    sys.exit('second')", "second."),
+        ):
+            with self.subTest(why=why):
+                self.extractor(instead)
+                left_out(why)
+        with mock.patch.object(camera, "TIMEOUT", 0.2):
+            self.extractor("import time\ntime.sleep(5)")
+            left_out("the extractor did not finish")
+        self.extractor("")
+        (self.camera / camera.SOFTWARE).unlink()
+        left_out("/apex/com.google.pixel.camera.hal/lib64/liblyric_hwl.so is not in")
+        shutil.rmtree(self.camera)
+        (self.vendor / camera.PACKAGE).unlink()
+        left_out("/vendor/apex/com.google.pixel.camera.hal.apex is not in")
 
     def test_stock_record_feeds_the_flasher(self):
         out = self.extract(self.factory())
@@ -1021,6 +1117,15 @@ class Firmware(Case):
                 self.put("firmware/m3.bin", b"not elf")
                 self.refused_extract("m3.bin is not the kind", self.factory(kind))
                 self.put("firmware/m3.bin", b"\x7fELF")
+
+    def test_speaker_tunings(self):
+        # Each speaker is held to its own limits, so the files must not trade places or be the same one twice.
+        cirrus = self.extract(self.factory()) / "kernel/cirrus"
+        for which, name in ("top", b"cs35l41"), ("bottom", b"R-cs35l41"):
+            self.assertEqual((cirrus / f"cs35l41-dsp1-spk-prot-lynx-{which}.bin").read_bytes().split(b" ")[1],
+                             name + b"-dsp1-spk-prot.bin")
+        self.put("firmware/R-cs35l41-dsp1-spk-prot.bin", (self.vendor / "firmware/cs35l41-dsp1-spk-prot.bin").read_bytes())
+        self.refused_extract("the same tuning", self.factory())
 
     def test_links_out_of_the_image(self):
         secret = self.tmp / "secret"

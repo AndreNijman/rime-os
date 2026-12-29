@@ -7,7 +7,7 @@ use std::path::Path;
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 
-use crate::tier::{Action, MinFreq, Tier};
+use crate::tier::{Action, CpuFloor, MinFreq, Tier};
 use crate::topology::{CoreSource, CoreTopology};
 
 /// Where the profile classifies in the layered selection hierarchy.
@@ -67,6 +67,10 @@ pub struct UiBoostConfig {
     pub epp: String,
     #[serde(default = "ui_boost_tiers")]
     pub tiers: Vec<Tier>,
+    /// Also raise the lowest clock while boosted. For CPUs without EPP, such as
+    /// a phone's; needs `cpu_min_freq` in the tiers, which is what puts it back.
+    #[serde(default)]
+    pub cpu_floor: Option<CpuFloor>,
 }
 
 fn ui_boost_enabled() -> bool {
@@ -88,6 +92,7 @@ impl Default for UiBoostConfig {
             enabled: ui_boost_enabled(),
             epp: ui_boost_epp(),
             tiers: ui_boost_tiers(),
+            cpu_floor: None,
         }
     }
 }
@@ -541,6 +546,18 @@ impl Profile {
                     b.epp
                 );
             }
+            if let Some(f) = b.cpu_floor {
+                if f.big > 100 || f.little > 100 {
+                    bail!("profile '{}': ui_boost.cpu_floor is in percent, 0 to 100", p.id);
+                }
+                if floor_set == 0 {
+                    bail!(
+                        "profile '{}': ui_boost.cpu_floor needs cpu_min_freq in every tier, \
+                         or nothing would lower the clock again",
+                        p.id
+                    );
+                }
+            }
         }
         for tier in Tier::ALL {
             // A typo here is written straight into the CPU's power limits, so
@@ -626,12 +643,13 @@ impl Profile {
     /// The UI boost for `tier`, or `None` when this tier must not be boosted.
     ///
     /// Pure, like [`Profile::plan_tier`]. `None` when the boost is disabled,
-    /// when the tier is not listed, when the tier sets no EPP (there would be
-    /// nothing exact to put back), when its governor is `performance` (the
-    /// driver pins EPP there and refuses writes), and when the tier's EPP
-    /// already favours performance at least as much as the boost would.
+    /// when the tier is not listed, when its governor is `performance` (the
+    /// clock is up already, and the driver pins EPP there), and when there is
+    /// nothing to raise: no `cpu_floor`, and either no EPP in the tier (there
+    /// would be nothing exact to put back) or one that already favours
+    /// performance at least as much as the boost would.
     ///
-    /// `restore` is the tier's OWN EPP action, the same one [`Profile::plan_tier`]
+    /// `restore` is the tier's OWN actions, the same ones [`Profile::plan_tier`]
     /// emits, so ending a boost lands exactly where applying the tier lands.
     pub fn ui_boost_plan(&self, tier: Tier) -> Option<UiBoostPlan> {
         let cfg = self.ui_boost_config();
@@ -639,7 +657,6 @@ impl Profile {
             return None;
         }
         let s = self.tier(tier);
-        let tier_epp = s.epp.as_ref()?;
         if s
             .governor
             .as_deref()
@@ -647,14 +664,20 @@ impl Profile {
         {
             return None;
         }
-        let (have, want) = (epp_rank(tier_epp)?, epp_rank(&cfg.epp)?);
-        if have <= want {
-            return None;
+        let (mut boost, mut restore) = (Vec::new(), Vec::new());
+        if let Some(tier_epp) = &s.epp {
+            if let (Some(have), Some(want)) = (epp_rank(tier_epp), epp_rank(&cfg.epp)) {
+                if have > want {
+                    boost.push(Action::Epp(cfg.epp.clone()));
+                    restore.push(Action::Epp(tier_epp.clone()));
+                }
+            }
         }
-        Some(UiBoostPlan {
-            boost: vec![Action::Epp(cfg.epp.clone())],
-            restore: vec![Action::Epp(tier_epp.clone())],
-        })
+        if let (Some(floor), Some(own)) = (cfg.cpu_floor, s.cpu_min_freq) {
+            boost.push(Action::CpuFloor(floor));
+            restore.push(Action::CpuMinFreq(own));
+        }
+        (!boost.is_empty()).then_some(UiBoostPlan { boost, restore })
     }
 
     /// The profile's fan policy, or the shipped defaults when it declares none.
@@ -694,11 +717,11 @@ pub struct ProfileSet {
     profiles: HashMap<String, Profile>,
 }
 
-/// The six profiles baked into the binary. Single source of truth is the
+/// The profiles baked into the binary. Single source of truth is the
 /// checked-in `config/sysprofiles/*.toml`; these are embedded so the daemon
 /// works even if `/usr/share/rimeos/sysprofiles` is missing, and so tests run
 /// against the exact shipped files.
-pub const BUILTIN_PROFILE_TOML: [(&str, &str); 6] = [
+pub const BUILTIN_PROFILE_TOML: [(&str, &str); 7] = [
     (
         "generic-desktop",
         include_str!("../../../config/sysprofiles/generic-desktop.toml"),
@@ -723,10 +746,14 @@ pub const BUILTIN_PROFILE_TOML: [(&str, &str); 6] = [
         "msi-katana-gf76",
         include_str!("../../../config/sysprofiles/msi-katana-gf76.toml"),
     ),
+    (
+        "pixel-7a",
+        include_str!("../../../config/sysprofiles/pixel-7a.toml"),
+    ),
 ];
 
 impl ProfileSet {
-    /// The six embedded profiles.
+    /// The embedded profiles.
     pub fn builtin() -> ProfileSet {
         let mut set = ProfileSet::default();
         for (name, toml) in BUILTIN_PROFILE_TOML {

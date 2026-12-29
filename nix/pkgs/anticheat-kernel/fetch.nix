@@ -38,8 +38,8 @@ stdenvNoCC.mkDerivation {
   dontFixup = true;
   buildPhase = ''
     runHook preBuild
-    token=$(curl -fsS --retry 5 "https://ghcr.io/token?scope=repository:${repository}:pull" | jq -er .token)
-    curl -fsSL --retry 5 -H "Authorization: Bearer $token" -o layer.tar.gz \
+    token=$(curl -fsS --retry 5 --retry-all-errors "https://ghcr.io/token?scope=repository:${repository}:pull" | jq -er .token)
+    curl -fsSL --retry 5 --retry-all-errors -H "Authorization: Bearer $token" -o layer.tar.gz \
       "https://ghcr.io/v2/${repository}/blobs/${layer}"
     echo "${lib.removePrefix "sha256:" layer}  layer.tar.gz" | sha256sum -c
     tar -xzf layer.tar.gz ${lib.escapeShellArgs (builtins.attrNames rpms)}

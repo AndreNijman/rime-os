@@ -9,7 +9,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-from . import avb, tpu
+from . import avb, camera, modem, tpu
 from .common import (
     Refused, is_count, is_digest, load_json, need_space, need_tool, new_directory, sha256_file,
 )
@@ -17,6 +17,7 @@ from .device import BOOT_IMAGES, CODENAME, COMPATIBLE, FOOTER_REQUIRED
 
 STOCK_FORMAT = "rime-mobile-stock"
 ATH11K = "ath11k/WCN6855/hw2.1"
+SPEAKERS = f"cirrus/cs35l41-dsp1-spk-prot-{CODENAME}"
 
 # /vendor path -> path under kernel/, which is laid out like linux-firmware. The list and the checks below follow
 # OmaMobile's extractor (MIT), which these names have been used with on a 7a.
@@ -27,6 +28,10 @@ FIRMWARE = {
     "firmware/cs40l26.bin": "cs40l26.bin",
     "firmware/cs40l26-svc.bin": "cs40l26-svc.bin",
     "firmware/cs40l26-dvl.bin": "cs40l26-dvl.bin",
+    # The speakers' protection, and what it knows about each of the two. The "R-" one is the bottom speaker's.
+    "firmware/cs35l41-dsp1-spk-prot.wmfw": f"{SPEAKERS}.wmfw",
+    "firmware/cs35l41-dsp1-spk-prot.bin": f"{SPEAKERS}-top.bin",
+    "firmware/R-cs35l41-dsp1-spk-prot.bin": f"{SPEAKERS}-bottom.bin",
     "firmware/amss20.bin": f"{ATH11K}/amss.bin",
     "firmware/m3.bin": f"{ATH11K}/m3.bin",
     "firmware/regdb.bin": f"{ATH11K}/regdb.bin",
@@ -144,16 +149,30 @@ class _Image:
             destination.write_bytes(file.read_bytes())
 
 
-def _runtime(system, work):
-    """The image inside Android's runtime package, which holds its C library and dynamic linker."""
-    package = work / "runtime.apex"
-    package.write_bytes(system.read(tpu.RUNTIME_APEX))
+def _package(source, path, root, work, name):
+    """The image inside one of Android's packages, which Android mounts at `root`."""
+    package = work / f"{name}.apex"
+    package.write_bytes(source.read(path))
     try:
         with zipfile.ZipFile(package) as archive:
-            image = _unpack(archive, r"apex_payload\.img", work / "runtime.img")
+            image = _unpack(archive, r"apex_payload\.img", work / f"{name}.img")
     except (zipfile.BadZipFile, NotImplementedError) as error:
-        raise Refused(f"/{tpu.RUNTIME_APEX} is damaged: {error}") from None
-    return _Image(image, f"/{tpu.RUNTIME}")
+        raise Refused(f"{source.root}/{path} is damaged: {error}") from None
+    return _Image(image, root)
+
+
+def _camera(vendor, staging, work):
+    """Writes the cameras' settings. Returns why not, if this build's camera software is one that can't be read."""
+    try:
+        package = _package(vendor, camera.PACKAGE, "/apex/com.google.pixel.camera.hal", work, "camera-hal")
+        files = camera.extract(package.read(camera.SOFTWARE), work)
+    except Refused as error:
+        return str(error)
+    target = staging / camera.DIRECTORY
+    target.mkdir(parents=True)
+    for name, data in files.items():
+        (target / name).write_bytes(data)
+    return None
 
 
 def _board_file(board):
@@ -175,12 +194,14 @@ def _check_firmware(source, data):
     good = bool(data)
     if name.endswith(".wmfw"):
         good = data[:4] == b"WMFW" and data[10:11] == b"\x04"
-    elif name.startswith("cs40l26"):
+    elif name.startswith("cs40l26") or name.endswith("spk-prot.bin"):
         good = data[:4] == b"WMDR"
     elif name in ("amss20.bin", "m3.bin", "bdwlan.elf"):
         good = data[:4] == b"\x7fELF"
     if name == "cs40l26.wmfw":
         good = good and b"FIRMWARE_CS40L26" in data
+    elif name == "cs35l41-dsp1-spk-prot.wmfw":
+        good = good and b"FIRMWARE_HALO_CSPL" in data and b"CAL_CHECKSUM" in data
     elif name == "amss20.bin":
         good = good and b"QC_IMAGE_VERSION_STRING=WLAN.HSP." in data
     if not good:
@@ -252,11 +273,17 @@ def extract(factory, directory, sha256=None):
             path = staging / "kernel" / target
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
+        if len({(staging / f"kernel/{SPEAKERS}-{which}.bin").read_bytes() for which in ("top", "bottom")}) != 2:
+            raise Refused("both speakers have the same tuning in this factory image")
         vendor.copy_directory(SENSORS, staging / "sensors/registry")
-        with_tpu = tpu.accepted(vendor)
-        if with_tpu:
+        taken = [part for part in (tpu, modem) if part.accepted(vendor)]
+        if taken:
             system = _Image(work / "system.img", "")
-            tpu.extract(vendor, system, _runtime(system, work), staging)
+            # Android's runtime package holds its C library and dynamic linker.
+            runtime = _package(system, tpu.RUNTIME_APEX, f"/{tpu.RUNTIME}", work, "runtime")
+            for part in taken:
+                part.extract(vendor, system, runtime, staging)
+        no_camera = _camera(vendor, staging, work)
 
         stock = {
             "format": STOCK_FORMAT, "version": 1, "device": CODENAME, "build": build, "factory_sha256": digest,
@@ -267,8 +294,11 @@ def extract(factory, directory, sha256=None):
         files = sorted(p for p in staging.rglob("*") if p.is_file())
         (staging / "SHA256SUMS").write_text("".join(f"{sha256_file(p)}  {p.relative_to(staging)}\n" for p in files))
     print(f"{build}: {len(files)} files")
-    if not with_tpu:
-        print("The TPU's files are left out: Rime has not checked the versions in this build.")
+    if no_camera:
+        print(f"The cameras' settings are left out: {no_camera}.")
+    for part, name in ((tpu, "TPU"), (modem, "modem")):
+        if part not in taken:
+            print(f"The {name}'s files are left out: Rime has not checked the versions in this build.")
     return stock
 
 

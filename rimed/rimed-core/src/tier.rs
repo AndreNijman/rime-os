@@ -122,6 +122,21 @@ impl MinFreq {
     }
 }
 
+/// How far a UI boost raises the lowest clock, in percent of each policy's own
+/// highest. 0 leaves those cores at their hardware minimum.
+///
+/// Two values because a phone's cores differ: the little ones do little of an
+/// app's start-up, and raising them costs energy all the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CpuFloor {
+    /// Cores with more than half of the strongest core's `cpu_capacity`, and
+    /// every core where the kernel publishes no capacity.
+    pub big: u8,
+    /// The others.
+    pub little: u8,
+}
+
 /// A single intended hardware effect. Every effect a tier can request is one of
 /// these; the `SysWriter` trait is the only thing that turns them into real
 /// sysfs writes or process execs, which is what makes the whole engine
@@ -156,6 +171,10 @@ pub enum Action {
     /// amd-pstate behaviour: the lowest non-linear frequency in balanced and
     /// performance, the hardware minimum in power-saver.
     CpuMinFreq(MinFreq),
+    /// Raise every policy's `scaling_min_freq` to a share of its own
+    /// `cpuinfo_max_freq`: the UI boost where the driver has no EPP. Undone by
+    /// the tier's own [`Action::CpuMinFreq`].
+    CpuFloor(CpuFloor),
     /// Write a power-saving control (absolute sysfs path) for game mode:
     /// USB runtime PM, the HDA codec's power_save. `what` is a log label.
     PowerSaveAttr { path: String, value: String, what: String },
@@ -278,6 +297,10 @@ impl Action {
             Action::CpuMinFreq(m) => {
                 format!("scaling_min_freq = {} (all policies)", m.source_attr())
             }
+            Action::CpuFloor(f) => format!(
+                "scaling_min_freq = {} % of the highest (big cores), {} % (little cores)",
+                f.big, f.little
+            ),
             Action::PowerSaveAttr { path, value, what } => format!("{what}: {path} <- {value}"),
             Action::ChargeThresholds {
                 start,

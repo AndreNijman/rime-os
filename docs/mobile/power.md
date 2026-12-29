@@ -31,8 +31,24 @@ Off until the 7a has proven them:
   Google's push service, and the phone wakes every `pushInterval` minutes so that the connection isn't dropped. Mobile
   data has no such path yet.
 
-A program that must run with the screen off (a call, music, navigation, a download) holds a block inhibitor for
-`idle`, as `systemd-inhibit --what=idle` does.
+With `sleep.enable`, the phone also stays awake while
+
+- it charges. Nothing watches the battery's temperature during sleep, and sleep would cut SSH over the cable. A cable
+  that goes in during a sleep is noticed at the next wake
+- sound plays or is recorded, over Bluetooth too. A program that keeps a silent stream open counts
+- automatic sleep is switched off
+
+A program that must run with the screen off for another reason (a call, navigation, an update) holds a block inhibitor
+for `sleep`, as `systemd-inhibit --what=sleep` does. One for `idle` works too, but it also keeps a lit screen on.
+
+`rime-power sleep` tells whether automatic sleep is on and why not; `rime-power sleep off` and `on` switch it, as root.
+Off lasts over a restart. The phone switches it off itself
+
+- when it died asleep: a mark written before each sleep is still there at the next start. A battery at 5% or less
+  doesn't count
+- until the next restart, after five sleeps in a row that failed
+
+The watchdog doesn't run during sleep. A phone that doesn't wake needs its Power key held for about 30 seconds.
 
 ## Charging
 

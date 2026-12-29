@@ -1,0 +1,42 @@
+--- a/packages/omamobile-modem-sit/lib/sms_codec.py
++++ b/packages/omamobile-modem-sit/lib/sms_codec.py
+@@ -9,6 +9,8 @@
+ import math
+ import re
+ import secrets
++import rime_numbers
++
+ 
+ GSM = '@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞ\x1bÆæßÉ !"#¤%&\'()*+,-./0123456789:;<=>?¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà'
+ EXT = {10:'\f',20:'^',40:'{',41:'}',47:'\\',60:'[',61:'~',62:']',64:'|',101:'€'}
+@@ -18,12 +20,17 @@
+ 
+ def number(value, *, voice=False):
+     value = re.sub(r'[\s().-]', '', value)
+-    if re.fullmatch(r'[2-9]\d{9}', value):
++    local = rime_numbers.international(value, voice)
++    if local is not None:
++        value = local
++    elif re.fullmatch(r'[2-9]\d{9}', value):
+         value = '+1' + value
+     elif re.fullmatch(r'1[2-9]\d{9}', value):
+         value = '+' + value
+     if not re.fullmatch(r'\+?[0-9]{3,15}', value):
+         raise ValueError('Enter a phone number with its country code')
++    if voice and value in ('112', '911', *rime_numbers.EMERGENCY):
++        raise rime_numbers.EmergencyNumber('This phone cannot place emergency calls. Use another phone.')
+     if voice and not re.fullmatch(r'\+[1-9][0-9]{6,14}', value):
+         raise ValueError('Short-code and emergency calling are not supported yet')
+     return value
+--- a/packages/omamobile-modem-sit/lib/service.py
++++ b/packages/omamobile-modem-sit/lib/service.py
+@@ -101,7 +101,8 @@
+ # "(2, 5)" is a USIM, READY; "state 2" is PIN, M4.1).
+ APP_STATES = {0: 'unknown', 1: 'detected', 2: 'pin', 3: 'puk', 4: 'network-locked', 5: 'ready'}
+ # 3GPP TS 22.101 10.1.1: 112 and 911 always, and these too without a SIM.
+-EMERGENCY = ('112', '911')
++from rime_numbers import EMERGENCY as HOME_EMERGENCY  # noqa: E402
++EMERGENCY = ('112', '911') + HOME_EMERGENCY
+ EMERGENCY_NO_SIM = ('000', '08', '110', '118', '119', '999')
+ SUBSCRIBERS = 8
+ 

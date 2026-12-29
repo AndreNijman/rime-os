@@ -76,6 +76,23 @@ The controls are on one device at a time, because the earbuds serve one controll
 are used, and `rime remote earbuds controls` has the other computers let go at once. Sony's app on another phone knows
 nothing of this: close it there if it holds them.
 
+## LE Audio, off as shipped
+
+Over Bluetooth Classic the earbuds send one mono microphone. A left and a right one need LE Audio, which BlueZ still keeps
+behind its experimental interfaces, so it is off until somebody with root asks for it, and off again after a restart:
+
+```
+sudo rime-le-audio on           # Bluetooth starts again, so devices reconnect; refused by a chip that cannot
+sudo rime-le-audio status
+rime-le-audio microphones       # what connected LE Audio devices say: codec, left and right, rates; no addresses
+sudo rime-le-audio off
+```
+
+The earbuds have to be in their LE Audio mode as well, which Sony's app sets, and paired again after each change of mode.
+They have no LDAC in that mode, and `rime-buds` cannot control them there.
+
+`checks.x86_64-linux.le-audio` pairs two emulated controllers and finds a left and a right microphone. It carries no sound.
+
 ## What stays with Sony's app
 
 Firmware updates, Adaptive Sound Control, 360 Reality Audio setup, Find Your Equalizer and the ear tip fitting test. The
@@ -90,4 +107,5 @@ earbuds keep their settings themselves, so what the app sets on another phone ho
 - Call audio on the Pixel 7a. It runs over SCO, which this phone's Bluetooth chip may route past the processor.
 - Calls on the mobile network. ModemManager's telephony is not connected to the headset profile yet
   (`bluez5.hfphsp-backend-native-modem`), because the 7a's modem does not work on Linux yet.
-- LE Audio. The controls above use Bluetooth Classic.
+- LE Audio with real earbuds, and on the Pixel 7a: whether its chip receives both microphones without gaps, at what rate
+  the earbuds send them, and how much their call processing changes the sound.

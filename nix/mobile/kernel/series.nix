@@ -16,6 +16,11 @@ in
       name = "gs201-lynx-s2idle";
       patch = ./patches/gs201-lynx-s2idle.patch;
     }
+    # A panic restarts warm, or its log is gone.
+    {
+      name = "gs201-lynx-panic-warm";
+      patch = ./patches/gs201-lynx-panic-warm.patch;
+    }
   ]
   # The TPU driver, switched off in the 7a's device tree (../tpu/README.md).
   ++ directory "tpu" ./patches/tpu
@@ -25,7 +30,9 @@ in
   # Its register tables come from ./gen-gs201-sleep.py.
   ++ directory "sleep" ./patches/sleep
   # The 7a's Wi-Fi chip on PCIe, which has to wait for the AoC's firmware. Off until an overlay turns it on.
-  ++ directory "wifi" ./patches/wifi;
+  ++ directory "wifi" ./patches/wifi
+  # The video decoder, held behind its SysMMUs. Off until an overlay turns it on.
+  ++ directory "video" ./patches/video;
 
   # Config fragments, merged after OmaMobile's. Every option they name must survive olddefconfig (./config.nix).
   fragments = [

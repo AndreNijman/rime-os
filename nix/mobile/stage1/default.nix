@@ -9,9 +9,9 @@
 let
   inherit (pkgs) lib;
   applets = [
-    "sh" "blockdev" "cat" "chmod" "devmem" "dmesg" "echo" "grep" "head" "kill" "ln" "ls" "mkdir" "mount"
-    "mountpoint" "poweroff" "ps" "readlink" "reboot" "rm" "sed" "seq" "setsid" "sleep" "sort" "switch_root" "tail"
-    "tr" "umount" "vi"
+    "sh" "blockdev" "cat" "chmod" "devmem" "dmesg" "echo" "grep" "head" "insmod" "kill" "ln" "ls" "mkdir" "mount"
+    "mountpoint" "poweroff" "ps" "readlink" "reboot" "rm" "rmmod" "sed" "seq" "setsid" "sleep" "sort" "switch_root" "tail"
+    "touch" "tr" "umount" "vi"
   ];
 in
 pkgs.makeInitrdNG {
@@ -23,6 +23,7 @@ pkgs.makeInitrdNG {
     { source = lib.getExe' hostPkgs.e2fsprogs "dumpe2fs"; target = "/bin/dumpe2fs"; }
     { source = lib.getExe' hostPkgs.e2fsprogs "e2fsck"; target = "/bin/e2fsck"; }
     { source = lib.getExe' hostPkgs.e2fsprogs "resize2fs"; target = "/bin/resize2fs"; }
+    { source = lib.getExe (import ../reboot-to { inherit pkgs; }); target = "/bin/reboot-to"; }
   ]
   ++ map (name: { source = "${hostPkgs.busybox}/bin/${name}"; target = "/bin/${name}"; }) applets;
 }

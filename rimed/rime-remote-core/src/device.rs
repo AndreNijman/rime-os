@@ -198,7 +198,7 @@ pub struct Device {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowed_ms: Option<u64>,
     /// What this computer shares with another computer, or lets a phone do.
-    /// Set by a person here (`rime remote computers clipboard|files|handoff|earbuds|grant`,
+    /// Set by a person here (`rime remote computers clipboard|files|handoff|earbuds|health|grant`,
     /// `rime remote devices grant`) and by nothing else: never read from
     /// another computer or a phone, never sent to one, and cleared when the
     /// computer is removed or the phone revoked. See [`Share`].
@@ -237,6 +237,10 @@ pub struct Share {
     /// on for a trusted computer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub earbuds: Option<bool>,
+    /// What a watch joined to this computer measures goes to that computer
+    /// (§2.18). Off unless turned on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub health: bool,
     /// What that computer may do with this computer's agent sessions (M4):
     /// `None` is off, the default. Set only by a person here
     /// (`computer_grant`), never by anything another computer sends, and
@@ -438,6 +442,12 @@ impl Device {
     /// its earbuds switch is not off (on by default).
     pub fn takes_earbuds(&self) -> bool {
         self.is_active() && self.trusted() && self.share.earbuds.unwrap_or(true)
+    }
+
+    /// What this computer's watch measures goes to this (other) computer: it
+    /// is paired, trusted, and its health switch is on.
+    pub fn gives_health(&self) -> bool {
+        self.is_active() && self.trusted() && self.share.health
     }
 
     /// What this (other) computer may do with this computer's agent
@@ -1167,6 +1177,18 @@ impl DeviceStore {
             may_share_with(c)?;
         }
         c.share.earbuds = Some(on);
+        Ok(c.clone())
+    }
+
+    /// `rime remote computers health`: whether another computer gets what this
+    /// one's watch measures. Turning it on is refused like the clipboard's.
+    pub fn set_computer_health(&mut self, id_or_name: &str, on: bool) -> Result<Device, StoreError> {
+        let id = resolve_in(&self.computers, id_or_name)?;
+        let c = self.computers.get_mut(&id).expect("resolved");
+        if on {
+            may_share_with(c)?;
+        }
+        c.share.health = on;
         Ok(c.clone())
     }
 
@@ -2175,6 +2197,8 @@ mod tests {
         let a = s.pair_computer(&raw(7), &own, "a", vec![], None, 1).expect("a");
         let b = s.pair_computer(&raw(8), &own, "b", vec![], None, 1).expect("b");
         s.set_computer_handoff(&b.id, false).expect("cards off");
+        assert!(!s.find_computer(&b.id).expect("b").gives_health(), "health is shared without being asked");
+        assert!(s.set_computer_health(&b.id, true).expect("health").gives_health());
         // A key sharing b's id but not b's key.
         let mut twin = [8u8; 32];
         twin[31] = 0;
@@ -2188,6 +2212,7 @@ mod tests {
         assert!(s.authenticate(&key(8)).is_none());
         // Nothing chosen for it stays: the cards switch is cleared too.
         assert_eq!(s.find_computer(&b.id).expect("b").share.handoff, None, "a removal kept the switch");
+        assert!(!s.find_computer(&b.id).expect("b").share.health && s.set_computer_health(&b.id, true).is_err());
         let unknown = s.find_computer(&Device::id_for(&key(9))).expect("recorded").clone();
         assert_eq!((unknown.revoked_ms, unknown.name.as_str()), (Some(4), "c9"));
         assert!(s.authenticate(&key(9)).is_none());

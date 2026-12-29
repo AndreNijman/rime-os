@@ -281,6 +281,7 @@ fn record(state: &State, sender: &str, list: &[Tombstone], keep: Option<&str>) {
     for id in &applied.removed {
         state.presence.forget(id);
         crate::handoff::forget(state, id);
+        state.watch.forget(id);
         if Some(id.as_str()) != keep {
             state.drop_connections_for(id);
         }
@@ -313,6 +314,7 @@ pub fn answer_presence(state: &State, sender: &str, line: &[u8]) -> Vec<u8> {
         Err(why) => return bad_request(&format!("refused, nothing was kept: {why}")),
     };
     state.presence.set(sender, theirs, rime_remote_core::now_ms());
+    crate::watch::heard_from(state, sender);
     json!({"reply": "peer_presence", "presence": own(state)}).to_string().into_bytes()
 }
 
@@ -350,6 +352,12 @@ pub fn exchange(state: &State, link: &mut crate::dialer::Link, c: &rime_remote_c
         let theirs = Presence::checked(&reply["presence"])
             .map_err(|e| format!("'{}' gave presence that was refused: {e}", crate::dialer::printable(&c.name)))?;
         state.presence.set(&c.id, theirs, rime_remote_core::now_ms());
+    }
+    if offers(crate::watch::PEER_VERB) {
+        // The computer answered; readings it did not take are no reason to call it out of reach.
+        if let Err(e) = crate::watch::share(state, &mut |line| link.call(line), c) {
+            eprintln!("rime-remoted: {e}");
+        }
     }
     Ok(())
 }
@@ -439,7 +447,7 @@ pub fn supervise(state: Arc<State>) {
     loop {
         for id in std::mem::take(&mut tell) {
             if let Err(e) = dial(&state, &id) {
-                eprintln!("rime-remoted: could not tell a removed computer ({id}) yet: {e}");
+                eprintln!("rime-remoted: could not reach a computer ({id}) with news for it: {e}");
             }
         }
         let now = rime_remote_core::now_ms();

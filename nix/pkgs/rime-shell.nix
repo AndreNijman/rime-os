@@ -11,7 +11,10 @@
 #   $out/bin/rime-settings                        Rime Settings, the app (settings.qml; docs/nixos/desktops.md §5, D9),
 #                                                 or the Shell's Nexus inside a Rime session
 #   $out/bin/rime-shell-mobile                    the phone's shell (shell-mobile.qml), or a call to the running one
+#   $out/bin/rime-{clock,health}-app              Clock and Health, on the phone and as windows on a desktop, with their
+#                                                 .desktop files and icons (org.rimeos.Clock, org.rimeos.Health)
 #   $out/bin/rime-computers                       with phoneApps: Rime Computers (app-computers.qml), its .desktop and icon
+#   $out/bin/rime-calendar-app                    with phoneApps: Rime Calendar, the same way
 #   $out/share/applications/org.rimeos.Settings.desktop, share/icons/hicolor/scalable/apps/org.rimeos.Settings.svg
 #   $out/share/polkit-1/actions/org.rimeos.rime.system.policy   pkexec rime install|remove <desktop> from the app
 #
@@ -216,6 +219,8 @@ stdenv.mkDerivation (finalAttrs: {
       -o build/Rime/I18n/librimei18n.so tests/rime-i18n-plugin.cpp \
       -Ibuild $(pkg-config --cflags --libs Qt6Qml Qt6Core)
     install -m0644 tests/rime-i18n-qmldir build/Rime/I18n/qmldir
+    # Rime.Frames: the phone's shell draws where the finger is, one refresh sooner than Qt does by itself.
+    sh src/native/build-frames.sh "$PWD/build" ${qt6.qtbase}/libexec/moc
 
     # The compiled QML and its plugin. Qt's private headers are of this exact Qt, as is the format of the units.
     mkdir -p build/qmlcache/plugins/generic
@@ -286,6 +291,18 @@ stdenv.mkDerivation (finalAttrs: {
       --prefix QT_PLUGIN_PATH : $out/lib/rime-shell-qml/plugins \
       --prefix PATH : ${lib.makeBinPath runtimeDeps}
 
+    # Clock and Health: the same tree again, each an app of its own.
+    for app in clock health; do
+      chmod 0755 $out/share/rime-shell/bin/rime-$app-app
+      install -Dm0644 -t $out/share/applications dots-extra/$app-app/*.desktop
+      install -Dm0644 -t $out/share/icons/hicolor/scalable/apps dots-extra/$app-app/*.svg
+      makeWrapper $out/share/rime-shell/bin/rime-$app-app $out/bin/rime-$app-app \
+        --prefix QML_IMPORT_PATH : $out/${qmlPrefix} \
+        --prefix QML2_IMPORT_PATH : $out/${qmlPrefix} \
+        --prefix QT_PLUGIN_PATH : ${qtPluginPath} \
+        --prefix QT_PLUGIN_PATH : $out/lib/rime-shell-qml/plugins \
+        --prefix PATH : ${lib.makeBinPath runtimeDeps}
+    done
     ${lib.optionalString phoneApps ''
       install -Dm0644 dots-extra/computers-app/org.rimeos.Computers.desktop $out/share/applications/org.rimeos.Computers.desktop
       install -Dm0644 dots-extra/computers-app/org.rimeos.Computers.svg \
@@ -295,6 +312,19 @@ stdenv.mkDerivation (finalAttrs: {
         --prefix QML_IMPORT_PATH : $out/${qmlPrefix} \
         --prefix QML2_IMPORT_PATH : $out/${qmlPrefix} \
         --prefix QT_PLUGIN_PATH : ${qtPluginPath} \
+        --prefix QT_PLUGIN_PATH : $out/lib/rime-shell-qml/plugins \
+        --prefix PATH : ${lib.makeBinPath runtimeDeps}
+
+      # Its service starts it too (nix/mobile/calendar), whose own PATH is short: the launcher says where it is.
+      install -Dm0644 -t $out/share/applications dots-extra/calendar-app/*.desktop
+      install -Dm0644 -t $out/share/icons/hicolor/scalable/apps dots-extra/calendar-app/*.svg
+      sed -i 's|^Exec=rime-calendar|Exec=${systemPrefix}/bin/rime-calendar|' $out/share/applications/org.rimeos.Calendar*.desktop
+      chmod 0755 $out/share/rime-shell/bin/rime-calendar-app
+      makeWrapper $out/share/rime-shell/bin/rime-calendar-app $out/bin/rime-calendar-app \
+        --prefix QML_IMPORT_PATH : $out/${qmlPrefix} \
+        --prefix QML2_IMPORT_PATH : $out/${qmlPrefix} \
+        --prefix QT_PLUGIN_PATH : ${qtPluginPath} \
+        --prefix QT_PLUGIN_PATH : $out/lib/rime-shell-qml/plugins \
         --prefix PATH : ${lib.makeBinPath runtimeDeps}
     ''}
 
@@ -358,6 +388,15 @@ stdenv.mkDerivation (finalAttrs: {
     grep -x 'StartupWMClass=org.rimeos.Settings' $out/share/applications/org.rimeos.Settings.desktop
     grep -x 'Exec=rime-settings %u' $out/share/applications/org.rimeos.Settings.desktop
     test -x $out/bin/rime-settings
+    for app in clock health; do
+      id=org.rimeos.$(echo $app | sed 's/^./\U&/')
+      desktop-file-validate $out/share/applications/$id.desktop
+      grep -x "Exec=rime-$app-app" $out/share/applications/$id.desktop
+      test -s $out/share/icons/hicolor/scalable/apps/$id.svg
+      grep -F "app=\"\$shellDir/app-$app.qml\"" $out/share/rime-shell/bin/rime-$app-app
+      grep -F "QS_APP_ID=$id " $out/share/rime-shell/bin/rime-$app-app
+      grep -F 'shellDir="''${RIME_SHELL_DIR:-${shellDir}}"' $out/share/rime-shell/bin/rime-$app-app
+    done
     sys=$out/share/polkit-1/actions/org.rimeos.rime.system.policy
     xmllint --noout --nonet $sys
     test "$(xmllint --xpath 'string(//action[@id="org.rimeos.rime.system"]/annotate[@key="org.freedesktop.policykit.exec.path"])' $sys)" \
@@ -377,11 +416,24 @@ stdenv.mkDerivation (finalAttrs: {
       desktop-file-validate $out/share/applications/org.rimeos.Computers.desktop
       grep -x 'Exec=rime-computers' $out/share/applications/org.rimeos.Computers.desktop
       test -x $out/bin/rime-computers
+
+      test -s $out/share/rime-shell/app-calendar.qml
+      grep -F 'QS_APP_ID=org.rimeos.Calendar ' $out/share/rime-shell/bin/rime-calendar-app
+      desktop-file-validate $out/share/applications/org.rimeos.Calendar.desktop $out/share/applications/org.rimeos.CalendarOpen.desktop
+      grep -x 'Exec=${systemPrefix}/bin/rime-calendar-app' $out/share/applications/org.rimeos.Calendar.desktop
+      grep -x 'Exec=${systemPrefix}/bin/rime-calendar open %u' $out/share/applications/org.rimeos.CalendarOpen.desktop
+      grep -F 'x-scheme-handler/com.googleusercontent.apps.' $out/share/applications/org.rimeos.CalendarOpen.desktop
+      test -x $out/bin/rime-calendar-app
     ''}
 
     probe=$(mktemp -d)
     export XDG_RUNTIME_DIR=$probe/xdg HOME=$probe/home
     mkdir -m700 $XDG_RUNTIME_DIR $HOME
+
+    # Every program that opens this tree is told where its compiled files are. Without them it still works, only slower.
+    for program in $(grep -lE '${shellDir}|/share/rime-shell/bin/' $out/bin/*); do
+      grep -q "$out/lib/rime-shell-qml/plugins" $program || { echo "$program does not know the compiled files"; exit 1; }
+    done
 
     # Quickshell takes the whole phone shell compiled. With no compositor it reads every file and then stops for want of a
     # window to draw in, which is far enough.

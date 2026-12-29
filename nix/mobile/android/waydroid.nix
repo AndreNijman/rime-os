@@ -1,6 +1,6 @@
 # Waydroid for the phone. waydroid.patch: Vulkan on Mali GPUs driven by panthor, Android's own Mesa taught the Mali-G710
-# (mali_g710.py), the phone's settings from /etc/rime/android.prop, and an APK install that starts Android when it is
-# off and says how it went.
+# (mali_g710.py), the phone's settings from /etc/rime/android.prop and files from /etc/rime/android-vendor, an APK install
+# that starts Android when it is off and says how it went, and a tap on a notification that wakes a paused Android.
 { waydroid-nftables, libnotify, zenity, makeWrapper }:
 
 waydroid-nftables.overrideAttrs (old: {

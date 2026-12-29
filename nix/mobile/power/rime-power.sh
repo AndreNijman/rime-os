@@ -1,6 +1,9 @@
 # rime-power snapshot
 #   The gauge and the sleep counters, one "name value" a line.
 #
+# rime-power sleep [on|off]
+#   Whether the phone may sleep by itself, and why not. off lasts over a restart. Changing it needs root.
+#
 # rime-power measure awake|s2idle|deep [minutes]
 #   Average current over that long (10 minutes unless given), from the gauge's charge counter. s2idle and deep set the
 #   clock's alarm first and refuse to sleep without it. deep allows the kernel one firmware sleep, then puts s2idle
@@ -150,8 +153,35 @@ delta() {
   if [ "$a" = - ] || [ "$b" = - ]; then echo -; else echo $((b - a)); fi
 }
 
+# The file is what lasts; the service that holds sleep off looks at it. See sleep-guard.sh for who else writes one.
+automatic_sleep() {
+  local kept=$root/var/lib/rime/sleep/off now=$root/run/rime-sleep/off
+  case ${1:-} in
+    on)
+      rm -f "$kept" "$now" "$root/run/rime-sleep/failures" || die "that needs root"
+      systemctl stop rime-sleep-off.service
+      ;;
+    off)
+      { mkdir -p "${kept%/*}" && echo "turned off by hand" > "$kept"; } || die "that needs root"
+      systemctl start rime-sleep-off.service
+      ;;
+    '') ;;
+    *) die "use: rime-power sleep [on|off]" ;;
+  esac
+  if ! systemctl cat rime-sleep-off.service > /dev/null 2>&1; then
+    echo "off: this version doesn't sleep by itself"
+  elif [ -e "$kept" ]; then
+    echo "off: $(get "$kept")"
+  elif [ -e "$now" ]; then
+    echo "off until a restart: $(get "$now")"
+  else
+    echo on
+  fi
+}
+
 case ${1:-} in
   snapshot) snapshot ;;
+  sleep) shift; automatic_sleep "$@" ;;
   measure) shift; measure "$@" ;;
-  *) die "use: rime-power snapshot | rime-power measure awake|s2idle|deep [minutes]" ;;
+  *) die "use: rime-power snapshot | rime-power sleep [on|off] | rime-power measure awake|s2idle|deep [minutes]" ;;
 esac

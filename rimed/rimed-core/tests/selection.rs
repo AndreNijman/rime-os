@@ -108,6 +108,7 @@ fn fp(
         product_name: name.into(),
         product_family: family.into(),
         product_version: version.into(),
+        device_tree: Vec::new(),
         has_ac: true,
         batteries: vec!["BAT0".into()],
     }
@@ -220,9 +221,9 @@ fn uniform_intel_laptop_has_no_class() {
 }
 
 #[test]
-fn builtin_set_has_all_six_profiles() {
+fn builtin_set_has_every_profile() {
     let set = ProfileSet::builtin();
-    assert_eq!(set.len(), 6);
+    assert_eq!(set.len(), 7);
     for id in [
         "generic-desktop",
         "generic-laptop",
@@ -230,9 +231,21 @@ fn builtin_set_has_all_six_profiles() {
         "amd-zen",
         "thinkpad-l16-g2",
         "msi-katana-gf76",
+        "pixel-7a",
     ] {
         assert!(set.get(id).is_some(), "missing builtin profile {id}");
     }
+}
+
+#[test]
+fn a_pixel_7a_is_known_by_its_device_tree() {
+    let mut f = fp_no_power(arm_cpu(), 0, "", "");
+    f.device_tree = vec!["google,gs201-lynx".into(), "google,gs201".into()];
+    let sel = select(&f, &ProfileSet::builtin());
+    assert_eq!(sel.active, "pixel-7a");
+    // Another phone with the same chip has other limits.
+    f.device_tree = vec!["google,gs201-panther".into(), "google,gs201".into()];
+    assert_eq!(select(&f, &ProfileSet::builtin()).device, None);
 }
 
 // ── machines nobody here owns ────────────────────────────────────────────────

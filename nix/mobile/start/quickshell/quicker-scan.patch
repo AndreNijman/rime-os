@@ -1,0 +1,101 @@
+--- a/src/core/scan.cpp
++++ b/src/core/scan.cpp
+@@ -22,11 +22,21 @@
+ 
+ QS_LOGGING_CATEGORY(logQmlScanner, "quickshell.qmlscanner", QtWarningMsg);
+ 
++namespace {
++// Kept between files: setting one up costs OpenSSL more than hashing a file.
++QByteArray hashOf(const QByteArray& data) {
++	static QCryptographicHash hash(QCryptographicHash::Md5);
++	hash.reset();
++	hash.addData(data);
++	return hash.result();
++}
++} // namespace
++
+ bool QmlScanner::readAndHashFile(const QString& path, QByteArray& data) {
+ 	auto file = QFile(path);
+ 	if (!file.open(QFile::ReadOnly)) return false;
+ 	data = file.readAll();
+-	this->fileHashes.insert(path, QCryptographicHash::hash(data, QCryptographicHash::Md5));
++	this->fileHashes.insert(path, hashOf(data));
+ 	return true;
+ }
+ 
+@@ -37,16 +47,20 @@
+ 	auto file = QFile(path);
+ 	if (!file.open(QFile::ReadOnly)) return true;
+ 
+-	auto newHash = QCryptographicHash::hash(file.readAll(), QCryptographicHash::Md5);
++	auto newHash = hashOf(file.readAll());
+ 	return newHash != it.value();
+ }
+ 
+ void QmlScanner::scanDir(const QDir& dir) {
++	const auto& path = dir.path();
++
++	// Comparing two QDirs asks the disk where both really are, and every file asks for its own directory.
++	if (this->seenDirs.contains(path)) return;
++	this->seenDirs.insert(path);
++
+ 	if (this->scannedDirs.contains(dir)) return;
+ 	this->scannedDirs.push_back(dir);
+ 
+-	const auto& path = dir.path();
+-
+ 	qCDebug(logQmlScanner) << "Scanning directory" << path;
+ 
+ 	struct Entry {
+@@ -145,13 +159,14 @@
+ 	QString overrideText;
+ 	bool isOverridden = false;
+ 
+-	auto& pragmaEngine = *QmlScanner::preprocEngine();
++	// Without a preprocessor block only the header matters, and the text needn't be put together again.
++	const bool preprocess = fileData.contains("//@ if ") || fileData.contains("//@ endif");
+ 
+ 	auto postError = [&, this](QString error) {
+ 		this->scanErrors.append({.file = path, .message = std::move(error), .line = lineNum});
+ 	};
+ 
+-	while (!stream.atEnd()) {
++	while ((inHeader || preprocess) && !stream.atEnd()) {
+ 		++lineNum;
+ 		bool hideMask = false;
+ 		auto rawLine = stream.readLine();
+@@ -200,7 +215,7 @@
+ 
+ 		if (line.startsWith("//@ if ")) {
+ 			auto code = line.sliced(7);
+-			auto value = pragmaEngine.evaluate(code, path, 1234);
++			auto value = QmlScanner::preprocEngine()->evaluate(code, path, 1234);
+ 			bool mask = true;
+ 
+ 			if (value.isError()) {
+@@ -226,6 +241,7 @@
+ 			}
+ 		}
+ 
++		if (!preprocess) continue;
+ 		if (!hideMask && sourceMasked) overrideText.append("// MASKED: " % rawLine % '\n');
+ 		else overrideText.append(rawLine % '\n');
+ 
+--- a/src/core/scan.hpp
++++ b/src/core/scan.hpp
+@@ -6,6 +6,7 @@
+ #include <qhash.h>
+ #include <qjsengine.h>
+ #include <qloggingcategory.h>
++#include <qset.h>
+ #include <qvector.h>
+ 
+ #include "logcat.hpp"
+@@ -39,6 +40,7 @@
+ 
+ private:
+ 	QDir rootPath;
++	QSet<QString> seenDirs;
+ 
+ 	bool scanQmlFile(const QString& path, bool& singleton, bool& internal);
+ 	bool scanQmlJson(const QString& path);

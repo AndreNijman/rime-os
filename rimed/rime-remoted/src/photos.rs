@@ -804,7 +804,7 @@ pub fn reduce_name(raw: &str) -> String {
 
 /// A device id as a folder name: itself when it is plain letters, digits,
 /// `-` and `_`, otherwise its bytes in hex, so no id can name a path.
-fn dir_name(device: &str) -> String {
+pub fn dir_name(device: &str) -> String {
     if !device.is_empty()
         && device.len() <= 128
         && device.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')

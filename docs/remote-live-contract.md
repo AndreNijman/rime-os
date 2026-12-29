@@ -972,7 +972,7 @@ key too, until a person here runs `rime remote devices allow`.
 
 | | allowed |
 | --- | --- |
-| control verbs | `remote_hello`, `phone_report`, `ring_ack`, `offer_ack`, `offer_done`, `phone_notification`, `phone_notification_removed`, `phone_media`, `messages_reply`, `messages_changed`, `call_state`, `call_done`, `call_history_reply` |
+| control verbs | `remote_hello`, `phone_report`, `ring_ack`, `offer_ack`, `offer_done`, `phone_notification`, `phone_notification_removed`, `phone_media`, `messages_reply`, `messages_changed`, `call_state`, `call_done`, `call_history_reply`, `phone_health` |
 | channels (`Open`) | `device_events`, `take_offer` |
 
 Everything else is refused, whatever it is: `push_register` and
@@ -1538,8 +1538,9 @@ removed computer is refused as a computer.
 {"cmd":"computer_clipboard","computer":"<id or name>","send":true,"receive":false}
 {"cmd":"computer_files","computer":"<id or name>","on":false}
 {"cmd":"computer_handoff_switch","computer":"<id or name>","on":false}
+{"cmd":"computer_health","computer":"<id or name>","on":true}
 {"cmd":"computer_earbuds","computer":"<id or name>","on":false}
-→ {"reply":"computer_shared","id","name","clipboard_send","clipboard_receive","files","handoff","earbuds"}
+→ {"reply":"computer_shared","id","name","clipboard_send","clipboard_receive","files","handoff","earbuds","health"}
 {"cmd":"earbuds","action":"where"|"here"|"controls"}
 → {"reply":"earbuds","address","name","connected":true,"computers":[{"id","name","connected":true,"battery":{"left":80}}]}
 {"cmd":"computer_send","computer":"<id or name>","name":"notes.txt","via":"lan"|"relay"}  + one fd (SCM_RIGHTS)
@@ -1576,12 +1577,12 @@ removed computer is refused as a computer.
 - `computer_ping` runs the exchange below after `peer_hello`; a failed
   exchange is logged, not the ping's error.
 - `computer_clipboard`, `computer_files`, `computer_handoff_switch`,
-  `computer_earbuds`, `computer_send`, `computer_handoff` and `earbuds` need a §7 local origin, like pairing:
+  `computer_earbuds`, `computer_health`, `computer_send`, `computer_handoff` and `earbuds` need a §7 local origin, like pairing:
   what is shared with another computer, sending it a file, and putting a link
   in front of the person at it, are a person's decisions, never an agent's. A switch cannot be
   turned on for a removed computer or for an introduced one not allowed yet
   (`not allowed yet`); turning one off always works. `computers` lists each
-  record's `clipboard_send`, `clipboard_receive`, `files`, `handoff` and `earbuds`
+  record's `clipboard_send`, `clipboard_receive`, `files`, `handoff`, `earbuds` and `health`
   (below).
 
 **Stored.** `computers.json` beside `devices.json` (0600, same directory),
@@ -1613,11 +1614,11 @@ is a paired, not removed computer is scope `peer`.
 
 | | allowed |
 | --- | --- |
-| control verbs | `remote_hello`, `peer_hello`, `peer_tombstones`, `peer_presence`, `peer_offer`, `peer_clipboard`, `peer_handoff`, `peer_earbuds`; with the agents grant (M4, below) `peer_agents`, `peer_agent_peek`, `peer_agent_resize` |
+| control verbs | `remote_hello`, `peer_hello`, `peer_tombstones`, `peer_presence`, `peer_offer`, `peer_clipboard`, `peer_handoff`, `peer_earbuds`, `peer_health`; with the agents grant (M4, below) `peer_agents`, `peer_agent_peek`, `peer_agent_resize` |
 | channels (`Open`) | `peer_file`; with the agents grant `peer_agent_attach` |
 
 ```json
-{"cmd":"remote_hello"} → {"reply":"remote","version":1,"features":["peer_hello","peer_tombstones","peer_presence","peer_offer","peer_clipboard","peer_file","peer_handoff","peer_earbuds"],"scope":"peer"}
+{"cmd":"remote_hello"} → {"reply":"remote","version":1,"features":["peer_hello","peer_tombstones","peer_presence","peer_offer","peer_clipboard","peer_file","peer_handoff","peer_earbuds","peer_health"],"scope":"peer"}
 {"cmd":"peer_hello"}   → {"reply":"peer_hello","name":"desk","version":1,"build":"0.1.0"}
 {"cmd":"peer_tombstones","tombstones":[{"key":"<b64url>","removed_ms":…,"name":"old"}]}
                        → {"reply":"peer_tombstones","tombstones":[…]}
@@ -1647,7 +1648,7 @@ whatever `devices.json` or `computers.json` says.
 **Clipboard and files between computers (M3a, features `peer_clipboard`,
 `peer_file`).** Both are only ever between two computers paired here and not
 removed, and only with one that is trusted: paired with a code, or introduced
-by a phone and then allowed by a person here. Each record carries three
+by a phone and then allowed by a person here. Each record carries these
 switches in `computers.json`, under `share` (each left out at its default),
 set only through the control verbs above and cleared on removal:
 
@@ -1658,6 +1659,7 @@ set only through the control verbs above and cleared on removal:
 | `files` | absent = on | files from that computer are saved here |
 | `handoff` | absent = on | links that computer offers are shown here as cards (M3b, below) |
 | `earbuds` | absent = on | that computer may move the earbuds both are paired with (below) |
+| `health` | false | what this computer's watch measured goes to that one (§2.18) |
 
 An introduced computer counts as none of these until it is allowed,
 whatever the file says. An older daemon ignores the fields; a rollback keeps
@@ -2512,6 +2514,82 @@ rime remote devices grant <phone> input on|off [--yes]
 rime remote devices touchpad [--json]
 rime remote devices touchpad stop [<phone>]
 ```
+
+### 2.17 Health: the phone's own record, kept on the computers the person picked
+
+Feature `phone_health`. A watch hands its readings to its own app on the phone,
+and that app shares them with the phone's health store (Health Connect on
+Android). The phone reads that store and sends each calendar day whole:
+
+```json
+{"cmd":"phone_health","day":"2026-12-28","steps":8123,"metres":6010.5,"kcal":2210.0,"heart":[48,71,162],"sleep":[{"start":1798381800000,"end":1798410600000,"stages":[[1798381800000,1798385400000,"light"]]}],"exercise":[{"start":1798416400000,"end":1798420000000,"kind":"running"}],"oxygen":[[1798389000000,96.0]],"weight":[[1798412400000,70.4]],"fat":[[1798412400000,15.2]]}
+```
+
+- `day` is the phone's calendar day; every time is unix milliseconds. Every
+  other field may be absent. `heart` is lowest, average and highest. A night
+  belongs to the day it ended on. A stage is `awake`, `light`, `deep`, `rem`
+  or `asleep` (asleep, stage not known). `kind` is one lower-case word.
+- **A day replaces the one before it.** A watch delivers late and a person
+  corrects a night, so there is no "new since" that would stay right. The
+  phone looks when it connects and every 30 minutes while connected, over the
+  last 30 days, and sends only the days that differ from what this computer
+  took. A day emptied on the phone, or a kind of reading no longer allowed
+  there, is empty here too.
+- Replies: `{"reply":"ok"}` only once the day is on storage, otherwise the
+  usual `bad_request`. At most 2000 entries in a list. A day must fit one frame
+  (60,000 bytes); the phone thins blood oxygen to the lowest reading in each
+  span until it does.
+- Kept in `~/.local/share/rime/health/phone/<device id>/<day>.json`, 0600 in a
+  0700 directory, for whatever wants to show it. Turning a computer off, or
+  revoking the phone, leaves the files: they are the person's to delete.
+
+**The phone's side.** Off until the person turns it on, for one computer at a
+time: a night's sleep belongs on the machine they picked, not on all of them.
+Android asks which kinds of reading the app may see; read only. A companion
+session (§2.10) may send it, because a night is recorded while the phone is
+locked. Not covered: blood pressure and ECG results, which Samsung's own app
+keeps to itself, and anything older than 30 days.
+
+### 2.18 A watch's readings, on the person's other computers
+
+Feature `peer_health`, between two computers paired as in §2.15. The machine a
+watch is joined to (`rime-watch`) keeps its readings in
+`~/.local/share/rime/health/<UTC day>.jsonl`, files that only grow. When its
+person turns `computer_health` on for another computer, that one gets the same
+files. Off by default: it is the one switch about a person's body.
+
+At the end of the exchange (§2.15), the side that dialled sends, when the switch
+is on and the other's `features` lists it:
+
+```json
+{"cmd":"peer_health","watch":{"name":"Galaxy Watch Ultra","battery":81,"charging":false}}
+→ {"reply":"peer_health"}
+{"cmd":"peer_health","day":"2026-12-28"}
+→ {"reply":"peer_health","have":51200}
+{"cmd":"peer_health","day":"2026-12-28","from":51200,"lines":"{\"kind\":\"steps\",…}\n…"}
+→ {"reply":"peer_health","have":75710}
+```
+
+- `watch` is sent only while a watch is connected there. It is kept with the
+  time it arrived, in `peer/<computer id>/watch.json`.
+- `have` is how many bytes of that day the receiver holds. `lines` are whole
+  lines, at most 24 KiB, and are appended only when `from` equals `have`;
+  `from` 0 starts the day again. Any other `from` changes nothing and answers
+  what the receiver has. Only the last 30 days are sent, and only those that
+  grew since this service last sent them.
+- The receiver takes them only from a paired, trusted computer. Every line must
+  be `{"kind","start","end","value"}` with nothing else in it, the day must be
+  a recent date and at most 16 MiB; otherwise `bad_request` or `too_large`, and
+  nothing is written.
+- Kept in `~/.local/share/rime/health/peer/<computer id>/`, 0600 in a 0700
+  directory. Neither `peer/` nor `phone/` (§2.17) is ever sent on, so a reading
+  travels one hop.
+- **Asking.** A computer that is dialled and has readings the caller lacks dials
+  it back at once, at most every 30 seconds, so `computer_ping` from a laptop
+  is how its Health app asks for what is new.
+- Nothing about a reading is logged. A failure is logged by its kind and does
+  not fail the exchange. Removing a computer clears the switch and leaves the
+  files.
 
 ## 3. The phone
 
