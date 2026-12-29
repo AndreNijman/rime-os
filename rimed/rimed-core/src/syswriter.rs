@@ -11,7 +11,7 @@ use std::sync::Mutex;
 
 use anyhow::Result;
 
-use crate::tier::{Action, MinFreq};
+use crate::tier::{Action, CpuFloor, MinFreq};
 
 /// What applying one [`Action`] actually did to the machine.
 ///
@@ -832,6 +832,56 @@ impl RealWriter {
         Outcome::Refused(last.unwrap_or_else(|| "scaling_min_freq: no cpufreq policies".into()))
     }
 
+    /// Every policy's `scaling_min_freq` raised to a share of its own highest
+    /// clock, never below its own lowest. The kernel holds it under
+    /// `scaling_max_freq`, so a core slowed down for heat stays slowed down.
+    fn write_cpu_floor(&self, floor: CpuFloor) -> Outcome {
+        let number = |p: &Path| -> Option<u64> {
+            std::fs::read_to_string(p).ok()?.trim().parse().ok()
+        };
+        let policies: Vec<_> = self
+            .cpufreq_policies()
+            .into_iter()
+            .map(|p| {
+                // A policy's cores share one clock, so they are alike.
+                let capacity = std::fs::read_to_string(p.join("related_cpus"))
+                    .ok()
+                    .and_then(|cpus| cpus.split_whitespace().next()?.parse::<u32>().ok())
+                    .and_then(|cpu| {
+                        number(&self.sys_root.join(format!("devices/system/cpu/cpu{cpu}/cpu_capacity")))
+                    });
+                (p, capacity)
+            })
+            .collect();
+        let strongest = policies.iter().filter_map(|(_, c)| *c).max().unwrap_or(0);
+        let mut landed = false;
+        let mut last = None;
+        for (p, capacity) in policies {
+            let (Some(lowest), Some(highest)) = (
+                number(&p.join("cpuinfo_min_freq")),
+                number(&p.join("cpuinfo_max_freq")),
+            ) else {
+                last = Some("scaling_min_freq: cpuinfo_min_freq or cpuinfo_max_freq absent".into());
+                continue;
+            };
+            let little = capacity.is_some_and(|c| c * 2 <= strongest);
+            let percent = if little { floor.little } else { floor.big };
+            let khz = (highest * u64::from(percent) / 100).clamp(lowest, highest.max(lowest));
+            match self.write_tolerant(
+                &p.join("scaling_min_freq"),
+                &khz.to_string(),
+                "scaling_min_freq",
+            ) {
+                Outcome::Landed => landed = true,
+                Outcome::Refused(why) | Outcome::Unknown(why) => last = Some(why),
+            }
+        }
+        if landed {
+            return Outcome::Landed;
+        }
+        Outcome::Refused(last.unwrap_or_else(|| "scaling_min_freq: no cpufreq policies".into()))
+    }
+
     /// Every cpufreq policy directory under the sysfs root.
     ///
     /// Prefers the per-policy directories (`cpufreq/policy*`), which every
@@ -1527,6 +1577,7 @@ impl SysWriter for RealWriter {
             Action::CpuPowerFirmware => Ok(self.apply_cpu_power_firmware()),
             Action::CpuBoost(on) => Ok(self.write_cpu_boost(*on)),
             Action::CpuMinFreq(floor) => Ok(self.write_cpu_min_freq(*floor)),
+            Action::CpuFloor(floor) => Ok(self.write_cpu_floor(*floor)),
             Action::PowerSaveAttr { path, value, what } => {
                 Ok(self.write_tolerant(Path::new(path), value, what))
             }

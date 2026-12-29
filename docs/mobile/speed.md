@@ -49,8 +49,52 @@ udev, which now takes the screen first out of some 3,000 devices. Before that, t
 and lost a second or more at each try. The touchscreen and the buttons may come later; the compositor takes them as they
 appear.
 
+**Mounts don't wait for each other.** systemd stops starting mounts for the rest of a second once it has seen five, and a
+phone has those in the first 50 ms. `/tmp` and `/run/wrappers` then waited 0.9 s, and every service for them, while systemd
+did nothing. `nix/mobile/start/mounts.nix` raises the five to 100.
+
+**A shorter look through the shell's files.** quickshell scans every QML file of an app before it shows anything. A small
+patch (`nix/mobile/start/quickshell`) makes that scan quicker. On a PC the phone shell loads in 208 ms instead of 252 and
+Computers in 148 ms instead of 196 (medians of 8 and 5). Not measured on a phone yet.
+
 **Fewer services at the start.** `nix/mobile/start/unneeded.nix` leaves out what only a PC needs: the lid watcher, the
-NVIDIA check and a second look at a file that was checked when the system was built.
+NVIDIA check, a second look at a file that was checked when the system was built, and NFS network drives.
+
+## The result on the phone
+
+The same Pixel 7a on 2026-12-29, the second start of a version with these changes. Seconds after the kernel started:
+
+| At | Before | What |
+| --- | --- | --- |
+| 2.55 | 3.63 | systemd |
+| 4.13 | 6.25 | `sysinit.target` |
+| 4.56 | 6.83 | the phone's session |
+| 5.86 | 8.30 | the shell's process |
+
+To see what a start does, `touch /var/lib/rime/trace-start`, restart, and read
+`/run/rime-start-trace.txt`: who used the processors in each tenth of a second, and what systemd was doing.
+
+## Opening an app
+
+**The first opening is made like the second.** An app took 0.1 to 1.0 s longer to open while its files were still in
+storage. `nix/mobile/start/preload` reads the starting apps' files once, 25 s after a start, when nothing else wants the
+processor or the storage, and not at all when memory is short.
+
+**The clocks go up when an app is opened.** The kernel raises them only as fast as the load shows. rimed's UI boost
+(`docs/rimed-dbus.md`) puts every core at 80% of its highest clock or more for up to 1.2 s; the shell asks for it with
+`rime ui boost 1200`. On a Pixel 7a, five openings each, with the phone's own power meters over the first 4 s:
+
+| Lowest clock | Computers | Calendar | Energy |
+| --- | --- | --- | --- |
+| as it is | 1.05 s | 1.18 s | 7.81 and 7.85 J |
+| big cores 80% | 0.90 s | 0.98 s | +0.6% and -0.8% |
+| all cores 80% | 0.87 s | 0.85 s | +1.2% and +0.1% |
+| all cores 100% | 0.82 s | 0.78 s | +3.1% and +3.2% |
+
+**The same for the start.** `nix/mobile/start/clocks.nix` keeps the clocks at 80% or more until 10 s after the kernel
+started, when the lock screen is up. It first loads `clk_acpm`, which every clock of the processors, the GPU and the
+display comes from. On the 7a udev loaded it 3.77 s after the kernel started, 2 s into systemd's start, and the
+processors, GPU, touch and display all came up within 0.2 s after it.
 
 ## Before the kernel
 

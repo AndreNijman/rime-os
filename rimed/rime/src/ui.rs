@@ -15,9 +15,11 @@ use crate::proxy::UiProxy;
 
 #[derive(Subcommand, Debug)]
 pub enum UiCmd {
-    /// Ask rimed for a UI boost of `ms` milliseconds (rimed caps it at 600),
-    /// print how long it lasts (0 means nothing was boosted) and stay on the
-    /// bus until it ends: rimed ends a boost early when its caller leaves.
+    /// Ask rimed for a UI boost of `ms` milliseconds, print what it does (0
+    /// means nothing was boosted) and stay on the bus until it ends: rimed ends
+    /// a boost early when its caller leaves. rimed gives at most 600 ms a call,
+    /// so a longer boost, such as an app's start, asks again before each part
+    /// runs out. rimed's 1.5 s for one window holds.
     Boost {
         /// Milliseconds; 0 gives this caller's share back.
         ms: u32,
@@ -112,6 +114,39 @@ async fn proxy() -> Result<UiProxy<'static>, String> {
         .map_err(|e| format!("rimed unreachable: {e}"))
 }
 
+/// Stay until the boost ends, asking for the rest of it until `until`.
+async fn hold(p: &UiProxy<'_>, until: Instant, mut got: u32) {
+    while let Some(ask) = next_ask(Instant::now(), until, got) {
+        tokio::time::sleep(ask.wait).await;
+        match p.boost(ask.ms).await {
+            Ok(more) if more > 0 => got = more,
+            _ => return,
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(u64::from(got))).await;
+}
+
+/// When to ask again, and for how long. `None` when `got` reaches the end.
+#[derive(Debug, PartialEq, Eq)]
+struct Ask {
+    wait: Duration,
+    ms: u32,
+}
+
+fn next_ask(now: Instant, until: Instant, got: u32) -> Option<Ask> {
+    let left = u32::try_from(until.saturating_duration_since(now).as_millis()).unwrap_or(u32::MAX);
+    // A few milliseconds go by between the asking and here.
+    if left <= got + 20 {
+        return None;
+    }
+    // Early enough that the two parts meet.
+    let wait = got.saturating_sub(100).max(20);
+    Some(Ask {
+        wait: Duration::from_millis(u64::from(wait)),
+        ms: left.saturating_sub(wait).max(1),
+    })
+}
+
 async fn boost(ms: u32) -> i32 {
     let p = match proxy().await {
         Ok(p) => p,
@@ -134,7 +169,7 @@ async fn boost(ms: u32) -> i32 {
                 );
             } else {
                 println!("boosted for {got} ms: {lever}");
-                tokio::time::sleep(Duration::from_millis(u64::from(got))).await;
+                hold(&p, Instant::now() + Duration::from_millis(u64::from(ms)), got).await;
             }
             0
         }
@@ -225,6 +260,23 @@ mod tests {
         ] {
             assert!(!wants_boost(l), "{l}");
         }
+    }
+
+    #[test]
+    fn a_long_boost_asks_again_before_each_part_ends() {
+        let t = Instant::now();
+        let at = |ms: u64| t + Duration::from_millis(ms);
+        let ask = |wait, ms| {
+            Some(Ask {
+                wait: Duration::from_millis(wait),
+                ms,
+            })
+        };
+        assert_eq!(next_ask(at(5), at(300), 300), None);
+        assert_eq!(next_ask(at(0), at(1200), 600), ask(500, 700));
+        // rimed gave 600 of those 700: one more part.
+        assert_eq!(next_ask(at(500), at(1200), 600), ask(500, 200));
+        assert_eq!(next_ask(at(1000), at(1200), 200), None);
     }
 
     #[test]

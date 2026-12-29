@@ -199,7 +199,7 @@ fn an_unreadable_irq_policy_defaults_to_off() {
 #[test]
 fn every_shipped_profile_still_loads_and_plans_tiers() {
     let s = set();
-    assert_eq!(s.len(), 6);
+    assert_eq!(s.len(), 7);
     for (id, _) in rimed_core::profile::BUILTIN_PROFILE_TOML {
         let p = s.get(id).unwrap();
         for tier in Tier::ALL {
