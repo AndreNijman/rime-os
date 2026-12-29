@@ -1,1 +1,1 @@
-{ early = true; wait = true; group = false; }
+{ early = true; wait = false; group = false; testgroup = true; }

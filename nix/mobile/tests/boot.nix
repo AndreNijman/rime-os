@@ -38,6 +38,7 @@ pkgs.testers.runNixOSTest {
       isNormalUser = true;
       uid = 1000;
       password = "2580";
+      extraGroups = lib.optional ((import ../exp-variant.nix).testgroup or false) "video";
     };
     systemd.services.aclmon = {
       wantedBy = [ "multi-user.target" "rime-phone.service" ];

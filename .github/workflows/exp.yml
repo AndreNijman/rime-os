@@ -11,7 +11,7 @@ jobs:
       fail-fast: false
       max-parallel: 3
       matrix:
-        v: [wait-1, both-1, early-1, wait-2, both-2, group-1, wait-3, both-3]
+        v: [t-1, t-2, t-3, t-4, t-5, t-6]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:
@@ -24,6 +24,7 @@ jobs:
             system-features = nixos-test benchmark big-parallel
       - run: |
           case '${{ matrix.v }}' in
+            t-*) v='early = true; wait = false; group = false; testgroup = true;' ;;
             wait-*) v='early = false; wait = true; group = false;' ;;
             both-*) v='early = true; wait = true; group = false;' ;;
             early-*) v='early = true; wait = false; group = false;' ;;
