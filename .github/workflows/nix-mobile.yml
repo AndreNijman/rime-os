@@ -28,6 +28,11 @@ on:
       - 'files/**'
       - .github/workflows/nix-mobile.yml
   workflow_dispatch:
+    inputs:
+      check:
+        description: Only this check (mobile-closure keeps what was compiled for the phone's system)
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -47,8 +52,11 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
       - id: list
+        env:
+          ONLY: ${{ inputs.check }}
         run: |
           checks=$(nix eval --json path:.#checks.aarch64-linux --apply builtins.attrNames)
+          if [ -n "$ONLY" ]; then checks=$(jq -c --arg only "$ONLY" 'map(select(. == $only))' <<<"$checks"); fi
           echo "$checks"
           [ "$checks" != '[]' ] || { echo "::error::the flake has no aarch64 check"; exit 1; }
           echo "checks=$checks" >> "$GITHUB_OUTPUT"
