@@ -104,7 +104,7 @@ pkgs.testers.runNixOSTest {
         if i % 40 == 0 or i < 120 or "drm" in p or "hvc0" in p:
             print(f"MON done#{i} at {t:.1f} kernel#{o} at {kt:.1f} {sub} {p}")
     print("MON subs", sorted(((sum(1 for r in rows if r[1][3] == x), x) for x in {r[1][3] for r in rows}), reverse=True)[:40])
-    print("MON variant ${builtins.toJSON (import ../exp-variant.nix)}")
+    print('MON variant ${builtins.toJSON (import ../exp-variant.nix)}')
     for l in machine.succeed("cat /run/acl").splitlines():
         print("MON acl", l)
     for l in machine.execute("journalctl -b --no-pager -o short-monotonic | grep -E 'EXP access|Scheduled restart job|Permission denied|kms_swrast|New session|Could not take device'")[1].splitlines():
