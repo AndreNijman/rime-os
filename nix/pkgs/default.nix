@@ -59,6 +59,8 @@
   mobile-contacts = callPackage ./mobile-contacts { };
   # Geary, whose window carries its launcher's name.
   mobile-geary = callPackage ./mobile-geary { };
+  mobile-icons = callPackage ./mobile-icons { };
+  mobile-secrets = callPackage ./mobile-secrets { };
   # The phone's maps without internet: the app, and the server that draws, searches and routes from downloaded maps.
   mobile-pure-maps = callPackage ./mobile-pure-maps { };
   mobile-osmscout-server = callPackage ./mobile-osmscout-server { };

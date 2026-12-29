@@ -7,13 +7,13 @@
 let
   cfg = config.rime.mobile;
   firefoxPolicies = (lib.importJSON ../../files/system/firefox/policies.json).policies;
-  app = package: desktop: { inherit package desktop; };
+  app = name: package: desktop: { inherit name package desktop; };
   # GNOME's dialogs close on Escape and ignore Alt+Left; their pages answer both.
-  gnome = package: desktop: app package desktop // { backKey = "Escape"; };
+  gnome = name: package: desktop: app name package desktop // { backKey = "Escape"; };
 
   # KDE's phone apps take their colours from kdeglobals (look.nix) anywhere, but their font only where the desktop says
   # it is KDE.
-  kde = package: desktop: app
+  kde = name: package: desktop: app name
     (pkgs.symlinkJoin {
       inherit (package) name;
       paths = [ package ];
@@ -29,12 +29,30 @@ let
     nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.wrapGAppsHook4 ];
     preFixup = (old.preFixup or "") + "gappsWrapperArgs+=(--set GDK_DEBUG no-portals)\n";
   });
+
+  # Each launcher under the app's name here. Its maker's name still finds it in a search, and its About page keeps it.
+  launchers = pkgs.runCommand "rime-mobile-launchers" { } (''
+    mkdir -p $out/share/applications
+  '' + lib.concatMapStrings (a: ''
+    awk -v name=${lib.escapeShellArg a.name} '
+      /^\[/ { main = $0 == "[Desktop Entry]" }
+      main && /^Name\[/ { next }
+      main && /^Name=/ { old = substr($0, 6); print "Name=" name; next }
+      main && /^Keywords/ { next }
+      { print }
+      END { if (old == "") exit 1 }
+    ' ${a.package}/share/applications/${a.desktop}.desktop > launcher
+    old=$(sed -n '/^\[Desktop Entry\]/,/^\[Desktop Action/s/^Name=//p' ${a.package}/share/applications/${a.desktop}.desktop | head -1)
+    words=$(sed -n 's/^Keywords=//p' ${a.package}/share/applications/${a.desktop}.desktop | head -1)
+    sed "0,/^Name=.*/s//&\nKeywords=$old;$words/" launcher > $out/share/applications/${a.desktop}.desktop
+  '') (lib.attrValues cfg.apps));
 in
 {
   options.rime.mobile.apps = lib.mkOption {
     description = "The apps the phone starts with, by the job each one does.";
     type = lib.types.attrsOf (lib.types.submodule {
       options = {
+        name = lib.mkOption { type = lib.types.str; description = "What the phone calls it."; };
         package = lib.mkOption { type = lib.types.package; description = "The package."; };
         desktop = lib.mkOption { type = lib.types.str; description = "Its launcher's name, without .desktop."; };
         backKey = lib.mkOption {
@@ -48,27 +66,27 @@ in
 
   config = {
     rime.mobile.apps = {
-      phone = gnome pkgs.calls "org.gnome.Calls";
-      messages = gnome pkgs.chatty "sm.puri.Chatty";
-      browser = app config.programs.firefox.finalPackage "firefox";
-      photos = kde pkgs.kdePackages.koko "org.kde.koko";
-      camera = app (pkgs.rime.rime-camera.app config.rime.desktop.shell.package) "org.rimeos.Camera";
-      clock = app config.rime.desktop.shell.package "org.rimeos.Clock";
-      calendar = gnome pkgs.gnome-calendar "org.gnome.Calendar";
-      contacts = gnome pkgs.rime.mobile-contacts "org.gnome.Contacts";
-      mail = app pkgs.rime.mobile-geary "org.gnome.Geary";
-      music = gnome pkgs.gapless "com.github.neithern.g4music";
-      videos = gnome pkgs.showtime "org.gnome.Showtime";
+      phone = gnome "Phone" pkgs.calls "org.gnome.Calls";
+      messages = gnome "Messages" pkgs.chatty "sm.puri.Chatty";
+      browser = app "Firefox" config.programs.firefox.finalPackage "firefox";
+      camera = app "Camera" (pkgs.rime.rime-camera.app config.rime.desktop.shell.package) "org.rimeos.Camera";
+      photos = kde "Photos" pkgs.kdePackages.koko "org.kde.koko";
+      clock = app "Clock" config.rime.desktop.shell.package "org.rimeos.Clock";
+      calendar = gnome "Calendar" pkgs.gnome-calendar "org.gnome.Calendar";
+      contacts = gnome "Contacts" pkgs.rime.mobile-contacts "org.gnome.Contacts";
+      mail = app "Mail" pkgs.rime.mobile-geary "org.gnome.Geary";
+      music = gnome "Music" pkgs.gapless "com.github.neithern.g4music";
+      videos = gnome "Videos" pkgs.showtime "org.gnome.Showtime";
       # Escape closes its dialogs too, but only Alt+Left goes up out of a folder.
-      files = app pkgs.nautilus "org.gnome.Nautilus";
-      notes = gnome pkgs.folio "com.toolstack.Folio";
-      documents = gnome pkgs.papers "org.gnome.Papers";
+      files = app "Files" pkgs.nautilus "org.gnome.Nautilus";
+      notes = gnome "Notes" pkgs.folio "com.toolstack.Folio";
+      documents = gnome "Documents" pkgs.papers "org.gnome.Papers";
       # A program in the terminal needs Escape for itself.
-      terminal = app pkgs.gnome-console "org.gnome.Console";
-      passwords = gnome pkgs.gnome-secrets "org.gnome.World.Secrets";
-      weather = gnome pkgs.gnome-weather "org.gnome.Weather";
-      calculator = gnome pkgs.gnome-calculator "org.gnome.Calculator";
-      recorder = kde pkgs.kdePackages.krecorder "org.kde.krecorder";
+      terminal = app "Terminal" pkgs.gnome-console "org.gnome.Console";
+      passwords = gnome "Passwords" pkgs.rime.mobile-secrets "org.gnome.World.Secrets";
+      weather = gnome "Weather" pkgs.gnome-weather "org.gnome.Weather";
+      calculator = gnome "Calculator" pkgs.gnome-calculator "org.gnome.Calculator";
+      recorder = kde "Recorder" pkgs.kdePackages.krecorder "org.kde.krecorder";
     };
 
     # Rime Shell merges every file here: window's app id to key. The launcher's name is that id for each app with a
@@ -80,6 +98,8 @@ in
     );
 
     environment.systemPackages = lib.mapAttrsToList (_: a: a.package) cfg.apps ++ [
+      (lib.hiPrio launchers)
+      pkgs.rime.mobile-icons
       pkgs.adwaita-icon-theme
       pkgs.kdePackages.breeze-icons # Photos and Recorder name their icons after it
       pkgs.kdePackages.kio-extras # Photos' thumbnails

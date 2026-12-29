@@ -17,6 +17,10 @@ Rime's charcoal and white, the Figtree font and no close button. `nix/mobile/gtk
 GNOME apps and has the light look too; GTK 3 and KDE apps are always dark. GTK reads links at
 `~/.config/gtk-4.0/gtk.css` and `gtk-3.0/gtk.css`, made at login where there is no such file yet.
 
+Each app has a plain `name` there, which its launcher shows; the maker's own name still finds it in a search, and its About
+page keeps it. `nix/pkgs/mobile-icons` draws the folders, the file types and the apps' pictures on their first screens in
+the home screen's cut shapes. GTK takes what it lacks from Adwaita.
+
 - **Firefox** has one row at the bottom: back, address, tabs and menu. The layout is Mobile Config for Firefox's and
   the look is Rime's (`nix/pkgs/mobile-config-firefox`). Upstream's policies, which download an extension and remove
   search engines, are not used.

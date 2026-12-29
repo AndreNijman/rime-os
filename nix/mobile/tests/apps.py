@@ -117,6 +117,13 @@ class Phone:
         for name, folder in (("photo.png", "Pictures"), ("clip.webm", "Videos"), ("song.flac", "Music"), ("page.pdf", "Documents")):
             (home / folder).mkdir()
             shutil.copy(files / name, home / folder)
+        # As a login makes them, so that Files gives each folder its sign.
+        (home / "Downloads").mkdir()
+        (home / ".config").mkdir()
+        dirs = {"DOCUMENTS": "Documents", "DOWNLOAD": "Downloads", "MUSIC": "Music", "PICTURES": "Pictures", "VIDEOS": "Videos"}
+        (home / ".config/user-dirs.dirs").write_text("".join(f'XDG_{k}_DIR="$HOME/{v}"\n' for k, v in dirs.items()))
+        for name in ("list.txt", "backup.sh", "budget.ods", "archive.zip"):
+            (home / name).write_text("#!/bin/sh\n")
         self.rc, self.log = rc / "rc.xml", self.dir / "app.log"
         self.rc.write_text(RC.format(top=TOP, bottom=BOTTOM))
         base = {"HOME": str(home), "USER": "alice", "PATH": os.environ["PATH"], "XDG_RUNTIME_DIR": str(run)}

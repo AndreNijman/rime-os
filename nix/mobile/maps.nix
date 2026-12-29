@@ -12,10 +12,12 @@ in
 {
   rime.mobile.apps = {
     maps = {
+      name = "Maps";
       package = pkgs.rime.mobile-pure-maps;
       desktop = "io.github.rinigus.PureMaps";
     };
     map-downloads = {
+      name = "Offline Maps";
       package = server;
       desktop = "osmscout-server";
     };
