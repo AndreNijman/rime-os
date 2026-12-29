@@ -16,6 +16,14 @@ let
   '';
 in
 {
+  # Qt Quick packs small pictures into one texture for each window, 2048 by 4096 (32 MB) on this screen. This is 8 MB, enough
+  # for about 80 app icons; what doesn't fit gets a texture of its own.
+  environment.sessionVariables = {
+    QSG_ATLAS_WIDTH = "1024";
+    QSG_ATLAS_HEIGHT = "2048";
+    QSG_ATLAS_SIZE_LIMIT = "512";
+  };
+
   # 2 MB pages only for a program that asks for them. A small program fills a part of each, and the rest is lost: 123 MB
   # in the shell alone, with no app open. And the page reclaim that keeps what was used last, for when it is needed.
   systemd.tmpfiles.rules = [

@@ -12,6 +12,10 @@ so that shared pages count once, and 5,793 MB are available. With Files, Firefox
 | 448 | in 2 MB pages, over all programs (part of the figures above and below) | as for the shell |
 | 48 | labwc | |
 
+The graphics chip holds another 118 MB for the shell. 32 of them were Qt's store for small pictures, which it makes as large as
+the screen, once for each window that shows one. `QSG_ATLAS_WIDTH` and `QSG_ATLAS_HEIGHT` make it 8 MB, for every Qt Quick
+app. On a PC, where the processor's memory holds it, the shell takes 22 MB less.
+
 On a PC the shell starts with 187 MB instead of 254 without the 2 MB pages, and GNOME's calculator opens in the same time
 with and without. On the phone a paused Android holds
 786 MB instead of 1,224 and starts and opens no slower (three openings each).
