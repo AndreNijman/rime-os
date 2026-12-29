@@ -4,6 +4,19 @@
 # No KVM: GitHub's hosted ARM runners offer none.
 { pkgs, self }:
 
+let
+  # The test's user is in `video` (below). Nobody on the phone itself may be: udev gives that group the cameras too, so
+  # every process of its members could open them without logind's say.
+  phone = self.nixosConfigurations.rime-mobile.config;
+  inVideo =
+    pkgs.lib.attrNames (pkgs.lib.filterAttrs (_: u: pkgs.lib.elem "video" ([ u.group ] ++ u.extraGroups)) phone.users.users)
+    ++ phone.users.groups.video.members
+    ++ pkgs.lib.optional (pkgs.lib.elem "video" (
+      let s = phone.systemd.services.rime-phone.serviceConfig; in pkgs.lib.toList (s.SupplementaryGroups or [ ]) ++ [ (s.Group or "") ]
+    )) "rime-phone.service";
+in
+assert pkgs.lib.assertMsg (inVideo == [ ]) "rime-mobile puts ${toString inVideo} in the video group; only this test's user may be in it";
+
 pkgs.testers.runNixOSTest {
   name = "rime-mobile-boot";
 
@@ -38,6 +51,11 @@ pkgs.testers.runNixOSTest {
       isNormalUser = true;
       uid = 1000;
       password = "2580";
+      # Stands in for a GPU. The emulator has none, so labwc draws with Mesa's software renderer, which opens the display
+      # node (/dev/dri/card*) itself, before the access logind asks udev for has been handed out: 303 s after it was
+      # asked for in run 52618142545, with a restart of the session for every try in between. The render node, which a
+      # GPU's driver uses, is open to everyone from the start.
+      extraGroups = [ "video" ];
     };
     # pamtester asks PAM what the lock screen asks it; secret-tool asks the keyring what Mail asks it.
     environment.systemPackages = [ pkgs.pamtester pkgs.libsecret ];
@@ -70,8 +88,9 @@ pkgs.testers.runNixOSTest {
         print(machine.succeed("rime status"))
 
     with subtest("the screen was there before the session asked for it"):
-        # session.nix triggers the screen's devices first. When that did not work, the session ended and started again
-        # every 13 s, 4 to 24 times a boot, and this test passed anyway.
+        # session.nix triggers the screen's devices first. Without that the session ended and started again every 13 s,
+        # 4 to 24 times a boot, and this test passed anyway. With the user in `video` this shows that the display is
+        # there in time, not that logind's access to it is.
         machine.wait_for_unit("rime-phone.service", timeout=slow)
         restarts = machine.succeed("systemctl show -P NRestarts rime-phone.service").strip()
         assert restarts == "0", f"the phone's session restarted {restarts} times"
