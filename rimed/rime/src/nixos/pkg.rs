@@ -583,7 +583,7 @@ fn plan_install(cat: &Catalogue, names: &[String], source: Option<&str>) -> (Vec
 }
 
 /// An Android app in a file, by its name: a package, or one of the bundles its parts are handed around in.
-fn is_android_file(name: &str) -> bool {
+pub fn is_android_file(name: &str) -> bool {
     Path::new(name)
         .extension()
         .is_some_and(|e| ["apk", "apks", "apkm", "xapk"].iter().any(|k| e.eq_ignore_ascii_case(k)))
