@@ -299,6 +299,7 @@ stdenv.mkDerivation (finalAttrs: {
         --prefix QML_IMPORT_PATH : $out/${qmlPrefix} \
         --prefix QML2_IMPORT_PATH : $out/${qmlPrefix} \
         --prefix QT_PLUGIN_PATH : ${qtPluginPath} \
+        --prefix QT_PLUGIN_PATH : $out/lib/rime-shell-qml/plugins \
         --prefix PATH : ${lib.makeBinPath runtimeDeps}
     done
     ${lib.optionalString phoneApps ''
