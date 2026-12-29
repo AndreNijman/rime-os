@@ -1,0 +1,83 @@
+name: Android build cache
+
+# The Gradle cache pr-validation.yml's Android job restores. A pull request reads its own caches and main's, and
+# pr-validation.yml does not run on main, so there was none to read: the first Android run of every pull request
+# downloaded and compiled everything (356 to 697 s, 23 runs, against 84 to 150 s with a cache) and saved a 770 MB copy
+# of its own, which pushed the Nix caches out of the repository's 10 GB.
+#
+# Only main writes this one. The key names the toolchain files, so a run that finds the cache there stops after the
+# lookup, which also keeps an entry nobody read for a week from being dropped.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - android/gradle/libs.versions.toml
+      - android/gradle/wrapper/gradle-wrapper.properties
+      - .github/workflows/android-cache.yml
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-cache
+  cancel-in-progress: false
+
+jobs:
+  seed:
+    name: Seed the Gradle cache
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # Path and key are the Android job's in pr-validation.yml; tests/test-android-cache-seed.sh holds them together.
+      - name: Is it there already
+        id: seeded
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('android/gradle/libs.versions.toml', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          lookup-only: true
+
+      - name: JDK 21
+        if: steps.seeded.outputs.cache-hit != 'true'
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Android platform 36
+        if: steps.seeded.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?no Android SDK on this runner}}"
+          "$sdk/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" >/dev/null
+          test -f "$sdk/platforms/android-36/android.jar"
+
+      # Every task the Android job runs, and no key: nothing here is signed or kept but the cache.
+      - name: Build what the pull requests build
+        if: steps.seeded.outputs.cache-hit != 'true'
+        run: >-
+          ./tools/gradle-retry.sh ./gradlew --no-daemon --stacktrace
+          :core:test :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest
+          :app:assembleRelease :app:bundleRelease
+
+      - name: Save it
+        if: steps.seeded.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ steps.seeded.outputs.cache-primary-key }}

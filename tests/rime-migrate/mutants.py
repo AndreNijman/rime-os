@@ -6,11 +6,12 @@ Run: python3 -I tests/rime-migrate/mutants.py   (exit 1 when a mutant survives o
 tests/test-rime-migrate.sh runs it after the suite itself is green.
 """
 import os
-import subprocess
 import sys
-import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "lib"))  # -I leaves the script's own directory out
+import mutant_pool
+
 PROG = os.path.join(HERE, "..", "..", "files", "system", "libexec", "rime-migrate")
 
 MUTANTS = [
@@ -170,29 +171,8 @@ MUTANTS = [
 
 
 def main():
-    with open(PROG, encoding="utf-8") as f:
-        original = f.read()
-    survived = 0
-    for name, old, new in MUTANTS:
-        if original.count(old) != 1:
-            print(f"STALE    {name}: the text to mutate is not in the program exactly once")
-            survived += 1
-            continue
-        with tempfile.NamedTemporaryFile("w", suffix="-rime-migrate", delete=False) as m:
-            m.write(original.replace(old, new))
-        try:
-            env = dict(os.environ, RIME_MIGRATE=m.name, PYTHONDONTWRITEBYTECODE="1")
-            r = subprocess.run([sys.executable, "-I", "-B", "-m", "unittest", "discover", "-s", HERE, "-p", "test_*.py"],
-                               env=env, capture_output=True, text=True, check=False)
-        finally:
-            os.unlink(m.name)
-        if r.returncode == 0:
-            print(f"SURVIVED {name}")
-            survived += 1
-        else:
-            print(f"killed   {name}")
-    print(f"{len(MUTANTS) - survived}/{len(MUTANTS)} mutants killed")
-    return 1 if survived else 0
+    suite = [sys.executable, "-I", "-B", "-m", "unittest", "discover", "-s", HERE, "-p", "test_*.py"]
+    return mutant_pool.judge(PROG, MUTANTS, suite, "RIME_MIGRATE")
 
 
 if __name__ == "__main__":
