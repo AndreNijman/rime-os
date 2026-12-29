@@ -13,6 +13,7 @@
     ./android
     ./apps.nix
     ./bluetooth
+    ./clock
     ./graphics
     ./login.nix
     ./look.nix
@@ -21,6 +22,7 @@
     ./roblox
     ./session.nix
     ./start
+    ./watch
     ./web-apps
     ./whatsapp
   ];
@@ -35,6 +37,8 @@
     security.enable = true;
     # A TPM2 unlock needs a TPM.
     luksTpm.enable = false;
+    clock.enable = true;
+    watch.enable = true;
     earbuds.enable = true;
     android.enable = true;
     roblox.enable = true;

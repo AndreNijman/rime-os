@@ -1,0 +1,122 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WatchFace width="480" height="480" clipShape="CIRCLE">
+    <Metadata key="CLOCK_TYPE" value="ANALOG" />
+    <Metadata key="PREVIEW_TIME" value="10:09:36" />
+    <UserConfigurations>
+        <ColorConfiguration id="accent" displayName="accent" defaultValue="0">
+            <ColorOption id="0" displayName="sky" colors="#ffafc6ee" />
+            <ColorOption id="1" displayName="mint" colors="#ff9fd8bb" />
+            <ColorOption id="2" displayName="amber" colors="#fff0c078" />
+            <ColorOption id="3" displayName="coral" colors="#fff2a594" />
+            <ColorOption id="4" displayName="lilac" colors="#ffcfb8f0" />
+            <ColorOption id="5" displayName="white" colors="#ffe8e8ea" />
+        </ColorConfiguration>
+    </UserConfigurations>
+    <Scene backgroundColor="#ff000000">
+        <PartDraw x="236" y="14" width="8" height="34" pivotX="0.5" pivotY="6.6471" angle="0">
+            <Variant mode="AMBIENT" target="alpha" value="140" />
+            <RoundRectangle x="0" y="0" width="8" height="34" cornerRadiusX="4" cornerRadiusY="4">
+                <Fill color="#ffffffff" />
+            </RoundRectangle>
+        </PartDraw>
+        <PartDraw x="236" y="14" width="8" height="18" pivotX="0.5" pivotY="12.5556" angle="30">
+            <Variant mode="AMBIENT" target="alpha" value="0" />
+            <RoundRectangle x="0" y="0" width="8" height="18" cornerRadiusX="4" cornerRadiusY="4">
+                <Fill color="#ffb9bdc6" />
+            </RoundRectangle>
+        </PartDraw>
+        <PartDraw x="236" y="14" width="8" height="18" pivotX="0.5" pivotY="12.5556" angle="60">
+            <Variant mode="AMBIENT" target="alpha" value="0" />
+            <RoundRectangle x="0" y="0" width="8" height="18" cornerRadiusX="4" cornerRadiusY="4">
+                <Fill color="#ffb9bdc6" />
+            </RoundRectangle>
+        </PartDraw>
+        <PartDraw x="236" y="14" width="8" height="34" pivotX="0.5" pivotY="6.6471" angle="90">
+            <Variant mode="AMBIENT" target="alpha" value="140" />
+            <RoundRectangle x="0" y="0" width="8" height="34" cornerRadiusX="4" cornerRadiusY="4">
+                <Fill color="#ffffffff" />
+            </RoundRectangle>
+        </PartDraw>
+        <PartDraw x="236" y="14" width="8" height="18" pivotX="0.5" pivotY="12.5556" angle="120">
+            <Variant mode="AMBIENT" target="alpha" value="0" />
+            <RoundRectangle x="0" y="0" width="8" height="18" cornerRadiusX="4" cornerRadiusY="4">
+                <Fill color="#ffb9bdc6" />
+            </RoundRectangle>
+        </PartDraw>
+        <PartDraw x="236" y="14" width="8" height="18" pivotX="0.5" pivotY="12.5556" angle="150">
+            <Variant mode="AMBIENT" target="alpha" value="0" />
+            <RoundRectangle x="0" y="0" width="8" height="18" cornerRadiusX="4" cornerRadiusY="4">
+                <Fill color="#ffb9bdc6" />
+            </RoundRectangle>
+        </PartDraw>
+        <PartDraw x="236" y="14" width="8" height="34" pivotX="0.5" pivotY="6.6471" angle="180">
+            <Variant mode="AMBIENT" target="alpha" value="140" />
+            <RoundRectangle x="0" y="0" width="8" height="34" cornerRadiusX="4" cornerRadiusY="4">
+                <Fill color="#ffffffff" />
+            </RoundRectangle>
+        </PartDraw>
+        <PartDraw x="236" y="14" width="8" height="18" pivotX="0.5" pivotY="12.5556" angle="210">
+            <Variant mode="AMBIENT" target="alpha" value="0" />
+            <RoundRectangle x="0" y="0" width="8" height="18" cornerRadiusX="4" cornerRadiusY="4">
+                <Fill color="#ffb9bdc6" />
+            </RoundRectangle>
+        </PartDraw>
+        <PartDraw x="236" y="14" width="8" height="18" pivotX="0.5" pivotY="12.5556" angle="240">
+            <Variant mode="AMBIENT" target="alpha" value="0" />
+            <RoundRectangle x="0" y="0" width="8" height="18" cornerRadiusX="4" cornerRadiusY="4">
+                <Fill color="#ffb9bdc6" />
+            </RoundRectangle>
+        </PartDraw>
+        <PartDraw x="236" y="14" width="8" height="34" pivotX="0.5" pivotY="6.6471" angle="270">
+            <Variant mode="AMBIENT" target="alpha" value="140" />
+            <RoundRectangle x="0" y="0" width="8" height="34" cornerRadiusX="4" cornerRadiusY="4">
+                <Fill color="#ffffffff" />
+            </RoundRectangle>
+        </PartDraw>
+        <PartDraw x="236" y="14" width="8" height="18" pivotX="0.5" pivotY="12.5556" angle="300">
+            <Variant mode="AMBIENT" target="alpha" value="0" />
+            <RoundRectangle x="0" y="0" width="8" height="18" cornerRadiusX="4" cornerRadiusY="4">
+                <Fill color="#ffb9bdc6" />
+            </RoundRectangle>
+        </PartDraw>
+        <PartDraw x="236" y="14" width="8" height="18" pivotX="0.5" pivotY="12.5556" angle="330">
+            <Variant mode="AMBIENT" target="alpha" value="0" />
+            <RoundRectangle x="0" y="0" width="8" height="18" cornerRadiusX="4" cornerRadiusY="4">
+                <Fill color="#ffb9bdc6" />
+            </RoundRectangle>
+        </PartDraw>
+        <ComplicationSlot slotId="0" name="top" displayName="top" supportedTypes="SHORT_TEXT EMPTY" x="190" y="84" width="100" height="100">
+            <DefaultProviderPolicy defaultSystemProvider="WATCH_BATTERY" defaultSystemProviderType="SHORT_TEXT" />
+            <BoundingOval x="0" y="0" width="100" height="100" />
+            <Variant mode="AMBIENT" target="alpha" value="0" />
+            <Complication type="SHORT_TEXT">
+                <PartImage x="36" y="18" width="28" height="28" tintColor="[CONFIGURATION.accent.0]">
+                    <Image resource="[COMPLICATION.MONOCHROMATIC_IMAGE]" />
+                </PartImage>
+                <PartText x="0" y="52" width="100" height="32">
+                    <Text align="CENTER" maxLines="1" ellipsis="TRUE">
+                        <Font family="SYNC_TO_DEVICE" size="26" weight="MEDIUM" color="#ffffffff"><Template>%s<Parameter expression="[COMPLICATION.TEXT]" /></Template></Font>
+                    </Text>
+                </PartText>
+            </Complication>
+        </ComplicationSlot>
+        <PartText x="140" y="340" width="200" height="44">
+            <Variant mode="AMBIENT" target="alpha" value="150" />
+            <Text align="CENTER">
+                <Font family="SYNC_TO_DEVICE" size="26" weight="MEDIUM" color="#ffb9bdc6"><Template>%s %s %s<Parameter expression="[DAY_OF_WEEK_S]" /><Parameter expression="[DAY]" /><Parameter expression="[MONTH_S]" /></Template></Font>
+            </Text>
+        </PartText>
+        <AnalogClock x="0" y="0" width="480" height="480">
+            <HourHand resource="hour" x="230" y="110" width="20" height="150" pivotX="0.5" pivotY="0.8667">
+                <Variant mode="AMBIENT" target="alpha" value="180" />
+            </HourHand>
+            <MinuteHand resource="minute" x="233" y="44" width="14" height="216" pivotX="0.5" pivotY="0.9074">
+                <Variant mode="AMBIENT" target="alpha" value="180" />
+            </MinuteHand>
+            <SecondHand resource="second" x="237" y="34" width="6" height="250" pivotX="0.5" pivotY="0.8240" tintColor="[CONFIGURATION.accent.0]">
+                <Variant mode="AMBIENT" target="alpha" value="0" />
+                <Tick strength="0" duration="0.1" />
+            </SecondHand>
+        </AnalogClock>
+    </Scene>
+</WatchFace>

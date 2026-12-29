@@ -181,6 +181,10 @@ pub struct Listed {
     pub handoff: bool,
     #[serde(default)]
     pub earbuds: bool,
+    /// What this computer's watch measures goes there (§2.18). Absent from an
+    /// older service, which cannot send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health: Option<bool>,
     /// What THIS computer lets that one do with its agent sessions (M4):
     /// `off`, `view` or `control`, as it counts right now (off for a computer
     /// that is removed, or introduced and not allowed yet).
@@ -211,6 +215,7 @@ impl Listed {
             files: computer.takes_files(),
             handoff: computer.takes_handoff(),
             earbuds: computer.takes_earbuds(),
+            health: Some(computer.gives_health()),
             agents: crate::device::AgentGrant::word_of(computer.agents_grant()).to_string(),
             can_agents: off(),
             can_agents_ms: None,

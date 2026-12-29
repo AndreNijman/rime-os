@@ -405,6 +405,14 @@ data class Settings(
     @SerialName("photos_on") val photosOn: Boolean = false,
 
     /**
+     * "Health on your computer" (`docs/remote-live-contract.md` §2.17): the
+     * device ids of the paired computers this phone sends its health record
+     * to. By computer and not one switch, and empty by default: a night's
+     * sleep belongs on the machine the person picked, not on all of them.
+     */
+    @SerialName("health_machines") val healthMachines: Set<String> = emptySet(),
+
+    /**
      * "Keep working after the phone restarts" (`docs/remote-live-contract.md`
      * §2.10): each paired computer holds a second, companion key for this
      * phone, and after a restart, or while the app is locked, the phone keeps
