@@ -2,7 +2,7 @@
 #
 # Existing Linux apps, and Rime's own Camera. nix/mobile/tests/apps.nix opens every entry of rime.mobile.apps at the
 # phone's size, so an app added to the list is checked with no further work.
-{ config, lib, pkgs, ... }:
+{ config, lib, pkgs, withMediaPlugins, ... }:
 
 let
   cfg = config.rime.mobile;
@@ -66,19 +66,19 @@ in
 
   config = {
     rime.mobile.apps = {
-      phone = gnome "Phone" pkgs.calls "org.gnome.Calls";
-      messages = gnome "Messages" pkgs.chatty "sm.puri.Chatty";
+      phone = gnome "Phone" (withMediaPlugins pkgs.calls) "org.gnome.Calls";
+      messages = gnome "Messages" (withMediaPlugins pkgs.chatty) "sm.puri.Chatty";
       browser = app "Firefox" config.programs.firefox.finalPackage "firefox";
       camera = app "Camera" (pkgs.rime.rime-camera.app config.rime.desktop.shell.package) "org.rimeos.Camera";
       photos = kde "Photos" pkgs.kdePackages.koko "org.kde.koko";
       clock = app "Clock" config.rime.desktop.shell.package "org.rimeos.Clock";
       calendar = gnome "Calendar" pkgs.gnome-calendar "org.gnome.Calendar";
-      contacts = gnome "Contacts" pkgs.rime.mobile-contacts "org.gnome.Contacts";
+      contacts = gnome "Contacts" (withMediaPlugins pkgs.rime.mobile-contacts) "org.gnome.Contacts";
       mail = app "Mail" pkgs.rime.mobile-geary "org.gnome.Geary";
-      music = gnome "Music" pkgs.gapless "com.github.neithern.g4music";
-      videos = gnome "Videos" pkgs.showtime "org.gnome.Showtime";
+      music = gnome "Music" (withMediaPlugins pkgs.gapless) "com.github.neithern.g4music";
+      videos = gnome "Videos" (withMediaPlugins pkgs.showtime) "org.gnome.Showtime";
       # Escape closes its dialogs too, but only Alt+Left goes up out of a folder.
-      files = app "Files" pkgs.nautilus "org.gnome.Nautilus";
+      files = app "Files" (withMediaPlugins pkgs.nautilus) "org.gnome.Nautilus";
       notes = gnome "Notes" pkgs.folio "com.toolstack.Folio";
       documents = gnome "Documents" pkgs.papers "org.gnome.Papers";
       # A program in the terminal needs Escape for itself.
@@ -148,7 +148,7 @@ in
       };
     };
 
-    programs.calls.enable = true;
+    services.dbus.packages = [ pkgs.callaudiod ]; # Phone's sound; programs.calls would add its own copy of Phone too
     programs.dconf.enable = true;
 
     services = {

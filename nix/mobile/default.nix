@@ -21,6 +21,7 @@
     ./login.nix
     ./look.nix
     ./maps.nix
+    ./media-plugins.nix
     ./memory
     ./modem/module.nix
     ./power

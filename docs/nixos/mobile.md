@@ -21,6 +21,11 @@ Each app has a plain `name` there, which its launcher shows; the maker's own nam
 page keeps it. `nix/pkgs/mobile-icons` draws the folders, the file types and the apps' pictures on their first screens in
 the home screen's cut shapes. GTK takes what it lacks from Adwaita.
 
+Two things keep the apps' first window quick. `gtk.iconCache.enable` gives every icon theme its index, without which each
+GTK app reads hicolor's 700 folders. `nix/mobile/media-plugins.nix` gives every app that plays or records the same folder
+of GStreamer plugins, so that they share GStreamer's index instead of replacing each other's. A user timer makes the index
+15 s after the login. A new app that uses GStreamer goes through `withMediaPlugins` in `nix/mobile/apps.nix`.
+
 - **Firefox** has one row at the bottom: back, address, tabs and menu. The layout is Mobile Config for Firefox's and
   the look is Rime's (`nix/pkgs/mobile-config-firefox`). Upstream's policies, which download an extension and remove
   search engines, are not used.
