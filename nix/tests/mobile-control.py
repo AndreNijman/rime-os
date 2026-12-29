@@ -36,9 +36,10 @@ with subtest("as the phone's own user: pictures, touch and the power key"):
         tool("swipe 270 1100 270 300 --ms 800 --settle 3000")
         tool(f"shot /tmp/pad-{attempt}.png")
         computer.copy_from_machine(f"/tmp/pad-{attempt}.png")
-        for x, y in ((270, 680), (270, 797), (270, 915), (270, 1032)):
+        # 2, 5, 8 and 0 in the middle column, then enter (rime-shell, src/mobile/PinPad.qml and MobileLock.qml).
+        for x, y in ((270, 545), (270, 675), (270, 805), (270, 935)):
             tool(f"tap {x} {y}")
-        if not json.loads(tool("tap 400 1032 --settle 6000"))["shell"]["locked"]:
+        if not json.loads(tool("tap 421 935 --settle 6000"))["shell"]["locked"]:
             break
     assert not shell_status()["locked"]
     assert json.loads(tool("lock"))["locked"]
