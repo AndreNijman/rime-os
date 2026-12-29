@@ -3,8 +3,11 @@ name: Nix mobile
 # The phone edition's checks (nix/mobile, checks.aarch64-linux), on GitHub's hosted ARM runners. nix.yml covers
 # checks.x86_64-linux; a runner builds only its own architecture, so these have a workflow of their own.
 #
-# The matrix is read from the flake, so a new check runs the day it lands. No cache: rimed compiles in each leg that
-# needs it. Like nix.yml it runs fork pull requests, takes no secrets and reads the repository only.
+# The plan is read from the flake, so a new check runs the day it lands. As in nix.yml (nix/ci/README.md) the checks run
+# in warm groups, one that passed earlier on the same inputs is REUSED, and the summary fails unless every check passed
+# or was reused: eight of them compiled Mesa, Rime's Roblox, the portal and rimed again, 980 to 1670 s each, seven of
+# those for a check of 2 to 94 s (run 52561619633). Like nix.yml it runs fork pull requests, takes no secrets and reads
+# the repository only.
 
 on:
   push:
@@ -32,37 +35,101 @@ on:
 permissions:
   contents: read
 
+# As nix.yml: a run on main is never replaced by the next merge, so it finishes and saves the results that later runs
+# reuse.
 concurrency:
   group: nix-mobile-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
+
+env:
+  FLAKE: "path:."
+  SYSTEM: aarch64-linux
+  # A skip list of its own, empty today: every ARM check runs.
+  RIME_CI_SKIP_FILE: nix/ci/checks-not-in-ci-arm.txt
+  RIME_CHECK_COST: nix/ci/check-cost-arm.tsv
+  # mobile-boot alone takes 2750 s from an empty store; the phone's other checks fit beside it.
+  RIME_GROUP_TARGET: "3000"
 
 jobs:
   plan:
-    name: List the ARM checks
+    name: Evaluate and plan the ARM checks
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 15
+    timeout-minutes: 25
     outputs:
-      checks: ${{ steps.list.outputs.checks }}
+      groups: ${{ steps.plan.outputs.groups }}
+      week: ${{ steps.mode.outputs.week }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 2
       - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
-      - id: list
+      - name: Fresh run? Which week?
+        id: mode
         run: |
-          checks=$(nix eval --json path:.#checks.aarch64-linux --apply builtins.attrNames)
-          echo "$checks"
-          [ "$checks" != '[]' ] || { echo "::error::the flake has no aarch64 check"; exit 1; }
-          echo "checks=$checks" >> "$GITHUB_OUTPUT"
+          RIME_COMMIT_MSG=$(git log -1 --format=%B "$(git rev-parse -q --verify HEAD^2 || echo HEAD)")
+          export RIME_COMMIT_MSG
+          mode=$(nix/ci/run-checks.sh fresh)
+          echo "fresh: $mode"
+          echo "fresh=${mode%% *}" >> "$GITHUB_OUTPUT"
+          echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+      - name: Restore the results cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/rime-results
+          key: rime-check-results-arm-v1-${{ steps.mode.outputs.week }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: rime-check-results-arm-v1-${{ steps.mode.outputs.week }}-
+      - name: Evaluate every ARM check
+        # One that does not evaluate fails this job, so no check runs and the summary fails. nix.yml evaluates the flake's
+        # other outputs.
+        env:
+          RIME_EVAL_JOBS: "4"
+          RIME_EVAL_PART: ${{ runner.temp }}/eval
+          RIME_EVAL_EXPORT: "1"
+          RIME_EVAL_ATTRS_FILE: ${{ runner.temp }}/attrs
+        run: |
+          nix eval --json "$FLAKE#checks.$SYSTEM" --apply builtins.attrNames \
+            | jq -r --arg s "$SYSTEM" '.[] | "checks.\($s).\(.).drvPath"' > "$RUNNER_TEMP/attrs"
+          [ -s "$RUNNER_TEMP/attrs" ] || { echo "::error::the flake has no aarch64 check"; exit 1; }
+          nix/ci/eval-each.sh "$FLAKE"
+      - name: Plan the checks
+        id: plan
+        env:
+          RIME_CHECK_DRVS: ${{ runner.temp }}/eval/drvs.tsv
+          RIME_RESULTS: ${{ runner.temp }}/rime-results
+          RIME_CI_FRESH: ${{ steps.mode.outputs.fresh }}
+        run: |
+          nix/ci/run-checks.sh plan "$RUNNER_TEMP/plan"
+          echo "groups=$(cat "$RUNNER_TEMP/plan/groups.json")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: plan
+          path: ${{ runner.temp }}/plan
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: drvs-arm
+          path: ${{ runner.temp }}/eval/drvs.export.*
+          compression-level: 0
+          if-no-files-found: ignore
+          retention-days: 2
 
   check:
-    name: ARM check ${{ matrix.check }}
+    name: ARM checks ${{ matrix.group.id }} (${{ matrix.group.name }})
     needs: plan
+    if: ${{ needs.plan.outputs.groups != '[]' }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 125
+    timeout-minutes: 155
     strategy:
       fail-fast: false
       matrix:
-        check: ${{ fromJSON(needs.plan.outputs.checks) }}
+        group: ${{ fromJSON(needs.plan.outputs.groups) }}
+    env:
+      CHECKS: ${{ matrix.group.checks }}
     steps:
+      - name: Where run-checks.sh finds the plan and the cache
+        run: |
+          { echo "RIME_BUILD_DRVS=$RUNNER_TEMP/plan/outs.tsv"
+            echo "RIME_SLOW_CACHE=$RUNNER_TEMP/rime-slow-cache"; } >> "$GITHUB_ENV"
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       # rimed's tests run under bubblewrap inside the build sandbox (nix/pkgs/rimed.nix); see nix.yml.
       - name: Allow user namespaces (bubblewrap in rimed's tests)
@@ -73,19 +140,129 @@ jobs:
           enable_kvm: false
           extra_nix_config: |
             system-features = nixos-test benchmark big-parallel
-      - name: Build ${{ matrix.check }}
-        env:
-          CHECK: ${{ matrix.check }}
-        run: nix build "path:.#checks.aarch64-linux.$CHECK" -L --no-link
-      # Built even when the check refuses an app: the pictures show why.
-      - name: Collect the apps' pictures
-        if: ${{ !cancelled() && matrix.check == 'mobile-apps' }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        continue-on-error: true
+        with:
+          name: plan
+          path: ${{ runner.temp }}/plan
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        continue-on-error: true
+        with:
+          pattern: drvs-*
+          path: ${{ runner.temp }}/drvs
+      - name: Take the evaluated derivations
+        id: slow
         run: |
-          nix build "path:.#checks.aarch64-linux.mobile-apps.shots" -L -o shots
+          nix/ci/run-checks.sh import-drvs "$RUNNER_TEMP/drvs"
+          # shellcheck disable=SC2086 # check names, one word each
+          nix/ci/run-checks.sh slow-plan "$RUNNER_TEMP/slow" $CHECKS
+          if [ -f "$RUNNER_TEMP/slow/slow.key" ]; then echo "key=$(cat "$RUNNER_TEMP/slow/slow.key")" >> "$GITHUB_OUTPUT"; fi
+      - name: Restore the phone's slow builds
+        id: slowcache
+        if: ${{ steps.slow.outputs.key != '' }}
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/rime-slow-cache
+          key: ${{ steps.slow.outputs.key }}
+      - name: Build ${{ matrix.group.checks }}
+        timeout-minutes: 145
+        env:
+          # Each check as long as a leg of its own had; the group ends inside the step limit, so a result is recorded.
+          RIME_CHECK_TIMEOUT: "7200"
+          RIME_GROUP_TIMEOUT: "8400"
+          RIME_RUN: ${{ github.run_id }}
+        run: |
+          # shellcheck disable=SC2086 # check names, one word each
+          nix/ci/run-checks.sh build-group "$RUNNER_TEMP/results" $CHECKS
+      - name: Record the results
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/results"
+          for c in $CHECKS; do
+            [ -f "$RUNNER_TEMP/results/$c.result" ] || printf 'setup\t0\n' > "$RUNNER_TEMP/results/$c.result"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: result-${{ matrix.group.id }}
+          path: |
+            ${{ runner.temp }}/results/*.result
+            ${{ runner.temp }}/results/*.metrics.json
+            ${{ runner.temp }}/results/pass
+          retention-days: 7
+      # Built even when the check refuses an app: the pictures show why. (A run that REUSES mobile-apps has none: they are
+      # in the run its summary names.)
+      - name: Collect the apps' pictures
+        if: ${{ !cancelled() && contains(format(' {0} ', matrix.group.checks), ' mobile-apps ') }}
+        run: |
+          nix build "$FLAKE#checks.aarch64-linux.mobile-apps.shots" -L -o shots
           mkdir pictures && cp shots/*.png shots/report.* pictures/
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: ${{ !cancelled() && matrix.check == 'mobile-apps' }}
+        if: ${{ !cancelled() && contains(format(' {0} ', matrix.group.checks), ' mobile-apps ') }}
         with:
           name: mobile-apps
           path: pictures/
           if-no-files-found: error
+      - name: Keep the phone's slow builds
+        id: slowkeep
+        if: ${{ !cancelled() && steps.slow.outputs.key != '' && steps.slowcache.outputs.cache-hit != 'true' }}
+        run: |
+          if nix/ci/run-checks.sh slow-export "$RUNNER_TEMP/slow" "$RIME_SLOW_CACHE"; then echo "keep=1" >> "$GITHUB_OUTPUT"; fi
+      - name: Save the phone's slow builds
+        if: ${{ !cancelled() && steps.slowkeep.outputs.keep == '1' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/rime-slow-cache
+          key: ${{ steps.slow.outputs.key }}
+
+  summary:
+    name: Nix mobile summary
+    needs: [plan, check]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      # A failed plan leaves none, and a run whose groups never started leaves no results: the summary must still say so.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        continue-on-error: true
+        with:
+          name: plan
+          path: ${{ runner.temp }}/plan
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        continue-on-error: true
+        with:
+          pattern: result-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/results
+      - name: Restore the results cache
+        if: ${{ needs.plan.result == 'success' }}
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/rime-results
+          key: rime-check-results-arm-v1-${{ needs.plan.outputs.week }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: rime-check-results-arm-v1-${{ needs.plan.outputs.week }}-
+      - name: Every ARM check passed or was reused
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+        run: |
+          set +e
+          mkdir -p "$RUNNER_TEMP/results"
+          table=$(nix/ci/run-checks.sh summary "$RUNNER_TEMP/plan" "$RUNNER_TEMP/results" 2>&1)
+          rc=$?
+          set -e
+          { echo "### Nix mobile: every ARM check"; echo; echo "$table"; echo; echo "Plan job: **$PLAN_RESULT**."; } | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$PLAN_RESULT" = success ] || { echo "::error::the plan job did not succeed"; rc=1; }
+          exit "$rc"
+      - name: Merge this run's passes into the results cache
+        id: merge
+        if: ${{ !cancelled() && needs.plan.result == 'success' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/results/pass"
+          nix/ci/run-checks.sh results-merge "$RUNNER_TEMP/plan" "$RUNNER_TEMP/results" "$RUNNER_TEMP/results/pass" "$RUNNER_TEMP/rime-results"
+      - name: Save the results cache
+        if: ${{ !cancelled() && steps.merge.outcome == 'success' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/rime-results
+          key: rime-check-results-arm-v1-${{ needs.plan.outputs.week }}-${{ github.run_id }}-${{ github.run_attempt }}
