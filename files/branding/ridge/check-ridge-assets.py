@@ -123,6 +123,22 @@ for t in sorted(os.listdir(os.path.join(COMMITTED, "templates"))):
         fail(f"templates/{t}: contains a literal colour")
 
 
+# 3b. The wordmark ends inside its image: scale x width, placed, must not pass the viewBox's right edge.
+word_w = float(re.search(r'viewBox="\S+ \S+ (\S+) ', open(os.path.join(COMMITTED, "src/rime-wordmark.svg")).read()).group(1))
+worded = 0
+for rel in sorted(a):
+    if not rel.endswith((".svg", ".svg.in")) or not ("lockup" in rel or "wordmark" in rel):
+        continue
+    text = open(os.path.join(COMMITTED, rel)).read()
+    x0, _, w, _ = (float(v) for v in re.search(r'viewBox="([^"]+)"', text).group(1).split())
+    tx, k = (float(v) for v in re.findall(r'translate\((\S+) \S+\) scale\(([^)]+)\)', text)[-1])
+    worded += 1
+    if tx + word_w * k > x0 + w + 0.002:
+        fail(f"{rel}: the wordmark ends at {tx + word_w * k:.3f}, past the image's edge at {x0 + w:.3f}")
+if not worded:
+    fail("no lockup or wordmark export was found to check for a cut-off word")
+
+
 # 4. Accent exports change the mark's colour only; on a light ground a pale accent is darkened to Rime Blue
 #    Deep's lightness, keeping its hue.
 def strip_mark(text):
