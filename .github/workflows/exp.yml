@@ -9,8 +9,9 @@ jobs:
     name: Measure the phone's coldplug (${{ matrix.v }})
     strategy:
       fail-fast: false
+      max-parallel: 3
       matrix:
-        v: [video-group-1, video-group-2]
+        v: [wait-1, both-1, early-1, wait-2, both-2, group-1, wait-3, both-3]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:
@@ -21,4 +22,12 @@ jobs:
           enable_kvm: false
           extra_nix_config: |
             system-features = nixos-test benchmark big-parallel
+      - run: |
+          case '${{ matrix.v }}' in
+            wait-*) v='early = false; wait = true; group = false;' ;;
+            both-*) v='early = true; wait = true; group = false;' ;;
+            early-*) v='early = true; wait = false; group = false;' ;;
+            group-*) v='early = true; wait = false; group = true;' ;;
+          esac
+          echo "{ $v }" > nix/mobile/exp-variant.nix; cat nix/mobile/exp-variant.nix
       - run: nix build "path:.#checks.aarch64-linux.mobile-boot" -L --no-link

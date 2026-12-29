@@ -7,6 +7,20 @@
 let
   cfg = config.rime.mobile.session;
   uid = toString cfg.uid;
+  exp = import ./exp-variant.nix;
+  waitForAccess = pkgs.writeShellScript "rime-phone-wait-for-access" ''
+    ok() {
+      local cards=(/dev/dri/card*) c
+      for c in "''${cards[@]}"; do [ -r "$c" ] && [ -w "$c" ] || return 1; done
+    }
+    read -r t0 _ < /proc/uptime
+    ok && { echo "EXP access at once, at $t0"; exit 0; }
+    for ((i = 0; i < 6000; i++)); do
+      ${pkgs.coreutils}/bin/sleep 0.1
+      ok && { read -r t1 _ < /proc/uptime; echo "EXP access waited from $t0 to $t1"; exit 0; }
+    done
+    echo "EXP access never came, from $t0"
+  '';
   # logind hands out a screen only once udev knows it, and labwc gives up without one: a second lost, or several.
   waitForScreen = pkgs.writeShellScript "rime-phone-wait-for-screen" ''
     for _ in {1..50}; do
@@ -69,7 +83,7 @@ in
     users.mutableUsers = true;
 
     systemd.defaultUnit = "graphical.target";
-    systemd.services.systemd-udev-trigger.serviceConfig.ExecStart = [ "" "${coldplug}" ];
+    systemd.services.systemd-udev-trigger.serviceConfig.ExecStart = lib.mkIf exp.early [ "" "${coldplug}" ];
 
     systemd.services.rime-phone = {
       description = "Rime's phone session";
@@ -105,12 +119,10 @@ in
         # Without a screen after all, labwc says so and is started again.
         ExecStartPre = "-+${waitForScreen}";
         # A login shell, for the environment every other login on Rime gets.
-        ExecStart = "${pkgs.runtimeShell} -lc ${lib.escapeShellArg "exec ${lib.getExe pkgs.labwc} -C ${labwcDir} -s ${started}"}";
+        ExecStart = "${pkgs.runtimeShell} -lc ${lib.escapeShellArg "${lib.optionalString exp.wait "${waitForAccess}; "}exec ${lib.getExe pkgs.labwc} -C ${labwcDir} -s ${started}"}";
         WorkingDirectory = "~";
         User = cfg.uid;
-        # Who owns the screen's devices. logind opens them to the session too, but by asking udev, behind every device
-        # udev still has to go through; a renderer that opens the screen itself is refused until then.
-        SupplementaryGroups = [ "video" ];
+        SupplementaryGroups = lib.mkIf exp.group [ "video" ];
         PAMName = "rime-phone";
         TTYPath = "/dev/tty1";
         TTYReset = true;
