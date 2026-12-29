@@ -948,6 +948,12 @@ jobs:
         if: ${{ !cancelled() }}
         run: ./tests/test-rime-writeback.sh
 
+      # polkit refuses gamemoded's governor helper on both editions; in `static`
+      # for the same reason.
+      - name: CPU governor — gamemoded may not write it on either edition
+        if: ${{ !cancelled() }}
+        run: ./tests/test-gamemode-governor.sh
+
       # greetd's ExecStartPre on both editions; in `static` for the same reason.
       - name: Greeter waits for a real graphics driver, bounded
         if: ${{ !cancelled() }}

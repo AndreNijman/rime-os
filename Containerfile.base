@@ -307,6 +307,8 @@ COPY files/system/polkit-1/actions/org.rimeos.agent.policy \
      /usr/share/polkit-1/actions/org.rimeos.agent.policy
 COPY files/system/polkit-1/rules.d/49-rime-singbox.rules \
      /usr/share/polkit-1/rules.d/49-rime-singbox.rules
+COPY files/system/polkit-1/rules.d/10-rime-gamemode-governor.rules \
+     /usr/share/polkit-1/rules.d/10-rime-gamemode-governor.rules
 COPY files/system/units/sing-box.service /usr/lib/systemd/system/sing-box.service
 
 # A polkit action file that is not well formed is not an error anybody sees.
