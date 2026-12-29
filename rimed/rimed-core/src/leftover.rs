@@ -1,8 +1,8 @@
 //! What rimed holds on the machine right now, written to `/run/rimed` before it is held, so that a process other than
 //! the one that took it can give it back.
 //!
-//! rimed's memory dies with it. A SIGKILL or a crash used to leave thermald stopped and the CPU's power limits
-//! raised, with nothing knowing what they had been. Now the record outlives the process: `rimed --release`
+//! rimed's memory dies with it. A SIGKILL or a crash used to leave thermald stopped, the CPU's power limits raised and
+//! a game's clock locks, interrupt affinities and cpuset in place, with nothing knowing what they had been. Now the record outlives the process: `rimed --release`
 //! (rimed.service's `ExecStopPost=`, which systemd runs however rimed ended) and the next start both read it and
 //! put everything back. A reboot clears `/run` and the hardware state together.
 //!
@@ -63,7 +63,7 @@ pub fn read<T: DeserializeOwned>(path: &Path) -> Option<T> {
 
 /// Write a record (temporary file + rename: the old one or the new one, never half of either). Not synced: `/run`
 /// does not survive the power cut a sync guards against.
-pub fn write<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
+pub fn write<T: Serialize + ?Sized>(path: &Path, value: &T) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }

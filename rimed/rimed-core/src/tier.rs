@@ -126,7 +126,7 @@ impl MinFreq {
 /// these; the `SysWriter` trait is the only thing that turns them into real
 /// sysfs writes or process execs, which is what makes the whole engine
 /// testable with a `MockWriter`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Action {
     /// Write `scaling_governor` on every cpufreq policy.
     Governor(String),

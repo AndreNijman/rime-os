@@ -631,6 +631,9 @@ impl Ctx {
                 scx.attach_deadline = Some(std::time::Instant::now() + SCX_ATTACH_GRACE);
             }
         }
+        // From here on the machine changes; from here on a killed rimed is undone
+        // by the record (rimed_core::leftover) and not by `game_exit`.
+        self.writer.record_game_exit(&plan.exit);
         for a in &plan.enter {
             let is_irq = matches!(a, Action::IrqAffinity { .. });
             if is_irq {
@@ -1010,6 +1013,7 @@ impl Ctx {
                 }
             }
         }
+        self.writer.record_game_exit(&[]);
         if session.scx.requested.is_some() {
             // Now that the switch actually works, the stop actually does
             // something — and what it does depends on what was running BEFORE
@@ -1125,19 +1129,33 @@ impl Ctx {
             return Ok(());
         }
         let prior = game::read_pid_cgroup(Path::new("/proc"), CGROUP_ROOT, pid);
+        // Restore this PID before the cgroup is torn down: its way back must land
+        // ahead of the CgroupRemove that already sits at the end of the plan.
+        let mut exit = session.exit_actions.clone();
+        if let Some(prior) = prior {
+            let at = exit
+                .iter()
+                .position(|a| matches!(a, Action::CgroupRemove { .. }))
+                .unwrap_or(exit.len());
+            exit.insert(at, Action::CgroupAttach { path: prior, pid });
+        }
+        self.writer.record_game_exit(&exit);
         // Only a write the kernel ACCEPTED confines the process. A refused or
         // unconfirmed one leaves it outside the cpuset, so it is not recorded
         // (a retry must still try) and nothing below acts as if it were in.
-        match self.writer.apply(&Action::CgroupAttach {
+        let refused = match self.writer.apply(&Action::CgroupAttach {
             path: cfg.cgroup.clone(),
             pid,
         }) {
-            Ok(Outcome::Landed) => {}
-            Ok(Outcome::Refused(why)) | Ok(Outcome::Unknown(why)) => {
-                bail!("attaching pid {pid}: {why}")
-            }
-            Err(e) => bail!("attaching pid {pid}: {e:#}"),
+            Ok(Outcome::Landed) => None,
+            Ok(Outcome::Refused(why)) | Ok(Outcome::Unknown(why)) => Some(why),
+            Err(e) => Some(format!("{e:#}")),
+        };
+        if let Some(why) = refused {
+            self.writer.record_game_exit(&session.exit_actions);
+            bail!("attaching pid {pid}: {why}");
         }
+        session.exit_actions = exit;
         // The first game into a session that started with an empty cpuset
         // (Gaming Mode always does) is when its interrupts move: the plan held
         // them back because, until now, the game ran on every CPU.
@@ -1156,6 +1174,17 @@ impl Ctx {
                 ));
             }
             if !steer.is_empty() {
+                // Undone with the rest of the cpuset, as the plan orders it:
+                // interrupts back first, then the processes, then the cgroup.
+                let at = session
+                    .exit_actions
+                    .iter()
+                    .position(|a| {
+                        matches!(a, Action::CgroupAttach { .. } | Action::CgroupRemove { .. })
+                    })
+                    .unwrap_or(session.exit_actions.len());
+                session.exit_actions.splice(at..at, restore);
+                self.writer.record_game_exit(&session.exit_actions);
                 for a in &steer {
                     session.irqs.attempted += 1;
                     match self.writer.apply(a) {
@@ -1168,16 +1197,6 @@ impl Ctx {
                         }
                     }
                 }
-                // Undone with the rest of the cpuset, as the plan orders it:
-                // interrupts back first, then the processes, then the cgroup.
-                let at = session
-                    .exit_actions
-                    .iter()
-                    .position(|a| {
-                        matches!(a, Action::CgroupAttach { .. } | Action::CgroupRemove { .. })
-                    })
-                    .unwrap_or(session.exit_actions.len());
-                session.exit_actions.splice(at..at, restore);
                 session.notes.push(format!(
                     "IRQ steering: {} of {} interrupts moved off CPUs {} when pid {pid} was attached",
                     session.irqs.landed,
@@ -1194,18 +1213,6 @@ impl Ctx {
                     );
                 }
             }
-        }
-        // Restore this PID before the cgroup is torn down: the attach must land
-        // ahead of the CgroupRemove that already sits at the end of the plan.
-        if let Some(prior) = prior {
-            let at = session
-                .exit_actions
-                .iter()
-                .position(|a| matches!(a, Action::CgroupRemove { .. }))
-                .unwrap_or(session.exit_actions.len());
-            session
-                .exit_actions
-                .insert(at, Action::CgroupAttach { path: prior, pid });
         }
         session.pids.push(pid);
         Ok(())
@@ -1724,6 +1731,67 @@ mod tests {
                 _ => Outcome::Landed,
             })
         }
+    }
+
+    /// rimed killed in the middle of a game: no code of that process undoes anything. The next one (`rimed --release`
+    /// from ExecStopPost=, or its next start) does, from what was recorded.
+    #[tokio::test]
+    async fn a_game_session_a_killed_rimed_left_behind_is_undone_by_the_next_process() {
+        use rimed_core::RealWriter;
+        for attached_later in [false, true] {
+            let root = scratch(if attached_later { "killed-attach" } else { "killed" });
+            let irq_root = hybrid_machine(&root);
+            let cgroup = root.join("rime-game");
+            let profile = PROFILE_STEER.replace("[gamemode]", &format!("[gamemode]\ncgroup = \"{}\"", cgroup.display()));
+            let writer = || RealWriter::for_fixture(&root, root.join("run"), "/bin/false");
+            let ctx = build_ctx(&root, &profile, &irq_root, Arc::new(writer()));
+            let irq = |n: u32| {
+                let s = std::fs::read_to_string(irq_root.join(n.to_string()).join("smp_affinity_list")).unwrap();
+                s.trim().to_string()
+            };
+            let pid = std::process::id();
+            if attached_later {
+                ctx.game_enter(&[]).await.unwrap();
+                assert_eq!(irq(16), "0-19", "no game yet: the interrupts have not moved");
+                ctx.game_attach(pid).await.unwrap();
+            } else {
+                ctx.game_enter(&[pid]).await.unwrap();
+            }
+            assert_eq!((irq(16), irq(24)), ("12-19".into(), "12-19".into()));
+            assert!(cgroup.is_dir());
+            std::mem::forget(ctx);
+
+            writer().release_leftovers();
+            assert_eq!((irq(16), irq(24)), ("0-19".into(), "0-19".into()), "attached later: {attached_later}");
+            assert!(!cgroup.exists());
+            assert!(!root.join("run/rimed/game.json").exists());
+
+            // Once only: a value set since is not overwritten by the next start.
+            std::fs::write(irq_root.join("16/smp_affinity_list"), "3\n").unwrap();
+            writer().release_leftovers();
+            assert_eq!(irq(16), "3");
+            std::fs::remove_dir_all(&root).ok();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_that_ended_leaves_nothing_to_undo() {
+        use rimed_core::RealWriter;
+        let root = scratch("ended");
+        let irq_root = hybrid_machine(&root);
+        let profile =
+            PROFILE_STEER.replace("[gamemode]", &format!("[gamemode]\ncgroup = \"{}\"", root.join("rime-game").display()));
+        let ctx = build_ctx(
+            &root,
+            &profile,
+            &irq_root,
+            Arc::new(RealWriter::for_fixture(&root, root.join("run"), "/bin/false")),
+        );
+        ctx.game_enter(&[]).await.unwrap();
+        assert!(root.join("run/rimed/game.json").exists());
+        ctx.game_exit().await.unwrap();
+        assert!(!root.join("run/rimed/game.json").exists());
+        std::fs::remove_dir_all(&root).ok();
     }
 
     fn u32_of(m: &HashMap<String, OwnedValue>, key: &str) -> u32 {

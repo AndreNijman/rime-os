@@ -230,6 +230,12 @@ pub trait SysWriter: Send + Sync {
         Ok(())
     }
 
+    /// Keep `exit` where a rimed that dies cannot lose it: the actions that
+    /// undo the game session. Called before the session's own actions, again
+    /// whenever `exit` grows, and with nothing once it has been carried out.
+    /// See [`crate::leftover`]. A writer with no `/run` keeps nothing.
+    fn record_game_exit(&self, _exit: &[Action]) {}
+
     /// Whether this writer will actually mutate hardware. `false` for dry-run
     /// and for the mock.
     fn is_live(&self) -> bool {
@@ -843,9 +849,36 @@ impl RealWriter {
         if self.dry_run {
             return;
         }
-        if let Outcome::Refused(why) | Outcome::Unknown(why) = self.apply_cpu_power_firmware() {
-            eprintln!("rimed: releasing what a previous rimed held: {why}");
+        let complain = |why: String| eprintln!("rimed: releasing what a previous rimed held: {why}");
+        if let Some(path) = self.run_dir().map(|d| d.join(leftover::GAME_FILE)) {
+            let exit: Vec<Action> = leftover::read(&path).unwrap_or_default();
+            if !exit.is_empty() {
+                eprintln!("rimed: a previous rimed ended during a game session; undoing it");
+            }
+            for a in exit.iter().filter(|a| self.still_due(a, &exit)) {
+                match self.apply(a) {
+                    Ok(Outcome::Landed) => {}
+                    Ok(Outcome::Refused(why) | Outcome::Unknown(why)) => complain(format!("{}: {why}", a.describe())),
+                    Err(e) => complain(format!("{}: {e:#}", a.describe())),
+                }
+            }
+            leftover::remove(&path);
         }
+        if let Outcome::Refused(why) | Outcome::Unknown(why) = self.apply_cpu_power_firmware() {
+            complain(why);
+        }
+    }
+
+    /// Whether a recorded exit action still applies. Only a process's move back
+    /// to its old cgroup can have lapsed: the game may have ended since and its
+    /// PID may be another process's now, so only one that is still in the
+    /// session's cgroup is moved.
+    fn still_due(&self, a: &Action, exit: &[Action]) -> bool {
+        let Action::CgroupAttach { pid, .. } = a else { return true };
+        // /run's sibling: /proc, or a fixture's.
+        let Some(proc) = self.run_root.as_ref().and_then(|r| r.parent()).map(|r| r.join("proc")) else { return false };
+        let now = crate::game::read_pid_cgroup(&proc, crate::game::CGROUP_ROOT, *pid);
+        exit.iter().any(|x| matches!(x, Action::CgroupRemove { path } if Some(path) == now.as_ref()))
     }
 
     /// `/run/rimed`, for a writer that records what it holds.
@@ -1844,6 +1877,16 @@ impl SysWriter for RealWriter {
             Action::ScxSwitch { sched } => Ok(self.scx_load(sched)),
             Action::ScxStop => Ok(self.scx_stop()),
             Action::ScxFallback => Ok(self.scx_fallback()),
+        }
+    }
+
+    fn record_game_exit(&self, exit: &[Action]) {
+        let Some(dir) = self.run_dir().filter(|_| !self.dry_run) else { return };
+        let path = dir.join(leftover::GAME_FILE);
+        if exit.is_empty() {
+            leftover::remove(&path);
+        } else if let Err(e) = leftover::write(&path, exit) {
+            eprintln!("rimed: game: cannot record how to undo this session ({e}); a crash would leave it in place");
         }
     }
 
