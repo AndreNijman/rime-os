@@ -27,7 +27,12 @@ let
 
   # With LABWC_RENDER_BUDGET_MS set, it puts a frame together that long before the refresh, so a touch is seen a refresh
   # sooner. Unset here: the number depends on how long the 7a's GPU takes, which is not measured yet.
-  labwc = pkgs.labwc.overrideAttrs (old: { patches = (old.patches or [ ]) ++ [ ./labwc/late-frame.patch ]; });
+  #
+  # With LABWC_TOUCH_SPEED_PERCENT set, the app under a finger gets at least that share of the fastest core while
+  # something moves (docs/mobile/speed.md).
+  labwc = pkgs.labwc.overrideAttrs (old: {
+    patches = (old.patches or [ ]) ++ [ ./labwc/late-frame.patch ./labwc/touch-speed.patch ];
+  });
   # pam_systemd gives a session on a screen CAP_WAKE_ALARM, and every app would inherit it. The portal has no such
   # capability, so the kernel keeps it out of the app's /proc and it turns the app away: no settings, no file picker.
   withoutCapabilities = "${lib.getExe' pkgs.util-linux "setpriv"} --inh-caps=-all --ambient-caps=-all";
@@ -89,6 +94,7 @@ in
         RIME_SHELL_START_LOCKED = "1";
         # Come up before udev has reached the touchscreen and the buttons, and take them when it has.
         WLR_LIBINPUT_NO_DEVICES = "1";
+        LABWC_TOUCH_SPEED_PERCENT = "60";
         # pam_systemd reads these three: a screen session in logind's eyes, which automatic sleep waits for.
         XDG_SESSION_TYPE = "wayland";
         XDG_SESSION_CLASS = "user";

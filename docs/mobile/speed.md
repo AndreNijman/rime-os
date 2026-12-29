@@ -96,6 +96,22 @@ started, when the lock screen is up. It first loads `clk_acpm`, which every cloc
 display comes from. On the 7a udev loaded it 3.77 s after the kernel started, 2 s into systemd's start, and the
 processors, GPU, touch and display all came up within 0.2 s after it.
 
+## Moving a list
+
+An app that draws a light frame is left on a slow core at a low clock. It is then late whenever a frame takes more work,
+most of all when a finger lands: a GTK app works out its styles again, 27 ms of work at that clock. So labwc asks the
+scheduler (`uclamp`) to treat the touched app's threads as if they needed 60 % of the fastest core
+(`nix/mobile/labwc/touch-speed.patch`, `LABWC_TOUCH_SPEED_PERCENT`). It starts when the finger lands and is over within
+0.1 to 0.2 s of the last movement, and at the latest 3 s after the last touch. Programs the app starts meanwhile don't get it.
+
+Files on a Pixel 7a, eight swipes through a long list, two runs each, while the list moves. These runs asked for the 60 %
+all the time, not only while something moved:
+
+| | Pictures a second, of 90 | Late | Power |
+|---|---|---|---|
+| Before | 84.6, 84.5 | 4.3 %, 3.5 % | 2.52 W, 2.56 W |
+| 60 % | 89.1, 88.5 | 1.1 %, 1.4 % | 2.60 W, 2.65 W |
+
 ## Before the kernel
 
 Two parts of the bootloader's 22 s, from its own `androidboot.boottime`: 10 s is Google's warning that the bootloader is

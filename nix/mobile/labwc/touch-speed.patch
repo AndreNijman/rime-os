@@ -1,0 +1,234 @@
+diff --git a/src/input/touch.c b/src/input/touch.c
+index 31a3ea4..0648dc7 100644
+--- a/src/input/touch.c
++++ b/src/input/touch.c
+@@ -1,6 +1,16 @@
+ // SPDX-License-Identifier: GPL-2.0-only
++#define _GNU_SOURCE
+ #include "input/touch.h"
++#include <dirent.h>
++#include <errno.h>
++#include <sched.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
++#include <unistd.h>
+ #include <wayland-util.h>
++#include <wlr/types/wlr_compositor.h>
+ #include <wlr/types/wlr_cursor.h>
+ #include <wlr/types/wlr_scene.h>
+ #include <wlr/types/wlr_seat.h>
+@@ -15,6 +25,7 @@
+ #include "config/touch.h"
+ #include "idle.h"
+ #include "labwc.h"
++#include "output.h"
+ #include "ssd.h"
+ #include "view.h"
+ 
+@@ -24,9 +35,153 @@ struct touch_point {
+ 	uint32_t x_offset;
+ 	uint32_t y_offset;
+ 	struct wlr_surface *surface;
++	pid_t pid; /* the app, if it is a window's surface */
+ 	struct wl_list link; /* seat.touch_points */
+ };
+ 
++/*
++ * With LABWC_TOUCH_SPEED_PERCENT set, the scheduler is asked to treat the
++ * threads of a touched window's app as if they needed at least that much of the
++ * fastest core, for as long as something moves. An app that draws a light frame
++ * is otherwise left on a slow core at a low clock, and is late when a frame
++ * takes more work. It is over once no finger moves and hardly anything is drawn,
++ * as at the end of a list's coast, and at the latest LONGEST_MS after a touch.
++ */
++#define LOOK_MS 100
++#define FEWEST_FRAMES 3 /* in LOOK_MS, for a window that is still moving */
++#define LONGEST_MS 3000
++
++static struct {
++	struct wl_event_source *timer;
++	int percent;
++	pid_t pid;            /* whose threads are asked for now, 0: nobody's */
++	int64_t touched;      /* ms */
++	bool touched_since;   /* since the last look */
++	uint32_t drawn;
++} speed;
++
++static int64_t
++speed_now(void)
++{
++	struct timespec now = { 0 };
++	clock_gettime(CLOCK_MONOTONIC, &now);
++	return now.tv_sec * 1000LL + now.tv_nsec / 1000000;
++}
++
++/* Changes each time a picture goes to any screen */
++static uint32_t
++speed_drawn(void)
++{
++	uint32_t sum = 0;
++	struct output *output;
++	wl_list_for_each(output, &server.outputs, link) {
++		sum += output->wlr_output->commit_seq;
++	}
++	return sum;
++}
++
++/* Sets the least speed of one thread. Returns false if the kernel has no such thing. */
++static bool
++speed_set_thread(pid_t thread, bool on)
++{
++	struct sched_attr attr = { .size = sizeof(attr) };
++	if (sched_getattr(thread, &attr, sizeof(attr), 0) < 0) {
++		return true; /* gone */
++	}
++	if (attr.sched_policy != SCHED_OTHER && attr.sched_policy != SCHED_BATCH) {
++		return true;
++	}
++	/*
++	 * Reset on fork: a program that the app starts meanwhile would keep the
++	 * speed for good. An ordinary user can't take the flag off again, and it
++	 * changes nothing else but that a raised priority isn't passed on.
++	 */
++	attr.size = sizeof(attr);
++	attr.sched_flags = SCHED_FLAG_RESET_ON_FORK | SCHED_FLAG_KEEP_PARAMS
++		| SCHED_FLAG_UTIL_CLAMP_MIN;
++	attr.sched_util_min = on ? (uint32_t)(1024 * speed.percent / 100) : UINT32_MAX;
++	return sched_setattr(thread, &attr, 0) == 0
++		|| errno != EOPNOTSUPP;
++}
++
++static void
++speed_set(pid_t pid, bool on)
++{
++	char path[32];
++	snprintf(path, sizeof(path), "/proc/%d/task", (int)pid);
++	DIR *threads = opendir(path);
++	if (!threads) {
++		return;
++	}
++	struct dirent *entry;
++	while ((entry = readdir(threads))) {
++		pid_t thread = atoi(entry->d_name);
++		if (thread > 0 && !speed_set_thread(thread, on)) {
++			wlr_log(WLR_INFO, "the kernel has no lowest speed for a thread");
++			speed.percent = 0;
++			break;
++		}
++	}
++	closedir(threads);
++}
++
++static void
++speed_stop(void)
++{
++	if (speed.pid) {
++		speed_set(speed.pid, false);
++		speed.pid = 0;
++		wl_event_source_timer_update(speed.timer, 0);
++	}
++}
++
++static int
++handle_speed_timer(void *data)
++{
++	uint32_t drawn = speed_drawn();
++	bool moving = drawn - speed.drawn >= FEWEST_FRAMES || speed.touched_since;
++	if (!moving || speed_now() - speed.touched >= LONGEST_MS) {
++		speed_stop();
++		return 0;
++	}
++	speed.drawn = drawn;
++	speed.touched_since = false;
++	wl_event_source_timer_update(speed.timer, LOOK_MS);
++	return 0;
++}
++
++/* Windows only: the panels around them draw little, and at their own pace */
++static pid_t
++speed_pid(struct wlr_surface *surface)
++{
++	pid_t pid = 0;
++	if (speed.percent && view_from_wlr_surface(wlr_surface_get_root_surface(surface))) {
++		wl_client_get_credentials(wl_resource_get_client(surface->resource),
++			&pid, NULL, NULL);
++	}
++	return pid == getpid() ? 0 : pid;
++}
++
++static void
++speed_touched(pid_t pid)
++{
++	if (!speed.percent || pid <= 0) {
++		return;
++	}
++	speed.touched = speed_now();
++	speed.touched_since = true;
++	if (pid == speed.pid) {
++		return;
++	}
++	speed_stop();
++	speed_set(pid, true);
++	if (speed.percent) {
++		speed.pid = pid;
++		speed.drawn = speed_drawn();
++		wl_event_source_timer_update(speed.timer, LOOK_MS);
++	}
++}
++
+ static struct wlr_surface *
+ touch_get_coords(struct seat *seat, struct wlr_touch *touch, double x, double y,
+ 		double *x_offset, double *y_offset)
+@@ -107,6 +262,7 @@ handle_touch_motion(struct wl_listener *listener, void *data)
+ 				}
+ 				wlr_seat_touch_notify_motion(seat->wlr_seat, event->time_msec,
+ 					event->touch_id, sx, sy);
++				speed_touched(touch_point->pid);
+ 			} else {
+ 				if (touch_point_count == 1) {
+ 					cursor_emulate_move_absolute(seat, &event->touch->base,
+@@ -150,6 +306,7 @@ handle_touch_down(struct wl_listener *listener, void *data)
+ 	cursor_set_visible(seat, /* visible */ false);
+ 
+ 	if (touch_point->surface) {
++		touch_point->pid = speed_pid(touch_point->surface);
+ 		seat_pointer_end_grab(seat, touch_point->surface);
+ 		/* Clear focus to not interfere with touch input */
+ 		wlr_seat_pointer_notify_clear_focus(seat->wlr_seat);
+@@ -179,6 +336,7 @@ handle_touch_down(struct wl_listener *listener, void *data)
+ 		}
+ 		wlr_seat_touch_notify_down(seat->wlr_seat, touch_point->surface,
+ 			event->time_msec, event->touch_id, sx, sy);
++		speed_touched(touch_point->pid);
+ 	} else {
+ 		if (touch_point_count == 1) {
+ 			cursor_emulate_move_absolute(seat, &event->touch->base,
+@@ -223,11 +381,26 @@ touch_init(struct seat *seat)
+ 	CONNECT_SIGNAL(seat->cursor, seat, touch_up);
+ 	CONNECT_SIGNAL(seat->cursor, seat, touch_motion);
+ 	CONNECT_SIGNAL(seat->cursor, seat, touch_frame);
++
++	const char *percent = getenv("LABWC_TOUCH_SPEED_PERCENT");
++	speed.percent = percent ? atoi(percent) : 0;
++	if (speed.percent < 0 || speed.percent > 100) {
++		speed.percent = 0;
++	}
++	if (speed.percent) {
++		speed.timer = wl_event_loop_add_timer(server.wl_event_loop,
++			handle_speed_timer, NULL);
++	}
+ }
+ 
+ void
+ touch_finish(struct seat *seat)
+ {
++	if (speed.timer) {
++		speed_stop();
++		wl_event_source_remove(speed.timer);
++		speed.timer = NULL;
++	}
+ 	wl_list_remove(&seat->touch_down.link);
+ 	wl_list_remove(&seat->touch_up.link);
+ 	wl_list_remove(&seat->touch_motion.link);
