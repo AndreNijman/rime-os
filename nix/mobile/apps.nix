@@ -24,22 +24,11 @@ let
 
   # nixpkgs leaves its programs unwrapped, so the file picker aborts for want of its GSettings schema. It must not ask
   # the portal for its own settings either: the portal is waiting for it to start, and both sit out a 25 s timeout.
-  # Wrapped as it comes from nixpkgs' cache: compiled again, it is an hour under emulation.
-  portalPhosh = pkgs.stdenvNoCC.mkDerivation {
-    inherit (pkgs.xdg-desktop-portal-phosh) pname version meta;
-    dontUnpack = true;
-    dontMoveSystemdUserUnits = true; # done already
-    nativeBuildInputs = [ pkgs.wrapGAppsHook4 ];
-    inherit (pkgs.xdg-desktop-portal-phosh) buildInputs;
-    installPhase = ''
-      runHook preInstall
-      cp -r ${pkgs.xdg-desktop-portal-phosh} $out
-      chmod -R u+w $out
-      grep -rlIF ${pkgs.xdg-desktop-portal-phosh} $out | xargs sed -i "s#${pkgs.xdg-desktop-portal-phosh}#$out#g"
-      runHook postInstall
-    '';
-    preFixup = "gappsWrapperArgs+=(--set GDK_DEBUG no-portals)";
-  };
+  portalPhosh = pkgs.xdg-desktop-portal-phosh.overrideAttrs (old: {
+    patches = (old.patches or [ ]) ++ [ ./file-picker.patch ];
+    nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.wrapGAppsHook4 ];
+    preFixup = (old.preFixup or "") + "gappsWrapperArgs+=(--set GDK_DEBUG no-portals)\n";
+  });
 in
 {
   options.rime.mobile.apps = lib.mkOption {
