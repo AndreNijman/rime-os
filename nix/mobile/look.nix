@@ -104,6 +104,10 @@ in
     };
   };
 
+  # NixOS makes these only beside an X server. Without one a GTK app reads every folder of hicolor's icons, more than 700,
+  # twice before its first window.
+  gtk.iconCache.enable = true;
+
   programs.dconf.profiles.user.databases = [
     {
       settings = {
