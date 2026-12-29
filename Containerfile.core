@@ -2238,8 +2238,8 @@ RUN set -eux; \
 # personal repos. Take the official static musl release, pinned by version AND
 # verified against its published sha256 — an unverified curl|tar into /usr/bin
 # is a supply-chain hole, not a convenience.
-ARG STARSHIP_VERSION=v1.26.0
-ARG STARSHIP_SHA256=b7c232b0e8249d8e55a40beb79c5c43a7d370f3f9408bd215deb0170daeaadf3
+ARG STARSHIP_VERSION=v1.28.1
+ARG STARSHIP_SHA256=e37c84a07c3ed34da273934c2474380ddac1f1c67a6593051e8a938b04e3e168
 RUN set -eux; \
     url="https://github.com/starship/starship/releases/download/${STARSHIP_VERSION}/starship-x86_64-unknown-linux-musl.tar.gz"; \
     curl -fsSL "$url" -o /tmp/starship.tgz; \
@@ -2261,8 +2261,8 @@ RUN set -eux; \
 # block above uses. sing-box degrades one optional tab; a silently missing
 # zellij would reinstate exactly the defect this is closing — a product claim
 # naming a program the image does not ship.
-ARG ZELLIJ_VERSION=v0.45.1
-ARG ZELLIJ_SHA256=40bcc2e03f5d5ae8e054e39f676081fe12ab70871506996ba595834c3718eefc
+ARG ZELLIJ_VERSION=v0.46.2
+ARG ZELLIJ_SHA256=f2b958c18cbb44dd05b6bc470e49fa96e1e20954de2b7c6436f9e8f2afc0e838
 RUN set -eux; \
     url="https://github.com/zellij-org/zellij/releases/download/${ZELLIJ_VERSION}/zellij-x86_64-unknown-linux-musl.tar.gz"; \
     curl -fsSL "$url" -o /tmp/zellij.tgz; \
