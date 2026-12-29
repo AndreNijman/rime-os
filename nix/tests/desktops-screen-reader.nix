@@ -35,6 +35,15 @@
 #       org.a11y.Status property write and each dconf write (sender, member, object path, arguments), with a
 #       positive control (a write of its own that the monitor has to report).
 #
+#   desktops-screen-reader-kde     the release's plain-kde system:
+#         1. Super+Alt+S at the login screen starts orca there, and again stops it;
+#         2. a fresh home's first Plasma login: no reader;
+#         3. Plasma's own shortcut (Meta+Alt+S, a real key press) starts orca under orca.service;
+#         4. the next login has the reader on, also after an update (Plasma's link names another Orca build: it is
+#            moved to the system's);
+#         5. Rime's Hyprland session does not start it, and Plasma's choice is still there afterwards;
+#         6. Plasma's switch turns it off, and the next login is silent.
+#
 #   desktops-screen-reader-cosmic  the release's plain-cosmic system, the laptop's state planted before the first
 #       login (screen-reader-enabled true, GNOME's two links): COSMIC runs ONE orca (its own: the key says on), the
 #       same process 10 s later, orca.service skipped with no restarts; COSMIC's own switch turns it off and it
@@ -49,6 +58,7 @@
 #           polling        the watcher as it was before: `loginctl show-session` every 2 s, any error taken as the end
 #           watcher-fails-closed    the watcher takes a look logind did not answer for the session's end
 #           condition-fails-closed  the condition takes three unanswered looks for the session's end
+#   kde     gnome-only     the condition as it was before: Plasma's shortcut starts nothing
 #   cosmic  no-condition   as gnome's (COSMIC's orca and the unit's replace each other)
 #           unbound        the condition takes any value of RIME_SCREEN_READER (the watcher stays)
 #           no-watcher     no rime-screen-reader-session unit (the condition stays)
@@ -60,6 +70,10 @@ let
   mutantModules = {
     no-condition = { lib, pkgs, ... }: {
       systemd.user.services.orca.serviceConfig.ExecCondition = lib.mkForce "${pkgs.coreutils}/bin/true";
+    };
+    gnome-only = { config, lib, pkgs, ... }: {
+      systemd.user.services.orca.serviceConfig.ExecCondition = lib.mkForce "${pkgs.writeShellScript "rime-orca-condition"
+        (mutate "gnome-only" " | *:KDE:*" "" (shipped pkgs config).condition)}";
     };
     no-repair = { lib, ... }: { systemd.user.services.rime-screen-reader-links.enable = lib.mkForce false; };
     unbound = { lib, pkgs, ... }: {
@@ -117,6 +131,7 @@ let
 
   desktops = {
     gnome = { session = "gnome"; process = "gnome-shell"; };
+    kde = { session = "plasma"; process = "kwin_wayland"; };
     cosmic = { session = "cosmic"; process = "cosmic-comp"; };
   };
 
@@ -349,6 +364,61 @@ let
         machine.wait_for_unit("greetd.service")
         machine.wait_until_succeeds("pgrep -u greetd -f 'qs -p .*/rime-greet/shell.qml'", timeout=120)
         print(machine.succeed("cat /etc/systemd/user/orca.service.d/*.conf 2>&1 || true"))
+      ''
+      + lib.optionalString (id == "kde") ''
+        WANTS = f"{UNITS}/graphical-session.target.wants/orca.service"
+        GREETER_ORCA = ORCA.replace("-u rime", "-u greetd")
+
+        with subtest("the login screen: Super+Alt+S starts the reader, and again stops it"):
+            machine.sleep(8)
+            machine.fail(GREETER_ORCA)
+            machine.send_key("meta_l-alt-s")
+            machine.wait_until_succeeds(GREETER_ORCA, timeout=60)
+            machine.sleep(10)
+            print(machine.succeed("ps -u greetd -o pid=,etimes=,args= | grep -i -e orca -e speech || true"))
+            machine.succeed(GREETER_ORCA)
+            machine.send_key("meta_l-alt-s")
+            machine.wait_until_fails(GREETER_ORCA, timeout=60)
+
+        with subtest("a fresh home's first Plasma login: no screen reader"):
+            fresh_home()
+            login("plasma", "kwin_wayland")
+            no_screen_reader("plasma, first login")
+
+        with subtest("Plasma's shortcut turns the reader on"):
+            machine.send_key("meta_l-alt-s")
+            machine.wait_until_succeeds(ORCA, timeout=60)
+            machine.wait_until_succeeds(user("systemctl --user is-active orca.service"), timeout=60)
+            print(links())
+            assert WANTS in links(), links()
+            logout()
+
+        with subtest("the next login has it on, and so has the one after an update to another Orca build"):
+            login("plasma", "kwin_wayland")
+            machine.wait_until_succeeds(ORCA, timeout=60)
+            logout()
+            machine.succeed(f"ln -sfn {OLD_ORCA} {WANTS}", f"chown -h rime:users {WANTS}")
+            login("plasma", "kwin_wayland")
+            print(repair_log())
+            machine.wait_until_succeeds(ORCA, timeout=60)
+            assert links()[WANTS].startswith(current_orca()), links()
+            logout()
+
+        with subtest("Hyprland does not start Plasma's reader, and leaves the choice alone"):
+            login("hyprland", "Hyprland")
+            machine.fail(ORCA)
+            assert WANTS in links(), links()
+            logout()
+
+        with subtest("Plasma's switch turns it off, and it stays off"):
+            login("plasma", "kwin_wayland")
+            machine.wait_until_succeeds(ORCA, timeout=60)
+            machine.succeed(user("busctl --user call org.kde.kded6 /modules/screenreader org.kde.screenreader setEnabled b false"))
+            machine.wait_until_fails(ORCA, timeout=60)
+            logout()
+            login("plasma", "kwin_wayland")
+            machine.fail(ORCA)
+            assert WANTS not in links(), links()
       ''
       + lib.optionalString (id == "gnome") ''
 
@@ -642,5 +712,6 @@ let
 in
 {
   desktops-screen-reader-gnome = mk "gnome" [ "no-condition" "no-repair" "polling" "watcher-fails-closed" "condition-fails-closed" ];
+  desktops-screen-reader-kde = mk "kde" [ "gnome-only" ];
   desktops-screen-reader-cosmic = mk "cosmic" [ "no-condition" "unbound" "no-watcher" ];
 }

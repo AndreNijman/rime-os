@@ -674,6 +674,23 @@ fi
 is "…and the wrapper's private fallback still gets it a bus" \
    "yes" "$(probe_get "$W/nort.probe" session_bus)"
 
+# A bus that is already there: pam_systemd names the greetd user manager's. Two
+# launchers on it fight over one socket, so the unit is started and no second
+# launcher; without the unit, the launcher is. The launcher is a stub here, so
+# this half needs no at-spi2-core.
+sed "s#for _c in /usr/libexec/at-spi-bus-launcher#for _c in $STUB/a11y-launcher#" "$WRAPPER" >"$W/wrapper-inherit"
+printf '#!/bin/sh\nprintf "launcher-ran\\n" >>"$CHAIN_LOG"\n' >"$STUB/a11y-launcher"
+printf '#!/bin/sh\nprintf "systemctl %%s\\n" "$*" >>"$CHAIN_LOG"\nexit "${UNIT_RC:-0}"\n' >"$STUB/systemctl"
+chmod +x "$W/wrapper-inherit" "$STUB/a11y-launcher" "$STUB/systemctl"
+INHERIT_CMD="${CHAIN_CMD//$WRAPPER/$W/wrapper-inherit}"
+run_chain "$W/inh.probe" "$W/inh.log" "$INHERIT_CMD" DBUS_SESSION_BUS_ADDRESS=unix:path="$W/no-such-bus"
+is "on the user manager's bus the greeter starts that manager's accessibility unit, and no second launcher" \
+   "1 0" "$(grep -c '^systemctl --user start at-spi-dbus-bus.service$' "$W/inh.log") $(grep -c '^launcher-ran$' "$W/inh.log")"
+run_chain "$W/inh2.probe" "$W/inh2.log" "$INHERIT_CMD" UNIT_RC=5 DBUS_SESSION_BUS_ADDRESS=unix:path="$W/no-such-bus"
+is "and starts the launcher itself where the manager has no such unit" \
+   "1" "$(grep -c '^launcher-ran$' "$W/inh2.log")"
+rm -f "$STUB/systemctl" "$STUB/a11y-launcher"
+
 # The wrapper with no arguments at all. Not a login path — greetd always passes
 # a command — but a wrapper that silently execs nothing would be a black screen
 # with no message, and this is the one case where failing loudly is right.

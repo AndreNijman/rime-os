@@ -117,7 +117,7 @@
 # desktops-typing-{gnome,gnome-gaming,gnome-screen-reader,kde,cosmic} (VM: every key reaches apps and the terminal,
 # fcitx5's panel in GNOME, the default wallpaper, no screen reader at the first login; + .mutants)
 // import ./desktops-typing.nix { inherit pkgs self; }
-# desktops-screen-reader-{gnome,cosmic} (VM: no screen reader unless asked; GNOME's orca.service enable stays in
+# desktops-screen-reader-{gnome,kde,cosmic} (VM: no screen reader unless asked; GNOME's orca.service enable stays in
 # GNOME; the leaked links are repaired; + .mutants)
 // import ./desktops-screen-reader.nix { inherit pkgs self; }
 # desktops-background-{gnome,kde,cosmic} (VM: what a first login starts in the background, measured; + kde .mutants)

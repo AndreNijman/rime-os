@@ -1221,13 +1221,16 @@ How, from the sources at the pin and measured in VMs:
 Fix (`nix/modules/desktop.nix`, the two session scripts in `nix/modules/screen-reader-session.nix`):
 
 - A drop-in gives orca.service an `ExecCondition=` (`rime-orca-condition`). The unit runs when
-  `XDG_CURRENT_DESKTOP` names GNOME, or when `RIME_SCREEN_READER` names a logind session that is active or online.
+  `XDG_CURRENT_DESKTOP` names GNOME or Plasma, or when `RIME_SCREEN_READER` names a logind session that is active or online.
   A session that logind says is closing, or that it has no such session for (`org.freedesktop.login1.NoSuchSession`),
   skips it: inactive, `Result=exec-condition`, no restart. When logind gives no answer three times, the unit starts
   (gdbus is given 5 s per call; with logind stopped in the VM each unanswered look took 9 to 10 s, and the reader
   started 19 s after the first unanswered look was logged): a session that cannot be shown to have ended keeps the reader its user asked for, a crashed
-  reader's restart included. GNOME's enable keeps working in GNOME. In Hyprland, niri, Plasma and COSMIC a GNOME
-  enable starts nothing, and COSMIC runs one Orca.
+  reader's restart included. GNOME's enable keeps working in GNOME. In Hyprland, niri and COSMIC a GNOME
+  enable starts nothing, and COSMIC runs one Orca. Plasma 6.8's own switch and shortcut are the same enable and start
+  of this unit, so there the two desktops share the setting: a reader turned on in GNOME is on in Plasma, where
+  Plasma's switch shows it and turns it off. (Until December 2026 the unit was skipped in Plasma and its switch did
+  nothing.)
 - `rime-screen-reader on` sets `RIME_SCREEN_READER` to its session's id (`XDG_SESSION_ID`, else the user manager's
   `RIME_SESSION_ID`, else `none`). It then starts the unit and checks `is-active`, because a skipped start exits 0.
   With `none` the unit is skipped and the switch runs orca directly, outside the unit: a reader with no restart,
@@ -1256,6 +1259,9 @@ Fix (`nix/modules/desktop.nix`, the two session scripts in `nix/modules/screen-r
   - it is a `.wants` link while `screen-reader-enabled` is not true in the user's own database;
   - it is a `.wants` link to another Orca build than the one `/etc/systemd/user/orca.service` resolves to, so
     GNOME's next enable links the current build.
+
+  With Plasma installed the `.wants` link is Plasma's only record of the user's choice, so instead of the last three
+  it is kept, and moved to the build the system runs.
 
   Each removal goes to the journal with its reason (`journalctl --user -t rime-screen-reader-links`). Nothing else
   is touched. It reads the user's own database (the
