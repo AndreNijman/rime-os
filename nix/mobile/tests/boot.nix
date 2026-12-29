@@ -75,6 +75,9 @@ pkgs.testers.runNixOSTest {
         machine.wait_for_unit("rime-phone.service", timeout=slow)
         restarts = machine.succeed("systemctl show -P NRestarts rime-phone.service").strip()
         assert restarts == "0", f"the phone's session restarted {restarts} times"
+        # The first pass waits two minutes for an event that never comes before it gives up, at every start.
+        gave_up = machine.succeed("journalctl -b -q --no-pager -o cat -u systemd-udev-trigger.service | grep 'did not settle' || true")
+        assert not gave_up, gave_up
 
     with subtest("the helper daemons run"):
         machine.wait_for_unit("rime-secretd.service", timeout=slow)
