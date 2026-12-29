@@ -480,6 +480,7 @@ impl Ctx {
         if !cfg.enabled {
             bail!("game mode is disabled for profile '{}'", self.selection.active);
         }
+        let _transition = self.game_transition.lock().await;
 
         {
             let mut existing = self.game.lock().await;
@@ -993,6 +994,7 @@ impl Ctx {
 
     /// Leave game mode (idempotent). Every recorded value is put back.
     pub async fn game_exit(self: &Arc<Self>) -> Result<()> {
+        let _transition = self.game_transition.lock().await;
         let Some(session) = self.game.lock().await.take() else {
             return Ok(()); // not active: nothing to undo
         };
@@ -1784,6 +1786,51 @@ mod tests {
             assert_eq!(irq(16), "3");
             std::fs::remove_dir_all(&root).ok();
         }
+    }
+
+    /// A game started while the last session is still being undone waits for that to finish. Otherwise the old exit
+    /// removes the new session's cgroup and the record of how to undo it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_game_started_during_an_exit_waits_for_it() {
+        use rimed_core::RealWriter;
+        use std::time::Duration;
+        /// Reports the first removal of the cgroup and stays in it for a while.
+        struct SlowExit(RealWriter, tokio::sync::mpsc::UnboundedSender<()>);
+        impl SysWriter for SlowExit {
+            fn apply(&self, a: &Action) -> anyhow::Result<Outcome> {
+                if matches!(a, Action::CgroupRemove { .. }) {
+                    let _ = self.1.send(());
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+                self.0.apply(a)
+            }
+            fn record_game_exit(&self, exit: &[Action]) {
+                self.0.record_game_exit(exit)
+            }
+        }
+        let root = scratch("overlap");
+        let irq_root = hybrid_machine(&root);
+        let cgroup = root.join("rime-game");
+        let profile = PROFILE_STEER.replace("[gamemode]", &format!("[gamemode]\ncgroup = \"{}\"", cgroup.display()));
+        let (tx, mut leaving) = tokio::sync::mpsc::unbounded_channel();
+        let writer = SlowExit(RealWriter::for_fixture(&root, root.join("run"), "/bin/false"), tx);
+        let ctx = build_ctx(&root, &profile, &irq_root, Arc::new(writer));
+
+        ctx.game_enter(&[]).await.unwrap();
+        let exit = tokio::spawn({
+            let ctx = ctx.clone();
+            async move { ctx.game_exit().await }
+        });
+        leaving.recv().await.unwrap();
+        ctx.game_enter(&[]).await.unwrap();
+        exit.await.unwrap().unwrap();
+
+        assert!(ctx.game_active().await);
+        assert_eq!(ctx.state.lock().await.tier, Tier::Performance, "the new session's tier");
+        assert!(cgroup.is_dir(), "the new session's cgroup");
+        assert!(root.join("run/rimed/game.json").exists(), "the new session's record");
+        ctx.game_exit().await.unwrap();
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[tokio::test]
