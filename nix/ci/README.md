@@ -48,7 +48,8 @@ A GitHub runner has them.)
   refuses unless every output was evaluated exactly once and OK, whatever the shards' exit status said, then `plan`.
   Which shard gets which output is a pure function of the output list and N; `eval-cost.tsv` (hosted seconds per
   item, refresh it from the shards' `OK` lines) only balances them, an item it lacks gets 45 s. The heavy items in
-  `eval-heavy.txt` still run alone in their shard. `check-eval-shards.py` refuses a nix.yml in which a failed shard
+  `eval-heavy.txt` still run alone in their shard, except the ones a line of `eval-together.txt` names: they evaluate
+  the same systems, so one evaluator does them all and each keeps its own value and status. `check-eval-shards.py` refuses a nix.yml in which a failed shard
   could leave the plan, a check leg or the summary green. Measured and modelled times: `docs/nixos/ci.md`
   "Evaluation in shards".
 - **The checks of this machinery** are `ci` and `ci-userns` (`nix/tests/ci.nix`): the plan, the summary,

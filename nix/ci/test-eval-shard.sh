@@ -38,12 +38,23 @@ if [ "${1:-}" = path-info ]; then
     while [ $# -gt 0 ]; do case "$1" in --store) store=${2#file://}; shift ;; *) last=$1 ;; esac; shift; done
     [ -e "$store/${last##*/}.ok" ]; exit
 fi
-attr='' apply=0
+attr='' apply=0 expr=''
 for a in "$@"; do
-    case "$a" in --apply) apply=1 ;; *'#'*) attr="${a#*#}" ;; esac
+    [ "$expr" = next ] && expr=$a
+    case "$a" in --apply) apply=1 expr=next ;; *'#'*) attr="${a#*#}" ;; esac
 done
+[ -z "${STUB_TRACE:-}" ] || echo "$attr" >> "$STUB_TRACE"
+drv() {
+    grep -qxF "$1" "$STUB_FX/fail.txt" && { echo "error: attribute '$1' is broken (stub)" >&2; exit 1; }
+    h=$(printf '%s' "$1" | sha256sum); h=${h:0:32}
+    printf '/nix/store/%s-%s.drv' "$h" "${1%.drvPath}"
+}
 if [ "$apply" = 1 ]; then
     case "$attr" in
+        *.eval-items)
+            sep=''
+            for a in $expr; do case "$a" in i.*) echo "trace: eval-each at ${a#i.}" >&2; printf '%s' "$sep"; drv "${a#i.}"; sep=$'\n' ;; esac; done
+            [ -z "${STUB_SHORT:-}" ] || printf '\n/nix/store/one-too-many.drv' ;;
         checks.*) cat "$STUB_FX/checks.txt" ;;
         packages.*) cat "$STUB_FX/packages.txt" ;;
         nixosConfigurations) cat "$STUB_FX/configs.txt" ;;
@@ -51,9 +62,7 @@ if [ "$apply" = 1 ]; then
     esac
     exit 0
 fi
-grep -qxF "$attr" "$STUB_FX/fail.txt" && { echo "error: attribute '$attr' is broken (stub)" >&2; exit 1; }
-h=$(printf '%s' "$attr" | sha256sum); h=${h:0:32}
-printf '/nix/store/%s-%s.drv' "$h" "${attr%.drvPath}"
+drv "$attr"
 STUB
 cat >> "$t/bin/nix-store" << 'STUB'
 # STUB_NO_DRVS=1: a runner that never instantiated the .drv (the plan job's, since the shards evaluate elsewhere).
@@ -79,6 +88,29 @@ while IFS=$'\t' read -r a _ o; do
     case "$a" in *.drvPath) [ -n "$o" ] || bad "no output path column for $a" ;; esac
 done < "$t/ref.tsv"
 
+echo "== items that share an evaluator (eval-together.txt)"
+# The fixture holds three of the group's four.
+group='checks.x86_64-linux.release-plan checks.x86_64-linux.release-unit packages.x86_64-linux.rime-release-plan'
+alone_calls() { local a c=0; for a in $group; do c=$((c + $(grep -cxF "$a.drvPath" "$t/trace"))); done; echo "$c"; }
+expect 0 "each on its own" -- env RIME_EVAL_TOGETHER=/dev/null STUB_TRACE="$t/trace" RIME_EVAL_OUT="$t/apart.tsv" bash "$EACH" path:.
+[ "$(alone_calls)" = 3 ] || bad "without groups the three items took $(alone_calls) evaluators"
+if cmp -s "$t/ref.tsv" "$t/apart.tsv"; then ok "same values together as apart, byte for byte"; else bad "values differ together and apart"; fi
+: > "$t/trace"
+expect 0 "together" -- env STUB_TRACE="$t/trace" bash "$EACH" path:.
+if [ "$(grep -c 'eval-items$' "$t/trace")/$(alone_calls)" = 1/0 ]; then ok "one evaluator for the three"
+else bad "the three took $(grep -c 'eval-items$' "$t/trace") shared and $(alone_calls) own evaluators"; fi
+echo checks.x86_64-linux.release-unit.drvPath > "$t/fx/fail.txt"; : > "$t/trace"
+expect nonzero "a broken item in a group fails the run" -- env STUB_TRACE="$t/trace" RIME_EVAL_OUT="$t/broken.tsv" bash "$EACH" path:.
+has "FAIL checks.x86_64-linux.release-unit.drvPath"
+has "OK checks.x86_64-linux.release-plan.drvPath"
+grep -vF checks.x86_64-linux.release-unit.drvPath "$t/ref.tsv" > "$t/rest.tsv"
+if [ "$(grep -c 'eval-items$' "$t/trace")/$(alone_calls)" = 2/1 ] && cmp -s "$t/rest.tsv" "$t/broken.tsv"; then
+    ok "only the broken one was evaluated on its own, only it has no value"
+else bad "a broken item took others with it"; diff "$t/ref.tsv" "$t/broken.tsv"; fi
+: > "$t/fx/fail.txt"
+expect 0 "a group that answers with another number of values is not believed" -- env STUB_SHORT=1 RIME_EVAL_OUT="$t/short.tsv" bash "$EACH" path:.
+if cmp -s "$t/ref.tsv" "$t/short.tsv"; then ok "and its items keep their own values"; else bad "values from a wrong answer were kept"; fi
+
 shards() { # N DIR [eval-each]: run every shard of N into DIR/<k>; return the number that failed
     local n=$1 dir=$2 each=${3:-$EACH} k f=0
     rm -rf "$dir"; mkdir -p "$dir"
@@ -95,6 +127,8 @@ for n in 1 2 3 6 8; do
     bash "$EACH" --list path:. | sort > "$t/all.sorted"
     if cmp -s "$t/assigned.$n" "$t/all.sorted"; then ok "$n shards: every item assigned exactly once"
     else bad "$n shards: the assignment is not a partition"; diff "$t/assigned.$n" "$t/all.sorted" | head; fi
+    c=0; for d in "$t/p$n"/eval-*; do grep -qE 'release-(plan|unit).drvPath$' "$d/assigned" && c=$((c + 1)); done
+    [ "$c" = 1 ] || bad "$n shards: the group is spread over $c of them"
     expect 0 "merge $n shards" -- env RIME_EVAL_OUT="$t/m$n.tsv" bash "$EACH" --merge "$t/p$n" path:.
     if cmp -s "$t/m$n.tsv" "$t/ref.tsv"; then ok "$n shards merged = the unsharded run, byte for byte"; else bad "$n shards merged differ from the unsharded run"; fi
 done

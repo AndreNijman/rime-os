@@ -71,6 +71,16 @@ Why not `nix-eval-jobs` or Nix's evaluation cache: every runner starts cold (the
 between runs, keyed by the flake's hash, so it helps only a re-run of the same revision), and the cost is dominated by
 single ~12 GB, ~100 s evaluations that neither can split.
 
+## One walk of the release systems (12-29)
+
+By December the longest shard took 500 s and the outputs 3,577 s of runner time (heavy items plus a quarter of the light
+ones). Four of them, `rime-release-plan`, `rime-release-toplevels`, `release-plan` and `release-unit`, each evaluated all
+48 release systems, 378 to 500 s apiece, for the same facts. `nix/release/default.nix` now reads those facts once
+(`facts`), and `eval-each.sh` gives the four to one evaluator (`nix/ci/eval-together.txt`). On one machine
+`rime-release-plan` alone took 623 CPU seconds and 10.6 GiB before; all four together take 615 and 11.2, and the plan's
+derivation is the same. That leaves 2,332 s, which five shards do as soon as eight: the longest is still 500 s. What
+sets it now is that group and `release-licences` (492 s), which evaluates the 48 systems with another configuration.
+
 ## Warm groups (12-29)
 
 Before (Nix run 52432584789, a full run of a PR: 115 legs, one check each): 102 min from push to the summary, 874
