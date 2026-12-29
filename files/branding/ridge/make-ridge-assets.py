@@ -77,9 +77,9 @@ VARIANTS = {  # name: (ink, mark, wordmark)
 TEMPLATE = ("{{fg}}", "{{accent}}", "{{fg}}")
 
 
-def fmt(v):
-    v = round(v, 3)
-    return ("%.3f" % v).rstrip("0").rstrip(".") if v != int(v) else str(int(v))
+def fmt(v, places=3):
+    v = round(v, places)
+    return (f"%.{places}f" % v).rstrip("0").rstrip(".") if v != int(v) else str(int(v))
 
 
 def read(name):
@@ -118,8 +118,10 @@ def plate_d(pts, dx=0.0, dy=0.0):
 
 
 def g(tx, ty, s, inner, fill=None):
+    # The scale multiplies coordinates in the thousands (the wordmark is 2430 units wide), so three decimals are not
+    # enough: 0.0385 written as 0.039 made the word 1.2 % wider than its box and cut the end off the "e".
     f = f' fill="{fill}"' if fill else ""
-    return f'<g transform="translate({fmt(tx)} {fmt(ty)}) scale({fmt(s)})"{f}>{inner}</g>'
+    return f'<g transform="translate({fmt(tx)} {fmt(ty)}) scale({fmt(s, 7)})"{f}>{inner}</g>'
 
 
 def symbol_svg(colours, small=False, tx=0.0, ty=0.0, s=1.0, only=None):
