@@ -112,10 +112,8 @@ A backup holds the phone's IMEI. It is readable only by its owner, and must neve
 | `SHA256SUMS` | Every file above |
 
 These files are Google's. They stay on the owner's computer and phone, and never enter the Nix store or a Rime cache.
-The file list follows OmaMobile's extractor (MIT). Modem and GNSS programs and fingerprint files are not
-extracted yet, and nothing copies the result to the phone yet.
-The file list follows OmaMobile's extractor (MIT). GNSS programs, fingerprint and camera files are not
-extracted yet, and only the modem's files have a command that installs them on the phone.
+The file list follows OmaMobile's extractor (MIT). GNSS programs and fingerprint files are not extracted yet, and only
+the modem's files have a command that installs them on the phone.
 The modem's files are taken only when its two programs are ones that Rime has checked, listed by hash in
 `rime_provision/modem.py`.
 

@@ -9,8 +9,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-from . import avb, camera, tpu
-from . import avb, modem, tpu
+from . import avb, camera, modem, tpu
 from .common import (
     Refused, is_count, is_digest, load_json, need_space, need_tool, new_directory, sha256_file,
 )
@@ -282,11 +281,9 @@ def extract(factory, directory, sha256=None):
             system = _Image(work / "system.img", "")
             # Android's runtime package holds its C library and dynamic linker.
             runtime = _package(system, tpu.RUNTIME_APEX, f"/{tpu.RUNTIME}", work, "runtime")
-            tpu.extract(vendor, system, runtime, staging)
-        no_camera = _camera(vendor, staging, work)
-            runtime = _runtime(system, work)
             for part in taken:
                 part.extract(vendor, system, runtime, staging)
+        no_camera = _camera(vendor, staging, work)
 
         stock = {
             "format": STOCK_FORMAT, "version": 1, "device": CODENAME, "build": build, "factory_sha256": digest,
@@ -297,8 +294,6 @@ def extract(factory, directory, sha256=None):
         files = sorted(p for p in staging.rglob("*") if p.is_file())
         (staging / "SHA256SUMS").write_text("".join(f"{sha256_file(p)}  {p.relative_to(staging)}\n" for p in files))
     print(f"{build}: {len(files)} files")
-    if not with_tpu:
-        print("The TPU's files are left out: Rime has not checked the versions in this build.")
     if no_camera:
         print(f"The cameras' settings are left out: {no_camera}.")
     for part, name in ((tpu, "TPU"), (modem, "modem")):

@@ -20,8 +20,7 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-from rime_provision import avb, backup, camera, device, firmware, flasher, images, rescue, tpu
-from rime_provision import avb, backup, device, firmware, flasher, images, modem, rescue, tpu
+from rime_provision import avb, backup, camera, device, firmware, flasher, images, modem, rescue, tpu
 from rime_provision.__main__ import main
 from rime_provision.common import Refused
 
@@ -951,9 +950,9 @@ class Firmware(Case):
                 self.assertEqual(files["kernel/aoc.bin"], b"plain")
                 self.assertEqual(files["sensors/registry/sub/b.reg"], b"b")
                 self.assertEqual({f for f in files if "tpu" in f}, self.tpu_files())
-                self.assertEqual(len(files), len(firmware.FIRMWARE) + 2 + 2 + len(self.tpu_files()) + len(camera.FILES))
                 self.assertEqual({f for f in files if f.startswith("modem/")}, self.modem_files())
-                self.assertEqual(len(files), len(firmware.FIRMWARE) + 2 + 2 + len(self.tpu_files()) + len(self.modem_files()))
+                self.assertEqual(len(files), len(firmware.FIRMWARE) + 2 + 2 + len(self.tpu_files()) + len(self.modem_files())
+                                 + len(camera.FILES))
                 subprocess.run(["sha256sum", "-c", "--quiet", "--strict", "SHA256SUMS"], cwd=out, check=True)
                 files.pop("stock.json")
                 files.pop("SHA256SUMS")

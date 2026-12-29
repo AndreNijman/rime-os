@@ -93,7 +93,6 @@ release, nor a PC a phone's.
 | `mobile-roblox` | The Roblox launcher takes only an app Roblox signed, keeps one version, and the client refuses what Rime left out ([roblox.md](roblox.md)) |
 | `mobile-power-rescue` | The script for the first firmware sleeps refuses what it should, and always leaves a way back |
 | `mobile-power-sleep` | With the screen off, logind puts the phone to sleep and back to sleep after each wake. A call holds it awake |
-| `mobile-charging` | The charger's driver is told to stay on, and the USB data lines are connected again after a replug |
 | `mobile-power-tool` | `rime-power` gets its figures right and never sleeps without an alarm |
 | `mobile-start-guards` | the Pixel 7a's Trusty and Wi-Fi starts keep their order, and a start that hung stays off the next time |
 | `mobile-store` | `rime install` installs from a signed stand-in for Flathub and refuses a PC's packages with a reason. The phone's user finds, gets, updates and removes an app through Rime Apps' helper, without root, and Rime Apps opens with the list in it (docs/nixos/rime-apps.md) |
