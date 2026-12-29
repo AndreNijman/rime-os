@@ -148,6 +148,16 @@ fn enter_then_exit_restores_the_filesystem_byte_for_byte() {
         power_saving: &[],
     });
     assert_eq!(plan.cpu_list(), "0-11");
+    // Home go the game, then whatever it started, then the cgroup itself.
+    let ends: Vec<&Action> = plan.exit.iter().filter(|a| a.describe().starts_with("cgroup ")).collect();
+    assert!(
+        matches!(
+            ends[..],
+            [Action::CgroupAttach { pid: 4242, .. }, Action::CgroupEvacuate { to, .. }, Action::CgroupRemove { .. }]
+                if *to == f.abs("sys/fs/cgroup/user.slice")
+        ),
+        "{ends:?}"
+    );
 
     let before = f.snapshot();
     let writer = RealWriter::new(false);
@@ -166,6 +176,10 @@ fn enter_then_exit_restores_the_filesystem_byte_for_byte() {
     // ── exit ─────────────────────────────────────────────────────────────────
     for a in &plan.exit {
         writer.apply(a).unwrap();
+        // In the kernel a process that joins one cgroup leaves the other; a plain file keeps the line.
+        if matches!(a, Action::CgroupAttach { pid: 4242, .. }) {
+            std::fs::write(f.path().join("sys/fs/cgroup/rime-game/cgroup.procs"), "").unwrap();
+        }
     }
     assert!(
         !f.path().join("sys/fs/cgroup/rime-game").exists(),
@@ -1148,4 +1162,63 @@ fn game_mode_switches_laptop_power_saving_off_and_puts_it_back() {
         power_saving: &knobs,
     });
     assert!(attrs(&plan.enter).is_empty() && attrs(&plan.exit).is_empty());
+}
+
+/// A PID recorded for the way back may belong to another process by the time a killed rimed is cleaned up after. Only
+/// one that is still in the session's cgroup is moved.
+#[test]
+fn undoing_a_killed_rimeds_session_moves_only_processes_still_in_its_cgroup() {
+    use rimed_core::{leftover, Action, RealWriter};
+    let root = std::env::temp_dir().join(format!("rimed-leftover-pids-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    for (pid, cgroup) in [(41, "0::/rime-test-session\n"), (42, "0::/user.slice/other.scope\n")] {
+        std::fs::create_dir_all(root.join("proc").join(pid.to_string())).unwrap();
+        std::fs::write(root.join("proc").join(pid.to_string()).join("cgroup"), cgroup).unwrap();
+    }
+    let back = |pid: u32| Action::CgroupAttach { path: root.join(pid.to_string()).display().to_string(), pid };
+    for pid in [41, 42, 43] {
+        std::fs::create_dir_all(root.join(pid.to_string())).unwrap();
+    }
+    let record = root.join("run").join(leftover::RUN_SUBDIR).join(leftover::GAME_FILE);
+    // The cgroup itself does not exist on the machine running this, so its removal has nothing to do.
+    let gone = Action::CgroupRemove { path: "/sys/fs/cgroup/rime-test-session".into() };
+    leftover::write(&record, &vec![back(41), back(42), back(43), gone]).unwrap();
+
+    RealWriter::for_fixture(&root, root.join("run"), "/bin/false").release_leftovers();
+
+    let moved = |pid: u32| std::fs::read_to_string(root.join(pid.to_string()).join("cgroup.procs")).ok();
+    assert_eq!(moved(41).as_deref(), Some("41"), "still in the session's cgroup");
+    assert_eq!(moved(42), None, "another process's PID now");
+    assert_eq!(moved(43), None, "gone");
+    assert!(!record.exists());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// What a pinned game started is in the session's cgroup too, recorded nowhere, and one process left there keeps the
+/// cgroup from being removed. Everything in it goes where the game came from, or beside the session when systemd has
+/// removed that.
+#[test]
+fn ending_a_session_moves_every_process_out_of_its_cgroup() {
+    use rimed_core::{Action, RealWriter};
+    let root = std::env::temp_dir().join(format!("rimed-evacuate-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (session, scope) = (root.join("rime-game"), root.join("steam.scope"));
+    for d in [&session, &scope] {
+        std::fs::create_dir_all(d).unwrap();
+        std::fs::write(d.join("cgroup.procs"), "").unwrap();
+    }
+    std::fs::write(root.join("cgroup.procs"), "").unwrap();
+    std::fs::write(session.join("cgroup.procs"), "41\n77\n").unwrap();
+    let evacuate = Action::CgroupEvacuate { path: session.display().to_string(), to: scope.display().to_string() };
+    let w = RealWriter::with_root(false, &root);
+    let in_ = |d: &std::path::Path| std::fs::read_to_string(d.join("cgroup.procs")).unwrap();
+
+    w.apply(&evacuate).unwrap();
+    assert_eq!(in_(&scope), "41\n77\n");
+    assert_eq!(in_(&root), "");
+
+    std::fs::remove_dir_all(&scope).unwrap();
+    w.apply(&evacuate).unwrap();
+    assert_eq!(in_(&root), "41\n77\n", "the scope is gone");
+    let _ = std::fs::remove_dir_all(&root);
 }

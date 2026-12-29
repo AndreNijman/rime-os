@@ -29,6 +29,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use anyhow::{bail, Result};
@@ -407,7 +408,10 @@ impl GpuLockReport {
 pub struct GameSession {
     /// The exit plan, built at enter time.
     pub exit_actions: Vec<Action>,
+    /// The tier to return to, chosen while the machine was on AC
+    /// ([`GameSession::prior_on_ac`]) or on battery.
     pub prior_tier: Tier,
+    pub prior_on_ac: bool,
     pub prior_auto_switch: bool,
     /// The fan mode in force before the session (only restored when the session
     /// actually changed it).
@@ -476,6 +480,7 @@ impl Ctx {
         if !cfg.enabled {
             bail!("game mode is disabled for profile '{}'", self.selection.active);
         }
+        let _transition = self.game_transition.lock().await;
 
         {
             let mut existing = self.game.lock().await;
@@ -539,9 +544,10 @@ impl Ctx {
         });
 
         // ── prior state (0 -> 1 only) ────────────────────────────────────────
-        let (prior_tier, prior_auto_switch) = {
+        let (mut prior_tier, prior_on_ac, prior_auto_switch, settling) = {
             let mut st = self.state.lock().await;
-            let prior = (st.tier, st.auto_switch);
+            let settling = self.unplug_settling.load(Ordering::Relaxed);
+            let prior = (st.tier, st.on_ac, st.auto_switch, settling);
             // A tier change from the AC loop mid-session would desynchronise the
             // recorded prior tier; hold auto-switch off until exit.
             st.auto_switch = false;
@@ -552,7 +558,19 @@ impl Ctx {
         // A power-saver hold that stands already beats game mode's tier, as
         // it beats every performance hold (ppd.rs). No game lock is held here:
         // the power-profiles lock is always taken before it.
-        let live = crate::ppd::live_in_game(cfg.tier, self.ppd.lock().await.effective());
+        let held = self.ppd.lock().await.effective();
+        // A game started within the settle time of an unplug (`AcSettle`) finds
+        // the machine still on the AC tier. The tier to return to is the one
+        // auto-switch was about to apply; with holds, it is where they return.
+        // Only then: at any other time the tier in force is the right one, and
+        // may be a pick made during the last game, which is recorded nowhere.
+        if prior_auto_switch && settling {
+            let target = self.auto_target().await;
+            if !self.ppd_absorb(target).await {
+                prior_tier = target;
+            }
+        }
+        let live = crate::ppd::live_in_game(cfg.tier, held);
         if let Err(e) = self.apply_tier(live).await {
             eprintln!("rimed: game: tier {live} failed: {e:#}");
         }
@@ -621,6 +639,9 @@ impl Ctx {
                 scx.attach_deadline = Some(std::time::Instant::now() + SCX_ATTACH_GRACE);
             }
         }
+        // From here on the machine changes; from here on a killed rimed is undone
+        // by the record (rimed_core::leftover) and not by `game_exit`.
+        self.writer.record_game_exit(&plan.exit);
         for a in &plan.enter {
             let is_irq = matches!(a, Action::IrqAffinity { .. });
             if is_irq {
@@ -779,6 +800,7 @@ impl Ctx {
         let session = GameSession {
             exit_actions: plan.exit.clone(),
             prior_tier,
+            prior_on_ac,
             prior_auto_switch,
             prior_fan_mode,
             tier: cfg.tier,
@@ -972,6 +994,7 @@ impl Ctx {
 
     /// Leave game mode (idempotent). Every recorded value is put back.
     pub async fn game_exit(self: &Arc<Self>) -> Result<()> {
+        let _transition = self.game_transition.lock().await;
         let Some(session) = self.game.lock().await.take() else {
             return Ok(()); // not active: nothing to undo
         };
@@ -999,6 +1022,7 @@ impl Ctx {
                 }
             }
         }
+        self.writer.record_game_exit(&[]);
         if session.scx.requested.is_some() {
             // Now that the switch actually works, the stop actually does
             // something — and what it does depends on what was running BEFORE
@@ -1033,16 +1057,36 @@ impl Ctx {
             }
         }
 
-        {
+        // The power-profiles lock across the whole step, as every other move of
+        // the base tier (ppd.rs): a hold taken or released now waits its turn.
+        let mut holds = self.ppd.lock().await;
+        let on_ac = {
             let mut st = self.state.lock().await;
             st.auto_switch = session.prior_auto_switch;
+            if session.prior_auto_switch {
+                // The tier below is the one for the power source in use, so an
+                // unplug that is still settling has nothing left to do.
+                self.unplug_settling.store(false, Ordering::Relaxed);
+            }
+            st.on_ac
+        };
+        let mut tier = session.prior_tier;
+        if session.prior_auto_switch && on_ac != session.prior_on_ac {
+            // Auto-switch was off for the session, so nothing has acted on the
+            // plug since. The recorded tier is the other power source's.
+            tier = self.auto_target().await;
+            if let Some(held) = holds.effective() {
+                holds.return_tier = Some(tier);
+                tier = held;
+            }
         }
-        if let Err(e) = self.apply_tier(session.prior_tier).await {
-            eprintln!("rimed: game: restoring tier {} failed: {e:#}", session.prior_tier);
+        if let Err(e) = self.apply_tier(tier).await {
+            eprintln!("rimed: game: restoring tier {tier} failed: {e:#}");
         }
+        drop(holds);
         eprintln!(
-            "rimed: game mode OFF — tier restored to {}, auto-switch {}",
-            session.prior_tier,
+            "rimed: game mode OFF — tier {tier}, on {}, auto-switch {}",
+            if on_ac { "AC" } else { "battery" },
             if session.prior_auto_switch { "on" } else { "off" }
         );
         Ok(())
@@ -1099,19 +1143,37 @@ impl Ctx {
             return Ok(());
         }
         let prior = game::read_pid_cgroup(Path::new("/proc"), CGROUP_ROOT, pid);
+        // Restore this PID before the cgroup is torn down: its way back must land
+        // ahead of the evacuation and the CgroupRemove at the end of the plan.
+        let mut exit = session.exit_actions.clone();
+        if let Some(prior) = prior {
+            let at = exit
+                .iter()
+                .position(|a| matches!(a, Action::CgroupEvacuate { .. } | Action::CgroupRemove { .. }))
+                .unwrap_or(exit.len());
+            // The first process of a session also says where its children go.
+            if !matches!(exit.get(at), Some(Action::CgroupEvacuate { .. })) {
+                exit.insert(at, Action::CgroupEvacuate { path: cfg.cgroup.clone(), to: prior.clone() });
+            }
+            exit.insert(at, Action::CgroupAttach { path: prior, pid });
+        }
+        self.writer.record_game_exit(&exit);
         // Only a write the kernel ACCEPTED confines the process. A refused or
         // unconfirmed one leaves it outside the cpuset, so it is not recorded
         // (a retry must still try) and nothing below acts as if it were in.
-        match self.writer.apply(&Action::CgroupAttach {
+        let refused = match self.writer.apply(&Action::CgroupAttach {
             path: cfg.cgroup.clone(),
             pid,
         }) {
-            Ok(Outcome::Landed) => {}
-            Ok(Outcome::Refused(why)) | Ok(Outcome::Unknown(why)) => {
-                bail!("attaching pid {pid}: {why}")
-            }
-            Err(e) => bail!("attaching pid {pid}: {e:#}"),
+            Ok(Outcome::Landed) => None,
+            Ok(Outcome::Refused(why)) | Ok(Outcome::Unknown(why)) => Some(why),
+            Err(e) => Some(format!("{e:#}")),
+        };
+        if let Some(why) = refused {
+            self.writer.record_game_exit(&session.exit_actions);
+            bail!("attaching pid {pid}: {why}");
         }
+        session.exit_actions = exit;
         // The first game into a session that started with an empty cpuset
         // (Gaming Mode always does) is when its interrupts move: the plan held
         // them back because, until now, the game ran on every CPU.
@@ -1130,6 +1192,17 @@ impl Ctx {
                 ));
             }
             if !steer.is_empty() {
+                // Undone with the rest of the cpuset, as the plan orders it:
+                // interrupts back first, then the processes, then the cgroup.
+                let at = session
+                    .exit_actions
+                    .iter()
+                    .position(|a| {
+                        matches!(a, Action::CgroupAttach { .. } | Action::CgroupRemove { .. })
+                    })
+                    .unwrap_or(session.exit_actions.len());
+                session.exit_actions.splice(at..at, restore);
+                self.writer.record_game_exit(&session.exit_actions);
                 for a in &steer {
                     session.irqs.attempted += 1;
                     match self.writer.apply(a) {
@@ -1142,16 +1215,6 @@ impl Ctx {
                         }
                     }
                 }
-                // Undone with the rest of the cpuset, as the plan orders it:
-                // interrupts back first, then the processes, then the cgroup.
-                let at = session
-                    .exit_actions
-                    .iter()
-                    .position(|a| {
-                        matches!(a, Action::CgroupAttach { .. } | Action::CgroupRemove { .. })
-                    })
-                    .unwrap_or(session.exit_actions.len());
-                session.exit_actions.splice(at..at, restore);
                 session.notes.push(format!(
                     "IRQ steering: {} of {} interrupts moved off CPUs {} when pid {pid} was attached",
                     session.irqs.landed,
@@ -1168,18 +1231,6 @@ impl Ctx {
                     );
                 }
             }
-        }
-        // Restore this PID before the cgroup is torn down: the attach must land
-        // ahead of the CgroupRemove that already sits at the end of the plan.
-        if let Some(prior) = prior {
-            let at = session
-                .exit_actions
-                .iter()
-                .position(|a| matches!(a, Action::CgroupRemove { .. }))
-                .unwrap_or(session.exit_actions.len());
-            session
-                .exit_actions
-                .insert(at, Action::CgroupAttach { path: prior, pid });
         }
         session.pids.push(pid);
         Ok(())
@@ -1700,6 +1751,112 @@ mod tests {
         }
     }
 
+    /// rimed killed in the middle of a game: no code of that process undoes anything. The next one (`rimed --release`
+    /// from ExecStopPost=, or its next start) does, from what was recorded.
+    #[tokio::test]
+    async fn a_game_session_a_killed_rimed_left_behind_is_undone_by_the_next_process() {
+        use rimed_core::RealWriter;
+        for attached_later in [false, true] {
+            let root = scratch(if attached_later { "killed-attach" } else { "killed" });
+            let irq_root = hybrid_machine(&root);
+            let cgroup = root.join("rime-game");
+            let profile = PROFILE_STEER.replace("[gamemode]", &format!("[gamemode]\ncgroup = \"{}\"", cgroup.display()));
+            let writer = || RealWriter::for_fixture(&root, root.join("run"), "/bin/false");
+            let ctx = build_ctx(&root, &profile, &irq_root, Arc::new(writer()));
+            let irq = |n: u32| {
+                let s = std::fs::read_to_string(irq_root.join(n.to_string()).join("smp_affinity_list")).unwrap();
+                s.trim().to_string()
+            };
+            let pid = std::process::id();
+            if attached_later {
+                ctx.game_enter(&[]).await.unwrap();
+                assert_eq!(irq(16), "0-19", "no game yet: the interrupts have not moved");
+                ctx.game_attach(pid).await.unwrap();
+            } else {
+                ctx.game_enter(&[pid]).await.unwrap();
+            }
+            assert_eq!((irq(16), irq(24)), ("12-19".into(), "12-19".into()));
+            assert!(cgroup.is_dir());
+            std::mem::forget(ctx);
+
+            writer().release_leftovers();
+            assert_eq!((irq(16), irq(24)), ("0-19".into(), "0-19".into()), "attached later: {attached_later}");
+            assert!(!cgroup.exists());
+            assert!(!root.join("run/rimed/game.json").exists());
+
+            // Once only: a value set since is not overwritten by the next start.
+            std::fs::write(irq_root.join("16/smp_affinity_list"), "3\n").unwrap();
+            writer().release_leftovers();
+            assert_eq!(irq(16), "3");
+            std::fs::remove_dir_all(&root).ok();
+        }
+    }
+
+    /// A game started while the last session is still being undone waits for that to finish. Otherwise the old exit
+    /// removes the new session's cgroup and the record of how to undo it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_game_started_during_an_exit_waits_for_it() {
+        use rimed_core::RealWriter;
+        use std::time::Duration;
+        /// Reports the first removal of the cgroup and stays in it for a while.
+        struct SlowExit(RealWriter, tokio::sync::mpsc::UnboundedSender<()>);
+        impl SysWriter for SlowExit {
+            fn apply(&self, a: &Action) -> anyhow::Result<Outcome> {
+                if matches!(a, Action::CgroupRemove { .. }) {
+                    let _ = self.1.send(());
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+                self.0.apply(a)
+            }
+            fn record_game_exit(&self, exit: &[Action]) {
+                self.0.record_game_exit(exit)
+            }
+        }
+        let root = scratch("overlap");
+        let irq_root = hybrid_machine(&root);
+        let cgroup = root.join("rime-game");
+        let profile = PROFILE_STEER.replace("[gamemode]", &format!("[gamemode]\ncgroup = \"{}\"", cgroup.display()));
+        let (tx, mut leaving) = tokio::sync::mpsc::unbounded_channel();
+        let writer = SlowExit(RealWriter::for_fixture(&root, root.join("run"), "/bin/false"), tx);
+        let ctx = build_ctx(&root, &profile, &irq_root, Arc::new(writer));
+
+        ctx.game_enter(&[]).await.unwrap();
+        let exit = tokio::spawn({
+            let ctx = ctx.clone();
+            async move { ctx.game_exit().await }
+        });
+        leaving.recv().await.unwrap();
+        ctx.game_enter(&[]).await.unwrap();
+        exit.await.unwrap().unwrap();
+
+        assert!(ctx.game_active().await);
+        assert_eq!(ctx.state.lock().await.tier, Tier::Performance, "the new session's tier");
+        assert!(cgroup.is_dir(), "the new session's cgroup");
+        assert!(root.join("run/rimed/game.json").exists(), "the new session's record");
+        ctx.game_exit().await.unwrap();
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_session_that_ended_leaves_nothing_to_undo() {
+        use rimed_core::RealWriter;
+        let root = scratch("ended");
+        let irq_root = hybrid_machine(&root);
+        let profile =
+            PROFILE_STEER.replace("[gamemode]", &format!("[gamemode]\ncgroup = \"{}\"", root.join("rime-game").display()));
+        let ctx = build_ctx(
+            &root,
+            &profile,
+            &irq_root,
+            Arc::new(RealWriter::for_fixture(&root, root.join("run"), "/bin/false")),
+        );
+        ctx.game_enter(&[]).await.unwrap();
+        assert!(root.join("run/rimed/game.json").exists());
+        ctx.game_exit().await.unwrap();
+        assert!(!root.join("run/rimed/game.json").exists());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     fn u32_of(m: &HashMap<String, OwnedValue>, key: &str) -> u32 {
         let v = m
             .get(key)
@@ -1926,6 +2083,10 @@ mod tests {
         let last_irq = exit.iter().rposition(|a| matches!(a, Action::IrqAffinity { .. }));
         let remove = exit.iter().position(|a| matches!(a, Action::CgroupRemove { .. }));
         assert!(last_irq < remove, "interrupts come back before the cgroup goes: {exit:?}");
+        // And between the two, the attached process and everything it started since.
+        let home = exit.iter().position(|a| matches!(a, Action::CgroupAttach { .. }));
+        let rest = exit.iter().position(|a| matches!(a, Action::CgroupEvacuate { .. }));
+        assert!(last_irq < home && home < rest && rest < remove, "{exit:?}");
         std::fs::remove_dir_all(&root).ok();
     }
 

@@ -176,7 +176,7 @@ let
             print(ini)
             rime_cli = field(r"^start=(\S+) game start$", ini)
             assert re.search(r"^end=" + re.escape(rime_cli) + r" game stop$", ini, re.M), ini
-            assert re.search(r"^desiredgov=performance$", ini, re.M), ini
+            assert "gov=" not in ini, ini
             machine.succeed(f"test -x {rime_cli}")
             machine.wait_for_unit("user@1000.service")
             machine.succeed(${asRime "${userEnv} systemctl --user start gamemoded.service"})

@@ -17,6 +17,7 @@ mod game;
 mod hold;
 mod metrics;
 mod polkit;
+mod powercap;
 mod ppd;
 mod session;
 mod state;
@@ -27,6 +28,7 @@ mod updates;
 mod bus_tests;
 
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -45,6 +47,13 @@ use crate::state::{read_ac_online, Ctx, State};
 async fn main() -> Result<()> {
     let dry_run = rimed_core::dry_run_from_env() || std::env::args().any(|a| a == "--dry-run");
 
+    // `rimed --release`: give back what a rimed that is gone still held, and exit. rimed.service's ExecStopPost=
+    // runs it however rimed ended, a SIGKILL included.
+    if std::env::args().any(|a| a == "--release") {
+        RealWriter::for_daemon(dry_run).release_leftovers();
+        return Ok(());
+    }
+
     // Detect + select (read-only).
     let fingerprint = Fingerprint::detect();
     let profiles = ProfileSet::load(Some(Path::new(rimed_core::PROFILE_DIR)))
@@ -62,7 +71,11 @@ async fn main() -> Result<()> {
     );
 
     // Writer: real sysfs, gated by dry-run.
-    let writer: Arc<dyn SysWriter> = Arc::new(RealWriter::for_daemon(dry_run));
+    let real = RealWriter::for_daemon(dry_run);
+    // Before anything is read as "the state before rimed": whatever a killed rimed left behind is not that. Usually
+    // nothing, because ExecStopPost= has been here already.
+    real.release_leftovers();
+    let writer: Arc<dyn SysWriter> = Arc::new(real);
 
     // Initial state.
     let on_ac = read_ac_online(Path::new("/sys"));
@@ -109,10 +122,7 @@ async fn main() -> Result<()> {
 
     // Bring hardware to the initial state (charge thresholds + tier + fan).
     ctx.apply_charge_defaults().await.ok();
-    // The user's tier for this power source wins over the profile's default
-    // (choice.rs): a restart or a live update must not undo their pick.
-    let initial_tier = ctx.auto_target().await;
-    ctx.apply_tier(initial_tier).await.ok();
+    powercap::apply_first_tier(&ctx, powercap::Watch::open).await;
     ctx.fan.apply_default().await;
 
     // The mode the user chose, put back. Every start, not only boot: a daemon
@@ -266,6 +276,9 @@ pub async fn ac_tick(
         let mut st = ctx.state.lock().await;
         let changed = st.on_ac != now;
         st.on_ac = now;
+        if changed {
+            ctx.unplug_settling.store(!now, Ordering::Relaxed);
+        }
         (changed, st.auto_switch)
     };
     if changed {
@@ -290,7 +303,13 @@ pub async fn ac_tick(
     }
     if !now {
         match settle.off_since {
-            Some(since) if at.saturating_duration_since(since) >= settle.delay => settle.off_since = None,
+            Some(since) if at.saturating_duration_since(since) >= settle.delay => {
+                settle.off_since = None;
+                // The end of a game in the meantime has already put the machine on its battery tier.
+                if !ctx.unplug_settling.swap(false, Ordering::Relaxed) {
+                    return;
+                }
+            }
             _ => return,
         }
     } else if !changed {

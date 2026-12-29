@@ -603,12 +603,17 @@ impl Profile {
         // in the others; every other profile's plans are unchanged.
         match s.cpu_power_limit_w {
             Some([pl1_w, pl2_w]) => actions.push(Action::CpuPowerLimit { pl1_w, pl2_w }),
-            None if self.tiers.values().any(|t| t.cpu_power_limit_w.is_some()) => {
+            None if self.sets_cpu_power_limits() => {
                 actions.push(Action::CpuPowerFirmware)
             }
             None => {}
         }
         actions
+    }
+
+    /// Whether any tier holds CPU package power limits.
+    pub fn sets_cpu_power_limits(&self) -> bool {
+        self.tiers.values().any(|t| t.cpu_power_limit_w.is_some())
     }
 
     /// The transition plan from `from` to `to`. Tiers are pure state

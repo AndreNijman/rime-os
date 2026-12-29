@@ -324,13 +324,6 @@ in
     programs.gamemode = {
       enable = true;
       settings = {
-        general = {
-          # rimed owns scaling_governor (M6 tier engine); matching gamemoded to rimed's game tier means neither
-          # daemon flaps the governor against the other.
-          desiredgov = "performance";
-          defaultgov = "performance";
-          igpu_desiredgov = "performance";
-        };
         custom = {
           # `gamemoderun %command%` drives Rime game mode. A held Gaming mode refuses the stop (rimed hold.rs).
           start = "${lib.getExe' pkgs.rime.rimed "rime"} game start";
@@ -338,6 +331,9 @@ in
         };
       };
     };
+
+    # rimed owns scaling_governor, and no gamemode.ini setting keeps gamemoded off it (the rule says why).
+    security.polkit.extraConfig = builtins.readFile ../../files/system/polkit-1/rules.d/10-rime-gamemode-governor.rules;
 
     # Steam forces this to true itself (programs.steam); stated here because the gaming stack is why it is on.
     hardware.graphics = {
