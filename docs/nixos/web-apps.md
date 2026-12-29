@@ -12,8 +12,9 @@ drawer's search finds each one by; `rime.webApps.apps` narrows it.
   Instagram, Spotify, TikTok and YouTube answer with their phone layout. It does not claim to be Android, and passes no
   check it would otherwise fail.
 - **Back.** The shell's back gesture sends Alt+Left, which is Chromium's own Back.
-- **Notifications.** Each site asks for permission. With the windows closed, `rime-web-app --background` keeps the push
-  connection. It does nothing on a phone where no web app was opened.
+- **Notifications.** Each site asks for permission. Once one has a push subscription, `rime-web-app --background` keeps
+  the browser and its push connection with the windows closed. On a phone where none has, the browser ends with its last
+  window: on a Pixel 7a it held about 170 MB in the background for nothing (`push.nix`, shared with WhatsApp).
 - **Protected playback.** `rime.webApps.drm` adds Google's Widevine module to every Chromium on the phone. It is the
   software level (L3): the hardware level is refused, and video services lower the resolution for that. The licence does
   not allow redistribution, so a published phone release cannot carry it (`nix/redistributable.nix`).

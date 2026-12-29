@@ -10,7 +10,14 @@ let
   # The launcher with a stand-in for Chromium that prints its arguments.
   probe = pkgs.callPackage ../web-apps/package.nix {
     inherit apps;
-    chromium = pkgs.writeShellScriptBin "chromium" ''printf '%s\n' "$@"'' // {
+    chromium = pkgs.writeShellScriptBin "chromium" ''
+      printf '%s\n' "$@"
+      if [ -n "''${SUBSCRIBE-}" ]; then
+        mkdir -p "$HOME/.local/share/rime-web-apps/Default"
+        echo '{"gcm":{"push_messaging_application_id_map":{"wp:https://example.org/#a":"https://example.org/#0"}}}' \
+          > "$HOME/.local/share/rime-web-apps/Default/Preferences"
+      fi
+    '' // {
       inherit (chromium) version;
       meta.mainProgram = "chromium";
     };
@@ -35,7 +42,14 @@ pkgs.runCommand "rime-mobile-web-apps"
     # Nobody has opened an app: the background service must not start a browser.
     $run --background > log
     grep -F 'nothing to run' log; if grep -F -- '--user-data-dir' log; then exit 1; fi
-    mkdir -p "$profile"
+    # Opened, but no site may send notifications: Chromium ends with its last window, and still nothing starts.
+    $run instagram > log; if grep -F -- '--load-extension' log; then exit 1; fi
+    mkdir -p "$profile"; $run --background > log; grep -F 'nothing to run' log
+    # A site subscribes while its window is open, as Chromium writes it down: from then on the browser stays.
+    mkdir bin; printf '#!${pkgs.runtimeShell}\necho "$@" >> systemctl.log\n' > bin/systemctl; chmod +x bin/systemctl; PATH=$PWD/bin:$PATH
+    SUBSCRIBE=1 $run instagram > log
+    grep -Fx -- '--user start --no-block rime-web-apps.service' systemctl.log
+    [ "$(wc -l < systemctl.log)" = 1 ]
     $run --background > log
     grep -Fx -- '--no-startup-window' log; if grep -F -- '--app=' log; then exit 1; fi
     for bad in "" --surprise 'instagram --no-sandbox' https://example.org/; do

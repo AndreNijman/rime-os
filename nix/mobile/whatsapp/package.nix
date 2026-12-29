@@ -1,27 +1,33 @@
 # WhatsApp for the phone: WhatsApp's own web client, in Chromium, in its own profile. docs/nixos/whatsapp.md.
-{ lib, runCommand, writeShellScript, makeDesktopItem, chromium }:
+{ lib, runCommand, writeShellScript, makeDesktopItem, jq, chromium }:
 
 let
   extension = ./extension;
+  # The same without the permission that keeps Chromium running after its last window.
+  ending = runCommand "rime-whatsapp-extension" { nativeBuildInputs = [ jq ]; } ''
+    cp -r ${./extension} $out; chmod -R u+w $out
+    jq 'del(.permissions)' ${./extension}/manifest.json > $out/manifest.json
+  '';
 
   launcher = writeShellScript "rime-whatsapp" ''
     set -eu
     # The linked account lives here, apart from any other Chromium profile.
     profile="''${XDG_DATA_HOME:-$HOME/.local/share}/rime-whatsapp"
 
+    ${import ../web-apps/push.nix}
+
     case "''${1-}" in
       "") set -- --app=https://web.whatsapp.com/ ;;
       # No window: Chromium keeps only its push connection until the app is opened.
       --background)
-        [ -d "$profile" ] || { echo "rime-whatsapp: not opened on this phone yet, nothing to run"; exit 0; }
+        subscribed || { echo "rime-whatsapp: not linked on this phone yet, nothing to run"; exit 0; }
         set -- --no-startup-window ;;
       *) echo "usage: rime-whatsapp [--background]" >&2; exit 2 ;;
     esac
 
     umask 077
-    exec ${lib.getExe chromium} \
+    browser() { $instead ${lib.getExe chromium} \
       --user-data-dir="$profile" \
-      --load-extension=${extension} \
       --ozone-platform=wayland \
       --enable-wayland-ime \
       --wayland-text-input-version=3 \
@@ -29,7 +35,9 @@ let
       --password-store=basic \
       --no-first-run \
       --no-default-browser-check \
-      "$@"
+      "$@"; }
+
+    run_browser ${extension} ${ending} rime-whatsapp.service "$@"
   '';
 
   desktop = makeDesktopItem {

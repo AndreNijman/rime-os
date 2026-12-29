@@ -16,10 +16,12 @@ let
     # One profile for every app, so there is one browser process, one push connection and one sign-in per company.
     profile="''${XDG_DATA_HOME:-$HOME/.local/share}/rime-web-apps"
 
+    ${import ./push.nix}
+
     case "$1" in
       # No window: Chromium keeps only its push connection until an app is opened.
       --background)
-        [ -d "$profile" ] || { echo "rime-web-app: no web app opened on this phone yet, nothing to run"; exit 0; }
+        subscribed || { echo "rime-web-app: no web app may send notifications yet, nothing to run"; exit 0; }
         set -- --no-startup-window ;;
     ${lib.concatStrings (lib.mapAttrsToList (id: app: ''
       ${id}) set -- --app=${lib.escapeShellArg app.url} ;;
@@ -28,10 +30,9 @@ let
     esac
 
     umask 077
-    exec ${lib.getExe chromium} \
+    browser() { $instead ${lib.getExe chromium} \
       --user-data-dir="$profile" \
       --user-agent=${lib.escapeShellArg userAgent} \
-      --load-extension=${./extension} \
       --ozone-platform=wayland \
       --enable-wayland-ime \
       --wayland-text-input-version=3 \
@@ -39,7 +40,9 @@ let
       --password-store=basic \
       --no-first-run \
       --no-default-browser-check \
-      "$@"
+      "$@"; }
+
+    run_browser ${./extension} "" rime-web-apps.service "$@"
   '';
 
   # The app id Chromium gives an --app window: the host, "_", and the path with "/" as "_".

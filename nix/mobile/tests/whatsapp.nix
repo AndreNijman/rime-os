@@ -8,7 +8,14 @@ let
   bridge = pkgs.callPackage ../whatsapp/inhibit-bridge.nix { };
   # The launcher with a stand-in for Chromium that prints its arguments.
   probe = pkgs.callPackage ../whatsapp/package.nix {
-    chromium = pkgs.writeShellScriptBin "chromium" ''printf '%s\n' "$@"'' // { meta.mainProgram = "chromium"; };
+    chromium = pkgs.writeShellScriptBin "chromium" ''
+      printf '%s\n' "$@"
+      if [ -n "''${SUBSCRIBE-}" ]; then
+        mkdir -p "$HOME/.local/share/rime-whatsapp/Default"
+        echo '{"gcm":{"push_messaging_application_id_map":{"wp:https://example.org/#a":"https://example.org/#0"}}}' \
+          > "$HOME/.local/share/rime-whatsapp/Default/Preferences"
+      fi
+    '' // { meta.mainProgram = "chromium"; };
   };
 in
 pkgs.runCommand "rime-mobile-whatsapp"
@@ -29,7 +36,16 @@ pkgs.runCommand "rime-mobile-whatsapp"
     $run > log
     grep -Fx -- '--app=https://web.whatsapp.com/' log
     grep -Fx -- "--user-data-dir=$HOME/.local/share/rime-whatsapp" log
-    mkdir -p "$HOME/.local/share/rime-whatsapp"
+    # Opened, but not linked: Chromium ends with its window, and still nothing starts.
+    grep -F -- '-rime-whatsapp-extension' log
+    mkdir -p "$HOME/.local/share/rime-whatsapp/Default"
+    echo '{"gcm":{"push_messaging_application_id_map":{}}}' > "$HOME/.local/share/rime-whatsapp/Default/Preferences"
+    $run --background > log; grep -F 'nothing to run' log
+    # A site subscribes while its window is open, as Chromium writes it down: from then on the browser stays.
+    mkdir bin; printf '#!${pkgs.runtimeShell}\necho "$@" >> systemctl.log\n' > bin/systemctl; chmod +x bin/systemctl; PATH=$PWD/bin:$PATH
+    SUBSCRIBE=1 $run > log
+    grep -Fx -- '--user start --no-block rime-whatsapp.service' systemctl.log
+    [ "$(wc -l < systemctl.log)" = 1 ]
     $run --background > log
     grep -Fx -- '--no-startup-window' log; if grep -F -- '--app=' log; then exit 1; fi
     if $run --surprise 2> log; then echo "FAIL: an unknown argument was accepted"; exit 1; fi
@@ -44,7 +60,9 @@ pkgs.runCommand "rime-mobile-whatsapp"
     jq -e '.BackgroundModeEnabled and ([.NotificationsAllowedForUrls, .AudioCaptureAllowedUrls, .VideoCaptureAllowedUrls]
       | all(. == ["https://web.whatsapp.com"]))' "$policyPath"
 
-    extension=$(grep -o -- '--load-extension=[^ ]*' ${package}/bin/rime-whatsapp | cut -d= -f2)
+    extension=$(sed -n 's/^ *run_browser \([^ ]*\) .*/\1/p' ${package}/bin/rime-whatsapp)
+    ending=$(sed -n 's/^ *run_browser [^ ]* \([^ ]*\) .*/\1/p' ${package}/bin/rime-whatsapp)
+    jq -e 'has("permissions") | not' "$ending/manifest.json"
     jq -e '.permissions == ["background"] and (has("host_permissions") | not)
       and .content_scripts[0].matches == ["https://web.whatsapp.com/*"]' "$extension/manifest.json"
     python3 ${./whatsapp.py} ${pkgs.lib.getExe pkgs.chromium} "$extension"

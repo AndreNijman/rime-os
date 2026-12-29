@@ -25,7 +25,7 @@ account flagged. A layout extension is still not something WhatsApp has approved
 ## The parts
 
 - `package.nix`: the launcher. `rime-whatsapp` opens the window. `rime-whatsapp --background` starts Chromium with no
-  window, and does nothing on a phone where the app was never opened.
+  window, and does nothing on a phone where WhatsApp has no push subscription yet.
 - `default.nix`: Chromium policy (background mode; notifications, microphone and camera for WhatsApp's address only)
   and the user service that runs `--background` in a graphical session.
 - `inhibit-bridge.c`: while a call is connected or a page plays sound, Chromium asks
