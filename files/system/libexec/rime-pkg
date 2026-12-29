@@ -5530,14 +5530,20 @@ vendor_fetch() {
 }
 
 vendor_fetch_chatgpt() {
-    local dir="$1" repomd primary href key fpr
+    local dir="$1" repomd primary index href key fpr
     repomd="$(curl -fsSL --max-time 120 "$CHATGPT_REPO/repodata/repomd.xml")" \
         || die "could not reach OpenAI's repository (${CHATGPT_REPO})"
-    primary="$(printf '%s' "$repomd" | grep -oE 'repodata/[0-9a-f]+-primary\.xml\.gz' | head -n1)"
+    primary="$(printf '%s' "$repomd" | grep -oE 'repodata/[0-9a-f]+-primary\.xml\.(gz|zst)' | head -n1)"
     [ -n "$primary" ] || die "OpenAI's repository metadata names no primary index"
-    curl -fsSL --max-time 300 "$CHATGPT_REPO/$primary" -o "$dir/primary.xml.gz" \
+    # OpenAI moved the index from gzip to zstd in December 2026; read either.
+    index="$dir/primary.xml.${primary##*.}"
+    curl -fsSL --max-time 300 "$CHATGPT_REPO/$primary" -o "$index" \
         || die "could not download OpenAI's package index"
-    href="$(gzip -dc "$dir/primary.xml.gz" | grep -oE '<location href="[^"]+\.rpm"' | sed -e 's/.*href="//' -e 's/"$//' | head -n1)"
+    case "$index" in
+        *.zst) zstd -dcq -- "$index" > "$dir/primary.xml" ;;
+        *)     gzip -dc -- "$index" > "$dir/primary.xml" ;;
+    esac || die "OpenAI's package index does not unpack"
+    href="$(grep -oE '<location href="[^"]+\.rpm"' "$dir/primary.xml" | sed -e 's/.*href="//' -e 's/"$//' | head -n1)"
     [ -n "$href" ] || die "OpenAI's package index lists no rpm"
     case "$href" in */*|*..*) die "refusing OpenAI's index: the rpm location '${href}' is not a plain file name" ;; esac
     curl -fsSL --max-time 1800 "$CHATGPT_REPO/$href" -o "$dir/chatgpt.rpm" \

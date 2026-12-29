@@ -39,16 +39,18 @@
 # above and builds the app itself, the vendor-key check included.
 {
   chatgpt = {
-    version = "26.1027.51404";
+    version = "26.1218.102019";
     # rime-pkg's CHATGPT_REPO default.
     repo = "https://persistent.oaistatic.com/codex-app-prod/linux/rpm/x86_64";
-    file = "chatgpt-26.1027.51404-1.x86_64.rpm";
-    sha256 = "7b7cebf685e6ed70c35895a00d78ebc49cbd14dd900c159a636203b8ee0fa4a1";
+    file = "chatgpt-26.1218.102019-1.x86_64.rpm";
+    sha256 = "51a0696bbcf19f1b6f444cd209b80a796b65ad08788b902c81387fd4f69810c7";
     repomd = ./chatgpt/repomd.xml;
-    primary = "repodata/505da0d609c5c57da508b34955cec72730699ff2aa7d0f13e8cfa2620ed5df72-primary.xml.gz";
-    primaryFile = ./chatgpt/505da0d609c5c57da508b34955cec72730699ff2aa7d0f13e8cfa2620ed5df72-primary.xml.gz;
+    primary = "repodata/b1b52fcc962f1ed8190b1bbca029ea3ab0d0050a7b7592a87e859c730b367884-primary.xml.zst";
+    primaryFile = ./chatgpt/b1b52fcc962f1ed8190b1bbca029ea3ab0d0050a7b7592a87e859c730b367884-primary.xml.zst;
   };
 
+  # Held 2026-12-30: the InRelease published on 2026-12-28 (it names 20.3155.2) does not verify. It is signed by the
+  # pinned key but the signature does not match its text, so the verifier refuses it. Try again at the next bump.
   claude-desktop = {
     version = "4.4212.0";
     # rime-pkg's CLAUDE_REPO default.
