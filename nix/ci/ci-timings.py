@@ -5,7 +5,7 @@
       Per workflow, over its last N completed runs (default 30): runs, wall-clock median and p90 (minutes), success
       rate; and over the last M of them (default 5, each costs API calls): runner-minutes per run, job queue time
       (started_at - created_at: how long a job waited for a runner) median / p90 / max, the jobs that waited > 1 min,
-      and the per-job and per-step totals (matrix legs "Check x" folded into "Check *").
+      and the per-job and per-step totals (matrix legs folded into "Checks *", the warm groups, or "Check *" in runs before them).
 
   ci-timings.py [--repo OWNER/REPO] [--gh GH] run RUN_ID [--json FILE]
       One run: wall clock, runner-minutes, jobs, queue times, every job's own time, and (nix.yml) its `metrics`
@@ -74,7 +74,10 @@ def jobs_of(run_id):
 
 
 def fold(name):
-    return "Check *" if name.startswith("Check ") else name
+    for legs in ("Check ", "Checks "):
+        if name.startswith(legs):
+            return legs + "*"
+    return name
 
 
 def run_jobs_stats(jobs):
@@ -151,7 +154,7 @@ def run(a):
     js = jobs_of(a.run_id)
     real, runner, queue = run_jobs_stats(js)
     wall = mins(r["run_started_at"], r["updated_at"])
-    legs = [j for j in real if j["name"].startswith("Check ")]
+    legs = [j for j in real if j["name"].startswith(("Check ", "Checks "))]
     res = {
         "run": a.run_id, "url": r["html_url"], "branch": r["head_branch"], "sha": r["head_sha"][:9],
         "status": r["status"], "conclusion": r["conclusion"], "wall_min": wall, "runner_min": runner,

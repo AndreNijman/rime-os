@@ -38,6 +38,9 @@
 #                       job's input for reusing checks that passed earlier (run-checks.sh plan, RIME_CHECK_DRVS)
 #        RIME_EVAL_PART  a directory: this shard's part for --merge (shard = "K N", all = every item, assigned =
 #                       this shard's items, status = "OK|FAIL <item>", drvs.tsv = as RIME_EVAL_OUT)
+#        RIME_EVAL_EXPORT  with RIME_EVAL_PART: also export the derivations of the checks this shard evaluated (their
+#                       closures; not the checks CI skips) to the part's drvs.export.N.zst, so the check legs build from
+#                       them instead of evaluating again (run-checks.sh import-drvs). Never decides anything.
 #        RIME_EVAL_ATTRS_FILE  read the item list from this file instead of the flake (the tests)
 #        RIME_EVAL_COST  the cost table (default nix/ci/eval-cost.tsv)
 #        RIME_EVAL_DEFAULT_SECONDS  the weight of an item the cost table does not name (default 45)
@@ -347,6 +350,30 @@ if [ -n "${RIME_EVAL_PART:-}" ]; then
     cp "$work/mine" "$RIME_EVAL_PART/assigned"
     cp "$work/status" "$RIME_EVAL_PART/status"
     cp "$work/drvs.tsv" "$RIME_EVAL_PART/drvs.tsv"
+    if [ -n "${RIME_EVAL_EXPORT:-}" ]; then
+        t_export=$(date +%s)
+        while IFS=$'\t' read -r attr drv _; do
+            case "$attr" in "checks.$SYSTEM."*) ;; *) continue ;; esac
+            name=${attr#"checks.$SYSTEM."}; name=${name%.drvPath}
+            grep -qE "^$name([[:space:]]|$)" "$CI_DIR/checks-not-in-ci.txt" || echo "$drv"
+        done < "$work/drvs.tsv" > "$work/export.drvs"
+        # In pieces, for the length of a command line; -qR lists what a path needs before the path itself.
+        ok=0
+        if [ -s "$work/export.drvs" ] && xargs nix-store -qR < "$work/export.drvs" > "$work/export.paths"; then
+            ok=1
+            split -d -a 3 -l 8000 "$work/export.paths" "$work/piece."
+            for piece in "$work"/piece.*; do
+                # shellcheck disable=SC2046 # store paths, one word each
+                nix-store --export $(cat "$piece") | zstd -q -T0 -3 -o "$RIME_EVAL_PART/drvs.export.${piece##*.}.zst" || ok=0
+            done
+        fi
+        if [ "$ok" = 1 ]; then
+            echo "eval-each: exported $(wc -l < "$work/export.paths") paths, $(cat "$RIME_EVAL_PART"/drvs.export.*.zst | wc -c) bytes, in $(( $(date +%s) - t_export ))s"
+        else
+            rm -f "$RIME_EVAL_PART"/drvs.export.*
+            echo "::warning::eval-each: no derivations exported; the check legs evaluate them again"
+        fi
+    fi
 fi
 echo "eval-each: shard $SHARD/$SHARDS: $(wc -l < "$work/mine") of $(wc -l < "$work/attrs") attributes evaluated, $JOBS at a time;" \
     "$(wc -l < "$work/alone") heavy ones alone; $(( $(date +%s) - t_start ))s (estimated $(( $(cat "$work/load.$SHARD") / MODEL_JOBS ))s)"

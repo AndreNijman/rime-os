@@ -1,0 +1,12 @@
+# Long builds that only ONE flake check needs and that change only with the nixpkgs pin or a patch of Rime's: the leg that
+# builds that check keeps them in a cache of its own (nix/ci/run-checks.sh slow-plan / slow-export, nix/ci/README.md).
+# Not prebuild.txt: every leg waits for the packages job, and nobody but this one leg would gain from the wait.
+#
+# <check> <package>...   the names as in the derivation's file name, without the version. A name the check does not
+# build prints a warning, so a stale line is seen; it never fails a run.
+#
+# Measured in the legs' logs (Nix run 52432584789, 2026-12-29):
+# - terminal-look: Hyprland without Rime's desktop module, a variant cache.nixos.org does not serve: 1182 s of 1314 s.
+# - mobile-control: the phone's patched packages for x86_64: 2900 s before its VM (143 s) starts; the run's longest leg.
+terminal-look hyprland
+mobile-control mesa rime-roblox xdg-desktop-portal-phosh pipewire libcamera-pixel quickshell geary osmscout-server gnome-contacts pure-maps labwc
