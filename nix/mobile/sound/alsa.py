@@ -1,7 +1,9 @@
 """The mixer controls of one sound card and silence for one of its PCMs, through alsa-lib."""
 
 import ctypes
+import errno
 import os
+import time
 from ctypes import byref, c_char_p, c_int, c_long, c_ubyte, c_uint, c_ulong, c_void_p
 
 BOOLEAN, INTEGER, ENUMERATED, BYTES = 1, 2, 3, 4
@@ -47,6 +49,7 @@ _CALLS = {
 }
 _PCM_CALLS = {
     "snd_pcm_open": (c_int, c_void_p, c_char_p, c_int, c_int),
+    "snd_pcm_nonblock": (c_int, c_void_p, c_int),
     "snd_pcm_set_params": (c_int, c_void_p, c_int, c_int, c_uint, c_uint, c_int, c_uint),
     "snd_pcm_writei": (c_long, c_void_p, c_void_p, c_ulong),
     "snd_pcm_recover": (c_int, c_void_p, c_int, c_int),
@@ -54,7 +57,7 @@ _PCM_CALLS = {
     "snd_pcm_close": (c_int, c_void_p),
     "snd_strerror": (c_char_p, c_int),
 }
-PLAYBACK, S16_LE, READ_WRITE = 0, 2, 3
+PLAYBACK, NONBLOCK, S16_LE, READ_WRITE = 0, 1, 2, 3
 _KINDS = {BOOLEAN: "boolean", INTEGER: "integer", ENUMERATED: "enumerated", BYTES: "byte"}
 
 
@@ -73,8 +76,15 @@ class Silence:
         self._lib = _library(_PCM_CALLS)
         self._pcm = c_void_p()
         self._zeros = bytes(960 * 2 * 2)
-        self._check("open", self._lib.snd_pcm_open(byref(self._pcm), f"hw:{card},{pcm}".encode(), PLAYBACK, 0))
+        # Whoever else has it, such as PipeWire looking at a new card, lets go of it soon.
+        end = time.monotonic() + 5
+        while (result := self._lib.snd_pcm_open(byref(self._pcm), f"hw:{card},{pcm}".encode(), PLAYBACK, NONBLOCK)) == -errno.EBUSY:
+            if time.monotonic() > end:
+                break
+            time.sleep(0.1)
+        self._check("open", result)
         try:
+            self._check("wait", self._lib.snd_pcm_nonblock(self._pcm, 0))
             self._check("set up", self._lib.snd_pcm_set_params(self._pcm, S16_LE, READ_WRITE, 2, 48000, 0, 80000))
         except OSError:
             self._lib.snd_pcm_close(self._pcm)

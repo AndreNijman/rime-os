@@ -16,7 +16,7 @@ let
 in
 {
   options.rime.mobile.sound.speakers = lib.mkOption {
-    type = lib.types.enum [ "off" "quiet" "everyday" ];
+    type = lib.types.enum [ "off" "quiet" "low" "medium" "everyday" ];
     default = "off";
     description = ''
       How loud the speakers and the earpiece may go. "off" keeps both amplifiers muted and leaves the microphones on.
@@ -37,6 +37,8 @@ in
       wants = [ "rime-wifi.service" ];
       after = [ "local-fs.target" "rime-wifi.service" ];
       unitConfig.ConditionPathExists = "/sys/firmware/devicetree/base/sound-aoc";
+      startLimitIntervalSec = 300;
+      startLimitBurst = 5;
       # Muted for the moment it takes, and a call or an alarm would lose its sound.
       restartIfChanged = false;
       serviceConfig = {
@@ -44,6 +46,10 @@ in
         ExecStart = "${lib.getExe rime-sound} run --speakers ${config.rime.mobile.sound.speakers}";
         ExecStopPost = "${lib.getExe rime-sound} mute";
         TimeoutStartSec = 90;
+        # After a crash, not after a refusal (3).
+        Restart = "on-failure";
+        RestartSec = 2;
+        RestartPreventExitStatus = 3;
         RuntimeDirectory = "rime-sound";
         StateDirectory = "rime-sound";
         # Writes /sys, loads modules and reads one file from the persist partition. The rest of the phone is not its business.
@@ -56,8 +62,9 @@ in
       };
     };
 
+    # PipeWire has to hear of a removal, or it keeps the card that went and misses the one that takes its number.
     services.udev.extraRules = ''
-      SUBSYSTEM=="sound", KERNEL=="card*", KERNELS=="sound-aoc", TEST!="/run/rime-sound/ready", ENV{ACP_IGNORE}="1"
+      ACTION!="remove", SUBSYSTEM=="sound", KERNEL=="card*", KERNELS=="sound-aoc", TEST!="/run/rime-sound/ready", ENV{ACP_IGNORE}="1"
     '';
 
     systemd.user.services = lib.genAttrs [ "pipewire" "wireplumber" ] (_: { environment.ALSA_CONFIG_UCM2 = "${ucm}"; });

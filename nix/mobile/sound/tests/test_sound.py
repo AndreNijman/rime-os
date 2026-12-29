@@ -212,6 +212,17 @@ class Sound(unittest.TestCase):
                 self.assertSilent(self.start(), reason)
                 self.assertFalse(self.mixer.values[rime_sound.ROUTE])
 
+    def test_every_level_is_inside_what_needs_no_protection(self):
+        before = (0, 0)
+        for level in rime_sound.LEVELS.values():
+            for digital, analog in level.values():
+                self.assertTrue(digital <= 737 and analog <= 10)
+            # Digital counts in eighths of a dB. No step is more than 5 dB louder.
+            loudness = level["Top"][0] / 8 + level["Top"][1]
+            self.assertTrue(before == (0, 0) or 0 < loudness - before <= 5)
+            before = loudness
+        self.assertEqual(rime_sound.EARPIECE, (657, 6))
+
     def test_calibration_is_never_logged(self):
         self.mixer.refuse.add(self.mixer.dsp("Top", "CAL_R"))
         speakers = self.start()
@@ -425,6 +436,13 @@ class Outside(unittest.TestCase):
             self.put(f"lib/firmware/updates/cirrus/cs35l41-dsp1-spk-prot-{name}", "x")
         self.assertEqual(self.phone.missing_firmware(), [])
 
+    def test_publish(self):
+        (self.root / "run/rime-sound").mkdir(parents=True)
+        with mock.patch("rime_sound.subprocess.run") as run:
+            self.phone.publish(1)
+        self.assertEqual([call.args[0][2] for call in run.mock_calls], ["--action=remove", "--action=change"])
+        self.assertTrue((self.root / "run/rime-sound/ready").exists())
+
     def test_level(self):
         self.assertEqual(rime_sound.wanted_level(self.phone, "quiet"), "quiet")
         self.put("var/lib/rime-sound/speakers", "everyday\n")
@@ -439,7 +457,7 @@ class Outside(unittest.TestCase):
 
     def test_tone(self):
         file = self.root / "tone.wav"
-        rime_sound.tone(file, 0.5, -30, "left")
+        rime_sound.tone(file, 0.5, -30, "left", 440)
         with wave.open(str(file)) as sound:
             samples = struct.unpack("<48000h", sound.readframes(24000))
         self.assertEqual(set(samples[1::2]), {0})

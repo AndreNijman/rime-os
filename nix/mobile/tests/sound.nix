@@ -53,6 +53,11 @@ pkgs.testers.runNixOSTest {
         found = json.loads(machine.succeed(alice(f"pactl -f json list {kind}")))
         return {port["name"]: node["name"] for node in found for port in node["ports"]}
 
+    def heard_again():
+        machine.wait_until_succeeds("rime-sound status | grep 'speakers on: quiet'", timeout=60)
+        machine.wait_until_succeeds(alice("pactl list sinks short | grep alsa_output"), timeout=60)
+        machine.succeed(alice("paplay /tmp/tone.wav & sleep 2; grep RUNNING /proc/asound/card0/pcm5p/sub0/status; wait"))
+
     machine.wait_for_unit("multi-user.target")
 
     with subtest("without calibration the card works and the speakers stay muted"):
@@ -125,8 +130,21 @@ pkgs.testers.runNixOSTest {
         assert digital() == ["657", "657"], digital()
 
     with subtest("stopping the guard mutes"):
-        machine.succeed("systemctl kill -s KILL rime-sound")
-        machine.wait_until_succeeds("systemctl is-failed rime-sound", timeout=30)
+        machine.succeed("systemctl stop rime-sound")
         assert digital() == ["0", "0"], digital()
+
+    with subtest("PipeWire takes the card back after it went away, as in every restart on the phone"):
+        machine.succeed("echo sound-aoc > /sys/bus/platform/drivers/sound-aoc/unbind")
+        machine.succeed("echo sound-aoc > /sys/bus/platform/drivers/sound-aoc/bind", "udevadm settle", "sleep 5")
+        # Not PipeWire's before the guard says so.
+        machine.fail(alice("pactl list sinks short | grep alsa_output"))
+        machine.succeed("systemctl start rime-sound")
+        heard_again()
+        machine.fail("journalctl -b | grep 'playback open failed'")
+
+    with subtest("a crash of the guard mutes, and it comes back"):
+        machine.succeed(alice("paplay /tmp/long.wav > /dev/null 2>&1 &"), "sleep 2", "systemctl kill -s KILL rime-sound")
+        machine.wait_until_succeeds("journalctl -u rime-sound | grep 'Scheduled restart job'", timeout=30)
+        heard_again()
   '';
 }

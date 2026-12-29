@@ -31,16 +31,21 @@ FIRMWARE = "cs35l41-dsp1-spk-prot-lynx"
 CARD_DRIVER = "aoc-snd-card"
 SPEAKER_PCM = "EP6 playback"
 
-# Digital 817 is 0 dB in steps of 0.125 dB, and 0 is mute. Analog is 0.5 dB plus the number.
+# Digital 817 is 0 dB in steps of 0.125 dB, and 0 is mute. Analog is 0.5 dB plus the number. These limits are what keeps
+# the speakers safe: Google plays at 817 and 17. Up to analog 10 the firmware does not measure the voice coils (seen on the
+# Pixel 7, 7 Pro and 6 Pro). It guesses their heat from the music, and that guess starts at the calibration's 25 C.
 DIGITAL_LIMIT, ANALOG_LIMIT = 817, 10
 LEVELS = {
     "quiet": {"Top": (657, 6), "Bottom": (657, 6)},
+    "low": {"Top": (657, 10), "Bottom": (657, 10)},
+    "medium": {"Top": (697, 10), "Bottom": (697, 10)},
     "everyday": {"Top": (737, 10), "Bottom": (737, 10)},
 }
-# Google's own earpiece route: the top amplifier alone, past its DSP. This low, it needs no protection.
+# Google's own earpiece route on the 7a: the top amplifier alone, past its DSP, which stands still meanwhile. Google does it
+# at 817 and 6. This is 20 dB below that, a hundredth of the power, and it is the same at every level above.
 EARPIECE = (657, 6)
 
-HOTTEST = 80  # degrees C at the voice coil
+HOTTEST = 80  # degrees C at the voice coil, by the firmware's own guess
 SETTLE = 2.0  # seconds the DSP gets at the start of a stream before it is judged
 STUCK = 2.0
 PATIENCE = 8.0  # seconds the DSP gets at the start to show that it works
@@ -62,6 +67,8 @@ BROKEN = re.compile(
 
 class Stop(Exception):
     """Why the speakers have to stay quiet."""
+
+    EXIT = 3  # which systemd does not answer with another try
 
 
 def log(text):
@@ -186,9 +193,11 @@ class Phone:
             (self.driver / "bind").write_text(name)
 
     def publish(self, card):
-        """Lets PipeWire have the card, which its udev rule has kept back until now."""
+        """Lets PipeWire have the card, which its udev rule has kept back until now. PipeWire knows cards by their number
+        and may still hold on to an earlier one with this number, so it hears first that that one has gone."""
         (self.run / "ready").touch()
-        subprocess.run(["udevadm", "trigger", "--action=change", f"/sys/class/sound/card{card}"], check=True)
+        for action in "remove", "change":
+            subprocess.run(["udevadm", "trigger", f"--action={action}", f"/sys/class/sound/card{card}"], check=True)
 
     def open_log(self):
         self.log = os.open(self.root / "dev/kmsg", os.O_RDONLY | os.O_NONBLOCK)
@@ -447,10 +456,13 @@ class Speakers:
             line = f"{amp}: {read('PCM Source')}, digital {read('Digital PCM Volume')}, analog {read('Analog PCM Volume')}"
             if self.level != "off":
                 heat = self.read_dsp(amp, "CSPL_TEMPERATURE")
+                moved = self.read_dsp(amp, "BDLOG_MAX_EXC")
+                sensed = {0: "measured", 1: "guessed"}.get(self.read_dsp(amp, "BDLOG_VMON_LOW_FLAG"), "?")
                 line += (
                     f", protection {self.read_dsp(amp, 'HALO_STATE')}/{self.read_dsp(amp, 'CSPL_STATE')}"
                     f"/{self.read_dsp(amp, 'CSPL_ERRORNO')}, calibration {self.read_dsp(amp, 'CAL_SET_STATUS')}"
-                    f", {'?' if heat is None else round(heat / (1 << 14), 1)} C"
+                    f", {'?' if heat is None else round(heat / (1 << 14), 2)} C ({sensed})"
+                    f", moved up to {'?' if moved is None else round(moved / (1 << 19), 3)} mm"
                     f", heartbeat {self.read_dsp(amp, 'HALO_HEARTBEAT')}"
                 )
             lines.append(line)
@@ -572,7 +584,7 @@ def run(phone, default):
         guard.turn()
 
 
-def tone(path, seconds, level, channel, pitch=440):
+def tone(path, seconds, level, channel, pitch):
     """Writes a soft tone that fades in and out. Without the fades it would click."""
     rate, peak = 48000, 32767 * 10 ** (level / 20)
     total, fade = int(rate * seconds), rate // 10
@@ -585,6 +597,12 @@ def tone(path, seconds, level, channel, pitch=440):
         out.setsampwidth(2)
         out.setframerate(rate)
         out.writeframes(frames)
+
+
+def restart():
+    # Asked for, so it doesn't count as one more crash.
+    subprocess.run(["systemctl", "reset-failed", "rime-sound.service"])
+    subprocess.run(["systemctl", "restart", "rime-sound.service"], check=True)
 
 
 def ask(phone, word):
@@ -608,6 +626,7 @@ def main():
     test.add_argument("file")
     test.add_argument("--seconds", type=float, default=2)
     test.add_argument("--level", type=float, default=-30, help="dB below full scale, at most -10")
+    test.add_argument("--pitch", type=float, default=440, help="Hz, at least 300: low notes move the speakers most")
     test.add_argument("--channel", choices=("both", "left", "right"), default="both")
     args = parser.parse_args()
     phone = Phone()
@@ -625,19 +644,19 @@ def main():
                 speakers.mute()
         elif args.command == "retry":
             (phone.state / "started").unlink(missing_ok=True)
-            subprocess.run(["systemctl", "restart", "rime-sound.service"], check=True)
+            restart()
         elif args.command == "speakers":
             phone.state.mkdir(parents=True, exist_ok=True)
             if args.level == "default":
                 (phone.state / "speakers").unlink(missing_ok=True)
             else:
                 (phone.state / "speakers").write_text(args.level + "\n")
-            subprocess.run(["systemctl", "restart", "rime-sound.service"], check=True)
+            restart()
         elif args.command == "tone":
-            tone(args.file, args.seconds, min(args.level, -10), args.channel)
+            tone(args.file, args.seconds, min(args.level, -10), args.channel, max(args.pitch, 300))
     except (Stop, OSError, subprocess.CalledProcessError) as problem:
         log(problem)
-        return 1
+        return Stop.EXIT if isinstance(problem, Stop) else 1
     return 0
 
 
