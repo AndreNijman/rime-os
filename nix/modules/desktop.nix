@@ -827,12 +827,19 @@ in
       # turn it on by default.
       services.power-profiles-daemon.enable = lib.mkForce false;
       services.thermald.enable = true;
-      # thermald is Intel-only and restarts on failure: skip it cleanly elsewhere (10-rime-intel-only.conf).
-      systemd.services.thermald.serviceConfig.ExecCondition =
-        "${pkgs.bash}/bin/sh -c '${pkgs.gnugrep}/bin/grep -q GenuineIntel /proc/cpuinfo'";
-      # A virtual machine exposes the host's GenuineIntel but no thermal sensors, and thermald exits 1 ("No thermal
-      # sensors found") there: real hardware only, skipped rather than failed.
-      systemd.services.thermald.unitConfig.ConditionVirtualization = "no";
+      # Only with thermald: these lines alone would make a unit of it, without a program to run.
+      systemd.services.thermald = lib.mkIf config.services.thermald.enable {
+        # thermald is Intel-only and restarts on failure: skip it cleanly elsewhere (10-rime-intel-only.conf).
+        serviceConfig.ExecCondition =
+          "${pkgs.bash}/bin/sh -c '${pkgs.gnugrep}/bin/grep -q GenuineIntel /proc/cpuinfo'";
+        # A virtual machine exposes the host's GenuineIntel but no thermal sensors, and thermald exits 1 ("No thermal
+        # sensors found") there: real hardware only, skipped rather than failed.
+        unitConfig.ConditionVirtualization = "no";
+        # Kept stopped while rimed holds the CPU's power limits (bootc: files/system/units/20-rime-cpu-limits.conf).
+        # Not a runtime mask: NixOS units are in /etc, which outranks a mask in /run. Nothing holds the file in a
+        # system without rimed.
+        unitConfig.ConditionPathExists = "!/run/rimed/cpu-limits-held";
+      };
       services.upower.enable = true;
       services.udisks2.enable = true;
       services.gvfs.enable = true;

@@ -218,6 +218,11 @@ impl Ctx {
     pub async fn ppd_choose(self: &Arc<Self>, t: Tier) -> Result<Vec<u32>> {
         let mut h = self.ppd.lock().await;
         let released = h.clear();
+        // Chosen on this power source, so it is this source's tier that game mode returns to.
+        let on_ac = self.state.lock().await.on_ac;
+        if let Some(s) = self.game.lock().await.as_mut() {
+            s.prior_on_ac = on_ac;
+        }
         self.set_base_tier(t, None).await?;
         Ok(released)
     }

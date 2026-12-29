@@ -432,6 +432,14 @@ RUN set -eux; \
     systemctl is-enabled systemd-pstore.service; \
     echo "kernel panic kargs installed: $(cat "$f" | tail -n 1)"
 
+# Swapped memory is compressed once, by zram, and not by the kernel's zswap in
+# front of it as well (docs/swap.md). nix/modules/fedora-parity.nix reads the
+# same file. The parameter must exist in this kernel, or the rule does nothing.
+COPY files/system/tmpfiles.d/rime-zswap.conf /usr/lib/tmpfiles.d/rime-zswap.conf
+RUN set -eux; \
+    grep -x 'CONFIG_ZSWAP=y' "/usr/lib/modules/$(cat /usr/lib/rime-kver)/config"; \
+    grep -x 'w /sys/module/zswap/parameters/enabled - - - - N' /usr/lib/tmpfiles.d/rime-zswap.conf
+
 # ── The APEX-OS names, kept working for a release or two ─────────────────── (rime-rename: keep)
 # Andre: "keep `apex` working for a release or two". Existing machines name the
 # old spellings where no update rewrites them: units a person enabled
