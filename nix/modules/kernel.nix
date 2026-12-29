@@ -45,7 +45,15 @@ let
     for d in /sys/bus/pci/devices/*; do
       [ "$(cat "$d/vendor" 2>/dev/null)" = 0x10de ] || continue
       case "$(cat "$d/class" 2>/dev/null)" in
-        0x03*) exec ${pkgs.kmod}/bin/modprobe --ignore-install "$mod" "$@" ;;
+        0x03*)
+          # The crypto modules the driver names as soft dependencies, which 00-rime-nvidia.conf (below) hides.
+          if [ "$mod" = nvidia ]; then
+            deps="$(${pkgs.kmod}/bin/modinfo -F softdep nvidia)"
+            deps="''${deps%%post:*}"; deps="''${deps//pre:/ }"
+            for d in ''${deps//,/ }; do ${pkgs.kmod}/bin/modprobe -q "$d" || :; done
+          fi
+          exec ${pkgs.kmod}/bin/modprobe --ignore-install "$mod" "$@"
+          ;;
       esac
     done
     exit 0
@@ -316,6 +324,12 @@ in
         + lib.concatMapStrings (m: ''
           install ${m} ${nvidiaGate} ${m} $CMDLINE_OPTS
         '') nvidiaGatedModules;
+      # kmod ignores the `install` line of a module that has soft dependencies, and nvidia 620 has some (615 wrote them
+      # with commas, which kmod could not read), so every machine without the card would load the driver at boot and
+      # fail. The first softdep line for a module wins, and files are read in name order: before modules.softdep.
+      environment.etc."modprobe.d/00-rime-nvidia.conf".text = ''
+        softdep nvidia pre:
+      '';
       systemd.services.nvidia-powerd.unitConfig.ConditionPathExists = "/sys/module/nvidia";
     })
 

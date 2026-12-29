@@ -266,8 +266,11 @@ in
 
       with subtest("NVIDIA eager loading is gated on hardware"):
           machine.fail("lsmod | grep -w '^nvidia'")
-          machine.succeed("modprobe nvidia_uvm")
-          machine.fail("lsmod | grep -w '^nvidia_uvm'")
+          for m in ["nvidia", "nvidia_drm", "nvidia_uvm"]:
+              machine.succeed(f"modprobe -n -v {m} | grep 'nvidia-modprobe-gate nvidia '")
+              machine.succeed(f"modprobe {m}")
+          machine.fail("lsmod | grep '^nvidia'")
+          machine.fail("journalctl -k --no-pager --grep 'No NVIDIA GPU found'")
 
       with subtest("nouveau can never load (bootc: blacklist + install /bin/false)"):
           machine.succeed("modinfo -n nouveau")
