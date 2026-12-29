@@ -95,6 +95,8 @@ jobs:
         env:
           RIME_EVAL_JOBS: "4"
           RIME_EVAL_PART: ${{ runner.temp }}/eval-${{ matrix.shard }}
+          # The checks' derivations too, for the legs to build from instead of evaluating the same checks again.
+          RIME_EVAL_EXPORT: "1"
         run: |
           ( while sleep 20; do
               printf 'RES %s mem=%s disk=%s top=%s\n' "$(date +%T)" \
@@ -112,8 +114,18 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: eval-${{ matrix.shard }}
-          path: ${{ runner.temp }}/eval-${{ matrix.shard }}
+          path: |
+            ${{ runner.temp }}/eval-${{ matrix.shard }}
+            !${{ runner.temp }}/eval-${{ matrix.shard }}/drvs.export.*
           retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: drvs-${{ matrix.shard }}
+          path: ${{ runner.temp }}/eval-${{ matrix.shard }}/drvs.export.*
+          # Already zstd. None: a warning in the log, and the legs evaluate.
+          compression-level: 0
+          if-no-files-found: ignore
+          retention-days: 2
 
   plan:
     name: Evaluate and plan
@@ -124,7 +136,7 @@ jobs:
     # Lists the outputs, merges the shards, plans: about a minute.
     timeout-minutes: 15
     outputs:
-      run: ${{ steps.plan.outputs.run }}
+      groups: ${{ steps.plan.outputs.groups }}
       week: ${{ steps.mode.outputs.week }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -167,7 +179,7 @@ jobs:
           RIME_CI_FRESH: ${{ steps.mode.outputs.fresh }}
         run: |
           nix/ci/run-checks.sh plan "$RUNNER_TEMP/plan"
-          echo "run=$(cat "$RUNNER_TEMP/plan/run.json")" >> "$GITHUB_OUTPUT"
+          echo "groups=$(cat "$RUNNER_TEMP/plan/groups.json")" >> "$GITHUB_OUTPUT"
           {
             echo "### Flake checks this run skips ($(wc -l < "$RUNNER_TEMP/plan/skipped.tsv" | tr -d ' ') of $(wc -l < "$RUNNER_TEMP/plan/checks.txt" | tr -d ' '))"
             echo
@@ -270,24 +282,33 @@ jobs:
           key: ${{ steps.items.outputs.key }}
 
   check:
-    name: Check ${{ matrix.check }}
+    name: Checks ${{ matrix.group.id }} (${{ matrix.group.name }})
+    # Warm groups: the plan packs the checks into at most 24 runners by measured seconds (nix/ci/check-cost.tsv,
+    # cihelp.py group), and each builds its checks one after another in ONE store. A leg per check spent some 5 of its
+    # 6 minutes fetching the same 4 GB and building the same units as its neighbours, and 115 of them queued behind the
+    # account's 40 jobs together with every other workflow (docs/nixos/ci.md "Warm groups"). Every check still has a result
+    # of its own, and the summary fails on one that is missing.
     # After the packages job, so its dev cache exists; but NOT only when it succeeded: a leg whose packages job
     # failed still runs and builds what it needs itself (as every leg did before the dev cache).
     needs: [plan, packages]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run != '[]' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.groups != '[]' }}
     runs-on: ubuntu-24.04
-    # The build itself is stopped at RIME_CHECK_TIMEOUT (below), inside this, so a check that runs too long is
-    # recorded and shown as TIMED OUT with its time; this job limit only catches a hung setup step. Each leg starts
-    # from an empty store plus the dev cache; without the dev cache (packages job failed) the rimed, gaming, security
-    # and rimed-session legs compile the rimed workspace before their VM, so the budget still allows for that. The
-    # slowest leg measured on the hosted runner took 54 min (terminal-look; docs/nixos/ci.md): the build limit is
-    # twice that.
+    # The group is stopped at RIME_GROUP_TIMEOUT (below), inside this, so a check that runs too long is recorded and
+    # shown as TIMED OUT with its time; this job limit only catches a hung setup step. A group is packed to 20 min; the
+    # longest single check without its slow cache took 60 (mobile-control, Nix run 52432584789).
     timeout-minutes: 125
     strategy:
       fail-fast: false
       matrix:
-        check: ${{ fromJSON(needs.plan.outputs.run) }}
+        group: ${{ fromJSON(needs.plan.outputs.groups) }}
+    env:
+      CHECKS: ${{ matrix.group.checks }}
     steps:
+      - name: Where run-checks.sh finds the plan and the caches
+        run: |
+          { echo "RIME_BUILD_DRVS=$RUNNER_TEMP/plan/outs.tsv"
+            echo "RIME_DEV_CACHE=$RUNNER_TEMP/rime-dev-cache"
+            echo "RIME_SLOW_CACHE=$RUNNER_TEMP/rime-slow-cache"; } >> "$GITHUB_ENV"
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: ./.github/actions/free-disk-space
         with:
@@ -320,41 +341,75 @@ jobs:
           path: ${{ runner.temp }}/rime-dev-cache
           key: ${{ needs.packages.outputs.key || 'rime-dev-pkgs-v1-none' }}
           restore-keys: rime-dev-pkgs-v1-
-      - name: Build ${{ matrix.check }}
+      # The derivations this run's own shards evaluated. Without them (either download failed, or an import) each check is
+      # evaluated here again, to the same derivation: slower, never different.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        continue-on-error: true
+        with:
+          name: plan
+          path: ${{ runner.temp }}/plan
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        continue-on-error: true
+        with:
+          pattern: drvs-*
+          path: ${{ runner.temp }}/drvs
+      - name: Take the evaluated derivations
+        id: slow
+        run: |
+          nix/ci/run-checks.sh import-drvs "$RUNNER_TEMP/drvs"
+          # shellcheck disable=SC2086 # check names, one word each
+          nix/ci/run-checks.sh slow-plan "$RUNNER_TEMP/slow" $CHECKS
+          if [ -f "$RUNNER_TEMP/slow/slow.key" ]; then echo "key=$(cat "$RUNNER_TEMP/slow/slow.key")" >> "$GITHUB_OUTPUT"; fi
+      # Long builds only this group's check needs (nix/ci/slow-builds.txt). Exact key or nothing.
+      - name: Restore the group's slow builds
+        id: slowcache
+        if: ${{ steps.slow.outputs.key != '' }}
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/rime-slow-cache
+          key: ${{ steps.slow.outputs.key }}
+      - name: Build ${{ matrix.group.checks }}
         timeout-minutes: 115
         env:
           # 110 min; with run-checks.sh's 60 s kill grace it ends inside the step limit, so a result is recorded.
           RIME_CHECK_TIMEOUT: "6600"
-          CHECK: ${{ matrix.check }}
-          RIME_DEV_CACHE: ${{ runner.temp }}/rime-dev-cache
-          RIME_DEV_CACHE_STATE: ${{ steps.devcache.outputs.cache-hit == 'true' && 'exact' || (steps.devcache.outputs.cache-matched-key != '' && format('fallback {0}', steps.devcache.outputs.cache-matched-key)) || 'none' }}
-        run: nix/ci/run-checks.sh build "$CHECK" "$RUNNER_TEMP/results"
-      - name: Keep the pass for reuse
-        # Only a pass: export-result refuses anything else, and the summary refuses it again.
-        if: ${{ success() }}
-        env:
-          CHECK: ${{ matrix.check }}
+          RIME_GROUP_TIMEOUT: "6600"
           RIME_RUN: ${{ github.run_id }}
-        run: nix/ci/run-checks.sh export-result "$CHECK" "$RUNNER_TEMP/results" "$RUNNER_TEMP/results/pass"
-      - name: Record the result
-        if: ${{ !cancelled() }}
-        env:
-          CHECK: ${{ matrix.check }}
+          RIME_DEV_CACHE_STATE: ${{ steps.devcache.outputs.cache-hit == 'true' && 'exact' || (steps.devcache.outputs.cache-matched-key != '' && format('fallback {0}', steps.devcache.outputs.cache-matched-key)) || 'none' }}
+        # Each check in a log group of its own; one that fails does not stop the rest. A pass is kept for reuse
+        # (export-result refuses anything else, and the summary refuses it again).
         run: |
-          # No result file: the build step never ran (a setup step failed). Said as that, not as a failed check.
-          if [ ! -f "$RUNNER_TEMP/results/$CHECK.result" ]; then
-            mkdir -p "$RUNNER_TEMP/results"
-            printf 'setup\t0\n' > "$RUNNER_TEMP/results/$CHECK.result"
-          fi
+          # shellcheck disable=SC2086 # check names, one word each
+          nix/ci/run-checks.sh build-group "$RUNNER_TEMP/results" $CHECKS
+      - name: Record the results
+        if: ${{ !cancelled() }}
+        run: |
+          # No result file: the build step never got to that check (a setup step failed). Said as that, not as a failed check.
+          mkdir -p "$RUNNER_TEMP/results"
+          for c in $CHECKS; do
+            [ -f "$RUNNER_TEMP/results/$c.result" ] || printf 'setup\t0\n' > "$RUNNER_TEMP/results/$c.result"
+          done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
         with:
-          name: result-${{ matrix.check }}
+          name: result-${{ matrix.group.id }}
           path: |
-            ${{ runner.temp }}/results/${{ matrix.check }}.result
-            ${{ runner.temp }}/results/${{ matrix.check }}.metrics.json
+            ${{ runner.temp }}/results/*.result
+            ${{ runner.temp }}/results/*.metrics.json
             ${{ runner.temp }}/results/pass
           retention-days: 7
+      # Kept even when a check failed: these builds succeeded, and the next push needs them. slow-export refuses a part.
+      - name: Keep the group's slow builds
+        id: slowkeep
+        if: ${{ !cancelled() && steps.slow.outputs.key != '' && steps.slowcache.outputs.cache-hit != 'true' }}
+        run: |
+          if nix/ci/run-checks.sh slow-export "$RUNNER_TEMP/slow" "$RIME_SLOW_CACHE"; then echo "keep=1" >> "$GITHUB_OUTPUT"; fi
+      - name: Save the group's slow builds
+        if: ${{ !cancelled() && steps.slowkeep.outputs.keep == '1' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/rime-slow-cache
+          key: ${{ steps.slow.outputs.key }}
 
   summary:
     name: Nix summary

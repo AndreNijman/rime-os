@@ -7,8 +7,8 @@ anything less than every output evaluated exactly once and OK, then pick the che
 EARLIER on the same inputs), **packages** (what many legs would
 each compile, `nix/ci/prebuild.txt`: rimed's third-party crates, rimed (compiled; its cargo test is the
 `rimed-cargo-test` check), Rime's other packages, the desktop's and
-COSMIC's overrides, built ONCE and kept as the dev cache), one **check** leg per flake check (`nix/ci/run-checks.sh
-build`, substituting from the dev cache), and **summary** (every check RAN, REUSED or SKIPPED; the metrics table;
+COSMIC's overrides, built ONCE and kept as the dev cache), at most 24 **check** legs ("Checks NN", each a warm group of
+checks: `nix/ci/run-checks.sh build-group`, substituting from the dev cache), and **summary** (every check RAN, REUSED or SKIPPED; the metrics table;
 the results cache). How the two caches work and their limits: `nix/ci/README.md` "Dev cache and reuse"; measured
 before/after: "Build once, reuse everywhere (11-04)" below.
 
@@ -70,6 +70,24 @@ unsharded `drvs.tsv`. Peak memory of one evaluator per shard 4.2-12.0 GB (the he
 Why not `nix-eval-jobs` or Nix's evaluation cache: every runner starts cold (the eval cache would need to be carried
 between runs, keyed by the flake's hash, so it helps only a re-run of the same revision), and the cost is dominated by
 single ~12 GB, ~100 s evaluations that neither can split.
+
+## Warm groups (12-29)
+
+Before (Nix run 52432584789, a full run of a PR: 115 legs, one check each): 102 min from push to the summary, 874
+runner-minutes. The longest path was the slowest evaluation shard (14 min), the plan (1), a wait for a runner (27) and
+`mobile-control` (60). Where the legs' 45,128 build seconds went, from their metrics: 13,060 s in the VM tests. The rest was
+each leg fetching up to 4.2 GB (11.4 GB unpacked), evaluating its check again (33 s for a desktop, 427 to 524 s for the
+release checks) and compiling what its neighbours compiled too (rime-buds in 54 legs, 131 s each). All repositories of
+the account share 40 hosted jobs, so 115 legs also made every other workflow wait: PR validation takes 6 to 9 min on free
+runners and 39 min at the median (64 runs since 12-22).
+
+Now: one store per group of checks. What a group shares is fetched and built once; the evaluation shards hand over their
+derivations; rime-buds is in the dev cache; `mobile-control` (2,900 s of patched phone packages) and `terminal-look` (1,182 s
+of a Hyprland variant) keep their private builds in a cache of their own. `nix/tests/kernel-sign.nix` no longer evaluates
+its four systems for every other check: looking up any check cost 17 s and 1.7 GB of a hosted runner before its own work.
+
+Why not batch the light evaluations too: measured on a hosted runner, one check took 25 CPU seconds, four in one process
+61 and eight 90, but at 4.5 and 7.8 GB, so fewer of them fit beside each other and four runs of one were as fast.
 
 ## Timeouts (11-02, from these figures)
 

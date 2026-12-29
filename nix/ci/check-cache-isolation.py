@@ -29,16 +29,16 @@ RELEASES = ["nix-release.yml", "nix-kernel-sign.yml", "build-image.yml"]
 
 # Outside comments, anywhere in the file (a run: script included).
 MARKERS = [
-    (re.compile(r"rime-dev-cache|rime-dev-pkgs|RIME_DEV_CACHE"), "the CI dev cache"),
+    (re.compile(r"rime-dev-cache|rime-dev-pkgs|RIME_DEV_CACHE|rime-slow|RIME_SLOW_CACHE"), "the CI dev cache"),
     (re.compile(r"rime-check-results|rime-results|RIME_RESULTS\b"), "the CI results cache"),
-    (re.compile(r"run-checks\.sh\s+(prebuild|dev-cache-export|export-result|results-merge)"), "a CI cache command"),
+    (re.compile(r"run-checks\.sh\s+(prebuild|dev-cache-export|slow-export|import-drvs|build-group|export-result|results-merge)"), "a CI cache command"),
     (re.compile(r"trusted=(1|true)"), "a substituter trusted without signatures"),
     (re.compile(r"require-sigs\s*=\s*false|--no-require-sigs|--no-check-sigs"), "accepting unsigned paths"),
 ]
 NIX_CACHE_ACTIONS = re.compile(
     r"^(DeterminateSystems/magic-nix-cache(-action)?|nix-community/cache-nix-action|cachix/cachix-action)(/|@|$)")
-NIX_PATH = re.compile(r"(^|/)nix(/|$)|rime-dev|rime-results|rime-check")
-CI_KEY = re.compile(r"rime-dev-pkgs|rime-check-results")
+NIX_PATH = re.compile(r"(^|/)nix(/|$)|rime-dev|rime-slow|rime-results|rime-check")
+CI_KEY = re.compile(r"rime-dev-pkgs|rime-slow|rime-check-results")
 
 
 def strings(node):
