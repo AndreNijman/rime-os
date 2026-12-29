@@ -75,7 +75,7 @@ pkgs.runCommand "rime-mobile-android" { nativeBuildInputs = [ pkgs.iproute2 pkgs
   grep -Fx 'ExecStart=${pkgs.lib.getExe waydroid} session start' $messages
 
   # Installing: only the phone's user may ask, and root's half gets the connection itself.
-  grep -Fx 'SocketUser=${toString phone.rime.mobile.session.uid}' ${pm}/rime-android-pm.socket
+  grep -Fx 'ExecStartPost=${pkgs.coreutils}/bin/chown ${toString phone.rime.mobile.session.uid} /run/rime-android-pm.sock' ${pm}/rime-android-pm.socket
   grep -Fx 'SocketMode=0600' ${pm}/rime-android-pm.socket
   grep -Fx 'Accept=true' ${pm}/rime-android-pm.socket
   test -e $units/sockets.target.wants/rime-android-pm.socket

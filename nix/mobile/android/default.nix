@@ -84,9 +84,10 @@ in
       listenStreams = [ "/run/rime-android-pm.sock" ];
       socketConfig = {
         Accept = true;
-        # The phone's user and nobody else: root works at the other end.
-        SocketUser = toString config.rime.mobile.session.uid;
+        # The phone's user and nobody else: root works at the other end. Not SocketUser, which fails while there is no such
+        # account: a new phone's first start makes it later than this.
         SocketMode = "0600";
+        ExecStartPost = "${pkgs.coreutils}/bin/chown ${toString config.rime.mobile.session.uid} /run/rime-android-pm.sock";
       };
     };
     systemd.services."rime-android-pm@" = {
