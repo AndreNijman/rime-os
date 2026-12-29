@@ -1280,6 +1280,16 @@ jobs:
         if: ${{ !cancelled() }}
         run: ./tests/test-perf-bench.sh
 
+      # tools/check.sh picks the suites a change can affect, for a developer's
+      # own computer. It decides nothing here: this workflow runs everything.
+      # It isolates suites in user namespaces, which this kernel restricts.
+      - name: The local check picks the right suites and runs them isolated
+        if: ${{ !cancelled() }}
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 \
+            || echo "note: no apparmor userns restriction on this kernel"
+          ./tests/test-local-check.sh
+
   static-windows:
     name: Static validation — Windows installer
     runs-on: ubuntu-24.04

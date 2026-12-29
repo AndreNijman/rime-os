@@ -16,6 +16,8 @@
 #  never contacted and no session is ever started.
 #
 #      ./tests/test-shell-agent.sh
+#
+# check.sh: only in CI: it has started a real agent session through the fish configuration of the computer it ran on
 # ─────────────────────────────────────────────────────────────────────────────
 set -uo pipefail
 # grep -q exits at its first match; under pipefail a producer that is still
