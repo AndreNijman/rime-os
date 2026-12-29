@@ -351,6 +351,29 @@ def settings(files):
         phone.close()
 
 
+def index(files):
+    """The media plugins' index, made as after a login, and still the same one once each kind of media app has been open."""
+    phone = Phone("index", files)
+    try:
+        unit = pathlib.Path("/etc/systemd/user/rime-media-index.service").read_text()
+        phone.run(*re.search(r"^ExecStart=(.*)$", unit, re.M)[1].split())
+        kept = lambda: [(f.name, f.stat().st_ino) for f in pathlib.Path(phone.env["HOME"]).glob(".cache/gstreamer-1.0/*")]
+        made = kept()
+        if not made:
+            return "index", {}, ["the login makes no index of the media plugins"]
+        for command in ("showtime", "g4music", "snapshot", "gnome-clocks", "gnome-calls"):
+            phone.log.write_text("")
+            app = phone.start([command], phone.log)
+            phone.until(lambda: any(w["drawn"][0] for w in phone.windows()), 60)
+            time.sleep(1)
+            os.killpg(app.pid, signal.SIGKILL)
+            if kept() != made:
+                return "index", {}, [f"{command} makes the media plugins' index again"]
+        return "index", {}, []
+    finally:
+        phone.close()
+
+
 def main():
     apps = json.loads(pathlib.Path(sys.argv[1]).read_text())
     files, out = pathlib.Path(sys.argv[2]).resolve(), pathlib.Path(sys.argv[3])
@@ -369,7 +392,7 @@ def main():
     refused = next((p for n, _, p in results if n == "too-wide"), None)
     results = [r for r in results if r[0] != "too-wide"]
     if not only:
-        results += [buttons(files), reopened(files), settings(files)]
+        results += [buttons(files), reopened(files), settings(files), index(files)]
         results += [("back keys", {}, [f"no app's window is called {i}"]) for i in sorted(BACK.keys() - SEEN)]
     lines = []
     for name, sizes, problems in results:

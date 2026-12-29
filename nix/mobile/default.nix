@@ -18,6 +18,7 @@
     ./login.nix
     ./look.nix
     ./maps.nix
+    ./media-plugins.nix
     ./power
     ./roblox
     ./session.nix
