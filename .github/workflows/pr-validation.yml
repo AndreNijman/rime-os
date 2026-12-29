@@ -1268,6 +1268,12 @@ jobs:
         if: ${{ !cancelled() }}
         run: ./tests/test-update-cost-backtest.sh
 
+      # The A/B analyser, against sessions whose answer is known. It measures
+      # nothing on this runner: hosted-runner timings are not evidence.
+      - name: The performance bench tells a slowdown from noise
+        if: ${{ !cancelled() }}
+        run: ./tests/test-perf-bench.sh
+
   static-windows:
     name: Static validation — Windows installer
     runs-on: ubuntu-24.04

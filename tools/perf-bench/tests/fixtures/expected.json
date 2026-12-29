@@ -1,0 +1,77 @@
+{
+ "battery-costs.jsonl": {
+  "reason": "",
+  "test": "battery",
+  "verdict": "loss"
+ },
+ "battery-same.jsonl": {
+  "reason": "not parity",
+  "test": "battery",
+  "verdict": "unresolved"
+ },
+ "battery-saves.jsonl": {
+  "reason": "",
+  "test": "battery",
+  "verdict": "no loss"
+ },
+ "counter-reset.jsonl": {
+  "reason": "reset",
+  "test": "analyse",
+  "verdict": "invalid"
+ },
+ "few-pairs.jsonl": {
+  "reason": "needs 5",
+  "test": "analyse",
+  "verdict": "inconclusive"
+ },
+ "gain.jsonl": {
+  "reason": "",
+  "test": "analyse",
+  "verdict": "improved"
+ },
+ "lost-event.jsonl": {
+  "reason": "lost events",
+  "test": "analyse",
+  "verdict": "invalid"
+ },
+ "mixed-hosts.jsonl": {
+  "reason": "mixed hosts",
+  "test": "analyse",
+  "verdict": "invalid"
+ },
+ "noisy-gain.jsonl": {
+  "reason": "includes no change",
+  "test": "analyse",
+  "verdict": "inconclusive"
+ },
+ "noisy.jsonl": {
+  "reason": "includes no change",
+  "test": "analyse",
+  "verdict": "inconclusive"
+ },
+ "one-sided.jsonl": {
+  "reason": "incomplete",
+  "test": "analyse",
+  "verdict": "invalid"
+ },
+ "slowdown.jsonl": {
+  "reason": "",
+  "test": "analyse",
+  "verdict": "regressed"
+ },
+ "truncated.jsonl": {
+  "reason": "cut short",
+  "test": "analyse",
+  "verdict": "invalid"
+ },
+ "unit-mismatch.jsonl": {
+  "reason": "expected 'ms'",
+  "test": "analyse",
+  "verdict": "invalid"
+ },
+ "zero-baseline.jsonl": {
+  "reason": "",
+  "test": "analyse",
+  "verdict": "improved"
+ }
+}
