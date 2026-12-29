@@ -1,0 +1,489 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andre Nijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 19:41:51 +0000
+Subject: [PATCH] drm/google: gs-decon: hide the panel's slow wake
+
+With screen_off=2 the first picture after screen on takes 240 ms on a
+Pixel 7a, against 62 ms when only the frames stop. The panel's cold init
+makes the difference, 120 ms of it a fixed wait after sleep out.
+
+Put the panel to sleep only once the screen has been off for
+panel_sleep_ms, 5 seconds by default, so a screen that comes straight back
+on finds it awake. System sleep doesn't wait for that: it puts the panel
+to sleep first.
+
+After that, start the cold init at the first key or touch, while user
+space is still deciding to turn the screen on. The panel then also gets a
+black picture, because a brightness change may turn its display on. If
+the screen stays off, the panel goes back to sleep after 2 seconds.
+
+stats says whether the panel is ready and counts the early wakes.
+
+The early wake runs on a freezable queue. A key during system sleep then
+can't wake the panel after .prepare has put it to sleep.
+---
+ drivers/gpu/drm/google/Kconfig       |   1 +
+ drivers/gpu/drm/google/gs-decon.c    | 294 +++++++++++++++++++++++----
+ drivers/gpu/drm/google/gs-dsim-cmd.c |   4 +-
+ 3 files changed, 262 insertions(+), 37 deletions(-)
+
+diff --git a/drivers/gpu/drm/google/Kconfig b/drivers/gpu/drm/google/Kconfig
+index c8346a574..3547c7d68 100644
+--- a/drivers/gpu/drm/google/Kconfig
++++ b/drivers/gpu/drm/google/Kconfig
+@@ -23,6 +23,7 @@ config DRM_GS_DECON
+ 	depends on ARCH_EXYNOS || COMPILE_TEST
+ 	depends on OF && DRM && MMU
+ 	depends on DRM_GS_DSIM_CMD
++	depends on INPUT
+ 	select DRM_CLIENT_SELECTION
+ 	select DRM_GEM_DMA_HELPER
+ 	select DRM_KMS_HELPER
+diff --git a/drivers/gpu/drm/google/gs-decon.c b/drivers/gpu/drm/google/gs-decon.c
+index bb47ed455..0d09867c2 100644
+--- a/drivers/gpu/drm/google/gs-decon.c
++++ b/drivers/gpu/drm/google/gs-decon.c
+@@ -45,12 +45,14 @@
+ #include <linux/bitfield.h>
+ #include <linux/clk.h>
+ #include <linux/dma-mapping.h>
++#include <linux/input.h>
+ #include <linux/interrupt.h>
+ #include <linux/io.h>
+ #include <linux/iopoll.h>
+ #include <linux/ktime.h>
+ #include <linux/math64.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/mod_devicetable.h>
+ #include <linux/of.h>
+ #include <linux/of_graph.h>
+@@ -159,6 +161,8 @@
+  * an animation never stops and starts the trigger.
+  */
+ #define GS_DECON_IDLE_MS		50
++/* how long a panel woken by a key or touch waits for the screen to go on */
++#define GS_DECON_EARLY_WAKE_MS	2000
+ 
+ /* A rate switch starts right after a frame; one at 60 Hz takes 16.7 ms. */
+ #define GS_DECON_FRAME_DONE_TIMEOUT_MS	50
+@@ -194,6 +198,11 @@ module_param(screen_off, uint, 0644);
+ MODULE_PARM_DESC(screen_off,
+ 		 "With the CRTC off: 0 = send black frames, 1 = stop sending frames (default), 2 = also put the panel to sleep");
+ 
++static unsigned int panel_sleep_ms = 5000;
++module_param(panel_sleep_ms, uint, 0644);
++MODULE_PARM_DESC(panel_sleep_ms,
++		 "With screen_off=2: how long the panel stays awake after the screen goes off, so that it comes on again at once (default: 5000)");
++
+ static bool idle_stop;
+ module_param(idle_stop, bool, 0644);
+ MODULE_PARM_DESC(idle_stop,
+@@ -413,9 +422,20 @@ struct gs_decon {
+ 	unsigned int max_hz;
+ 	unsigned int hz;
+ 
+-	/* screen off: panel asleep; shutting down */
++	/* protects the panel's sleep: the fields up to @going_down */
++	struct mutex panel_lock;
++	/* the screen is off with screen_off=2 */
++	bool panel_may_sleep;
++	/* display off, or in reset; until its display on */
+ 	bool panel_asleep;
++	/* asleep, but past its cold init and holding a black picture */
++	bool panel_ready;
++	u64 panel_early_wakes;
+ 	bool going_down;
++	struct delayed_work panel_sleep_work;
++	struct work_struct panel_wake_work;
++	struct input_handler input;
++	bool input_registered;
+ 
+ 	/* the frame done count, for waiting on the next frame */
+ 	wait_queue_head_t frame_wq;
+@@ -985,20 +1005,9 @@ static void gs_decon_restore_boot_trigger(struct gs_decon *dc)
+ 	dc->trigger_started = false;
+ }
+ 
+-/*
+- * Screen off, after the black frame and the drop to 60 Hz: stop the
+- * frames (screen_off >= 1), then display off, sleep in and reset
+- * (screen_off >= 2). Undone by gs_decon_screen_on().
+- */
+-static void gs_decon_screen_off(struct gs_decon *dc)
++/* No more frames, once the current scanout has gone out. */
++static void gs_decon_frames_stop(struct gs_decon *dc)
+ {
+-	unsigned int mode = READ_ONCE(screen_off);
+-	int ret;
+-
+-	if (dc->going_down || !mode)
+-		return;
+-
+-	/* the black frame has gone out */
+ 	gs_decon_frames_hold(dc);
+ 	gs_decon_wait_frame_done(dc);
+ 	scoped_guard(spinlock_irqsave, &dc->trig_lock) {
+@@ -1006,8 +1015,43 @@ static void gs_decon_screen_off(struct gs_decon *dc)
+ 		dc->frame_holds--;
+ 		gs_decon_set_trigger(dc, false);
+ 	}
++}
+ 
+-	if (mode < 2 || !dc->dsim || dc->hz != GS_DECON_BOOT_HZ)
++static void gs_decon_frames_start(struct gs_decon *dc)
++{
++	guard(spinlock_irqsave)(&dc->trig_lock);
++
++	dc->frames_stopped = false;
++	dc->idle = false;
++	gs_decon_set_trigger(dc, true);
++}
++
++/* Cold init of a sleeping panel. It starts from a reset, so try it twice. */
++static int gs_decon_panel_init(struct gs_decon *dc)
++{
++	int ret;
++
++	lockdep_assert_held(&dc->panel_lock);
++
++	ret = gs_dsim_panel_wake(dc->dsim, false);
++	if (ret)
++		ret = gs_dsim_panel_wake(dc->dsim, false);
++	if (ret)
++		dev_err(dc->dev, "panel cold init failed: %d\n", ret);
++
++	return ret;
++}
++
++/* Display off, sleep in and reset, when the screen has been off for a while */
++static void gs_decon_panel_sleep_work(struct work_struct *work)
++{
++	struct gs_decon *dc = container_of(to_delayed_work(work),
++					   struct gs_decon, panel_sleep_work);
++	int ret;
++
++	guard(mutex)(&dc->panel_lock);
++
++	if (!dc->panel_may_sleep || (dc->panel_asleep && !dc->panel_ready))
+ 		return;
+ 
+ 	ret = gs_dsim_panel_sleep(dc->dsim);
+@@ -1015,39 +1059,187 @@ static void gs_decon_screen_off(struct gs_decon *dc)
+ 		dev_err(dc->dev, "panel sleep failed: %d\n", ret);
+ 		return;
+ 	}
++	dc->panel_ready = false;
+ 	dc->panel_asleep = true;
+ 	dev_dbg(dc->dev, "panel asleep\n");
+ }
+ 
++/*
++ * A key or a touch while the screen is off: user space is about to turn it
++ * on. The cold init takes about 150 ms, so start it now. If the screen stays
++ * off after all, the panel goes back to sleep. Runs on a freezable queue, so
++ * that a key can't wake the panel halfway through system sleep, after
++ * gs_decon_pm_prepare() or before the panel's supplies are back.
++ */
++static void gs_decon_panel_wake_work(struct work_struct *work)
++{
++	struct gs_decon *dc = container_of(work, struct gs_decon,
++					   panel_wake_work);
++
++	guard(mutex)(&dc->panel_lock);
++
++	if (!dc->panel_may_sleep)
++		return;
++
++	if (dc->panel_asleep && !dc->panel_ready) {
++		if (gs_decon_panel_init(dc))
++			return;
++		/*
++		 * A brightness change may turn the display on from here on,
++		 * so replace whatever the panel's memory holds.
++		 */
++		gs_decon_frames_start(dc);
++		gs_decon_frames_stop(dc);
++		dc->panel_ready = true;
++		dc->panel_early_wakes++;
++	}
++	mod_delayed_work(system_dfl_wq, &dc->panel_sleep_work,
++			 msecs_to_jiffies(GS_DECON_EARLY_WAKE_MS));
++}
++
++static void gs_decon_input_event(struct input_handle *handle, unsigned int type,
++				 unsigned int code, int value)
++{
++	struct gs_decon *dc = handle->handler->private;
++
++	if (type == EV_KEY && value == 1 && READ_ONCE(dc->panel_may_sleep))
++		queue_work(system_freezable_wq, &dc->panel_wake_work);
++}
++
++static int gs_decon_input_connect(struct input_handler *handler,
++				  struct input_dev *dev,
++				  const struct input_device_id *id)
++{
++	struct input_handle *handle;
++	int ret;
++
++	handle = kzalloc_obj(*handle);
++	if (!handle)
++		return -ENOMEM;
++
++	handle->dev = dev;
++	handle->handler = handler;
++	handle->name = "gs-decon";
++
++	ret = input_register_handle(handle);
++	if (ret)
++		goto err_free;
++
++	ret = input_open_device(handle);
++	if (ret)
++		goto err_unregister;
++
++	return 0;
++
++err_unregister:
++	input_unregister_handle(handle);
++err_free:
++	kfree(handle);
++	return ret;
++}
++
++static void gs_decon_input_disconnect(struct input_handle *handle)
++{
++	input_close_device(handle);
++	input_unregister_handle(handle);
++	kfree(handle);
++}
++
++static const struct input_device_id gs_decon_input_ids[] = {
++	{
++		.flags = INPUT_DEVICE_ID_MATCH_EVBIT |
++			 INPUT_DEVICE_ID_MATCH_KEYBIT,
++		.evbit = { BIT_MASK(EV_KEY) },
++		.keybit = { [BIT_WORD(KEY_POWER)] = BIT_MASK(KEY_POWER) },
++	},
++	{
++		.flags = INPUT_DEVICE_ID_MATCH_EVBIT |
++			 INPUT_DEVICE_ID_MATCH_KEYBIT,
++		.evbit = { BIT_MASK(EV_KEY) },
++		.keybit = { [BIT_WORD(BTN_TOUCH)] = BIT_MASK(BTN_TOUCH) },
++	},
++	{ }
++};
++
++/* Only a faster wake hangs on it, so a failure is no reason to stop */
++static void gs_decon_input_register(struct gs_decon *dc)
++{
++	int ret;
++
++	if (!dc->dsim)
++		return;
++
++	dc->input.private = dc;
++	dc->input.event = gs_decon_input_event;
++	dc->input.connect = gs_decon_input_connect;
++	dc->input.disconnect = gs_decon_input_disconnect;
++	dc->input.name = "gs-decon";
++	dc->input.id_table = gs_decon_input_ids;
++	ret = input_register_handler(&dc->input);
++	if (ret)
++		dev_warn(dc->dev, "no early panel wake: %d\n", ret);
++	else
++		dc->input_registered = true;
++}
++
++/* Nothing touches the panel's sleep after this but gs_decon_screen_on() */
++static void gs_decon_panel_works_off(struct gs_decon *dc)
++{
++	if (dc->input_registered)
++		input_unregister_handler(&dc->input);
++	dc->input_registered = false;
++	disable_work_sync(&dc->panel_wake_work);
++	disable_delayed_work_sync(&dc->panel_sleep_work);
++}
++
++/*
++ * Screen off, after the black frame and the drop to 60 Hz: stop the
++ * frames (screen_off >= 1), then, after panel_sleep_ms, display off, sleep
++ * in and reset (screen_off >= 2). Undone by gs_decon_screen_on().
++ */
++static void gs_decon_screen_off(struct gs_decon *dc)
++{
++	unsigned int mode = READ_ONCE(screen_off);
++
++	if (dc->going_down || !mode)
++		return;
++
++	/* the black frame goes out first */
++	gs_decon_frames_stop(dc);
++
++	if (mode < 2 || !dc->dsim || dc->hz != GS_DECON_BOOT_HZ)
++		return;
++
++	guard(mutex)(&dc->panel_lock);
++	WRITE_ONCE(dc->panel_may_sleep, true);
++	mod_delayed_work(system_dfl_wq, &dc->panel_sleep_work,
++			 msecs_to_jiffies(READ_ONCE(panel_sleep_ms)));
++}
++
+ /*
+  * Cold init of a sleeping panel, one black frame, display on; or just let
+  * frames run again.
+  */
+ static void gs_decon_screen_on(struct gs_decon *dc)
+ {
+-	bool wake = dc->panel_asleep;
++	bool wake;
+ 	int ret;
+ 
+-	if (wake) {
+-		ret = gs_dsim_panel_wake(dc->dsim, false);
+-		/* it starts from a reset, so a second try is as good as the first */
+-		if (ret)
+-			ret = gs_dsim_panel_wake(dc->dsim, false);
+-		if (ret) {
+-			/* still in reset: the next screen on tries again */
+-			dev_err(dc->dev, "panel cold init failed: %d\n", ret);
+-			wake = false;
+-		}
+-	}
++	cancel_delayed_work_sync(&dc->panel_sleep_work);
++
++	/* waits for a cold init that a key press has started */
++	guard(mutex)(&dc->panel_lock);
++	WRITE_ONCE(dc->panel_may_sleep, false);
++
++	/* still in reset after a failed init: the next screen on tries again */
++	wake = dc->panel_asleep &&
++	       (dc->panel_ready || !gs_decon_panel_init(dc));
+ 
+-	/* only the task that turns the screen off and on changes it */
++	/* frames_stopped: the panel's wake work changes it too, under the lock */
+ 	if (dc->frames_stopped) {
+-		scoped_guard(spinlock_irqsave, &dc->trig_lock) {
+-			dc->frames_stopped = false;
+-			dc->idle = false;
+-			dc->frame_holds++;
+-			gs_decon_set_trigger(dc, true);
+-		}
++		/* held, so that idle_stop doesn't end them before that frame */
++		gs_decon_frames_hold(dc);
++		gs_decon_frames_start(dc);
+ 		if (wake)
+ 			gs_decon_wait_frame_done(dc);
+ 		gs_decon_frames_release(dc);
+@@ -1057,6 +1249,7 @@ static void gs_decon_screen_on(struct gs_decon *dc)
+ 		ret = gs_dsim_panel_wake(dc->dsim, true);
+ 		if (ret)
+ 			dev_err(dc->dev, "panel display on failed: %d\n", ret);
++		dc->panel_ready = false;
+ 		dc->panel_asleep = false;
+ 		dev_dbg(dc->dev, "panel awake\n");
+ 	}
+@@ -1532,14 +1725,17 @@ static ssize_t stats_show(struct device *dev, struct device_attribute *attr,
+ 			  "trigger_masked %d\npanel_asleep %d\n"
+ 			  "flips_late %llu\nflip_latency_us_avg %llu\nflip_latency_us_max %u\n"
+ 			  "idle_stops %llu\nwake_flips %llu\n"
+-			  "wake_latency_us_avg %llu\nwake_latency_us_max %u\n",
++			  "wake_latency_us_avg %llu\nwake_latency_us_max %u\n"
++			  "panel_ready %d\npanel_early_wakes %llu\n",
+ 			  ms, fs, fd, ms > 0 ? div64_u64(fs * 1000000, ms) : 0,
+ 			  frames, readl(dc->regs + DECON_HW_TE_CNT), flips,
+ 			  timeouts, READ_ONCE(dc->hz), READ_ONCE(dc->trigger_masked),
+ 			  READ_ONCE(dc->panel_asleep), late,
+ 			  lat_n ? div64_u64(lat_sum, lat_n) : 0, lat_max,
+ 			  READ_ONCE(dc->idle_stops), wake_n,
+-			  wake_n ? div64_u64(wake_sum, wake_n) : 0, wake_max);
++			  wake_n ? div64_u64(wake_sum, wake_n) : 0, wake_max,
++			  READ_ONCE(dc->panel_ready),
++			  READ_ONCE(dc->panel_early_wakes));
+ }
+ static DEVICE_ATTR_RO(stats);
+ 
+@@ -1681,6 +1877,11 @@ static int gs_decon_probe(struct platform_device *pdev)
+ 	spin_lock_init(&dc->lock);
+ 	init_waitqueue_head(&dc->frame_wq);
+ 	INIT_DELAYED_WORK(&dc->flip_timeout, gs_decon_flip_timeout);
++	ret = devm_mutex_init(dev, &dc->panel_lock);
++	if (ret)
++		return ret;
++	INIT_DELAYED_WORK(&dc->panel_sleep_work, gs_decon_panel_sleep_work);
++	INIT_WORK(&dc->panel_wake_work, gs_decon_panel_wake_work);
+ 	platform_set_drvdata(pdev, dc);
+ 
+ 	ret = of_reserved_mem_region_to_resource_byname(dev->of_node,
+@@ -1809,6 +2010,8 @@ static int gs_decon_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		goto err_kms;
+ 
++	gs_decon_input_register(dc);
++
+ 	/*
+ 	 * Without an fbdev console nothing draws until a client (Plymouth,
+ 	 * the compositor) commits, so the boot splash stays on screen, and
+@@ -1846,6 +2049,7 @@ static void gs_decon_remove(struct platform_device *pdev)
+ 		if (dc->soc->vt_switch_fbdev_only)
+ 			pm_vt_switch_unregister(&pdev->dev);
+ 		dc->going_down = true;
++		gs_decon_panel_works_off(dc);
+ 		/* leave with frames running, as without idle_stop */
+ 		gs_decon_frames_hold(dc);
+ 		drm_dev_unplug(&dc->drm);
+@@ -1867,6 +2071,7 @@ static void gs_decon_shutdown(struct platform_device *pdev)
+ 
+ 	if (dc->kms) {
+ 		dc->going_down = true;
++		gs_decon_panel_works_off(dc);
+ 		gs_decon_frames_hold(dc);
+ 		drm_atomic_helper_shutdown(&dc->drm);
+ 		/* a kexec'd kernel expects the boot state: panel lit, frames running */
+@@ -1877,6 +2082,22 @@ static void gs_decon_shutdown(struct platform_device *pdev)
+ 	}
+ }
+ 
++/*
++ * The panel's sleep waits on a timer that stops in system sleep. If it is
++ * still due, do it now, while the panel's supplies and link are up.
++ */
++static int gs_decon_pm_prepare(struct device *dev)
++{
++	struct gs_decon *dc = dev_get_drvdata(dev);
++
++	flush_delayed_work(&dc->panel_sleep_work);
++	return 0;
++}
++
++static const struct dev_pm_ops gs_decon_pm_ops = {
++	.prepare = pm_sleep_ptr(gs_decon_pm_prepare),
++};
++
+ static const struct of_device_id gs_decon_of_match[] = {
+ 	{ .compatible = "google,gs101-decon", .data = &gs101_decon_data },
+ 	{ .compatible = "google,gs201-decon", .data = &gs201_decon_data },
+@@ -1894,6 +2115,7 @@ static struct platform_driver gs_decon_platform_driver = {
+ 		.name = "gs-decon",
+ 		.of_match_table = gs_decon_of_match,
+ 		.dev_groups = gs_decon_groups,
++		.pm = pm_sleep_ptr(&gs_decon_pm_ops),
+ 		.suppress_bind_attrs = true,
+ 	},
+ };
+diff --git a/drivers/gpu/drm/google/gs-dsim-cmd.c b/drivers/gpu/drm/google/gs-dsim-cmd.c
+index f7ab0e963..af0547349 100644
+--- a/drivers/gpu/drm/google/gs-dsim-cmd.c
++++ b/drivers/gpu/drm/google/gs-dsim-cmd.c
+@@ -638,7 +638,9 @@ int gs_dsim_panel_sleep(struct gs_dsim *dsim)
+ 	if (!READ_ONCE(allow_tx))
+ 		return -EPERM;
+ 
+-	drm_panel_disable(dsim->panel);
++	/* not enabled: woken for a screen on that never came */
++	if (dsim->panel->enabled)
++		drm_panel_disable(dsim->panel);
+ 	drm_panel_unprepare(dsim->panel);
+ 	if (dsim->panel->prepared) {
+ 		dev_err(dsim->dev, "panel did not go to sleep\n");

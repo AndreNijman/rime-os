@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andre Nijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 19:23:09 +0000
+Subject: [PATCH] drm/google: gs-decon: try a sleeping panel's cold init twice
+
+With screen_off=2 the panel sleeps while the screen is off. When its cold
+init fails, the screen stays dark until somebody turns it off and on
+again. Each try starts from a reset, so try once more straight away.
+---
+ drivers/gpu/drm/google/gs-decon.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/drivers/gpu/drm/google/gs-decon.c b/drivers/gpu/drm/google/gs-decon.c
+index c51b9f1da..bb47ed455 100644
+--- a/drivers/gpu/drm/google/gs-decon.c
++++ b/drivers/gpu/drm/google/gs-decon.c
+@@ -1030,6 +1030,9 @@ static void gs_decon_screen_on(struct gs_decon *dc)
+ 
+ 	if (wake) {
+ 		ret = gs_dsim_panel_wake(dc->dsim, false);
++		/* it starts from a reset, so a second try is as good as the first */
++		if (ret)
++			ret = gs_dsim_panel_wake(dc->dsim, false);
+ 		if (ret) {
+ 			/* still in reset: the next screen on tries again */
+ 			dev_err(dc->dev, "panel cold init failed: %d\n", ret);

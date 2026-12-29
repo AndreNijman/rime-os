@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andre Nijman <andre.perth.2010@gmail.com>
+Date: Mon, 28 Dec 2026 19:53:12 +0000
+Subject: [PATCH] scsi: ufs: exynos: set the gs201 shareability again after
+ sleep
+
+Only probe wrote the I/O coherency bits in HSI2's sysreg and the clock gating
+control. A firmware sleep powers HSI2 down, so afterwards the controller would
+do non-coherent DMA while the device tree says dma-coherent. Write both on
+every resume, before the link starts.
+---
+ drivers/ufs/host/ufs-exynos.c | 32 ++++++++++++++++++++++++++------
+ drivers/ufs/host/ufs-exynos.h |  1 +
+ 2 files changed, 27 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/ufs/host/ufs-exynos.c b/drivers/ufs/host/ufs-exynos.c
+index 49d0ce212..0f610675e 100644
+--- a/drivers/ufs/host/ufs-exynos.c
++++ b/drivers/ufs/host/ufs-exynos.c
+@@ -234,10 +234,25 @@ static int exynos_ufs_shareability(struct exynos_ufs *ufs)
+ 	return 0;
+ }
+ 
++/*
++ * What probe sets outside the parts that a link startup sets again. A firmware
++ * sleep powers HSI2 down and loses it: without the shareability bits the
++ * controller's DMA would no longer be coherent, whatever the DT says.
++ */
++static int gs101_ufs_resume(struct exynos_ufs *ufs)
++{
++	u32 reg;
++
++	/* set ACG to be controlled by UFS_ACG_DISABLE */
++	reg = hci_readl(ufs, HCI_IOP_ACG_DISABLE);
++	hci_writel(ufs, reg & (~HCI_IOP_ACG_DISABLE_EN), HCI_IOP_ACG_DISABLE);
++
++	return exynos_ufs_shareability(ufs);
++}
++
+ static int gs101_ufs_drv_init(struct exynos_ufs *ufs)
+ {
+ 	struct ufs_hba *hba = ufs->hba;
+-	u32 reg;
+ 
+ 	/* Enable WriteBooster */
+ 	hba->caps |= UFSHCD_CAP_WB_EN;
+@@ -255,11 +270,7 @@ static int gs101_ufs_drv_init(struct exynos_ufs *ufs)
+ 	 */
+ 	hba->spm_lvl = UFS_PM_LVL_5;
+ 
+-	/* set ACG to be controlled by UFS_ACG_DISABLE */
+-	reg = hci_readl(ufs, HCI_IOP_ACG_DISABLE);
+-	hci_writel(ufs, reg & (~HCI_IOP_ACG_DISABLE_EN), HCI_IOP_ACG_DISABLE);
+-
+-	return exynos_ufs_shareability(ufs);
++	return gs101_ufs_resume(ufs);
+ }
+ 
+ static int zuma_ufs_drv_init(struct exynos_ufs *ufs)
+@@ -1898,6 +1909,13 @@ static int exynos_ufs_suspend(struct ufs_hba *hba, enum ufs_pm_op pm_op,
+ static int exynos_ufs_resume(struct ufs_hba *hba, enum ufs_pm_op pm_op)
+ {
+ 	struct exynos_ufs *ufs = ufshcd_get_variant(hba);
++	int ret;
++
++	if (ufs->drv_data->resume) {
++		ret = ufs->drv_data->resume(ufs);
++		if (ret)
++			return ret;
++	}
+ 
+ 	if (!ufshcd_is_link_active(hba)) {
+ 		/*
+@@ -2538,6 +2556,7 @@ static const struct exynos_ufs_drv_data gs101_ufs_drvs = {
+ 	.post_link		= gs101_ufs_post_link,
+ 	.pre_pwr_change		= gs101_ufs_pre_pwr_change,
+ 	.suspend		= gs101_ufs_suspend,
++	.resume			= gs101_ufs_resume,
+ };
+ 
+ /*
+@@ -2564,6 +2583,7 @@ static const struct exynos_ufs_drv_data gs201_ufs_drvs = {
+ 	.post_link		= gs101_ufs_post_link,
+ 	.pre_pwr_change		= gs101_ufs_pre_pwr_change,
+ 	.suspend		= gs101_ufs_suspend,
++	.resume			= gs101_ufs_resume,
+ };
+ 
+ /*
+diff --git a/drivers/ufs/host/ufs-exynos.h b/drivers/ufs/host/ufs-exynos.h
+index 9718c7870..1d2050127 100644
+--- a/drivers/ufs/host/ufs-exynos.h
++++ b/drivers/ufs/host/ufs-exynos.h
+@@ -193,6 +193,7 @@ struct exynos_ufs_drv_data {
+ 	int (*pre_hce_enable)(struct exynos_ufs *ufs);
+ 	int (*post_hce_enable)(struct exynos_ufs *ufs);
+ 	int (*suspend)(struct exynos_ufs *ufs);
++	int (*resume)(struct exynos_ufs *ufs);
+ };
+ 
+ struct ufs_phy_time_cfg {

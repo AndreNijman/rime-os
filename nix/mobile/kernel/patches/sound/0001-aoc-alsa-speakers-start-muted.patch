@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andre Nijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 19:53:08 +0000
+Subject: [PATCH] soc: google: aoc: alsa: keep the speakers muted until user
+ space starts them
+
+The amplifiers came up at -20 dB with their protection firmware bypassed, so
+anything that opened the card before the protection ran was heard. Start at 0,
+which mutes them. Whatever runs the protection sets the level last.
+---
+ drivers/soc/google/aoc/alsa/aoc_alsa_card.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/soc/google/aoc/alsa/aoc_alsa_card.c b/drivers/soc/google/aoc/alsa/aoc_alsa_card.c
+index 16ee45d97..6f8a827da 100644
+--- a/drivers/soc/google/aoc/alsa/aoc_alsa_card.c
++++ b/drivers/soc/google/aoc/alsa/aoc_alsa_card.c
+@@ -1879,7 +1879,7 @@ static void init_backend_control(struct snd_soc_pcm_runtime *rtd, u32 id)
+  * AUDIO-PLAN.md, section 4), enforced here so no mixer setting can exceed
+  * them:
+  *  - "Digital PCM Volume" never above 817 (0 dB; -102 dB + (n-1) x 0.125 dB),
+- *    and it starts at 657 (-20 dB) for first sound;
++ *    and it starts at 0 (muted) until user space has the protection running;
+  *  - "Analog PCM Volume" never above 10 (10.5 dB) while the amplifiers'
+  *    protection firmware is not running (DSP bypassed), 17 (stock speaker
+  *    gain) with speaker_protection=1.
+@@ -1891,7 +1891,7 @@ module_param(speaker_protection, bool, 0444);
+ MODULE_PARM_DESC(speaker_protection, "The CS35L41 protection firmware runs with calibration: allow the stock analog gain (17)");
+ 
+ #define AMP_DIGITAL_MAX		817	/* 0 dB */
+-#define AMP_DIGITAL_FIRST	657	/* -20 dB */
++#define AMP_DIGITAL_FIRST	0	/* muted */
+ #define AMP_ANALOG_MAX_BYPASS	10
+ #define AMP_ANALOG_MAX_PROT	17
+ 
