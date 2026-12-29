@@ -6,12 +6,14 @@ container (the host has no Nix):
 ```
 cd /work/<worktree>
 nix/ci/run-checks.sh plan /work/scratch/plan        # prints WILL RUN / SKIPPED <check>: <reason>
-nix/ci/run-checks.sh build rimed /work/scratch/res  # one check, as one matrix leg runs it
+nix/ci/run-checks.sh build rimed /work/scratch/res  # one check
+nix/ci/run-checks.sh build-group /work/scratch/res rimed shell   # several in one store, as one matrix leg runs them
 nix/ci/run-checks.sh summary /work/scratch/plan /work/scratch/res
 nix/ci/eval-each.sh path:.                        # evaluate every output, one process each
 nix/ci/eval-each.sh --shards 8 path:.             # which shard evaluates which output, and each one's estimate
 RIME_EVAL_PART=/work/scratch/parts/eval-3 nix/ci/eval-each.sh --shard 3/8 path:.   # one shard, as one eval leg runs it
 RIME_EVAL_OUT=/work/scratch/drvs.tsv nix/ci/eval-each.sh --merge /work/scratch/parts path:.   # the plan job's merge
+bash nix/ci/test-groups.sh                        # the warm groups with a stub nix (checks.ci runs it)
 bash nix/ci/test-eval-shard.sh                    # the shards and the merge with a stub nix (checks.ci runs it)
 RIME_FLAKE_CHECKS_FILE=/work/scratch/plan/checks.txt tests/check-suites-run-in-ci.sh
 ```
@@ -28,6 +30,18 @@ A GitHub runner has them.)
 - **The summary.** The last job lists every flake check as RAN (pass/fail, seconds), REUSED (passed earlier on the
   same inputs, with the run) or SKIPPED (reason) in the run summary, and fails unless every planned check passed or
   was reused and the plan and packages jobs succeeded. Below it, "where each leg's time went" (the metrics table).
+- **Warm groups.** The `check` matrix ("Checks NN") has one leg per GROUP of checks, not per check. `plan` packs the
+  checks that run (`cihelp.py group`) into at most 24 groups of about 20 min by `check-cost.tsv`: longest first, a check
+  preferably beside others of its family (they fetch the same packages). It refuses a packing whose checks are not exactly
+  the planned ones. `build-group` builds a group's checks one after another in one store. Each has its own log group,
+  result, metrics and kept pass, one that fails does not stop the next, and one the time ran out for is recorded as
+  `timeout`. The leg is red if any did not pass, and the summary counts per check as before. A stale cost line only skews the
+  balance; refresh with `cihelp.py cost-table`. Tests and mutants: `test-groups.sh`.
+- **Evaluated once.** The shards also upload the derivations of the checks they evaluated (`drvs-K`), a leg imports them
+  and builds `DRV^*`. When a derivation is not there, the leg evaluates the flake attribute, to the same derivation. The
+  output it built must be the one the plan evaluated (`results-merge` refuses another).
+- **Slow private builds.** `slow-builds.txt` names long builds only one check needs. The leg that runs that check keeps
+  them in a cache of their own (`rime-slow-v1-<hash of their drvPaths>`), all or none.
 - **Evaluation in shards.** The `eval` matrix ("Evaluate shard N") runs `eval-each.sh --shard K/N` with
   N = `strategy.job-total`; each shard uploads its part (`eval-K`: the items it enumerated, the ones it was given,
   OK/FAIL per item, `attribute<TAB>drvPath<TAB>outPath`). The plan job ("Evaluate and plan") runs `--merge`, which
@@ -40,7 +54,7 @@ A GitHub runner has them.)
 - **The checks of this machinery** are `ci` and `ci-userns` (`nix/tests/ci.nix`): the plan, the summary,
   check-suites and the rimed test report against mutants that must be refused, the evaluation shards
   (`test-eval-shard.sh`), actionlint, ci/runner/check-workflows.py,
-  the dev cache and check reuse (below) with a stub nix, `check-cache-isolation.py`, and bubblewrap's user namespace
+  the dev cache and check reuse (below) with a stub nix, `check-cache-isolation.py`, the warm groups (`test-groups.sh`), and bubblewrap's user namespace
   inside the build sandbox.
 - **Not CI: the development VM.** `nix/dev/dev-vm` (`nix run path:.#dev-vm`) is a persistent VM to try changes in
   (`docs/nixos/dev-vm.md`). It gates nothing; CI runs only `checks.dev-vm`, which tests the script without a VM.
@@ -65,7 +79,7 @@ all 83 checks).
   trusted user (install-nix-action makes `runner` one; the packages job prints `trusted-users`). Nix still checks
   every NAR against its narinfo hash. There is no global `require-sigs = false`.
 - **Results cache (check reuse).** A leg whose check passed runs `export-result` (refuses anything but `pass`): the
-  output path's narinfo + NAR and a manifest line `check outPath run sha date`. The summary job's `results-merge`
+  output path's narinfo (no NAR: nothing reads the outputs, and they came to 500 MB a run) and a manifest line `check outPath run sha date`. The summary job's `results-merge`
   adds only checks whose result in this run is `pass` (and whose output is the one the plan evaluated), drops a prior
   pass whose check failed now on the same inputs, and saves `rime-check-results-v1-<ISO week>-<run>-<attempt>`. The
   plan job restores the newest of this week's, merges the shards' drvPaths and output paths (`RIME_EVAL_OUT`), and `plan`

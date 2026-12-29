@@ -4,6 +4,13 @@
 #   nix/ci/run-checks.sh list                     every flake check, one name per line
 #   nix/ci/run-checks.sh plan OUTDIR              which checks CI runs and which it skips, and why
 #   nix/ci/run-checks.sh build CHECK OUTDIR       build one check, record pass/fail/timeout in OUTDIR/CHECK.result
+#   nix/ci/run-checks.sh build-group OUTDIR CHECK...
+#                                                 build these checks one after another in one store (a warm group: one
+#                                                 matrix leg), each with a result of its own; exits 1 if any did not pass
+#   nix/ci/run-checks.sh import-drvs PARTS        load the derivations the evaluation shards made (eval-each.sh
+#                                                 RIME_EVAL_EXPORT), so a build does not evaluate the flake again
+#   nix/ci/run-checks.sh slow-plan OUTDIR CHECK...  the group's slow private builds (slow-builds.txt) and their cache key
+#   nix/ci/run-checks.sh slow-export OUTDIR CACHE   keep them, once built, as a file:// cache
 #   nix/ci/run-checks.sh classify LOG             is a failed build's log a download failure (exit 0) or not (1)
 #   nix/ci/run-checks.sh summary PLANDIR RESDIR   the RAN/REUSED/SKIPPED table; exits 1 unless every planned check
 #                                                 passed or was reused
@@ -35,6 +42,11 @@
 #                           reported as TIMED OUT with its time instead of a job killed with no result at all.
 #   RIME_DEV_CACHE          build/prebuild: a file:// binary cache directory (the packages job's dev cache) added as
 #                           an extra substituter, trusted without a signature (it never leaves this workflow)
+#   RIME_SLOW_CACHE         build: a second one, the group's own slow builds (slow-plan, slow-export)
+#   RIME_BUILD_DRVS         build: the plan's outs.tsv (check, drvPath, outPath). A check whose derivation is in the
+#                           store (import-drvs) is built from it, and must give that outPath; any other is evaluated
+#   RIME_GROUP_TIMEOUT      build-group: seconds for the whole group (default 0 = none). A check it leaves no time for
+#                           is recorded as `timeout`, never left out
 #   RIME_DEV_CACHE_STATE    build: how the leg got the dev cache (exact / fallback <key> / none), for the metrics
 #   RIME_CHECK_DRVS         plan: "attribute<TAB>drvPath[<TAB>outPath]" lines (eval-each.sh's RIME_EVAL_OUT; nix.yml
 #                           merges the shards' with --merge, which always writes the outPath: the plan runner never
@@ -56,6 +68,7 @@ SKIP_FILE=${RIME_CI_SKIP_FILE:-nix/ci/checks-not-in-ci.txt}
 CI_DIR=${RIME_CI_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}
 PREBUILD_FILE=${RIME_PREBUILD_FILE:-$CI_DIR/prebuild.txt}
 CHECK_COST=${RIME_CHECK_COST:-$CI_DIR/check-cost.tsv}
+SLOW_FILE=${RIME_SLOW_FILE:-$CI_DIR/slow-builds.txt}
 CHECK_DEFAULT_SECONDS=${RIME_CHECK_DEFAULT_SECONDS:-600}
 
 die() { echo "run-checks: $*" >&2; exit 2; }
@@ -156,6 +169,11 @@ plan() {
     [ "$(sort "$out/run.txt")" = "$(sort "$out/run.ordered")" ] || die "ordering the matrix changed which checks run"
     mv "$out/run.ordered" "$out/run.txt"
     json_array < "$out/run.txt" > "$out/run.json"
+    # The matrix: the same checks packed into warm groups. Never a check lost, added or in two groups by the packing.
+    python3 "$CI_DIR/cihelp.py" group "$CHECK_COST" < "$out/run.txt" > "$out/groups.json" || die "could not group the checks"
+    python3 -c 'import json, sys; [print(c) for g in json.load(sys.stdin) for c in g["checks"].split()]' \
+        < "$out/groups.json" > "$out/grouped.txt"
+    [ "$(sort "$out/run.txt")" = "$(sort "$out/grouped.txt")" ] || die "grouping the matrix changed which checks run"
     json_array < "$out/checks.txt" > "$out/checks.json"
     printf 'plan: %s checks, %s run by CI, %s reused (passed earlier, same inputs), %s skipped%s\n' \
         "$(wc -l < "$out/checks.txt" | tr -d ' ')" "$(wc -l < "$out/run.txt" | tr -d ' ')" \
@@ -211,9 +229,25 @@ classify() {
 # (nix/ci/check-cache-isolation.py).
 dev_cache_args() {
     local d=${RIME_DEV_CACHE:-}
-    if [ -n "$d" ] && [ -f "$d/nix-cache-info" ]; then
-        printf '%s\n' --option extra-substituters "file://$d?trusted=1"
-    fi
+    local s=${RIME_SLOW_CACHE:-} subs=
+    if [ -n "$d" ] && [ -f "$d/nix-cache-info" ]; then subs="file://$d?trusted=1"; fi
+    if [ -n "$s" ] && [ -f "$s/nix-cache-info" ]; then subs="${subs:+$subs }file://$s?trusted=1"; fi
+    if [ -n "$subs" ]; then printf '%s\n' --option extra-substituters "$subs"; fi
+}
+
+# planned FIELD CHECK: the plan's drvPath (2) or outPath (3) for a check, or nothing.
+planned() {
+    [ -n "${RIME_BUILD_DRVS:-}" ] && [ -f "$RIME_BUILD_DRVS" ] || return 0
+    awk -F'\t' -v n="$2" -v f="$1" '$1 == n { print $f; exit }' "$RIME_BUILD_DRVS"
+}
+
+# What to hand `nix build` for a check: the derivation an evaluation shard of this run made, when the store holds it
+# whole, else the flake attribute (evaluated again, to the same derivation).
+installable() {
+    local drv
+    drv=$(planned 2 "$1")
+    if [ -n "$drv" ] && nix-store -qR "$drv" > /dev/null 2>&1; then echo "$drv^*"
+    else echo "$FLAKE#checks.$SYSTEM.$1"; fi
 }
 
 # stdin -> stdout, LOG (as is: classify reads nix's lines at column 0) and TLOG ("<epoch seconds> <line>").
@@ -231,12 +265,14 @@ stamp_tee() {
 build_once() { # CHECK LIMIT LOG: one nix build, its output to the terminal and LOG; returns nix's status
     local check=$1 limit=$2 log=$3
     local -a extra
+    local what
     mapfile -t extra < <(dev_cache_args)
+    what=$(installable "$check")
     set +e
     if [ "$limit" -gt 0 ]; then
-        timeout --kill-after=60 "$limit" nix build "$FLAKE#checks.$SYSTEM.$check" -L --print-out-paths --no-link "${extra[@]}" 2>&1 | stamp_tee "$log" "${log%.log}.tlog"
+        timeout --kill-after=60 "$limit" nix build "$what" -L --print-out-paths --no-link "${extra[@]}" 2>&1 | stamp_tee "$log" "${log%.log}.tlog"
     else
-        nix build "$FLAKE#checks.$SYSTEM.$check" -L --print-out-paths --no-link "${extra[@]}" 2>&1 | stamp_tee "$log" "${log%.log}.tlog"
+        nix build "$what" -L --print-out-paths --no-link "${extra[@]}" 2>&1 | stamp_tee "$log" "${log%.log}.tlog"
     fi
     local rc=${PIPESTATUS[0]}
     set -e
@@ -257,7 +293,7 @@ write_metrics() { # CHECK OUTDIR
 }
 
 build() {
-    local check=$1 out=$2 limit=${RIME_CHECK_TIMEOUT:-0} start rc secs left note=
+    local check=$1 out=$2 limit=${RIME_CHECK_TIMEOUT:-0} start rc secs left note='' want
     mkdir -p "$out"
     start=$(date +%s)
     export RIME_BUILD_STARTED=${EPOCHREALTIME:-$start}
@@ -277,8 +313,10 @@ build() {
     fi
     if [ "$rc" = 0 ]; then
         printf 'pass\t%s\t%s\n' "$secs" "$note" > "$out/$check.result"
-        # The output nix printed (--print-out-paths, last store path), for export-result.
-        grep -E '^/nix/store/[a-z0-9]{32}-' "$out/$check.log" | tail -1 > "$out/$check.out" || true
+        # The output nix printed (--print-out-paths), for export-result: the one the plan evaluated, else the last.
+        want=$(planned 3 "$check")
+        if [ -n "$want" ] && grep -xF "$want" "$out/$check.log" > /dev/null; then echo "$want" > "$out/$check.out"
+        else grep -E '^/nix/store/[a-z0-9]{32}-' "$out/$check.log" | tail -1 > "$out/$check.out" || true; fi
     elif [ "$limit" -gt 0 ] && { [ "$rc" = 124 ] || [ "$rc" = 137 ]; } && [ "$secs" -ge "$limit" ]; then
         echo "run-checks: $check did not finish in $limit s; stopped" >&2
         printf 'timeout\t%s\t%s\n' "$secs" "$note" > "$out/$check.result"
@@ -287,6 +325,119 @@ build() {
     fi
     write_metrics "$check" "$out"
     return "$rc"
+}
+
+# build-group OUTDIR CHECK...: one matrix leg. The checks share a store, so what they have in common is fetched and
+# built once. A failure never stops the next check; every check named leaves a result, and every pass is kept.
+build_group() {
+    local out=$1 c rc=0 crc start now left limit first=1
+    shift
+    mkdir -p "$out"
+    start=$(date +%s)
+    for c in "$@"; do
+        limit=${RIME_CHECK_TIMEOUT:-0}
+        if [ "${RIME_GROUP_TIMEOUT:-0}" -gt 0 ]; then
+            now=$(date +%s)
+            left=$(( RIME_GROUP_TIMEOUT - (now - start) ))
+            if [ "$left" -lt 60 ]; then
+                echo "::error title=$c not run::the group had no time left for it (RIME_GROUP_TIMEOUT=$RIME_GROUP_TIMEOUT)"
+                printf 'timeout\t0\tno time left in the group\n' > "$out/$c.result"
+                rc=1
+                continue
+            fi
+            if [ "$limit" = 0 ] || [ "$limit" -gt "$left" ]; then limit=$left; fi
+        fi
+        echo "::group::$c"
+        crc=0
+        # A process of its own: under `||` a function would run without `set -e`.
+        RIME_CI_DIR=$CI_DIR RIME_CHECK_TIMEOUT=$limit RIME_WARM=$((1 - first)) \
+            bash "${BASH_SOURCE[0]}" build "$c" "$out" || crc=$?
+        [ -f "$out/$c.result" ] || printf 'setup\t0\n' > "$out/$c.result"
+        first=0
+        echo "::endgroup::"
+        if [ "$crc" = 0 ] && [ "$(status_of "$out" "$c")" = pass ]; then
+            echo "PASS $c ($(cut -f2 "$out/$c.result") s)"
+            export_result "$c" "$out" "$out/pass" || { echo "::error title=$c::its pass could not be kept"; rc=1; }
+        else
+            rc=1
+            echo "FAIL $c: $(tr '\t' ' ' < "$out/$c.result")"
+            tail -n 60 "$out/$c.log" 2> /dev/null || true
+            echo "::error title=$c did not pass::$(status_of "$out" "$c"); its log is the group named $c above"
+        fi
+        df -h / | tail -1
+        room_for_next
+    done
+    return "$rc"
+}
+
+# A hosted runner's disk holds several desktops' closures but not all of them: collect garbage when it runs low. The
+# derivations go too, so the next checks are evaluated again (installable).
+room_for_next() {
+    local free
+    free=$(df --output=avail -BG / | tail -1 | tr -dc '0-9')
+    if [ "$free" -lt "${RIME_MIN_FREE_GB:-20}" ]; then
+        echo "run-checks: ${free} GB free: collecting garbage before the next check"
+        nix-store --gc > /dev/null 2>&1 || true
+    fi
+}
+
+# import-drvs PARTS: the shards' derivation closures (PARTS/*/drvs.export.N.zst). A missing or broken one only costs an
+# evaluation, so it is a warning.
+import_drvs() {
+    local f n=0
+    for f in "$1"/*/drvs.export.*.zst; do
+        [ -f "$f" ] || continue
+        if zstd -dcq "$f" | nix-store --import > /dev/null; then n=$((n + 1)); else echo "::warning::run-checks: could not import $f"; fi
+    done
+    echo "import-drvs: $n file(s)"
+}
+
+# slow-plan OUTDIR CHECK...: which derivations of the group are named in slow-builds.txt (a check's own long builds
+# that no other check shares, so the packages job must not make every leg wait for them): OUTDIR/slow.drvs, and
+# OUTDIR/slow.key, which names every one of them. No line for these checks, or no derivations here: no key.
+slow_plan() {
+    local out=$1 c check drv pat
+    shift
+    mkdir -p "$out"
+    : > "$out/slow.found"
+    rm -f "$out/slow.key"
+    for c in "$@"; do
+        while read -r check pat; do
+            [ "$check" = "$c" ] || continue
+            drv=$(planned 2 "$c")
+            if [ -z "$drv" ] || ! nix-store -qR "$drv" > "$out/slow.closure" 2> /dev/null; then
+                echo "slow-plan: $c's derivation is not here"; continue
+            fi
+            for p in $pat; do
+                # Not the package's source, patches or vendored crates: fetched, not built.
+                grep -E "^/nix/store/[a-z0-9]{32}-$p-[0-9][^/]*\\.drv$" "$out/slow.closure" \
+                    | grep -vE '(\.tar(\.[a-z0-9]+)?|\.zip|\.patch|\.diff|-source|-vendor(-staging)?)\.drv$' >> "$out/slow.found" \
+                    || echo "::warning::run-checks: slow-builds.txt: $c builds no $p"
+            done
+        done < <(grep -vE '^[[:space:]]*(#|$)' "$SLOW_FILE")
+    done
+    sort -u "$out/slow.found" > "$out/slow.drvs"
+    [ -s "$out/slow.drvs" ] || return 0
+    echo "rime-slow-v1-$(sha256sum < "$out/slow.drvs" | cut -c1-32)" > "$out/slow.key"
+    echo "slow-plan: $(wc -l < "$out/slow.drvs" | tr -d ' ') derivations, key $(cat "$out/slow.key")"
+}
+
+# slow-export OUTDIR CACHE: the outputs of slow.drvs, as built here. All of them or none: the key says the cache is whole,
+# and a cache saved once is never written again.
+slow_export() {
+    local out=$1 cache=$2 d o n
+    local -a have=()
+    while IFS= read -r d; do
+        n=0
+        for o in $(nix-store -q --outputs "$d" 2> /dev/null); do
+            if nix path-info "$o" > /dev/null 2>&1; then have+=("$o"); n=$((n + 1)); fi
+        done
+        [ "$n" -gt 0 ] || { echo "slow-export: $d was not built here; nothing kept"; return 1; }
+    done < "$out/slow.drvs"
+    rm -rf "$cache"
+    new_cache "$cache"
+    python3 "$CI_DIR/cihelp.py" export "$cache" --closure --unsigned-only "${have[@]}"
+    echo "slow-export: $(du -sh "$cache" | cut -f1) in $cache"
 }
 
 summary() {
@@ -343,8 +494,8 @@ new_cache() { # DIR: an empty file:// binary cache
     [ -f "$1/nix-cache-info" ] || printf 'StoreDir: /nix/store\nWantMassQuery: 0\nPriority: 30\n' > "$1/nix-cache-info"
 }
 
-# export-result CHECK RESDIR CACHE: keep a PASSED check's output (that one path, not its closure: path-info only
-# needs its narinfo) and the manifest line saying which run passed it. A check that did not pass is never kept.
+# export-result CHECK RESDIR CACHE: keep a PASSED check's narinfo (its output path and hash; path-info needs nothing
+# more, and the outputs themselves came to 500 MB a run) and the manifest line saying which run passed it. A check that did not pass is never kept.
 export_result() {
     local c=$1 res=$2 cache=$3 st outp
     st=$(status_of "$res" "$c")
@@ -355,7 +506,7 @@ export_result() {
     outp=$(cat "$res/$c.out" 2> /dev/null || true)
     case "$outp" in /nix/store/*) ;; *) echo "run-checks: export-result: no output path for $c" >&2; return 1 ;; esac
     new_cache "$cache"
-    python3 "$CI_DIR/cihelp.py" export "$cache" "$outp"
+    python3 "$CI_DIR/cihelp.py" export "$cache" --no-nar "$outp"
     printf '%s\t%s\t%s\t%s\t%s\n' "$c" "$outp" "${RIME_RUN:-local}" "${GITHUB_SHA:-?}" "$(date -u +%FT%TZ)" \
         > "$cache/rime-results/$c.tsv"
     echo "run-checks: kept $c ($outp) as passed in run ${RIME_RUN:-local}"
@@ -365,7 +516,7 @@ export_result() {
 # failed or timed out in this run is dropped (its inputs are no longer trusted to pass). Each kept pass in INCOMING
 # is added only if RESDIR says pass for it. Prints what it saved, refused and dropped.
 results_merge() {
-    local plan=$1 res=$2 in=$3 cache=$4 saved=0 refused=0 dropped=0 c outp prun st m mc mout ni url h want
+    local plan=$1 res=$2 in=$3 cache=$4 saved=0 refused=0 dropped=0 c outp prun st m mc mout ni h want
     new_cache "$cache"
     if [ -f "$plan/prior.tsv" ]; then
         while IFS=$'\t' read -r c outp prun; do
@@ -399,18 +550,21 @@ results_merge() {
         fi
         h=${mout#/nix/store/}; h=${h:0:32}
         ni=$in/$h.narinfo
-        url=$(sed -n 's/^URL: //p' "$ni" 2> /dev/null)
-        if [ -z "$url" ] || [ ! -f "$in/$url" ]; then
-            echo "REFUSED $c: no narinfo/NAR for $mout"
+        if ! grep -xF "StorePath: $mout" "$ni" > /dev/null 2>&1; then
+            echo "REFUSED $c: no narinfo for $mout"
             refused=$((refused + 1))
             continue
         fi
-        mkdir -p "$cache/$(dirname "$url")"
-        cp "$in/$url" "$cache/$url"
         cp "$ni" "$cache/$h.narinfo"
         cp "$m" "$cache/rime-results/$c.tsv"
         saved=$((saved + 1))
     done
+    # Entries of a check that has moved on, and the NARs older runs kept: nothing reads them.
+    for ni in "$cache"/*.narinfo; do
+        [ -f "$ni" ] || continue
+        grep -hF "$(sed -n 's/^StorePath: //p' "$ni")" "$cache"/rime-results/*.tsv > /dev/null 2>&1 || rm -f "$ni"
+    done
+    rm -rf "$cache/nar"
     echo "results-merge: $saved saved, $refused refused, $dropped dropped; $(find "$cache/rime-results" -name '*.tsv' | wc -l | tr -d ' ') passes in the cache"
 }
 
@@ -430,34 +584,57 @@ fresh_mode() {
 
 # ---- build once, reuse everywhere: the packages job --------------------------------------------------------------
 
+# One evaluator per flake output set (packages, checks, ...), all at once: the items share one evaluation of nixpkgs and
+# of the systems they are read from. One process per item took 155 s for 18 items (Nix run 52432584789).
 prebuild_plan() {
-    local out=$1 rc=0 name attr pick rest apply drv outs
+    local out=$1 rc=0 name attr pick rest root path expr drv outs f failed
+    local -A sets=()
     mkdir -p "$out"
-    : > "$out/items.tsv"
+    : > "$out/items.tsv"; : > "$out/wanted.tsv"
+    rm -f "$out"/set.*
     [ -f "$PREBUILD_FILE" ] || die "no prebuild list at $PREBUILD_FILE"
     while read -r name attr pick rest; do
         case "$name" in '' | '#'*) continue ;; esac
         if [ -z "$attr" ] || [ -n "$rest" ]; then echo "run-checks: $PREBUILD_FILE: bad line for '$name'" >&2; rc=1; continue; fi
-        if cut -f1 "$out/items.tsv" | grep -qxF "$name"; then echo "run-checks: $PREBUILD_FILE: '$name' listed twice" >&2; rc=1; continue; fi
-        if [ -n "$pick" ]; then
-            # Distinct derivations: a module list can hold the same package twice (desktop.nix adds the Nerd Font pin
-            # from two places); two DIFFERENT packages with this pname are still refused.
-            apply="ps: let m = builtins.filter (p: (p.pname or (builtins.parseDrvName p.name).name) == \"$pick\") ps;
-                           d = builtins.attrNames (builtins.listToAttrs
-                                 (map (p: { name = builtins.unsafeDiscardStringContext p.drvPath; value = null; }) m)); in
-                   if builtins.length d == 1 then (builtins.head m).drvPath
-                   else throw \"prebuild: \${toString (builtins.length d)} packages named $pick in $attr\""
-        else
-            apply="x: x.drvPath"
-        fi
-        if ! drv=$(nix eval --raw "$FLAKE#$attr" --apply "$apply"); then
-            echo "run-checks: prebuild item $name ($attr) does not evaluate" >&2; rc=1; continue
-        fi
+        if cut -f1 "$out/wanted.tsv" | grep -qxF "$name"; then echo "run-checks: $PREBUILD_FILE: '$name' listed twice" >&2; rc=1; continue; fi
+        case "$attr" in
+            packages."$SYSTEM".* | checks."$SYSTEM".*) root=${attr%%."$SYSTEM".*}.$SYSTEM path=${attr#*."$SYSTEM".} ;;
+            nixosConfigurations.*) root=nixosConfigurations path=${attr#*.} ;;
+            *) echo "run-checks: $PREBUILD_FILE: '$name' ($attr) is not under packages, checks or nixosConfigurations" >&2; rc=1; continue ;;
+        esac
+        if [ -n "$pick" ]; then expr="pick \"$pick\" \"$attr\" s.$path"; else expr="s.$path.drvPath"; fi
+        printf '%s\t%s\n' "$name" "$attr" >> "$out/wanted.tsv"
+        sets[$root]+=" \"$name\" = $expr;"
+    done < "$PREBUILD_FILE"
+    for root in "${!sets[@]}"; do
+        # Distinct derivations: a module list can hold the same package twice (desktop.nix adds the Nerd Font pin
+        # from two places); two DIFFERENT packages with this pname are still refused.
+        nix eval --json "$FLAKE#$root" --apply "s: let pick = want: attr: ps:
+              let m = builtins.filter (p: (p.pname or (builtins.parseDrvName p.name).name) == want) ps;
+                  d = builtins.attrNames (builtins.listToAttrs
+                        (map (p: { name = builtins.unsafeDiscardStringContext p.drvPath; value = null; }) m)); in
+              if builtins.length d == 1 then (builtins.head m).drvPath
+              else throw \"prebuild: \${toString (builtins.length d)} packages named \${want} in \${attr}\"; in {${sets[$root]} }" \
+            > "$out/set.$root" || echo "$root" > "$out/set.$root.failed" &
+    done
+    wait
+    for failed in "$out"/set.*.failed; do
+        [ -f "$failed" ] || continue
+        echo "run-checks: a prebuild item under $(cat "$failed") does not evaluate" >&2; rc=1
+    done
+    for f in "$out"/set.*; do
+        case "$f" in *.failed) continue ;; esac
+        [ -s "$f" ] || continue
+        python3 -c 'import json, sys; [print(k, v, sep="\t") for k, v in json.load(sys.stdin).items()]' < "$f" || rc=1
+    done > "$out/drvs.tsv"
+    while IFS=$'\t' read -r name attr; do
+        drv=$(awk -F'\t' -v n="$name" '$1 == n { print $2 }' "$out/drvs.tsv")
+        [ -n "$drv" ] || { echo "run-checks: prebuild item $name ($attr) has no derivation" >&2; rc=1; continue; }
         # Not a -debug output: no check's closure holds one (cosmic-initial-setup's is 133 MB of the 337 MB).
         outs=$(nix-store -q --outputs "$drv" | grep -v -- '-debug$' | paste -sd, -)
         printf '%s\t%s\t%s\n' "$name" "$drv" "$outs" >> "$out/items.tsv"
         echo "ITEM $name $drv"
-    done < "$PREBUILD_FILE"
+    done < "$out/wanted.tsv"
     [ -s "$out/items.tsv" ] || die "no prebuild items"
     # The cache key names every item's derivation: any input of any item changes it.
     echo "rime-dev-pkgs-v1-$(cut -f1,2 "$out/items.tsv" | sort | sha256sum | cut -c1-32)" > "$out/key"
@@ -591,6 +768,10 @@ case "$cmd" in
     classify) [ $# = 1 ] || die "usage: classify LOG"; classify "$1" ;;
     plan) [ $# = 1 ] || die "usage: plan OUTDIR"; plan "$1" ;;
     build) [ $# = 2 ] || die "usage: build CHECK OUTDIR"; build "$1" "$2" ;;
+    build-group) [ $# -ge 2 ] || die "usage: build-group OUTDIR CHECK..."; build_group "$@" ;;
+    import-drvs) [ $# = 1 ] || die "usage: import-drvs PARTS"; import_drvs "$1" ;;
+    slow-plan) [ $# -ge 2 ] || die "usage: slow-plan OUTDIR CHECK..."; slow_plan "$@" ;;
+    slow-export) [ $# = 2 ] || die "usage: slow-export OUTDIR CACHE"; slow_export "$1" "$2" ;;
     summary) [ $# = 2 ] || die "usage: summary PLANDIR RESULTDIR"; summary "$1" "$2" ;;
     export-result) [ $# = 3 ] || die "usage: export-result CHECK RESULTDIR CACHE"; export_result "$1" "$2" "$3" ;;
     results-merge) [ $# = 4 ] || die "usage: results-merge PLANDIR RESULTDIR INCOMING CACHE"; results_merge "$1" "$2" "$3" "$4" ;;
@@ -599,5 +780,5 @@ case "$cmd" in
     prebuild) [ $# = 1 ] || die "usage: prebuild DIR"; prebuild "$1" ;;
     prebuild-report) [ $# = 1 ] || die "usage: prebuild-report DIR"; prebuild_report "$1" ;;
     dev-cache-export) [ $# = 2 ] || die "usage: dev-cache-export DIR CACHE"; dev_cache_export "$1" "$2" ;;
-    *) die "usage: $0 list | plan OUTDIR | build CHECK OUTDIR | classify LOG | summary PLANDIR RESULTDIR | export-result CHECK RESULTDIR CACHE | results-merge PLANDIR RESULTDIR INCOMING CACHE | fresh | prebuild-plan DIR | prebuild DIR | prebuild-report DIR | dev-cache-export DIR CACHE" ;;
+    *) die "usage: $0 list | plan OUTDIR | build CHECK OUTDIR | build-group OUTDIR CHECK... | import-drvs PARTS | slow-plan OUTDIR CHECK... | slow-export OUTDIR CACHE | classify LOG | summary PLANDIR RESULTDIR | export-result CHECK RESULTDIR CACHE | results-merge PLANDIR RESULTDIR INCOMING CACHE | fresh | prebuild-plan DIR | prebuild DIR | prebuild-report DIR | dev-cache-export DIR CACHE" ;;
 esac
