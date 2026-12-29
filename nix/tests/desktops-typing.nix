@@ -282,12 +282,13 @@ let
                 machine.wait_until_succeeds(ORCA, timeout=60)
                 print(machine.succeed(user("systemctl --user status orca.service --no-pager 2>&1 | head -n 15 || true")))
                 print(machine.succeed("journalctl -b --no-pager -o cat _SYSTEMD_USER_UNIT=orca.service | tail -n 40 || true"))
-                print(machine.succeed(user("busctl --user get-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled ScreenReaderEnabled")))
+                print(machine.succeed(user("busctl --user get-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled")))
             else:
                 assert k != "true", f"screen-reader-enabled is {k!r} at the first login"
-                status = machine.succeed(user("busctl --user get-property org.a11y.Bus /org/a11y/bus org.a11y.Status ScreenReaderEnabled")).strip()
-                print("org.a11y.Status ScreenReaderEnabled:", status)
-                assert status == "b false", status
+                if ID == "cosmic":  # at-spi2-core 2.62 has it only where Rime puts it back (nix/desktops/default.nix)
+                    status = machine.succeed(user("busctl --user get-property org.a11y.Bus /org/a11y/bus org.a11y.Status ScreenReaderEnabled")).strip()
+                    print("org.a11y.Status ScreenReaderEnabled:", status)
+                    assert status == "b false", status
                 machine.fail(ORCA)
                 assert orca_links() == {}, orca_links()
 

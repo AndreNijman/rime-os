@@ -426,6 +426,19 @@ in
             });
           })
         ];
+        # COSMIC's screen reader switch works through org.a11y.Status ScreenReaderEnabled alone, which at-spi2-core
+        # 2.62 dropped: cosmic-session never started Orca and the switch did nothing. The accessibility bus launcher
+        # COSMIC systems run has it back; everything else keeps nixpkgs' at-spi2-core. Drop this when COSMIC reads the
+        # setting another way.
+        systemd.user.services.at-spi-dbus-bus.serviceConfig.ExecStart = [
+          ""
+          "${
+            pkgs.at-spi2-core.overrideAttrs (o: {
+              pname = "rime-at-spi-bus-launcher";
+              patches = (o.patches or [ ]) ++ [ ./at-spi-screen-reader-enabled.patch ];
+            })
+          }/libexec/at-spi-bus-launcher"
+        ];
         # rimed owns the CPU policy (scx, cpusets, tiers); system76-scheduler would fight it.
         services.system76-scheduler.enable = lib.mkForce false;
         # COSMIC's module sets qt.platformTheme = "qt5ct" (mkDefault), which puts QT_QPA_PLATFORMTHEME=qt5ct into
