@@ -69,6 +69,7 @@ pkgs.testers.runNixOSTest {
     machine.wait_for_unit("multi-user.target", timeout=slow)
 
     machine.execute("udevadm settle --timeout=900", timeout=slow)
+    print("MON restarts", machine.succeed("systemctl show -P NRestarts rime-phone.service"))
     mon = machine.succeed("cat /run/mon")
     ev = {}
     order = 0
