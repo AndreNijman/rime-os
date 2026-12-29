@@ -53,7 +53,7 @@ in
       browser = app config.programs.firefox.finalPackage "firefox";
       photos = kde pkgs.kdePackages.koko "org.kde.koko";
       camera = app (pkgs.rime.rime-camera.app config.rime.desktop.shell.package) "org.rimeos.Camera";
-      clock = gnome pkgs.gnome-clocks "org.gnome.clocks";
+      clock = app config.rime.desktop.shell.package "org.rimeos.Clock";
       calendar = gnome pkgs.gnome-calendar "org.gnome.Calendar";
       contacts = gnome pkgs.rime.mobile-contacts "org.gnome.Contacts";
       mail = app pkgs.rime.mobile-geary "org.gnome.Geary";
