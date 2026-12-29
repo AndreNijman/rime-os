@@ -112,7 +112,7 @@ let
       # powered off with the greeter's lock held). The shipped kernel is 7.2 (kernel/kernel.pin) with
       # CONFIG_ACPI_BUTTON=y (nix/pkgs/kernel/config), which leaves tiny_power_button unbuildable (Kconfig: depends on
       # !ACPI_BUTTON). nixpkgs' 7.2 builds both drivers as modules, so tiny_power_button is kept out by name.
-      boot.kernelPackages = pkgs.linuxPackages_7_2;
+      boot.kernelPackages = pkgs.linuxPackages_7_3;
       boot.blacklistedKernelModules = [ "tiny_power_button" ];
     };
 
