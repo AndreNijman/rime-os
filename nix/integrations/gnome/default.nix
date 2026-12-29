@@ -3,8 +3,8 @@
 # the GNOME entry in nix/desktops (dconf org/gnome/shell/enabled-extensions).
 #
 # `shell-version` in metadata.json is the major version of the gnome-shell this system carries. GNOME refuses to load
-# an extension whose list does not name its major ("OUT OF DATE"), so a nixpkgs bump to GNOME 51 fails this build
-# (`knownMajors` below) until the extension has been checked against 51's quickSettings.js and the major added.
+# an extension whose list does not name its major ("OUT OF DATE"), so a nixpkgs bump to a new GNOME fails this build
+# (`knownMajors` below) until the extension has been checked against its quickSettings.js and the major added.
 {
   lib,
   stdenvNoCC,
@@ -19,8 +19,8 @@
 let
   major = lib.versions.major gnome-shell.version;
   # The GNOME Shell majors this extension's code was read against (quickSettings.js addExternalIndicator,
-  # QuickToggle/QuickMenuToggle `subtitle`, SystemIndicator._addIndicator: 50.4 at nixpkgs 1c89083).
-  knownMajors = [ "50" ];
+  # QuickToggle/QuickMenuToggle `subtitle`, SystemIndicator._addIndicator: 50.4 at nixpkgs 1c89083, 51.1 at c4761e97).
+  knownMajors = [ "50" "51" ];
   shellVersion = if shellVersionOverride != null then shellVersionOverride else major;
 in
 assert lib.assertMsg (lib.elem major knownMajors)

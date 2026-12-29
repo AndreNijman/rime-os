@@ -3,7 +3,7 @@
 
   inputs = {
     # Pinned nixos-unstable (decision A1). Moving the pin is a deliberate PR, never `nix flake update` by habit.
-    nixpkgs.url = "github:NixOS/nixpkgs/1c89083e451e891152365b799595cf7790a43325";
+    nixpkgs.url = "github:NixOS/nixpkgs/c4761e97a7a1219b83355ea42658cecc5f6d9b40";
 
     # rime-shell is source only; its own flake is retired (PLAN.md D8). The release job bumps this input (A15).
     rime-shell = {
