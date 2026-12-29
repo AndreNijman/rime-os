@@ -308,7 +308,7 @@ jobs:
           # android job is the only one that runs that suite. The gate whose
           # job is to hold the release flow would not have run on a change to
           # the release flow.
-          grep -Eq '^(android/|tests/test-android-(release|signing|gradle-retry)\.sh|\.github/workflows/release-android\.yml)' <<<"$files" && android=true
+          grep -Eq '^(android/|tests/test-android-(release|signing|gradle-retry|cache-seed)\.sh|\.github/workflows/(release-android|android-cache)\.yml)' <<<"$files" && android=true
           # The release rechunker, end to end on a real bootc image. Its own
           # job because it pulls Fedora's bootc base and re-lays it three times
           # (several minutes); only a change to the rechunker selects it. The
@@ -4253,8 +4253,9 @@ jobs:
       # named assertion to go red, and fails if any mutant survives or no
       # longer applies. They run on a copy of the checkout (with its .git: the
       # restores are `git checkout --`), so the workspace is never edited.
-      # Measured in fedora:45 on 2026-12-19, packages already in: 220 s for
-      # the power mutants, 69 s for the AT-SPI ones.
+      # One after the other: 220 s for the power mutants, 69 s for the AT-SPI
+      # ones (fedora:45, 2026-12-19). mutate-greet-all.sh runs them side by
+      # side, a copy of the tree each, and counts that none was left out.
       - name: Run greeter mutants
         if: ${{ !cancelled() }}
         run: |
@@ -4267,11 +4268,9 @@ jobs:
                     at-spi2-core python3-gobject dbus-daemon glib2 git python3 \
                     >/dev/null 2>&1 || exit 97
                 cp -a /w /tmp/w && cd /tmp/w || exit 2
-                git config --global --add safe.directory /tmp/w
-                rc=0
-                ./tests/mutate-greet-power.sh || rc=1
-                ./tests/mutate-greet-atspi.sh || rc=1
-                exit $rc' 2>&1)"
+                # Any directory: the copies are made by root and still owned by the runner.
+                git config --global --add safe.directory "*"
+                ./tests/mutate-greet-all.sh 3' 2>&1)"
           rc=$?
           set -e
           printf '%s\n' "$out"
@@ -4280,8 +4279,8 @@ jobs:
               exit 1
           fi
           [ "$rc" -eq 0 ] || exit "$rc"
-          [ "$(printf '%s\n' "$out" | grep -cE '^mutants applied=[1-9][0-9]*, failed-to-apply=0, caught=[1-9][0-9]*, SURVIVED=0$')" -eq 2 ] || {
-              echo "::error::both greeter mutation scripts must report every mutant applied and caught"
+          printf '%s\n' "$out" | grep -E '^greeter mutants: written=([1-9][0-9]*), caught=\1$' >/dev/null || {
+              echo "::error::the greeter mutation scripts must report every mutant they hold applied and caught"
               exit 1
           }
 
@@ -5425,7 +5424,7 @@ jobs:
             tests/test-rime-session-watchdog.sh \
             files/system/libexec/rime-session-watchdog \
             tests/test-rime-greet-a11y.sh tests/test-rime-greet-layout.sh \
-            tests/test-rime-greet-context.sh tests/mutate-greet-power.sh \
+            tests/test-rime-greet-context.sh tests/mutate-greet-power.sh tests/mutate-greet-all.sh \
             tests/test-rime-greet-picker.sh \
             tests/test-rime-greet-session-bus.sh tests/test-rime-a11y-stack.sh \
             tests/test-labwc-keybind-reload.sh \
@@ -5664,6 +5663,11 @@ jobs:
       - name: Gradle steps retry only a failed fetch
         working-directory: ${{ github.workspace }}
         run: ./tests/test-android-gradle-retry.sh
+
+      # android-cache.yml builds this job's Gradle cache on main; without it every pull request starts cold.
+      - name: The cache main seeds is the one this job reads
+        working-directory: ${{ github.workspace }}
+        run: ./tests/test-android-cache-seed.sh
 
       # The protocol suite first, and on its own. `:core` is a plain Kotlin/JVM
       # module with no Android plugin in it, so this step needs no SDK, no

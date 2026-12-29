@@ -225,6 +225,8 @@ let
       testScript = ''
         import json, re, shlex
 
+        ${builtins.readFile ./lib/greeter-ready.py}
+
         ID = "${id}"
         PROCESS = "${d.process}"
         LOOK = json.loads('${builtins.toJSON look}')
@@ -242,8 +244,7 @@ let
             return f"pgrep -u rime -f -- '^([^ ]*/)?\\.?{proc}(-wrapped)?( |$)'"
 
         def greeter_up():
-            machine.wait_until_succeeds("pgrep -u greetd -f 'qs -p .*/rime-greet/shell.qml'", timeout=120)
-            machine.sleep(8)
+            greeter_ready(machine)
 
         def login():
             machine.send_chars("rime\n")

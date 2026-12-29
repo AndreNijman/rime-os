@@ -1168,8 +1168,12 @@ exec "$1"
         holder = B.take_inhibitor()
         try:
             self.assertIsNone(holder.poll(), "the holder ended while the start still needs the lock")
-            # the holder and the --list run side by side: either can log first
-            calls = pathlib.Path(self.log).read_text().splitlines()
+            # the holder and the --list run side by side: either can log first, so wait for the holder's line
+            for _ in range(300):
+                calls = pathlib.Path(self.log).read_text().splitlines()
+                if any(not c.startswith("--list") for c in calls):
+                    break
+                time.sleep(0.1)
             lists = [c for c in calls if c.startswith("--list")]
             takes = [c for c in calls if not c.startswith("--list")]
             self.assertEqual(lists, ["--list --no-pager --no-legend"])

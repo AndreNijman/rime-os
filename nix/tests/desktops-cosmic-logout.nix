@@ -83,6 +83,8 @@ let
       testScript = ''
         import time
 
+        ${builtins.readFile ./lib/greeter-ready.py}
+
         ROUNDS = ${toString rounds}
         LIMIT = ${toString limit}
         DIAG = ${if diag then "True" else "False"}
@@ -91,8 +93,7 @@ let
             return f"pgrep -u rime -f -- '^([^ ]*/)?\\.?{proc}(-wrapped)?( |$)'"
 
         def greeter_up():
-            machine.wait_until_succeeds("pgrep -u greetd -f 'qs -p .*/rime-greet/shell.qml'", timeout=120)
-            machine.sleep(8)
+            greeter_ready(machine)
 
         def login(tag):
             print(f"round {tag}: last-session before the login:", machine.succeed("cat /var/lib/rime-greet/last-session 2>&1 || true"))
