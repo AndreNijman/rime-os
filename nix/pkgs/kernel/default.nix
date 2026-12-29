@@ -27,6 +27,10 @@ pkgs.linuxManualConfig {
       name = "bore-cachy";
       patch = sources.borePatch;
     }
+    {
+      name = "mt7925-no-self-managed-regd";
+      patch = ./mt7925-no-self-managed-regd.patch;
+    }
   ];
 
   # A path, so linuxManualConfig reads it at eval time (kernel.config.isYes …) without import-from-derivation.
