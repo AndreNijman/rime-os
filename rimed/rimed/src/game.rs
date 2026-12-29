@@ -407,7 +407,10 @@ impl GpuLockReport {
 pub struct GameSession {
     /// The exit plan, built at enter time.
     pub exit_actions: Vec<Action>,
+    /// The tier to return to, chosen while the machine was on AC
+    /// ([`GameSession::prior_on_ac`]) or on battery.
     pub prior_tier: Tier,
+    pub prior_on_ac: bool,
     pub prior_auto_switch: bool,
     /// The fan mode in force before the session (only restored when the session
     /// actually changed it).
@@ -539,9 +542,9 @@ impl Ctx {
         });
 
         // ── prior state (0 -> 1 only) ────────────────────────────────────────
-        let (prior_tier, prior_auto_switch) = {
+        let (mut prior_tier, prior_on_ac, prior_auto_switch) = {
             let mut st = self.state.lock().await;
-            let prior = (st.tier, st.auto_switch);
+            let prior = (st.tier, st.on_ac, st.auto_switch);
             // A tier change from the AC loop mid-session would desynchronise the
             // recorded prior tier; hold auto-switch off until exit.
             st.auto_switch = false;
@@ -552,7 +555,14 @@ impl Ctx {
         // A power-saver hold that stands already beats game mode's tier, as
         // it beats every performance hold (ppd.rs). No game lock is held here:
         // the power-profiles lock is always taken before it.
-        let live = crate::ppd::live_in_game(cfg.tier, self.ppd.lock().await.effective());
+        let held = self.ppd.lock().await.effective();
+        // A game started within the settle time of an unplug (`AcSettle`) finds
+        // the machine still on the AC tier. The tier to return to is the one
+        // auto-switch was about to apply.
+        if prior_auto_switch && held.is_none() {
+            prior_tier = self.auto_target().await;
+        }
+        let live = crate::ppd::live_in_game(cfg.tier, held);
         if let Err(e) = self.apply_tier(live).await {
             eprintln!("rimed: game: tier {live} failed: {e:#}");
         }
@@ -779,6 +789,7 @@ impl Ctx {
         let session = GameSession {
             exit_actions: plan.exit.clone(),
             prior_tier,
+            prior_on_ac,
             prior_auto_switch,
             prior_fan_mode,
             tier: cfg.tier,
@@ -1033,16 +1044,31 @@ impl Ctx {
             }
         }
 
-        {
+        // The power-profiles lock across the whole step, as every other move of
+        // the base tier (ppd.rs): a hold taken or released now waits its turn.
+        let mut holds = self.ppd.lock().await;
+        let on_ac = {
             let mut st = self.state.lock().await;
             st.auto_switch = session.prior_auto_switch;
+            st.on_ac
+        };
+        let mut tier = session.prior_tier;
+        if session.prior_auto_switch && on_ac != session.prior_on_ac {
+            // Auto-switch was off for the session, so nothing has acted on the
+            // plug since. The recorded tier is the other power source's.
+            tier = self.auto_target().await;
+            if let Some(held) = holds.effective() {
+                holds.return_tier = Some(tier);
+                tier = held;
+            }
         }
-        if let Err(e) = self.apply_tier(session.prior_tier).await {
-            eprintln!("rimed: game: restoring tier {} failed: {e:#}", session.prior_tier);
+        if let Err(e) = self.apply_tier(tier).await {
+            eprintln!("rimed: game: restoring tier {tier} failed: {e:#}");
         }
+        drop(holds);
         eprintln!(
-            "rimed: game mode OFF — tier restored to {}, auto-switch {}",
-            session.prior_tier,
+            "rimed: game mode OFF — tier {tier}, on {}, auto-switch {}",
+            if on_ac { "AC" } else { "battery" },
             if session.prior_auto_switch { "on" } else { "off" }
         );
         Ok(())
