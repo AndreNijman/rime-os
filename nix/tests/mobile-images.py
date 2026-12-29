@@ -145,6 +145,10 @@ class Checker(unittest.TestCase):
         # The Pixel 7 Pro's bootloader wants a tree per chip revision; the 7a's matches /soc_compatible in one tree.
         self.assertEqual(want["vendor_kernel_boot"]["device_trees"], 2)
         want["vendor_kernel_boot"]["device_trees"] = 1
+        # Only ours names the GPU's highest clock.
+        self.assertEqual(want["vendor_boot"]["cmdline"].count(" printk"), 1)
+        want["vendor_boot"]["cmdline"] = want["vendor_boot"]["cmdline"].replace(
+            " printk", " clk_acpm.gs201_gpu_max_khz=572000 printk")
         self.assertEqual(images.structure(self.dir), want)
 
     # --- wrong slot
