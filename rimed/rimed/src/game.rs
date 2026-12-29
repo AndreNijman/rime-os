@@ -1144,13 +1144,17 @@ impl Ctx {
         }
         let prior = game::read_pid_cgroup(Path::new("/proc"), CGROUP_ROOT, pid);
         // Restore this PID before the cgroup is torn down: its way back must land
-        // ahead of the CgroupRemove that already sits at the end of the plan.
+        // ahead of the evacuation and the CgroupRemove at the end of the plan.
         let mut exit = session.exit_actions.clone();
         if let Some(prior) = prior {
             let at = exit
                 .iter()
-                .position(|a| matches!(a, Action::CgroupRemove { .. }))
+                .position(|a| matches!(a, Action::CgroupEvacuate { .. } | Action::CgroupRemove { .. }))
                 .unwrap_or(exit.len());
+            // The first process of a session also says where its children go.
+            if !matches!(exit.get(at), Some(Action::CgroupEvacuate { .. })) {
+                exit.insert(at, Action::CgroupEvacuate { path: cfg.cgroup.clone(), to: prior.clone() });
+            }
             exit.insert(at, Action::CgroupAttach { path: prior, pid });
         }
         self.writer.record_game_exit(&exit);
@@ -2079,6 +2083,10 @@ mod tests {
         let last_irq = exit.iter().rposition(|a| matches!(a, Action::IrqAffinity { .. }));
         let remove = exit.iter().position(|a| matches!(a, Action::CgroupRemove { .. }));
         assert!(last_irq < remove, "interrupts come back before the cgroup goes: {exit:?}");
+        // And between the two, the attached process and everything it started since.
+        let home = exit.iter().position(|a| matches!(a, Action::CgroupAttach { .. }));
+        let rest = exit.iter().position(|a| matches!(a, Action::CgroupEvacuate { .. }));
+        assert!(last_irq < home && home < rest && rest < remove, "{exit:?}");
         std::fs::remove_dir_all(&root).ok();
     }
 

@@ -1680,6 +1680,52 @@ impl RealWriter {
         Ok(cpus)
     }
 
+    /// Move every process in the cgroup at `path` to `to`, or to the parent of
+    /// `path` when `to` does not take it: systemd removes a scope once its last
+    /// process has left, and the game may have been that.
+    ///
+    /// A process can fork while its cgroup is being read, so the list is read
+    /// again until it is empty or a pass changes nothing.
+    fn cgroup_evacuate(&self, path: &str, to: &str) -> Outcome {
+        const PASSES: usize = 16;
+        if self.dry_run {
+            eprintln!("rimed: [dry-run] cgroup {path}: move what is left to {to}");
+            return Outcome::Landed;
+        }
+        let dir = Path::new(path);
+        let left = || -> Vec<String> {
+            let text = std::fs::read_to_string(dir.join("cgroup.procs")).unwrap_or_default();
+            text.split_whitespace().map(str::to_string).collect()
+        };
+        // One PID per write is all cgroup.procs takes.
+        let join = |cgroup: &Path, pid: &str| {
+            use std::io::Write;
+            let f = std::fs::OpenOptions::new().append(true).open(cgroup.join("cgroup.procs"));
+            f.and_then(|mut f| f.write_all(format!("{pid}\n").as_bytes()))
+        };
+        let mut before = Vec::new();
+        for _ in 0..PASSES {
+            let pids = left();
+            if pids.is_empty() || pids == before {
+                break;
+            }
+            for pid in &pids {
+                if join(Path::new(to), pid).is_err() {
+                    if let Some(parent) = dir.parent() {
+                        // An error is a process that has ended, or one that the
+                        // next pass finds again and the removal then names.
+                        let _ = join(parent, pid);
+                    }
+                }
+            }
+            before = pids;
+        }
+        match left().len() {
+            0 => Outcome::Landed,
+            n => Outcome::Refused(format!("cgroup {path}: {n} process(es) could not be moved out")),
+        }
+    }
+
     /// Remove a cgroup directory. `rmdir` is all the kernel needs (its
     /// auto-populated attribute files do not block it); the `remove_dir_all`
     /// fallback exists for plain filesystems — test fixtures — and is only
@@ -1873,6 +1919,7 @@ impl SysWriter for RealWriter {
                 &pid.to_string(),
                 "cgroup attach",
             )),
+            Action::CgroupEvacuate { path, to } => Ok(self.cgroup_evacuate(path, to)),
             Action::CgroupRemove { path } => self.cgroup_remove(path),
             Action::ScxSwitch { sched } => Ok(self.scx_load(sched)),
             Action::ScxStop => Ok(self.scx_stop()),
