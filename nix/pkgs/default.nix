@@ -5,6 +5,8 @@
 {
   rimed = callPackage ./rimed.nix { };
   rime-shell = callPackage ./rime-shell.nix { src = rime-shell-src; };
+  # The phone's Camera app (nix/mobile/apps.nix).
+  rime-camera = callPackage ./rime-camera.nix { inherit rime-shell-src; };
   rime-libexec = callPackage ./rime-libexec.nix { inherit (pkgs.rime) rime-ridge-files; };
   # The Drift identity: masters, exports, hicolor icons (files/branding/ridge).
   rime-branding = callPackage ./rime-branding.nix { };
@@ -52,9 +54,11 @@
   rime-plasma-applet = callPackage ../integrations/kde { };
   rime-cosmic-applet = callPackage ../integrations/cosmic { };
   # The phone's Firefox layout (nix/mobile/apps.nix).
-  mobile-config-firefox = callPackage ./mobile-config-firefox.nix { };
+  mobile-config-firefox = callPackage ./mobile-config-firefox { };
   # GNOME Contacts, with the phone's back swipe leaving its editor.
   mobile-contacts = callPackage ./mobile-contacts { };
+  # Geary, whose window carries its launcher's name.
+  mobile-geary = callPackage ./mobile-geary { };
   # The phone's maps without internet: the app, and the server that draws, searches and routes from downloaded maps.
   mobile-pure-maps = callPackage ./mobile-pure-maps { };
   mobile-osmscout-server = callPackage ./mobile-osmscout-server { };

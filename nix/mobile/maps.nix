@@ -17,7 +17,7 @@ in
     };
     map-downloads = {
       package = server;
-      desktop = "osmscout-server-gui";
+      desktop = "osmscout-server";
     };
   };
 
@@ -25,6 +25,8 @@ in
   systemd.user.sockets.osmscout-server = {
     description = "Offline maps";
     wantedBy = [ "sockets.target" ];
+    # Root has a manager of its own while someone is logged in as root over the cable. It would take the port first.
+    unitConfig.ConditionUser = "!@system";
     socketConfig.ListenStream = "127.0.0.1:${toString port}";
   };
   systemd.user.services.osmscout-server = {

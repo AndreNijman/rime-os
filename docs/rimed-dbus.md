@@ -343,7 +343,12 @@ first frame.
 enabled = true                 # default true
 epp = "balance_performance"    # performance | balance_performance | balance_power | power
 tiers = ["balanced"]           # default ["balanced"]
+cpu_floor = { big = 80, little = 0 }   # default none; see below
 ```
+
+`cpu_floor` is for a CPU without EPP, such as a phone's. It raises each core's `scaling_min_freq` to that percentage of
+its own highest clock while boosted, and the tier's `cpu_min_freq` puts it back, so the profile must set that in every
+tier. Big cores are those with more than half of the strongest core's `cpu_capacity`. A limit for heat still wins.
 
 ## The power-profiles API: rimed is the one writer
 

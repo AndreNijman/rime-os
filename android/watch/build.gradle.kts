@@ -43,11 +43,14 @@ kotlin {
  * that is not the app's (Wear OS refuses a face signed like the app that pushes it), and passed by Google's own
  * checker, whose token the watch asks for. The key stays in ~/.android: with a new one the watch takes the old face
  * off and adds the new, and the wearer has to choose it again.
+ *
+ * With [pushed] off, the same faces as packages to install by themselves with adb: no app, no token.
  */
 abstract class BuildFaces : DefaultTask() {
     @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val faces: DirectoryProperty
     @get:Classpath abstract val validator: ConfigurableFileCollection
     @get:Input abstract val app: Property<String>
+    @get:Input abstract val pushed: Property<Boolean>
     @get:Input abstract val version: Property<Int>
     @get:Input abstract val tools: Property<String>
     @get:Internal abstract val sdk: DirectoryProperty
@@ -85,14 +88,19 @@ abstract class BuildFaces : DefaultTask() {
             val work = File(temporaryDir, face.name).apply { deleteRecursively(); mkdirs() }
             run(File(bin, "aapt2"), "compile", "--dir", File(from, "common/res"), "-o", File(work, "common.zip"))
             run(File(bin, "aapt2"), "compile", "--dir", File(face, "res"), "-o", File(work, "face.zip"))
+            val name = "${app.get()}.${if (pushed.get()) "watchfacepush" else "face"}.${face.name}"
             run(File(bin, "aapt2"), "link", "-I", sdk.get().file("platforms/android-36/android.jar"),
                 "--manifest", File(from, "AndroidManifest.xml"),
-                "--rename-manifest-package", "${app.get()}.watchfacepush.${face.name}",
+                // Both: the watch looks its files up under the package's name, and finds none if only the first is renamed.
+                "--rename-manifest-package", name, "--rename-resources-package", name,
                 "--version-code", version.get(), "--version-name", version.get(),
                 "-o", File(work, "linked.apk"), File(work, "common.zip"), File(work, "face.zip"))
+            val inside = run(File(bin, "aapt2"), "dump", "resources", File(work, "linked.apk"))
+            if ("Package name=$name " !in inside) throw GradleException("the watch would find nothing in $name:\n$inside")
             val apk = File(to, "${face.name}.apk")
             run(File(bin, "zipalign"), "-f", "4", File(work, "linked.apk"), apk)
             run(File(bin, "apksigner"), "sign", "--v4-signing-enabled", "false", "--ks", store, "--ks-pass", "pass:android", apk)
+            if (!pushed.get()) continue
             val verdict = run(File(java, "java"), "-jar", validator.singleFile, "--apk_path=$apk", "--package_name=${app.get()}")
             val token = Regex("generated token: (\\S+)").find(verdict)?.groupValues?.get(1)
                 ?: throw GradleException("the ${face.name} face did not pass:\n$verdict")
@@ -103,18 +111,31 @@ abstract class BuildFaces : DefaultTask() {
 
 val faceValidator: Configuration by configurations.creating
 
+fun BuildFaces.common() {
+    faces.set(layout.projectDirectory.dir("faces"))
+    validator.from(faceValidator)
+    app.set(android.defaultConfig.applicationId)
+    version.set(android.defaultConfig.versionCode)
+    tools.set(android.buildToolsVersion)
+    key.set(File(System.getProperty("user.home"), ".android/rime-faces.keystore"))
+}
+
 androidComponents {
     onVariants { variant ->
         val task = tasks.register<BuildFaces>("build${variant.name.replaceFirstChar(Char::uppercase)}Faces") {
-            faces.set(layout.projectDirectory.dir("faces"))
-            validator.from(faceValidator)
-            app.set(android.defaultConfig.applicationId)
-            version.set(android.defaultConfig.versionCode)
-            tools.set(android.buildToolsVersion)
+            common()
             sdk.set(sdkComponents.sdkDirectory)
-            key.set(File(System.getProperty("user.home"), ".android/rime-faces.keystore"))
+            pushed.set(true)
         }
         variant.sources.assets?.addGeneratedSourceDirectory(task, BuildFaces::out)
+    }
+    tasks.register<BuildFaces>("standaloneFaces") {
+        description = "The watch faces as packages to install with adb, without the Rime app, in build/standalone/faces."
+        group = "build"
+        common()
+        sdk.set(sdkComponents.sdkDirectory)
+        pushed.set(false)
+        out.set(layout.buildDirectory.dir("standalone"))
     }
 }
 

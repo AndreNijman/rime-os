@@ -947,31 +947,9 @@ in
       boot.kernelParams = [ "quiet" ];
       boot.consoleLogLevel = lib.mkDefault 3;
 
-      # ── Flatpak + Flathub (files/system/units/rime-flathub-setup.service) ─────────────────────────
-      services.flatpak.enable = true;
-      # (/usr/bin/flatpak, for launchers exported on bootc Rime, is linked in systemd.tmpfiles.rules above.)
-      environment.etc."flatpak/flathub.flatpakrepo".source = files + "/system/flatpak/flathub.flatpakrepo";
-      systemd.services.rime-flathub-setup = {
-        description = "Rime OS: register the Flathub Flatpak remote (first boot)";
-        documentation = [ "https://flathub.org" ];
-        wantedBy = [ "multi-user.target" ];
-        wants = [ "network-online.target" ];
-        after = [ "network-online.target" ];
-        unitConfig = {
-          ConditionPathExists = [ "!/var/lib/flatpak/.rime-flathub-added" "/etc/flatpak/flathub.flatpakrepo" ];
-          StartLimitIntervalSec = "20min";
-          StartLimitBurst = 10;
-        };
-        serviceConfig = {
-          Type = "oneshot";
-          RemainAfterExit = true;
-          ExecStart = "${lib.getExe pkgs.flatpak} remote-add --if-not-exists --system flathub /etc/flatpak/flathub.flatpakrepo";
-          ExecStartPost = "${pkgs.coreutils}/bin/touch /var/lib/flatpak/.rime-flathub-added";
-          Restart = "on-failure";
-          RestartSec = "60s";
-          TimeoutStartSec = "2min";
-        };
-      };
+      # Flatpak and Flathub: nix/modules/flathub.nix. (/usr/bin/flatpak, for launchers exported on bootc Rime, is
+      # linked in systemd.tmpfiles.rules above.)
+      rime.flathub.enable = true;
 
       # ── Browser, terminal, default apps, theme (Containerfile.base:566-631, 2566) ─────────────────
       programs.firefox = {

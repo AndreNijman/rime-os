@@ -1,5 +1,5 @@
 # The web apps: one launcher, and a menu entry and an icon for each app. docs/nixos/web-apps.md.
-{ lib, runCommand, writeShellScript, writeText, makeDesktopItem, stdenv, chromium, papirus-icon-theme, apps }:
+{ lib, runCommand, writeShellScript, makeDesktopItem, fetchurl, resvg, imagemagick, stdenv, chromium, papirus-icon-theme, apps }:
 
 let
   # Chromium's own user agent with the "Mobile" that a phone's browser adds, which is what makes a service send its
@@ -49,9 +49,23 @@ let
     in
     "chrome-${lib.head parts}__${lib.concatStringsSep "_" (lib.tail parts)}-Default";
 
-  letter = app: writeText "icon.svg" ''
-    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect x="4" y="4" width="56" height="56" rx="14" fill="${app.colour}"/><text x="32" y="44" font-family="Noto Sans, sans-serif" font-size="34" font-weight="600" text-anchor="middle" fill="#fff">${lib.substring 0 1 app.name}</text></svg>
-  '';
+  icons = import ./icons.nix;
+
+  # Drawn as a picture at build time: the services' SVGs use more of the format than the shell's icon loader (Qt) draws.
+  # 224 of 256 is the room Papirus gives its own icons.
+  fetched = id: { url, hash, ink ? null, plate ? null, round ? false }:
+    let
+      file = fetchurl { inherit url hash; name = "rime-web-${id}-${baseNameOf url}"; };
+      square = colour: "\\( -size 224x224 xc:none -fill '${colour}' -draw 'roundrectangle 0,0 223,223 50,50' \\)";
+    in
+    ''
+      ${if lib.hasSuffix ".svg" url then "resvg -w 512 ${file} icon.png" else "cp ${file} icon.png"}
+      magick icon.png ${lib.optionalString (ink != null) "-fill '${ink}' -colorize 100"} \
+        -background none -gravity center -resize ${if plate != null then "168x168" else "224x224"} -extent 224x224 \
+        ${lib.optionalString round "${square "white"} -compose DstIn -composite -compose Over"} \
+        ${lib.optionalString (plate != null) "${square plate} +swap -compose Over -composite"} \
+        -extent 256x256 -strip PNG32:$out/share/icons/hicolor/256x256/apps/rime-web-${id}.png
+    '';
 
   install = id: app:
     let
@@ -76,17 +90,21 @@ let
         keywords = lib.splitString " " app.keywords;
         startupWMClass = appId app.url;
       };
-      icon =
-        if app ? icon then "${papirus-icon-theme}/share/icons/Papirus/64x64/apps/${app.icon}.svg" else letter app;
     in
     ''
       install -Dm644 ${item}/share/applications/rime-web-${id}.desktop -t $out/share/applications
-      # -L: Papirus names most brands through symlinks.
-      cp -L ${icon} $out/share/icons/hicolor/scalable/apps/rime-web-${id}.svg
+      ${if app ? icon then ''
+        # -L: Papirus names most brands through symlinks.
+        cp -L ${papirus-icon-theme}/share/icons/Papirus/64x64/apps/${app.icon}.svg $out/share/icons/hicolor/scalable/apps/rime-web-${id}.svg
+      '' else fetched id icons.${id}}
     '';
 in
-runCommand "rime-web-apps" { meta.mainProgram = "rime-web-app"; } ''
+runCommand "rime-web-apps"
+{
+  nativeBuildInputs = [ resvg imagemagick ];
+  meta.mainProgram = "rime-web-app";
+} ''
   install -Dm755 ${launcher} $out/bin/rime-web-app
-  mkdir -p $out/share/icons/hicolor/scalable/apps
+  mkdir -p $out/share/icons/hicolor/{scalable,256x256}/apps
   ${lib.concatStrings (lib.mapAttrsToList install apps)}
 ''

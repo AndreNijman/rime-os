@@ -26,7 +26,7 @@ reset, and stays paired with its Android phone.** Several iPhone bridges work th
 | Alarms and timers | One list on both. Each rings by itself, and stopping one stops both ([Rime Clock](clock.md)) |
 | Battery | Each shows the other's |
 | Health | Steps, heart rate, calories, distance, floors, and when the wearer slept and woke. Off until switched on in the app |
-| Watch face | Rime Line, Rime Stack or Rime Hands, chosen on either. Needs Wear OS 6 |
+| Watch face | Rime Tall, Rime Line, Rime Stack or Rime Hands, chosen on either. Needs Wear OS 6 |
 | The watch's settings | Always-on display, wake by wrist or tap, brightness, screen timeout, volume. Only those the watch lets an app change |
 
 Notifications, calls and media can each be kept off the watch.
@@ -46,6 +46,32 @@ An app may make its face the active one once. After that, or if the wearer said 
 has to be chosen: hold a finger on the watch face and pick it. Replacing a Rime face that is active needs no choosing.
 Faces are signed with `~/.android/rime-faces.keystore`, made by the first build. From another machine, with another key,
 the watch takes the old face off first, so choose it again.
+
+**Rime Tall** is Rime's own drawn numerals across the whole screen, the day above and the day's steps below, one block
+for each 2,000. At 20% battery and under, the battery takes the place of the number of steps. Always-on keeps the time
+and the day, in the same place with a quarter of the stroke. There are no seconds and nothing moves, so the watch only
+redraws it when the minute, the steps or the battery change. A tap on the day opens the calendar. The colour of the
+blocks can be changed, and the steps switched off, by holding a finger on the face.
+
+| Rime Tall | Measured | Google's limit |
+| --- | --- | --- |
+| Light from the always-on screen, average of all 1,440 minutes | 3.9% | |
+| The brightest minute, 08:08 | 5.0% | 15% |
+| Memory, always-on | 0.8 MB | 10 MB |
+| Memory, awake | 0.03 MB | 100 MB |
+
+The light is worked out from the fonts, as the average brightness of the round screen with white as 100%; the memory is
+from Google's memory-footprint tool. What it takes from the battery has not been measured on a watch.
+
+`faces/tall/make-fonts.py` makes its fonts from the same drawings as the phone's clock.
+
+A face can also go on without the Rime app, on Wear OS 5 as well:
+
+    cd android && ./gradlew :watch:standaloneFaces
+    adb install watch/build/standalone/faces/tall.apk
+
+Then hold a finger on the watch face and pick Rime Tall. It is a package of its own (`com.rimeos.watch.face.tall`), so
+it stays when the app is removed. The one the app puts on is another package with the same name.
 
 ### Sleep stages, blood oxygen, exercise and weight
 
@@ -155,6 +181,8 @@ No figure here has been measured on hardware.
   losing and finding the watch, the slower interval, the wake flags.
 - The app compiles, lints, and its protocol, storage and alarm rules pass unit tests. Its Bluetooth, screens and notifications have
   never run.
-- The faces pass Google's checker. No watch has drawn them, and no source says whether Samsung's Wear OS 6 has Watch
+- The faces pass Google's checker. Rime Tall was drawn by Google's Wear OS 6 emulator: awake, always-on, with a low
+  battery, and with a made-up number of steps, installed by itself and not through Watch Face Push. The other faces
+  have been drawn by nothing. No watch has drawn any of them, and no source says whether Samsung's Wear OS 6 has Watch
   Face Push. Which settings a Galaxy watch obeys is not known either; the phone shows what the watch reads back.
 - Not checked at all: ARM, a real radio, suspend, calls through a real modem, ringing the phone's speaker.

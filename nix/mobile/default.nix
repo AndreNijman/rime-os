@@ -14,18 +14,25 @@
     ./apps.nix
     ./bluetooth
     ./calendar
+    ./camera
+    ./claude-code.nix
+    ./display
     ./clock
     ./graphics
     ./login.nix
     ./look.nix
     ./maps.nix
+    ./modem/module.nix
     ./power
     ./roblox
     ./session.nix
+    ./sound
     ./start
+    ./store
     ./watch
     ./web-apps
     ./whatsapp
+    ./wifi
   ];
 
   nixpkgs.hostPlatform = "aarch64-linux";
@@ -43,6 +50,13 @@
     watch.enable = true;
     earbuds.enable = true;
     android.enable = true;
+    claudeCode.enable = true;
+    camera.enable = true;
+    # Installed, but it waits for a person until it has been proven on the phone.
+    modem = {
+      enable = true;
+      startAtBoot = false;
+    };
     roblox.enable = true;
     webApps.enable = true;
     whatsapp.enable = true;

@@ -1771,6 +1771,12 @@ fn nixos_check_needs_no_root(cmd: &Cmd) -> bool {
     matches!(cmd, Cmd::Update(a) if a.check && !a.firmware_only && a.pin.is_none() && !a.unpin)
 }
 
+/// `rime install app.apk` on NixOS: it opens the file in the phone's Rime Apps, on the screen of whoever ran it, and
+/// refuses root itself (nixos::pkg::android_file). A PC gets the reason why not, also without a password.
+fn nixos_app_file_needs_no_root(cmd: &Cmd) -> bool {
+    matches!(cmd, Cmd::Install { packages, .. } if packages.iter().any(|n| nixos::pkg::is_android_file(n)))
+}
+
 /// Which verbs the NixOS move holds still once `rime migrate start` has run.
 ///
 /// Every verb here drives bootc or ostree on the old side. A function, like
@@ -1814,7 +1820,10 @@ async fn main() {
     // subprocess — so an unprivileged `rime update` costs nothing and answers
     // instantly with the command to run instead.
     if let Some(verb) = privileged_verb(&cli.command)
-        .filter(|_| !(nixos::is_nixos() && nixos_check_needs_no_root(&cli.command)))
+        .filter(|_| {
+            !(nixos::is_nixos()
+                && (nixos_check_needs_no_root(&cli.command) || nixos_app_file_needs_no_root(&cli.command)))
+        })
     {
         if let Err(code) = ops::require_root(verb) {
             std::process::exit(code);
@@ -4139,6 +4148,18 @@ mod tests {
         assert!(!only(&["rime", "update", "--pin", "2026.12.15.10"]));
         // The verb itself is still root-only; bootc's `--check` is `bootc upgrade --check`.
         assert_eq!(privilege(&["rime", "update", "--check"]), Some("update"));
+    }
+
+    #[test]
+    fn an_android_app_file_needs_no_root_on_nixos() {
+        let only = |argv: &[&str]| nixos_app_file_needs_no_root(&Cli::try_parse_from(argv).expect("parses").command);
+        assert!(only(&["rime", "install", "./Notes.apk"]));
+        assert!(only(&["rime", "install", "/tmp/Notes.APKS"]));
+        // Every other install writes something the system owns.
+        assert!(!only(&["rime", "install", "htop"]));
+        assert!(!only(&["rime", "install", "./x.rpm"]));
+        assert!(!only(&["rime", "remove", "Notes.apk"]));
+        assert_eq!(privilege(&["rime", "install", "./Notes.apk"]), Some("install"));
     }
 
     #[test]

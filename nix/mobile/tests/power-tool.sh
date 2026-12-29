@@ -83,4 +83,79 @@ ok "no alarm, no sleep" refuses rime-power measure s2idle 1
 ok "the kernel was never asked" test ! -e "$root/asleep.log"
 ok "no figure was written" test ! -e "$root/var/lib/rime-power/log.tsv"
 
+# The guard around automatic sleep. It asks the service manager for things, which only have to be the right ones.
+guard=$PWD/guard
+mkdir -p "$guard"
+cat > "$guard/systemctl" <<'STUB'
+#!/bin/sh
+echo "$*" >> "$RIME_POWER_ROOT/asked"
+STUB
+chmod +x "$guard/systemctl"
+kept=$root/var/lib/rime/sleep
+now=$root/run/rime-sleep
+sleep_guard() { PATH=$guard:$PATH bash "$GUARD" "$@"; }
+one_sleep() {
+  sleep_guard before
+  test -e "$kept/asleep"
+  if [ "$1" = slept ]; then echo $(($(cat "$root/sys/power/suspend_stats/success") + 1)) > "$root/sys/power/suspend_stats/success"; fi
+  sleep_guard after 2> /dev/null
+}
+
+fresh
+one_sleep slept
+ok "a sleep leaves no mark" test ! -e "$kept/asleep"
+sleep_guard boot
+ok "and the next start leaves sleep on" test ! -e "$kept/off"
+for _ in 1 2 3 4; do one_sleep failed; done
+one_sleep slept
+for _ in 1 2 3 4; do one_sleep failed; done
+ok "four failures in a row are let pass" test ! -e "$now/off"
+one_sleep failed
+ok "the fifth switches sleep off" grep -q "^5 sleeps in a row failed" "$now/off"
+ok "at once" grep -q "start rime-sleep-off.service" "$root/asked"
+ok "but only until a restart" test ! -e "$kept/off"
+
+fresh
+sleep_guard before
+sleep_guard boot 2> /dev/null
+ok "a phone that died asleep stays awake from then on" grep -q "at 80%" "$kept/off"
+ok "and the mark is gone" test ! -e "$kept/asleep"
+
+fresh
+echo 3 > "$battery/capacity"
+sleep_guard before
+sleep_guard boot
+ok "an empty battery isn't a bad sleep" test ! -e "$kept/off"
+
+ok "no charger" refuses sleep_guard charging
+echo 1 > "$root/sys/class/power_supply/usb/online"
+ok "a charger" sleep_guard charging
+one_sleep slept
+ok "found after a sleep, it holds the phone awake" grep -q "start rime-awake-on-charger.service" "$root/asked"
+echo 0 > "$root/sys/class/power_supply/usb/online"
+rm "$root/asked"
+one_sleep slept
+ok "and once gone it doesn't" grep -q "stop rime-awake-on-charger.service" "$root/asked"
+rm "$root/asked"
+
+# Sound: a stand-in for the sound server that plays, stops, and goes away.
+cat > "$guard/pactl" <<'STUB'
+#!/bin/sh
+case $1 in
+  list) if [ "$3" = sinks ]; then cat "$RIME_POWER_ROOT/sinks"; fi ;;
+  subscribe)
+    sleep 1; printf '1\tspeaker\tPipeWire\ts16le 2ch 48000Hz\tRUNNING\n' > "$RIME_POWER_ROOT/sinks"
+    echo "Event 'change' on sink #1"
+    sleep 1; printf '1\tspeaker\tPipeWire\ts16le 2ch 48000Hz\tIDLE\n' > "$RIME_POWER_ROOT/sinks"
+    echo "Event 'change' on sink #1"
+    sleep 1 ;;
+esac
+STUB
+chmod +x "$guard/pactl"
+printf '1\tspeaker\tPipeWire\ts16le 2ch 48000Hz\tSUSPENDED\n' > "$root/sinks"
+ok "it ends with the sound server" refuses sleep_guard sound
+ok "sleep was held off only while it played" test "$(cat "$root/asked")" = "--user --no-block stop rime-sound-playing.service
+--user --no-block start rime-sound-playing.service
+--user --no-block stop rime-sound-playing.service"
+
 exit $failed

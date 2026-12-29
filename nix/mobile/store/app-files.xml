@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- An Android app in several parts, as APKMirror, APKPure and bundletool hand it out. They are plain zips, hence the weight. -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-rime-android-bundle">
+    <comment>Android app</comment>
+    <sub-class-of type="application/zip"/>
+    <glob pattern="*.apks" weight="60"/>
+    <glob pattern="*.apkm" weight="60"/>
+    <glob pattern="*.xapk" weight="60"/>
+  </mime-type>
+</mime-info>
