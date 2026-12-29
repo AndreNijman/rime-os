@@ -657,11 +657,16 @@ impl RealWriter {
     ///
     /// The MMIO zone is set exactly. The MSR zone is only ever RAISED to the
     /// requested values (the lower of the two zones binds, so a lower MSR
-    /// limit would silently cap the request). What each attribute held is
-    /// recorded first, and read only once thermald has exited, because
-    /// thermald puts back the PL1 it found when it started: on katana the MSR
-    /// zone goes from thermald's 50 W to the firmware's 200 W at that moment.
-    /// That 200 W is never this function's doing, and does not bind.
+    /// limit would silently cap the request), unless it is the only zone there
+    /// is: then it is the one that binds and is set exactly too. The MMIO zone
+    /// belongs to another driver and can register later; rimed calls this again
+    /// when it does (rimed/src/powercap.rs), and the MSR zone goes back up.
+    ///
+    /// What each attribute held is recorded first, and read only once thermald
+    /// has exited, because thermald puts back the PL1 it found when it started:
+    /// on katana the MSR zone goes from thermald's 50 W to the firmware's 200 W
+    /// at that moment. That 200 W is never this function's doing, and does not
+    /// bind.
     fn apply_cpu_power_limit(&self, pl1_w: u32, pl2_w: u32) -> Outcome {
         let zones = self.rapl_package_zones();
         if zones.is_empty() {
@@ -680,9 +685,10 @@ impl RealWriter {
         }
 
         let has_mmio = zones.iter().any(|(_, mmio)| *mmio);
-        // (attribute, what it holds, what it should hold, whether it binds)
+        // (attribute, what it holds, what it should hold, whether its zone binds)
         let mut wanted = Vec::new();
         for (dir, mmio) in zones {
+            let binds = mmio || !has_mmio;
             for (attr, watts) in [("constraint_0_power_limit_uw", pl1_w), ("constraint_1_power_limit_uw", pl2_w)] {
                 let path = dir.join(attr);
                 let want = u64::from(watts) * 1_000_000;
@@ -692,11 +698,11 @@ impl RealWriter {
                     .iter()
                     .find(|(p, _)| *p == path)
                     .and_then(|(_, v)| v.parse().ok());
-                let target = if mmio { want } else { want.max(before.unwrap_or(current)) };
+                let target = if binds { want } else { want.max(before.unwrap_or(current)) };
                 if before.is_none() && target != current {
                     held.before.push((path.clone(), current.to_string()));
                 }
-                wanted.push((path, current, target, mmio || !has_mmio));
+                wanted.push((path, current, target, binds));
             }
         }
         if let Err(e) = self.record_limits(held) {

@@ -146,6 +146,25 @@ fn a_zone_that_is_not_the_package_is_left_alone() {
 
 // ── thermald ─────────────────────────────────────────────────────────────────
 
+#[test]
+fn an_msr_zone_on_its_own_is_the_one_that_binds() {
+    let f = Fixture::new("msr-only");
+    let msr = f.zone("intel-rapl:0", 200, 200);
+    let w = RealWriter::with_root(false, &f.0);
+    assert_eq!(w.apply(&HOLD).unwrap(), Outcome::Landed);
+    assert_eq!((read_w(&msr, "constraint_0_power_limit_uw"), read_w(&msr, "constraint_1_power_limit_uw")), (45, 65));
+
+    // The MMIO zone registers later. It binds from then on, and the MSR zone
+    // goes back to what it was so that it caps nothing.
+    let mmio = f.zone("intel-rapl-mmio:0", 80, 121);
+    assert_eq!(w.apply(&HOLD).unwrap(), Outcome::Landed);
+    assert_eq!((read_w(&mmio, "constraint_0_power_limit_uw"), read_w(&mmio, "constraint_1_power_limit_uw")), (45, 65));
+    assert_eq!((read_w(&msr, "constraint_0_power_limit_uw"), read_w(&msr, "constraint_1_power_limit_uw")), (200, 200));
+
+    w.apply(&Action::CpuPowerFirmware).unwrap();
+    assert_eq!((read_w(&mmio, "constraint_0_power_limit_uw"), read_w(&mmio, "constraint_1_power_limit_uw")), (80, 121));
+}
+
 /// A machine with thermald on it, played by tests/fixtures/systemctl: files
 /// under `ctl/` are its state, and `log` has every call.
 struct Machine {

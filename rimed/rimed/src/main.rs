@@ -17,6 +17,7 @@ mod game;
 mod hold;
 mod metrics;
 mod polkit;
+mod powercap;
 mod ppd;
 mod session;
 mod state;
@@ -118,6 +119,10 @@ async fn main() -> Result<()> {
         eprintln!("rimed: fan control: no controllable fan found (reporting unsupported)");
     }
 
+    // Before the first tier: a power limit zone that registers from here on is heard, whichever side of the tier it
+    // falls. Only a profile that sets power limits has anything to do with one.
+    let zones = ctx.profile().sets_cpu_power_limits().then(powercap::Watch::open);
+
     // Bring hardware to the initial state (charge thresholds + tier + fan).
     ctx.apply_charge_defaults().await.ok();
     // The user's tier for this power source wins over the profile's default
@@ -125,6 +130,9 @@ async fn main() -> Result<()> {
     let initial_tier = ctx.auto_target().await;
     ctx.apply_tier(initial_tier).await.ok();
     ctx.fan.apply_default().await;
+    if let Some(zones) = zones {
+        tokio::spawn(zones.run(ctx.clone()));
+    }
 
     // The mode the user chose, put back. Every start, not only boot: a daemon
     // restart (an update, `Restart=on-failure`) is "anything happens" too.
