@@ -32,9 +32,10 @@ on:
 permissions:
   contents: read
 
+# As nix.yml: a run on main is never replaced by the next merge, so it can finish and save what later runs reuse.
 concurrency:
   group: nix-mobile-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
 
 jobs:
   plan:
