@@ -14,7 +14,7 @@
 #
 # This is nixpkgs' vesktop `withSystemVencord` pattern (use_system_vencord.patch), done with substituteInPlace so a
 # changed upstream line fails the build (--replace-fail) instead of shipping the download again.
-# Checked by checks.equibop: offline, no seeded asar, arRPC answers and nothing is written to sessionData.
+# Checked by checks.equibop: offline, no seeded asar, it goes straight to Discord's page and writes nothing to sessionData.
 { equibop, equicord }:
 
 equibop.overrideAttrs (old: {

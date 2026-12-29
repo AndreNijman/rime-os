@@ -1,41 +1,23 @@
 # Equibop on Rime on NixOS (docs/nixos/p2-gates.md P4): `rime install equibop` puts the catalogue's build (Rime's,
 # nix/pkgs/rime-equibop.nix: nixpkgs' Equibop with nixpkgs' Equicord) into the rime-apps profile from a release
-# record, and its Rich Presence server (arRPC) listens and answers, started the way Gaming Mode starts it: Rime's own
-# rime-gaming-discord, hidden and muted, owned by a process whose exit stops it.
+# record, and it starts the way Gaming Mode starts it: Rime's own rime-gaming-discord, hidden and muted, owned by a
+# process whose exit stops it.
 #
-# No Discord account and no network: Equibop's window cannot load discord.com, which is not what is tested. Nothing is
-# seeded either: stock nixpkgs Equibop, offline and with no sessionData/equicord.asar, never starts arRPC (it waits on
-# github.com/Equicord/Equicord/releases/latest/download/equibop.asar, "Gonna retry with backoff"), and that download is
-# an app updating itself outside `rime update`. Rime's build must start offline, answer, and write no Equicord copy.
-# What is tested is that the Electron main process starts, that arRPC binds $XDG_RUNTIME_DIR/discord-ipc-0, and that
-# it answers a game's IPC handshake (the Discord RPC frame protocol: op 0 HANDSHAKE in, op 1 READY out).
+# No Discord account and no network, so Rich Presence itself is not tested: in Equibop 3.3.8 the socket games talk to
+# ($XDG_RUNTIME_DIR/discord-ipc-0) opens only once the signed-in Discord page is ready (src/main/rpc/index.ts,
+# RPC_READY). Nothing is seeded either: stock nixpkgs Equibop, offline and with no sessionData/equicord.asar, never gets
+# as far as loading Discord (it waits on github.com/Equicord/Equicord/releases/latest/download/equibop.asar, "Gonna
+# retry with backoff"), and that download is an app updating itself outside `rime update`. Rime's build must start
+# offline, go straight to Discord's page, and write no Equicord copy.
 #
 # Mutant (passthru.mutants.stock-equibop, built by hand): the catalogue's equibop pointed back at nixpkgs' stock
-# build. arRPC never binds, so "arRPC listens" fails.
+# build. It never tries Discord's page, so "goes straight to Discord's page" fails.
 { pkgs, self }:
 
 let
   # A path literal, not "${self}/...": only this file is hashed, so an unrelated change elsewhere in the repository
   # does not re-run the VM test.
   discord = ../../files/system/libexec/rime-gaming-discord;
-
-  # A game's side of Discord RPC: HANDSHAKE, then the READY dispatch arRPC sends back.
-  handshake = pkgs.writeText "rpc-handshake.py" ''
-    import json, os, socket, struct, sys
-    path = os.path.join(os.environ["XDG_RUNTIME_DIR"], "discord-ipc-0")
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(20)
-    s.connect(path)
-    body = json.dumps({"v": 1, "client_id": "1234567890"}).encode()
-    s.sendall(struct.pack("<II", 0, len(body)) + body)
-    op, n = struct.unpack("<II", s.recv(8))
-    data = b""
-    while len(data) < n:
-        data += s.recv(n - len(data))
-    msg = json.loads(data)
-    print(json.dumps({"op": op, "msg": msg}))
-    sys.exit(0 if op == 1 and msg.get("evt") == "READY" else 1)
-  '';
 
   test = pkgs.testers.runNixOSTest {
   name = "rime-equibop";
@@ -96,14 +78,14 @@ let
         assert st["installed"] and st["kind"] == "native" and st["rich_presence"] and st["ready"], st
         assert "equibop" in st["source"], st
 
-    with subtest("Gaming Mode's helper starts it hidden; arRPC listens and answers a game's handshake"):
+    with subtest("Gaming Mode's helper starts it hidden; it goes straight to Discord's page"):
         # The owner stands in for the Gaming Mode session: when it exits, Equibop must stop.
         alice("systemd-run --user --unit=owner ${pkgs.coreutils}/bin/sleep 600")
         owner = alice("systemctl --user show -p MainPID --value owner").strip()
         # --setenv=PATH: the login PATH, with the rime-apps profile, as the Gaming Mode session hands it down.
         alice(f"systemd-run --user --unit=discord --setenv=PATH ${pkgs.xvfb-run}/bin/xvfb-run -a ${pkgs.python3}/bin/python3 ${discord} run --owner {owner}")
         try:
-            machine.wait_until_succeeds(f"test -S {RUN}/discord-ipc-0", timeout=180)
+            machine.wait_until_succeeds("grep -qF 'Failed to load URL: https://discord.com/' /home/alice/.cache/rime/gaming-discord.log", timeout=180)
         except Exception:
             # What Equibop did instead: its output, its processes and its config.
             print(alice("journalctl --user -u discord --no-pager | tail -n 80"))
@@ -113,22 +95,16 @@ let
         procs = alice("ps -u alice -o pid=,args=")
         print(procs)
         assert "--ozone-platform=x11" in procs and "--disable-gpu" in procs, procs
-        out = alice("python3 ${handshake}")
-        print(out)
-        ready = json.loads(out.strip().splitlines()[-1])
-        assert ready["op"] == 1 and ready["msg"]["evt"] == "READY", ready
         # Nothing was downloaded or tried: no Equicord copy in sessionData, no fetch in Equibop's output.
         alice("test ! -e ~/.config/equibop/sessionData/equicord.asar")
         logs = alice("journalctl --user -u discord --no-pager; cat ~/.cache/rime/gaming-discord.log 2>/dev/null || true")
         for bad in ("Equicord/Equicord/releases", "releases/latest/download"):
             assert bad not in logs, f"{bad!r} in Equibop's output:\n{logs}"
 
-    with subtest("the owner exits: Equibop stops and nothing answers on the socket"):
+    with subtest("the owner exits: Equibop stops"):
         alice("systemctl --user stop owner")
         # [1]: the pattern must not match the command line that carries it.
         machine.wait_until_fails("pgrep -u alice -f 'ozone-platform=x1[1]'", timeout=60)
-        # Nothing answers a game any more (a killed Node server may leave the socket file behind).
-        alice("python3 ${handshake}", fail=True)
         print(alice("journalctl --user -u discord --no-pager | tail -n 20"))
         print(alice("tail -n 20 ~/.cache/rime/gaming-discord.log || true"))
   '';
