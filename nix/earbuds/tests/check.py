@@ -214,7 +214,7 @@ ok("connect")
 
 step("the earbuds can be turned off")
 ok("power-off")
-assert buds.off
+until("the earbuds to turn off", lambda: buds.off)
 until("the disconnect to show", lambda: not status()["device"]["connected"])
 assert status()["battery"]["left"] is None
 
