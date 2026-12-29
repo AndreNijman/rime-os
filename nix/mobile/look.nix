@@ -19,6 +19,13 @@ let
   gtk4 = ./gtk4.css;
 
   font = "Figtree 12";
+  # One file for each weight. The variable files draw a letter as pieces that overlap, and Qt leaves a small hole where
+  # they meet (h, n, £). With both kinds installed Qt takes either.
+  figtree = pkgs.runCommand "figtree-static-${pkgs.figtree.version}" { } ''
+    mkdir -p $out/share/fonts/truetype
+    cp ${pkgs.figtree}/share/fonts/truetype/*.ttf $out/share/fonts/truetype/
+    rm $out/share/fonts/truetype/*\[wght\].ttf
+  '';
   icons = "Rime"; # nix/pkgs/mobile-icons
   # No window buttons: the switcher closes apps, and the close button sits where a thumb reaches for the menu.
   buttons = "appmenu:";
@@ -87,7 +94,7 @@ let
 in
 {
   fonts = {
-    packages = [ pkgs.figtree pkgs.noto-fonts pkgs.noto-fonts-color-emoji pkgs.jetbrains-mono ];
+    packages = [ figtree pkgs.noto-fonts pkgs.noto-fonts-color-emoji pkgs.jetbrains-mono ];
     # Without these NixOS answers "sans-serif", which is what the shell asks for, with DejaVu Sans.
     fontconfig.defaultFonts = {
       sansSerif = [ "Noto Sans" ];
