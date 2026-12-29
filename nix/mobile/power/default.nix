@@ -14,6 +14,8 @@ let
   ];
 in
 {
+  imports = [ ./charging.nix ];
+
   options.rime.phone.sleep = {
     enable = lib.mkEnableOption ''
       sleep by itself while the screen is off. The shell tells logind that the session is idle; logind sleeps
