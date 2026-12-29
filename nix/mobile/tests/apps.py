@@ -150,9 +150,10 @@ class Phone:
         # An app the bus starts writes to the bus's log, so both share one.
         self.env["WAYLAND_DEBUG"] = "client"
         bus = f"unix:path={run}/bus"
-        self.start([tool("dbus-daemon"), "--config-file=/etc/dbus-1/session.conf", "--nofork", f"--address={bus}"], self.log)
+        self.start([tool("dbus-daemon"), "--config-file=/etc/dbus-1/session.conf", "--nofork", f"--address={bus}", "--print-address"], self.log)
         self.env["DBUS_SESSION_BUS_ADDRESS"] = bus
-        self.until((run / "bus").exists, 10)
+        # It names its address once it listens. The socket's file is there a moment before that.
+        self.until(lambda: f"{bus},guid=" in self.log.read_text(errors="replace"), 10)
         # A login unlocks the keyring; Mail will not start without one.
         subprocess.run(["/run/wrappers/bin/gnome-keyring-daemon", "--unlock"], env=self.env, input=b"rime", capture_output=True, timeout=30)
 
@@ -326,15 +327,17 @@ def settings(files):
         address = f"unix:path={phone.dir}/bus{n}"
         env = phone.env | {"DBUS_SESSION_BUS_ADDRESS": address}
         env.pop("WAYLAND_DEBUG")
-        bus = subprocess.Popen([tool("dbus-daemon"), "--config-file=/etc/dbus-1/session.conf", "--nofork", f"--address={address}"],
-                               env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        bus = subprocess.Popen([tool("dbus-daemon"), "--config-file=/etc/dbus-1/session.conf", "--nofork", f"--address={address}",
+                                "--print-address"], env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
         try:
-            phone.until((phone.dir / f"bus{n}").exists, 10)
+            # As above: the socket's file is there too early.
+            bus.stdout.readline()
             answer = subprocess.run([tool(ask[0]), *ask[1:]], env=env, capture_output=True, text=True)
             return "" if "Figtree" in answer.stdout else answer.stderr.strip() or answer.stdout
         finally:
             os.killpg(bus.pid, signal.SIGKILL)
             bus.wait()
+            bus.stdout.close()
 
     try:
         with concurrent.futures.ThreadPoolExecutor(2 * (os.cpu_count() or 2)) as pool:
