@@ -51,6 +51,19 @@ without the modem in its device tree, each one is skipped and the phone sleeps a
 
 None of them restarts with a system update, because the modem starts once per start of the phone.
 
+### A line on the eSIM chip
+
+The phone has a tray and an eSIM chip, and sitd uses one of them. `omamobile-sit-config set sim_slot esim` picks the chip,
+`tray` (the default) the card. It holds from the next start of the phone. With `esim` sitd never falls back to the card.
+
+`omamobile-esim` loads and switches the lines on the chip, over the phone's internet connection. Stop `omamobile-sitd` first.
+A real code often works only once, so first run `rime-esim-practice`: it loads a free test line, lets the modem read it with
+the radio off, and deletes it. It changes no other line. `rime-modem-look --esim` shows whether the modem can read the line that
+is switched on. Neither has run on a phone yet.
+
+`lpac.nix` has the program behind it. The release in nixpkgs doesn't work with `omamobile-esim`, and doesn't check the server it
+loads a line from.
+
 `omamobile-sit-config set apn NAME` picks the network's access point by hand. A reseller needs that where the database has
 only the network that it uses: a SIM shows whose network it is on, not who sold it.
 

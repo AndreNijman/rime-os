@@ -2,7 +2,7 @@
 # mobile data route, and mmd, which offers all of it as ModemManager's D-Bus API to ordinary phone apps.
 #
 # Settings are in /var/lib/rime/modem/radio.conf, which `omamobile-sit-config` writes. Without the file the defaults
-# hold. rime_numbers.py and numbers.patch add the way numbers are typed at home.
+# hold. rime_numbers.py and numbers.patch add the way numbers are typed at home, rime_slot.py and slot.patch the eSIM.
 { lib, stdenvNoCC, makeWrapper, writeShellApplication, python3, source
 , alsa-utils, coreutils, iproute2, iputils, jq, lpac, mobile-broadband-provider-info, systemd, util-linux }:
 
@@ -10,10 +10,12 @@ let
   python = python3.withPackages (p: [ p.pygobject3 ]);
   look = writeShellApplication {
     name = "rime-modem-look";
-    runtimeInputs = [ coreutils jq systemd ];
+    runtimeInputs = [ coreutils jq python systemd ];
     # omamobile-* are beside it.
     text = ''
-      PATH=$(dirname "$(realpath "$0")"):$PATH
+      here=$(dirname "$(realpath "$0")")
+      PATH=$here:$PATH
+      slot=$here/../lib/omamobile-sit/rime_slot.py
     '' + builtins.readFile ./rime-modem-look.sh;
   };
 in
@@ -21,7 +23,7 @@ stdenvNoCC.mkDerivation {
   pname = "rime-modem-radio";
   version = "0.4";
   src = source;
-  patches = [ ./numbers.patch ];
+  patches = [ ./numbers.patch ./slot.patch ];
 
   nativeBuildInputs = [ makeWrapper ];
   strictDeps = true;
@@ -30,6 +32,7 @@ stdenvNoCC.mkDerivation {
     sit=packages/omamobile-modem-sit
     mmd=packages/omamobile-mmd
     cp ${./rime_numbers.py} $sit/lib/rime_numbers.py
+    cp ${./rime_slot.py} $sit/lib/rime_slot.py
     cat ${./apn-overrides.conf} >> $sit/share/apn-overrides.conf
 
     # Each of these has to change something, so an update of the source can't lose one quietly.
@@ -65,6 +68,8 @@ stdenvNoCC.mkDerivation {
   '';
 
   postFixup = ''
+    { echo '#!/usr/bin/env python3'; cat ${./rime_esim_practice.py}; } > $out/bin/rime-esim-practice
+    chmod 755 $out/bin/rime-esim-practice
     for f in $out/bin/* $out/lib/omamobile-sit/omamobile-sit-config; do
       sed -i '1s|^#!.*|#!${python}/bin/python3|' $f
     done

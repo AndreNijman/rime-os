@@ -11,7 +11,8 @@ rec {
   };
   # The same scripts for a phone test, to be copied into libDir. They take their tools from PATH.
   standalone = libDir: pkgs.callPackage ./package.nix { inherit source shim libDir; tools = null; };
-  radio = pkgs.callPackage ./radio.nix { inherit source; };
+  lpac = pkgs.callPackage ./lpac.nix { };
+  radio = pkgs.callPackage ./radio.nix { inherit source lpac; };
   check = pkgs.callPackage ./tests.nix { inherit rime-modem; };
-  radioChecks = pkgs.callPackage ./tests-radio.nix { inherit radio; };
+  radioChecks = pkgs.callPackage ./tests-radio.nix { inherit radio lpac; };
 }

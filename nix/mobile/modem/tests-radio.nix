@@ -19,6 +19,9 @@ in
 {
   radio = run "radio" ''
     python3 ${./tests/test_numbers.py} packages/omamobile-modem-sit
+    python3 -W ignore::ResourceWarning ${./tests/test_lpac.py} ${lib.getExe lpac}
+    SHELL_PATH=$SHELL python3 -W ignore ${./tests/test_practice.py} ${./rime_esim_practice.py}
+    python3 -W ignore::ResourceWarning ${./tests/test_slot.py} packages/omamobile-modem-sit
     cd packages/omamobile-modem-sit/test
     substituteInPlace test_esim.py --replace-fail "'/usr/bin/setpriv'" "'${util-linux}/bin/setpriv'" \
       --replace-fail "'/usr/bin/lpac'" "'${lib.getExe lpac}'"
