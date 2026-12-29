@@ -2,7 +2,8 @@
 #
 # They are trademarks of the services, so the build fetches them and this repository holds none. The collections are
 # pinned by commit or version; the two on a service's own site and the App Store's Kindle can be moved by their owner,
-# and then the build stops until the new address is written here.
+# and then the build stops until the new address is written here. Kindle's is the picture as it was uploaded: the App
+# Store's smaller ones are made on demand, and their bytes differ from one of its servers to the next.
 #
 #   ink     a one-colour mark is drawn in this colour instead of its own.
 #   plate   the mark goes on a rounded square of this colour, as in the service's own app icon.
@@ -26,7 +27,7 @@ in
   google-passwords = { url = dashboard "google-password-manager"; hash = "sha256-CGgUUrvSIIfaV8w/aXk7tXcQGpQ00Hm3XxdbOy5nde4="; };
   google-sheets = { url = dashboard "google-sheets"; hash = "sha256-1bekrHhwG4cGkYK1eA1clm/8t3FRGWGP/CFa5Cm0aJg="; };
   hbo-max = { url = selfhst "hbo-max-light"; hash = "sha256-UscBFiCKjkMfTeFdxXjubFLX/rFuTZQvKtC9QGX/ipE="; };
-  kindle = { url = "https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/46/1f/48/461f4817-447d-d990-c522-85eae6fc69f7/AppIcon-0-0-1x_U007emarketing-0-7-0-sRGB-0-0-85-220.png/256x256bb.png"; hash = "sha256-otR2kHDPdDSTsVFGPh3VOv3Nf2dbVZlK2K1CNJs26TE="; round = true; };
+  kindle = { url = "https://a1.mzstatic.com/us/r1000/0/Purple211/v4/46/1f/48/461f4817-447d-d990-c522-85eae6fc69f7/AppIcon-0-0-1x_U007emarketing-0-7-0-sRGB-0-0-85-220.png"; hash = "sha256-YQaE3Obb5dmlor10sklTcnNCulVocYWxEmg52ICKla8="; round = true; };
   linkedin = { url = dashboard "linkedin"; hash = "sha256-Z/COcU6aigYojx163H6YQMRQwR+K9vsYR0Jfx/GGyhs="; };
   mygov = { url = "https://my.gov.au/content/dam/mygov/public/images/brand/icon-180x180.png"; hash = "sha256-MmuL3oNejsMWx5AqwzHvTReedjjjzUxDrXRX76S7nnA="; ink = "#ffffff"; };
   onshape = { url = dashboard "onshape-dark"; hash = "sha256-d5Albm5Ochs2e+i4aKxGTm+14/hxUjUGOoP8LyyfhFc="; };
