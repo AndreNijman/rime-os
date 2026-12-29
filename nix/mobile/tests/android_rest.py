@@ -18,6 +18,14 @@ APP, NATIVE = "waydroid.org.example.app", "org.gnome.Calculator"
 work = Path(tempfile.mkdtemp())
 held = work / "awake"
 rest.let_go.__wrapped__.__defaults__ = (str(held),)
+# The kernel announces the battery when "change" is written there, and the charger has a file of the same name.
+supplies = work / "power_supply"
+for name, kind in ("gauge", "Battery"), ("charger", "USB"):
+    (supplies / name).mkdir(parents=True)
+    (supplies / name / "type").write_text(kind + "\n")
+    (supplies / name / "uevent").write_text("")
+told = rest.tell_battery
+rest.tell_battery = lambda: told(str(supplies))
 events, front = work / "cgroup.events", work / "rime-mobile/front"
 front.parent.mkdir()
 events.touch()
@@ -149,9 +157,14 @@ stays(0, 0.4)
 becomes(1, 1)
 shell(NATIVE)
 windows.now(APP, NATIVE)
+assert not (supplies / "gauge/uevent").read_text(), "the battery was announced to an Android that sleeps"
 stays(1, 0.5)               # another app is none of Android's business
 shell(APP)
 becomes(0, 0.3)             # back to it
+windows.now(APP, NATIVE)    # stands for the kernel's word that Android runs again, which a plain file can't give
+time.sleep(0.1)
+assert (supplies / "gauge/uevent").read_text() == "change", "Android woke with the battery level from before its sleep"
+assert not (supplies / "charger/uevent").read_text(), "only the battery is announced"
 stays(0, 1.2)
 shell("")
 windows.now()               # closed: sooner than after going home
@@ -226,10 +239,12 @@ assert phone.held, "the phone could sleep while Android starts"
 becomes(1, 2)
 stays(1, 0.4)
 assert not phone.held, "Android sleeps and still keeps the phone awake"
+(supplies / "gauge/uevent").write_text("")
 push.network.send(b"!")
 becomes(0, 0.3)
 time.sleep(0.1)
 assert phone.held, "the phone could sleep before the message is there"
+assert (supplies / "gauge/uevent").read_text() == "change", "a message woke Android with an old battery level"
 stays(0, 0.4)
 becomes(1, 1)
 push.clock.send(b"!")           # still there

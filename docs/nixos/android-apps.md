@@ -66,6 +66,16 @@ The first app you open also starts Android, and its opening card stays up until 
 Android starts in the background for that. Otherwise Waydroid shows Android's whole screen as a window called "Waydroid",
 which the shell would take for the app.
 
+## Battery
+
+Android shows the phone's own level, temperature and charging state. Waydroid's battery service is Android's ordinary one,
+which reads `/sys/class/power_supply` and hears of each change from the kernel, except that it ends every reading by
+writing the same values over it: 85 %, charging. Each time Android starts, `battery.py` lays a copy without that last step
+over the image's own. It leaves an image alone that it does not recognise, and a machine without a battery keeps the 85 %.
+
+Nothing polls, and a change of level does not wake a paused Android. When Android wakes for another reason,
+`rime-android-rest` has the kernel announce the battery once more, because the gauge is silent while the phone sleeps.
+
 ## Installing apps
 
 Each installed app gets its own entry in the launcher and its own window. Android's own calculator, clock, phone and the
@@ -140,8 +150,8 @@ Measured on a Pixel 7a on 29 December 2026, with full-screen apps drawn by the G
 
 - With `hwcomposer.rime.so`, 40 app openings in a row came to the front, and Android's drawing programs ran on.
 
-There is no battery figure yet. Starting Android behind the app's own card, and bringing the app back after a lost screen,
-have not run on a phone.
+There is no battery figure yet. Starting Android behind the app's own card, bringing the app back after a lost screen, and
+the phone's own battery level in Android have not run on a phone.
 
 - Messages, calls, notifications, sound and the microphone through Android have not been tried on a phone.
 - `checks.aarch64-linux.mobile-android`: nothing starts it at boot, D-Bus can, the unit's own firewall commands open

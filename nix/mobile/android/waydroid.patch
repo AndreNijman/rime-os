@@ -160,7 +160,7 @@ diff -ru '--exclude=__pycache__' a/tools/helpers/images.py b/tools/helpers/image
  import tools.config
  from contextlib import suppress
  from tools import helpers
-+from tools.helpers import mali_g710
++from tools.helpers import battery, mali_g710
  from shutil import which
  
  # takes an open file object
@@ -216,11 +216,12 @@ diff -ru '--exclude=__pycache__' a/tools/helpers/images.py b/tools/helpers/image
      cfg = tools.config.load(args)
      helpers.mount.mount(args, images_dir + "/system.img",
                          tools.config.defaults["rootfs"], umount=True)
-@@ -179,6 +195,7 @@
+@@ -179,6 +195,8 @@
                             tools.config.defaults["rootfs"] + "/vendor")
      if cfg["waydroid"]["mount_overlays"] == "True":
          helpers.mount.mount_overlay(args, [tools.config.defaults["overlay"] + "/vendor",
 +                                           *([phone_vendor] if os.path.isdir(phone_vendor) else []),
++                                           *battery.layer(tools.config.defaults["rootfs"] + "/vendor", args.work + "/battery"),
                                             tools.config.defaults["rootfs"] + "/vendor"],
                                      tools.config.defaults["rootfs"] + "/vendor",
                                      upper_dir=tools.config.defaults["overlay_rw"] + "/vendor",

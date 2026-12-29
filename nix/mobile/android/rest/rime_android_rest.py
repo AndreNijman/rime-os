@@ -110,6 +110,18 @@ def wake(folder):
     waydroid("container", "unfreeze")
 
 
+def tell_battery(supplies="/sys/class/power_supply"):
+    """Has the kernel announce the battery anew. Android reads it at each announcement, and while it was paused and the phone
+    slept there was none: the gauge counts on in silence then."""
+    for kind in glob.glob(supplies + "/*/type"):
+        with contextlib.suppress(OSError):
+            with open(kind) as file:
+                if file.read().strip() != "Battery":
+                    continue
+            with open(os.path.dirname(kind) + "/uevent", "w") as file:
+                file.write("change")
+
+
 def of_android(name):
     return name.lower().startswith("waydroid")
 
@@ -244,9 +256,11 @@ class Rest:
         self.used, self.opened = used, opened
         if arrived and self.frozen and not used:
             wake(self.folder)
+            tell_battery()
             self.frozen = False
             self.due = time.monotonic() + arrived
         if woken:
+            tell_battery()
             self.due = time.monotonic() + AFTER_WAKE
         if not self.frozen:
             self.listen(False)

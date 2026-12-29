@@ -11,7 +11,7 @@ import dbus
 import tools.config
 from tools import helpers
 from tools.actions import app_manager
-from tools.helpers import gpu, images, mali_g710
+from tools.helpers import battery, gpu, images, mali_g710
 from tools.services import notification_manager, user_manager
 
 work = Path(tempfile.mkdtemp())
@@ -46,6 +46,39 @@ for parts in ([b"\0Mali-G610\0"], [table(0xA807, 64)],
     assert mali_g710.add(other) == 0 and other.read_bytes() == before, parts
 print("the Android image's Mesa knows the Mali-G710, and an unknown image is untouched")
 
+# Android's battery service without its last step, which makes a level up. Only the function's first two instructions change.
+charge = struct.pack("<2I", 0x529FBC09, 0x72A00389)
+made_up = (struct.pack("<2I", 0xA9BF7BFD, 0x910003FD) + b"\x11" * 36 + charge + b"\x22" * 44 +
+           struct.pack("<3I", 0x2A1F03E0, 0xA8C17BFD, 0xD65F03C0))
+values = struct.pack("<4i", 85, 3600, 350, 400000)
+another = struct.pack("<3I", 0xA9BF7BFD, 0x910003FD, 0xD65F03C0)     # the one before it, which is not to be touched
+program = values + another + made_up + another
+honest = battery.honest(program)
+at = len(values + another)
+assert honest == program[:at] + struct.pack("<2I", 0x52800020, 0xD65F03C0) + program[at + 8:]
+for other in (honest, values + made_up * 2, made_up, values + made_up.replace(charge, b"\x11" * 8), b"", b"\x7fELF"):
+    assert battery.honest(other) is None, "a program it does not know was changed"
+
+rootfs, copy = work / "vendor", work / "battery"
+service = rootfs / battery.SERVICE
+service.parent.mkdir(parents=True)
+supply = work / "power_supply/gauge"
+supply.mkdir(parents=True)
+with mock.patch.object(battery.has_battery, "__defaults__", (str(supply.parent),)):
+    (supply / "type").write_text("Battery\n")
+    assert battery.layer(rootfs, copy) == [], "an image without the service"
+    for _ in range(2):          # each start of Android writes it again
+        service.write_bytes(program)
+        assert battery.layer(rootfs, copy) == [copy]
+        assert (copy / battery.SERVICE).read_bytes() == honest and service.read_bytes() == program
+        assert (copy / battery.SERVICE).stat().st_mode & 0o777 == 0o755, "Android could not start it"
+    service.write_bytes(b"new")
+    assert battery.layer(rootfs, copy) == [], "an unknown image got the old copy"
+    service.write_bytes(program)
+    (supply / "type").write_text("USB\n")
+    assert battery.layer(rootfs, copy) == [], "a machine without a battery would show an empty one"
+print("Android reads the phone's own battery")
+
 with mock.patch.object(gpu, "getKernelDriver", return_value="panthor"):
     assert gpu.getVulkanDriver(args, "renderD128") == "panfrost"
 print("Vulkan is on for panthor")
@@ -70,11 +103,13 @@ print("the phone's Android settings apply")
 
 # The phone's files lie over the image's /vendor and under the owner's, and a phone without any starts all the same.
 for vendor, layers in ((sys.argv[2], 3), (str(work / "none"), 2)):
-    with mock.patch.object(helpers.mount, "mount"), mock.patch.object(helpers.mount, "bind"), \
+    with mock.patch.object(battery, "layer", lambda under, folder: ["honest"] if under.endswith("/rootfs/vendor") else []), \
+         mock.patch.object(helpers.mount, "mount"), mock.patch.object(helpers.mount, "bind"), \
          mock.patch.object(helpers.mount, "bind_file"), mock.patch.object(helpers.mount, "ismount", return_value=False), \
          mock.patch.object(images, "make_prop"), mock.patch.object(helpers.mount, "mount_overlay") as overlay:
         images.mount_rootfs(args, "images", session, vendor)
     lower = overlay.call_args.args[1]
+    assert lower.pop(-2) == "honest", lower
     assert len(lower) == layers and lower[0].endswith("/overlay/vendor") and lower[-1].endswith("/rootfs/vendor"), lower
     assert layers == 2 or lower[1] == vendor, lower
 print("the phone's files are laid over Android's")
