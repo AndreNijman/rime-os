@@ -74,13 +74,14 @@ def profile_dirs(target):
         dirnames[:] = [d for d in dirnames if d not in ("build", "examples", "incremental")]
 
 
-def units(prof):
-    """(package, directory) of every unit: cargo 1.100 keeps one as build/<package>/<hash>/{fingerprint,out,run}."""
+def units(prof, members):
+    """(package, directory) of every unit: cargo 1.100 keeps one as build/<package>/<hash>/{fingerprint,out,run}.
+    A member's program also gets a directory with no fingerprint."""
     build = os.path.join(prof, "build")
     for package in sorted(os.listdir(build)):
         for unit in sorted(os.listdir(os.path.join(build, package))):
             path = os.path.join(build, package, unit)
-            if not os.path.isdir(os.path.join(path, "fingerprint")):
+            if package not in members and not os.path.isdir(os.path.join(path, "fingerprint")):
                 sys.exit(f"rimed-deps: {path} has no fingerprint: cargo's target layout changed again")
             yield package, path
 
@@ -94,7 +95,7 @@ def prune(target, metadata):
         sys.exit(f"rimed-deps: no cargo profile directory under {target}")
     pruned = set()
     for prof in profiles:
-        for package, _ in list(units(prof)):
+        for package, _ in list(units(prof, names)):
             if package not in names:
                 kept += 1
                 continue
@@ -116,7 +117,7 @@ def prune(target, metadata):
         shutil.rmtree(os.path.join(prof, "incremental"), ignore_errors=True)
     if not kept:
         sys.exit("rimed-deps: no third-party unit was kept")
-    left = [path for prof in profiles for package, path in units(prof) if package in names]
+    left = [path for prof in profiles for package, path in units(prof, names) if package in names]
     if left:
         sys.exit(f"rimed-deps: member units survived the prune: {left}")
     print(f"rimed-deps: removed {removed} artifacts of {len(pruned)} members; {kept} third-party units kept in {len(profiles)} profiles")
@@ -127,7 +128,7 @@ def recompiled(target, metadata, marker):
     since = os.stat(marker).st_mtime_ns
     built, reused = [], 0
     for prof in profile_dirs(target):
-        for package, path in units(prof):
+        for package, path in units(prof, names):
             if package in names:
                 continue
             fp = os.path.join(path, "fingerprint")

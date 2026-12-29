@@ -564,6 +564,7 @@ in
           for u in a/0123456789abcdef a/fedcba9876543210 b-core/0123456789abcdef serde/0123456789abcdef; do
             mkdir -p $prof/build/$u/fingerprint $prof/build/$u/out && touch $prof/build/$u/fingerprint/lib-x
           done
+          mkdir -p $prof/build/a/00000000000000aa/out  # a member's program: no fingerprint
           touch $prof/build/a/0123456789abcdef/out/liba-0123456789abcdef.rlib $prof/build/a/fedcba9876543210/out/wire-fedcba9876543210 \
             $prof/build/b-core/0123456789abcdef/out/b_core-0123456789abcdef.d \
             $prof/build/serde/0123456789abcdef/out/libserde-0123456789abcdef.rlib \
