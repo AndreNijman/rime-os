@@ -172,30 +172,33 @@ let
   }).system.build.toplevel.drvPath;
 in
 
-# Evaluation-level facts, checked before anything builds.
-assert !info.signed;
-assert unsignedSys.system.build.rimeKernelBootImage == image;
-assert signedSys.system.build.rimeKernelSigning.signed;
-assert signedSys.system.build.rimeKernelSigning.imageHash == info.imageHash;
-assert lib.hasInfix (builtins.unsafeDiscardStringContext "${signedImage}/${target}") (
-  builtins.unsafeDiscardStringContext signedSys.system.systemBuilderCommands
-);
-assert !requireUnsigned.success;
-assert requireSigned.success;
-# The default certificate is the committed Rime MOK; with no signature directory nothing is attached.
-assert (mkSystem { }).rime.kernel.signing.certificate == ../pkgs/kernel/signing/rime-mok.pem;
-assert !(mkSystem { }).system.build.rimeKernelSigning.signed;
-# The committed directory is picked up by itself: a committed release signature for this image signs it,
-# and its absence leaves it unsigned (true before the first hosted signing and after every kernel change).
-assert
-  (mkSystem { signatureDir = ../pkgs/kernel/signing/signatures; }).system.build.rimeKernelSigning.signed
-  == builtins.pathExists (../pkgs/kernel/signing/signatures + "/${info.imageHash}.sig");
-# The shipped system refuses an unsigned kernel, and its kernel is signed. 2026.11.07 shipped 7.2.11 unsigned:
-# the kernel moved, no signature was committed, and nothing required one.
-assert self.nixosConfigurations.rime.config.rime.kernel.signing.require;
-assert self.nixosConfigurations.rime.config.system.build.rimeKernelSigning.signed;
 {
-  kernel-sign = pkgs.runCommand "rime-kernel-sign" { nativeBuildInputs = tools; } ''
+  # Evaluation-level facts, checked before anything builds. On this check and not around the set: there they were
+  # evaluated (several whole systems, 98% of `attrNames checks`, 17 s and 1.7 GB on a hosted runner) for every other
+  # check too, because nix/tests/default.nix needs this file's attribute names to look any check up.
+  kernel-sign =
+    assert !info.signed;
+    assert unsignedSys.system.build.rimeKernelBootImage == image;
+    assert signedSys.system.build.rimeKernelSigning.signed;
+    assert signedSys.system.build.rimeKernelSigning.imageHash == info.imageHash;
+    assert lib.hasInfix (builtins.unsafeDiscardStringContext "${signedImage}/${target}") (
+      builtins.unsafeDiscardStringContext signedSys.system.systemBuilderCommands
+    );
+    assert !requireUnsigned.success;
+    assert requireSigned.success;
+    # The default certificate is the committed Rime MOK; with no signature directory nothing is attached.
+    assert (mkSystem { }).rime.kernel.signing.certificate == ../pkgs/kernel/signing/rime-mok.pem;
+    assert !(mkSystem { }).system.build.rimeKernelSigning.signed;
+    # The committed directory is picked up by itself: a committed release signature for this image signs it,
+    # and its absence leaves it unsigned (true before the first hosted signing and after every kernel change).
+    assert
+      (mkSystem { signatureDir = ../pkgs/kernel/signing/signatures; }).system.build.rimeKernelSigning.signed
+      == builtins.pathExists (../pkgs/kernel/signing/signatures + "/${info.imageHash}.sig");
+    # The shipped system refuses an unsigned kernel, and its kernel is signed. 2026.11.07 shipped 7.2.11 unsigned:
+    # the kernel moved, no signature was committed, and nothing required one.
+    assert self.nixosConfigurations.rime.config.rime.kernel.signing.require;
+    assert self.nixosConfigurations.rime.config.system.build.rimeKernelSigning.signed;
+    pkgs.runCommand "rime-kernel-sign" { nativeBuildInputs = tools; } ''
     set -euo pipefail
     img=${signedImage}/${target}
     echo "image ${image} (hash ${info.imageHash}, ${info.modDirVersion})"
