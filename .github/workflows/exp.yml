@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        v: [fixed-1, fixed-2]
+        v: [video-group-1, video-group-2]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:

@@ -91,6 +91,7 @@ pkgs.testers.runNixOSTest {
         if i % 40 == 0 or i < 120 or "drm" in p or "hvc0" in p:
             print(f"MON done#{i} at {t:.1f} kernel#{o} at {kt:.1f} {sub} {p}")
     print("MON subs", sorted(((sum(1 for r in rows if r[1][3] == x), x) for x in {r[1][3] for r in rows}), reverse=True)[:40])
+    print("MON groups", machine.execute("ls -l /dev/dri; for p in $(pgrep -x labwc); do grep Groups /proc/$p/status; done; getent group video render")[1])
     print(machine.execute("systemctl cat systemd-udev-trigger.service systemd-udevd.service; journalctl -b -u systemd-udevd -u systemd-udev-trigger --no-pager; systemd-analyze blame | head -40; ps -eo pid,etimes,time,args --sort=-time | head -30")[1])
 '';
 }

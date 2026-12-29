@@ -108,6 +108,9 @@ in
         ExecStart = "${pkgs.runtimeShell} -lc ${lib.escapeShellArg "exec ${lib.getExe pkgs.labwc} -C ${labwcDir} -s ${started}"}";
         WorkingDirectory = "~";
         User = cfg.uid;
+        # Who owns the screen's devices. logind opens them to the session too, but by asking udev, behind every device
+        # udev still has to go through; a renderer that opens the screen itself is refused until then.
+        SupplementaryGroups = [ "video" ];
         PAMName = "rime-phone";
         TTYPath = "/dev/tty1";
         TTYReset = true;
