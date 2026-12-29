@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andre Nijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 20:19:52 +0000
+Subject: [PATCH] dt-bindings: display: samsung: gs201: describe the rest of
+ the registers
+
+To set the display up again after a loss of power, Linux needs all of DECON's
+register windows, DPP0's, and the PHY's reset in SYSREG_DISP. They stay
+optional: a display that nothing turns off works without them.
+---
+ .../display/samsung/google,gs201-decon.yaml   | 20 +++++++++++++++++--
+ .../display/samsung/google,gs201-dsim.yaml    | 10 ++++++++--
+ 2 files changed, 26 insertions(+), 4 deletions(-)
+
+diff --git a/Documentation/devicetree/bindings/display/samsung/google,gs201-decon.yaml b/Documentation/devicetree/bindings/display/samsung/google,gs201-decon.yaml
+index 28dfb1a80..398a1b5c1 100644
+--- a/Documentation/devicetree/bindings/display/samsung/google,gs201-decon.yaml
++++ b/Documentation/devicetree/bindings/display/samsung/google,gs201-decon.yaml
+@@ -30,14 +30,27 @@ properties:
+           - const: google,gs201-decon
+ 
+   reg:
++    minItems: 2
+     items:
+       - description: DECON main registers
+       - description: DPP0 read DMA registers
++      - description: DECON window registers
++      - description: DECON sub-block registers (DSC encoders, DSIM interfaces)
++      - description: DECON window control registers
++      - description: DPP0 registers
++    description:
++      The windows after the first two are needed to set the display
++      controller up again after a loss of power, and so with power-domains.
+ 
+   reg-names:
++    minItems: 2
+     items:
+       - const: main
+       - const: dma
++      - const: win
++      - const: sub
++      - const: wincon
++      - const: dpp
+ 
+   interrupts:
+     items:
+@@ -94,12 +107,15 @@ examples:
+ 
+     display-controller@1c240000 {
+         compatible = "google,gs201-decon";
+-        reg = <0x1c240000 0x6000>, <0x1c0b0000 0x1000>;
+-        reg-names = "main", "dma";
++        reg = <0x1c240000 0x6000>, <0x1c0b0000 0x1000>,
++              <0x1c250000 0x6000>, <0x1c260000 0x10000>,
++              <0x1c270000 0x6000>, <0x1c0d0000 0x1000>;
++        reg-names = "main", "dma", "win", "sub", "wincon", "dpp";
+         interrupts = <GIC_SPI 241 IRQ_TYPE_LEVEL_HIGH>,
+                      <GIC_SPI 240 IRQ_TYPE_LEVEL_HIGH>,
+                      <GIC_SPI 239 IRQ_TYPE_LEVEL_HIGH>;
+         interrupt-names = "frame_start", "frame_done", "extra";
++        power-domains = <&pd_dpu>;
+ 
+         port {
+             decon0_out: endpoint {
+diff --git a/Documentation/devicetree/bindings/display/samsung/google,gs201-dsim.yaml b/Documentation/devicetree/bindings/display/samsung/google,gs201-dsim.yaml
+index 1244b872c..0c7e7999f 100644
+--- a/Documentation/devicetree/bindings/display/samsung/google,gs201-dsim.yaml
++++ b/Documentation/devicetree/bindings/display/samsung/google,gs201-dsim.yaml
+@@ -37,6 +37,9 @@ properties:
+       - description: DSIM link registers
+       - description: D-PHY lane registers
+       - description: D-PHY common registers
++      - description:
++          The PHY's reset registers in SYSREG_DISP, needed to set the link up
++          again after a loss of power
+ 
+   reg-names:
+     minItems: 1
+@@ -44,6 +47,7 @@ properties:
+       - const: dsi
+       - const: dphy
+       - const: dphy-extra
++      - const: sys
+ 
+   interrupts:
+     maxItems: 1
+@@ -70,9 +74,11 @@ examples:
+ 
+     dsi@1c2c0000 {
+         compatible = "google,gs201-dsim";
+-        reg = <0x1c2c0000 0x300>, <0x1c2e0100 0x700>, <0x1c2e0000 0x100>;
+-        reg-names = "dsi", "dphy", "dphy-extra";
++        reg = <0x1c2c0000 0x300>, <0x1c2e0100 0x700>, <0x1c2e0000 0x100>,
++              <0x1c221000 0x10>;
++        reg-names = "dsi", "dphy", "dphy-extra", "sys";
+         interrupts = <GIC_SPI 250 IRQ_TYPE_LEVEL_HIGH>;
++        power-domains = <&pd_dpu>;
+         #address-cells = <1>;
+         #size-cells = <0>;
+ 

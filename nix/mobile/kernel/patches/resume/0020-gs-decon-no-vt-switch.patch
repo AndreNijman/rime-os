@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andre Nijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 21:47:02 +0000
+Subject: [PATCH] drm/google: gs-decon: no VT switch around sleep on gs201
+
+With no driver saying whether it needs one, the kernel switches to
+another VT before every system sleep and back after it. The compositor
+loses its session to that: wlroots destroys the output and makes a new
+one when the session returns, and a new output is lit. So a phone that
+sleeps with its screen off wakes with it on, whatever woke it, and the
+key press that woke it is lost.
+
+gs101 already says that the switch is only for the fbdev console. The
+code is the same on gs201, so say it there too.
+---
+ drivers/gpu/drm/google/gs-decon.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/google/gs-decon.c b/drivers/gpu/drm/google/gs-decon.c
+index 7f52ae652..23e54125a 100644
+--- a/drivers/gpu/drm/google/gs-decon.c
++++ b/drivers/gpu/drm/google/gs-decon.c
+@@ -319,11 +319,12 @@ static const struct gs_decon_soc_data gs201_decon_data = {
+ 	.image_size_reg = RDMA_IMG_SIZE,
+ 	.source_offset_reg = RDMA_SRC_OFFSET,
+ 	.shadow_update_mask = SHD_REG_UP_REQ_FLIP(SHD_REG_UP_REQ_ALL_WIN),
++	.vt_switch_fbdev_only = true,
+ };
+ 
+ /*
+- * gs101 is gs201's DECON; the boot framebuffer and sleep handling below were
+- * found and tested on raven only, so they stay off for gs201.
++ * gs101 is gs201's DECON; the boot framebuffer handling below was found and
++ * tested on raven only, so it stays off for gs201.
+  */
+ static const struct gs_decon_soc_data gs101_decon_data = {
+ 	.modes = gs_decon_modes,
+-- 
+2.43.0
+

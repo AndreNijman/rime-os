@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andre Nijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 20:19:50 +0000
+Subject: [PATCH] arm64: dts: exynos: google: gs201: describe the GPU's power
+ domains
+
+Put the GPU in its two power domains, so that they go off and come back
+around system sleep.
+---
+ arch/arm64/boot/dts/exynos/google/gs201.dtsi | 34 ++++++++++++++++----
+ 1 file changed, 28 insertions(+), 6 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/google/gs201.dtsi b/arch/arm64/boot/dts/exynos/google/gs201.dtsi
+index c4fce29f0..34121ce9b 100644
+--- a/arch/arm64/boot/dts/exynos/google/gs201.dtsi
++++ b/arch/arm64/boot/dts/exynos/google/gs201.dtsi
+@@ -2035,6 +2035,28 @@ reboot-mode {
+ 				mode-recovery = <0xff>;
+ 			};
+ 
++			/*
++			 * The GPU's domains, shader cores inside the rest. ABL
++			 * leaves both on. They go off in system sleep: the PMU
++			 * can't do that by itself in deep sleep and bring the
++			 * GPU's clocks and secure settings back.
++			 */
++			pd_g3d: power-domain@1e00 {
++				compatible = "google,gs201-g3d-pd";
++				reg = <0x1e00 0x80>;
++				#power-domain-cells = <0>;
++				label = "g3d";
++				samsung,dtzpc = <&dtzpc_g3d>;
++			};
++
++			pd_embedded_g3d: power-domain@2000 {
++				compatible = "google,gs201-embedded-g3d-pd";
++				reg = <0x2000 0x80>;
++				#power-domain-cells = <0>;
++				label = "embedded-g3d";
++				power-domains = <&pd_g3d>;
++			};
++
+ 			/*
+ 			 * BLK_TPU. ABL leaves it on; the TPU driver turns it off
+ 			 * when the TPU is idle and back on for the next client.
+@@ -2138,12 +2160,6 @@ apm_sram: sram@18500000 {
+ 			ranges = <0x0 0x18500000 0x48000>;
+ 		};
+ 
+-		/*
+-		 * No power-domains: the bootloader leaves both G3D power domains
+-		 * (pd_g3d, pd_embedded_g3d) on, and nothing in Linux turns them
+-		 * off yet. Their on/off sequence needs EL3 calls that the generic
+-		 * Exynos power domain driver does not make.
+-		 */
+ 		/*
+ 		 * DECON0 and the DPP0 read DMA it scans out through. No
+ 		 * power-domains, as for dsi0: nothing may power the DPU down
+@@ -2245,6 +2261,11 @@ mfc: video-codec@1c8d0000 {
+ 			status = "disabled";
+ 		};
+ 
++		dtzpc_g3d: dtzpc@27f10000 {
++			compatible = "google,gs201-dtzpc", "google,gs101-dtzpc";
++			reg = <0x27f10000 0x10000>;
++		};
++
+ 		gpu: gpu@28000000 {
+ 			compatible = "google,gs201-mali", "arm,mali-valhall-csf";
+ 			reg = <0x28000000 0x480000>;
+@@ -2255,6 +2276,7 @@ gpu: gpu@28000000 {
+ 			clocks = <&acpm_ipc GS201_CLK_ACPM_GPU>;
+ 			clock-names = "core";
+ 			operating-points-v2 = <&gpu_opp_table>;
++			power-domains = <&pd_embedded_g3d>;
+ 			#cooling-cells = <2>;
+ 			status = "disabled";
+ 		};

@@ -1,0 +1,326 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andre Nijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 20:19:49 +0000
+Subject: [PATCH] pmdomain: samsung: add the gs201 GPU domains
+
+Deep sleep takes the power off the GPU. Google's kernel turns the shader
+cores' domain and then the rest of the GPU off before it, and saves the
+clock controller, two sysreg registers and the secure access settings.
+Without that the GPU comes back with reset clocks and no access rights, and
+the first register read hangs the bus.
+
+Do the same from the generic domain, in system sleep only. CMU_G3D has no
+clock driver, so the domain saves its registers itself, in the order of
+Google's power sequences.
+
+If a domain fails to turn off, turn it back on: the caller treats it as on.
+
+Open the GPU's stage 2 MPU too when the domain comes back. The bootloader
+leaves it open, and Google's kernel opens it again after a sleep.
+---
+ drivers/pmdomain/samsung/exynos-pm-domains.c | 205 ++++++++++++++++++-
+ 1 file changed, 203 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/pmdomain/samsung/exynos-pm-domains.c b/drivers/pmdomain/samsung/exynos-pm-domains.c
+index f4818b929..b3e304f17 100644
+--- a/drivers/pmdomain/samsung/exynos-pm-domains.c
++++ b/drivers/pmdomain/samsung/exynos-pm-domains.c
+@@ -11,6 +11,7 @@
+ 
+ #include <linux/arm-smccc.h>
+ #include <linux/err.h>
++#include <linux/io.h>
+ #include <linux/platform_device.h>
+ #include <linux/slab.h>
+ #include <linux/mfd/syscon.h>
+@@ -29,11 +30,34 @@
+ 
+ #define to_exynos_pd(gpd) container_of_const(gpd, struct exynos_pm_domain, pd)
+ 
++/* A window of registers that lose their contents with the domain */
++struct exynos_pd_regs {
++	phys_addr_t pa;
++	const u16 *offsets;
++	unsigned int num;
++};
++
+ struct exynos_pm_domain_config {
+ 	/* Value for LOCAL_PWR_CFG and STATUS fields for each domain */
+ 	u32 local_pwr_cfg;
+ 	u32 smc_offset;
+ 	bool use_parent_regmap;
++	/* Flags for the generic domain */
++	unsigned int flags;
++	/* Registers to save and restore, in the order they are written back */
++	const struct exynos_pd_regs *regs;
++	unsigned int num_regs;
++	/*
++	 * Stage 2 MPUs in front of the block's bus masters. They may come back
++	 * closed; the bootloader leaves them open.
++	 */
++	const phys_addr_t *s2mpus;
++	unsigned int num_s2mpus;
++	/*
++	 * CMU_CONTROLLER_OPTION in the first window. Its automatic clock
++	 * gating has to be off while the domain powers down.
++	 */
++	u16 cmu_option;
+ };
+ 
+ /*
+@@ -48,8 +72,68 @@ struct exynos_pm_domain {
+ 	u32 configuration_reg;
+ 	u32 status_reg;
+ 	phys_addr_t ac_pa;
++	void __iomem **regs;
++	void __iomem **s2mpus;
++	u32 *saved;
++	bool regs_saved;
+ };
+ 
++#define CMU_OPTION_PM_ENABLE		BIT(24)
++#define S2MPU_CTRL0			0x0
++
++static void exynos_pd_save_regs(struct exynos_pm_domain *pd)
++{
++	const struct exynos_pm_domain_config *cfg = pd->cfg;
++	u32 *val = pd->saved;
++	unsigned int i, j;
++
++	if (!cfg->num_regs)
++		return;
++
++	for (i = 0; i < cfg->num_regs; i++)
++		for (j = 0; j < cfg->regs[i].num; j++)
++			*val++ = readl(pd->regs[i] + cfg->regs[i].offsets[j]);
++
++	pd->regs_saved = true;
++}
++
++static void exynos_pd_restore_regs(struct exynos_pm_domain *pd)
++{
++	const struct exynos_pm_domain_config *cfg = pd->cfg;
++	const u32 *val = pd->saved;
++	unsigned int i, j;
++
++	if (!pd->regs_saved)
++		return;
++
++	for (i = 0; i < cfg->num_regs; i++)
++		for (j = 0; j < cfg->regs[i].num; j++)
++			writel(*val++, pd->regs[i] + cfg->regs[i].offsets[j]);
++
++	pd->regs_saved = false;
++}
++
++static void exynos_pd_open_s2mpus(struct exynos_pm_domain *pd)
++{
++	unsigned int i;
++
++	for (i = 0; i < pd->cfg->num_s2mpus; i++)
++		writel(0, pd->s2mpus[i] + S2MPU_CTRL0);
++}
++
++static void exynos_pd_stop_auto_gating(struct exynos_pm_domain *pd)
++{
++	void __iomem *option;
++
++	if (!pd->cfg->cmu_option)
++		return;
++
++	option = pd->regs[0] + pd->cfg->cmu_option;
++	writel(readl(option) & ~CMU_OPTION_PM_ENABLE, option);
++	/* Has to reach the CMU before the PMU starts the power down. */
++	readl(option);
++}
++
+ static int exynos_pd_access_controller_power(struct exynos_pm_domain *pd,
+ 					     bool power_on)
+ {
+@@ -73,6 +157,8 @@ static int exynos_pd_power(struct generic_pm_domain *domain, bool power_on)
+ 	int err;
+ 
+ 	if (!power_on) {
++		exynos_pd_save_regs(pd);
++
+ 		err = exynos_pd_access_controller_power(pd, power_on);
+ 		if (err) {
+ 			dev_err(pd->dev,
+@@ -80,6 +166,8 @@ static int exynos_pd_power(struct generic_pm_domain *domain, bool power_on)
+ 				domain->name, power_on ? "en" : "dis", err);
+ 			return err;
+ 		}
++
++		exynos_pd_stop_auto_gating(pd);
+ 	}
+ 
+ 	pwr = power_on ? pd->cfg->local_pwr_cfg : 0;
+@@ -120,6 +208,9 @@ static int exynos_pd_power(struct generic_pm_domain *domain, bool power_on)
+ 				domain->name, power_on ? "en" : "dis", err);
+ 			return err;
+ 		}
++
++		exynos_pd_restore_regs(pd);
++		exynos_pd_open_s2mpus(pd);
+ 	}
+ 
+ 	return err;
+@@ -157,8 +248,14 @@ static int exynos_pd_power_off(struct generic_pm_domain *domain)
+ 	int ret;
+ 
+ 	ret = exynos_pd_power(domain, false);
+-	if (ret)
++	if (ret) {
++		/*
++		 * The caller takes the domain as still on. Make that true, or
++		 * the next access to a half powered block hangs the bus.
++		 */
++		exynos_pd_power(domain, true);
+ 		return ret;
++	}
+ 
+ 	/* Ignore regulator errors - the domain was disabled after all. */
+ 	exynos_pd_regulator_disable(pd->supply);
+@@ -180,8 +277,66 @@ static const struct exynos_pm_domain_config gs101_cfg = {
+ 	.use_parent_regmap	= true,
+ };
+ 
++/*
++ * CMU_G3D has no clock driver: ACPM sets the GPU's rate, and the rest is as the
++ * bootloader left it. The order is that of Google's gs201 power sequences:
++ * dividers and muxes, PLL settings before the PLLs' CON0, the muxes that select
++ * the PLLs or CMU_TOP, clock gating, and the controller options last.
++ */
++static const u16 gs201_cmu_g3d_offsets[] = {
++	0x1800, 0x1804, 0x1808, 0x180c, 0x1810, 0x1814,	/* CLK_CON_DIV */
++	0x1000, 0x1004, 0x1008,				/* CLK_CON_MUX */
++	0x0004, 0x0008,					/* PLL_LOCKTIME */
++	0x0104, 0x0144, 0x0108, 0x0148, 0x010c, 0x014c,	/* PLL_CON1 to 3 */
++	0x0100, 0x0140,					/* PLL_CON0 */
++	0x0600, 0x0610, 0x0620, 0x0630, 0x0640, 0x0650,	/* CMU_TOP muxes */
++	0x302c, 0x3030, 0x3034, 0x3038, 0x303c, 0x3040,	/* QCH_CON */
++	0x3044, 0x3048, 0x304c, 0x3050, 0x3054, 0x3058,
++	0x305c, 0x3060, 0x3064, 0x3068, 0x306c, 0x3070,
++	0x3074,
++	0x0800, 0x0804,					/* CONTROLLER_OPTION */
++};
++
++/* BUS_COMPONENT_DRCG_EN, MEMCLK */
++static const u16 gs201_sysreg_g3d_offsets[] = { 0x0104, 0x0108 };
++
++static const struct exynos_pd_regs gs201_g3d_regs[] = {
++	{ 0x27f00000, gs201_cmu_g3d_offsets, ARRAY_SIZE(gs201_cmu_g3d_offsets) },
++	{ 0x27f20000, gs201_sysreg_g3d_offsets, ARRAY_SIZE(gs201_sysreg_g3d_offsets) },
++};
++
++static const phys_addr_t gs201_g3d_s2mpus[] = { 0x20080000 };
++
++/*
++ * The GPU's domains go off in system sleep only. Leaving them on while the
++ * system runs keeps the GPU's runtime suspend quick.
++ */
++static const struct exynos_pm_domain_config gs201_g3d_cfg = {
++	.local_pwr_cfg		= BIT(0),
++	.smc_offset		= 0x0204,
++	.use_parent_regmap	= true,
++	.flags			= GENPD_FLAG_RPM_ALWAYS_ON,
++	.regs			= gs201_g3d_regs,
++	.num_regs		= ARRAY_SIZE(gs201_g3d_regs),
++	.s2mpus			= gs201_g3d_s2mpus,
++	.num_s2mpus		= ARRAY_SIZE(gs201_g3d_s2mpus),
++	.cmu_option		= 0x0800,
++};
++
++static const struct exynos_pm_domain_config gs201_embedded_g3d_cfg = {
++	.local_pwr_cfg		= BIT(0),
++	.use_parent_regmap	= true,
++	.flags			= GENPD_FLAG_RPM_ALWAYS_ON,
++};
++
+ static const struct of_device_id exynos_pm_domain_of_match[] = {
+ 	{
++		.compatible = "google,gs201-g3d-pd",
++		.data = &gs201_g3d_cfg,
++	}, {
++		.compatible = "google,gs201-embedded-g3d-pd",
++		.data = &gs201_embedded_g3d_cfg,
++	}, {
+ 		.compatible = "google,gs101-pd",
+ 		.data = &gs101_cfg,
+ 	}, {
+@@ -236,6 +391,44 @@ static int exynos_pd_get_access_controller(struct exynos_pm_domain *pd)
+ 	return 0;
+ }
+ 
++static int exynos_pd_map_regs(struct exynos_pm_domain *pd)
++{
++	const struct exynos_pm_domain_config *cfg = pd->cfg;
++	unsigned int i, total = 0;
++
++	if (cfg->num_s2mpus) {
++		pd->s2mpus = devm_kcalloc(pd->dev, cfg->num_s2mpus,
++					  sizeof(*pd->s2mpus), GFP_KERNEL);
++		if (!pd->s2mpus)
++			return -ENOMEM;
++	}
++	for (i = 0; i < cfg->num_s2mpus; i++) {
++		pd->s2mpus[i] = devm_ioremap(pd->dev, cfg->s2mpus[i], SZ_4K);
++		if (!pd->s2mpus[i])
++			return -ENOMEM;
++	}
++
++	if (!cfg->num_regs)
++		return 0;
++
++	pd->regs = devm_kcalloc(pd->dev, cfg->num_regs, sizeof(*pd->regs),
++				GFP_KERNEL);
++	if (!pd->regs)
++		return -ENOMEM;
++
++	for (i = 0; i < cfg->num_regs; i++) {
++		/* Shared with the clock and sysreg drivers, if there are any. */
++		pd->regs[i] = devm_ioremap(pd->dev, cfg->regs[i].pa, SZ_64K);
++		if (!pd->regs[i])
++			return -ENOMEM;
++		total += cfg->regs[i].num;
++	}
++
++	pd->saved = devm_kcalloc(pd->dev, total, sizeof(*pd->saved), GFP_KERNEL);
++
++	return pd->saved ? 0 : -ENOMEM;
++}
++
+ static int exynos_pd_probe(struct platform_device *pdev)
+ {
+ 	const struct exynos_pm_domain_config *pm_domain_cfg;
+@@ -314,6 +507,7 @@ static int exynos_pd_probe(struct platform_device *pdev)
+ 	pd->pd.power_off = exynos_pd_power_off;
+ 	pd->pd.power_on = exynos_pd_power_on;
+ 	pd->cfg = pm_domain_cfg;
++	pd->pd.flags |= pm_domain_cfg->flags;
+ 	pd->configuration_reg += 0;
+ 	pd->status_reg += 4;
+ 
+@@ -321,6 +515,10 @@ static int exynos_pd_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		return ret;
+ 
++	ret = exynos_pd_map_regs(pd);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to map registers\n");
++
+ 	/* get the domain power supply if required */
+ 	pd->supply = devm_regulator_get_optional(dev, "domain");
+ 	if (IS_ERR(pd->supply)) {
+@@ -346,7 +544,10 @@ static int exynos_pd_probe(struct platform_device *pdev)
+ 
+ 	on = val & pd->cfg->local_pwr_cfg;
+ 
+-	pm_genpd_init(&pd->pd, NULL, !on);
++	ret = pm_genpd_init(&pd->pd, NULL, !on);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to set up the domain\n");
++
+ 	ret = of_genpd_add_provider_simple(np, &pd->pd);
+ 
+ 	if (ret == 0 && of_parse_phandle_with_args(np, "power-domains",

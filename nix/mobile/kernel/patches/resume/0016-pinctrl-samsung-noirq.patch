@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andre Nijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 20:16:19 +0000
+Subject: [PATCH] pinctrl: samsung: save and restore in the noirq phase
+
+PCI resumes in the noirq phase, and a host driver that trains its link
+again there needs PERST# and CLKREQ# back first. Going down it's the same:
+the level of PERST# has to be saved after the host driver has set it.
+---
+ drivers/pinctrl/samsung/pinctrl-samsung.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/pinctrl/samsung/pinctrl-samsung.c b/drivers/pinctrl/samsung/pinctrl-samsung.c
+index 009eccf13..898f3cf8e 100644
+--- a/drivers/pinctrl/samsung/pinctrl-samsung.c
++++ b/drivers/pinctrl/samsung/pinctrl-samsung.c
+@@ -1533,8 +1533,8 @@ static const struct of_device_id samsung_pinctrl_dt_match[] = {
+ };
+ 
+ static const struct dev_pm_ops samsung_pinctrl_pm_ops = {
+-	SET_LATE_SYSTEM_SLEEP_PM_OPS(samsung_pinctrl_suspend,
+-				     samsung_pinctrl_resume)
++	SET_NOIRQ_SYSTEM_SLEEP_PM_OPS(samsung_pinctrl_suspend,
++				      samsung_pinctrl_resume)
+ };
+ 
+ static struct platform_driver samsung_pinctrl_driver = {

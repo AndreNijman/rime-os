@@ -14,8 +14,9 @@ With build 6 Wi-Fi came up and scanned, next to Bluetooth; it has not joined a n
 | `patches/video/` | the video decoder behind its SysMMUs, off until an overlay turns it on |
 | `patches/camera/` | the 7a's three cameras, off until an overlay turns them on |
 | `patches/sound/` | the speakers start muted, and a fix for the recording position |
-| `patches/charging/` | the charger sends no false events and obeys a limit that the source advertised |
-| `patches/resume/` | what a firmware sleep takes away from the storage and the pins |
+| `patches/charging/` | the charger sends no false events and obeys a limit that the source advertised, reads nothing while the phone sleeps, and wakes it for a cable |
+| `patches/resume/` | what a firmware sleep takes away from the storage, pins, GPU, display and Wi-Fi link, and how it comes back |
+| `patches/power/` | `gs201-unused-blocks`, a module that turns off the camera and picture blocks nothing uses |
 | `rime.config` | Rime's options: reproducible module signing, NixOS's needs, boot drivers built in |
 | `patches/sleep/` | firmware sleep for the Tensor G2 |
 | `gen-gs201-sleep.py` | writes the register tables in `patches/sleep/0003-gs201-sleep.patch` from Google's published sources; `--check` compares |
@@ -56,6 +57,11 @@ needs the built kernel (`nix/ci/checks-not-in-ci.txt`).
   `console-ramoops-0`; there is no `dmesg-ramoops` file. After a hang the watchdog's reset left no log either.
 - **Firmware sleep is built in and refused.** `gs201-sleep.deep_tries` counts the tries still allowed (0 by default, -1
   for no limit), and `mem_sleep` has to be `deep`. It has not been tried on a phone.
+- **Sleep powers the GPU, the display and the Wi-Fi link down and sets them up again.** A light sleep turns the GPU's and
+  display's domains off too. The Wi-Fi chip keeps its power and its firmware, because its boot ROM may stall on a second
+  start. None of this has run on a phone.
+- **`gs201-unused-blocks` loads by name only,** and turns the blocks off until the next restart. With the cameras' overlay
+  it leaves CSIS and PDP on. It has not run on a phone.
 - **The device tree carries symbols, and its bring-up nodes stay off** (Trusty, GSA, AoC, PCIe, torch, TPU,
   display). The boot image builder turns nodes on with overlays.
 - **The GPU is on; the panel's nodes are off.** The display starts on simpledrm, on the framebuffer the bootloader
@@ -70,8 +76,6 @@ needs the built kernel (`nix/ci/checks-not-in-ci.txt`).
   `pcie_gs201` defers until then. The nodes stay off: they go on with `../images/overlays/wifi.dtso`, together with the
   start service in `../wifi`. Nothing in the kernel holds Bluetooth back, but it is on the same chip, and side by
   side Wi-Fi stalled on one of two starts, so `../wifi` starts it second. With that, ten starts in a row were good.
-- **The sound drivers are modules, and must stay so.** `../sound` loads the amplifiers' driver itself, muted first; the
-  card goes on with `../images/overlays/sound.dtso` (`docs/mobile/sound.md`).
 - **The Wi-Fi chip can reach all of RAM.** `pcie_1_sysmmu` is off, as in the only setup that has connected on a 7a, and a
   restricted DMA pool is too small for ath11k's buffers. Close this before daily use.
 - **Firmware sleep is refused while Wi-Fi's link is up,** because nothing trains the link again. s2idle with Wi-Fi up has

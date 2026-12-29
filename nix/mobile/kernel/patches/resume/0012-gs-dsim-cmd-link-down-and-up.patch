@@ -1,0 +1,476 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andre Nijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 20:19:53 +0000
+Subject: [PATCH] drm/google: gs-dsim-cmd: stop the link and set it up again
+
+The driver runs the link on the bootloader's settings and has no way to set it
+up from a reset, which it needs after a loss of power.
+
+Keep the settings of the link and the PHY, stop both, and write them back in
+the order of Google's dsim_reg_init() and dsim_reg_start(). The panel's own
+cold init exists already. Without the "sys" registers nothing changes, and
+gs_dsim_can_power_off() says no.
+---
+ drivers/gpu/drm/google/gs-dsim-cmd.c | 379 +++++++++++++++++++++++++++
+ drivers/gpu/drm/google/gs-dsim.h     |   4 +
+ 2 files changed, 383 insertions(+)
+
+diff --git a/drivers/gpu/drm/google/gs-dsim-cmd.c b/drivers/gpu/drm/google/gs-dsim-cmd.c
+index af0547349..974cbb755 100644
+--- a/drivers/gpu/drm/google/gs-dsim-cmd.c
++++ b/drivers/gpu/drm/google/gs-dsim-cmd.c
+@@ -19,12 +19,15 @@
+  * command-mode TE and underrun timers, and the panel through
+  * drm_panel_set_refresh_rate(). It only does so on the link it has timer
+  * values for (gs_dsim_rates[]), recognised from what the bootloader left.
++ * And it stops the link before the display block loses its power, and sets
++ * it up again afterwards, with the bootloader's settings.
+  *
+  * Register layout from Google's GPL display driver
+  * (google-modules/display/samsung/cal_9845/regs-dsim.h), which gs201
+  * shares with gs101.
+  */
+ 
++#include <linux/bits.h>
+ #include <linux/device.h>
+ #include <linux/io.h>
+ #include <linux/iopoll.h>
+@@ -42,14 +45,27 @@
+ #include "gs-dsim.h"
+ 
+ #define DSIM_VERSION			0x0000
++#define DSIM_SWRST			0x0004
++#define DSIM_SWRST_RESET		BIT(0)
+ #define DSIM_LINK_STATUS1		0x000c
+ #define DSIM_DPHY_STATUS		0x001c
++#define DSIM_DPHY_STATUS_TX_READY_HSCLK	BIT(10)
++#define DSIM_DPHY_STATUS_STOPSTATE_CLK	BIT(8)
+ #define DSIM_CLK_CTRL			0x0020
++#define DSIM_CLK_CTRL_CLOCK_SEL		BIT(26)	/* word clock, not OSC */
++#define DSIM_CLK_CTRL_NONCONT_CLOCK	BIT(25)
++#define DSIM_CLK_CTRL_TX_REQUEST_HSCLK	BIT(20)
++#define DSIM_CLK_CTRL_WORDCLK_EN	BIT(17)
++#define DSIM_CLK_CTRL_ESCCLK_EN		BIT(16)
++#define DSIM_CLK_CTRL_LANE_ESCCLK_EN	GENMASK(12, 8)
+ #define DSIM_TIMEOUT			0x0028
+ #define DSIM_ESCMODE			0x002c
+ #define DSIM_ESCMODE_CMD_LPDT		BIT(7)
++#define DSIM_ESCMODE_REQUESTS		(BIT(20) | BIT(16) | GENMASK(4, 0))
+ #define DSIM_UNDERRUN_CTRL		0x0034
+ #define DSIM_CONFIG			0x004c
++#define DSIM_CONFIG_PLL_SLEEP		BIT(29)
++#define DSIM_CONFIG_LANES_EN		GENMASK(4, 0)
+ #define DSIM_INTSRC			0x0050
+ #define DSIM_INTSRC_RX_DATA_DONE	BIT(18)
+ #define DSIM_INTMSK			0x0054
+@@ -69,6 +85,22 @@
+ #define DSIM_CMD_TE_CTRL1		0x0088
+ #define DSIM_CMD_STATUS			0x008c
+ 
++/* The PHY, reg "dphy". Data lane n's registers are at 0x300 + n * 0x100. */
++#define DPHY_PLL_CON0			0x0000
++#define DPHY_PLL_CON0_EN		BIT(12)
++#define DPHY_PLL_STAT0			0x0040
++#define DPHY_PLL_STAT0_LOCK		BIT(0)
++#define DPHY_MC_GNR_CON0		0x0200
++#define DPHY_MD_GNR_CON0(n)		(0x0300 + 0x100 * (n))
++#define DPHY_GNR_CON0_READY		BIT(1)
++#define DPHY_GNR_CON0_ENABLE		BIT(0)
++#define DPHY_DATA_LANES			4
++
++/* SYSREG_DISP, reg "sys" */
++#define DISP_DPU_MIPI_PHY_CON		0x0008
++#define PHY_CON_SEL_RESET_DPHY0		BIT(4)
++#define PHY_CON_M_RESETN_M0		BIT(0)
++
+ #define DSIM_MAX_PL_FIFO		2048
+ /* the vendor driver's MIPI_WR_TIMEOUT */
+ #define DSIM_TX_TIMEOUT_US		80000
+@@ -149,6 +181,15 @@ static const struct gs_dsim_rate gs_dsim_rates[][2] = {
+ struct gs_dsim {
+ 	struct device *dev;
+ 	void __iomem *regs;
++	/* all three, or none: without them the link can't be set up again */
++	void __iomem *phy;
++	void __iomem *bias;
++	void __iomem *sys;
++	/* gs_dsim_link_down() to gs_dsim_link_up() */
++	u32 *saved;
++	u32 clk_ctrl;
++	u32 config;
++	u32 intmsk;
+ 	struct mipi_dsi_host host;
+ 	/* serialises use of the header and payload FIFOs */
+ 	struct mutex lock;
+@@ -162,6 +203,51 @@ struct gs_dsim {
+ 	const struct gs_dsim_rate *rates;
+ };
+ 
++/*
++ * What a power cycle loses, in the order it goes back: Google's
++ * dsim_reg_init(). The bootloader's values are kept rather than worked out
++ * again from the panel's timings.
++ */
++enum gs_dsim_window {
++	GS_DSIM_LINK,
++	GS_DSIM_PHY,
++	GS_DSIM_BIAS,
++};
++
++struct gs_dsim_range {
++	enum gs_dsim_window window;
++	u16 offset;
++	u16 num;
++};
++
++/* PHY: before the PLL and the lanes are enabled */
++static const struct gs_dsim_range gs_dsim_phy_ranges[] = {
++	{ GS_DSIM_BIAS, 0x0000, 5 },
++	{ GS_DSIM_PHY, DPHY_PLL_CON0, 9 },
++	{ GS_DSIM_PHY, 0x0230, 6 },		/* clock lane: timing, data */
++	{ GS_DSIM_PHY, 0x0250, 1 },		/* deskew */
++	{ GS_DSIM_PHY, 0x0330, 6 },		/* data lanes: timing, data */
++	{ GS_DSIM_PHY, 0x0430, 6 },
++	{ GS_DSIM_PHY, 0x0530, 6 },
++	{ GS_DSIM_PHY, 0x0630, 6 },
++	{ GS_DSIM_PHY, DPHY_MC_GNR_CON0, 5 },	/* general, analog */
++	{ GS_DSIM_PHY, DPHY_MD_GNR_CON0(0), 6 },
++	{ GS_DSIM_PHY, DPHY_MD_GNR_CON0(1), 6 },
++	{ GS_DSIM_PHY, DPHY_MD_GNR_CON0(2), 6 },
++	{ GS_DSIM_PHY, DPHY_MD_GNR_CON0(3), 6 },
++};
++
++/* Link: once it runs from the PHY's word clock */
++static const struct gs_dsim_range gs_dsim_link_ranges[] = {
++	{ GS_DSIM_LINK, DSIM_CLK_CTRL, 1 },
++	{ GS_DSIM_LINK, 0x0024, 7 },		/* DESKEW_CTRL to RESOL */
++	{ GS_DSIM_LINK, 0x0044, 3 },		/* HPORCH, SYNC, CONFIG */
++	{ GS_DSIM_LINK, 0x0104, 3 },		/* VPORCH to OPTION_SUITE */
++	{ GS_DSIM_LINK, 0x0074, 3 },		/* CPRS_CTRL, SLICE01, SLICE23 */
++	{ GS_DSIM_LINK, DSIM_CMD_CONFIG, 3 },	/* and CMD_TE_CTRL0, 1 */
++	{ GS_DSIM_LINK, 0x0064, 1 },		/* SFR_CTRL: shadow registers */
++};
++
+ static struct platform_driver gs_dsim_driver;
+ 
+ static inline struct gs_dsim *host_to_dsim(struct mipi_dsi_host *host)
+@@ -690,6 +776,296 @@ int gs_dsim_panel_wake(struct gs_dsim *dsim, bool enable)
+ }
+ EXPORT_SYMBOL_GPL(gs_dsim_panel_wake);
+ 
++static void __iomem *gs_dsim_reg(struct gs_dsim *dsim,
++				 const struct gs_dsim_range *range,
++				 unsigned int i)
++{
++	void __iomem *base = dsim->regs;
++
++	if (range->window == GS_DSIM_PHY)
++		base = dsim->phy;
++	else if (range->window == GS_DSIM_BIAS)
++		base = dsim->bias;
++
++	return base + range->offset + 4 * i;
++}
++
++static unsigned int gs_dsim_count(const struct gs_dsim_range *ranges,
++				  unsigned int num)
++{
++	unsigned int i, count = 0;
++
++	for (i = 0; i < num; i++)
++		count += ranges[i].num;
++
++	return count;
++}
++
++static u32 *gs_dsim_save(struct gs_dsim *dsim, u32 *val,
++			 const struct gs_dsim_range *ranges, unsigned int num)
++{
++	unsigned int i, j;
++
++	for (i = 0; i < num; i++)
++		for (j = 0; j < ranges[i].num; j++)
++			*val++ = readl(gs_dsim_reg(dsim, &ranges[i], j));
++
++	return val;
++}
++
++/* The bits that start something, for gs_dsim_link_up() to set in its order */
++static u32 gs_dsim_quiet_bits(const struct gs_dsim_range *range, unsigned int i)
++{
++	u16 offset = range->offset + 4 * i;
++
++	if (range->window == GS_DSIM_PHY) {
++		if (offset == DPHY_PLL_CON0)
++			return DPHY_PLL_CON0_EN;
++		if ((offset & 0xff) == 0 && offset >= DPHY_MC_GNR_CON0)
++			return DPHY_GNR_CON0_READY | DPHY_GNR_CON0_ENABLE;
++	} else if (range->window == GS_DSIM_LINK) {
++		if (offset == DSIM_CLK_CTRL)
++			return DSIM_CLK_CTRL_TX_REQUEST_HSCLK;
++		if (offset == DSIM_ESCMODE)
++			return DSIM_ESCMODE_REQUESTS;
++		if (offset == DSIM_CONFIG)
++			return DSIM_CONFIG_PLL_SLEEP;
++	}
++
++	return 0;
++}
++
++static const u32 *gs_dsim_restore(struct gs_dsim *dsim, const u32 *val,
++				  const struct gs_dsim_range *ranges,
++				  unsigned int num)
++{
++	unsigned int i, j;
++
++	for (i = 0; i < num; i++)
++		for (j = 0; j < ranges[i].num; j++)
++			writel(*val++ & ~gs_dsim_quiet_bits(&ranges[i], j),
++			       gs_dsim_reg(dsim, &ranges[i], j));
++
++	return val;
++}
++
++static void gs_dsim_rmw(void __iomem *reg, u32 clear, u32 set)
++{
++	writel((readl(reg) & ~clear) | set, reg);
++}
++
++static int gs_dsim_soft_reset(struct gs_dsim *dsim)
++{
++	u32 val;
++
++	writel(DSIM_SWRST_RESET, dsim->regs + DSIM_SWRST);
++
++	return readl_poll_timeout(dsim->regs + DSIM_SWRST, val,
++				  !(val & DSIM_SWRST_RESET), 10, 2000);
++}
++
++static int gs_dsim_phy_lanes(struct gs_dsim *dsim, bool on)
++{
++	/* CONFIG bit 0 is the clock lane, bit n + 1 data lane n */
++	u32 lanes = dsim->config & DSIM_CONFIG_LANES_EN;
++	u32 set = on ? DPHY_GNR_CON0_ENABLE : 0;
++	u32 ready = on ? DPHY_GNR_CON0_READY : 0;
++	u32 val;
++	int i, ret;
++
++	for (i = 0; i <= DPHY_DATA_LANES; i++)
++		if (lanes & BIT(i))
++			gs_dsim_rmw(dsim->phy + DPHY_MC_GNR_CON0 + 0x100 * i,
++				    DPHY_GNR_CON0_ENABLE, set);
++
++	for (i = 0; i <= DPHY_DATA_LANES; i++) {
++		if (!(lanes & BIT(i)))
++			continue;
++		ret = readl_poll_timeout(dsim->phy + DPHY_MC_GNR_CON0 + 0x100 * i,
++					 val, (val & DPHY_GNR_CON0_READY) == ready,
++					 10, 2000);
++		if (ret) {
++			dev_err(dsim->dev, "PHY lane %d did not turn %s\n", i,
++				on ? "on" : "off");
++			return ret;
++		}
++	}
++
++	return 0;
++}
++
++static int gs_dsim_phy_pll(struct gs_dsim *dsim, bool on)
++{
++	u32 lock = on ? DPHY_PLL_STAT0_LOCK : 0;
++	u32 val;
++	int ret;
++
++	gs_dsim_rmw(dsim->phy + DPHY_PLL_CON0, DPHY_PLL_CON0_EN,
++		    on ? DPHY_PLL_CON0_EN : 0);
++	ret = readl_poll_timeout(dsim->phy + DPHY_PLL_STAT0, val,
++				 (val & DPHY_PLL_STAT0_LOCK) == lock, 10, 2000);
++	if (ret)
++		dev_err(dsim->dev, "PHY PLL did not %s\n",
++			on ? "lock" : "stop");
++
++	return ret;
++}
++
++/**
++ * gs_dsim_can_power_off - whether the link can be set up again
++ * @dsim: the DSIM
++ */
++bool gs_dsim_can_power_off(struct gs_dsim *dsim)
++{
++	return dsim->saved;
++}
++EXPORT_SYMBOL_GPL(gs_dsim_can_power_off);
++
++/**
++ * gs_dsim_link_down - keep the link's settings and stop it
++ * @dsim: the DSIM
++ *
++ * For a power cycle of the display block. The panel is asleep
++ * (gs_dsim_panel_sleep()) and DECON has stopped. Nothing may be sent until
++ * gs_dsim_link_up(). The order is that of Google's dsim_reg_stop(). A step
++ * that fails doesn't stop the rest: the power goes, and gs_dsim_link_up()
++ * starts from a reset.
++ */
++void gs_dsim_link_down(struct gs_dsim *dsim)
++{
++	void __iomem *clk_ctrl = dsim->regs + DSIM_CLK_CTRL;
++	u32 *val = dsim->saved;
++	u32 status;
++
++	guard(mutex)(&dsim->lock);
++
++	dsim->clk_ctrl = readl(clk_ctrl);
++	dsim->config = readl(dsim->regs + DSIM_CONFIG);
++	dsim->intmsk = readl(dsim->regs + DSIM_INTMSK);
++	val = gs_dsim_save(dsim, val, gs_dsim_phy_ranges,
++			   ARRAY_SIZE(gs_dsim_phy_ranges));
++	gs_dsim_save(dsim, val, gs_dsim_link_ranges,
++		     ARRAY_SIZE(gs_dsim_link_ranges));
++
++	writel(~0, dsim->regs + DSIM_INTMSK);
++	writel(~0, dsim->regs + DSIM_INTSRC);
++
++	gs_dsim_rmw(clk_ctrl, DSIM_CLK_CTRL_TX_REQUEST_HSCLK, 0);
++	if (readl_poll_timeout(dsim->regs + DSIM_DPHY_STATUS, status,
++			       status & DSIM_DPHY_STATUS_STOPSTATE_CLK, 10, 2000))
++		dev_warn(dsim->dev, "clock lane did not stop\n");
++
++	gs_dsim_rmw(clk_ctrl, DSIM_CLK_CTRL_CLOCK_SEL, 0);
++	gs_dsim_rmw(dsim->sys + DISP_DPU_MIPI_PHY_CON, PHY_CON_M_RESETN_M0, 0);
++	gs_dsim_phy_lanes(dsim, false);
++	gs_dsim_rmw(clk_ctrl, DSIM_CLK_CTRL_LANE_ESCCLK_EN |
++			      DSIM_CLK_CTRL_ESCCLK_EN, 0);
++	gs_dsim_phy_pll(dsim, false);
++	if (gs_dsim_soft_reset(dsim))
++		dev_warn(dsim->dev, "no reset before power off\n");
++}
++EXPORT_SYMBOL_GPL(gs_dsim_link_down);
++
++/**
++ * gs_dsim_link_up - set the link up again after gs_dsim_link_down()
++ * @dsim: the DSIM
++ *
++ * Works from any state of the hardware, whether the power went or not. The
++ * order is that of Google's dsim_reg_init() and dsim_reg_start().
++ *
++ * Return: 0, or a negative error code with the link unusable.
++ */
++int gs_dsim_link_up(struct gs_dsim *dsim)
++{
++	void __iomem *phy_con = dsim->sys + DISP_DPU_MIPI_PHY_CON;
++	void __iomem *clk_ctrl = dsim->regs + DSIM_CLK_CTRL;
++	const u32 *val = dsim->saved;
++	u32 status;
++	int ret;
++
++	guard(mutex)(&dsim->lock);
++
++	/* the PHY's reset comes from SYSREG_DISP; the link runs from OSC */
++	gs_dsim_rmw(phy_con, PHY_CON_SEL_RESET_DPHY0, 0);
++	gs_dsim_rmw(clk_ctrl, DSIM_CLK_CTRL_CLOCK_SEL, 0);
++	ret = gs_dsim_soft_reset(dsim);
++	if (ret) {
++		dev_err(dsim->dev, "link stuck in reset\n");
++		return ret;
++	}
++
++	gs_dsim_rmw(dsim->regs + DSIM_CONFIG, 0,
++		    dsim->config & DSIM_CONFIG_LANES_EN);
++	gs_dsim_rmw(clk_ctrl, DSIM_CLK_CTRL_LANE_ESCCLK_EN,
++		    dsim->clk_ctrl & DSIM_CLK_CTRL_LANE_ESCCLK_EN);
++	gs_dsim_rmw(clk_ctrl, 0, DSIM_CLK_CTRL_WORDCLK_EN);
++
++	gs_dsim_rmw(phy_con, PHY_CON_M_RESETN_M0, 0);
++	/* the escape clock and its divider, still from OSC */
++	writel(dsim->clk_ctrl & ~(DSIM_CLK_CTRL_CLOCK_SEL |
++				  DSIM_CLK_CTRL_TX_REQUEST_HSCLK), clk_ctrl);
++	val = gs_dsim_restore(dsim, val, gs_dsim_phy_ranges,
++			      ARRAY_SIZE(gs_dsim_phy_ranges));
++	ret = gs_dsim_phy_pll(dsim, true);
++	if (ret)
++		return ret;
++	ret = gs_dsim_phy_lanes(dsim, true);
++	if (ret)
++		return ret;
++	gs_dsim_rmw(phy_con, 0, PHY_CON_M_RESETN_M0);
++
++	gs_dsim_rmw(clk_ctrl, 0, DSIM_CLK_CTRL_CLOCK_SEL);
++	gs_dsim_restore(dsim, val, gs_dsim_link_ranges,
++			ARRAY_SIZE(gs_dsim_link_ranges));
++	gs_dsim_rmw(dsim->regs + DSIM_CONFIG, 0,
++		    dsim->config & DSIM_CONFIG_PLL_SLEEP);
++
++	gs_dsim_rmw(clk_ctrl, 0, DSIM_CLK_CTRL_TX_REQUEST_HSCLK);
++	if (!(dsim->clk_ctrl & DSIM_CLK_CTRL_NONCONT_CLOCK)) {
++		ret = readl_poll_timeout(dsim->regs + DSIM_DPHY_STATUS, status,
++					 status & DSIM_DPHY_STATUS_TX_READY_HSCLK,
++					 10, 2000);
++		if (ret) {
++			dev_err(dsim->dev, "no high speed clock\n");
++			return ret;
++		}
++	}
++	writel(~0, dsim->regs + DSIM_INTSRC);
++	writel(dsim->intmsk, dsim->regs + DSIM_INTMSK);
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(gs_dsim_link_up);
++
++/* Older device trees don't describe SYSREG_DISP. */
++static int gs_dsim_map_phy(struct platform_device *pdev, struct gs_dsim *dsim)
++{
++	struct resource *res;
++	unsigned int num;
++
++	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "sys");
++	if (!res)
++		return 0;
++
++	/* not claimed: the rest of SYSREG_DISP belongs to nobody yet */
++	dsim->sys = devm_ioremap(&pdev->dev, res->start, resource_size(res));
++	if (!dsim->sys)
++		return -ENOMEM;
++	dsim->phy = devm_platform_ioremap_resource_byname(pdev, "dphy");
++	if (IS_ERR(dsim->phy))
++		return PTR_ERR(dsim->phy);
++	dsim->bias = devm_platform_ioremap_resource_byname(pdev, "dphy-extra");
++	if (IS_ERR(dsim->bias))
++		return PTR_ERR(dsim->bias);
++
++	num = gs_dsim_count(gs_dsim_phy_ranges, ARRAY_SIZE(gs_dsim_phy_ranges)) +
++	      gs_dsim_count(gs_dsim_link_ranges, ARRAY_SIZE(gs_dsim_link_ranges));
++	dsim->saved = devm_kcalloc(&pdev->dev, num, sizeof(*dsim->saved),
++				   GFP_KERNEL);
++
++	return dsim->saved ? 0 : -ENOMEM;
++}
++
+ static const struct mipi_dsi_host_ops gs_dsim_host_ops = {
+ 	.attach = gs_dsim_attach,
+ 	.detach = gs_dsim_detach,
+@@ -718,6 +1094,9 @@ static int gs_dsim_probe(struct platform_device *pdev)
+ 	dsim->regs = devm_platform_ioremap_resource(pdev, 0);
+ 	if (IS_ERR(dsim->regs))
+ 		return PTR_ERR(dsim->regs);
++	ret = gs_dsim_map_phy(pdev, dsim);
++	if (ret)
++		return ret;
+ 
+ 	platform_set_drvdata(pdev, dsim);
+ 
+diff --git a/drivers/gpu/drm/google/gs-dsim.h b/drivers/gpu/drm/google/gs-dsim.h
+index 08282dcad..71afba0ea 100644
+--- a/drivers/gpu/drm/google/gs-dsim.h
++++ b/drivers/gpu/drm/google/gs-dsim.h
+@@ -25,4 +25,8 @@ int gs_dsim_panel_get_modes(struct gs_dsim *dsim,
+ int gs_dsim_panel_sleep(struct gs_dsim *dsim);
+ int gs_dsim_panel_wake(struct gs_dsim *dsim, bool enable);
+ 
++bool gs_dsim_can_power_off(struct gs_dsim *dsim);
++void gs_dsim_link_down(struct gs_dsim *dsim);
++int gs_dsim_link_up(struct gs_dsim *dsim);
++
+ #endif /* __GS_DSIM_H__ */

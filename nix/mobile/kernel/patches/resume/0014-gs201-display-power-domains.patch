@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andre Nijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 20:19:54 +0000
+Subject: [PATCH] arm64: dts: exynos: google: gs201: describe the display's
+ power domains
+
+Put DECON0 and DSIM0 in the DPU's power domain, inside DISP's, and add the
+registers that setting them up again takes.
+---
+ arch/arm64/boot/dts/exynos/google/gs201.dtsi | 51 +++++++++++++++++---
+ 1 file changed, 44 insertions(+), 7 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/google/gs201.dtsi b/arch/arm64/boot/dts/exynos/google/gs201.dtsi
+index 34121ce9b..ec85509b9 100644
+--- a/arch/arm64/boot/dts/exynos/google/gs201.dtsi
++++ b/arch/arm64/boot/dts/exynos/google/gs201.dtsi
+@@ -2057,6 +2057,28 @@ pd_embedded_g3d: power-domain@2000 {
+ 				power-domains = <&pd_g3d>;
+ 			};
+ 
++			/*
++			 * The display: the DPPs' DMA inside DECON, DSIM and
++			 * the PHY. ABL leaves both on and scanning out. They
++			 * go off in system sleep, as the GPU's do.
++			 */
++			pd_dpu: power-domain@2200 {
++				compatible = "google,gs201-dpu-pd";
++				reg = <0x2200 0x80>;
++				#power-domain-cells = <0>;
++				label = "dpu";
++				samsung,dtzpc = <&dtzpc_dpu>;
++				power-domains = <&pd_disp>;
++			};
++
++			pd_disp: power-domain@2280 {
++				compatible = "google,gs201-disp-pd";
++				reg = <0x2280 0x80>;
++				#power-domain-cells = <0>;
++				label = "disp";
++				samsung,dtzpc = <&dtzpc_disp>;
++			};
++
+ 			/*
+ 			 * BLK_TPU. ABL leaves it on; the TPU driver turns it off
+ 			 * when the TPU is idle and back on for the next client.
+@@ -2160,15 +2182,27 @@ apm_sram: sram@18500000 {
+ 			ranges = <0x0 0x18500000 0x48000>;
+ 		};
+ 
++		dtzpc_dpu: dtzpc@1c010000 {
++			compatible = "google,gs201-dtzpc", "google,gs101-dtzpc";
++			reg = <0x1c010000 0x10000>;
++		};
++
++		dtzpc_disp: dtzpc@1c210000 {
++			compatible = "google,gs201-dtzpc", "google,gs101-dtzpc";
++			reg = <0x1c210000 0x10000>;
++		};
++
+ 		/*
+-		 * DECON0 and the DPP0 read DMA it scans out through. No
+-		 * power-domains, as for dsi0: nothing may power the DPU down
+-		 * while DECON runs.
++		 * DECON0 and the DPP0 read DMA it scans out through. Both
++		 * domains go off in system sleep only, after DECON has stopped
++		 * and kept its settings.
+ 		 */
+ 		decon0: display-controller@1c240000 {
+ 			compatible = "google,gs201-decon";
+-			reg = <0x1c240000 0x6000>, <0x1c0b0000 0x1000>;
+-			reg-names = "main", "dma";
++			reg = <0x1c240000 0x6000>, <0x1c0b0000 0x1000>,
++			      <0x1c250000 0x6000>, <0x1c260000 0x10000>,
++			      <0x1c270000 0x6000>, <0x1c0d0000 0x1000>;
++			reg-names = "main", "dma", "win", "sub", "wincon", "dpp";
+ 			interrupts = <GIC_SPI 241 IRQ_TYPE_LEVEL_HIGH>,
+ 				     <GIC_SPI 240 IRQ_TYPE_LEVEL_HIGH>,
+ 				     <GIC_SPI 239 IRQ_TYPE_LEVEL_HIGH>;
+@@ -2177,6 +2211,7 @@ decon0: display-controller@1c240000 {
+ 			clocks = <&acpm_ipc GS201_CLK_ACPM_DVFS_MIF>,
+ 				 <&acpm_ipc GS201_CLK_ACPM_DVFS_DISP>;
+ 			clock-names = "mif", "disp";
++			power-domains = <&pd_dpu>;
+ 			status = "disabled";
+ 
+ 			port {
+@@ -2190,9 +2225,11 @@ dsi0: dsi@1c2c0000 {
+ 			compatible = "google,gs201-dsim";
+ 			reg = <0x1c2c0000 0x300>,
+ 			      <0x1c2e0100 0x700>,
+-			      <0x1c2e0000 0x100>;
+-			reg-names = "dsi", "dphy", "dphy-extra";
++			      <0x1c2e0000 0x100>,
++			      <0x1c221000 0x10>;
++			reg-names = "dsi", "dphy", "dphy-extra", "sys";
+ 			interrupts = <GIC_SPI 250 IRQ_TYPE_LEVEL_HIGH>;
++			power-domains = <&pd_dpu>;
+ 			#address-cells = <1>;
+ 			#size-cells = <0>;
+ 			status = "disabled";

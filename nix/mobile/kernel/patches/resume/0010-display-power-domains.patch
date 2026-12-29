@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andre Nijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 20:19:52 +0000
+Subject: [PATCH] pmdomain: samsung: add the gs201 display domains
+
+Deep sleep takes the power off the display. Turn its two domains off before
+that and back on after it, as Google's kernel does, with their clock
+controllers, two sysreg registers and the DMA's clock gating saved and
+restored, and the DPU's three stage 2 MPUs opened.
+
+In system sleep only: DECON and DSIM have to be stopped first and set up again
+afterwards, which their drivers do in system sleep.
+---
+ drivers/pmdomain/samsung/exynos-pm-domains.c | 70 ++++++++++++++++++++
+ 1 file changed, 70 insertions(+)
+
+diff --git a/drivers/pmdomain/samsung/exynos-pm-domains.c b/drivers/pmdomain/samsung/exynos-pm-domains.c
+index b3e304f17..cf4c9879d 100644
+--- a/drivers/pmdomain/samsung/exynos-pm-domains.c
++++ b/drivers/pmdomain/samsung/exynos-pm-domains.c
+@@ -329,8 +329,78 @@ static const struct exynos_pm_domain_config gs201_embedded_g3d_cfg = {
+ 	.flags			= GENPD_FLAG_RPM_ALWAYS_ON,
+ };
+ 
++/*
++ * The display: the DPPs' DMA (DPU) inside DECON, DSIM and the rest (DISP).
++ * Their clock controllers have no driver that Linux uses either. The order is
++ * that of Google's power sequences again.
++ */
++static const u16 gs201_cmu_dpu_offsets[] = {
++	0x1800, 0x0600, 0x3014, 0x3018, 0x301c, 0x3020, 0x3024, 0x3028,
++	0x302c, 0x3030, 0x3038, 0x303c, 0x3040, 0x3044, 0x3048, 0x304c,
++	0x3050, 0x3054, 0x3058, 0x305c, 0x3060, 0x3064, 0x3068, 0x306c,
++	0x0800,
++};
++
++static const u16 gs201_sysreg_dpu_offsets[] = { 0x0104, 0x0108 };
++
++static const u16 gs201_dpu_dma_offsets[] = {
++	0x0140, 0x1140, 0x2140, 0x3140, 0x4140, 0x5140, 0xc140, 0x0f14,
++	0x2f14, 0x4f14,
++};
++
++static const struct exynos_pd_regs gs201_dpu_regs[] = {
++	{ 0x1c000000, gs201_cmu_dpu_offsets, ARRAY_SIZE(gs201_cmu_dpu_offsets) },
++	{ 0x1c020000, gs201_sysreg_dpu_offsets, ARRAY_SIZE(gs201_sysreg_dpu_offsets) },
++	{ 0x1c0b0000, gs201_dpu_dma_offsets, ARRAY_SIZE(gs201_dpu_dma_offsets) },
++};
++
++static const u16 gs201_cmu_disp_offsets[] = {
++	0x1804, 0x0600, 0x3008, 0x300c, 0x3010, 0x3014, 0x301c, 0x3020,
++	0x0800,
++};
++
++static const u16 gs201_sysreg_disp_offsets[] = { 0x0104, 0x0108 };
++
++static const struct exynos_pd_regs gs201_disp_regs[] = {
++	{ 0x1c200000, gs201_cmu_disp_offsets, ARRAY_SIZE(gs201_cmu_disp_offsets) },
++	{ 0x1c220000, gs201_sysreg_disp_offsets, ARRAY_SIZE(gs201_sysreg_disp_offsets) },
++};
++
++static const phys_addr_t gs201_dpu_s2mpus[] = {
++	0x1c160000, 0x1c170000, 0x1c180000,
++};
++
++/* Off in system sleep only: a dark but awake phone keeps its clocks. */
++static const struct exynos_pm_domain_config gs201_dpu_cfg = {
++	.local_pwr_cfg		= BIT(0),
++	.smc_offset		= 0x0204,
++	.use_parent_regmap	= true,
++	.flags			= GENPD_FLAG_RPM_ALWAYS_ON,
++	.regs			= gs201_dpu_regs,
++	.num_regs		= ARRAY_SIZE(gs201_dpu_regs),
++	.s2mpus			= gs201_dpu_s2mpus,
++	.num_s2mpus		= ARRAY_SIZE(gs201_dpu_s2mpus),
++	.cmu_option		= 0x0800,
++};
++
++static const struct exynos_pm_domain_config gs201_disp_cfg = {
++	.local_pwr_cfg		= BIT(0),
++	.smc_offset		= 0x0204,
++	.use_parent_regmap	= true,
++	.flags			= GENPD_FLAG_RPM_ALWAYS_ON,
++	.regs			= gs201_disp_regs,
++	.num_regs		= ARRAY_SIZE(gs201_disp_regs),
++	.cmu_option		= 0x0800,
++};
++
+ static const struct of_device_id exynos_pm_domain_of_match[] = {
+ 	{
++		.compatible = "google,gs201-disp-pd",
++		.data = &gs201_disp_cfg,
++	}, {
++		.compatible = "google,gs201-dpu-pd",
++		.data = &gs201_dpu_cfg,
++	}, {
+ 		.compatible = "google,gs201-g3d-pd",
+ 		.data = &gs201_g3d_cfg,
+ 	}, {

@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andre Nijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 20:53:23 +0000
+Subject: [PATCH] media: s5p-mfc: let the v15 encoder use H.264 levels up to
+ 5.2
+
+The encoder stopped at level 4.0, which allows 1080p at 30 frames a second.
+The gs201's MFC v15 encodes up to 3840x2160, and the driver already sets 5.1
+itself at that size. Offer 4.1 to 5.2, so that 1080p at 60 or 120 and 4K at
+60 can say so in their streams. Older blocks keep their limit.
+---
+ .../platform/samsung/s5p-mfc/s5p_mfc_enc.c     | 18 +++++++++++++++---
+ 1 file changed, 15 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_enc.c b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_enc.c
+index 2c8bcf6f5..4b2fb4ffe 100644
+--- a/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_enc.c
++++ b/drivers/media/platform/samsung/s5p-mfc/s5p_mfc_enc.c
+@@ -322,7 +322,8 @@ static struct mfc_control controls[] = {
+ 		.id = V4L2_CID_MPEG_VIDEO_H264_LEVEL,
+ 		.type = V4L2_CTRL_TYPE_MENU,
+ 		.minimum = V4L2_MPEG_VIDEO_H264_LEVEL_1_0,
+-		.maximum = V4L2_MPEG_VIDEO_H264_LEVEL_4_0,
++		/* up to 4.0 before v15 */
++		.maximum = V4L2_MPEG_VIDEO_H264_LEVEL_5_2,
+ 		.default_value = V4L2_MPEG_VIDEO_H264_LEVEL_1_0,
+ 	},
+ 	{
+@@ -1782,7 +1783,7 @@ static int vidioc_streamoff(struct file *file, void *priv,
+ 
+ static inline int h264_level(enum v4l2_mpeg_video_h264_level lvl)
+ {
+-	static unsigned int t[V4L2_MPEG_VIDEO_H264_LEVEL_4_0 + 1] = {
++	static unsigned int t[V4L2_MPEG_VIDEO_H264_LEVEL_5_2 + 1] = {
+ 		/* V4L2_MPEG_VIDEO_H264_LEVEL_1_0   */ 10,
+ 		/* V4L2_MPEG_VIDEO_H264_LEVEL_1B    */ 9,
+ 		/* V4L2_MPEG_VIDEO_H264_LEVEL_1_1   */ 11,
+@@ -1795,6 +1796,11 @@ static inline int h264_level(enum v4l2_mpeg_video_h264_level lvl)
+ 		/* V4L2_MPEG_VIDEO_H264_LEVEL_3_1   */ 31,
+ 		/* V4L2_MPEG_VIDEO_H264_LEVEL_3_2   */ 32,
+ 		/* V4L2_MPEG_VIDEO_H264_LEVEL_4_0   */ 40,
++		/* V4L2_MPEG_VIDEO_H264_LEVEL_4_1   */ 41,
++		/* V4L2_MPEG_VIDEO_H264_LEVEL_4_2   */ 42,
++		/* V4L2_MPEG_VIDEO_H264_LEVEL_5_0   */ 50,
++		/* V4L2_MPEG_VIDEO_H264_LEVEL_5_1   */ 51,
++		/* V4L2_MPEG_VIDEO_H264_LEVEL_5_2   */ 52,
+ 	};
+ 	return t[lvl];
+ }
+@@ -2789,6 +2795,12 @@ int s5p_mfc_enc_ctrls_setup(struct s5p_mfc_ctx *ctx)
+ 				(controls[i].type ==
+ 					V4L2_CTRL_TYPE_INTEGER_MENU)) {
+ 				s32 def = controls[i].default_value;
++				s32 max = controls[i].maximum;
++
++				if (controls[i].id ==
++				    V4L2_CID_MPEG_VIDEO_H264_LEVEL &&
++				    !IS_MFCV15(ctx->dev))
++					max = V4L2_MPEG_VIDEO_H264_LEVEL_4_0;
+ 
+ 				/*
+ 				 * On v15 the header comes with the first frame
+@@ -2802,7 +2814,7 @@ int s5p_mfc_enc_ctrls_setup(struct s5p_mfc_ctx *ctx)
+ 				ctx->ctrls[i] = v4l2_ctrl_new_std_menu(
+ 					&ctx->ctrl_handler,
+ 					&s5p_mfc_enc_ctrl_ops, controls[i].id,
+-					controls[i].maximum, 0, def);
++					max, 0, def);
+ 			} else {
+ 				ctx->ctrls[i] = v4l2_ctrl_new_std(
+ 					&ctx->ctrl_handler,

@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andre Nijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 20:05:02 +0000
+Subject: [PATCH] wifi: ath11k: keep the firmware running in sleep on the Pixel
+ 7a
+
+The default policy stops the firmware and loads it again at resume. The
+WCN6855's boot ROM may stall there on this phone, where it needs the AoC.
+The chip keeps its power in sleep, so use the policy that some laptops
+use.
+---
+ drivers/net/wireless/ath/ath11k/core.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/drivers/net/wireless/ath/ath11k/core.c b/drivers/net/wireless/ath/ath11k/core.c
+index 0c7e197cf..ec20dc007 100644
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c
+@@ -2719,6 +2719,11 @@ int ath11k_core_init(struct ath11k_base *ab)
+ 	dmi_id = dmi_first_match(ath11k_pm_quirk_table);
+ 	if (dmi_id)
+ 		ab->pm_policy = (kernel_ulong_t)dmi_id->driver_data;
++	else if (of_machine_is_compatible("google,gs201-lynx"))
++		/* The chip keeps its power in sleep, and its boot ROM may
++		 * stall when the firmware has to be loaded again.
++		 */
++		ab->pm_policy = ATH11K_PM_WOW;
+ 	else
+ 		ab->pm_policy = ATH11K_PM_DEFAULT;
+ 

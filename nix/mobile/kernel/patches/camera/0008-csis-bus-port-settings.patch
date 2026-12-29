@@ -1,0 +1,283 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: AndreNijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 20:45:06 +0000
+Subject: [PATCH] media: gs201-csis: give the WDMA's bus ports Google's
+ settings
+
+The WDMA drops lines that arrive faster than about 400 MB/s, and the limit
+moves with the memory clock. That looks like too few writes in flight. Google's
+device tree allows 64 on both of the camera receiver's bus ports, at priority
+12, and nothing sets them here. Set them while the WDMA runs, log what was
+there, and put it back at stop. Not tried on a phone yet.
+
+---
+ .../bindings/media/google,gs201-csis.yaml     |  8 +-
+ arch/arm64/boot/dts/exynos/google/gs201.dtsi  | 24 ++++--
+ .../samsung/gs201-csis/gs201-csis-regs.h      | 14 ++++
+ .../platform/samsung/gs201-csis/gs201-csis.c  | 80 +++++++++++++++++++
+ 4 files changed, 116 insertions(+), 10 deletions(-)
+
+diff --git a/Documentation/devicetree/bindings/media/google,gs201-csis.yaml b/Documentation/devicetree/bindings/media/google,gs201-csis.yaml
+index 4291ff33ed..6d2f4099da 100644
+--- a/Documentation/devicetree/bindings/media/google,gs201-csis.yaml
++++ b/Documentation/devicetree/bindings/media/google,gs201-csis.yaml
+@@ -30,11 +30,11 @@ properties:
+ 
+   reg:
+     minItems: 1
+-    maxItems: 4
++    maxItems: 6
+ 
+   reg-names:
+     minItems: 1
+-    maxItems: 4
++    maxItems: 6
+ 
+   interrupts:
+     minItems: 1
+@@ -152,6 +152,8 @@ allOf:
+                 then stream one at a time)
+             - description: the EBUF control (shared by all links), bypassed on
+                 the way to the WDMA
++            - description: the traffic shaper of the block's first bus port
++            - description: the traffic shaper of the block's second bus port
+         reg-names:
+           minItems: 3
+           items:
+@@ -159,6 +161,8 @@ allOf:
+             - const: dma
+             - const: wdma
+             - const: ebuf
++            - const: qos0
++            - const: qos1
+         interrupts:
+           items:
+             - description: link interrupt
+diff --git a/arch/arm64/boot/dts/exynos/google/gs201.dtsi b/arch/arm64/boot/dts/exynos/google/gs201.dtsi
+index c4fce29f03..984a475542 100644
+--- a/arch/arm64/boot/dts/exynos/google/gs201.dtsi
++++ b/arch/arm64/boot/dts/exynos/google/gs201.dtsi
+@@ -1427,8 +1427,10 @@ sysreg_csis: syscon@1a420000 {
+ 		csis0: csis@1a440000 {
+ 			compatible = "google,gs201-csis";
+ 			reg = <0x1a440000 0x1000>, <0x1a4d0000 0x1000>,
+-			      <0x1a4d7000 0x1000>, <0x1a4c0000 0x100>;
+-			reg-names = "link", "dma", "wdma", "ebuf";
++			      <0x1a4d7000 0x1000>, <0x1a4c0000 0x100>,
++			      <0x1f410000 0x100>, <0x1f420000 0x100>;
++			reg-names = "link", "dma", "wdma", "ebuf",
++				    "qos0", "qos1";
+ 			interrupts = <GIC_SPI 189 IRQ_TYPE_LEVEL_HIGH>,
+ 				     <GIC_SPI 197 IRQ_TYPE_LEVEL_HIGH>;
+ 			interrupt-names = "link", "wdma";
+@@ -1450,8 +1452,10 @@ csis0_in: endpoint {
+ 		csis1: csis@1a450000 {
+ 			compatible = "google,gs201-csis";
+ 			reg = <0x1a450000 0x1000>, <0x1a4d0000 0x1000>,
+-			      <0x1a4d7000 0x1000>, <0x1a4c0000 0x100>;
+-			reg-names = "link", "dma", "wdma", "ebuf";
++			      <0x1a4d7000 0x1000>, <0x1a4c0000 0x100>,
++			      <0x1f410000 0x100>, <0x1f420000 0x100>;
++			reg-names = "link", "dma", "wdma", "ebuf",
++				    "qos0", "qos1";
+ 			interrupts = <GIC_SPI 190 IRQ_TYPE_LEVEL_HIGH>,
+ 				     <GIC_SPI 197 IRQ_TYPE_LEVEL_HIGH>;
+ 			interrupt-names = "link", "wdma";
+@@ -1478,8 +1482,10 @@ csis1_in: endpoint {
+ 		csis2: csis@1a460000 {
+ 			compatible = "google,gs201-csis";
+ 			reg = <0x1a460000 0x1000>, <0x1a4d0000 0x1000>,
+-			      <0x1a4d7000 0x1000>, <0x1a4c0000 0x100>;
+-			reg-names = "link", "dma", "wdma", "ebuf";
++			      <0x1a4d7000 0x1000>, <0x1a4c0000 0x100>,
++			      <0x1f410000 0x100>, <0x1f420000 0x100>;
++			reg-names = "link", "dma", "wdma", "ebuf",
++				    "qos0", "qos1";
+ 			interrupts = <GIC_SPI 191 IRQ_TYPE_LEVEL_HIGH>,
+ 				     <GIC_SPI 197 IRQ_TYPE_LEVEL_HIGH>;
+ 			interrupt-names = "link", "wdma";
+@@ -1506,8 +1512,10 @@ csis2_in: endpoint {
+ 		csis4: csis@1a480000 {
+ 			compatible = "google,gs201-csis";
+ 			reg = <0x1a480000 0x1000>, <0x1a4d0000 0x1000>,
+-			      <0x1a4d7000 0x1000>, <0x1a4c0000 0x100>;
+-			reg-names = "link", "dma", "wdma", "ebuf";
++			      <0x1a4d7000 0x1000>, <0x1a4c0000 0x100>,
++			      <0x1f410000 0x100>, <0x1f420000 0x100>;
++			reg-names = "link", "dma", "wdma", "ebuf",
++				    "qos0", "qos1";
+ 			interrupts = <GIC_SPI 193 IRQ_TYPE_LEVEL_HIGH>,
+ 				     <GIC_SPI 197 IRQ_TYPE_LEVEL_HIGH>;
+ 			interrupt-names = "link", "wdma";
+diff --git a/drivers/media/platform/samsung/gs201-csis/gs201-csis-regs.h b/drivers/media/platform/samsung/gs201-csis/gs201-csis-regs.h
+index 9ea8a3c279..34fa209563 100644
+--- a/drivers/media/platform/samsung/gs201-csis/gs201-csis-regs.h
++++ b/drivers/media/platform/samsung/gs201-csis/gs201-csis-regs.h
+@@ -151,6 +151,20 @@
+ #define CSIS_EBUF_CTRL			0x00
+ #define CSIS_EBUF_CTRL_BYPASS		BIT(0)	/* [I] measured with the sensor streaming */
+ 
++/*
++ * --- The block's two bus ports' traffic shapers (0x1f410000, 0x1f420000) ---
++ * [GPL: Google's bts driver, regs-btsgs101.h, and gs201-bts.dtsi]
++ */
++#define CSIS_QOS_NUM			2
++#define CSIS_QOS_CON			0x00
++#define CSIS_QOS_CON_EN			BIT(0)
++#define CSIS_QOS_CON_EX_URGENT		BIT(7)
++#define CSIS_QOS_WCON			0x40
++#define CSIS_QOS_WCON_OVERRIDE		BIT(8)
++#define CSIS_QOS_WCON_PRIO		GENMASK(15, 12)
++#define CSIS_QOS_WMO			0x44	/* writes in flight */
++#define CSIS_QOS_WMO_MAX		GENMASK(15, 0)
++
+ /* --- CSIS system registers (sysreg_csis, 0x1a420000) [HAL] --- */
+ 
+ /*
+diff --git a/drivers/media/platform/samsung/gs201-csis/gs201-csis.c b/drivers/media/platform/samsung/gs201-csis/gs201-csis.c
+index be402c3e61..524ca5964d 100644
+--- a/drivers/media/platform/samsung/gs201-csis/gs201-csis.c
++++ b/drivers/media/platform/samsung/gs201-csis/gs201-csis.c
+@@ -182,6 +182,7 @@ struct gs201_csis {
+ 	void __iomem *dma;
+ 	void __iomem *wdma;
+ 	void __iomem *ebuf_regs;	/* optional, shared */
++	void __iomem *qos[CSIS_QOS_NUM];	/* optional, shared */
+ 	struct phy *phy;
+ 	struct clk *cam_clk;		/* optional: ACPM CAM DVFS domain */
+ 	struct clk *int_clk;		/* optional: ACPM INT (bus) DVFS domain */
+@@ -191,6 +192,9 @@ struct gs201_csis {
+ 	u32 ebuf_in_saved;
+ 	u32 link_sel_saved;
+ 	u32 ebuf_ctrl_saved;
++	u32 qos_wcon_saved[CSIS_QOS_NUM];
++	u32 qos_wmo_saved[CSIS_QOS_NUM];
++	u32 qos_con_saved[CSIS_QOS_NUM];
+ 	unsigned int link_id;
+ 	unsigned int ctx_id;
+ 	unsigned int ebuf;
+@@ -546,6 +550,22 @@ static bool cmn_cfg_csis1 = true;
+ module_param(cmn_cfg_csis1, bool, 0644);
+ MODULE_PARM_DESC(cmn_cfg_csis1, "Write 0x100 to the DMA common register 0x48 at start (bring-up; default on)");
+ 
++/*
++ * The bus side of the WDMA's writes: the traffic shapers of the block's two
++ * bus ports. The WDMA drops lines above about 400 MB/s, a limit that moves
++ * with the memory clock, as one on writes in flight would. Google's device tree
++ * (gs201-bts.dtsi) gives both ports 64 writes in flight at priority 12; nothing
++ * sets them here, so they hold what the bootloader left. The values found are
++ * logged at start and put back at stop.
++ */
++static unsigned int qos_writes = 64;
++module_param(qos_writes, uint, 0644);
++MODULE_PARM_DESC(qos_writes, "Writes in flight allowed on the block's bus ports while streaming (0: leave the ports alone)");
++
++static unsigned int qos_priority = 12;
++module_param(qos_priority, uint, 0644);
++MODULE_PARM_DESC(qos_priority, "Bus priority of the WDMA's writes while streaming, 0-15");
++
+ static bool cached_buffers = true;
+ module_param(cached_buffers, bool, 0644);
+ MODULE_PARM_DESC(cached_buffers, "Allocate capture buffers cached (non-coherent, synced at dequeue)");
+@@ -964,6 +984,51 @@ static void gs201_csis_unroute(struct gs201_csis *csis)
+ 			     csis->sc_con_saved[i]);
+ }
+ 
++static void gs201_csis_qos_set(struct gs201_csis *csis)
++{
++	unsigned int i;
++	u32 val;
++
++	for (i = 0; i < CSIS_QOS_NUM; i++) {
++		void __iomem *qos = csis->qos[i];
++
++		if (!qos)
++			continue;
++
++		csis->qos_con_saved[i] = readl(qos + CSIS_QOS_CON);
++		csis->qos_wcon_saved[i] = readl(qos + CSIS_QOS_WCON);
++		csis->qos_wmo_saved[i] = readl(qos + CSIS_QOS_WMO);
++		dev_info(csis->dev, "bus port %u was: control 0x%08x, writes 0x%08x, in flight 0x%08x\n",
++			 i, csis->qos_con_saved[i], csis->qos_wcon_saved[i],
++			 csis->qos_wmo_saved[i]);
++		if (!qos_writes)
++			continue;
++
++		val = csis->qos_wcon_saved[i] & ~CSIS_QOS_WCON_PRIO;
++		val |= CSIS_QOS_WCON_OVERRIDE |
++		       FIELD_PREP(CSIS_QOS_WCON_PRIO, min(qos_priority, 15U));
++		writel(val, qos + CSIS_QOS_WCON);
++		val = csis->qos_wmo_saved[i] & ~CSIS_QOS_WMO_MAX;
++		val |= FIELD_PREP(CSIS_QOS_WMO_MAX, min(qos_writes, 0xffffU));
++		writel(val, qos + CSIS_QOS_WMO);
++		writel(csis->qos_con_saved[i] | CSIS_QOS_CON_EN |
++		       CSIS_QOS_CON_EX_URGENT, qos + CSIS_QOS_CON);
++	}
++}
++
++static void gs201_csis_qos_restore(struct gs201_csis *csis)
++{
++	unsigned int i;
++
++	for (i = 0; i < CSIS_QOS_NUM; i++) {
++		if (!csis->qos[i])
++			continue;
++		writel(csis->qos_con_saved[i], csis->qos[i] + CSIS_QOS_CON);
++		writel(csis->qos_wcon_saved[i], csis->qos[i] + CSIS_QOS_WCON);
++		writel(csis->qos_wmo_saved[i], csis->qos[i] + CSIS_QOS_WMO);
++	}
++}
++
+ static void gs201_csis_wdma_start(struct gs201_csis *csis)
+ {
+ 	u32 val;
+@@ -2021,6 +2086,7 @@ static int gs201_csis_start_streaming(struct vb2_queue *vq, unsigned int count)
+ 
+ 		gs201_csis_dvfs_vote(csis, csis->int_clk, "INT", int_khz, &csis->int_rate_old);
+ 		gs201_csis_mif_vote(csis);
++		gs201_csis_qos_set(csis);
+ 		if (!wdma_after_link)
+ 			gs201_csis_wdma_start(csis);
+ 	}
+@@ -2044,6 +2110,7 @@ static int gs201_csis_start_streaming(struct vb2_queue *vq, unsigned int count)
+ 		gs201_csis_wdma_stop(csis);
+ 		gs201_csis_dvfs_restore(csis->int_clk, &csis->int_rate_old);
+ 		gs201_csis_mif_release(csis);
++		gs201_csis_qos_restore(csis);
+ 		gs201_csis_unroute(csis);
+ 	}
+ err_pipeline:
+@@ -2105,6 +2172,7 @@ static void gs201_csis_stop_streaming(struct vb2_queue *vq)
+ 		gs201_csis_wdma_stop(csis);
+ 		gs201_csis_dvfs_restore(csis->int_clk, &csis->int_rate_old);
+ 		gs201_csis_mif_release(csis);
++		gs201_csis_qos_restore(csis);
+ 		gs201_csis_unroute(csis);
+ 	}
+ 	video_device_pipeline_stop(&csis->vdev);
+@@ -2497,6 +2565,7 @@ static int gs201_csis_probe(struct platform_device *pdev)
+ 	struct device *dev = &pdev->dev;
+ 	struct gs201_csis *csis;
+ 	struct resource *res;
++	unsigned int i;
+ 	int irq, ret;
+ 
+ 	csis = devm_kzalloc(dev, sizeof(*csis), GFP_KERNEL);
+@@ -2557,6 +2626,17 @@ static int gs201_csis_probe(struct platform_device *pdev)
+ 		if (!csis->ebuf_regs)
+ 			return -ENOMEM;
+ 	}
++	/* The bus ports' traffic shapers, optional and shared too */
++	for (i = 0; i < CSIS_QOS_NUM; i++) {
++		res = platform_get_resource_byname(pdev, IORESOURCE_MEM,
++						   i ? "qos1" : "qos0");
++		if (!res)
++			continue;
++		csis->qos[i] = devm_ioremap(dev, res->start, resource_size(res));
++		if (!csis->qos[i])
++			return -ENOMEM;
++	}
++
+ 
+ no_wdma:
+ 	csis->cam_clk = devm_clk_get_optional(dev, "cam");

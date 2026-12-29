@@ -1,0 +1,150 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andre Nijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 21:47:00 +0000
+Subject: [PATCH] power: supply: max77759_charger: don't read the battery while
+ asleep
+
+The temperature guard and the charger work ran on system_wq, which keeps
+going while the devices are suspended. In s2idle the guard's timer can
+expire between two sleeps, and the gauge read then fails with "Transfer
+while suspended" and a warning from the I2C core. The guard takes that for
+a missing reading and inhibits charging until its next try.
+
+Queue both on system_freezable_wq, so they stop before the devices suspend
+and what fell due runs after the thaw. Always check the temperature after a
+resume, not only with a charge limit set, as the battery may have warmed or
+cooled while nothing looked.
+
+The CS40L26's play work and the panel's local HBM timeout use the same bus
+or link from a timer. Make them freezable too.
+---
+ drivers/gpu/drm/panel/panel-samsung-s6e3fc5.c |  4 +--
+ drivers/input/misc/cs40l26-vibra.c            |  3 +-
+ drivers/power/supply/max77759_charger.c       | 28 ++++++++++---------
+ 3 files changed, 19 insertions(+), 16 deletions(-)
+
+diff --git a/drivers/gpu/drm/panel/panel-samsung-s6e3fc5.c b/drivers/gpu/drm/panel/panel-samsung-s6e3fc5.c
+index a61d62470..0f7736d92 100644
+--- a/drivers/gpu/drm/panel/panel-samsung-s6e3fc5.c
++++ b/drivers/gpu/drm/panel/panel-samsung-s6e3fc5.c
+@@ -439,7 +439,7 @@ static ssize_t local_hbm_mode_store(struct device *dev,
+ 		return -EPERM;
+ 	if (ctx->lhbm) {
+ 		/* re-enabling restarts the timeout */
+-		mod_delayed_work(system_wq, &ctx->lhbm_off_work,
++		mod_delayed_work(system_freezable_wq, &ctx->lhbm_off_work,
+ 				 msecs_to_jiffies(ctx->lhbm_timeout_ms));
+ 		return count;
+ 	}
+@@ -447,7 +447,7 @@ static ssize_t local_hbm_mode_store(struct device *dev,
+ 	ret = s6e3fc5_set_lhbm(ctx, true);
+ 	if (ret)
+ 		return ret;
+-	queue_delayed_work(system_wq, &ctx->lhbm_off_work,
++	queue_delayed_work(system_freezable_wq, &ctx->lhbm_off_work,
+ 			   msecs_to_jiffies(ctx->lhbm_timeout_ms));
+ 	dev_dbg(dev, "local HBM on\n");
+ 
+diff --git a/drivers/input/misc/cs40l26-vibra.c b/drivers/input/misc/cs40l26-vibra.c
+index de3c76a62..8b49a9351 100644
+--- a/drivers/input/misc/cs40l26-vibra.c
++++ b/drivers/input/misc/cs40l26-vibra.c
+@@ -706,7 +706,8 @@ static int cs40l26_play_effect(struct input_dev *dev, void *data,
+ 	cs40l26->level = min(level, CS40L26_BUZZ_LEVEL_MAX);
+ 	spin_unlock_irqrestore(&cs40l26->level_lock, flags);
+ 
+-	schedule_work(&cs40l26->play_work);
++	/* a stop can come from a timer while the I2C bus is suspended */
++	queue_work(system_freezable_wq, &cs40l26->play_work);
+ 
+ 	return 0;
+ }
+diff --git a/drivers/power/supply/max77759_charger.c b/drivers/power/supply/max77759_charger.c
+index e80d46123..4e19a07d0 100644
+--- a/drivers/power/supply/max77759_charger.c
++++ b/drivers/power/supply/max77759_charger.c
+@@ -716,7 +716,7 @@ static int max77759_charger_set_property(struct power_supply *psy,
+ 	 * wake level then follows it before the system can go to sleep.
+ 	 */
+ 	if (!ret && chg->stop_kick)
+-		mod_delayed_work(system_wq, &chg->guard_work, 0);
++		mod_delayed_work(system_freezable_wq, &chg->guard_work, 0);
+ 	return ret;
+ }
+ 
+@@ -1006,8 +1006,8 @@ static void psy_work_item(struct work_struct *work)
+ 		++chg->psy_work_retry_cnt;
+ 		dev_dbg(chg->dev, "Retrying %u/%u chg psy_work\n",
+ 			chg->psy_work_retry_cnt, MAX_NUM_RETRIES);
+-		schedule_delayed_work(&chg->psy_work,
+-				      msecs_to_jiffies(PSY_WORK_RETRY_DELAY_MS));
++		queue_delayed_work(system_freezable_wq, &chg->psy_work,
++				   msecs_to_jiffies(PSY_WORK_RETRY_DELAY_MS));
+ 	}
+ }
+ 
+@@ -1028,7 +1028,7 @@ static int psy_changed(struct notifier_block *nb, unsigned long evt, void *data)
+ 	    (READ_ONCE(chg->guard_no_reading) ||
+ 	     READ_ONCE(chg->end_threshold) < 100) &&
+ 	    !strcmp(psy->desc->name, chg->bat_psy ?: guard_psy))
+-		mod_delayed_work(system_wq, &chg->guard_work, 0);
++		mod_delayed_work(system_freezable_wq, &chg->guard_work, 0);
+ 
+ 	if (!strnstr(psy->desc->name, psy_name, strlen(psy_name)) ||
+ 	    evt != PSY_EVENT_PROP_CHANGED)
+@@ -1038,7 +1038,7 @@ static int psy_changed(struct notifier_block *nb, unsigned long evt, void *data)
+ 	scoped_guard(mutex, &chg->retry_lock)
+ 		chg->psy_work_retry_cnt = 0;
+ 
+-	schedule_delayed_work(&chg->psy_work, 0);
++	queue_delayed_work(system_freezable_wq, &chg->psy_work, 0);
+ 
+ 	return NOTIFY_OK;
+ }
+@@ -1394,7 +1394,9 @@ static void guard_work_item(struct work_struct *work)
+ 	chg->guard_band = band;
+ 	chg->guard_tier = tier;
+ out:
+-	schedule_delayed_work(&chg->guard_work, msecs_to_jiffies(next_ms));
++	/* Freezable: neither the charger nor the gauge answers while asleep */
++	queue_delayed_work(system_freezable_wq, &chg->guard_work,
++			   msecs_to_jiffies(next_ms));
+ }
+ 
+ static void max77759_charger_log_state(struct max77759_charger *chg,
+@@ -1555,7 +1557,7 @@ static int max77759_charger_probe(struct platform_device *pdev)
+ 
+ 	scoped_guard(mutex, &chg->lock) {
+ 		chg->stop_kick = true;
+-		schedule_delayed_work(&chg->guard_work, 0);
++		queue_delayed_work(system_freezable_wq, &chg->guard_work, 0);
+ 	}
+ 
+ 	max77759_charger_log_state(chg, "probed");
+@@ -1564,17 +1566,17 @@ static int max77759_charger_probe(struct platform_device *pdev)
+ }
+ 
+ /*
+- * The guard work's timer does not run in s2idle, so after a sleep the next
+- * check could be a whole guard period of awake time away, longer than a
+- * phone stays up after a dark wake. With a charge limit set, check now: the
+- * battery woke us at the end threshold, or the charge went on while asleep.
++ * The guard work is frozen during a system sleep, and its next check could be
++ * a whole guard period of awake time away, longer than a phone stays up after
++ * a dark wake. The battery's temperature may have changed, the charge went on
++ * while asleep, or the battery woke us at the end threshold: check as soon as
++ * the queue thaws.
+  */
+ static int max77759_charger_resume(struct device *dev)
+ {
+ 	struct max77759_charger *chg = dev_get_drvdata(dev);
+ 
+-	if (READ_ONCE(chg->end_threshold) < 100)
+-		mod_delayed_work(system_wq, &chg->guard_work, 0);
++	mod_delayed_work(system_freezable_wq, &chg->guard_work, 0);
+ 	return 0;
+ }
+ 
+-- 
+2.43.0
+

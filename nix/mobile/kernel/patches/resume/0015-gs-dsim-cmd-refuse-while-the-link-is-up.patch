@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andre Nijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 20:44:43 +0000
+Subject: [PATCH] drm/google: gs-dsim-cmd: refuse to sleep while the link is up
+
+The power domain goes off once every bound device in it is suspended. If the
+DSIM has bound and DECON hasn't, nothing has stopped the display, which
+simpledrm still shows, and nothing could set it up again after the sleep.
+
+Refuse that sleep. DECON stops the link before this point when it is there.
+---
+ drivers/gpu/drm/google/gs-dsim-cmd.c | 26 ++++++++++++++++++++++++++
+ 1 file changed, 26 insertions(+)
+
+diff --git a/drivers/gpu/drm/google/gs-dsim-cmd.c b/drivers/gpu/drm/google/gs-dsim-cmd.c
+index 974cbb755..7f1641370 100644
+--- a/drivers/gpu/drm/google/gs-dsim-cmd.c
++++ b/drivers/gpu/drm/google/gs-dsim-cmd.c
+@@ -37,6 +37,7 @@
+ #include <linux/of.h>
+ #include <linux/of_platform.h>
+ #include <linux/platform_device.h>
++#include <linux/pm.h>
+ 
+ #include <drm/drm_mipi_dsi.h>
+ #include <drm/drm_panel.h>
+@@ -190,6 +191,7 @@ struct gs_dsim {
+ 	u32 clk_ctrl;
+ 	u32 config;
+ 	u32 intmsk;
++	bool link_down;
+ 	struct mipi_dsi_host host;
+ 	/* serialises use of the header and payload FIFOs */
+ 	struct mutex lock;
+@@ -963,6 +965,7 @@ void gs_dsim_link_down(struct gs_dsim *dsim)
+ 	gs_dsim_phy_pll(dsim, false);
+ 	if (gs_dsim_soft_reset(dsim))
+ 		dev_warn(dsim->dev, "no reset before power off\n");
++	dsim->link_down = true;
+ }
+ EXPORT_SYMBOL_GPL(gs_dsim_link_down);
+ 
+@@ -985,6 +988,8 @@ int gs_dsim_link_up(struct gs_dsim *dsim)
+ 
+ 	guard(mutex)(&dsim->lock);
+ 
++	dsim->link_down = false;
++
+ 	/* the PHY's reset comes from SYSREG_DISP; the link runs from OSC */
+ 	gs_dsim_rmw(phy_con, PHY_CON_SEL_RESET_DPHY0, 0);
+ 	gs_dsim_rmw(clk_ctrl, DSIM_CLK_CTRL_CLOCK_SEL, 0);
+@@ -1141,12 +1146,33 @@ static const struct of_device_id gs_dsim_of_match[] = {
+ };
+ MODULE_DEVICE_TABLE(of, gs_dsim_of_match);
+ 
++/*
++ * DECON stops the link in system sleep (gs_dsim_link_down()). While it hasn't
++ * bound, the display runs on for simpledrm, and nothing could set it up again
++ * once the power domain has gone off.
++ */
++static int gs_dsim_suspend_late(struct device *dev)
++{
++	struct gs_dsim *dsim = dev_get_drvdata(dev);
++
++	if (!dev->pm_domain || dsim->link_down)
++		return 0;
++
++	dev_err(dev, "the link is still up, refusing to sleep\n");
++	return -EBUSY;
++}
++
++static const struct dev_pm_ops gs_dsim_pm_ops = {
++	LATE_SYSTEM_SLEEP_PM_OPS(gs_dsim_suspend_late, NULL)
++};
++
+ static struct platform_driver gs_dsim_driver = {
+ 	.probe = gs_dsim_probe,
+ 	.remove = gs_dsim_remove,
+ 	.driver = {
+ 		.name = "gs-dsim-cmd",
+ 		.of_match_table = gs_dsim_of_match,
++		.pm = pm_sleep_ptr(&gs_dsim_pm_ops),
+ 		.suppress_bind_attrs = true,
+ 	},
+ };

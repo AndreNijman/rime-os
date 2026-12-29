@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andre Nijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 20:19:51 +0000
+Subject: [PATCH] dt-bindings: power: samsung: add the gs201 display domains
+
+The display of the Google Tensor G2 (gs201) sits in two nested power domains:
+the DPPs with their DMA, inside DECON, DSIM and the PHY. Both need the
+registers of their clock controllers saved, and both have a DTZPC.
+---
+ Documentation/devicetree/bindings/power/pd-samsung.yaml | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/power/pd-samsung.yaml b/Documentation/devicetree/bindings/power/pd-samsung.yaml
+index 56a445f64..cdd0974b1 100644
+--- a/Documentation/devicetree/bindings/power/pd-samsung.yaml
++++ b/Documentation/devicetree/bindings/power/pd-samsung.yaml
+@@ -18,6 +18,8 @@ properties:
+     oneOf:
+       - enum:
+           - google,gs101-pd
++          - google,gs201-disp-pd
++          - google,gs201-dpu-pd
+           - google,gs201-embedded-g3d-pd
+           - google,gs201-g3d-pd
+           - samsung,exynos4210-pd
+@@ -70,6 +72,8 @@ allOf:
+             contains:
+               enum:
+                 - google,gs101-pd
++                - google,gs201-disp-pd
++                - google,gs201-dpu-pd
+                 - google,gs201-g3d-pd
+     then:
+       properties:

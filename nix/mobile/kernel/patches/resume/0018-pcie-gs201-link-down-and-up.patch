@@ -1,0 +1,339 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andre Nijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 20:05:02 +0000
+Subject: [PATCH] PCI: gs201: take the link down for firmware sleep and train
+ it again
+
+Firmware sleep powers HSI2 down, so the driver refused it while the link
+was up. Do what Google's driver does on the Pixel 7a instead: send
+PME_Turn_Off, wait for L2, assert PERST# and power the PHY down, then run
+the whole bring-up again at resume. The Wi-Fi chip keeps its power, so its
+firmware only sleeps.
+
+Config accesses find no device while the controller is off, because they
+hang the SoC then. The other boards still refuse.
+---
+ drivers/pci/controller/dwc/pcie-gs201.c | 202 +++++++++++++++++++++++-
+ 1 file changed, 197 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/pci/controller/dwc/pcie-gs201.c b/drivers/pci/controller/dwc/pcie-gs201.c
+index 6b1d9ce45..71019f8d0 100644
+--- a/drivers/pci/controller/dwc/pcie-gs201.c
++++ b/drivers/pci/controller/dwc/pcie-gs201.c
+@@ -52,6 +52,7 @@
+ #define GS201_ELBI_IRQ0_INTB		BIT(16)
+ #define GS201_ELBI_IRQ0_INTC		BIT(18)
+ #define GS201_ELBI_IRQ0_INTD		BIT(20)
++#define GS201_ELBI_IRQ0_PM_TO_ACK	BIT(29)
+ #define GS201_ELBI_IRQ1			0x004
+ #define GS201_ELBI_IRQ1_LINK_DOWN	BIT(10)
+ #define GS201_ELBI_IRQ2			0x008
+@@ -61,8 +62,10 @@
+ #define GS201_ELBI_IRQ1_EN		0x014
+ #define GS201_ELBI_IRQ2_EN		0x018
+ #define GS201_ELBI_LTSSM_EN		0x054
++#define GS201_ELBI_APP_REQ_EXIT_L1	0x06c
+ #define GS201_ELBI_DEVICE_TYPE		0x080
+ #define GS201_ELBI_DEVICE_TYPE_RC	0x4
++#define GS201_ELBI_XMIT_PME_TURNOFF	0x118
+ #define GS201_ELBI_LTSSM_STATE		0x2c8
+ #define GS201_ELBI_LTSSM_STATE_MASK	GENMASK(5, 0)
+ #define GS201_ELBI_PM_DSTATE		0x2e8
+@@ -135,6 +138,13 @@
+ /* Google waits 20 ms after releasing PERST# before link training */
+ #define GS201_PERST_DELAY_US		20000
+ 
++/* Google waits up to 2000 x 10 us for the PME_TO_Ack, then again for L2 */
++#define GS201_L2_POLL_US		10
++#define GS201_L2_TIMEOUT_US		20000
++
++/* A device may take 100 ms after PERST# before it answers (PCIe r6.0, 6.6.1) */
++#define GS201_EP_READY_TIMEOUT_US	(100 * USEC_PER_MSEC)
++
+ /* Google polls 4800 x 10 us for L0, then retries the whole sequence */
+ #define GS201_LINK_POLL_US		10
+ #define GS201_LINK_TIMEOUT_US		48000
+@@ -201,6 +211,9 @@ MODULE_PARM_DESC(cmu_acg_off,
+  *	exynos_pcie_rc_poweroff() does for the zuma family. Only zumapro so
+  *	far: it hasn't run on a zuma board here.
+  * @wcn_msi: lynx's WCN endpoint requires iMSI-RX
++ * @sleep_in_l2: a firmware sleep takes the link down to L2 and trains it
++ *	again after, with the endpoint powered all the time. Without it, a
++ *	firmware sleep is refused while the link is up.
+  */
+ struct gs201_pcie_soc_data {
+ 	bool ctrl_reset_before_phy;
+@@ -211,6 +224,7 @@ struct gs201_pcie_soc_data {
+ 	bool skip_link_history;
+ 	unsigned int link_tries;
+ 	bool wcn_msi;
++	bool sleep_in_l2;
+ };
+ 
+ struct gs201_pcie {
+@@ -239,6 +253,7 @@ struct gs201_pcie {
+ 	struct irq_domain *intx_domain;
+ 	raw_spinlock_t lock;
+ 	bool msi_ready;
++	bool unpowered;		/* no register of the controller may be touched */
+ };
+ 
+ #define to_gs201_pcie(x)	dev_get_drvdata((x)->dev)
+@@ -520,7 +535,13 @@ static enum dw_pcie_ltssm gs201_pcie_get_ltssm(struct dw_pcie *pci)
+ 
+ static bool gs201_pcie_link_up(struct dw_pcie *pci)
+ {
+-	enum dw_pcie_ltssm ltssm = gs201_pcie_get_ltssm(pci);
++	struct gs201_pcie *gp = to_gs201_pcie(pci);
++	enum dw_pcie_ltssm ltssm;
++
++	if (READ_ONCE(gp->unpowered))
++		return false;
++
++	ltssm = gs201_pcie_get_ltssm(pci);
+ 
+ 	/* Same window as Google's exynos_pcie_rc_link_up() */
+ 	return ltssm >= DW_PCIE_LTSSM_RCVRY_LOCK &&
+@@ -974,6 +995,9 @@ static void gs201_pcie_stop_link(struct dw_pcie *pci)
+ {
+ 	struct gs201_pcie *gp = to_gs201_pcie(pci);
+ 
++	if (READ_ONCE(gp->unpowered))
++		return;
++
+ 	if (gp->data->wcn_msi)
+ 		WRITE_ONCE(gp->msi_ready, false);
+ 	gs201_pcie_disable_irqs(gp);
+@@ -1019,6 +1043,28 @@ static void gs201_pcie_handle_msi(struct gs201_pcie *gp)
+ static void gs201_pcie_irq_handler(struct irq_desc *desc);
+ static void gs201_pcie_msi_irq_handler(struct irq_desc *desc);
+ 
++/*
++ * The root port's config space is DBI, which hangs the SoC while the PHY is
++ * isolated or HSI2 has no power. Nothing answers then, as with an empty slot.
++ */
++static void __iomem *gs201_pcie_own_conf_map_bus(struct pci_bus *bus,
++						 unsigned int devfn, int where)
++{
++	struct dw_pcie_rp *pp = bus->sysdata;
++	struct gs201_pcie *gp = to_gs201_pcie(to_dw_pcie_from_pp(pp));
++
++	if (READ_ONCE(gp->unpowered))
++		return NULL;
++
++	return dw_pcie_own_conf_map_bus(bus, devfn, where);
++}
++
++static struct pci_ops gs201_pcie_own_ops = {
++	.map_bus	= gs201_pcie_own_conf_map_bus,
++	.read		= pci_generic_config_read,
++	.write		= pci_generic_config_write,
++};
++
+ /*
+  * Stage 5 entry, from dw_pcie_host_init(): stages 1-2, the endpoint power
+  * (WL_REG_ON, 200 ms), stages 3-4 with PERST# released, then the DWC core
+@@ -1032,6 +1078,9 @@ static int gs201_pcie_host_init(struct dw_pcie_rp *pp)
+ 	struct device *dev = pci->dev;
+ 	int ret;
+ 
++	if (gp->data->sleep_in_l2)
++		pp->bridge->ops = &gs201_pcie_own_ops;
++
+ 	gpiod_set_value_cansleep(gp->perst, 1);
+ 
+ 	ret = gs201_pcie_bringup(gp, GS201_STAGE_WAKE, false);
+@@ -1089,6 +1138,10 @@ static void gs201_pcie_host_deinit(struct dw_pcie_rp *pp)
+ 	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
+ 	struct gs201_pcie *gp = to_gs201_pcie(pci);
+ 
++	/* A failed resume already took the rest down */
++	if (READ_ONCE(gp->unpowered))
++		goto endpoint_off;
++
+ 	gs201_trace(gp, "deinit: PERST# low, IOCC off, PHY off, endpoint off");
+ 	gpiod_set_value_cansleep(gp->perst, 1);
+ 	gs201_pcie_disable_irqs(gp);
+@@ -1096,6 +1149,7 @@ static void gs201_pcie_host_deinit(struct dw_pcie_rp *pp)
+ 	gs201_pcie_set_iocc(gp, false);
+ 	gs201_pcie_bringdown(gp);
+ 
++endpoint_off:
+ 	if (!pp->skip_pwrctrl_off)
+ 		pci_pwrctrl_power_off_devices(pci->dev);
+ 	if (!pci->suspended)
+@@ -1496,7 +1550,9 @@ static const struct gs201_pcie_soc_data gs201_pcie_data = {
+ };
+ 
+ static const struct gs201_pcie_soc_data lynx_pcie_data = {
++	.pwr_reset_before_phy_off = true,
+ 	.wcn_msi = true,
++	.sleep_in_l2 = true,
+ };
+ 
+ static const struct gs201_pcie_soc_data zuma_pcie_data = {
+@@ -1518,24 +1574,160 @@ static const struct of_device_id gs201_pcie_of_match[] = {
+ };
+ MODULE_DEVICE_TABLE(of, gs201_pcie_of_match);
+ 
++/* Ask the endpoint to get ready for L2, as exynos_pcie_rc_send_pme_turn_off() */
++static void gs201_pcie_enter_l2(struct gs201_pcie *gp)
++{
++	struct device *dev = gp->pci.dev;
++	u32 val;
++
++	if (!gs201_pcie_link_up(&gp->pci)) {
++		dev_warn(dev, "the link was already down before sleep\n");
++		return;
++	}
++
++	/* Leave L1 and stay out of it, or the message can't go out */
++	gs201_elbi_writel(gp, GS201_ELBI_APP_REQ_EXIT_L1, 1);
++	gs201_elbi_rmw(gp, GS201_ELBI_REQ_EXIT_L1_MODE,
++		       GS201_ELBI_APP_REQ_EXIT_L1_MODE,
++		       GS201_ELBI_L1_REQ_NAK_MASTER);
++
++	/* The answer is latched, so drop one from an earlier sleep */
++	gs201_elbi_writel(gp, GS201_ELBI_IRQ0, GS201_ELBI_IRQ0_PM_TO_ACK);
++
++	gs201_elbi_writel(gp, GS201_ELBI_XMIT_PME_TURNOFF, 1);
++	if (readl_poll_timeout(gp->elbi + GS201_ELBI_IRQ0, val,
++			       val & GS201_ELBI_IRQ0_PM_TO_ACK,
++			       GS201_L2_POLL_US, GS201_L2_TIMEOUT_US))
++		dev_warn(dev, "no PME_TO_Ack from the endpoint\n");
++	gs201_elbi_writel(gp, GS201_ELBI_XMIT_PME_TURNOFF, 0);
++
++	/* An endpoint that doesn't answer is cut off all the same */
++	if (readl_poll_timeout(gp->elbi + GS201_ELBI_LTSSM_STATE, val,
++			       FIELD_GET(GS201_ELBI_LTSSM_STATE_MASK, val) ==
++			       DW_PCIE_LTSSM_L2_IDLE,
++			       GS201_L2_POLL_US, GS201_L2_TIMEOUT_US))
++		dev_warn(dev, "the link didn't reach L2, LTSSM %#lx\n",
++			 FIELD_GET(GS201_ELBI_LTSSM_STATE_MASK, val));
++}
++
+ /*
+- * Firmware sleep powers HSI2 down and nothing here trains the link again, so
+- * refuse it while a link is up, before any device suspends. Suspend-to-idle
+- * keeps the controller powered.
++ * Firmware sleep powers HSI2 down. Only lynx is known to get through that
++ * with a link, so refuse it on the others, before any device suspends.
++ * Suspend-to-idle keeps the controller powered.
+  */
++static bool gs201_pcie_loses_power(struct gs201_pcie *gp)
++{
++	return pm_suspend_target_state == PM_SUSPEND_MEM && gp &&
++	       gp->pci.pp.bridge;
++}
++
+ static int gs201_pcie_prepare(struct device *dev)
+ {
+ 	struct gs201_pcie *gp = dev_get_drvdata(dev);
+ 
+-	if (pm_suspend_target_state != PM_SUSPEND_MEM || !gp || !gp->pci.pp.bridge)
++	if (!gs201_pcie_loses_power(gp) || gp->data->sleep_in_l2)
+ 		return 0;
+ 
+ 	dev_err(dev, "firmware sleep isn't supported with the link up; unload pcie_gs201 first\n");
+ 	return -EBUSY;
+ }
+ 
++/*
++ * exynos_pcie_rc_poweroff(). The endpoint keeps its power: its firmware
++ * sleeps in L2 and goes on from there, and the WCN6855's boot ROM would not
++ * start again without the AoC.
++ */
++static int gs201_pcie_suspend_noirq(struct device *dev)
++{
++	struct gs201_pcie *gp = dev_get_drvdata(dev);
++	struct dw_pcie *pci;
++
++	if (!gs201_pcie_loses_power(gp) || READ_ONCE(gp->unpowered))
++		return 0;
++
++	pci = &gp->pci;
++
++	WRITE_ONCE(gp->msi_ready, false);
++	gs201_pcie_disable_irqs(gp);
++	synchronize_irq(gp->irq);
++
++	gs201_pcie_enter_l2(gp);
++
++	/* Keeps the endpoint's power, and its pwrctrl device, through deinit */
++	pci->pp.skip_pwrctrl_off = true;
++	pci->suspended = true;
++	gs201_pcie_host_deinit(&pci->pp);
++	WRITE_ONCE(gp->unpowered, true);
++
++	return 0;
++}
++
++/* The endpoint has to answer before the PCI core restores its config space */
++static void gs201_pcie_wait_for_endpoint(struct gs201_pcie *gp)
++{
++	struct pci_bus *bus = pci_find_bus(pci_domain_nr(gp->pci.pp.bridge->bus), 1);
++	int err;
++	u32 id;
++
++	if (!bus)
++		return;
++
++	if (read_poll_timeout(pci_bus_read_config_dword, err,
++			      !err && !PCI_POSSIBLE_ERROR(id) && id,
++			      USEC_PER_MSEC, GS201_EP_READY_TIMEOUT_US, false,
++			      bus, 0, PCI_VENDOR_ID, &id))
++		dev_err(gp->pci.dev, "the endpoint doesn't answer after sleep\n");
++}
++
++static int gs201_pcie_resume_noirq(struct device *dev)
++{
++	struct gs201_pcie *gp = dev_get_drvdata(dev);
++	struct dw_pcie *pci;
++	int ret;
++
++	if (!gp || !gp->pci.suspended)
++		return 0;
++
++	pci = &gp->pci;
++
++	/* A failure here leaves the controller off, and unpowered set */
++	ret = gs201_pcie_host_init(&pci->pp);
++	if (ret) {
++		pci->suspended = false;
++		pci->pp.skip_pwrctrl_off = false;
++		dev_err(dev, "the controller didn't come back after sleep: %d\n", ret);
++		return ret;
++	}
++	WRITE_ONCE(gp->unpowered, false);
++	pci->suspended = false;
++	pci->pp.skip_pwrctrl_off = false;
++
++	/* Still set if the sleep was called off before the power went */
++	gs201_elbi_writel(gp, GS201_ELBI_APP_REQ_EXIT_L1, 0);
++
++	/*
++	 * From here on the controller stays up whatever happens, because the
++	 * PCI core is about to restore the root port through DBI.
++	 */
++	ret = dw_pcie_setup_rc(&pci->pp);
++	if (!ret)
++		ret = gs201_pcie_start_link(pci);
++	if (!ret)
++		ret = dw_pcie_wait_for_link(pci);
++	if (ret) {
++		dev_err(dev, "the link didn't come back after sleep: %d\n", ret);
++		return ret;
++	}
++
++	gs201_pcie_wait_for_endpoint(gp);
++
++	return 0;
++}
++
+ static const struct dev_pm_ops gs201_pcie_pm_ops = {
+ 	.prepare = pm_sleep_ptr(gs201_pcie_prepare),
++	NOIRQ_SYSTEM_SLEEP_PM_OPS(gs201_pcie_suspend_noirq,
++				  gs201_pcie_resume_noirq)
+ };
+ 
+ static struct platform_driver gs201_pcie_driver = {

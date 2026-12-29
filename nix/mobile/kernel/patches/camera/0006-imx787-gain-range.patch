@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: AndreNijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 20:08:51 +0000
+Subject: [PATCH] media: i2c: imx386: let the IMX787 use its own analogue gain
+ range
+
+The 480 code limit is the IMX386's, whose gain register holds 9 bits. On the
+IMX787 it would cut off most of the range if its register holds 10 bits, so
+take the limit from the sensor's data file there.
+
+---
+ drivers/media/i2c/imx386.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/i2c/imx386.c b/drivers/media/i2c/imx386.c
+index ad2f7113f..8e1dd8d64 100644
+--- a/drivers/media/i2c/imx386.c
++++ b/drivers/media/i2c/imx386.c
+@@ -76,6 +76,8 @@
+  * 512 wrap around.
+  */
+ #define IMX386_AGAIN_MAX		480
++/* Not measured: leave the limit to the data file, within the register */
++#define IMX787_AGAIN_MAX		1023
+ /* Default frame rate: a longer frame leaves room for indoor exposures */
+ #define IMX386_DEFAULT_FPS		30
+ 
+@@ -139,6 +141,7 @@ struct imx386_model {
+ 	u16 chip_id;
+ 	enum v4l2_mbus_type bus_type;
+ 	bool global_dgain;	/* one digital gain register for all channels */
++	u16 again_max;		/* the data file's own limit applies too */
+ 	unsigned int num_supplies;
+ 	const char *supplies[IMX386_MAX_SUPPLIES];	/* in power-up order */
+ };
+@@ -146,6 +149,7 @@ struct imx386_model {
+ static const struct imx386_model imx386_model = {
+ 	.chip_id = IMX386_CHIP_ID,
+ 	.bus_type = V4L2_MBUS_CSI2_DPHY,
++	.again_max = IMX386_AGAIN_MAX,
+ 	.num_supplies = 5,
+ 	.supplies = { "vbb", "vbuck", "vif", "vdig", "vana" },
+ };
+@@ -154,6 +158,7 @@ static const struct imx386_model imx386_model = {
+ static const struct imx386_model imx712_model = {
+ 	.chip_id = IMX712_CHIP_ID,
+ 	.bus_type = V4L2_MBUS_CSI2_DPHY,
++	.again_max = IMX386_AGAIN_MAX,
+ 	.num_supplies = 5,
+ 	.supplies = { "vbb", "vbuck", "vif", "vdig", "vana" },
+ };
+@@ -166,6 +171,7 @@ static const struct imx386_model imx787_model = {
+ 	.chip_id = IMX787_CHIP_ID,
+ 	.bus_type = V4L2_MBUS_CSI2_CPHY,
+ 	.global_dgain = true,
++	.again_max = IMX787_AGAIN_MAX,
+ 	.num_supplies = 8,
+ 	.supplies = { "vbb", "vbuck", "vif", "vm", "vaf", "vana", "vana2", "vdig" },
+ };
+@@ -725,7 +731,7 @@ static int imx386_init_controls(struct imx386 *s)
+ 					m->frame_length / 2);
+ 	v4l2_ctrl_new_std(hdl, &imx386_ctrl_ops, V4L2_CID_ANALOGUE_GAIN,
+ 			  le16_to_cpu(h->again_min),
+-			  min_t(u16, le16_to_cpu(h->again_max), IMX386_AGAIN_MAX),
++			  min(le16_to_cpu(h->again_max), s->model->again_max),
+ 			  1, le16_to_cpu(h->again_min));
+ 	v4l2_ctrl_new_std(hdl, &imx386_ctrl_ops, V4L2_CID_DIGITAL_GAIN,
+ 			  IMX386_DGTL_GAIN_MIN, IMX386_DGTL_GAIN_MAX, 1,

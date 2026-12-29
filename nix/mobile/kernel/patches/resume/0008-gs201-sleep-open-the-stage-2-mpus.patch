@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andre Nijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 20:19:51 +0000
+Subject: [PATCH] soc: samsung: gs201-sleep: open the stage 2 MPUs after sleep
+
+Every block that accesses memory by itself sits behind a stage 2 MPU. The
+bootloader leaves them open, and deep sleep takes their power away. Google's
+kernel opens them again after each sleep when no hypervisor owns them; the
+AoC driver already has to do so for a cold AoC, whose MPU comes up closed.
+
+Do the same for the blocks that Linux uses, at the same point of the resume.
+Storage and Wi-Fi sit behind HSI2's. The GPU's and the display's are opened by
+their power domains.
+---
+ drivers/soc/samsung/gs201-sleep.c | 22 +++++++++++++++++++++-
+ 1 file changed, 21 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/soc/samsung/gs201-sleep.c b/drivers/soc/samsung/gs201-sleep.c
+index be3fd565c..20752cba1 100644
+--- a/drivers/soc/samsung/gs201-sleep.c
++++ b/drivers/soc/samsung/gs201-sleep.c
+@@ -88,6 +88,20 @@ struct gs201_sleep_write {
+ 
+ #include "gs201-sleep-tables.h"
+ 
++/*
++ * CTRL0 of the stage 2 MPUs in front of the blocks that Linux lets access
++ * memory. The bootloader leaves them open, and they lose that with the power.
++ * Google's kernel opens them again after every sleep when no hypervisor owns
++ * them. The status registers are those of HSI1, HSI2 and HSI0. Blocks with a
++ * power domain in Linux (GPU, display) have theirs opened by the domain.
++ */
++static const struct gs201_sleep_write gs201_sleep_s2mpus[] = {
++	{ GS201_WRITE, 0x101e0000, U32_MAX, 0, 0, 0 },		/* MISC */
++	{ GS201_WRITE, 0x11880000, U32_MAX, 0, 0, 0x2104 },	/* HSI1 */
++	{ GS201_WRITE, 0x145e0000, U32_MAX, 0, 0, 0x2184 },	/* HSI2 */
++	{ GS201_WRITE, 0x11070000, U32_MAX, 0, 0, 0x2084 },	/* HSI0 */
++};
++
+ struct gs201_sleep_list {
+ 	const char *name;
+ 	const struct gs201_sleep_save *rows;
+@@ -425,8 +439,11 @@ static int gs201_sleep_resume_early(struct device *dev)
+ {
+ 	struct gs201_sleep *ctx = dev_get_drvdata(dev);
+ 
+-	if (ctx->pads_held)
++	if (ctx->pads_held) {
+ 		gs201_run(ctx, gs201_sleep_pads, ARRAY_SIZE(gs201_sleep_pads));
++		gs201_run(ctx, gs201_sleep_s2mpus,
++			  ARRAY_SIZE(gs201_sleep_s2mpus));
++	}
+ 	ctx->pads_held = false;
+ 
+ 	return 0;
+@@ -542,6 +559,9 @@ static int gs201_map_all(struct gs201_sleep *ctx)
+ 	if (!ret)
+ 		ret = gs201_map_writes(ctx, gs201_sleep_pads,
+ 				       ARRAY_SIZE(gs201_sleep_pads));
++	if (!ret)
++		ret = gs201_map_writes(ctx, gs201_sleep_s2mpus,
++				       ARRAY_SIZE(gs201_sleep_s2mpus));
+ 
+ 	return ret;
+ }

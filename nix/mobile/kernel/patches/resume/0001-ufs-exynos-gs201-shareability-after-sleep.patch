@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Andre Nijman <andre.perth.2010@gmail.com>
+From: Andre Nijman <130520983+AndreNijman@users.noreply.github.com>
 Date: Mon, 28 Dec 2026 19:53:12 +0000
 Subject: [PATCH] scsi: ufs: exynos: set the gs201 shareability again after
  sleep

@@ -1,0 +1,171 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: AndreNijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 20:14:19 +0000
+Subject: [PATCH] media: i2c: lc898129: add optical image stabilisation, off by
+ default
+
+The controller stabilises by itself, from its own gyroscope and calibration.
+Add the standard control that turns this on and off, with the command and
+status registers that the LC898128 has in other phones' GPL kernels. The two
+parts share the servo and focus commands that this driver already uses. Not
+tried on an LC898129 yet.
+
+---
+ drivers/media/i2c/lc898129.c | 76 +++++++++++++++++++++++++++++++-----
+ 1 file changed, 66 insertions(+), 10 deletions(-)
+
+diff --git a/drivers/media/i2c/lc898129.c b/drivers/media/i2c/lc898129.c
+index 50cce3a5f..e4bbb543f 100644
+--- a/drivers/media/i2c/lc898129.c
++++ b/drivers/media/i2c/lc898129.c
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ /*
+- * onsemi LC898129 lens driver (focus only)
++ * onsemi LC898129 lens driver (focus and optical image stabilisation)
+  *
+  * The LC898129 is onsemi's combined autofocus and optical image
+  * stabilisation controller, a small microcontroller with the module's
+@@ -11,7 +11,7 @@
+  * device's runtime PM while it streams (lens-focus), and opening the subdev
+  * doesn't power it.
+  *
+- * This driver uses the focus part only. After power-up the controller runs
++ * After power-up the controller runs
+  * its focus servo on its own (0xf010 reads 7) with the lens at the far end
+  * of a 12-bit range (0xf01a reads 0x0fff). A move writes 0x0002 in the
+  * upper half of 0xf01a and the 12-bit target in the lower half; the
+@@ -21,13 +21,22 @@
+  * register is the near end, 4095 the far end; the V4L2 control counts the
+  * other way round, so that higher values focus closer.
+  *
+- * Registers used (all others, the calibration memory included, are never
+- * written):
+- *   0xf010 servo mode (read only: the controller is up once it answers)
++ * Stabilisation runs inside the controller, from its own gyroscope and its own
++ * calibration: the host only turns it on or off. The commands are those of the
++ * LC898128 in the GPL kernels of phones that use it, whose servo and focus
++ * commands are the same as here. Off is the default and what power-up gives.
++ *
++ * Registers used (all others are never written: 0xf007 and 0xf00a to 0xf00d
++ * reach the flash with the module's calibration on the LC898128):
++ *   0xf010 servo mode (read only: the controller is up once it answers; bits
++ *          0 and 1 are the X and Y servos, which stabilisation needs)
++ *   0xf012 stabilisation, 1 on, 0 off
++ *   0xf100 status (read only), bit 24 set while a command runs
+  *   0xf01a focus target, 0x0002xxxx
+  *   0x0548 corrected Hall position, read back with debug_position
+  */
+ 
++#include <linux/bits.h>
+ #include <linux/delay.h>
+ #include <linux/i2c.h>
+ #include <linux/iopoll.h>
+@@ -43,9 +52,14 @@
+ #define LC898129_REG_FOCUS		CCI_REG32(0xf01a)
+ #define LC898129_FOCUS_CMD		0x00020000
+ #define LC898129_REG_HALL		CCI_REG32(0x0548)
++#define LC898129_SERVO_XY		GENMASK(1, 0)
++#define LC898129_REG_OIS		CCI_REG32(0xf012)
++#define LC898129_REG_STATUS		CCI_REG32(0xf100)
++#define LC898129_STATUS_BUSY		BIT(24)
+ 
+ #define LC898129_POS_MAX		4095
+ #define LC898129_READY_TIMEOUT_US	200000
++#define LC898129_OIS_TIMEOUT_US		100000
+ 
+ static bool debug_position;
+ module_param(debug_position, bool, 0644);
+@@ -63,6 +77,7 @@ struct lc898129 {
+ 	struct v4l2_subdev sd;
+ 	struct v4l2_ctrl_handler ctrls;
+ 	struct v4l2_ctrl *focus;
++	struct v4l2_ctrl *ois;
+ 	struct regulator *supplies[LC898129_NUM_SUPPLIES];
+ 	bool active;
+ };
+@@ -92,19 +107,54 @@ static int lc898129_move(struct lc898129 *lens, u32 val)
+ 	return ret;
+ }
+ 
++static int lc898129_stabilise(struct lc898129 *lens, bool on)
++{
++	u64 servo = 0, status = 0;
++	int ret, err;
++
++	ret = cci_read(lens->regmap, LC898129_REG_SERVO, &servo, NULL);
++	if (ret)
++		return ret;
++	if (on && (servo & LC898129_SERVO_XY) != LC898129_SERVO_XY) {
++		dev_err(lens->dev, "no stabilisation: servo mode 0x%llx\n", servo);
++		return -EIO;
++	}
++
++	ret = cci_write(lens->regmap, LC898129_REG_OIS, on, NULL);
++	if (ret)
++		return ret;
++
++	ret = read_poll_timeout(cci_read, err,
++				!err && !(status & LC898129_STATUS_BUSY), 1000,
++				LC898129_OIS_TIMEOUT_US, false,
++				lens->regmap, LC898129_REG_STATUS, &status, NULL);
++	if (ret)
++		dev_err(lens->dev, "stabilisation %s: status 0x%llx, %d\n",
++			on ? "on" : "off", status, err);
++
++	return ret;
++}
++
+ static int lc898129_set_ctrl(struct v4l2_ctrl *ctrl)
+ {
+ 	struct lc898129 *lens = container_of(ctrl->handler, struct lc898129, ctrls);
+ 	int ret;
+ 
+-	if (ctrl->id != V4L2_CID_FOCUS_ABSOLUTE)
+-		return -EINVAL;
+-
+ 	/* Only while powered; resume applies the value. */
+ 	if (pm_runtime_get_if_in_use(lens->dev) <= 0)
+ 		return 0;
+ 
+-	ret = lc898129_move(lens, ctrl->val);
++	switch (ctrl->id) {
++	case V4L2_CID_FOCUS_ABSOLUTE:
++		ret = lc898129_move(lens, ctrl->val);
++		break;
++	case V4L2_CID_IMAGE_STABILIZATION:
++		ret = lc898129_stabilise(lens, ctrl->val);
++		break;
++	default:
++		ret = -EINVAL;
++		break;
++	}
+ 	pm_runtime_put(lens->dev);
+ 
+ 	return ret;
+@@ -182,6 +232,10 @@ static int lc898129_power_on(struct device *dev)
+ 		return ret;
+ 	}
+ 
++	/* A picture without stabilisation is better than none. */
++	if (lens->ois->val && lc898129_stabilise(lens, true))
++		dev_warn(dev, "going on without stabilisation\n");
++
+ 	lens->active = true;
+ 
+ 	return 0;
+@@ -207,11 +261,13 @@ static int lc898129_init_controls(struct lc898129 *lens)
+ {
+ 	struct v4l2_ctrl_handler *hdl = &lens->ctrls;
+ 
+-	v4l2_ctrl_handler_init(hdl, 1);
++	v4l2_ctrl_handler_init(hdl, 2);
+ 	/* 0 is where the controller parks the lens itself: the far end */
+ 	lens->focus = v4l2_ctrl_new_std(hdl, &lc898129_ctrl_ops,
+ 					V4L2_CID_FOCUS_ABSOLUTE, 0,
+ 					LC898129_POS_MAX, 1, 0);
++	lens->ois = v4l2_ctrl_new_std(hdl, &lc898129_ctrl_ops,
++				      V4L2_CID_IMAGE_STABILIZATION, 0, 1, 1, 0);
+ 	if (hdl->error) {
+ 		int ret = hdl->error;
+ 

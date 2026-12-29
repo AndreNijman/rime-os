@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andre Nijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 20:19:49 +0000
+Subject: [PATCH] dt-bindings: power: samsung: add the gs201 GPU domains
+
+The GPU of the Google Tensor G2 (gs201) sits in two nested power domains.
+The outer one needs its clock controller's registers saved, so neither is
+compatible with google,gs101-pd.
+---
+ Documentation/devicetree/bindings/power/pd-samsung.yaml | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/Documentation/devicetree/bindings/power/pd-samsung.yaml b/Documentation/devicetree/bindings/power/pd-samsung.yaml
+index e62eb76dc..56a445f64 100644
+--- a/Documentation/devicetree/bindings/power/pd-samsung.yaml
++++ b/Documentation/devicetree/bindings/power/pd-samsung.yaml
+@@ -18,6 +18,8 @@ properties:
+     oneOf:
+       - enum:
+           - google,gs101-pd
++          - google,gs201-embedded-g3d-pd
++          - google,gs201-g3d-pd
+           - samsung,exynos4210-pd
+           - samsung,exynos5433-pd
+       - items:
+@@ -66,7 +68,9 @@ allOf:
+         properties:
+           compatible:
+             contains:
+-              const: google,gs101-pd
++              enum:
++                - google,gs101-pd
++                - google,gs201-g3d-pd
+     then:
+       properties:
+         samsung,dtzpc: false

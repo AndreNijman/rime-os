@@ -33,14 +33,17 @@ in
   ++ directory "wifi" ./patches/wifi
   # The video decoder, held behind its SysMMUs. Off until an overlay turns it on.
   ++ directory "video" ./patches/video
-  # What a deep sleep takes away with the whole system up: the storage's coherency, and the resets' levels.
+  # What a deep sleep takes away with the whole system up, and how it comes back: storage, pins, GPU, display and Wi-Fi's
+  # link.
   ++ directory "resume" ./patches/resume
   # The charger: no false events, and an advertised limit obeyed.
   ++ directory "charging" ./patches/charging
   # The speakers start muted, until the service that protects them has run.
   ++ directory "sound" ./patches/sound
   # The three cameras. Off until an overlay turns them on.
-  ++ directory "camera" ./patches/camera;
+  ++ directory "camera" ./patches/camera
+  # A module that turns off the blocks nothing uses. It loads by name only.
+  ++ directory "power" ./patches/power;
 
   # Config fragments, merged after OmaMobile's. Every option they name must survive olddefconfig (./config.nix).
   fragments = [

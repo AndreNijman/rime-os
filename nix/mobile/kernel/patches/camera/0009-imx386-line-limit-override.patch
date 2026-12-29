@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: AndreNijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 20:45:06 +0000
+Subject: [PATCH] media: i2c: imx386: allow the line limit to be overridden
+
+To find the receiver's real limit without a new device tree each time.
+
+---
+ drivers/media/i2c/imx386.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/drivers/media/i2c/imx386.c b/drivers/media/i2c/imx386.c
+index 8e1dd8d640..dd3a67b887 100644
+--- a/drivers/media/i2c/imx386.c
++++ b/drivers/media/i2c/imx386.c
+@@ -137,6 +137,10 @@ struct imx386_mode {
+ /* The first two feed the module's regulators from the board: optional */
+ #define IMX386_NUM_BOARD_SUPPLIES	2
+ 
++static int line_mbps = -1;
++module_param(line_mbps, int, 0444);
++MODULE_PARM_DESC(line_mbps, "Receiver's line limit in MB/s instead of the device tree's, to find the real one (0: none)");
++
+ struct imx386_model {
+ 	u16 chip_id;
+ 	enum v4l2_mbus_type bus_type;
+@@ -1108,6 +1112,8 @@ static int imx386_probe(struct i2c_client *client)
+ 	device_property_read_u32(dev, "sony,supply-delay-us", &s->supply_delay_us);
+ 	s->reset_first = device_property_read_bool(dev, "sony,reset-before-clock");
+ 	device_property_read_u32(dev, "sony,max-line-throughput", &s->max_line_mbps);
++	if (line_mbps >= 0)
++		s->max_line_mbps = line_mbps;
+ 
+ 	s->mclk = devm_clk_get(dev, NULL);
+ 	if (IS_ERR(s->mclk))

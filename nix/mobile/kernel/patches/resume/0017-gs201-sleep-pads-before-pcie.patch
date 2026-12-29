@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andre Nijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 20:16:19 +0000
+Subject: [PATCH] soc: samsung: gs201-sleep: let go of the pads before PCIe
+ resumes
+
+The pads were held until the early phase, after PCI's noirq phase. PERST#
+could not move by then and the link could not train. The stage 2 MPUs move
+along, so that nothing can use the link before memory is open to it.
+---
+ drivers/soc/samsung/gs201-sleep.c | 32 ++++++++++++++++++++++++++++---
+ 1 file changed, 29 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/soc/samsung/gs201-sleep.c b/drivers/soc/samsung/gs201-sleep.c
+index 20752cba1..89fb64587 100644
+--- a/drivers/soc/samsung/gs201-sleep.c
++++ b/drivers/soc/samsung/gs201-sleep.c
+@@ -432,10 +432,11 @@ static int gs201_sleep_prepare(struct device *dev)
+ /*
+  * After a real sleep the pads keep their level until told otherwise, while the
+  * pin controllers behind them come back as inputs. pinctrl-samsung restores
+- * those in its early resume, and the device links make this run after it.
++ * those in its noirq resume, and the device links make this run after it.
+  * Letting go any sooner would drop every enable and reset line for a moment.
++ * Any later is too late for PCIe, which trains its link in the same phase.
+  */
+-static int gs201_sleep_resume_early(struct device *dev)
++static int gs201_sleep_resume_noirq(struct device *dev)
+ {
+ 	struct gs201_sleep *ctx = dev_get_drvdata(dev);
+ 
+@@ -451,7 +452,7 @@ static int gs201_sleep_resume_early(struct device *dev)
+ 
+ static const struct dev_pm_ops gs201_sleep_pm_ops = {
+ 	.prepare = pm_sleep_ptr(gs201_sleep_prepare),
+-	.resume_early = pm_sleep_ptr(gs201_sleep_resume_early),
++	.resume_noirq = pm_sleep_ptr(gs201_sleep_resume_noirq),
+ };
+ 
+ #define SLEEP_ATTR(_name, _fmt)						\
+@@ -593,6 +594,30 @@ static int gs201_link_pinctrl(struct device *dev)
+ 	return 0;
+ }
+ 
++/*
++ * PCIe drives PERST# and needs its reference clock request while it resumes,
++ * so it has to wait for the pads. It works without the link if there is no
++ * PCIe, so nothing here is an error.
++ */
++static void gs201_link_pcie(struct device *dev)
++{
++	struct platform_device *pcie;
++	struct device_node *np;
++
++	for_each_compatible_node(np, NULL, "google,gs201-lynx-pcie") {
++		if (!of_device_is_available(np))
++			continue;
++
++		pcie = of_find_device_by_node(np);
++		if (!pcie)
++			continue;
++		if (!device_link_add(&pcie->dev, dev, DL_FLAG_STATELESS))
++			dev_warn(dev, "%s may resume before its pads\n",
++				 dev_name(&pcie->dev));
++		put_device(&pcie->dev);
++	}
++}
++
+ static int gs201_sleep_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -618,6 +643,7 @@ static int gs201_sleep_probe(struct platform_device *pdev)
+ 	ret = gs201_link_pinctrl(dev);
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "no link to the pinctrl\n");
++	gs201_link_pcie(dev);
+ 
+ 	ret = gs201_map_all(ctx);
+ 	if (ret)

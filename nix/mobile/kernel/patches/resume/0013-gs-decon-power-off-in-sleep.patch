@@ -1,0 +1,458 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andre Nijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 20:19:53 +0000
+Subject: [PATCH] drm/google: gs-decon: let system sleep take the display's
+ power
+
+With a power domain, stop DECON in system sleep: screen off, panel asleep,
+DECON's and DPP0's settings kept, both reset, and the link down. On resume do
+the opposite, in the order of Google's decon_reg_init(). No frame goes out
+until the screen turns on, which gives the panel its cold init, as after any
+screen off with screen_off=2.
+
+Refuse to sleep when the device tree lacks what it takes to set the display up
+again: a dark phone is worse than one that stays awake.
+
+Without a power domain nothing changes.
+---
+ drivers/gpu/drm/google/gs-decon.c | 365 +++++++++++++++++++++++++++++-
+ 1 file changed, 362 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/gpu/drm/google/gs-decon.c b/drivers/gpu/drm/google/gs-decon.c
+index 0d09867c2..7f52ae652 100644
+--- a/drivers/gpu/drm/google/gs-decon.c
++++ b/drivers/gpu/drm/google/gs-decon.c
+@@ -79,6 +79,7 @@
+ #include <drm/drm_gem_dma_helper.h>
+ #include <drm/drm_gem_framebuffer_helper.h>
+ #include <drm/drm_managed.h>
++#include <drm/drm_modeset_helper.h>
+ #include <drm/drm_modeset_helper_vtables.h>
+ #include <drm/drm_plane.h>
+ #include <drm/drm_prime.h>
+@@ -92,6 +93,7 @@
+ #define DECON_VERSION			0x0000
+ #define DECON_FRAME_COUNT		0x0004
+ #define DECON_GLOBAL_CON		0x0020
++#define GLOBAL_CON_SRESET		BIT(28)
+ #define GLOBAL_CON_OPERATION_MODE_CMD	BIT(8)
+ #define GLOBAL_CON_RUN_STATUS		BIT(4)
+ #define GLOBAL_CON_DECON_EN		BIT(1)
+@@ -113,10 +115,18 @@
+ #define INT_PEND_FRAME_DONE		BIT(13)
+ #define INT_PEND_FRAME_START		BIT(12)
+ #define DECON_INT_PEND_EXTRA		0x0074
++#define DECON_DATA_PATH_CON		0x0200
++#define DATA_PATH_CON_ENHANCE_DQE	BIT(13)
+ #define DECON_BLD_BG_IMG_SIZE_PRI	0x0220
++#define DECON_PLL_SLEEP_CON		0x0310
++#define PLL_SLEEP_CON_MASK_OUTIF0	BIT(4)
++#define DECON_CLOCK_CON			0x5000
+ 
+ /* DPP0 read DMA; the registers in use are mirrored at +0x400 */
+ #define RDMA_ENABLE			0x0000
++#define RDMA_ENABLE_ASSIGNED_MO		GENMASK(31, 24)
++#define RDMA_IRQ			0x0004
++#define RDMA_IRQ_CONTROL		GENMASK(15, 0)
+ #define RDMA_IN_CTRL_0			0x0008
+ #define IDMA_IMG_FORMAT			GENMASK(13, 8)
+ /*
+@@ -386,6 +396,105 @@ static const struct gs_decon_soc_data gs201_lynx_decon_data = {
+ 
+ #define GS_DECON_BOOT_HZ		60
+ 
++/*
++ * What a power cycle of the display block loses, in the order it goes back:
++ * Google's decon_reg_init() and dpp_reg_init(). This driver has never set
++ * most of it, so it keeps what the bootloader set. TRIG_CON, the interrupts
++ * and GLOBAL_CON follow by hand. The registers for secure windows aren't
++ * for Linux. Every range is one that Google's register dump reads.
++ */
++enum gs_decon_window {
++	GS_DECON_MAIN,
++	GS_DECON_DMA,
++	GS_DECON_WIN,
++	GS_DECON_SUB,
++	GS_DECON_WINCON,
++	GS_DECON_DPP,
++	GS_DECON_WINDOWS
++};
++
++static const char * const gs_decon_window_names[] = {
++	[GS_DECON_MAIN] = "main",
++	[GS_DECON_DMA] = "dma",
++	[GS_DECON_WIN] = "win",
++	[GS_DECON_SUB] = "sub",
++	[GS_DECON_WINCON] = "wincon",
++	[GS_DECON_DPP] = "dpp",
++};
++
++struct gs_decon_range {
++	enum gs_decon_window window;
++	u16 offset;
++	u16 num;
++};
++
++/* the picture settings of one window, and the compressor's of one encoder */
++#define GS_DECON_WIN_RANGE(n)	{ GS_DECON_WIN, 0x1000 * (n) + 0x04, 7 }
++#define GS_DECON_WINCON_RANGE(n) { GS_DECON_WINCON, 0x1000 * (n), 1 }
++#define GS_DECON_DSC_RANGES(n)						\
++	{ GS_DECON_SUB, 0x1000 * (n), 2 },	/* CONTROL_0, 1 */	\
++	{ GS_DECON_SUB, 0x1000 * (n) + 0x0c, 1 }, /* CONTROL_3 */	\
++	{ GS_DECON_SUB, 0x1000 * (n) + 0x20, 22 } /* PPS00 to PPS87 */
++
++static const struct gs_decon_range gs201_decon_ranges[] = {
++	{ GS_DECON_MAIN, DECON_CLOCK_CON, 1 },
++	{ GS_DECON_MAIN, 0x0210, 3 },	/* SRAM_EN_OF_PRI_0, 1, SEC_0 */
++	{ GS_DECON_MAIN, DECON_BLD_BG_IMG_SIZE_PRI, 3 }, /* and colours */
++	{ GS_DECON_MAIN, 0x0034, 1 },	/* TRIG_TIMER */
++	{ GS_DECON_MAIN, 0x0040, 2 },	/* OPMODE_OPTION, PIXELSYNC */
++	{ GS_DECON_MAIN, DECON_DATA_PATH_CON, 1 },
++	{ GS_DECON_MAIN, 0x0240, 1 },	/* BLD_LRM */
++	{ GS_DECON_MAIN, 0x0250, 1 },	/* DITHER_CON */
++	GS_DECON_DSC_RANGES(0),
++	GS_DECON_DSC_RANGES(1),
++	GS_DECON_DSC_RANGES(2),
++	{ GS_DECON_SUB, 0x8000, 4 },	/* DSIMIF0 */
++	{ GS_DECON_MAIN, 0x0280, 2 },	/* OF_SPLIT_SIZE, IDX */
++	{ GS_DECON_MAIN, 0x0290, 5 },	/* OF_SIZE_0 to OF_PIXEL_ORDER */
++	{ GS_DECON_MAIN, 0x02b0, 1 },	/* OF_LEVEL */
++	{ GS_DECON_MAIN, 0x02b8, 1 },	/* OF_LAT_MON */
++	{ GS_DECON_MAIN, 0x02c0, 6 },	/* OF_URGENT_EN to OF_DTA_THRESHOLD */
++	{ GS_DECON_MAIN, 0x02e0, 2 },	/* OF_WM_CON, OF_WM_TH_VAL */
++	{ GS_DECON_MAIN, 0x0300, 2 },	/* EWR_CON, EWR_TIMER */
++	{ GS_DECON_MAIN, DECON_PLL_SLEEP_CON, 1 },
++	{ GS_DECON_MAIN, 0x0340, 1 },	/* WAIT_CYCLE_AFTER_SFR_UPDATE */
++	{ GS_DECON_MAIN, 0x0068, 1 },	/* INT_TIMEOUT_VAL */
++	/* DPP0 and its DMA */
++	{ GS_DECON_DMA, 0x0130, 2 },	/* RDMA_QOS_LUT */
++	{ GS_DECON_DMA, 0x0140, 1 },	/* RDMA_DYNAMIC_GATING_EN */
++	{ GS_DECON_DMA, 0x0100, 1 },	/* RDMA_DEADLOCK_CTRL */
++	{ GS_DECON_DMA, 0x0110, 2 },	/* RDMA_BUS_CTRL, LLC_CTRL */
++	{ GS_DECON_DMA, 0x0120, 1 },	/* RDMA_PERF_CTRL */
++	{ GS_DECON_DMA, 0x0d00, 2 },	/* RDMA_BWL */
++	{ GS_DECON_DMA, 0x0d10, 2 },
++	{ GS_DECON_DMA, 0x0d20, 2 },
++	{ GS_DECON_DMA, 0x0e00, 3 },	/* CBP */
++	{ GS_DECON_DMA, 0x0e10, 1 },
++	{ GS_DECON_DMA, RDMA_ENABLE, 2 }, /* and RDMA_IRQ */
++	{ GS_DECON_DMA, RDMA_IN_CTRL_0, 5 }, /* to RDMA_IMG_SIZE */
++	{ GS_DECON_DMA, 0x0020, 2 },	/* RDMA_BLOCK */
++	{ GS_DECON_DMA, RDMA_BASEADDR_Y8, 7 }, /* to RDMA_SRC_STRIDE_2 */
++	{ GS_DECON_DMA, 0x0060, 3 },	/* AFBC, SBWC, CSET */
++	{ GS_DECON_DMA, 0x0070, 1 },	/* RDMA_RECOVERY_CTRL */
++	{ GS_DECON_DPP, 0x0008, 1 },	/* QCH_CON */
++	{ GS_DECON_DPP, 0x0010, 2 },	/* IRQ_CON, IRQ_MASK */
++	{ GS_DECON_DPP, 0x0020, 1 },	/* LC_CON */
++	{ GS_DECON_DPP, 0x0038, 11 },	/* IO_CON to SUB_CON */
++	GS_DECON_WIN_RANGE(0),
++	GS_DECON_WIN_RANGE(1),
++	GS_DECON_WIN_RANGE(2),
++	GS_DECON_WIN_RANGE(3),
++	GS_DECON_WIN_RANGE(4),
++	GS_DECON_WIN_RANGE(5),
++	/* which windows are on, so last */
++	GS_DECON_WINCON_RANGE(0),
++	GS_DECON_WINCON_RANGE(1),
++	GS_DECON_WINCON_RANGE(2),
++	GS_DECON_WINCON_RANGE(3),
++	GS_DECON_WINCON_RANGE(4),
++	GS_DECON_WINCON_RANGE(5),
++};
++
+ struct gs_decon {
+ 	struct drm_device drm;
+ 	struct drm_plane plane;
+@@ -437,6 +546,15 @@ struct gs_decon {
+ 	struct input_handler input;
+ 	bool input_registered;
+ 
++	/* system sleep, if it takes the display's power (gs_decon_suspend()) */
++	void __iomem *windows[GS_DECON_WINDOWS];
++	u32 *saved;
++	u32 saved_global_con;
++	u32 saved_trig_con;
++	u32 saved_int_en;
++	u32 saved_int_en_extra;
++	bool shut_down;
++
+ 	/* the frame done count, for waiting on the next frame */
+ 	wait_queue_head_t frame_wq;
+ 	unsigned int fd_seq;
+@@ -1855,6 +1973,31 @@ static int gs_decon_get_dsim(struct gs_decon *dc)
+ 	return 0;
+ }
+ 
++/* The windows this driver needs for nothing else. Optional. */
++static int gs_decon_map_windows(struct platform_device *pdev,
++				struct gs_decon *dc)
++{
++	unsigned int i, num = 0;
++
++	dc->windows[GS_DECON_MAIN] = dc->regs;
++	dc->windows[GS_DECON_DMA] = dc->dma;
++	for (i = GS_DECON_WIN; i < GS_DECON_WINDOWS; i++) {
++		if (!platform_get_resource_byname(pdev, IORESOURCE_MEM,
++						  gs_decon_window_names[i]))
++			return 0;
++		dc->windows[i] = devm_platform_ioremap_resource_byname(pdev,
++						gs_decon_window_names[i]);
++		if (IS_ERR(dc->windows[i]))
++			return PTR_ERR(dc->windows[i]);
++	}
++
++	for (i = 0; i < ARRAY_SIZE(gs201_decon_ranges); i++)
++		num += gs201_decon_ranges[i].num;
++	dc->saved = devm_kcalloc(&pdev->dev, num, sizeof(*dc->saved), GFP_KERNEL);
++
++	return dc->saved ? 0 : -ENOMEM;
++}
++
+ static int gs_decon_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -1892,9 +2035,9 @@ static int gs_decon_probe(struct platform_device *pdev)
+ 
+ 	/*
+ 	 * Mapping the registers of an unpowered block and reading them hangs
+-	 * the SoC. Nothing in Linux powers the display down (no gs201 power
+-	 * domain driver, pd_ignore_unused), and the bootloader leaves it on
+-	 * and scanning out, which simpledrm relies on too.
++	 * the SoC. The bootloader leaves the display on and scanning out, which
++	 * simpledrm relies on too, and Linux turns its power domains off in
++	 * system sleep only.
+ 	 */
+ 	dc->regs = devm_platform_ioremap_resource_byname(pdev, "main");
+ 	if (IS_ERR(dc->regs))
+@@ -1902,6 +2045,9 @@ static int gs_decon_probe(struct platform_device *pdev)
+ 	dc->dma = devm_platform_ioremap_resource_byname(pdev, "dma");
+ 	if (IS_ERR(dc->dma))
+ 		return PTR_ERR(dc->dma);
++	ret = gs_decon_map_windows(pdev, dc);
++	if (ret)
++		return ret;
+ 
+ 	/* the full dump for the debug stages; probe may be deferred often */
+ 	if (stage < GS_DECON_STAGE_KMS) {
+@@ -2094,8 +2240,221 @@ static int gs_decon_pm_prepare(struct device *dev)
+ 	return 0;
+ }
+ 
++static void gs_decon_save(struct gs_decon *dc)
++{
++	const struct gs_decon_range *range = gs201_decon_ranges;
++	u32 *val = dc->saved;
++	unsigned int i, j;
++
++	for (i = 0; i < ARRAY_SIZE(gs201_decon_ranges); i++, range++)
++		for (j = 0; j < range->num; j++)
++			*val++ = readl(dc->windows[range->window] +
++				       range->offset + 4 * j);
++
++	dc->saved_global_con = readl(dc->regs + DECON_GLOBAL_CON);
++	dc->saved_trig_con = readl(dc->regs + DECON_TRIG_CON);
++	dc->saved_int_en = readl(dc->regs + DECON_INT_EN);
++	dc->saved_int_en_extra = readl(dc->regs + DECON_INT_EN_EXTRA);
++}
++
++/* Status, and what would start something, stays out. */
++static u32 gs_decon_restore_mask(const struct gs_decon_range *range,
++				 unsigned int i)
++{
++	u16 offset = range->offset + 4 * i;
++
++	if (range->window == GS_DECON_DMA) {
++		if (offset == RDMA_ENABLE)
++			return RDMA_ENABLE_ASSIGNED_MO;
++		if (offset == RDMA_IRQ)
++			return RDMA_IRQ_CONTROL;
++	}
++	/* its tables aren't kept; the bootloader leaves it off */
++	if (range->window == GS_DECON_MAIN && offset == DECON_DATA_PATH_CON)
++		return ~(u32)DATA_PATH_CON_ENHANCE_DQE;
++
++	return U32_MAX;
++}
++
++static void gs_decon_restore(struct gs_decon *dc)
++{
++	const struct gs_decon_range *range = gs201_decon_ranges;
++	const u32 *val = dc->saved;
++	unsigned int i, j;
++
++	for (i = 0; i < ARRAY_SIZE(gs201_decon_ranges); i++, range++)
++		for (j = 0; j < range->num; j++)
++			writel(*val++ & gs_decon_restore_mask(range, j),
++			       dc->windows[range->window] + range->offset + 4 * j);
++}
++
++static int gs_decon_soft_reset(struct gs_decon *dc)
++{
++	u32 val = readl(dc->regs + DECON_GLOBAL_CON);
++
++	writel(val | GLOBAL_CON_SRESET, dc->regs + DECON_GLOBAL_CON);
++
++	return readl_poll_timeout(dc->regs + DECON_GLOBAL_CON, val,
++				  !(val & GLOBAL_CON_SRESET), 10, 2000);
++}
++
++/* Google's decon_reg_stop(). The trigger is masked and the panel asleep. */
++static void gs_decon_stop(struct gs_decon *dc)
++{
++	u32 val;
++
++	/* a sleeping PHY PLL has to run for the stop */
++	val = readl(dc->regs + DECON_PLL_SLEEP_CON);
++	writel(val | PLL_SLEEP_CON_MASK_OUTIF0, dc->regs + DECON_PLL_SLEEP_CON);
++
++	val = readl(dc->regs + DECON_GLOBAL_CON);
++	writel(val & ~GLOBAL_CON_DECON_EN_F, dc->regs + DECON_GLOBAL_CON);
++	writel(dc->soc->shadow_update_mask, dc->regs + DECON_SHD_REG_UP_REQ);
++	if (readl_poll_timeout(dc->regs + DECON_GLOBAL_CON, val,
++			       !(val & GLOBAL_CON_RUN_STATUS), 10, 25000)) {
++		/* at once, then */
++		writel(val & ~(GLOBAL_CON_DECON_EN | GLOBAL_CON_DECON_EN_F),
++		       dc->regs + DECON_GLOBAL_CON);
++		writel(dc->soc->shadow_update_mask,
++		       dc->regs + DECON_SHD_REG_UP_REQ);
++		if (readl_poll_timeout(dc->regs + DECON_GLOBAL_CON, val,
++				       !(val & GLOBAL_CON_RUN_STATUS), 10, 25000))
++			dev_warn(dc->dev, "DECON did not stop\n");
++	}
++	if (gs_decon_soft_reset(dc))
++		dev_warn(dc->dev, "no reset before power off\n");
++}
++
++/*
++ * Google's decon_reg_init() and decon_reg_start(), with the settings that
++ * were there before. No frame goes out: the trigger stays masked.
++ */
++static int gs_decon_start(struct gs_decon *dc)
++{
++	u32 val;
++	int ret;
++
++	ret = gs_decon_soft_reset(dc);
++	if (ret) {
++		dev_err(dc->dev, "DECON stuck in reset\n");
++		return ret;
++	}
++
++	gs_decon_restore(dc);
++	writel(dc->saved_trig_con | TRIG_CON_HW_TRIG_MASK_DECON,
++	       dc->regs + DECON_TRIG_CON);
++	writel(readl(dc->regs + DECON_INT_PEND), dc->regs + DECON_INT_PEND);
++	writel(readl(dc->regs + DECON_INT_PEND_EXTRA),
++	       dc->regs + DECON_INT_PEND_EXTRA);
++	writel(dc->saved_int_en_extra, dc->regs + DECON_INT_EN_EXTRA);
++	writel(dc->saved_int_en, dc->regs + DECON_INT_EN);
++
++	val = dc->saved_global_con & ~(GLOBAL_CON_SRESET | GLOBAL_CON_RUN_STATUS);
++	writel(val | GLOBAL_CON_DECON_EN | GLOBAL_CON_DECON_EN_F,
++	       dc->regs + DECON_GLOBAL_CON);
++	writel(dc->soc->shadow_update_mask, dc->regs + DECON_SHD_REG_UP_REQ);
++
++	ret = readl_poll_timeout(dc->regs + DECON_GLOBAL_CON, val,
++				 val & GLOBAL_CON_RUN_STATUS, 10, 2000);
++	if (ret)
++		dev_err(dc->dev, "DECON did not start (GLOBAL_CON 0x%08x)\n",
++			val);
++
++	return ret;
++}
++
++/*
++ * Without a power domain nothing turns the display off, and the pipeline
++ * keeps its settings. With one, the power goes in every system sleep.
++ */
++static int gs_decon_suspend(struct device *dev)
++{
++	struct gs_decon *dc = dev_get_drvdata(dev);
++	int ret;
++
++	if (!dev->pm_domain)
++		return 0;
++	if (!dc->kms || !dc->saved || !dc->dsim ||
++	    !gs_dsim_can_power_off(dc->dsim)) {
++		dev_err(dev, "can't set the display up again after sleep, refusing\n");
++		return -EBUSY;
++	}
++
++	/* black frame, 60 Hz; the screen is mostly off already */
++	ret = drm_mode_config_helper_suspend(&dc->drm);
++	if (ret)
++		return ret;
++	if (dc->hz != GS_DECON_BOOT_HZ) {
++		dev_err(dev, "the panel can't sleep at %u Hz\n", dc->hz);
++		ret = -EBUSY;
++		goto err_resume;
++	}
++
++	/* a key press may not wake the panel any more */
++	disable_work_sync(&dc->panel_wake_work);
++	disable_delayed_work_sync(&dc->panel_sleep_work);
++	cancel_delayed_work_sync(&dc->flip_timeout);
++
++	scoped_guard(mutex, &dc->panel_lock) {
++		if (!dc->frames_stopped)
++			gs_decon_frames_stop(dc);
++		if (!dc->panel_asleep || dc->panel_ready) {
++			ret = gs_dsim_panel_sleep(dc->dsim);
++			if (ret) {
++				dev_err(dev, "panel sleep failed: %d\n", ret);
++				goto err_works;
++			}
++			dc->panel_ready = false;
++			dc->panel_asleep = true;
++		}
++	}
++
++	disable_irq(dc->irq_fs);
++	disable_irq(dc->irq_fd);
++	gs_decon_save(dc);
++	if (readl(dc->regs + DECON_DATA_PATH_CON) & DATA_PATH_CON_ENHANCE_DQE)
++		dev_warn_once(dev, "the bootloader's colour tables are lost in sleep\n");
++	gs_decon_stop(dc);
++	gs_dsim_link_down(dc->dsim);
++	dc->shut_down = true;
++
++	return 0;
++
++err_works:
++	enable_delayed_work(&dc->panel_sleep_work);
++	enable_work(&dc->panel_wake_work);
++err_resume:
++	drm_mode_config_helper_resume(&dc->drm);
++	return ret;
++}
++
++static int gs_decon_resume(struct device *dev)
++{
++	struct gs_decon *dc = dev_get_drvdata(dev);
++	int ret;
++
++	if (!dc->shut_down)
++		return 0;
++	dc->shut_down = false;
++
++	ret = gs_dsim_link_up(dc->dsim);
++	if (!ret)
++		ret = gs_decon_start(dc);
++	if (ret)
++		dev_err(dev, "no display after sleep: %d\n", ret);
++	enable_irq(dc->irq_fd);
++	enable_irq(dc->irq_fs);
++
++	enable_delayed_work(&dc->panel_sleep_work);
++	enable_work(&dc->panel_wake_work);
++
++	/* the panel's cold init is part of this, if the screen was on */
++	return drm_mode_config_helper_resume(&dc->drm);
++}
++
+ static const struct dev_pm_ops gs_decon_pm_ops = {
+ 	.prepare = pm_sleep_ptr(gs_decon_pm_prepare),
++	SYSTEM_SLEEP_PM_OPS(gs_decon_suspend, gs_decon_resume)
+ };
+ 
+ static const struct of_device_id gs_decon_of_match[] = {

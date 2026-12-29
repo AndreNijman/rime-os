@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: AndreNijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 21:06:37 +0000
+Subject: [PATCH] media: i2c: imx386: let the line limit change between streams
+
+Finding the receiver's real limit takes a dozen tries. Without this each
+one needs the driver loaded again.
+---
+ drivers/media/i2c/imx386.c | 20 ++++++++++++++------
+ 1 file changed, 14 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/media/i2c/imx386.c b/drivers/media/i2c/imx386.c
+index a46a743b63..207ad6b55b 100644
+--- a/drivers/media/i2c/imx386.c
++++ b/drivers/media/i2c/imx386.c
+@@ -138,8 +138,8 @@ struct imx386_mode {
+ #define IMX386_NUM_BOARD_SUPPLIES	2
+ 
+ static int line_mbps = -1;
+-module_param(line_mbps, int, 0444);
+-MODULE_PARM_DESC(line_mbps, "Receiver's line limit in MB/s instead of the device tree's, to find the real one (0: none)");
++module_param(line_mbps, int, 0644);
++MODULE_PARM_DESC(line_mbps, "Receiver's line limit in MB/s instead of the device tree's, to find the real one (0: none). Applies when a format is set");
+ 
+ struct imx386_model {
+ 	u16 chip_id;
+@@ -283,13 +283,17 @@ static int imx386_parse_regs(struct imx386 *s, u32 offset, u32 count,
+ static void imx386_limit_line_rate(struct imx386 *s, struct imx386_mode *mode)
+ {
+ 	u64 bytes = DIV_ROUND_UP(mode->width * 10, 8);
++	int limit = READ_ONCE(line_mbps);
+ 	u64 min_ll;
+ 
+-	if (!s->max_line_mbps)
++	if (limit < 0)
++		limit = s->max_line_mbps;
++	mode->line_length = mode->table_line_length;
++	if (!limit)
+ 		return;
+ 
+ 	min_ll = DIV64_U64_ROUND_UP(mode->pixel_rate * bytes,
+-				    (u64)s->max_line_mbps * 1000000);
++				    (u64)limit * 1000000);
+ 	if (min_ll > mode->line_length && min_ll <= 0xfff0)
+ 		/* the shortest step that any of the known modes' lines keep to */
+ 		mode->line_length = ALIGN(min_ll, 16);
+@@ -977,11 +981,17 @@ static int imx386_set_fmt(struct v4l2_subdev *sd,
+ {
+ 	struct imx386 *s = to_imx386(sd);
+ 	const struct imx386_mode *m;
++	unsigned int i;
+ 
+ 	m = imx386_find_mode(s, sdf->format.width, sdf->format.height);
+ 	if (!m)
+ 		return -EINVAL;
+ 
++	/* line_mbps may have changed; a stream keeps the lengths it started with */
++	if (!v4l2_subdev_is_streaming(sd))
++		for (i = 0; i < s->num_modes; i++)
++			imx386_limit_line_rate(s, &s->modes[i]);
++
+ 	imx386_fill_fmt(s, m, &sdf->format);
+ 	*v4l2_subdev_state_get_format(state, 0) = sdf->format;
+ 
+@@ -1136,8 +1146,6 @@ static int imx386_probe(struct i2c_client *client)
+ 	device_property_read_u32(dev, "sony,supply-delay-us", &s->supply_delay_us);
+ 	s->reset_first = device_property_read_bool(dev, "sony,reset-before-clock");
+ 	device_property_read_u32(dev, "sony,max-line-throughput", &s->max_line_mbps);
+-	if (line_mbps >= 0)
+-		s->max_line_mbps = line_mbps;
+ 
+ 	s->mclk = devm_clk_get(dev, NULL);
+ 	if (IS_ERR(s->mclk))

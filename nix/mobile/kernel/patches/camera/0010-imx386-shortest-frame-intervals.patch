@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: AndreNijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 20:50:22 +0000
+Subject: [PATCH] media: i2c: imx386: list each mode's shortest frame interval
+
+An application has to know how fast a mode runs before it switches to it.
+VBLANK's minimum only tells it afterwards.
+---
+ drivers/media/i2c/imx386.c | 23 +++++++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+diff --git a/drivers/media/i2c/imx386.c b/drivers/media/i2c/imx386.c
+index dd3a67b887..0c00a3f12b 100644
+--- a/drivers/media/i2c/imx386.c
++++ b/drivers/media/i2c/imx386.c
+@@ -948,6 +948,28 @@ static int imx386_enum_frame_size(struct v4l2_subdev *sd,
+ 	return -EINVAL;
+ }
+ 
++/* One interval a mode: its shortest, with the line limit applied. VBLANK sets longer ones. */
++static int imx386_enum_frame_interval(struct v4l2_subdev *sd,
++				      struct v4l2_subdev_state *state,
++				      struct v4l2_subdev_frame_interval_enum *fie)
++{
++	struct imx386 *s = to_imx386(sd);
++	const struct imx386_mode *m;
++
++	if (fie->index || fie->code != s->code)
++		return -EINVAL;
++
++	m = imx386_find_mode(s, fie->width, fie->height);
++	if (!m || m->width != fie->width || m->height != fie->height)
++		return -EINVAL;
++
++	fie->interval.numerator = div64_u64((u64)m->line_length * m->frame_length * 1000000,
++					    m->pixel_rate);
++	fie->interval.denominator = 1000000;
++
++	return 0;
++}
++
+ static int imx386_set_fmt(struct v4l2_subdev *sd,
+ 			  struct v4l2_subdev_state *state,
+ 			  struct v4l2_subdev_format *sdf)
+@@ -1016,6 +1038,7 @@ static const struct v4l2_subdev_video_ops imx386_video_ops = {
+ static const struct v4l2_subdev_pad_ops imx386_pad_ops = {
+ 	.enum_mbus_code = imx386_enum_mbus_code,
+ 	.enum_frame_size = imx386_enum_frame_size,
++	.enum_frame_interval = imx386_enum_frame_interval,
+ 	.get_fmt = v4l2_subdev_get_fmt,
+ 	.set_fmt = imx386_set_fmt,
+ 	.get_selection = imx386_get_selection,

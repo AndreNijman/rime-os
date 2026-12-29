@@ -1,0 +1,235 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andre Nijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 20:18:23 +0000
+Subject: [PATCH] soc: samsung: turn the gs201's unused blocks off
+
+The bootloader leaves eleven camera and picture processing blocks on. No
+driver uses them, so the camera supply draws about 97 mW on a Pixel 7a with
+the screen off. Add a module that turns them off in the order of Google's
+gs201 power sequences. It has to be loaded by name.
+---
+ drivers/soc/samsung/Kconfig               |  13 ++
+ drivers/soc/samsung/Makefile              |   1 +
+ drivers/soc/samsung/gs201-unused-blocks.c | 177 ++++++++++++++++++++++
+ 3 files changed, 191 insertions(+)
+ create mode 100644 drivers/soc/samsung/gs201-unused-blocks.c
+
+diff --git a/drivers/soc/samsung/Kconfig b/drivers/soc/samsung/Kconfig
+index 2be6ecd26..0d4cb3833 100644
+--- a/drivers/soc/samsung/Kconfig
++++ b/drivers/soc/samsung/Kconfig
+@@ -98,6 +98,19 @@ config GS201_SLEEP
+ 	  Firmware sleep stays refused until it's allowed with the driver's
+ 	  deep_tries parameter. Suspend-to-idle works without this driver.
+ 
++config GS201_UNUSED_BLOCKS
++	tristate "Turn unused Google Tensor G2 blocks off"
++	depends on ARCH_EXYNOS && ARM64
++	depends on EXYNOS_PMU && HAVE_ARM_SMCCC
++	help
++	  The bootloader of Google Tensor G2 (gs201) phones leaves the camera
++	  and picture processing blocks on, and they draw power all the time.
++	  Loading this module turns off those that no driver uses, until the
++	  next restart. The camera receivers stay on when the device tree
++	  enables them.
++
++	  The module, called gs201-unused-blocks, doesn't load by itself.
++
+ config EXYNOS_REGULATOR_COUPLER
+ 	bool "Exynos SoC Regulator Coupler" if COMPILE_TEST
+ 	depends on ARCH_EXYNOS || COMPILE_TEST
+diff --git a/drivers/soc/samsung/Makefile b/drivers/soc/samsung/Makefile
+index 7cd2d8d65..43952273b 100644
+--- a/drivers/soc/samsung/Makefile
++++ b/drivers/soc/samsung/Makefile
+@@ -13,6 +13,7 @@ obj-$(CONFIG_EXYNOS_PMU_ARM_DRIVERS)	+= exynos3250-pmu.o exynos4-pmu.o \
+ 					exynos5250-pmu.o exynos5420-pmu.o
+ obj-$(CONFIG_GS201_BCL)	+= gs201-bcl.o
+ obj-$(CONFIG_GS201_SLEEP)	+= gs201-sleep.o
++obj-$(CONFIG_GS201_UNUSED_BLOCKS)	+= gs201-unused-blocks.o
+ obj-$(CONFIG_EXYNOS_REGULATOR_COUPLER) += exynos-regulator-coupler.o
+ 
+ obj-$(CONFIG_SAMSUNG_PM_CHECK)	+= s3c-pm-check.o
+diff --git a/drivers/soc/samsung/gs201-unused-blocks.c b/drivers/soc/samsung/gs201-unused-blocks.c
+new file mode 100644
+index 000000000..44d156ce8
+--- /dev/null
++++ b/drivers/soc/samsung/gs201-unused-blocks.c
+@@ -0,0 +1,177 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Turns off the parts of the Tensor G2 that no driver uses.
++ *
++ * The bootloader leaves the camera and picture processing blocks on. Google's
++ * kernel has a power domain and a driver for each and turns them off when they
++ * are idle. Nothing here drives them, and nothing ever turns them on again
++ * before a restart, so this isn't a power domain provider: that would also
++ * have to restore clocks and access settings that nobody needs.
++ *
++ * Loading the module does all the work. It has no alias, so that it doesn't
++ * load by itself.
++ */
++
++#include <linux/arm-smccc.h>
++#include <linux/bits.h>
++#include <linux/io.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/regmap.h>
++#include <linux/soc/samsung/exynos-pmu.h>
++
++#define EXYNOS_SMC_CMD_PREPARE_PD_ONOFF		0x82000410
++#define EXYNOS_GET_IN_PD_DOWN			0
++#define EXYNOS_WAKEUP_PD_DOWN			1
++#define EXYNOS_RUNTIME_PM_TZPC_GROUP		2
++
++#define PMU_CONFIGURATION			0x0
++#define PMU_STATUS				0x4
++#define PMU_LOCAL_PWR				BIT(0)
++
++#define CMU_CONTROLLER_OPTION			0x0800
++#define CMU_OPTION_PM_ENABLE			BIT(24)
++
++/* The security controller's register that the firmware takes, from the CMU */
++#define DTZPC_OFFSET				0x10204
++
++struct gs201_block {
++	const char *name;
++	u32 pmu;
++	phys_addr_t cmu;
++	/* needed by the camera receivers */
++	bool camera;
++};
++
++/*
++ * From Google's gs201-pm-domains.dtsi, in the order to turn them off. There,
++ * DNS is inside ITP and IPP inside PDP, so those two pairs can't be swapped.
++ */
++static const struct gs201_block gs201_blocks[] = {
++	{ "tnr", 0x2800, 0x1bc00000 },
++	{ "gdc", 0x2780, 0x1d000000 },
++	{ "mcsc", 0x2700, 0x1b700000 },
++	{ "g3aa", 0x2580, 0x1a800000 },
++	{ "csis", 0x2400, 0x1a400000, true },
++	{ "dns", 0x2500, 0x1b000000 },
++	{ "itp", 0x2680, 0x1b400000 },
++	{ "ipp", 0x2600, 0x1ac00000 },
++	{ "pdp", 0x2480, 0x1aa00000, true },
++	{ "bo", 0x2880, 0x1ca00000 },
++	{ "g2d", 0x2300, 0x1c600000 },
++};
++
++static unsigned long gs201_tzpc(const struct gs201_block *block, bool power_on)
++{
++	struct arm_smccc_res res;
++
++	arm_smccc_smc(EXYNOS_SMC_CMD_PREPARE_PD_ONOFF,
++		      power_on ? EXYNOS_WAKEUP_PD_DOWN : EXYNOS_GET_IN_PD_DOWN,
++		      block->cmu + DTZPC_OFFSET, EXYNOS_RUNTIME_PM_TZPC_GROUP,
++		      0, 0, 0, 0, &res);
++
++	return res.a0;
++}
++
++/* Returns 1 if the block was on and is off now, 0 if it was off already */
++static int gs201_block_off(struct regmap *pmu, const struct gs201_block *block)
++{
++	void __iomem *option;
++	unsigned long err;
++	u32 val;
++	int ret;
++
++	ret = regmap_read(pmu, block->pmu + PMU_STATUS, &val);
++	if (ret)
++		return ret;
++	/* The clock controller only answers while the block is on. */
++	if (!(val & PMU_LOCAL_PWR))
++		return 0;
++
++	option = ioremap(block->cmu + CMU_CONTROLLER_OPTION, sizeof(u32));
++	if (!option)
++		return -ENOMEM;
++
++	err = gs201_tzpc(block, false);
++	if (err) {
++		pr_err("%s: the firmware refused: %ld\n", block->name, (long)err);
++		iounmap(option);
++		return -EPERM;
++	}
++
++	/* The read makes the write reach the CMU before the PMU starts. */
++	writel(readl(option) & ~CMU_OPTION_PM_ENABLE, option);
++	readl(option);
++	iounmap(option);
++
++	ret = regmap_update_bits(pmu, block->pmu + PMU_CONFIGURATION,
++				 PMU_LOCAL_PWR, 0);
++	if (!ret)
++		ret = regmap_read_poll_timeout(pmu, block->pmu + PMU_STATUS, val,
++					       !(val & PMU_LOCAL_PWR), 20,
++					       10 * USEC_PER_MSEC);
++	if (!ret)
++		return 1;
++
++	/* It may be half off. Ask for it back, and touch nothing in it. */
++	regmap_update_bits(pmu, block->pmu + PMU_CONFIGURATION, PMU_LOCAL_PWR,
++			   PMU_LOCAL_PWR);
++	gs201_tzpc(block, true);
++
++	return ret;
++}
++
++static bool __init gs201_has_camera(void)
++{
++	struct device_node *np;
++
++	for_each_compatible_node(np, NULL, "google,gs201-csis") {
++		if (of_device_is_available(np)) {
++			of_node_put(np);
++			return true;
++		}
++	}
++
++	return false;
++}
++
++static int __init gs201_unused_blocks_init(void)
++{
++	struct regmap *pmu;
++	unsigned int off = 0;
++	bool camera;
++	int ret;
++
++	if (!of_machine_is_compatible("google,gs201"))
++		return -ENODEV;
++
++	pmu = exynos_get_pmu_regmap();
++	if (IS_ERR(pmu))
++		return PTR_ERR(pmu);
++
++	camera = gs201_has_camera();
++
++	for (int i = 0; i < ARRAY_SIZE(gs201_blocks); i++) {
++		const struct gs201_block *block = &gs201_blocks[i];
++
++		if (block->camera && camera)
++			continue;
++
++		ret = gs201_block_off(pmu, block);
++		if (ret < 0) {
++			/* The next one may depend on it, so go no further. */
++			pr_err("%s didn't turn off: %d\n", block->name, ret);
++			break;
++		}
++		off += ret;
++	}
++
++	pr_info("turned %u blocks off%s\n", off,
++		camera ? ", the camera receivers stay on" : "");
++
++	return 0;
++}
++module_init(gs201_unused_blocks_init);
++
++MODULE_DESCRIPTION("Turns unused Tensor G2 blocks off");
++MODULE_LICENSE("GPL");

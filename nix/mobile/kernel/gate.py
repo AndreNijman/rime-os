@@ -29,6 +29,7 @@ trusty_core trusty_log trusty_ipc trusty_virtio gsa
 gs201_aoc_rails gs201_aoc_sysmmu mailbox_wc aoc_core aoc_channel_dev aoc_alsa_dev aoc_char_dev
 phy_gs201_pcie pci_pwrctrl_pwrseq pcie_gs201 pcie_gs201_cp cpif shm_ipc janeiro samsung_iommu samsung_iommu_group
 imx386 lc898129 slg51002_regulator gpio_s2mpg13 gs201_csis phy_gs201_mipi_dcphy_rx
+gs201_unused_blocks
 """.split()
 
 # What gs201-lynx-tpu.dtbo turns on, and nothing else.

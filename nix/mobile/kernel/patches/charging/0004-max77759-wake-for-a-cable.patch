@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andre Nijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 22:00:41 +0000
+Subject: [PATCH] power: supply: max77759_charger: wake the system for a cable
+
+A cable plugged in during s2idle woke nothing, so the battery charged with
+nothing to watch its temperature until something else woke the phone, and
+the phone showed no sign of charging.
+
+Make the charger's CHGIN interrupt a wakeup source, for plug and unplug.
+All of the chip's interrupts share one line, so mask the charger's others
+during suspend: they would wake the system on every step of a charge. The
+device's power/wakeup attribute turns it off.
+---
+ drivers/power/supply/max77759_charger.c | 38 +++++++++++++++++++++++--
+ 1 file changed, 35 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/power/supply/max77759_charger.c b/drivers/power/supply/max77759_charger.c
+index 4e19a07d0..bb9ee08bb 100644
+--- a/drivers/power/supply/max77759_charger.c
++++ b/drivers/power/supply/max77759_charger.c
+@@ -172,6 +172,7 @@ struct max77759_charger {
+ 	struct mutex retry_lock; /* Protects psy_work_retry_cnt */
+ 	u32 psy_work_retry_cnt;
+ 	int irqs[NUM_IRQS];
++	bool irq_wake;		/* CHGIN wakes the system, until resume */
+ 	struct mutex lock; /* protects the state below */
+ 	enum max77759_chgr_mode mode;
+ 	bool inhibit;	/* charge suspended by the temperature guard */
+@@ -1268,8 +1269,8 @@ static int stop_read_soc(struct max77759_charger *chg, int *soc)
+ 
+ /*
+  * The guard work, and the thresholds with it, does not run while the system
+- * sleeps, and on our boards a cable plugged in during s2idle wakes nothing.
+- * So ask the battery to wake the system when its capacity rises to the end
++ * sleeps. A cable plugged in wakes it, but it may go back to sleep with the
++ * cable in. So ask the battery to wake the system when its capacity rises to the end
+  * threshold (capacity_alert_max), and stop_work() runs on that wake: through
+  * psy_changed() and max77759_charger_resume(). At 100 the request is taken
+  * back. Written only on a change, and a battery without the property just
+@@ -1560,11 +1561,33 @@ static int max77759_charger_probe(struct platform_device *pdev)
+ 		queue_delayed_work(system_freezable_wq, &chg->guard_work, 0);
+ 	}
+ 
++	ret = devm_device_init_wakeup(dev);
++	if (ret)
++		return ret;
++
+ 	max77759_charger_log_state(chg, "probed");
+ 
+ 	return 0;
+ }
+ 
++/*
++ * A cable plugged in or pulled out wakes the system: what the charge needs
++ * looked after runs only while awake. The charger's other interrupts share
++ * the line and would wake it on every step of a charge, so mask them.
++ */
++static int max77759_charger_suspend(struct device *dev)
++{
++	struct max77759_charger *chg = dev_get_drvdata(dev);
++	int i;
++
++	for (i = 0; i < NUM_IRQS; i++)
++		if (i != CHGIN)
++			disable_irq(chg->irqs[i]);
++	if (device_may_wakeup(dev))
++		chg->irq_wake = !enable_irq_wake(chg->irqs[CHGIN]);
++	return 0;
++}
++
+ /*
+  * The guard work is frozen during a system sleep, and its next check could be
+  * a whole guard period of awake time away, longer than a phone stays up after
+@@ -1575,12 +1598,21 @@ static int max77759_charger_probe(struct platform_device *pdev)
+ static int max77759_charger_resume(struct device *dev)
+ {
+ 	struct max77759_charger *chg = dev_get_drvdata(dev);
++	int i;
++
++	if (chg->irq_wake)
++		disable_irq_wake(chg->irqs[CHGIN]);
++	chg->irq_wake = false;
++	for (i = 0; i < NUM_IRQS; i++)
++		if (i != CHGIN)
++			enable_irq(chg->irqs[i]);
+ 
+ 	mod_delayed_work(system_freezable_wq, &chg->guard_work, 0);
+ 	return 0;
+ }
+ 
+-static DEFINE_SIMPLE_DEV_PM_OPS(max77759_charger_pm_ops, NULL,
++static DEFINE_SIMPLE_DEV_PM_OPS(max77759_charger_pm_ops,
++				max77759_charger_suspend,
+ 				max77759_charger_resume);
+ 
+ static const struct platform_device_id max77759_charger_id[] = {
+-- 
+2.43.0
+

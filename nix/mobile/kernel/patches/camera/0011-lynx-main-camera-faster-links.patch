@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: AndreNijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 21:06:11 +0000
+Subject: [PATCH] arm64: dts: exynos: gs201-lynx: allow the main camera's
+ faster links
+
+The IMX787's 120 and 240 fps, full width and 4K modes each use a link rate
+of their own. Lines that the driver lengthens now stay a multiple of 16
+clocks, as in every IMX787 mode.
+---
+ arch/arm64/boot/dts/exynos/google/gs201-lynx.dts | 4 +++-
+ drivers/media/i2c/imx386.c                       | 3 ++-
+ 2 files changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/google/gs201-lynx.dts b/arch/arm64/boot/dts/exynos/google/gs201-lynx.dts
+index e13e740aef..70da4ff6af 100644
+--- a/arch/arm64/boot/dts/exynos/google/gs201-lynx.dts
++++ b/arch/arm64/boot/dts/exynos/google/gs201-lynx.dts
+@@ -1172,7 +1172,9 @@ cam_main_out: endpoint {
+ 				remote-endpoint = <&csis1_in>;
+ 				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+ 				data-lanes = <1 2 3>;
+-				link-frequencies = /bits/ 64 <453120000>;
++				link-frequencies = /bits/ 64 <453120000 451584000
++							      691200000 924672000
++							      936960000>;
+ 			};
+ 		};
+ 	};
+diff --git a/drivers/media/i2c/imx386.c b/drivers/media/i2c/imx386.c
+index 0c00a3f12b..a46a743b63 100644
+--- a/drivers/media/i2c/imx386.c
++++ b/drivers/media/i2c/imx386.c
+@@ -291,7 +291,8 @@ static void imx386_limit_line_rate(struct imx386 *s, struct imx386_mode *mode)
+ 	min_ll = DIV64_U64_ROUND_UP(mode->pixel_rate * bytes,
+ 				    (u64)s->max_line_mbps * 1000000);
+ 	if (min_ll > mode->line_length && min_ll <= 0xfff0)
+-		mode->line_length = ALIGN(min_ll, 2);
++		/* the shortest step that any of the known modes' lines keep to */
++		mode->line_length = ALIGN(min_ll, 16);
+ }
+ 
+ static void imx386_mode_crop(struct imx386_mode *mode)
