@@ -16,10 +16,10 @@ index 0000000..0e842d6
 +#endif /* LABWC_LAST_USED_H */
 diff --git a/src/last-used.c b/src/last-used.c
 new file mode 100644
-index 0000000..3f1b4d7
+index 0000000..aa47d21
 --- /dev/null
 +++ b/src/last-used.c
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,147 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * With LABWC_LAST_USED=1, each app's oom_score_adj says how long ago it was in
@@ -27,12 +27,16 @@ index 0000000..3f1b4d7
 + * left longest. The kernel, and rime-memory before it, end the highest first
 + * when memory runs out. Without this all programs of a session count alike, and
 + * the largest goes, which is the app in use or the shell.
++ *
++ * $XDG_RUNTIME_DIR/rime-mobile/last-used lists the same apps, the one in front
++ * first: a pid and an app id on each line.
 + */
 +#define _GNU_SOURCE
 +#include <fcntl.h>
 +#include <stdio.h>
 +#include <stdlib.h>
 +#include <string.h>
++#include <sys/stat.h>
 +#include <unistd.h>
 +#include <wlr/types/wlr_compositor.h>
 +#include "last-used.h"
@@ -45,7 +49,11 @@ index 0000000..3f1b4d7
 +#define KEEP 32
 +
 +/* The app in front first */
-+static pid_t used[KEEP];
++struct used_app {
++	pid_t pid;
++	char app_id[128];
++};
++static struct used_app used[KEEP];
 +
 +/* Android's windows belong to one of its services, and it orders its own apps. */
 +static bool
@@ -61,6 +69,26 @@ index 0000000..3f1b4d7
 +	close(fd);
 +	text[size > 0 ? size : 0] = '\0';
 +	return strstr(text, "lxc") || strstr(text, "waydroid");
++}
++
++static enum wl_iterator_result
++find_shell_part(struct wl_resource *resource, void *data)
++{
++	const char *what = wl_resource_get_class(resource);
++	if (!strcmp(what, "zwlr_layer_surface_v1") || !strcmp(what, "ext_session_lock_v1")) {
++		*(bool *)data = true;
++		return WL_ITERATOR_STOP;
++	}
++	return WL_ITERATOR_CONTINUE;
++}
++
++/* The shell, which has windows of its own (Settings) in the same program as its bars, home and lock */
++static bool
++is_shell(struct wl_client *client)
++{
++	bool found = false;
++	wl_client_for_each_resource(client, find_shell_part, &found);
++	return found;
 +}
 +
 +/* Returns false if the program is gone */
@@ -79,6 +107,30 @@ index 0000000..3f1b4d7
 +	return done;
 +}
 +
++static void
++write_list(void)
++{
++	const char *folder = getenv("XDG_RUNTIME_DIR");
++	char path[256], coming[264];
++	if (!folder || strlen(folder) > 200) {
++		return;
++	}
++	snprintf(path, sizeof(path), "%s/rime-mobile", folder);
++	mkdir(path, 0700);
++	snprintf(path, sizeof(path), "%s/rime-mobile/last-used", folder);
++	snprintf(coming, sizeof(coming), "%s.new", path);
++	FILE *list = fopen(coming, "we");
++	if (!list) {
++		return;
++	}
++	for (int i = 0; i < KEEP && used[i].pid; i++) {
++		fprintf(list, "%d %s\n", (int)used[i].pid, used[i].app_id);
++	}
++	if (!fclose(list)) {
++		rename(coming, path);
++	}
++}
++
 +void
 +last_used_view(struct view *view)
 +{
@@ -91,22 +143,29 @@ index 0000000..3f1b4d7
 +		return;
 +	}
 +	pid_t pid = 0;
-+	wl_client_get_credentials(wl_resource_get_client(view->surface->resource),
-+		&pid, NULL, NULL);
-+	if (pid <= 0 || pid == getpid() || pid == used[0] || is_android(pid)) {
++	struct wl_client *client = wl_resource_get_client(view->surface->resource);
++	wl_client_get_credentials(client, &pid, NULL, NULL);
++	if (pid <= 0 || pid == getpid() || pid == used[0].pid || is_shell(client)
++			|| is_android(pid)) {
 +		return;
 +	}
 +
-+	pid_t now[KEEP] = { pid };
++	struct used_app now[KEEP] = { 0 };
++	now[0].pid = pid;
++	snprintf(now[0].app_id, sizeof(now[0].app_id), "%s",
++		view->app_id ? view->app_id : "");
++	/* One line each, whatever an app calls itself */
++	now[0].app_id[strcspn(now[0].app_id, "\r\n")] = '\0';
 +	int count = 1;
 +	set_score(pid, FRONT);
-+	for (int i = 0; i < KEEP && used[i] && count < KEEP; i++) {
++	for (int i = 0; i < KEEP && used[i].pid && count < KEEP; i++) {
 +		int score = OLDER_FROM + (count - 1) * STEP;
-+		if (used[i] != pid && set_score(used[i], score < MOST ? score : MOST)) {
++		if (used[i].pid != pid && set_score(used[i].pid, score < MOST ? score : MOST)) {
 +			now[count++] = used[i];
 +		}
 +	}
 +	memcpy(used, now, sizeof(used));
++	write_list();
 +}
 diff --git a/src/meson.build b/src/meson.build
 index 05163cf..2be021c 100644

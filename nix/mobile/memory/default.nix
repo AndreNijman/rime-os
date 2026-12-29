@@ -6,6 +6,14 @@ let
     mkdir -p $out/bin
     $CC -O2 -Wall -Wextra -Werror -o $out/bin/rime-memory ${./rime-memory.c}
   '';
+  who = pkgs.writeShellScript "rime-memory-who" ''
+    PATH=${lib.makeBinPath [ pkgs.pipewire pkgs.jq pkgs.systemd ]}
+    ${lib.readFile ./who.sh}
+  '';
+  told = pkgs.writeShellScript "rime-memory-told" ''
+    PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.gnused ]}
+    ${lib.readFile ./told.sh}
+  '';
 in
 {
   # 2 MB pages only for a program that asks for them. A small program fills a part of each, and the rest is lost: 123 MB
@@ -25,20 +33,24 @@ in
     description = "Close the app left longest when memory runs out";
     wantedBy = [ "multi-user.target" ];
     after = [ "rime-phone.service" "rime-swap.service" ];
+    environment = {
+      RIME_MEMORY_WHO = who;
+      RIME_MEMORY_TOLD = told;
+    };
     serviceConfig = {
       ExecStart = lib.getExe guard;
       Restart = "on-failure";
       RestartSec = 30;
       OOMScoreAdjust = -900;
-      # It ends other users' programs and keeps its few pages in memory. Nothing else.
-      CapabilityBoundingSet = [ "CAP_KILL" "CAP_IPC_LOCK" "CAP_SYS_RESOURCE" ];
+      # It ends the owner's programs, sees how much each has written, keeps its few pages in memory, and asks and tells as
+      # the owner. Nothing else.
+      CapabilityBoundingSet = [ "CAP_KILL" "CAP_SYS_PTRACE" "CAP_IPC_LOCK" "CAP_SYS_RESOURCE" "CAP_SETUID" "CAP_SETGID" ];
       NoNewPrivileges = true;
       ProtectSystem = "strict";
-      ProtectHome = true;
       PrivateTmp = true;
       PrivateNetwork = true;
       PrivateDevices = true;
-      RestrictAddressFamilies = "none";
+      RestrictAddressFamilies = "AF_UNIX";
       SystemCallArchitectures = "native";
       MemoryDenyWriteExecute = true;
     };

@@ -31,9 +31,7 @@ let
   # With LABWC_TOUCH_SPEED_PERCENT set, the app under a finger gets at least that share of the fastest core while
   # something moves (docs/mobile/speed.md). With LABWC_LAST_USED=1 every app is marked with how long ago it was in front,
   # for when memory runs out (docs/mobile/memory.md).
-  labwc = pkgs.labwc.overrideAttrs (old: {
-    patches = (old.patches or [ ]) ++ [ ./labwc/late-frame.patch ./labwc/touch-speed.patch ./labwc/last-used.patch ];
-  });
+  labwc = import ./labwc { inherit pkgs; };
   # pam_systemd gives a session on a screen CAP_WAKE_ALARM, and every app would inherit it. The portal has no such
   # capability, so the kernel keeps it out of the app's /proc and it turns the app away: no settings, no file picker.
   withoutCapabilities = "${lib.getExe' pkgs.util-linux "setpriv"} --inh-caps=-all --ambient-caps=-all";
