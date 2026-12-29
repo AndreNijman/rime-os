@@ -1,5 +1,5 @@
-// A stand-in for the kernel's gs201-lynx.dtb: only what the bootloader and the image checker match on, and the bus
-// the torch overlay turns on. It boots nothing.
+// A stand-in for the kernel's gs201-lynx.dtb: only what the bootloader and the image checker match on, and the nodes
+// that overlays turn on. It boots nothing.
 /dts-v1/;
 
 / {
@@ -32,5 +32,67 @@
 				status = "disabled";
 			};
 		};
+
+		usi@109600c0 {
+			#address-cells = <1>;
+			#size-cells = <1>;
+			reg = <0x109600c0 0x20>;
+			status = "disabled";
+
+			spi@10960000 {
+				#address-cells = <1>;
+				#size-cells = <0>;
+				reg = <0x10960000 0x30>;
+				status = "disabled";
+
+				amp_top: amplifier@0 {
+					reg = <0>;
+					#sound-dai-cells = <1>;
+					status = "disabled";
+				};
+
+				amp_bottom: amplifier@1 {
+					reg = <1>;
+					#sound-dai-cells = <1>;
+					status = "disabled";
+				};
+			};
+		};
+
+		gsa@17c90000 {
+			status = "disabled";
+		};
+
+		sysmmu@1a090000 {
+			status = "disabled";
+		};
+
+		mailbox@18300000 {
+			status = "disabled";
+		};
+
+		mailbox@18320000 {
+			status = "disabled";
+		};
+
+		mailbox@18340000 {
+			status = "disabled";
+		};
+
+		aoc@181d0000 {
+			status = "disabled";
+		};
+
+		phy@14550000 {
+			status = "disabled";
+		};
+
+		pcie@14520000 {
+			status = "disabled";
+		};
+	};
+
+	trusty {
+		status = "disabled";
 	};
 };

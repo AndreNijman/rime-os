@@ -39,6 +39,16 @@ pkgs.testers.runNixOSTest {
       uid = 1000;
       password = "2580";
     };
+    # What an earlier version left there, and a file the user wrote.
+    systemd.tmpfiles.rules = [
+      "d /home/alice/.config 0755 alice users"
+      "d /home/alice/.config/gtk-4.0 0755 alice users"
+      "d /home/alice/.config/gtk-3.0 0755 alice users"
+      "L /home/alice/.config/gtk-4.0/gtk.css - - - - /nix/store/00000000000000000000000000000000-rime-gtk4.css"
+      "f /home/alice/.config/gtk-3.0/gtk.css 0644 alice users - mine"
+    ];
+    # Root's own manager runs beside the user's, as when someone logs in over the cable. It must take nothing of theirs.
+    users.users.root.linger = true;
     # pamtester asks PAM what the lock screen asks it; secret-tool asks the keyring what Mail asks it.
     environment.systemPackages = [ pkgs.pamtester pkgs.libsecret ];
   };
@@ -71,10 +81,17 @@ pkgs.testers.runNixOSTest {
 
     with subtest("the helper daemons run"):
         machine.wait_for_unit("rime-secretd.service", timeout=slow)
-        machine.wait_for_unit("rime-remoted.service", "alice", timeout=slow)
+        # Asked again and again: until udev has set up the screen, which takes minutes here, the session starts and ends a few
+        # times, and between two tries there is no user manager to answer.
+        machine.wait_until_succeeds("systemctl --user --machine=alice@ is-active rime-remoted.service", timeout=slow)
 
     with subtest("the earbud service answers from inside its sandbox, with no Bluetooth"):
         machine.wait_until_succeeds("su - alice -c 'XDG_RUNTIME_DIR=/run/user/1000 rime-buds status --json' | grep '\"daemon\":true'", timeout=slow)
+
+    with subtest("the owner has the folders that the apps look in"):
+        machine.wait_until_succeeds("cd /home/alice && ls -d Documents Downloads Music Pictures Videos", timeout=slow)
+        machine.succeed("grep ^XDG_PICTURES_DIR=.*/Pictures /home/alice/.config/user-dirs.dirs")
+        machine.fail("ls -d /home/alice/Desktop")
 
     with subtest("network, ssh and firewall are Rime's"):
         machine.wait_for_unit("NetworkManager.service", timeout=slow)
@@ -127,10 +144,21 @@ pkgs.testers.runNixOSTest {
         machine.succeed("busctl get-property org.freedesktop.login1 /org/freedesktop/login1 "
                         "org.freedesktop.login1.Manager HandlePowerKey | grep ignore")
 
+    with subtest("GTK apps have this version's look, unless the user wrote their own"):
+        assert machine.succeed("readlink -e ~alice/.config/gtk-4.0/gtk.css") == machine.succeed("readlink -e /etc/xdg/rime-gtk/gtk4.css")
+        assert machine.succeed("cat ~alice/.config/gtk-3.0/gtk.css").strip() == "mine"
+
     with subtest("the user's units know there is a screen"):
         user = "systemctl --user --machine=alice@ "
         machine.wait_until_succeeds(user + "is-active graphical-session.target", timeout=slow)
         machine.succeed(user + "show-environment | grep -x WAYLAND_DISPLAY=wayland-0")
+
+    with subtest("the portal answers what the session starts"):
+        # It looks into the caller's /proc, which the kernel allows only for a program with no capability it lacks.
+        for name in ("labwc", "quickshell"):
+            held = machine.succeed(f"grep -h ^CapPrm /proc/$(pgrep -o -u alice {name})/status").split()[1]
+            assert int(held, 16) == 0, f"{name} holds {held}"
+        machine.fail("journalctl -b --no-pager | grep -E 'Unable to open /proc/[0-9]+/root'")
 
     with subtest("the PIN typed at the lock screen opens the keyring, and a wrong one leaves it alone"):
         keyring = "/home/alice/.local/share/keyrings/login.keyring"
@@ -165,7 +193,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed(user + "is-active osmscout-server.socket")
 
     with subtest("text is in Rime's fonts"):
-        for family, font in {"sans-serif": "Noto Sans", "monospace": "JetBrains Mono", "emoji": "Noto Color Emoji"}.items():
+        for family, font in {"Figtree": "Figtree", "sans-serif": "Noto Sans", "monospace": "JetBrains Mono", "emoji": "Noto Color Emoji"}.items():
             assert machine.succeed(f"fc-match -f '%{{family[0]}}' {family}") == font, family
 
     with subtest("nothing failed on the way up"):
@@ -174,5 +202,7 @@ pkgs.testers.runNixOSTest {
         assert failed.strip() == "", failed
         machine.fail("coredumpctl list --no-pager pipewire")
         machine.fail("journalctl -b --no-pager | grep -iE 'exec format error|illegal instruction'")
+        # The shell says so when it could not load Rime.Frames and draws a refresh late.
+        machine.fail("journalctl -b --no-pager | grep -F 'no Rime.Frames here'")
   '';
 }

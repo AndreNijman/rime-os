@@ -1,0 +1,191 @@
+--- a/include/output.h
++++ b/include/output.h
+@@ -38,6 +38,23 @@
+ 	 * disconnected and connected again.
+ 	 */
+ 	uint64_t id_bit;
++
++	/*
++	 * With LABWC_RENDER_BUDGET_MS set, a frame is put together that long
++	 * before the refresh it is for, not a whole refresh earlier, so that what
++	 * clients draw at one refresh is seen at the next. All times are in ns.
++	 */
++	struct {
++		struct wl_event_source *timer;
++		struct wl_listener present;
++		int64_t budget;       /* what it is now: more after a missed refresh */
++		int64_t presented;    /* when the last frame was seen */
++		int64_t refresh;
++		int64_t target;       /* the refresh the last commit was meant for */
++		int hits;
++		bool armed;
++		bool flipping;        /* committed, and not seen yet */
++	} late;
+ };
+ 
+ #undef LAB_NR_LAYERS
+--- a/src/output.c
++++ b/src/output.c
+@@ -248,6 +248,125 @@
+ 	return view->force_tearing == LAB_STATE_ENABLED;
+ }
+ 
++/* 0: the usual way, as soon as the last frame is seen */
++static int64_t
++late_base(void)
++{
++	static int64_t base = -1;
++	if (base < 0) {
++		const char *s = getenv("LABWC_RENDER_BUDGET_MS");
++		double ms = s ? atof(s) : 0;
++		base = ms > 0 && ms < 100 ? (int64_t)(ms * 1000000) : 0;
++	}
++	return base;
++}
++
++static int64_t
++late_now(void)
++{
++	struct timespec now = { 0 };
++	clock_gettime(CLOCK_MONOTONIC, &now);
++	return now.tv_sec * 1000000000LL + now.tv_nsec;
++}
++
++static void
++late_frame_done(struct output *output)
++{
++	struct timespec now = { 0 };
++	clock_gettime(CLOCK_MONOTONIC, &now);
++	wlr_scene_output_send_frame_done(output->scene_output, &now);
++}
++
++static void
++late_commit(struct output *output)
++{
++	output->late.armed = false;
++	if (!output_is_usable(output)) {
++		return;
++	}
++#if WLR_HAS_SESSION
++	if (server.session && !server.session->active) {
++		return;
++	}
++#endif
++	struct wlr_output_state *pending = &output->pending;
++	pending->tearing_page_flip = output_get_tearing_allowance(output);
++
++	uint32_t seq = output->wlr_output->commit_seq;
++	lab_wlr_scene_output_commit(output->scene_output, pending);
++	if (output->wlr_output->commit_seq != seq) {
++		/* Clients are told to go on when it is seen */
++		output->late.flipping = true;
++	} else {
++		late_frame_done(output);
++	}
++}
++
++static int
++handle_late_timer(void *data)
++{
++	late_commit(data);
++	return 0;
++}
++
++static void
++handle_late_present(struct wl_listener *listener, void *data)
++{
++	struct output *output = wl_container_of(listener, output, late.present);
++	struct wlr_output_event_present *event = data;
++	if (!event->presented) {
++		return;
++	}
++	int64_t when = event->when.tv_sec * 1000000000LL + event->when.tv_nsec;
++	int64_t refresh = event->refresh;
++	if (refresh <= 0 && output->wlr_output->refresh > 0) {
++		refresh = 1000000000000LL / output->wlr_output->refresh;
++	}
++	if (output->late.target > 0 && refresh > 0) {
++		if (when > output->late.target + refresh / 2) {
++			/* Missed: more time from here on */
++			output->late.budget = MIN(output->late.budget + 2000000, refresh);
++			output->late.hits = 0;
++		} else if (++output->late.hits >= 1000) {
++			output->late.budget = MAX(output->late.budget - 500000, late_base());
++			output->late.hits = 0;
++		}
++	}
++	output->late.target = 0;
++	output->late.presented = when;
++	output->late.refresh = refresh;
++}
++
++static void
++late_frame(struct output *output)
++{
++	if (output->late.armed) {
++		return;
++	}
++	if (output->late.flipping) {
++		output->late.flipping = false;
++		late_frame_done(output);
++	}
++
++	int64_t now = late_now(), refresh = output->late.refresh;
++	int64_t since = now - output->late.presented;
++	output->late.target = 0;
++	/* After a rest there is no telling when the next refresh is */
++	if (refresh > 0 && since >= 0 && since < 1000000000LL) {
++		int64_t next = output->late.presented + (since / refresh + 1) * refresh;
++		int64_t delay = (next - output->late.budget - now) / 1000000;
++		if (next - now >= output->late.budget) {
++			output->late.target = next;
++		}
++		if (delay > 0) {
++			output->late.armed = true;
++			wl_event_source_timer_update(output->late.timer, delay);
++			return;
++		}
++	}
++	late_commit(output);
++}
++
+ static void
+ handle_output_frame(struct wl_listener *listener, void *data)
+ {
+@@ -269,6 +388,11 @@
+ 	}
+ #endif
+ 
++	if (output->late.timer) {
++		late_frame(output);
++		return;
++	}
++
+ 	struct wlr_scene_output *scene_output = output->scene_output;
+ 	struct wlr_output_state *pending = &output->pending;
+ 
+@@ -308,6 +432,10 @@
+ 
+ 	wl_list_remove(&output->link);
+ 	wl_list_remove(&output->frame.link);
++	if (output->late.timer) {
++		wl_event_source_remove(output->late.timer);
++		wl_list_remove(&output->late.present.link);
++	}
+ 	wl_list_remove(&output->destroy.link);
+ 	wl_list_remove(&output->request_state.link);
+ 	seat_output_layout_changed(seat);
+@@ -705,6 +833,13 @@
+ 	wl_signal_add(&wlr_output->events.destroy, &output->destroy);
+ 	output->frame.notify = handle_output_frame;
+ 	wl_signal_add(&wlr_output->events.frame, &output->frame);
++	if (late_base() > 0) {
++		output->late.budget = late_base();
++		output->late.timer = wl_event_loop_add_timer(server.wl_event_loop,
++			handle_late_timer, output);
++		output->late.present.notify = handle_late_present;
++		wl_signal_add(&wlr_output->events.present, &output->late.present);
++	}
+ 
+ 	output->request_state.notify = handle_output_request_state;
+ 	wl_signal_add(&wlr_output->events.request_state, &output->request_state);

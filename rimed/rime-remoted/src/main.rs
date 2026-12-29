@@ -54,6 +54,8 @@ mod share;
 mod files;
 mod earbuds;
 mod handoff;
+mod health;
+mod watch;
 mod state;
 
 use std::net::TcpListener;
@@ -326,6 +328,10 @@ fn run(args: &[String]) -> Result<(), String> {
     // A phone's photo thumbnails, for the Shell's grid (contract §2.13). This
     // removes whatever an earlier run of this process left there.
     state.photos.set_dir(photos::dir_in(&rime_agent_core::paths::runtime_dir()));
+    // The days of health readings a phone sends (contract §2.17).
+    state.health.set_dir(health::dir_in(&rime_agent_core::paths::data_home()));
+    // What a watch joined to this machine, or to another of the person's, measured (contract §2.18).
+    state.watch.set_root(rime_agent_core::paths::data_home().join("rime/health"));
     // Keys or buttons a phone held when an earlier run of this process died
     // are let go now (contract §2.16).
     input::prepare();

@@ -1,0 +1,7 @@
+<!-- The Drift mark, from files/branding/ridge/src/rime-drift-symbol-small.svg. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="52" android:viewportHeight="52">
+    <group android:translateX="4" android:translateY="7.903">
+        <path android:fillColor="#FFFFFF" android:pathData="M17.327,0L33.804,9.512L0,29.029L0,10.003z" />
+        <path android:fillColor="#FFFFFF" android:pathData="M44,7.165L44,26.191L26.673,36.194L10.196,26.682z" />
+    </group>
+</vector>

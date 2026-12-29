@@ -20,8 +20,10 @@
     jq -s '.[0] * .[1] | del(.mjolnir.tile_extract, .mjolnir.traffic_extract)' defaults.json server.json > merged.json
     sed -E 's/"@([A-Z_]+)@"/\1/' merged.json > $settings
 
-    # What it is for, to someone looking for it in the app drawer.
-    substituteInPlace $out/share/applications/osmscout-server-gui.desktop \
+    # What it is for, to someone looking for it in the app drawer. The launcher is called what its window is, or the
+    # shell cannot tell that the two belong together.
+    mv $out/share/applications/osmscout-server-gui.desktop $out/share/applications/osmscout-server.desktop
+    substituteInPlace $out/share/applications/osmscout-server.desktop \
       --replace-fail 'Name=OSM Scout Server' 'Name=Offline Maps'
   '';
 

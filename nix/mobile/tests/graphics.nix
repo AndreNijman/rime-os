@@ -5,6 +5,7 @@
 let
   phone = self.nixosConfigurations.rime-mobile.config;
   mesa = phone.hardware.graphics.package;
+  unit = phone.systemd.units."rime-gpu.service".unit;
 in
 pkgs.runCommand "rime-mobile-graphics" { nativeBuildInputs = [ pkgs.mesa-demos pkgs.vulkan-tools ]; } ''
   export HOME=$NIX_BUILD_TOP XDG_RUNTIME_DIR=$NIX_BUILD_TOP
@@ -15,6 +16,10 @@ pkgs.runCommand "rime-mobile-graphics" { nativeBuildInputs = [ pkgs.mesa-demos p
 
   # The name panthor asks for, not compressed: whether the phone's kernel could unpack it isn't known here.
   [ -s ${phone.hardware.firmware}/lib/firmware/arm/mali/arch10.8/mali_csffw.bin ]
+
+  # The session waits for the GPU, and starts without it if it never comes.
+  grep -E '^Before=.*rime-phone\.service' ${unit}/rime-gpu.service
+  [ -e ${phone.environment.etc."systemd/system".source}/rime-phone.service.wants/rime-gpu.service ]
 
   # What the 7a's GPU_ID register holds above its revision: architecture 10.8.6, product 2.
   gpu a862 eglinfo -B -p surfaceless > egl 2>&1 || { cat egl; exit 1; }

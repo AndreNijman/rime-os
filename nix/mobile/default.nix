@@ -13,16 +13,25 @@
     ./android
     ./apps.nix
     ./bluetooth
+    ./display
+    ./claude-code.nix
+    ./camera
+    ./clock
     ./graphics
     ./login.nix
     ./look.nix
     ./maps.nix
+    ./modem/module.nix
     ./power
     ./roblox
     ./session.nix
+    ./sound
     ./start
+    ./store
+    ./watch
     ./web-apps
     ./whatsapp
+    ./wifi
   ];
 
   nixpkgs.hostPlatform = "aarch64-linux";
@@ -35,8 +44,17 @@
     security.enable = true;
     # A TPM2 unlock needs a TPM.
     luksTpm.enable = false;
+    clock.enable = true;
+    watch.enable = true;
     earbuds.enable = true;
     android.enable = true;
+    claudeCode.enable = true;
+    camera.enable = true;
+    # Installed, but it waits for a person until it has been proven on the phone.
+    modem = {
+      enable = true;
+      startAtBoot = false;
+    };
     roblox.enable = true;
     webApps.enable = true;
     whatsapp.enable = true;

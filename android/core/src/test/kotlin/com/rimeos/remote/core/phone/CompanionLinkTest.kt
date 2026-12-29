@@ -230,6 +230,7 @@ class CompanionLinkTest {
                 "phone_notification", "phone_notification_removed", "phone_media",
                 "messages_reply", "messages_changed",
                 "call_state", "call_done", "call_history_reply",
+                "phone_health",
             ),
             CompanionLink.VERBS,
         )

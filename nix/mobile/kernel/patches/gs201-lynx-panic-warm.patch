@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andre Nijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 16:34:50 +0000
+Subject: [PATCH] arm64: dts: exynos: google: gs201-lynx: restart warm after a
+ panic
+
+The default restart is a PSCI SYSTEM_RESET. On the 7a the bootloader then
+reports a power-on and the ramoops region is empty, so the log of a panic
+is lost. Ask for a warm reset after a panic only. An ordinary reboot stays
+cold, because the Wi-Fi chip has only been started after a cold one.
+---
+ arch/arm64/boot/dts/exynos/google/gs201-lynx.dts | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/google/gs201-lynx.dts b/arch/arm64/boot/dts/exynos/google/gs201-lynx.dts
+index a1dcf2fb9..78ad1980b 100644
+--- a/arch/arm64/boot/dts/exynos/google/gs201-lynx.dts
++++ b/arch/arm64/boot/dts/exynos/google/gs201-lynx.dts
+@@ -40,8 +40,10 @@ chosen {
+ 		 * mem_sleep_default=s2idle: the firmware offers PSCI system
+ 		 * suspend, so "mem" would otherwise mean "deep", which needs a
+ 		 * PMU sleep sequence the kernel doesn't have yet.
++		 * reboot=panic_warm: a cold reset clears the ramoops region, and
++		 * with it the log of the panic. Other reboots stay cold.
+ 		 */
+-		bootargs = "console=tty0 fbcon=font:TER16x32 panic=10 clk_ignore_unused pd_ignore_unused rdinit=/init omamobile.ufs-probe mem_sleep_default=s2idle";
++		bootargs = "console=tty0 fbcon=font:TER16x32 panic=10 clk_ignore_unused pd_ignore_unused rdinit=/init omamobile.ufs-probe mem_sleep_default=s2idle reboot=panic_warm";
+ 		#address-cells = <2>;
+ 		#size-cells = <1>;
+ 		ranges;
+-- 
+2.43.0
+

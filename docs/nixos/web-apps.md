@@ -18,6 +18,14 @@ drawer's search finds each one by; `rime.webApps.apps` narrows it.
   software level (L3): the hardware level is refused, and video services lower the resolution for that. The licence does
   not allow redistribution, so a published phone release cannot carry it (`nix/redistributable.nix`).
 
+## Icons
+
+Every app shows its service's own icon. Papirus has most of them. The rest are listed in `icons.nix` and fetched when the
+package is built, each held to a checksum: they are the services' trademarks, so the repository holds no copy. They come
+from public collections pinned to one version, except NetBank's and myGov's (their own sites) and Kindle's (its App
+Store picture). If one of those three is moved or changed the build stops with its address, and `icons.nix` needs the
+new one. The shell draws its own tile behind them.
+
 WhatsApp has a package of its own, with its own profile and Chromium's unchanged user agent.
 
 ## What was seen

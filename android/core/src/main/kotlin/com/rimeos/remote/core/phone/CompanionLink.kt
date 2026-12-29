@@ -64,6 +64,9 @@ object CompanionLink {
         "call_state",
         "call_done",
         "call_history_reply",
+        // Turned on for this computer by name; a night is recorded while the
+        // phone is locked (§2.17).
+        "phone_health",
         // Not `photos_reply` or `photos_fetch_reply`, nor the `photos_upload`
         // channel: a photo is more than a battery level, so a phone that was
         // restarted and not yet unlocked shows the computer none (§2.13).

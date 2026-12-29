@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andre Nijman <130520983+AndreNijman@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 15:41:36 +0000
+Subject: [PATCH 3/4] arm64: dts: exynos: google: gs201: add the MFC's SysMMUs
+
+Describe the two SysMMUs v8 in front of the video codec, with the addresses,
+interrupts, TLB settings and reserved address range of Google's gs201 device
+tree, and connect the codec to them. Everything stays disabled, and the driver
+refuses to start the codec on a board that leaves the SysMMUs off.
+
+Compile-tested only.
+
+Signed-off-by: Andre Nijman <130520983+AndreNijman@users.noreply.github.com>
+---
+ arch/arm64/boot/dts/exynos/google/gs201.dtsi | 54 +++++++++++++++++---
+ 1 file changed, 48 insertions(+), 6 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/google/gs201.dtsi b/arch/arm64/boot/dts/exynos/google/gs201.dtsi
+index a017143f3..c4fce29f0 100644
+--- a/arch/arm64/boot/dts/exynos/google/gs201.dtsi
++++ b/arch/arm64/boot/dts/exynos/google/gs201.dtsi
+@@ -743,6 +743,11 @@ map0 {
+ 		};
+ 	};
+ 
++	sysmmu_group_mfc: sysmmu-group-mfc {
++		compatible = "samsung,sysmmu-group";
++		status = "disabled";
++	};
++
+ 	sysmmu_group: sysmmu-group {
+ 		compatible = "samsung,sysmmu-group";
+ 		status = "disabled";
+@@ -2184,12 +2189,45 @@ dsi0_in: endpoint {
+ 		};
+ 
+ 		/*
+-		 * MFC v15.6 video codec. Its two System MMUs (0x1c870000,
+-		 * 0x1c8a0000) are left in bypass and CMU_MFC is not described
+-		 * yet, so the firmware and its buffers need memory below 4 GiB
+-		 * from the board's memory-region, and the block runs on the
+-		 * power domain the bootloader leaves on. Its rate (and voltage)
+-		 * is the ACPM firmware's MFC DVFS domain. CMU_TOP's
++		 * The MFC's two System MMUs, one per bus port. Their S2MPUs are
++		 * not described and stay as the bootloader leaves them.
++		 */
++		sysmmu_mfc0: sysmmu@1c870000 {
++			compatible = "samsung,sysmmu-v8";
++			reg = <0x1c870000 0x10000>;
++			interrupts = <GIC_SPI 507 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 508 IRQ_TYPE_LEVEL_HIGH>;
++			qos = <15>;
++			samsung,async-fault;
++			samsung,secure-irq;
++			samsung,secure-base = <0x1c880000>;
++			samsung,default-tlb = <TLB_CFG(BL8, PREFETCH_NONE)>;
++			port-name = "MFC0";
++			#iommu-cells = <0>;
++			status = "disabled";
++		};
++
++		sysmmu_mfc1: sysmmu@1c8a0000 {
++			compatible = "samsung,sysmmu-v8";
++			reg = <0x1c8a0000 0x10000>;
++			interrupts = <GIC_SPI 510 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 511 IRQ_TYPE_LEVEL_HIGH>;
++			qos = <15>;
++			samsung,async-fault;
++			samsung,secure-irq;
++			samsung,secure-base = <0x1c8b0000>;
++			samsung,default-tlb = <TLB_CFG(BL8, PREFETCH_NONE)>;
++			port-name = "MFC1";
++			#iommu-cells = <0>;
++			status = "disabled";
++		};
++
++		/*
++		 * MFC v15.6 video codec. A board enables it together with its
++		 * System MMUs and their group; the driver refuses to start
++		 * without them. CMU_MFC is not described yet, so the block runs
++		 * on the power domain the bootloader leaves on. Its rate (and
++		 * voltage) is the ACPM firmware's MFC DVFS domain. CMU_TOP's
+ 		 * gout_cmu_mfc_mfc gate feeds the block too and stays on only
+ 		 * because the boards boot with clk_ignore_unused: without that
+ 		 * flag the first register access would hit an unclocked block.
+@@ -2200,6 +2238,10 @@ mfc: video-codec@1c8d0000 {
+ 			interrupts = <GIC_SPI 504 IRQ_TYPE_LEVEL_HIGH>;
+ 			clocks = <&acpm_ipc GS201_CLK_ACPM_DVFS_MFC>;
+ 			clock-names = "mfc";
++			iommus = <&sysmmu_mfc0>, <&sysmmu_mfc1>;
++			samsung,iommu-group = <&sysmmu_group_mfc>;
++			/* Kept free, as in Google's device tree */
++			samsung,iommu-reserved-map = <0x0 0x10100000>;
+ 			status = "disabled";
+ 		};
+ 
+-- 
+2.43.0
+

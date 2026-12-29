@@ -1,0 +1,124 @@
+--- a/packages/omamobile-modem-sit/lib/bringup.py
++++ b/packages/omamobile-modem-sit/lib/bringup.py
+@@ -53,6 +53,7 @@
+ from ims import register, start_stack
+ from isim import bearer_dns, ipv6_pcscf, resolve_on_bearer, resolve_system
+ from radio_settings import SAVED_NR, nr_mode
++import rime_slot
+ from sit import ModemError
+ 
+ 
+@@ -379,6 +380,7 @@
+             raise RuntimeError('SIM not usable: ' + LOCK_ADVICE[lock])
+         return ready
+     service.stage('sim')
++    rime_slot.choose(client, net.get('sim_slot', 'tray').strip().lower())
+     print('Startup: waiting for physical USIM ready', flush=True)
+     timeout = net.getint('sim_timeout', 120)
+     try:
+--- a/packages/omamobile-modem-sit/lib/omamobile-sit-config
++++ b/packages/omamobile-modem-sit/lib/omamobile-sit-config
+@@ -33,7 +33,7 @@
+ CONFIG = os.environ.get('OMAMOBILE_SIT_CONFIG', '/etc/omamobile/modem-sit.conf')
+ APN = re.compile(r'[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*')
+ KEYS = {'apn': ('network', 'apn'), 'attach_apn': ('network', 'attach_apn'), 'roaming': ('data', 'roaming'),
+-        'data': ('data', 'enabled')}
++        'data': ('data', 'enabled'), 'sim_slot': ('network', 'sim_slot')}
+ 
+ 
+ def value_for(key, value):
+@@ -45,6 +45,8 @@
+         return value
+     if key in ('roaming', 'data') and value in ('on', 'off'):
+         return 'yes' if value == 'on' else 'no'
++    if key == 'sim_slot' and value in ('tray', 'esim'):
++        return value
+     raise ValueError('unsupported value')
+ 
+ 
+--- a/packages/omamobile-modem-sit/lib/paths.py
++++ b/packages/omamobile-modem-sit/lib/paths.py
+@@ -42,7 +42,7 @@
+                 'ims_required': 'no', 'ims_pcscf_required': 'yes',
+                 'ims_pcscf_from_isim': 'yes', 'ims_first': 'auto', 'internet_cid': 'auto',
+                 'carrier_manifest': '', 'carrier_manifest_timeout': '60', 'ims_timeout': '120',
+-                'nr': 'off', 'sim_timeout': '120', 'register_timeout': '180'},
++                'nr': 'off', 'sim_timeout': '120', 'register_timeout': '180', 'sim_slot': 'tray'},
+     # Extra modem-managed data profiles, one per line (data_call.parse_profile).
+     'profiles': {},
+     'data': {'enabled': 'yes', 'route': 'yes', 'metric': '700', 'roaming': 'yes'},
+--- a/packages/omamobile-modem-sit/lib/sit.py
++++ b/packages/omamobile-modem-sit/lib/sit.py
+@@ -29,7 +29,7 @@
+            0x061a, 0x061b, 0x0625, 0x0700, 0x0701, 0x0702, 0x0703, 0x0704, 0x070a,
+            0x070b, 0x0710, 0x0711, 0x0800, 0x0801, 0x0748, 0x0749, 0x0750, 0x0902,
+            0x091b, 0x0928, 0x0930, 0x0953, 0x0956, 0x0957, 0x0d07, 0x0d08, 0x0d1d,
+-           0x0d38, 0x0d39, 0x0d3a}
++           0x0d38, 0x0d39, 0x0d3a, 0x024d, 0x0250}   # the last two: rime_slot.py
+ SMS = {0x0d1b}                              # AIMS_SEND_SMS
+ CALLS = {0x0d00, 0x0d02, 0x0d03, 0x0d0a}    # AIMS_DIAL, _ANSWER, _HANGUP, _SEND_DTMF
+ 
+--- a/tools/sit-sim
++++ b/tools/sit-sim
+@@ -74,7 +74,7 @@
+ # Expected request lengths (the stock builders').
+ LENGTHS = {0x0600: 983, 0x0603: 251, 0x0613: 246, 0x0d00: 12 + 679, 0x0d1b: 272,
+            0x0d08: 12 + 679, 0x0102: 21, 0x0d1d: 21, 0x0748: 13, 0x0710: 13, 0x0625: 14,
+-           0x061b: 16, 0x0d39: 14, 0x0d03: 15, 0x0d02: 18, 0x0d0a: 15, 0x0902: 16, 0x0928: 16, 0x0400: 29}
++           0x061b: 16, 0x0d39: 14, 0x0d03: 15, 0x0d02: 18, 0x0d0a: 15, 0x0902: 16, 0x0928: 16, 0x0400: 29, 0x0250: 21}
+ 
+ 
+ def addr(text):
+@@ -84,6 +84,7 @@
+ class Sim:
+     def __init__(self, a):
+         self.a = a
++        self.slot = 1                            # the tray
+         self.radio = 0
+         self.radio_state = 3                     # POWER_OFF until AT+CFUN
+         self.polls = 0
+@@ -171,7 +172,7 @@
+         self.respond(mid, token)
+ 
+     def r_0200(self, mid, token, p):            # GET_SIM_STATUS
+-        if self.a.no_sim:
++        if self.a.no_sim or (self.slot == 0 and self.a.esim != 'on'):
+             return self.respond(mid, token, 0, bytes([0, 0, 0]))
+         app = bytearray(63)
+         app[0], app[1] = 2, 5                    # USIM, READY
+@@ -181,6 +182,26 @@
+         app[59], app[60] = 3, 10                 # PIN and PUK tries left
+         self.respond(mid, token, 0, bytes([1, 0, 1]) + bytes(app))
+ 
++    def r_024d(self, mid, token, p):            # GET_SLOT_STATUS
++        eid = 16 if self.a.esim else 0
++        records = b''
++        for physical, (line, eid_length) in enumerate(((self.a.esim == 'on', eid), (True, 0))):
++            record = bytearray(105)
++            record[0], record[0x23], record[0x34] = 1, eid_length, 1
++            record[0x35] = 10 if line else 0
++            record[0x35 + 11] = 0 if physical == self.slot else 1
++            records += bytes(record)
++        self.respond(mid, token, 0, bytes([2]) + records)
++
++    def r_0250(self, mid, token, p):            # SET_LOGICAL_TO_PHYSICAL_SLOT_MAPPING
++        if p[0] != 1 or p[1] > 1 or any(p[2:]):
++            self.log(violation='unexpected slot mapping')
++            return self.respond(mid, token, 2)
++        self.log(event='slot', physical=p[1])
++        if not self.a.esim_stuck:
++            self.slot = p[1]
++        self.respond(mid, token)
++
+     def r_0400(self, mid, token, p):            # GET_IMSI
+         aid = p[1:1 + p[0]] if p and p[0] <= 16 else b''
+         if aid != TEST_AID:
+@@ -373,6 +394,8 @@
+     p.add_argument('--search-polls', type=int, default=2)
+     p.add_argument('--incoming-sms', action='store_true')
+     p.add_argument('--no-sim', action='store_true')
++    p.add_argument('--esim', choices=('on', 'off'), help='there is an eSIM chip, with a line that is on or off')
++    p.add_argument('--esim-stuck', action='store_true', help='the modem ignores a change of slot')
+     p.add_argument('--reject-setup', type=int, default=0)
+     p.add_argument('--no-ims-registration', action='store_true')
+     p.add_argument('--lte-ca', action='store_true')

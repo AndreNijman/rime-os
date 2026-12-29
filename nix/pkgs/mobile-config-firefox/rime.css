@@ -1,0 +1,380 @@
+/* Rime's look for Firefox on the phone: charcoal and white (or pale grey and white), one row at the bottom, round pills.
+ * Sizes are the app's own, 432 across the 7a's screen. */
+
+:root {
+    --rime-page: light-dark(#eeece7, #151515);
+    --rime-surface: light-dark(#ffffff, #222222);
+    --rime-raised: light-dark(#e9e6df, #343434);
+    --rime-ink: light-dark(#1d1c1a, #ffffff);
+    --rime-second: light-dark(#615d56, #a3a3a3);
+    --rime-outline: light-dark(#c6c1b7, #4a4a4a);
+    --rime-lit-ink: light-dark(#ffffff, #151515);
+}
+
+/* Firefox's own colours, which come from GTK's title bar and accent otherwise */
+:root:not([privatebrowsingmode]) {
+    --toolbox-background-color: var(--rime-page) !important;
+    --toolbox-background-color-inactive: var(--rime-page) !important;
+    --toolbox-text-color: var(--rime-ink) !important;
+    --toolbox-text-color-inactive: var(--rime-ink) !important;
+    --toolbar-background-color: var(--rime-page) !important;
+    --toolbar-text-color: var(--rime-ink) !important;
+    --toolbar-field-background-color: var(--rime-surface) !important;
+    --toolbar-field-background-color-focus: var(--rime-surface) !important;
+    --toolbar-field-text-color: var(--rime-ink) !important;
+    --toolbar-field-text-color-focus: var(--rime-ink) !important;
+    --color-accent-primary: var(--rime-ink) !important;
+    --color-accent-primary-hover: var(--rime-ink) !important;
+    --color-accent-primary-active: var(--rime-ink) !important;
+    --button-text-color-primary: var(--rime-lit-ink) !important;
+    --focus-outline-color: var(--rime-ink) !important;
+    --panel-background: light-dark(#ffffff, #2d2d2d) !important;
+    --panel-background-color: light-dark(#ffffff, #2d2d2d) !important;
+    --panel-text-color: var(--rime-ink) !important;
+    --panel-color: var(--rime-ink) !important;
+    --panel-border-color: transparent !important;
+    --panel-separator-color: light-dark(#e9e6df, #454545) !important;
+    --urlbarview-background-color-hover: var(--rime-raised) !important;
+    --urlbarview-background-color-selected: var(--rime-raised) !important;
+    --urlbarview-text-color-selected: var(--rime-ink) !important;
+}
+
+toolbarseparator.proton-zap::before {
+    border-image: none !important;
+}
+
+@media (max-width: 700px) {
+    @media not (-moz-pref("mcf.toolbar.positionOnTop")) {
+        @media not (-moz-pref("sidebar.verticalTabs")) {
+            /* One row: back, address with reload in it, tabs, menu */
+            #navigator-toolbox {
+                position: relative !important;
+                border: 0 !important;
+            }
+
+            #nav-bar {
+                height: 68px !important;
+                padding: 0 12px !important;
+                border: 0 !important;
+                box-shadow: none !important;
+            }
+
+            #nav-bar-customization-target {
+                gap: 8px;
+                align-items: center !important;
+            }
+
+            /* The strip only holds the count now. A tab's title is in the list it opens. */
+            #TabsToolbar {
+                position: absolute !important;
+                inset: auto 64px 0 auto;
+                height: 68px !important;
+                min-height: 0 !important;
+                align-items: center !important;
+                z-index: 2;
+                background: none !important;
+                -moz-window-dragging: no-drag;
+
+                #tabbrowser-tabs,
+                #new-tab-button,
+                .titlebar-spacer {
+                    display: none !important;
+                }
+            }
+
+            #PanelUI-button {
+                margin-inline-start: 60px !important;
+                align-items: center;
+            }
+
+            #back-button,
+            #forward-button,
+            #PanelUI-menu-button,
+            #alltabs-button {
+                width: 44px !important;
+                height: 44px !important;
+                padding: 0 !important;
+                margin: 0 !important;
+                align-self: center;
+                align-items: center !important;
+                justify-content: center !important;
+                border-radius: 22px !important;
+
+                > .toolbarbutton-icon,
+                > .toolbarbutton-badge-stack {
+                    width: 44px !important;
+                    height: 44px !important;
+                    padding: 12px !important;
+                    margin: 0 !important;
+                    border-radius: 22px !important;
+                    background: none !important;
+                }
+
+                > .toolbarbutton-badge-stack > .toolbarbutton-icon {
+                    width: 20px !important;
+                    height: 20px !important;
+                    padding: 0 !important;
+                }
+            }
+
+            #back-button {
+                box-shadow: inset 0 0 0 1px var(--rime-outline) !important;
+            }
+
+            /* Holding back opens the list of pages, forward ones included */
+            #nav-bar-customization-target > #forward-button#forward-button {
+                display: none !important;
+            }
+
+            #alltabs-button > .toolbarbutton-badge-stack::before {
+                inset: 11px !important;
+                transform: none !important;
+                padding: 0 !important;
+                border: 2px solid var(--rime-ink) !important;
+                border-radius: 7px !important;
+                font-size: 11px !important;
+                line-height: 18px;
+                text-align: center !important;
+                opacity: 1 !important;
+            }
+
+            #urlbar-container {
+                --urlbar-height: 48px !important;
+                height: 48px !important;
+                margin: 0 !important;
+                padding: 0 !important;
+            }
+
+            #urlbar {
+                --urlbar-height: 48px !important;
+                padding: 0 !important;
+            }
+
+            #urlbar > .urlbar-background {
+                border: 0 !important;
+                outline: 0 !important;
+                box-shadow: none !important;
+                border-radius: 24px !important;
+                background-color: var(--rime-surface) !important;
+            }
+
+            /* An empty address is the page's search field, and search is white */
+            #urlbar:not([focused]):has(#urlbar-input:placeholder-shown) {
+                > .urlbar-background {
+                    background-color: #ffffff !important;
+                }
+
+                #urlbar-input::placeholder {
+                    color: #615d56 !important;
+                    opacity: 1 !important;
+                }
+            }
+
+            #urlbar-container:has(#urlbar:not([focused]) #urlbar-input:placeholder-shown) ~ #stop-reload-button,
+            #stop-reload-button:has(~ #urlbar-container #urlbar:not([focused]) #urlbar-input:placeholder-shown) {
+                display: none !important;
+            }
+
+            #urlbar > .urlbar-input-container {
+                padding: 0 12px !important;
+            }
+
+            #urlbar:not([focused]) > .urlbar-input-container {
+                padding-inline-end: 44px !important;
+            }
+
+            #urlbar-input {
+                font-size: 16px !important;
+            }
+
+            /* Bookmarking is in the menu; the address needs the room */
+            #star-button-box,
+            #urlbar:not([focused]) .searchmode-switcher {
+                display: none !important;
+            }
+
+            /* Typing: the address takes the whole row */
+            #navigator-toolbox:has(#urlbar[focused]) {
+                #TabsToolbar,
+                #back-button,
+                #stop-reload-button {
+                    display: none !important;
+                }
+
+                #PanelUI-button {
+                    margin-inline-start: 8px !important;
+                }
+            }
+
+            #unified-extensions-button {
+                order: 3;
+            }
+
+            #stop-reload-button {
+                order: 2;
+                margin-inline-start: -52px !important;
+                z-index: 1;
+
+                > toolbarbutton {
+                    width: 44px;
+                    height: 48px;
+                    padding: 0 !important;
+                    justify-content: center;
+                }
+
+                > toolbarbutton > .toolbarbutton-icon {
+                    width: 18px !important;
+                    height: 18px !important;
+                    padding: 0 !important;
+                    margin: 0 !important;
+                    background: none !important;
+                    fill: var(--rime-second);
+                }
+            }
+        }
+    }
+}
+
+/* Lists: the menu and the tabs. Not inside a width query, which would measure the window and the panel differently. */
+panelview {
+    .subviewbutton {
+        min-height: 44px !important;
+        padding-inline: 14px !important;
+        border-radius: 20px !important;
+        font-size: 16px !important;
+    }
+
+    /* No keyboard to press them on */
+    .subviewbutton[shortcut]::after {
+        display: none !important;
+    }
+
+    .subview-subheader {
+        color: var(--rime-second) !important;
+    }
+}
+
+#allTabsMenu-containerTabsButton,
+#allTabsMenu-containerTabsButton + toolbarseparator,
+#allTabsMenu-currentWindowHeader {
+    display: none !important;
+}
+
+#allTabsMenu-allTabsView .all-tabs-item {
+    border-radius: 24px !important;
+    margin-block: 2px !important;
+
+    &[selected] {
+        background: light-dark(#e9e6df, #454545) !important;
+        box-shadow: none !important;
+    }
+
+    > .all-tabs-close-button {
+        width: 48px;
+        justify-content: center;
+    }
+}
+
+#rime-new-tab {
+    justify-content: center !important;
+    min-height: 60px !important;
+    margin: 10px 8px 8px !important;
+    border-radius: 30px !important;
+    background: var(--rime-ink) !important;
+    color: var(--rime-lit-ink) !important;
+    font-weight: 500;
+
+    > .toolbarbutton-text {
+        flex: 1 !important;
+        padding: 0 !important;
+        text-align: center !important;
+    }
+}
+
+#appMenu-fxa-sign-in-promo {
+    border-radius: 24px !important;
+    background: light-dark(#e9e6df, #454545) !important;
+    color: var(--rime-ink) !important;
+}
+
+#appMenu-fxa-sign-in-promo-link,
+.fxa-menu-sign-in-promo-heading {
+    color: var(--rime-ink) !important;
+}
+
+/* The start page: shortcuts on the page's grey, within a thumb's reach. The bar below is its search field. */
+@-moz-document url("about:home"), url("about:newtab"), url("about:privatebrowsing") {
+    :root,
+    body {
+        --newtab-background-color: light-dark(#eeece7, #151515) !important;
+        --newtab-background-color-secondary: light-dark(#ffffff, #262626) !important;
+        --newtab-background-card: light-dark(#ffffff, #262626) !important;
+        --newtab-text-primary-color: light-dark(#1d1c1a, #ffffff) !important;
+        --newtab-text-secondary-color: light-dark(#615d56, #a3a3a3) !important;
+        --newtab-primary-action-background: light-dark(#1d1c1a, #ffffff) !important;
+        --color-accent-primary: light-dark(#1d1c1a, #ffffff) !important;
+    }
+}
+
+@-moz-document url("about:home"), url("about:newtab") {
+    @media (max-width: 700px) {
+        .search-wrapper,
+        .add-button-tile,
+        .personalizeButtonWrapper {
+            display: none !important;
+        }
+
+        .outer-wrapper {
+            display: flex !important;
+            min-height: 100vh !important;
+            padding: 0 !important;
+            justify-content: center;
+            align-items: flex-end !important;
+        }
+
+        main.newtab-main {
+            width: 100% !important;
+            margin: 0 !important;
+            padding: 0 12px 12px !important;
+        }
+
+        .body-wrapper,
+        .ds-column-grid,
+        .ds-column {
+            width: 100% !important;
+            margin: 0 !important;
+            padding: 0 !important;
+        }
+
+        .top-sites-list {
+            display: grid !important;
+            grid-template-columns: repeat(4, 1fr) !important;
+            gap: 16px 0 !important;
+            width: 100% !important;
+            margin: 0 !important;
+            padding: 0 !important;
+        }
+
+        .top-site-outer,
+        .top-site-outer .top-site-button {
+            width: auto !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            background: none !important;
+        }
+
+        .top-site-outer .tile {
+            width: 64px !important;
+            height: 64px !important;
+            margin: 0 auto !important;
+            border-radius: 20px !important;
+            background: light-dark(#ffffff, #262626) !important;
+            box-shadow: none !important;
+        }
+
+        .top-site-outer .title {
+            font-size: 13px !important;
+            font-weight: 500 !important;
+        }
+    }
+}

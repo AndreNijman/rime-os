@@ -136,6 +136,27 @@
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
 
+    <!-- "Health on your computer" (contract §2.17), off by default and turned
+         on for one computer at a time. The app reads what this phone's own
+         health store (Health Connect) already holds, whichever app or watch
+         put it there, and sends it to the computers the person picked. Asked
+         for on that screen, never at install; the person may allow some and
+         not others, and what is not allowed is left out. Read only: no WRITE_
+         permission, and nothing read is stored in this app. The background one
+         is what lets a night's sleep arrive while this app is not on screen.
+         No READ_HEALTH_DATA_HISTORY, so Android hands over the last 30 days
+         and nothing older. -->
+    <uses-permission android:name="android.permission.health.READ_STEPS" />
+    <uses-permission android:name="android.permission.health.READ_DISTANCE" />
+    <uses-permission android:name="android.permission.health.READ_TOTAL_CALORIES_BURNED" />
+    <uses-permission android:name="android.permission.health.READ_HEART_RATE" />
+    <uses-permission android:name="android.permission.health.READ_SLEEP" />
+    <uses-permission android:name="android.permission.health.READ_EXERCISE" />
+    <uses-permission android:name="android.permission.health.READ_OXYGEN_SATURATION" />
+    <uses-permission android:name="android.permission.health.READ_WEIGHT" />
+    <uses-permission android:name="android.permission.health.READ_BODY_FAT" />
+    <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND" />
+
     <!-- Push-to-talk, and what is NOT here is the point of it.
 
          RECORD_AUDIO is absent, deliberately. Speech reaches this app through
@@ -199,6 +220,10 @@
             <action android:name="org.unifiedpush.android.distributor.REGISTER" />
         </intent>
 
+        <!-- Health Connect, which is an app of its own up to Android 13
+             (contract §2.17). From 14 on it is part of Android. -->
+        <package android:name="com.google.android.apps.healthdata" />
+
         <!-- The apps a person can see in their launcher, for "Notifications on
              your computer" to list and to name (contract §2.7). Narrower than
              QUERY_ALL_PACKAGES, which this app does not declare: an app with
@@ -260,6 +285,29 @@
                 <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
+
+        <!-- What this app does with health readings, in plain words. Health
+             Connect opens it from its own permission screen, and asks nothing
+             of a person for an app that has none. It shows text and takes no
+             input. The second name is the one Android 14 and later look for,
+             and only the system may use it. -->
+        <activity
+            android:name=".phone.HealthWhyActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE" />
+            </intent-filter>
+        </activity>
+        <activity-alias
+            android:name=".phone.HealthWhyFromSettings"
+            android:exported="true"
+            android:permission="android.permission.START_VIEW_PERMISSION_USAGE"
+            android:targetActivity=".phone.HealthWhyActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW_PERMISSION_USAGE" />
+                <category android:name="android.intent.category.HEALTH_PERMISSIONS" />
+            </intent-filter>
+        </activity-alias>
 
         <!-- The connection keeper. `specialUse`, because no named type fits:
              it is not dataSync (nothing is transferred on its behalf), not

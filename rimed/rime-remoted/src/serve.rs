@@ -1170,6 +1170,8 @@ fn answered_here(state: &State, device_id: &str, scope: Scope, connection: u64, 
                 line,
             )
         }
+        // A day of the phone's health record, kept here.
+        Some(c) if crate::health::VERBS.contains(&c) => state.health.control(device_id, line),
         // What the phone is playing, shown here as a media player.
         Some(c) if crate::media::VERBS.contains(&c) => {
             let name = state.devices().ok().and_then(|s| s.find(device_id).ok().map(|d| d.name.clone()));
@@ -1209,6 +1211,7 @@ fn remote_hello(state: &State, device_id: &str, scope: Scope) -> Vec<u8> {
     features.extend(crate::companion::FEATURES);
     features.extend(crate::intro::FEATURES);
     features.extend(crate::input::FEATURES);
+    features.extend(crate::health::FEATURES);
     if crate::nex::available(&state.nexd()) {
         features.push("nex");
     }
@@ -1653,7 +1656,7 @@ pub(crate) mod tests {
                                "phone_notifications", "phone_notification_reply",
                                "phone_media", "phone_media_control", "phone_messages", "phone_calls",
                                "phone_photos", "companion_link", "computer_introductions",
-                               "phone_input"]),
+                               "phone_input", "phone_health"]),
             "{v}"
         );
         assert_eq!(v["scope"], "full", "{v}");
@@ -1690,6 +1693,7 @@ pub(crate) mod tests {
             .chain(crate::messages::VERBS.iter())
             .chain(crate::calls::VERBS.iter())
             .chain(crate::photos::VERBS.iter())
+            .chain(crate::health::VERBS.iter())
             .chain(crate::companion::VERBS.iter())
         {
             let line = format!(r#"{{"cmd":"{cmd}"}}"#);
@@ -1730,6 +1734,7 @@ pub(crate) mod tests {
         assert_eq!(crate::messages::VERBS, ["messages_reply", "messages_changed", "messages_sent"]);
         assert_eq!(crate::calls::VERBS, ["call_state", "call_history_reply", "call_done"]);
         assert_eq!(crate::photos::VERBS, ["photos_reply", "photos_fetch_reply"]);
+        assert_eq!(crate::health::VERBS, ["phone_health"]);
         assert_eq!(crate::companion::VERBS, ["companion_register", "companion_forget"]);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1890,6 +1895,7 @@ pub(crate) mod tests {
             .chain(crate::messages::VERBS.iter())
             .chain(crate::calls::VERBS.iter())
             .chain(crate::photos::VERBS.iter())
+            .chain(crate::health::VERBS.iter())
             .chain(crate::companion::VERBS.iter())
             .chain(crate::intro::VERBS.iter())
             .copied()
@@ -1947,6 +1953,8 @@ pub(crate) mod tests {
             "call_state",
             "call_done",
             "call_history_reply",
+            // Sent to the computers the person chose, one by one (health.rs).
+            "phone_health",
         ];
         let refused = [
             "messages_sent",
@@ -2326,7 +2334,8 @@ pub(crate) mod tests {
                 "peer_offer",
                 "peer_clipboard",
                 "peer_handoff",
-                "peer_earbuds"
+                "peer_earbuds",
+                "peer_health"
             ]
         );
         // And the agent verbs, which answer only as far as a grant goes.
@@ -2382,7 +2391,7 @@ pub(crate) mod tests {
         let mut names: Vec<&str> = every_reserved_verb();
         names.extend(crate::companion::ALLOWED_CHANNELS);
         names.extend([crate::phone::CHANNEL, crate::phone::TAKE, crate::photos::UPLOAD, "attach", "receive", "save_file"]);
-        names.extend([crate::files::FILE_VERB, "peer_file2", "PEER_FILE", "peer_clipboard", "peer_handoff", "peer_earbuds"]);
+        names.extend([crate::files::FILE_VERB, "peer_file2", "PEER_FILE", "peer_clipboard", "peer_handoff", "peer_earbuds", "peer_health"]);
         names.extend([crate::agents::ATTACH_VERB, "peer_agent_attach2", "peer_agents", "peer_agent_peek"]);
         let mut requests: Vec<Vec<u8>> =
             names.iter().map(|n| format!(r#"{{"cmd":"{n}","id":1,"cols":80,"rows":24}}"#).into_bytes()).collect();

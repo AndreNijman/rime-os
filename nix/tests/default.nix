@@ -39,6 +39,8 @@
   unit-docs = import ./unit-docs.nix { inherit pkgs self; };
   rimed-session = import ./rimed-session.nix { inherit pkgs self; };
   earbuds = import ./earbuds.nix { inherit pkgs; system = self.nixosConfigurations.rime-vm.config; };
+  # VM with two emulated Bluetooth controllers: the LE Audio switch, off as shipped.
+  le-audio = import ./le-audio.nix { inherit pkgs; };
   # rimed's cargo test (nix/pkgs/rimed.nix cargoTest; the packages rimed is only compiled). nix-release builds it too.
   rimed-cargo-test = pkgs.rime.rimed.cargoTest;
 }
@@ -50,6 +52,12 @@
 // import ./kernel-sign.nix { inherit pkgs self; }
 # mobile-images, mobile-slot-success, mobile-stage1 (the Pixel 7a's boot and root images)
 // import ./mobile-images.nix { inherit pkgs self; }
+# mobile-first-start (the phone owner's account, and the way in over USB)
+// import ./mobile-first-start.nix { inherit pkgs self; }
+# mobile-update (updating a phone over ssh, and undoing it)
+// import ./mobile-update.nix { inherit pkgs self; }
+# mobile-control, mobile-control-refuses (rime-phone, which drives a phone from the computer)
+// import ./mobile-control.nix { inherit pkgs self; }
 # boot-hook-unit, boot-hook-vm
 // import ./boot.nix { inherit pkgs self; }
 # catalogue, catalogue-data

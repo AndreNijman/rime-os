@@ -12,6 +12,7 @@ import tools.config
 from tools import helpers
 from tools.actions import app_manager
 from tools.helpers import gpu, images, mali_g710
+from tools.services import notification_manager, user_manager
 
 work = Path(tempfile.mkdtemp())
 args = types.SimpleNamespace(work=str(work), config=str(work / "waydroid.cfg"), log=str(work / "log"))
@@ -51,9 +52,9 @@ print("Vulkan is on for panthor")
 
 # The phone's settings replace Waydroid's, and the owner's own replace both.
 cfg = tools.config.load(args)
-cfg["properties"] = {"persist.waydroid.multi_windows": "false"}
+cfg["properties"] = {"persist.waydroid.use_subsurface": "false"}
 tools.config.save(args, cfg)
-(work / "waydroid_base.prop").write_text("ro.opengles.version=196610\npersist.waydroid.multi_windows=false\nkeep=1\n")
+(work / "waydroid_base.prop").write_text("ro.opengles.version=196610\npersist.waydroid.use_subsurface=false\nkeep=1\n")
 session = dict.fromkeys(("user_name", "user_id", "group_id", "waydroid_data", "background_start"), "x")
 phone = sys.argv[1]
 with mock.patch.object(images.add_phone_props, "__defaults__", (phone,)):
@@ -61,8 +62,28 @@ with mock.patch.object(images.add_phone_props, "__defaults__", (phone,)):
 props = (work / "waydroid.prop").read_text().splitlines()
 assert props.count("ro.opengles.version=196609") == 1 and "ro.opengles.version=196610" not in props, props
 assert "ro.sf.lcd_density=400" in props and "keep=1" in props
-assert [p for p in props if "multi_windows" in p] == ["persist.waydroid.multi_windows=false"]
+assert [p for p in props if "use_subsurface" in p] == ["persist.waydroid.use_subsurface=false"]
+assert "persist.waydroid.multi_windows=false" in props, "Android would float its apps in small windows"
+assert "persist.waydroid.suspend=false" in props, "Android would pause itself under a trip being recorded"
+assert "ro.hardware.hwcomposer=rime" in props
 print("the phone's Android settings apply")
+
+# The phone's files lie over the image's /vendor and under the owner's, and a phone without any starts all the same.
+for vendor, layers in ((sys.argv[2], 3), (str(work / "none"), 2)):
+    with mock.patch.object(helpers.mount, "mount"), mock.patch.object(helpers.mount, "bind"), \
+         mock.patch.object(helpers.mount, "bind_file"), mock.patch.object(helpers.mount, "ismount", return_value=False), \
+         mock.patch.object(images, "make_prop"), mock.patch.object(helpers.mount, "mount_overlay") as overlay:
+        images.mount_rootfs(args, "images", session, vendor)
+    lower = overlay.call_args.args[1]
+    assert len(lower) == layers and lower[0].endswith("/overlay/vendor") and lower[-1].endswith("/rootfs/vendor"), lower
+    assert layers == 2 or lower[1] == vendor, lower
+print("the phone's files are laid over Android's")
+
+
+# Every start of the container brings the service that pauses it.
+with mock.patch.object(helpers.run, "user") as run, mock.patch.object(helpers.lxc, "status", return_value="RUNNING"):
+    helpers.lxc.start(args)
+assert run.call_args.args[1] == ["systemctl", "restart", "--no-block", "rime-android-rest.service"], run.call_args
 
 
 class Android:
@@ -121,4 +142,87 @@ said, *_ = install(Android(None, new=False), running=True)
 assert said == ["Android refused the file, so nothing was installed."], said
 said, *_ = install(Android(0, new=False), running=True)
 assert said[0].startswith("No new app appeared."), said
+# A tap on an app while Android is off: its own window is the first to open, not Waydroid's.
+starts = []
+with mock.patch.object(tools.helpers.ipc, "DBusSessionService", side_effect=dbus.DBusException()), \
+        mock.patch.object(tools.actions.session_manager, "start", lambda args, ready, background: starts.append(background)):
+    app_manager.launch(types.SimpleNamespace(PACKAGE="org.example.app"))
+    app_manager.showFullUI(types.SimpleNamespace())
+assert starts == [True, False], starts
 print("an APK installs whether Android is off, asleep or awake, and a refusal is reported")
+
+# An app opened from Rime shows none of Android's own bars.
+android = mock.Mock()
+with mock.patch.object(helpers.ipc, "DBusContainerService"), mock.patch.object(helpers.ipc, "DBusSessionService"), \
+     mock.patch.object(app_manager.IPlatform, "get_service", return_value=android):
+    app_manager.launch(types.SimpleNamespace(PACKAGE="org.example.new"))
+android.launchApp.assert_called_once_with("org.example.new")
+android.settingsPutString.assert_called_once_with(2, "policy_control", "immersive.full=*")
+print("an app opens without Android's bars")
+
+# What Rime's app list gets: the apps, and not the ones that Rime has its own of. The folder may not be there yet.
+home = work / "home"
+launchers = home / "applications"
+LAUNCHER = ["android.intent.category.LAUNCHER"]
+android.getAppsInfo.return_value = [
+    {"packageName": "com.android.vending", "name": "Play Store", "categories": LAUNCHER},
+    {"packageName": "com.android.settings", "name": "Settings", "categories": LAUNCHER},
+    {"packageName": "com.android.calculator2", "name": "Calculator", "categories": LAUNCHER},
+    {"packageName": "com.google.android.dialer", "name": "Phone", "categories": LAUNCHER},
+    {"packageName": "com.google.android.contacts", "name": "Contacts", "categories": LAUNCHER},
+    {"packageName": "com.google.android.apps.messaging", "name": "Messages", "categories": LAUNCHER},
+    {"packageName": "org.example.service", "name": "Service", "categories": []}]
+
+
+def ready(_, unlocked, changed):
+    user_manager.stopping = True
+    unlocked(0)
+
+
+def listed():
+    with mock.patch.object(user_manager.IUserMonitor, "add_service", ready), \
+         mock.patch.object(user_manager.IPlatform, "get_service", return_value=android):
+        thread = types.SimpleNamespace(**vars(args))
+        user_manager.start(thread, {"xdg_data_home": str(home), "waydroid_user_state": str(work), "waydroid_data": str(data)})
+        thread.user_manager.join()
+    texts = [path.read_text() for path in launchers.glob("waydroid.*.desktop")]
+    assert len(texts) == 6, texts
+    return sorted(text.split("Name=", 1)[1].split("\n", 1)[0] for text in texts if "NoDisplay=true" not in text)
+
+
+assert listed() == ["Android Settings", "Play Store"], listed()
+# Android Settings as Waydroid itself left it, hidden.
+hidden = launchers / "waydroid.com.android.settings.desktop"
+hidden.write_text(hidden.read_text().replace("[Desktop Entry]\n", "[Desktop Entry]\nNoDisplay=true\n"))
+# And Messages as an earlier Rime left it, shown.
+shown = launchers / "waydroid.com.google.android.apps.messaging.desktop"
+shown.write_text(shown.read_text().replace("NoDisplay=true\n", ""))
+assert listed() == ["Android Settings", "Play Store"], listed()
+print("Rime's app list gets Android's apps, without a second calculator or phone")
+
+# A tap on a notification of Android's wakes it before it is told. Other apps' notifications are none of its business.
+desktop, listener, order, given = mock.Mock(), mock.Mock(), [], {}
+desktop.Notify.side_effect = [7]
+desktop.connect_to_signal.side_effect = lambda name, call: given.setdefault(name, call)
+listener.onActionInvoked.side_effect = lambda *what: order.append(what)
+container = mock.Mock()
+container.Unfreeze.side_effect = lambda: order.append("awake")
+
+
+def serve(_, register, notify, close):
+    notification_manager.stopping = True
+    register(listener)
+    assert notify(0, "Chat", "org.example.chat", "Someone", "Hello", [], None, "", False, -1, False, False, 1) == 7
+
+
+with mock.patch.object(dbus, "SessionBus"), mock.patch.object(dbus, "Interface", return_value=desktop), \
+     mock.patch.object(notification_manager.INotifications, "add_service", serve), \
+     mock.patch.object(helpers.ipc, "DBusContainerService", return_value=container):
+    thread = types.SimpleNamespace()
+    notification_manager.start(thread, {})
+    thread.notification_manager.join()
+    given["ActionInvoked"](8, "default")
+    assert not order, order
+    given["ActionInvoked"](7, "default")
+assert order == ["awake", (7, "default", "")], order
+print("a tap on an Android notification wakes a paused Android first")

@@ -425,6 +425,18 @@ pub enum ComputersCmd {
         #[arg(value_enum)]
         setting: OnOff,
     },
+    /// Whether a paired computer gets what a watch joined to this one measures.
+    ///
+    /// Off until you turn it on here, for one computer at a time. It gets the
+    /// last 30 days and then what is new, and keeps it until you delete it
+    /// there. Only you, at this machine, can change it; an agent cannot.
+    Health {
+        /// Computer id, or its name when that names exactly one.
+        #[arg(allow_hyphen_values = true)]
+        computer: String,
+        #[arg(value_enum)]
+        setting: OnOff,
+    },
     /// Whether links a paired computer offers (`open`) are shown here as cards.
     ///
     /// On by default for a computer you paired with a code, and for one your
@@ -837,6 +849,10 @@ enum Request {
         computer: String,
         on: bool,
     },
+    ComputerHealth {
+        computer: String,
+        on: bool,
+    },
     ComputerGrant {
         computer: String,
         agents: &'static str,
@@ -1076,6 +1092,8 @@ enum Reply {
         handoff: bool,
         #[serde(default)]
         earbuds: bool,
+        #[serde(default)]
+        health: bool,
     },
     Earbuds {
         address: String,
@@ -1231,6 +1249,9 @@ pub fn remote(cmd: RemoteCmd) -> i32 {
             }
             ComputersCmd::Earbuds { computer, setting } => {
                 computers_share(Request::ComputerEarbuds { computer, on: setting == OnOff::On })
+            }
+            ComputersCmd::Health { computer, setting } => {
+                computers_share(Request::ComputerHealth { computer, on: setting == OnOff::On })
             }
             ComputersCmd::Open { computer, url, title, json } => computers_open(&computer, &url, title, json),
             ComputersCmd::Send { computer, files, via } => computers_send(&computer, &files, via),
@@ -2348,7 +2369,7 @@ fn computers_table(computers: &[rime_remote_core::peer::Listed]) -> String {
             out.push_str(&format!(
                 "{:<18} {}\n",
                 "",
-                sharing_words(l.clipboard_send, l.clipboard_receive, l.files, l.handoff, l.earbuds)
+                sharing_words(l.clipboard_send, l.clipboard_receive, l.files, l.handoff, l.earbuds, l.health.unwrap_or(false))
             ));
             out.push_str(&format!("{:<18} {}\n", "", agents_words(&l.agents, &l.can_agents, l.can_agents_ms)));
         }
@@ -2555,8 +2576,8 @@ fn earbuds(action: EarbudsAction, json: bool) -> Result<i32> {
 
 fn computers_share(req: Request) -> Result<i32> {
     match call(&req)? {
-        Reply::ComputerShared { id, name, clipboard_send, clipboard_receive, files, handoff, earbuds } => {
-            eprintln!("rime: {name} ({id}): {}.", sharing_words(clipboard_send, clipboard_receive, files, handoff, earbuds));
+        Reply::ComputerShared { id, name, clipboard_send, clipboard_receive, files, handoff, earbuds, health } => {
+            eprintln!("rime: {name} ({id}): {}.", sharing_words(clipboard_send, clipboard_receive, files, handoff, earbuds, health));
             if matches!(req, Request::ComputerClipboard { send: true, .. } | Request::ComputerClipboard { receive: true, .. }) {
                 eprintln!(
                     "rime: a copy goes between two computers only when both have it on: run the same on {name} \
@@ -2612,7 +2633,7 @@ fn computers_send(computer: &str, files: &[PathBuf], via: Via) -> Result<i32> {
 
 /// "clipboard sent and taken, files taken, links shown, earbuds shared": what is shared
 /// with a computer.
-fn sharing_words(send: bool, receive: bool, files: bool, handoff: bool, earbuds: bool) -> String {
+fn sharing_words(send: bool, receive: bool, files: bool, handoff: bool, earbuds: bool, health: bool) -> String {
     let clipboard = match (send, receive) {
         (true, true) => "clipboard sent and taken",
         (true, false) => "clipboard sent, not taken",
@@ -2620,10 +2641,11 @@ fn sharing_words(send: bool, receive: bool, files: bool, handoff: bool, earbuds:
         (false, false) => "clipboard not shared",
     };
     format!(
-        "{clipboard}, {}, {}, {}",
+        "{clipboard}, {}, {}, {}{}",
         if files { "files taken" } else { "files refused" },
         if handoff { "links shown" } else { "links refused" },
-        if earbuds { "earbuds shared" } else { "earbuds not shared" }
+        if earbuds { "earbuds shared" } else { "earbuds not shared" },
+        if health { ", it gets this computer's watch readings" } else { "" }
     )
 }
 
@@ -3908,7 +3930,12 @@ mod tests {
         )
         .expect("shared");
         assert!(matches!(r, Reply::ComputerShared { handoff: false, files: true, .. }));
-        assert_eq!(sharing_words(false, false, true, false, true), "clipboard not shared, files taken, links refused, earbuds shared");
+        assert_eq!(sharing_words(false, false, true, false, true, false), "clipboard not shared, files taken, links refused, earbuds shared");
+        assert!(sharing_words(false, false, true, false, true, true).ends_with("earbuds shared, it gets this computer's watch readings"));
+        assert_eq!(
+            wire(&Request::ComputerHealth { computer: "d".into(), on: true }),
+            r#"{"cmd":"computer_health","computer":"d","on":true}"#
+        );
     }
 
     #[test]
@@ -4301,6 +4328,7 @@ mod tests {
                 | ComputersCmd::Files { computer, .. }
                 | ComputersCmd::Handoff { computer, .. }
                 | ComputersCmd::Earbuds { computer, .. }
+                | ComputersCmd::Health { computer, .. }
                 | ComputersCmd::Open { computer, .. }
                 | ComputersCmd::Send { computer, .. }
                 | ComputersCmd::Grant { computer, .. }
@@ -4418,6 +4446,7 @@ mod tests {
             &["computers", "handoff", ID, "off"],
             &["computers", "handoff", "--", ID, "on"],
             &["computers", "earbuds", ID, "off"],
+            &["computers", "health", "--", ID, "on"],
             &["computers", "open", ID, "https://example.com"],
             &["computers", "open", ID, "-", "--json"],
             &["computers", "open", "--json", ID, "https://example.com", "--title", "Docs"],
