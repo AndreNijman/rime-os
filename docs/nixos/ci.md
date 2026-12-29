@@ -89,6 +89,14 @@ its four systems for every other check: looking up any check cost 17 s and 1.7 G
 Why not batch the light evaluations too: measured on a hosted runner, one check took 25 CPU seconds, four in one process
 61 and eight 90, but at 4.5 and 7.8 GB, so fewer of them fit beside each other and four runs of one were as fast.
 
+## The phone's checks in groups (12-29)
+
+`nix-mobile.yml` ran each of the 17 ARM checks on a runner of its own, and eight of them compiled the same phone packages
+(Mesa, Rime's Roblox, the portal, Pure Maps): 252 runner-minutes, the longest leg 52 min (run 52561619633). In two groups the
+same 17 checks took 58, the longest 30 min, with every cache empty (run 52612274394): in the first group nine checks after
+`mobile-boot` needed under two minutes each. The phone's slowest packages are kept in a cache of their own from then on, and
+a check that passed with the same inputs is reused, as in nix.yml.
+
 ## Timeouts (11-02, from these figures)
 
 Each limit is at least twice the slowest measurement, so a slow day passes and a hang is still stopped long before

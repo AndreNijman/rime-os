@@ -1,21 +1,22 @@
 # What each checks.aarch64-linux check costs in nix-mobile.yml: <check><TAB><cold s><TAB><warm s><TAB><family>, as in
 # check-cost.tsv, on hosted ubuntu-24.04-arm. Family phone: what the phone's system compiles (Mesa, Rime's Roblox, the
 # portal, Pure Maps, rimed): 980 to 1670 s in each of eight legs of run 52561619633 (2026-12-29), after which seven of
-# their checks took 2 to 94 s. cold: the medians of the runs since 2026-12-15; warm: that one run.
-mobile-boot	1400	1450	phone
-mobile-apps	1591	94	phone
-mobile-bt-address	1523	10	phone
-mobile-charging	1512	10	phone
-mobile-settled	1508	10	phone
-mobile-android	1278	10	phone
-mobile-earbuds	1226	10	phone
-mobile-closure	888	10	phone
-mobile-graphics	420	5	phone
-mobile-roblox	406	10	phone
-rimed-cargo-test	1131	1000	none
-mobile-power-sleep	473	460	none
-mobile-web-apps	49	40	none
-mobile-whatsapp	39	30	none
-mobile-start-guards	22	15	none
-mobile-power-tool	20	10	none
-mobile-power-rescue	19	10	none
+# their checks took 2 to 94 s. cold: the medians of the runs since 2026-12-15; warm: in its group, run 52612274394 (2026-12-29).
+# Refresh: cihelp.py cost-table THIS-FILE DIR, DIR with the result-* artifacts' .metrics.json files.
+mobile-boot	1601	1450	phone
+mobile-apps	1591	84	phone
+mobile-bt-address	1523	2	phone
+mobile-charging	1512	1	phone
+mobile-settled	1508	1	phone
+mobile-android	1278	2	phone
+mobile-earbuds	1226	1	phone
+rimed-cargo-test	1156	1000	none
+mobile-closure	888	3	phone
+mobile-power-sleep	473	449	none
+mobile-graphics	420	1	phone
+mobile-roblox	406	57	phone
+mobile-web-apps	49	16	none
+mobile-whatsapp	39	12	none
+mobile-start-guards	22	3	none
+mobile-power-tool	20	1	none
+mobile-power-rescue	19	0	none
