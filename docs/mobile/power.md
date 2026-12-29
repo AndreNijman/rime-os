@@ -22,6 +22,10 @@ of tries, so nothing can start one by accident.
 Always on: `s2idle` as the only automatic sleep, no hibernation, the Power key left to the shell, Wi-Fi power saving,
 and fewer periodic wake-ups for write-back, statistics, log rotation and the storage notice.
 
+Wi-Fi power saving is off on Rime's PCs because of the laptop's MT7925, and on for the phone. Measured on the 7a, joined
+to a network and idle with the screen off: being joined costs about 29 mA in place of about 100, or 0.25 to 0.3 W less.
+A ping to the router takes 22 ms on average in place of 4, with none lost. Not measured after a sleep yet.
+
 Off until the 7a has proven them:
 
 - `rime.phone.sleep.enable`: sleep by itself while the screen is off. The shell tells logind that the session is idle

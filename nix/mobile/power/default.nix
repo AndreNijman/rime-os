@@ -71,7 +71,9 @@ in
       # logind powers off on a press by default. The shell owns the key (rime-shell, dots-extra/mobile/labwc/rc.xml).
       services.logind.settings.Login.HandlePowerKey = "ignore";
 
+      # Rime's own file turns power saving off for the laptop's MT7925 and is read after this setting, so it stays out.
       networking.networkmanager.wifi.powersave = true;
+      environment.etc."NetworkManager/conf.d/20-rime-wifi-powersave.conf".enable = false;
 
       # One write-back wake-up every 15 s in place of every 5 s, and fewer for the memory statistics.
       boot.kernel.sysctl = {

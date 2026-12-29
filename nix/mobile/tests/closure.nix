@@ -4,6 +4,8 @@
 
 let
   top = self.nixosConfigurations.rime-mobile.config.system.build.toplevel;
+  # The PCs' file, which turns Wi-Fi power saving off.
+  pcWifi = ../../../files/system/NetworkManager/20-rime-wifi-powersave.conf;
 in
 pkgs.runCommand "rime-mobile-closure" { closure = pkgs.closureInfo { rootPaths = [ top ]; }; } ''
   scan() { # $1 = a store path list
@@ -21,6 +23,21 @@ pkgs.runCommand "rime-mobile-closure" { closure = pkgs.closureInfo { rootPaths =
   if ! head -n 1 ${top}/init | grep -a '^#!' > /dev/null || ! grep -aF 'running activation script' ${top}/init > /dev/null; then
     echo "FAIL: ${top}/init is not the stage 2 script"; exit 1
   fi
+
+  # Wi-Fi power saving, as NetworkManager itself reads the phone's files: on (3). With the PCs' file added it is off (2).
+  nm=${top}/etc/NetworkManager
+  wifi() { # $1 = a conf.d folder
+    ${pkgs.networkmanager}/bin/NetworkManager --print-config --config $nm/NetworkManager.conf --config-dir "$1" \
+      --system-config-dir "$PWD/none" --intern-config "$PWD/none.conf" > nm.conf
+    sed -n 's/^wifi\.powersave *= *//p' nm.conf
+  }
+  mkdir pc none
+  got=$(wifi $nm/conf.d)
+  [ "$got" = 3 ] || { cat nm.conf; echo "FAIL: Wi-Fi power saving on the phone is '$got', not 3"; exit 1; }
+  cp -L $nm/conf.d/*.conf ${pcWifi} pc/
+  got=$(wifi $PWD/pc)
+  [ "$got" = 2 ] || { cat nm.conf; echo "FAIL: with the PCs' file, power saving is '$got', not 2"; exit 1; }
+  echo "Wi-Fi power saving: on"
 
   h=00000000000000000000000000000000
   for bad in nvidia-x11-1 steam-1 grub-2.14 rime-boot-0 rime-anticheat-1 linux-rime-7.2.9; do
