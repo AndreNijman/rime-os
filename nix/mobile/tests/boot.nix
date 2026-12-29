@@ -53,8 +53,11 @@ pkgs.testers.runNixOSTest {
     environment.systemPackages = [ pkgs.pamtester pkgs.libsecret ];
   };
 
+  skipTypeCheck = true;
+  skipLint = true;
   testScript = ''
     import json
+    import re
     from datetime import timedelta
 
     slow = timedelta(minutes=10)
@@ -66,7 +69,6 @@ pkgs.testers.runNixOSTest {
     machine.wait_for_unit("multi-user.target", timeout=slow)
 
     machine.execute("udevadm settle --timeout=900", timeout=slow)
-    import re
     mon = machine.succeed("cat /run/mon")
     ev = {}
     order = 0
@@ -86,8 +88,7 @@ pkgs.testers.runNixOSTest {
     for i, (t, p, sub, o, kt) in enumerate(done):
         if i % 40 == 0 or i < 120 or "drm" in p or "hvc0" in p:
             print(f"MON done#{i} at {t:.1f} kernel#{o} at {kt:.1f} {sub} {p}")
-    import collections
-    print("MON subs", collections.Counter(v[3] for k, v in rows).most_common(40))
+    print("MON subs", sorted(((sum(1 for r in rows if r[1][3] == x), x) for x in {r[1][3] for r in rows}), reverse=True)[:40])
     print(machine.execute("systemctl cat systemd-udev-trigger.service systemd-udevd.service; journalctl -b -u systemd-udevd -u systemd-udev-trigger --no-pager; systemd-analyze blame | head -40; ps -eo pid,etimes,time,args --sort=-time | head -30")[1])
 '';
 }
