@@ -56,10 +56,13 @@ let
         printf '%s\t%s\n' "$out/tests/$(basename "$exe")" "$dir" >> $out/tests.tsv
       done < tests.tsv
       # The programs the integration tests start by CARGO_BIN_EXE_<name>: every executable at the top of the profile
-      # directory. The VM links the directory they were compiled with to here.
-      rel=$(cd "$(dirname "$(head -n 1 tests.tsv | cut -f1)")/.." && pwd)
+      # directory. The VM links the directory they were compiled with to here. Named, not found beside a test binary:
+      # cargo keeps those in a directory for each package since its build directory's new layout.
+      rel=$CARGO_TARGET_DIR/${pkgs.stdenv.hostPlatform.rust.rustcTargetSpec}/release
       mkdir -p $out/profile
       for f in "$rel"/*; do if [ -f "$f" ] && [ -x "$f" ]; then cp "$f" $out/profile/; fi; done
+      [ -x $out/profile/rime-agentd ] && [ -x $out/profile/rime-remoted ] \
+        || { echo "the daemons the tests start are not in $rel"; ls -la "$rel"; exit 1; }
       echo "$rel" > $out/profile-dir
       # The source tree without any target directory, for fixtures read at run time through CARGO_MANIFEST_DIR.
       mkdir -p $out/source
