@@ -94,7 +94,8 @@ let
   # the manager logged it 1.2 to 5.4 ms BEFORE the broker's Ready). GDM is not in this path.
   # gdbus wait watches the name (no race with its appearance); if it never comes, GNOME is started anyway and fails as
   # it would have, rather than the login hanging, and the fallback is logged to the journal (tag rime-session-gnome).
-  # TryExec stays GNOME's own. checks.gnome-first-login reproduces the race and holds all of this.
+  # TryExec stays GNOME's own. checks.gnome-first-login delays the manager and holds all of
+  # this. gnome-session 51.0 no longer lost that race when it was tried, but its worker still aborts on the same call.
   gnomeSession =
     pkgs:
     let
