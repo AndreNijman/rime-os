@@ -48,7 +48,7 @@ let
   cargoDeps = rustPlatform.fetchCargoVendor {
     inherit src;
     name = "cosmic-applet-rime-vendor";
-    hash = "sha256-3FeOW6+uyg8AVhvSAYveowrPe70E3tTJEA9rNiIsbQc=";
+    hash = "sha256-601aOthcE6g+14vJEdjCUOk2fBHrN0uJZFZu0csWH7A=";
   };
 
   panelDefaults =
