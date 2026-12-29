@@ -433,7 +433,7 @@ becomes(1, 1)
 time.sleep(0.2)
 assert not asked, "squeezed at once: going back soon after would be slower"
 time.sleep(0.8)
-assert own == [200 * M, 600 * M] and len(asked) == 10 and not stopped, (own, asked, stopped)
+assert own == [200 * M, 600 * M] and len(asked) == 75 and not stopped, (own, asked, stopped)
 time.sleep(1)
 assert not stopped, "an app was open, and Android went away under it"
 shell(APP)

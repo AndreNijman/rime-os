@@ -13,8 +13,8 @@ import time
 import rime_mend
 
 SQUEEZE_AFTER = 60      # seconds paused: going back to an app soon after leaving it is common, and costs nothing until then
-SQUEEZE = 0.75          # how much of Android's own memory goes then
-STEP = 64 << 20         # bytes at a time, a small part of a second: a tap has to get through in between
+SQUEEZE = 0.75          # how much of Android's own memory goes then. On the 7a more only comes back at the next tap
+STEP = 8 << 20          # bytes at a time, about 50 ms on the 7a: a tap has to get through in between
 SHORT, SCARCE = 1000, 750       # MB still to be had: squeeze all of it, stop Android. Well before an open app has to go
 LET_GO_AFTER = 3600     # seconds paused with no app open
 PRESSURE = "some 200000 2000000"        # programs waited for memory for 0.2 s within 2 s
