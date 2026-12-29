@@ -15,15 +15,14 @@ CachyOS `cachyos-7.3.10-1` + BORE + sched_ext, x86-64-v3, HZ 1000, BTF on, built
 | `scx.nix` | `pkgs.rime.rime-scx`: 15 sched-ext schedulers, from nixpkgs scx 1.1.5 |
 | `gate.nix` | the bootc kernel-tier gate as a check (`checks.kernel-gate`) |
 
-Checks (`nix/tests/kernel.nix`): `kernel-config-fresh`, `kernel-gate`, `kernel-vm`, `kernel-boot-budget`.
+Checks (`nix/tests/kernel.nix`): `kernel-config-fresh`, `kernel-nvidia-pairing`, `kernel-gate`, `kernel-vm`, `kernel-boot-budget`.
 
 - `kernel-gate` also runs bootc's `files/system/src/scx/check-sched-ext-ops.sh`: every member of this kernel's
-  `struct sched_ext_ops` must exist in the scx pin's bundled BPF header (7.2.9 and 7.2.11: 45 kernel members, 53 in the
-  header, 8 header-only). `rime-scx` asserts the scx source is the tarball bootc pinned (SCX_SHA256 efce300f…)
-  and that scx_lavd carries the stall fix (upstream 6d31ddd89).
+  `struct sched_ext_ops` must exist in the scx pin's bundled BPF header (7.3.10: 53 members in
+  both). `rime-scx` asserts that scx_lavd carries the stall fix (upstream 6d31ddd89).
 - `kernel-boot-budget` ports bootc's initramfs budget (`files/scripts/check-initramfs-budget.sh`): on a
   laptop-shaped system with `rime.kernel`, boot image + initrd stay under 130 MiB per generation (measured
-  16 + 28 MiB on 7.2.11) and the initrd holds no firmware-bearing KMS driver (nvidia*, nouveau, amdgpu, i915, xe, radeon)
+  17 + 27 MiB on 7.3.10) and the initrd holds no firmware-bearing KMS driver (nvidia*, nouveau, amdgpu, i915, xe, radeon)
   and no GPU firmware. The shipped host configuration replaces that stand-in once it exists.
 - `kernel-vm` also proves `modprobe nouveau` is refused (bootc's `install nouveau /bin/false`), and that
   nvidia and msi-ec, which cannot initialise without their hardware, still pass signature verification: a
