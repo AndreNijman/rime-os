@@ -5564,9 +5564,13 @@ vendor_fetch_chatgpt() {
     # "does not verify" alone does not say whether the signature is wrong, the
     # key is unreadable or rpm itself failed.
     cp -f -- "$key" "$dir/keys/chatgpt.key"
-    local sigstatus
+    # rpm 6.1 takes a lock in the database directory even to read this keyring,
+    # and NixOS has no rpm database: there the lock goes in the scratch
+    # directory. Where a database exists it stays as it was (SELinux, above).
+    local sigstatus db=()
+    [ -d "$(rpm --eval '%{_dbpath}' 2>/dev/null)" ] || { mkdir -p "$dir/db"; db=(--dbpath "$dir/db"); }
     if ! sigstatus="$(rpmkeys --define '_keyring fs' --define "_keyringpath $dir/keys/" \
-                          --checksig -- "$dir/chatgpt.rpm" 2>&1)" \
+                          ${db[@]+"${db[@]}"} --checksig -- "$dir/chatgpt.rpm" 2>&1)" \
        || [[ "$sigstatus" != *"digests signatures OK"* ]]; then
         die "refusing chatgpt: the package does not verify against the pinned key (rpmkeys says: ${sigstatus:-nothing})"
     fi
