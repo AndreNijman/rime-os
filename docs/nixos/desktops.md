@@ -980,6 +980,7 @@ with the variant's features, logged in through rime-greet with a typed password.
   (`share/cosmic/com.system76.CosmicBackground/v1/all`) says `filter_by_theme: #true`, which cosmic-bg does not parse,
   so in cosmic-bg 1.11.0 its system default does not apply (measured: the same entry in the user's config with `true` shows Rime's
   wallpaper, with `#true` the nebula). Rime now ships that entry whole, naming Rime's wallpaper, ahead of cosmic-bg's.
+  cosmic-bg 1.12 has one entry for each mode (`com.system76.CosmicBackground.{Dark,Light}`), and Rime ships both.
 - **Plasma's wallpaper is not changed** (Plasma's own default image). Its default comes from the look-and-feel
   package (Breeze), so changing it means a Rime look-and-feel or a `plasma-org.kde.plasma.desktop-appletsrc` seeded
   per user; not done here. Since §12.17 it is Rime's, through Rime's global theme.

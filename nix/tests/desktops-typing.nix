@@ -131,8 +131,10 @@ let
     cosmic-wallpaper = { pkgs, lib, ... }: {
       environment.systemPackages = [
         (lib.setPrio (-20) (pkgs.runCommand "cosmic-bg-default" { } ''
-          mkdir -p $out/share/cosmic/com.system76.CosmicBackground/v1
-          cp ${pkgs.cosmic-bg}/share/cosmic/com.system76.CosmicBackground/v1/all $out/share/cosmic/com.system76.CosmicBackground/v1/
+          for m in Dark Light; do
+            mkdir -p $out/share/cosmic/com.system76.CosmicBackground.$m/v1
+            cp ${pkgs.cosmic-bg}/share/cosmic/com.system76.CosmicBackground.$m/v1/all $out/share/cosmic/com.system76.CosmicBackground.$m/v1/
+          done
         ''))
       ];
     };
@@ -466,11 +468,11 @@ let
       + lib.optionalString (id == "cosmic") ''
 
         with subtest("Rime's wallpaper is what COSMIC shows by default (cosmic-bg's system default)"):
-            sysdefault = "/run/current-system/sw/share/cosmic/com.system76.CosmicBackground/v1/all"
+            sysdefault = "/run/current-system/sw/share/cosmic/com.system76.CosmicBackground.Dark/v1/all"
             print(machine.succeed(f"cat {sysdefault}"))
             machine.succeed(f"test -s {WALLPAPER}")
             # Nothing of the user's names a wallpaper: what shows is the system default.
-            machine.fail("grep -rs 'source:' /home/rime/.config/cosmic/com.system76.CosmicBackground/")
+            machine.fail("grep -rs 'source:' /home/rime/.config/cosmic/ --include=all | grep CosmicBackground")
             shows_wallpaper("cosmic-wallpaper")
       ''
       + lib.optionalString (id == "kde") ''
