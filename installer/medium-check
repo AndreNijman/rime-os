@@ -1,4 +1,5 @@
 #!/rime-check/busybox sh
+# shellcheck shell=dash
 # The live system's first program (rdinit=/rime-check/init on the ISO's menu entries).
 #
 # A worn USB stick, or firmware that carries on after a read it gave up on, hands the kernel a damaged initrd. The
