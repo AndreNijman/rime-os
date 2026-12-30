@@ -1757,7 +1757,6 @@ RUN set -eux; \
 # anything but English; kept, and named in the devstack below) and nodejs-docs:
 # 98 MiB of HTML that nothing on the machine reads. Excluded.
 RUN set -eux; \
-    dnf5 -y copr enable zeno/scrcpy; \
     dnf5 -y install --exclude='nodejs*-docs' \
         firefox \
         Thunar thunar-volman thunar-archive-plugin \
@@ -1773,11 +1772,10 @@ RUN set -eux; \
         gparted parted gdisk udisks2 smartmontools \
         fwupd \
         bluez bluez-tools bluez-obexd blueman pipewire-codec-aptx \
-        scrcpy android-tools; \
-    rpm -q scrcpy android-tools; \
+        android-tools; \
+    rpm -q android-tools; \
     rpm -q fwupd; \
     command -v fwupdmgr; \
-    command -v scrcpy; \
     command -v adb; \
     # ncurses-term is named, not assumed. It used to arrive as someone else's
     # dependency and stopped arriving when fedora-bootc moved (the core built
@@ -1822,10 +1820,45 @@ RUN set -eux; \
     # needs no unit enabled, but it needs to be installed — and it was only
     # here as somebody else's dependency, which is not a thing to rely on.
     test -x /usr/libexec/bluetooth/obexd; \
-    dnf5 -y copr disable zeno/scrcpy; \
     dnf5 -y install --skip-unavailable unrar; \
     systemctl enable bluetooth.service; \
     dnf5 clean all
+
+# ── scrcpy: the project's own Linux build, pinned ──────────────────────────
+# Fedora does not package it. It came from a one-person COPR that was deleted
+# on 2026-12-30, and the core build failed until this replaced it. The bytes
+# come from the project's release, checked against a hash kept here.
+#
+# To update: SCRCPY_VERSION, and SCRCPY_SHA256 from the release's SHA256SUMS.
+#
+# This build looks for adb and scrcpy-server beside its own binary, following
+# symlinks. adb is the image's (android-tools): two adb versions restart each
+# other's server, and the phone drops out.
+ARG SCRCPY_VERSION=5.2
+ARG SCRCPY_SHA256=b5a13b73dd82d39dd2816b68e28c2f1ef8944d116b29b21b7f0ffd4cda174a9d
+RUN set -eux; \
+    t="$(mktemp -d)"; \
+    curl -fsSL --retry 5 -o "$t/scrcpy.tar.gz" \
+        "https://github.com/Genymobile/scrcpy/releases/download/v${SCRCPY_VERSION}/scrcpy-linux-x86_64-v${SCRCPY_VERSION}.tar.gz"; \
+    echo "${SCRCPY_SHA256}  $t/scrcpy.tar.gz" | sha256sum -c -; \
+    tar -xzf "$t/scrcpy.tar.gz" -C "$t" --strip-components=1 --no-same-owner; \
+    install -Dm755 "$t/scrcpy" /usr/lib/scrcpy/scrcpy; \
+    install -m644 "$t/scrcpy-server" "$t/scrcpy.png" "$t/disconnected.png" /usr/lib/scrcpy/; \
+    ln -s ../../bin/adb /usr/lib/scrcpy/adb; \
+    ln -s ../lib/scrcpy/scrcpy /usr/bin/scrcpy; \
+    install -Dm644 "$t/scrcpy.1" /usr/share/man/man1/scrcpy.1; \
+    install -Dm644 "$t/LICENSE" /usr/share/licenses/scrcpy/LICENSE; \
+    install -Dm644 "$t/scrcpy.png" /usr/share/icons/hicolor/256x256/apps/scrcpy.png; \
+    install -d /usr/share/applications; \
+    printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=scrcpy' \
+        'GenericName=Android Remote Control' \
+        'Comment=Display and control your Android device' \
+        'Exec=scrcpy' 'Icon=scrcpy' 'Terminal=false' 'StartupNotify=false' \
+        'Categories=Utility;RemoteAccess;' > /usr/share/applications/scrcpy.desktop; \
+    rm -rf "$t"; \
+    test -x /usr/lib/scrcpy/adb; \
+    test -s /usr/lib/scrcpy/scrcpy-server; \
+    scrcpy --version | grep -F "scrcpy ${SCRCPY_VERSION} "
 
 # ── Stage 5a-print: printing + scanning ────────────────────────────────────
 # The image had NO print stack at all — no cups, no drivers, no discovery. A
