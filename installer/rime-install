@@ -66,7 +66,7 @@ set -uo pipefail
 # where flock exists, so an unprivileged `rime-install` still reaches its own
 # "must run as root" refusal instead of a misleading "already running".
 RIME_HOLDS_LOCK=0
-if [ "${1:-}" != --check-passphrase ] && [ "$(id -u)" = 0 ] && command -v flock >/dev/null 2>&1; then
+if [ "${1:-}" != --check-passphrase ] && [ "${1:-}" != --check-copy ] && [ "$(id -u)" = 0 ] && command -v flock >/dev/null 2>&1; then
   RIME_INSTALL_LOCK="${RIME_INSTALL_LOCK:-/run/rime-install.lock}"
   if exec 9>>"$RIME_INSTALL_LOCK"; then
     if ! flock -n 9; then
@@ -119,6 +119,7 @@ relay_flush() {
 trap relay_flush EXIT
 
 LOG=/var/log/rime-install.log
+case "${1:-}" in --check-*) LOG=/var/log/rime-check.log ;; esac   # an install may be writing the other one
 : > "$LOG" 2>/dev/null || LOG=/tmp/rime-install.log
 
 # ── The result a reattaching front end reads ─────────────────────────────────
@@ -212,7 +213,7 @@ NETINSTALL=0
 NIXOS=0
 for _nl in "${RIME_NIXOS_LIB:-/usr/lib/rime-installer/rime-install-nixos.sh}" "$(dirname "$0")/rime-install-nixos.sh"; do
   if [ -r "$_nl" ]; then
-    # shellcheck source=rime-install-nixos.sh
+    # shellcheck source-path=SCRIPTDIR source=rime-install-nixos.sh
     . "$_nl"
     break
   fi
@@ -1060,7 +1061,15 @@ restore_console() {
 # run refused with "currently mounted", stranding the user on a half-installed
 # disk with no way forward. Deepest mount first. Safe to call at any time.
 TROOT=/run/rime-target
+# The window's questions (--check-passphrase, --check-copy) take no engine lock, so an install may be running beside
+# them, and what is mounted at $TROOT is then that install's. They let go of what they opened themselves, nothing else.
+CHECK_ONLY=0
+case "${1:-}" in --check-*) CHECK_ONLY=1 ;; esac
 unmount_target() {
+  if [ "$CHECK_ONLY" = 1 ]; then
+    if [ "${NIXOS:-0}" = 1 ]; then nixos_copy_release; fi
+    return 0
+  fi
   if [ "${NIXOS:-0}" = 1 ]; then nixos_unmount; fi
   umount "$TROOT/boot/efi" 2>/dev/null || true
   umount "$TROOT"          2>/dev/null || true
@@ -1078,6 +1087,15 @@ unmount_target() {
     cryptsetup close "$LUKS_MAPPER" 2>/dev/null || true
   fi
   return 0
+}
+
+# For a check that is about to read the target: what an install that was killed left mounted there. Only when none runs.
+# The programs an install started hold its lock too, so one that outlived it still counts as running; the last of them
+# lets go of the copy's lock a moment before this one, hence the short wait.
+clear_crashed_install() {
+  { exec 9>>"${RIME_INSTALL_LOCK:-/run/rime-install.lock}"; } 2>/dev/null || return 0
+  if flock -w 5 9; then CHECK_ONLY=0; unmount_target; CHECK_ONLY=1; fi
+  exec 9>&-
 }
 
 # fail-loud: the exact reason, the TRUE state of the disk, the last log lines,
@@ -1102,7 +1120,13 @@ die() {
   else
     others="Your other disks were not touched."
   fi
-  if [ "$INSTALLED_OK" = 1 ]; then
+  # The NixOS edition only: it makes its firmware entry after the last step that can fail, bootc in the middle.
+  if [ "${NIXOS:-0}" = 1 ] && [ "$WROTE_DISK" = 1 ] && [ "${NIXOS_STARTS:-0}" = 0 ] && { [ "${ESP_IS_LIVE:-0}" = 1 ] || [ "${NIXOS_STAGED:-0}" = 1 ]; }; then
+    state="IMPORTANT: Rime OS is NOT completely installed on $what.
+Windows was not changed, and this computer still starts Windows: restart it.
+In Windows, open the Rime OS installer, choose 'Remove the prepared setup', then start again.
+$others"
+  elif [ "$INSTALLED_OK" = 1 ]; then
     state="IMPORTANT: $what WAS written and Rime OS IS installed there, but the
 step above did not finish. Your account was probably NOT created — do not reboot
 expecting to log in. Start the installer again from the boot menu, or fix it
@@ -2091,6 +2115,14 @@ case "${1:-}" in
       no:*) echo "typeable: no console=$_cp_console chars=${_cp_verdict#no:}" ;;
       *)    echo "typeable: unknown console=$_cp_console" ;;
     esac
+    exit 0
+    ;;
+  # The window's check on an install the Windows app staged, before it asks for the confirmation: the copy of Rime OS
+  # in TARGET's end is whole, and can be closed and opened again. Writes nothing. RIME-COPY-OK, or the usual die().
+  #   rime-install --check-copy TARGET
+  --check-copy)
+    [ "$NIXOS" = 1 ] && [ -b "${2:-}" ] || die "--check-copy needs the NixOS edition's installer and a partition."
+    nixos_check_copy "$2"
     exit 0
     ;;
   "")

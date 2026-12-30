@@ -54,7 +54,7 @@
 #  ROOT podman storage (built here on first run if missing).
 # ─────────────────────────────────────────────────────────────────────────────
 set -uo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")" || exit 1
 
 ENGINE=./rime-install
 ANS=$(mktemp /tmp/rime-test-answers.XXXXXX)
@@ -530,18 +530,11 @@ done
 # A published netinstall ISO downloads a pinned DIGEST. Once :rime moves on,
 # that digest is untagged, and deleting untagged package versions would break
 # every ISO in the wild at its first pull. Two halves: no workflow may delete
-# package versions, and every release pins its digest with a durable
+# package versions (tests/check-no-image-version-deletion.sh, in the CI job
+# that always runs), and every release pins its digest with a durable
 # netinstall-<release> tag through pin-netinstall-image.yml (write-once, and
-# byte-for-byte: --preserve-digests).
-_wf=../.github/workflows
-# Comment lines are skipped: explaining why deletion is dangerous is not deletion.
-_del=$(grep -nE 'delete-package-versions|/packages/container/[^[:space:]]*/versions/|(-X|--method)[[:space:]]+DELETE[^#]*packages' "$_wf"/*.yml 2>/dev/null \
-       | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)
-if [ -n "$_del" ]; then
-    printf 'FAIL  %-30s %s\n' "no GHCR version deletion" "$(head -1 <<<"$_del")"; fail=$((fail+1))
-else
-    printf 'PASS  %-30s\n' "no GHCR version deletion"; pass=$((pass+1))
-fi
+# byte-for-byte: tests/check-netinstall-pin.sh, in the same job). What is
+# checked here, further down, is that the ISO build says to run it.
 # Secure Boot enrolment (5b) runs after the installed system is unmounted, so
 # everything it needs from the deployment must be read before that unmount.
 # It used to read the key and the kernel's signing state from the empty mount
@@ -764,6 +757,7 @@ fi
 # The result record a reattaching front end reads: root-only, and it carries
 # the recovery key (the only on-machine copy once the front end is gone).
 _rf=$(mktemp -d /var/tmp/rime-result-test.XXXXXX)
+# shellcheck disable=SC2034  # read by write_result, which eval lifts out of the engine
 (
     set +u
     eval "$(sed -n '/^write_result() {/,/^}/p' "$ENGINE")"
@@ -797,6 +791,7 @@ else
     printf 'FAIL  %-30s %s\n' "GUI reads the result back" "$(tail -1 "$_rf/pyerr")"; fail=$((fail+1))
 fi
 # A withdrawn pinned image is not a network failure, and must not say it is.
+# shellcheck disable=SC2034  # read by pinned_image_gone, which eval lifts out of the engine
 (
     set +u
     eval "$(sed -n '/^pinned_image_gone() {/,/^}/p' "$ENGINE")"
@@ -823,11 +818,13 @@ printf '#!/bin/sh\necho "chvt $*" >> "%s/order"\n' "$_rf" > "$_rf/bin/chvt"
 printf '#!/bin/sh\necho gui >> "%s/order"\n' "$_rf" > "$_rf/bin/gui"
 chmod +x "$_rf/bin/chvt" "$_rf/bin/gui"
 _launch_fns="$(sed -n '/^front_tty1() {/,/^}/p; /^start_gui() {/,/^}/p' rime-installer-launch)"
+# shellcheck disable=SC2034  # GUI_CMD is read by start_gui, which eval lifts out of the launcher
 ( set +u; PATH="$_rf/bin:$PATH"; LOG="$_rf/launch.log"; log() { :; }; GUI_CMD=("$_rf/bin/gui")
   eval "$_launch_fns"; start_gui 1 ) >/dev/null 2>&1
 _order="$(tr '\n' ' ' < "$_rf/order" 2>/dev/null)"
 printf '#!/bin/sh\nexec sleep 30\n' > "$_rf/bin/chvt"; : > "$_rf/order"
 _t0=$SECONDS
+# shellcheck disable=SC2034  # as above
 ( set +u; PATH="$_rf/bin:$PATH"; LOG="$_rf/launch.log"; log() { :; }; GUI_CMD=("$_rf/bin/gui")
   eval "$_launch_fns"; start_gui 2 ) >/dev/null 2>&1
 _hung=$((SECONDS - _t0))
@@ -838,16 +835,12 @@ else
 fi
 rm -rf "$_rf"
 
-_pin="$_wf/pin-netinstall-image.yml"
-if [ -f "$_pin" ] && grep -q -- '--preserve-digests' "$_pin" \
-   && grep -q 'netinstall-\$RELEASE' "$_pin" && grep -q 'write-once' "$_pin" \
-   && grep -q "grep -q 'manifest unknown'" "$_pin" \
-   && grep -q 'pin-netinstall-image.yml' ./build-live-iso.sh \
+if grep -q 'pin-netinstall-image.yml' ./build-live-iso.sh \
    && ! grep -q 'release=vX.Y.Z' ./build-live-iso.sh; then
-    printf 'PASS  %-30s\n' "netinstall digest gets pinned"; pass=$((pass+1))
+    printf 'PASS  %-30s\n' "ISO build says to pin"; pass=$((pass+1))
 else
-    printf 'FAIL  %-30s %s\n' "netinstall digest gets pinned" \
-        "pin-netinstall-image.yml missing or not write-once/--preserve-digests, or build-live-iso.sh no longer says to run it"
+    printf 'FAIL  %-30s %s\n' "ISO build says to pin" \
+        "build-live-iso.sh no longer says to run pin-netinstall-image.yml with the real release"
     fail=$((fail+1))
 fi
 
@@ -887,6 +880,7 @@ else
             --timeout) return "$_TIMEOUT_RC" ;;
         esac
     }
+    # shellcheck disable=SC2034  # read by nixos_mok, which eval lifts out of the engine
     run() {  # $1 = SB enabled|disabled  $2 = password or ""  $3 = import rc  $4 = timeout rc  $5 = menu 0|1
         _SB=$1; MOKPW=$2; _IMPORT_RC=$3; _TIMEOUT_RC=$4; NIXOS_SB_MENU=$5
         rm -f "$_t/notes" "$_t/mok.args"
@@ -1214,6 +1208,7 @@ MEASURE_WIDTHS="$(for s in $sizes; do printf '%s ' "${s%x*}"; done)" \
 exec python3 /out/analyze.py
 INNER
 
+    # shellcheck disable=SC2024  # the log is ours, in our own folder; only podman needs root
     sudo -n podman run --rm --network=none -v "$WORK":/out:Z "$RANDR" \
         bash /out/inner.sh "$SIZES" "$PAGES" >"$WORK/render.log" 2>&1 || true
 

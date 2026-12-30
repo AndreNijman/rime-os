@@ -1,0 +1,33 @@
+# kernel.pin: every input that decides what Rime's NixOS kernel is.
+#
+# Until 2026-12-29 this was ../../../kernel/kernel.pin, one pin for the bootc image and NixOS. They are separate now:
+# the bootc image refuses a kernel image built from any other pin than its own (Containerfile.core compares the two
+# files), that image is only built by kernel-build.yml on the self-hosted runner, and bootc is being phased out. So
+# ../../../kernel/kernel.pin stays where bootc's last kernel image is, and this file moves with upstream.
+#
+# tests/check-kernel-drift.sh reads both (kernel-drift.yml, weekly). To bump: ./README.md "Bumping the kernel".
+#
+# format: KEY=VALUE, `#` comments, no shell expansion. Read by ./pin.nix.
+
+# The tree: CachyOS's kernel (BORE + sched_ext + the CachyOS patch set).
+#
+# 7.3, not 7.4 (2026-12-29): 7.4.0 was nine days old, had no stable point release yet, and CachyOS had re-tagged it five times.
+KERNEL_VERSION=7.3.10
+KERNEL_TAG=cachyos-7.3.10-1
+KERNEL_SRC_URL=https://github.com/CachyOS/linux/archive/refs/tags/cachyos-7.3.10-1.tar.gz
+KERNEL_SRC_SHA256=18bcfa2235a01808ec6243dab0d8505436a3d803ef26e788f6c8020b50a40beb
+
+# The newest linux-cachyos/config before the move to 7.4.0-1 (checked 2026-12-29).
+KERNEL_CONFIG_URL=https://raw.githubusercontent.com/CachyOS/linux-cachyos/d16eb41f38a434414c4c8e9bfdc5a1c3d7c81ed5/linux-cachyos/config
+KERNEL_CONFIG_SHA256=32b3c2004bf8640a1a280f0ceeab7a434765eb4d246cb81911ecff112dde6f50
+
+# BORE 7.0.4 for 7.3 (the newest commit to touch 7.3/sched/0001-bore-cachy.patch, checked 2026-12-29).
+KERNEL_PATCH_BORE_URL=https://raw.githubusercontent.com/CachyOS/kernel-patches/fa940361a8192a92a08a0b5199deb06b26955265/7.3/sched/0001-bore-cachy.patch
+KERNEL_PATCH_BORE_SHA256=897648e66fbd31bd02f4a5c90fd0eaa30af21b853ddbf48d68a23a1c441687dc
+
+# CONFIG_PAHOLE_VERSION the built config must record. The flake's nixpkgs provides pahole; ./gate.nix checks it.
+# Why it matters: pahole 1.30 left kfuncs untagged and no sched-ext scheduler could load (../../../kernel/kernel.pin).
+PAHOLE_VERSION_EXPECTED=132
+
+# Bump when a rebuild's inputs change but the kernel version does not: `uname -r` ends in -rime<N>.
+APEX_KERNEL_BUILD=1

@@ -1,0 +1,10 @@
+{
+  "image_hash": "lf92sx2d5qcwrp39csk9xdxj4y965dmr",
+  "image_store_path": "/nix/store/lf92sx2d5qcwrp39csk9xdxj4y965dmr-linux-image-7.3.10",
+  "image_sha256": "280e6bd5149b7d9a49db42c37b8e6ed2de64db38fe6c369378cccfc87e876ddf",
+  "signature_sha256": "5cb5501143621a98ae9782153e0621af17f91ab55b29b5b930213c1eee143817",
+  "certificate_subject": "CN=APEX-OS Secure Boot key (andre)",
+  "certificate_sha256": "2fdd2f55e18d6d56ca97094bb9ffa116d9ad962c8cb5591484ee1e2a6958bcbb",
+  "signed_at": "2026-12-30T03:58:26Z",
+  "note": "nix-kernel-sign.yml https://github.com/AndreNijman/rime-os/actions/runs/52658754286 host=rime source=build commit=f57aba29afed0062fad2be1da97f77f6b80de6ec"
+}

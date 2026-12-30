@@ -40,6 +40,13 @@ SHA_B = "b" * 40
 SHA_N = "c" * 40
 
 
+def floors_for(*names, unpacked=1000, on_disk=500, disk_gb=17, partition_gb=15):
+    """A plan's `floors` (nix/release/floors.nix releaseCheck) for `names`."""
+    return {"ratio_permille": 550, "fixed_bytes": 2 * 10**9, "boot_bytes": 2050 * 1024 * 1024,
+            "variants": {n: {"unpacked": unpacked, "on_disk": on_disk, "disk_gb": disk_gb,
+                             "partition_gb": partition_gb} for n in names}}
+
+
 def synthetic():
     """closure.json, plan and public sizes for a toplevel -> {kernel, initrd, modules, shell -> glibc}."""
     glibc, shell, kernel, initrd, mods, top, stray = (sp(i, n) for i, n in enumerate(
@@ -68,6 +75,53 @@ def manifest(**kw):
                 cache_url_hint="https://cache.rimeos.com", cache_keys=[KEY])
     args.update(kw)
     return r.build_manifest(clo, plan, sizes, **args)
+
+
+class Floors(unittest.TestCase):
+    """The plain system as measured on 2026-12-30: 11,256,217,384 B of closure, 5,721,927,680 B on disk."""
+
+    def setUp(self):
+        self.clo, self.plan, _, n = synthetic()
+        self.top, self.stray = n["top"], n["stray"]
+        self.floors(17, 15)
+
+    def floors(self, disk, part):
+        self.plan["floors"] = floors_for("plain", unpacked=11256217384, on_disk=5721927680, disk_gb=disk,
+                                         partition_gb=part)
+
+    def size(self, nar):
+        rest = sum(i["nar_size"] for p, i in self.clo["paths"].items() if p != self.top)
+        self.clo["paths"][self.top]["nar_size"] = nar - rest
+
+    def test_the_measured_system_fits_and_the_old_floor_is_refused(self):
+        self.size(11256217384)
+        r.refuse_outgrown_floors(self.clo, self.plan)
+        self.floors(16, 15)
+        with self.assertRaisesRegex(r.Refused, r"plain needs a disk of 16\.06 GB, published 16 GB"):
+            r.refuse_outgrown_floors(self.clo, self.plan)
+        self.floors(17, 13)
+        with self.assertRaisesRegex(r.Refused, r"plain needs a partition of 13\.91 GB, published 13 GB"):
+            r.refuse_outgrown_floors(self.clo, self.plan)
+
+    def test_an_ordinary_update_fits_and_a_large_one_does_not(self):
+        self.size(11256217384 + 450 * 10**6)
+        r.refuse_outgrown_floors(self.clo, self.plan)
+        self.size(11256217384 + 1100 * 10**6)
+        with self.assertRaisesRegex(r.Refused, "outgrew"):
+            r.refuse_outgrown_floors(self.clo, self.plan)
+
+    def test_only_what_the_system_reaches_counts(self):
+        self.size(11256217384)
+        self.clo["paths"][self.stray] = {"nar_hash": nh("s"), "nar_size": 9 * 10**9, "references": []}
+        r.refuse_outgrown_floors(self.clo, self.plan)
+
+    def test_a_missing_floor_is_refused_not_skipped(self):
+        self.plan["floors"]["variants"] = {}
+        with self.assertRaisesRegex(r.Refused, "plain has no disk floor"):
+            r.refuse_outgrown_floors(self.clo, self.plan)
+        del self.plan["floors"]
+        with self.assertRaisesRegex(r.Refused, "names no disk floors"):
+            r.refuse_outgrown_floors(self.clo, self.plan)
 
 
 class Hashes(unittest.TestCase):
@@ -1011,6 +1065,45 @@ class GitHubAssets(unittest.TestCase):
         out = r.publish_deltas(self.gh(), "2026.11.01", d, entries)
         self.assertEqual(len(out), 3)
 
+    def stopping_gh(self, after):
+        gh, real, sent = self.gh(), r.GitHub.upload, []
+
+        def upload(rel, name, path):
+            if len(sent) >= after:
+                raise r.Refused(f"uploading {name} answered 403: API rate limit exceeded")
+            sent.append(name)
+            return real(gh, rel, name, path)
+        gh.upload = upload
+        return gh
+
+    def test_a_refused_delta_upload_publishes_the_others(self):
+        """Publish run 52722692586 (2026-12-31) refused a whole release over a delta GitHub would not take."""
+        d, entries = self.deltas_dir()
+        c = entries[2]["name"]  # uploaded by the early pass, and last by name: a refusal before it must not hide it
+        self.gh().put_assets("2026.11.01", {c: os.path.join(d, "deltas", c)})
+        logs, saved = [], r.log
+        r.log = logs.append
+        try:
+            out = r.publish_deltas(self.stopping_gh(1), "2026.11.01", d, entries)
+            none = r.publish_deltas(self.gh(token="WRONG"), "2026.11.02", d, entries)
+        finally:
+            r.log = saved
+        self.assertEqual([e["name"] for e in out], [entries[0]["name"], c])
+        self.assertTrue(any("1 paths are published without their delta" in x for x in logs), logs)
+        self.assertEqual(none, [])
+
+    def test_a_refused_nar_upload_still_refuses_the_release(self):
+        with self.assertRaises(r.Refused):
+            self.stopping_gh(1).put_assets("2026.11.01", self.files)
+
+    def test_optional_uploads_end_when_their_time_is_up(self):
+        gh = self.gh()
+        urls, n, why = gh.put_optional_assets("2026.11.01", self.files, -1)
+        self.assertEqual((urls, n), ({}, 0))
+        self.assertIn("3 files left", why)
+        self.assertIsNone(gh.deadline)  # the NARs' uploads wait as before
+        self.assertEqual(gh.put_assets("2026.11.01", self.files)[1], 3)
+
     def test_a_nar_over_the_asset_limit_is_refused_before_any_upload(self):
         old = r.GH_MAX_ASSET
         r.GH_MAX_ASSET = 4  # "three" is 5 bytes: over the (scaled-down) 2 GiB limit
@@ -1378,8 +1471,8 @@ class Deltas(unittest.TestCase):
     def test_a_delta_still_unreachable_after_its_tries_ships_without_it(self):
         # the fallback for an asset that never answers: publish goes on to the manifest without that delta
         class GH:
-            def put_assets(self, release, files):
-                return {n: f"https://github.test/o/n/releases/download/{release}/{n}" for n in files}, len(files)
+            def put_optional_assets(self, release, files, budget):
+                return {n: f"https://github.test/o/n/releases/download/{release}/{n}" for n in files}, len(files), None
 
         a, b = "a" * 52 + ".delta", "b" * 52 + ".delta"
         entries = [{"path": sp(1, "rime-shell"), "name": a}, {"path": sp(2, "rimed"), "name": b}]
@@ -1645,7 +1738,8 @@ def matrix_case():
              "paths": {glibc: entry(glibc, []), rimed: entry(rimed, [glibc]), glue_a: entry(glue_a, []),
                        top_b: entry(top_b, [rimed, glue_a, glibc])}}
     plan = {"variants": {"plain": {"toplevel": top_a, "publishable": True},
-                         "plain-gaming": {"toplevel": top_b, "publishable": True}}, "catalogue": []}
+                         "plain-gaming": {"toplevel": top_b, "publishable": True}}, "catalogue": [],
+            "floors": floors_for("plain", "plain-gaming")}
     return base, leg_a, leg_b, plan, dict(glibc=glibc, rimed=rimed, tool=tool, top_a=top_a, top_b=top_b, glue=glue_a)
 
 
@@ -1818,6 +1912,11 @@ class Matrix(unittest.TestCase):
             # A leg alone is not a publishable stage: it names rimed and does not hold it.
             with self.assertRaisesRegex(r.Refused, "the stage lacks 1 Rime paths"):
                 r.check_stage(arts[1], {"variants": {"plain": plan["variants"]["plain"]}, "catalogue": []})
+            # The same whole stage with floors its systems outgrew stops the release here.
+            for v in plan["floors"]["variants"].values():
+                v["partition_gb"] = 2
+            with self.assertRaisesRegex(r.Refused, "plain needs a partition of 2.00 GB, published 2 GB"):
+                r.check_stage(out, plan)
 
     def test_a_packed_leg_merges_to_what_two_single_legs_do(self):
         """A leg that builds a twin pair (legs.nix) writes one closure.json and one stage for both variants. Merged with
@@ -2414,6 +2513,16 @@ class NothingToRelease(RegistryFake):
         self.assertEqual(self.unchanged(runs=[{"id": 499, "status": "completed"}, {"id": 501, "status": "queued"}]),
                          "unchanged=true\n")
 
+    def test_an_older_refresh_in_flight_does_not_count(self):
+        """A refresh of the channel document cannot publish a release, and can wait long behind a publish. Any other
+        title does count, a missing one too, and so does a release beside a refresh."""
+        self.published()
+        refresh = {"id": 498, "status": "queued", "display_title": "nix-release refresh"}
+        self.assertEqual(self.unchanged(runs=[refresh]), "unchanged=true\n")
+        for title in ("nix-release release", "nix-release promote", "nix-release refresh (force)", None):
+            older = {"id": 499, "status": "in_progress", "display_title": title}
+            self.assertEqual(self.unchanged(runs=[refresh, older]), "unchanged=false\n", title)
+
     def test_runs_that_cannot_be_read_are_a_release(self):
         self.published()
         runs_file = os.path.join(self.tmp.name, "runs.json")
@@ -2656,6 +2765,12 @@ class Superseded(unittest.TestCase):
         got, asked = self.decide([self.run_(100, "push"), self.run_(101, "schedule", SHA_A)], me=100)
         self.assertEqual((got, asked), (101, []))
 
+    def test_the_daily_refresh_supersedes_nothing(self):
+        """A scheduled run titled refresh only re-signs the channel document: a release that stopped for it would never
+        be built. The daily pickup (titled release) does supersede; a title that cannot be read does not."""
+        for title, by in (("nix-release refresh", None), ("nix-release release", 101), ("x", None)):
+            self.assertEqual(self.decide([self.run_(101, "schedule", SHA_B, title=title)])[0], by, title)
+
     def test_a_re_run_is_not_newer_than_itself(self):
         """A re-run keeps its run ID: this run's own entry, or an older run re-run, never supersedes it."""
         self.assertEqual(self.decide([self.run_(100), self.run_(99, sha=SHA_B)], me=100)[0], None)
@@ -2867,7 +2982,7 @@ class GitHubRateLimit(unittest.TestCase):
     """GitHub answers a rate limit with 403 or 429; _req waits as told and asks again, a bounded time in all. A 403
     that names no rate limit is a real refusal and is returned at once."""
 
-    def req(self, answers, method="GET", body=None):
+    def req(self, answers, method="GET", body=None, deadline=None):
         import io
         import urllib.error
         import urllib.request
@@ -2896,6 +3011,7 @@ class GitHubRateLimit(unittest.TestCase):
         urllib.request.urlopen, r.time.sleep = urlopen, slept.append
         try:
             gh = r.GitHub("o/n", "t", api="https://api.x", uploads="https://up.x")
+            gh.deadline = deadline
             return gh._req(method, "https://api.x/repos/o/n/releases", body), len(seen), slept
         finally:
             urllib.request.urlopen, r.time.sleep = saved
@@ -2918,6 +3034,19 @@ class GitHubRateLimit(unittest.TestCase):
                                    '{"message": "API rate limit exceeded"}'), 200])
         self.assertEqual((got[0], n), (200, 2))
         self.assertTrue(40 <= slept[0] <= 44, slept)
+
+    def test_an_exhausted_primary_limit_without_headers_is_waited_out(self):
+        # what uploads.github.com answered in publish run 52722692586
+        msg = '{"message":"API rate limit exceeded for user ID 1. If you reach out to GitHub Support for help"}'
+        got, n, slept = self.req([(403, {}, msg), (403, {}, msg), 200], method="POST")
+        self.assertEqual((got[0], n, slept), (200, 3, [r.RATE_LIMIT_MAX_WAIT] * 2))
+
+    def test_an_optional_upload_does_not_wait_past_its_deadline(self):
+        lim = (403, {"Retry-After": "50"}, "x")
+        got, n, slept = self.req([lim, 200], deadline=r.time.monotonic() + 10)
+        self.assertEqual((got[0], n, slept), (403, 1, []))
+        got, n, slept = self.req([lim, 200], deadline=r.time.monotonic() + 100)
+        self.assertEqual((got[0], n, slept), (200, 2, [50]))
 
     def test_a_secondary_limit_without_headers_backs_off_from_a_minute(self):
         msg = '{"message": "You have exceeded a secondary rate limit. Please wait a few minutes."}'

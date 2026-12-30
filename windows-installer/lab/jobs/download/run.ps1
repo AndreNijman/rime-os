@@ -12,6 +12,6 @@ $p = Start-Process -FilePath $exe -ArgumentList 'download' -Wait -NoNewWindow -P
 "--- rime-windows-installer download (exit $($p.ExitCode), $([int]((Get-Date) - $t0).TotalSeconds) s) ---"
 Get-Content $out | Where-Object { $_ -notmatch '^PROGRESS' -or $_ -match '100%' }
 Get-Content "$out.err"
-$iso = 'C:\ProgramData\Rime\Installer\rime-os-netinstall-x86_64.iso'
+$iso = (Get-ChildItem 'C:\ProgramData\Rime\Installer\rime-os-*.iso' | Select-Object -First 1).FullName
 if (Test-Path $iso) { "file: $((Get-Item $iso).Length) bytes, sha256 $((Get-FileHash $iso -Algorithm SHA256).Hash.ToLower())" }
 if ($p.ExitCode -eq 0 -and (Get-Content $out -Raw) -match 'DOWNLOAD-OK') { 'DOWNLOAD-JOB-OK'; exit 0 } else { exit 1 }

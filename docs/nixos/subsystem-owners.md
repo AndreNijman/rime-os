@@ -60,7 +60,7 @@ Column meanings:
 | 1-62 | header, core-vs-base rule, rebuild policy, layering, base tag `fedora-bootc:45` | dropped: image-layering policy; NixOS has one toplevel (A1 pin in `flake.lock`) | — | `eval` |
 | 69, 118 | `toolbuilder` (`FROM fedora-bootc:45`): matugen, awww, yazi built | matugen + awww: nixpkgs on the profile (desktop.nix:630-631, rime-shell.nix:65,117); yazi: unowned (polish, see §1 starship row) | foundation | `shell` (matugen/awww resolve for the shell) |
 | 205-225 | kernel tier consumed by digest (`FROM ${RIME_KERNEL_IMAGE}`) | nix/pkgs/kernel (pin.nix, sources.nix, config.nix), kernel.nix | foundation (`nix/kernel`) | `kernel-config-fresh`, `kernel-gate` |
-| 227-297 | sched-ext schedulers built at one pin, `scx-builder` | nix/pkgs/kernel/scx.nix, kernel.nix:127-133 | foundation | `kernel-vm` (16 schedulers attach, kill -9) |
+| 227-297 | sched-ext schedulers built at one pin, `scx-builder` | nix/pkgs/kernel/scx.nix, kernel.nix:127-133 | foundation | `kernel-vm` (15 schedulers attach, kill -9) |
 | 392-393 | final `FROM fedora-bootc:45` | dropped: NixOS toplevel | — | `eval` |
 | 415 | dnf parallel downloads | dropped: build-speed lever for dnf | — | n/a |
 | 424-441 | Stage 1: CachyOS kernel swap / Rime's own kernel | kernel.nix (`boot.kernelPackages` = `pkgs.rime.kernel`) | foundation | `kernel-vm`, `vm-boot` (boots the Rime kernel) |

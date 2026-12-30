@@ -11,7 +11,8 @@
 //!   the image is `LiveOS/squashfs.img`, and how long is it". The bytes are
 //!   then streamed by the caller straight from that range. It reads the
 //!   primary tree only and refuses anything it would otherwise have to guess
-//!   about (multi-extent files, interleaving, extents past the end).
+//!   about (a file whose extents are not back to back, interleaving, extents
+//!   past the end).
 //! - **A FAT32 planner** that never builds the filesystem in memory. A 1.6 GB
 //!   squashfs cannot be buffered, so every file is given one contiguous run of
 //!   clusters, the metadata (boot sectors, both FATs, directories) is handed
@@ -155,7 +156,7 @@ const ISO_BLOCK: u64 = 2048;
 const ISO_MAX_DIR_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Where a file lives inside the ISO image: `size` bytes starting at byte
-/// `offset`. One contiguous extent, always, because anything else is refused.
+/// `offset`. One contiguous run, always, because anything else is refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IsoFile {
     pub path: String,
@@ -253,6 +254,26 @@ fn iso_dir<R: Read + Seek>(r: &mut R, image_len: u64, dir: &IsoRecord, what: &st
     Ok(out)
 }
 
+/// The one run of bytes a multi-extent file occupies. Mastering tools write
+/// the extents back to back, each but the last a whole number of blocks; any
+/// other arrangement is refused, because the caller streams a single range.
+fn joined_extents(recs: &[IsoRecord], image_len: u64, what: &str) -> io::Result<(u64, u64)> {
+    let last = recs.len() - 1;
+    let (start, mut size) = recs[0].extent(image_len, what)?;
+    for (k, r) in recs.iter().enumerate() {
+        if r.is_dir() || (r.flags & 0x80 != 0) != (k < last) {
+            return Err(refuse(format!("{what}: its extents in the ISO are not one complete file")));
+        }
+        if k == 0 { continue; }
+        let (offset, len) = r.extent(image_len, what)?;
+        if !size.is_multiple_of(ISO_BLOCK) || offset != ck(start.checked_add(size), "an ISO extent end")? {
+            return Err(refuse(format!("{what}: its extents in the ISO are not back to back")));
+        }
+        size = ck(size.checked_add(len), "an ISO file size")?;
+    }
+    Ok((start, size))
+}
+
 /// Locate `path` (components separated by `/`, case-insensitive) in the
 /// ISO's primary directory tree. Joliet and Rock Ridge are ignored on
 /// purpose: the primary tree is always present, and one tree read one way is
@@ -289,12 +310,11 @@ pub fn iso_find<R: Read + Seek>(r: &mut R, path: &str) -> io::Result<IsoFile> {
             if !found.is_empty() { break; }
         }
         if found.is_empty() { return Err(refuse(format!("{here} is not in the ISO"))); }
-        // A multi-extent file is several records with one name, all but the
-        // last flagged 0x80. Checked before ambiguity so the message names
-        // the real reason.
-        if found.iter().any(|r| r.flags & 0x80 != 0) {
-            return Err(refuse(format!(
-                "{here} is stored in several extents in the ISO; only single-extent files are supported")));
+        // A file of 4 GiB or more (ISO 9660 level 3) is several records with
+        // one name, in order, all but the last flagged 0x80.
+        if i + 1 == parts.len() && found.iter().any(|r| r.flags & 0x80 != 0) {
+            let (offset, size) = joined_extents(&found, image_len, &here)?;
+            return Ok(IsoFile { path: here, offset, size });
         }
         if found.len() > 1 { return Err(refuse(format!("{here} matches more than one ISO entry"))); }
         let rec = found.pop().unwrap();
@@ -848,6 +868,13 @@ mod tests {
             iso_record(b"HELLO.TXT;1", 21, 5, 0),
             iso_record(b"BIG.BIN;1", 22, 2048, 0x80),
             iso_record(b"BIG.BIN;1", 23, 100, 0),
+            iso_record(b"GAP.BIN;1", 22, 2048, 0x80),
+            iso_record(b"GAP.BIN;1", 24, 100, 0),
+            iso_record(b"ODD.BIN;1", 22, 2000, 0x80),
+            iso_record(b"ODD.BIN;1", 23, 100, 0),
+            iso_record(b"CUT.BIN;1", 22, 2048, 0x80),
+            iso_record(b"PAST.BIN;1", 29, 2048, 0x80),
+            iso_record(b"PAST.BIN;1", 30, 100, 0),
             iso_record(b"BEYOND.BIN;1", 1000, 10, 0),
             iso_record(b"SUB_DIR", 19, 4096, 2),
         ], 1);
@@ -872,7 +899,13 @@ mod tests {
         assert_eq!((t.offset, t.size, t.path.as_str()), (24 * 2048, 9, "sub-dir/target.img"));
         assert_eq!(&iso.get_ref()[t.offset as usize..t.offset as usize + 4], b"hsqs");
         let err = |p: &str, iso: &mut Cursor<Vec<u8>>| iso_find(iso, p).unwrap_err().to_string();
-        assert!(err("BIG.BIN", &mut iso).contains("several extents"));
+        // Two extents back to back are one file; anything else is refused.
+        let b = iso_find(&mut iso, "big.bin").unwrap();
+        assert_eq!((b.offset, b.size), (22 * 2048, 2148));
+        assert!(err("gap.bin", &mut iso).contains("not back to back"));
+        assert!(err("odd.bin", &mut iso).contains("not back to back"));
+        assert!(err("cut.bin", &mut iso).contains("not one complete file"));
+        assert!(err("past.bin", &mut iso).contains("beyond the end"));
         assert!(err("beyond.bin", &mut iso).contains("beyond the end"));
         assert!(err("sub_dir", &mut iso).contains("is a directory"));
         assert!(err("hello.txt/x", &mut iso).contains("not a directory"));

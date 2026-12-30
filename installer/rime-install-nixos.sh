@@ -60,10 +60,12 @@
 #
 #  STAMPS ($NIXOS_STAMPS, default /usr/lib/rime-installer; written at ISO build):
 #    nixos-system             the toplevel store path to install
-#    nixos-cache              the Rime binary cache URL, or `iso` = the cache on this ISO
+#    nixos-cache              the Rime binary cache URL, or `iso` = the cache this ISO carries (nixos_medium_cache)
 #    nixos-cache.pub          its public key (name:base64); nothing unsigned by it is copied
 #    nixos-upstream-cache     the cache of the paths the release takes from nixpkgs
-#    nixos-upstream-cache.pub (cache.nixos.org), `iso`, or absent when one cache holds all
+#    nixos-upstream-cache.pub (cache.nixos.org), `iso`, or absent when one cache holds all. The offline ISO stamps
+#                             `iso` for both: one cache, whose paths keep the signature of the cache each came from,
+#                             and each is checked with ITS key, as in the network install
 #    nixos-variant            the release variant the system is (default plain): the BASE an install gets
 #    nixos-choices.json       the systems an install may choose (the base, and <base>-gaming when the owner
 #                             chooses gaming) with the disk floor of each (nix/installer/choices.nix, which reads
@@ -77,6 +79,7 @@
 #    RIME_NIXOS_STAMPS          another stamp directory
 #    RIME_NIXOS_CACHE           another cache URL (http:// accepted here only)
 #    RIME_NIXOS_UPSTREAM_CACHE  another upstream cache URL (likewise)
+#    RIME_LIVE_MEDIUM           where the live medium is mounted (it holds nix-cache.img)
 #    RIME_NIXOS_EFI_SRC         where shimx64.efi/grubx64.efi/mmx64.efi/BOOTX64.CSV are
 #    RIME_NIXOS_GRUB_STATIC     bootupd's static GRUB config directory
 #    RIME_NIXOS_MIN_BYTES       a lower disk floor (a test VM's disk)
@@ -93,6 +96,7 @@ NIXOS=0
 # digest, skopeo, the registry) apply: they are switched off here and the NixOS
 # path checks the network for its own cache (nixos_net_check).
 if [ "$NIXOS" = 1 ]; then
+  # shellcheck disable=SC2034  # read by rime-install, which sources this file
   NETINSTALL=0
 fi
 
@@ -115,6 +119,8 @@ NIXOS_SAFE_PARAM='^[][A-Za-z0-9_./:=,+@%~^!-]+$'
 # lookups on cache.nixos.org, measured 2026-11-02): the whole lookup, then each `nix store verify` group.
 NIXOS_CHECK_DEADLINE=300
 NIXOS_VERIFY_DEADLINE=600
+# Reading the whole copy on an offline ISO: about 4 GB, from a stick that may manage 5 MB/s.
+NIXOS_READ_DEADLINE=1800
 NIXOS_WORK=/run/rime-installer/nixos
 # rime-boot's reserve on /boot (nix/pkgs/rime-boot reserveMiB) plus room for shim, GRUB and MokManager.
 NIXOS_ESP_SLACK=$(( (32 + 16) * 1024 * 1024 ))
@@ -148,13 +154,195 @@ nixos_in_target() {
 
 nixos_unmount() {
   [ -d "$TROOT" ] && umount -R "$TROOT" 2>/dev/null
+  if mountpoint -q "$NIXOS_WORK/grow" 2>/dev/null; then umount "$NIXOS_WORK/grow" 2>/dev/null; fi
+  nixos_copy_release
   return 0
+}
+
+# ── the cache an offline ISO carries ────────────────────────────────────────
+# nix-cache.img at the root of the ISO: a squashfs holding an ordinary binary cache (narinfo + NAR files). One file,
+# so the Windows app can put it on the disk as it is: there it is not on the live medium (Rime's ESP) but raw at the
+# END of the new root partition, and the hand-off file says where (cache_offset, cache_bytes). nixos_install then
+# makes the root filesystem end before it, and grows it over those bytes when the system is copied.
+# Neither the file nor the hand-off is trusted. The position must lie inside the partition; the size and SHA-256 must
+# be the ones this live environment was built with (the stamp nixos-cache-image) before the kernel is given the bytes
+# to mount; and then every path in it is bound to the signed release and checked against its cache's key, exactly as
+# for a cache on the network.
+NIXOS_TAIL_OFFSET=0       # where the staged cache starts in TARGET; 0: it is not in TARGET
+NIXOS_TAIL_LEN=0          # its size and SHA-256, as this live environment was built with
+NIXOS_TAIL_SUM=""
+NIXOS_STAGED=0            # 1: this installer was put on the disk by the Windows app, there is no stick
+NIXOS_STARTS=0            # 1: the install is complete, and the firmware may start it
+NIXOS_TAIL_MIN=12000000000  # what must be free in front of it: a fresh gaming system (6.6 GB) and room to work
+
+# The install and the window's check of a staged copy open it at the same place, so whoever holds this lock (kept until
+# the program ends) is the only one who may open or close it there.
+NIXOS_COPY_MINE=0
+nixos_copy_lock() {  # $@=how to wait (flock's options)
+  NIXOS_COPY_MINE=0
+  exec 8>>"${RIME_COPY_LOCK:-/run/rime-copy.lock}" && flock "$@" 8 && NIXOS_COPY_MINE=1
+}
+# The window's check of a staged copy (rime-install --check-copy) may still be reading: one at a time.
+nixos_copy_wait() {
+  nixos_copy_lock -w 900 \
+    || die "This installer's copy of Rime OS is still being checked by another program. Nothing has been erased."
+}
+nixos_copy_release() {  # what this program opened, or one that is gone left open; never what another one is using
+  if [ "$NIXOS_COPY_MINE" = 1 ] || nixos_copy_lock -n; then nixos_medium_close || true; fi
+}
+
+nixos_medium_close() {
+  local m
+  for m in cache medium; do   # the scratch layer first, then the copy under it
+    if mountpoint -q "$NIXOS_WORK/$m" 2>/dev/null; then umount "$NIXOS_WORK/$m" >>"$LOG" 2>&1 || return 1; fi
+  done
+  rm -rf "$NIXOS_WORK/scratch"
+}
+
+# Nothing may hold $1 open any more: no loop device (one stays while its filesystem is mounted anywhere, in any mount
+# namespace), and nobody who claims it (a filesystem, device-mapper, RAID, swap: O_EXCL). udev looks at devices for a
+# moment after every change, so it gets five seconds.
+nixos_device_free() {  # $1=block device
+  local i
+  for i in $(seq 20); do
+    if [ -z "$(losetup --associated "$1" 2>>"$LOG")" ] \
+       && python3 -I -c 'import os,sys; os.close(os.open(sys.argv[1], os.O_RDONLY | os.O_EXCL))' "$1" 2>/dev/null; then return 0; fi
+    sleep 0.25
+  done
+  log "nixos: $1 is still in use after ${i} looks: $(losetup --associated "$1" 2>&1 | tr '\n' ' ')"
+  return 1
+}
+
+# Give the kernel the $4 bytes at $3 of $2 to mount, if and only if their SHA-256 is $1. 1: cannot be opened, 2: other bytes.
+nixos_medium_attach() {
+  local loop got ok=1
+  loop=$(losetup --find --show --read-only --offset "$3" --sizelimit "$4" "$2" 2>>"$LOG") || return 1
+  got=$(sha256sum < "$loop" 2>>"$LOG" | cut -d' ' -f1)
+  if [ "$got" != "$1" ]; then
+    log "nixos: cache: SHA-256 ${got:-unreadable}, expected $1"; ok=2
+  else
+    # nix makes its bookkeeping directories (build-trace-v2, realisations, log: the names change between versions) in
+    # any file:// cache it opens, and stops when it cannot. A scratch layer in memory takes them; the copy stays ro.
+    rm -rf "$NIXOS_WORK/scratch"; mkdir -p "$NIXOS_WORK/cache" "$NIXOS_WORK/medium" "$NIXOS_WORK/scratch/up" "$NIXOS_WORK/scratch/work"
+    mount -t squashfs -o ro "$loop" "$NIXOS_WORK/medium" >>"$LOG" 2>&1 \
+      && mount -t overlay -o "lowerdir=$NIXOS_WORK/medium,upperdir=$NIXOS_WORK/scratch/up,workdir=$NIXOS_WORK/scratch/work" \
+           overlay "$NIXOS_WORK/cache" >>"$LOG" 2>&1 \
+      && [ -f "$NIXOS_WORK/cache/nix-cache-info" ] && ok=0
+  fi
+  losetup -d "$loop" >>"$LOG" 2>&1  # while mounted, it goes away with the mount
+  return "$ok"
+}
+
+# mkfs.btrfs follows a mounted loop device to what is behind it, and calls a partition mounted whose own end holds the
+# staged copy. So that copy is let go while the filesystem is made, and opened again: read from the disk, not from
+# memory, and only if it still has its SHA-256.
+nixos_tail_release() { nixos_medium_close && nixos_device_free "$1"; }
+nixos_tail_reopen() {  # $1=the partition
+  blockdev --flushbufs "$1" >>"$LOG" 2>&1 || return 1
+  nixos_medium_attach "$NIXOS_TAIL_SUM" "$1" "$NIXOS_TAIL_OFFSET" "$NIXOS_TAIL_LEN"
+}
+
+# The root filesystem. In front of a staged copy it ends where the copy starts: mkfs.btrfs keeps its zeroing and its
+# discard inside --byte-count (btrfs_prepare_device), and gets no discard to do either. One write of its own is not
+# bounded, the clearing of an old signature, and those at the end of a device sit in its last MiB: nixos_medium_open
+# insists that the copy stays out of that.
+nixos_mkroot() {  # $1=the partition  $2=the device to format (the partition, or the volume in it)
+  local mk=() rc=0
+  if [ "$NIXOS_TAIL_OFFSET" != 0 ]; then
+    mk=(--byte-count "$NIXOS_TAIL_OFFSET" --nodiscard)
+    nixos_tail_release "$1" || nixos_fail "Another program holds this installer's copy of Rime OS on $1 open"
+  fi
+  mkfs.btrfs -f "${mk[@]}" -L "$NIXOS_ROOT_LABEL" "$2" >>"$LOG" 2>&1 || nixos_fail "mkfs.btrfs failed on $2"
+  if [ "$NIXOS_TAIL_OFFSET" != 0 ]; then
+    nixos_tail_reopen "$1" || rc=$?
+    case $rc in
+      0) log "nixos: the copy on $1 is unchanged after mkfs" ;;
+      2) nixos_fail "This installer's copy of Rime OS on $1 changed while the partition was being prepared, so nothing was installed from it" ;;
+      *) nixos_fail "This installer's copy of Rime OS on $1 could not be opened again" ;;
+    esac
+  fi
+}
+
+nixos_handoff() { sed -n "s/^$1=\([0-9a-fA-F-]*\)\$/\1/p" "${RIME_LIVE_MEDIUM:-/run/initramfs/live}/rimeinst/handoff.cfg" 2>/dev/null | head -1; }
+
+nixos_medium_open() {
+  local live="${RIME_LIVE_MEDIUM:-/run/initramfs/live}" img src off=0 len dev size want_sum want_len rc=0
+  NIXOS_TAIL_OFFSET=0
+  [ -n "$(nixos_handoff cache_offset)" ] || [ "${ESP_IS_LIVE:-0}" = 1 ] && NIXOS_STAGED=1
+  nixos_copy_wait
+  nixos_medium_close || die "An earlier attempt still holds this installer's copy of Rime OS open. Nothing has been erased. Restart the computer from the installer and try again."
+  read -r want_sum want_len <<<"$(nixos_stamp nixos-cache-image)"
+  [[ $want_sum =~ ^[0-9a-f]{64}$ && $want_len =~ ^[1-9][0-9]{0,12}$ ]] \
+    || die "This ISO does not say which copy of Rime OS it carries ($NIXOS_STAMPS/nixos-cache-image). Nothing has been erased. The ISO was built incorrectly; download it again."
+  img="$live/nix-cache.img"
+  if [ -f "$img" ]; then
+    size=$(stat -c %s "$img")
+    [ "$size" = "$want_len" ] || nixos_medium_damaged "nix-cache.img has $size bytes instead of $want_len"
+    dev="$img" len="$size"
+    log "nixos: cache: $img ($size bytes)"
+  else
+    off=$(nixos_handoff cache_offset); len=$(nixos_handoff cache_bytes); src=$(nixos_handoff root_partuuid)
+    [[ $off =~ ^[1-9][0-9]{0,15}$ && $len =~ ^[1-9][0-9]{0,15}$ && $src =~ ^[0-9a-fA-F-]{36}$ ]] \
+      || nixos_medium_damaged "nix-cache.img is missing"
+    [ "$len" = "$want_len" ] || nixos_medium_damaged "the hand-off file gives it $len bytes instead of $want_len"
+    dev=$(realpath -e "/dev/disk/by-partuuid/${src,,}" 2>/dev/null) && [ -b "$dev" ] \
+      || nixos_medium_damaged "the partition the Windows app prepared ($src) is gone"
+    size=$(lsblk -bdno SIZE "$dev" 2>/dev/null | tr -d ' ')
+    # In the back of the partition, on a 1 MiB boundary, wholly inside it, its last MiB left alone (nixos_mkroot).
+    [[ $size =~ ^[0-9]+$ ]] && [ $((off % 1048576)) = 0 ] && [ $((off + len + 1048576)) -le "$size" ] \
+      || nixos_medium_damaged "the hand-off file places it outside $dev"
+    if [ "$INSTALL_MODE" = partition ] && [ "$(realpath -e "$TARGET")" = "$dev" ]; then
+      NIXOS_TAIL_OFFSET="$off" NIXOS_TAIL_LEN="$len" NIXOS_TAIL_SUM="$want_sum"
+      [ "$off" -ge "$NIXOS_TAIL_MIN" ] \
+        || nixos_medium_damaged "the hand-off file leaves only $((off / 1000000000)) GB of $dev for the install"
+    elif [ "$INSTALL_MODE" != partition ] && [ "/dev/$(lsblk -dno PKNAME "$dev" | tr -d ' ')" = "$DISK" ]; then
+      die "$DISK holds the copy of Rime OS this installer installs from. Nothing has been erased. Choose the partition the Windows app prepared ($dev)."
+    fi
+    log "nixos: cache: $len bytes at $off of $dev (staged by the Windows app)"
+  fi
+  note "Reading this installer's copy of Rime OS … (nothing is erased yet; a slow USB stick needs a few minutes)"
+  nixos_medium_attach "$want_sum" "$dev" "$off" "$len" || rc=$?
+  case $rc in
+    0) : ;;
+    2) nixos_medium_damaged "it is damaged (its SHA-256 is not the one this installer was built with)" ;;
+    *) nixos_medium_damaged "it could not be opened" ;;
+  esac
+  # What nixos_mkroot will do with a copy in the target, tried now, while nothing is erased.
+  if [ "$NIXOS_TAIL_OFFSET" != 0 ]; then
+    nixos_tail_release "$dev" || nixos_medium_damaged "another program holds $dev open"
+    nixos_tail_reopen "$dev" || nixos_medium_damaged "it could not be opened a second time"
+  fi
+}
+
+# rime-install --check-copy TARGET: for the window, on an install the Windows app staged, before the user is asked to
+# confirm. Opens, checks, closes and opens the copy exactly as the install will, and writes nothing.
+nixos_check_copy() {  # $1=the partition the hand-off names
+  INSTALL_MODE=partition; TARGET="$1"; ESP_IS_LIVE=1
+  nixos_copy_wait           # after this no install is reading the copy, nor a program that one left behind
+  clear_crashed_install
+  nixos_medium_open
+  nixos_medium_close
+  echo "RIME-COPY-OK"
+}
+
+nixos_medium_damaged() {  # $1=what is wrong
+  nixos_medium_close || true
+  if [ "$NIXOS_STAGED" = 1 ]; then
+    die "This installer's own copy of Rime OS cannot be used: $1.
+
+Nothing has been erased — your disks are untouched.
+Restart into Windows and run the Rime OS installer again."
+  fi
+  die "This USB stick's copy of Rime OS cannot be used: $1.
+
+Nothing has been erased — your disks are untouched.
+The stick is damaged or was not written completely. Check the downloaded ISO against its SHA-256, write it to a stick again (another one if you can), and try again."
 }
 
 nixos_cache_url() {  # $1=stamped value  $2=seam value  $3=what (for the log) — prints the URL to use
   local v="$1"
   if [ -n "$2" ]; then v="$2"; log "nixos: TEST $3 $2"; fi
-  [ "$v" = iso ] && v="file://${RIME_LIVE_MEDIUM:-/run/initramfs/live}/nix-cache"
+  [ "$v" = iso ] && v="file://$NIXOS_WORK/cache"
   printf '%s' "$v"
 }
 
@@ -178,8 +366,8 @@ nixos_net_diagnose() {  # $1=URL
 
 nixos_net_check() {  # $1=URL — waits for a just-connected link, then refuses by the layer that is missing
   case "$1" in file://*) return 0 ;; esac
-  local v="" w
-  for w in 1 2 3 4 5 6 7 8 9 10; do
+  local v=""
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
     v=$(nixos_net_diagnose "$1")
     [ "$v" = ok ] && break
     sleep 2
@@ -228,6 +416,9 @@ Erase or relabel $dev (an earlier Rime OS install?), or disconnect it, then try 
 
 # The ESP partition mode installs to, read-only: Windows Boot Manager on it?
 # How much room? Another loader at the removable path?
+NIXOS_NEEDS_UEFI="This computer started the installer in legacy BIOS mode, and Rime OS starts in UEFI mode only.
+Restart, open the firmware setup (often F2, F10 or Del), set the boot mode to UEFI and turn off CSM or Legacy boot, then start the USB stick again. If the boot menu lists the stick twice, choose the one that starts with \"UEFI\".
+A computer without UEFI cannot run Rime OS."
 nixos_esp_probe() {
   local m own=0
   NIXOS_ESP_WINDOWS=0; NIXOS_ESP_FREE=0
@@ -311,12 +502,20 @@ nixos_floor_hint() {  # $1=disk|partition — what to do when only the gaming sy
 
 # ── pre-flight: everything that can refuse, while every disk is intact ──────
 nixos_preflight() {
+  # Rime OS starts through shim and GRUB on an EFI partition only: no BIOS boot partition is made. The stick itself
+  # starts on both, so that a PC in the wrong mode is told here instead of installing something that cannot start.
+  [ -d "${RIME_EFI_SYSFS:-/sys/firmware/efi}" ] || die "$NIXOS_NEEDS_UEFI
+
+Nothing has been erased — your disks are untouched."
   NIXOS_SYSTEM=$(nixos_stamp nixos-system)
   NIXOS_PUBKEY=$(nixos_stamp nixos-cache.pub)
   NIXOS_UP_PUBKEY=$(nixos_stamp nixos-upstream-cache.pub)
   NIXOS_VARIANT=$(nixos_stamp nixos-variant); : "${NIXOS_VARIANT:=plain}"
   NIXOS_RELEASE_DIR="$NIXOS_STAMPS/nixos-release"
   [ -n "${RIME_NIXOS_STAMPS:-}" ] && log "nixos: TEST stamps from $RIME_NIXOS_STAMPS"
+  # OFFLINE=1: everything comes from this medium, and nothing below may ask for a network or blame one.
+  NIXOS_OFFLINE=0
+  if [ "$(nixos_stamp nixos-cache)" = iso ] && [ -z "${RIME_NIXOS_CACHE:-}" ]; then NIXOS_OFFLINE=1; fi
   NIXOS_CACHE=$(nixos_cache_url "$(nixos_stamp nixos-cache)" "${RIME_NIXOS_CACHE:-}" cache)
   NIXOS_UP_CACHE=""
   if [ -n "$NIXOS_UP_PUBKEY" ] || [ -n "${RIME_NIXOS_UPSTREAM_CACHE:-}" ]; then
@@ -429,7 +628,7 @@ Install from Windows with the Rime OS installer app (it makes Rime's own EFI par
   log "nixos: early microcode for this machine: $NIXOS_MICROCODE"
 
   # ── tools and loaders ──────────────────────────────────────────────────────
-  for k in nix python3 openssl timeout xargs unshare sgdisk wipefs partprobe udevadm mkfs.vfat mkfs.btrfs btrfs chattr blkid findmnt lsblk; do
+  for k in nix python3 openssl timeout xargs unshare losetup blockdev flock mountpoint sgdisk wipefs partprobe udevadm mkfs.vfat mkfs.btrfs btrfs chattr blkid findmnt lsblk; do
     have "$k" || die "$k is missing from this installer, so $DISK cannot be prepared. Nothing has been erased. The ISO was built incorrectly; download it again."
   done
   if [ "$INSTALL_MODE" = partition ]; then
@@ -464,6 +663,7 @@ Install from Windows with the Rime OS installer app (it makes Rime's own EFI par
   [ -z "$NIXOS_UP_CACHE" ] || nixos_net_check "$NIXOS_UP_CACHE"
 
   # ── the system is a signed release, in its caches, before a disk is touched ─
+  [ "$NIXOS_OFFLINE" = 0 ] || nixos_medium_open
   nixos_release_check
   if [ "$INSTALL_MODE" = partition ]; then
     local need=$(( NIXOS_BOOT_BYTES + NIXOS_ESP_SLACK ))
@@ -478,7 +678,7 @@ Install from Windows with the Rime OS installer app (it makes Rime's own EFI par
 # manifest and the per-cache path lists in $NIXOS_WORK/release.
 nixos_release_check() {
   local out rc=0 sum
-  note "Checking that $NIXOS_SYSTEM is a signed Rime OS release …"
+  note "Checking that this is a signed Rime OS release …"
   rm -rf "$NIXOS_WORK/release"; mkdir -p "$NIXOS_WORK"
   out=$(python3 -I "$NIXOS_CHECKER" check --release-dir "$NIXOS_RELEASE_DIR" --system "$NIXOS_SYSTEM" \
           --variant "$NIXOS_VARIANT" --install-variant "$NIXOS_INSTALL_VARIANT" \
@@ -488,14 +688,15 @@ nixos_release_check() {
   log "nixos: release check rc=$rc: $out"
   case "$rc" in
     0) : ;;
-    2) die "The package cache did not answer while Rime OS was being checked (${out#unreachable: }).
+    2) [ "$NIXOS_OFFLINE" = 0 ] || nixos_medium_damaged "${out#unreachable: }"
+       die "The package cache did not answer while Rime OS was being checked (${out#unreachable: }).
 
 Nothing has been erased — your disks are untouched.
 Check the network connection, then try again." ;;
     *) die "This ISO's copy of Rime OS failed its release check: ${out#refused: }.
 
 Nothing has been erased — your disks are untouched.
-The ISO or its package cache is not a Rime OS release; download the ISO again from rimeos.com." ;;
+$( [ "$NIXOS_OFFLINE" = 1 ] && echo "This ISO is damaged or is not a Rime OS release" || echo "The ISO or its package cache is not a Rime OS release" ); download the ISO again from rimeos.com." ;;
   esac
   sum="$NIXOS_WORK/release/summary.json"
   NIXOS_RELEASE=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["release"])' "$sum")
@@ -512,7 +713,11 @@ The ISO or its package cache is not a Rime OS release; download the ISO again fr
   # Every path, signed by the trusted key ITSELF (not merely by a key of the same name, which is all a narinfo's
   # Sig line names), per cache, both caches at once and bounded: `nix copy` checks the same again, but only after
   # the wipe.
+  # The offline ISO's copy is also READ here, all of it: a stick with a bad block, or a changed file, is found while
+  # every disk is intact, not halfway through the copy. (A network install cannot do that without downloading twice;
+  # there `nix copy` finds it.)
   local pr="" pu="" fail="" t0 t1
+  [ "$NIXOS_OFFLINE" = 0 ] || note "Checking every package of Rime OS against its signature … (nothing is erased yet)"
   t0=$(date +%s%N)
   nixos_verify "$NIXOS_CACHE" "$NIXOS_PUBKEY" "$NIXOS_WORK/release/rime.paths" & pr=$!
   if [ -s "$NIXOS_WORK/release/upstream.paths" ]; then
@@ -520,16 +725,34 @@ The ISO or its package cache is not a Rime OS release; download the ISO again fr
   fi
   wait "$pr" || fail="${NIXOS_PUBKEY%%:*} ($NIXOS_CACHE)"
   if [ -n "$pu" ]; then wait "$pu" || fail="${fail:+$fail and }${NIXOS_UP_PUBKEY%%:*} ($NIXOS_UP_CACHE)"; fi
+  cat "$NIXOS_WORK"/release/*.paths.log >>"$LOG" 2>/dev/null
+  if [ -n "$fail" ] && [ "$NIXOS_OFFLINE" = 1 ]; then
+    nixos_medium_damaged "$(nixos_verify_reason "$fail")"
+  fi
   [ -z "$fail" ] || die "Rime OS release $NIXOS_RELEASE in its package cache is not signed by $fail, or the cache did not answer in time. Nothing has been erased."
   t1=$(date +%s%N)
   log "nixos: release $NIXOS_RELEASE verified: $(tr -d '\n' < "$sum") store-verify-seconds=$(( (t1 - t0) / 1000000 / 1000 )).$(printf '%03d' $(( (t1 - t0) / 1000000 % 1000 )))"
 }
 
-nixos_verify() {  # $1=cache  $2=its key  $3=path list
-  timeout "$NIXOS_VERIFY_DEADLINE" xargs -a "$3" \
+nixos_verify() {  # $1=cache  $2=its key  $3=path list — signatures, and the contents too when they are on this medium
+  local depth=(--no-contents) limit="$NIXOS_VERIFY_DEADLINE"
+  if [ "$NIXOS_OFFLINE" = 1 ]; then depth=(); limit="$NIXOS_READ_DEADLINE"; fi
+  timeout "$limit" xargs -a "$3" \
     nix --extra-experimental-features nix-command --option build-users-group '' --option require-sigs true \
         --option trusted-public-keys "$2" --option substituters '' \
-        store verify --store "$1" --no-contents --sigs-needed 1 >>"$LOG" 2>&1
+        store verify --store "$1" "${depth[@]}" --sigs-needed 1 >"$3.log" 2>&1
+}
+
+nixos_verify_reason() {  # $1=the keys that failed — what `nix store verify` said, for a person
+  local p
+  p=$(cat "$NIXOS_WORK"/release/*.paths.log | sed -n "s|.*path '\(/nix/store/[^']*\)' was modified.*|\1|p" | tail -1)
+  if [ -n "$p" ]; then
+    echo "$p was changed or damaged since it was signed"
+  elif grep -q "is untrusted" "$NIXOS_WORK"/release/*.paths.log; then
+    echo "it is not signed by $1"
+  else
+    echo "it could not be read completely, or is not signed by $1"
+  fi
 }
 
 nixos_host_toml() {  # $1=file — host.toml for this machine (rime-hostlayer's schema)
@@ -551,7 +774,7 @@ nixos_host_toml() {  # $1=file — host.toml for this machine (rime-hostlayer's 
 }
 
 nixos_esp() {  # $1=mounted ESP  $2=its FAT UUID — Fedora's shim + GRUB with bootupd's static config
-  local d="$1" u="$2" x f
+  local d="$1" u="$2" f
   # A Fedora-family neighbour's \EFI\fedora is rewritten below: its originals go to ESP_BACKUP_DIR first, as on
   # the bootc path (cp -n keeps the TRUE originals an earlier install backed up).
   if [ "${ESP_SHARED_FEDORA:-0}" = 1 ] && [ -d "$d/EFI/fedora" ]; then
@@ -626,11 +849,34 @@ nixos_switches() {
   done
 }
 
+# The staged copy has done its work: the filesystem grows over it. Power may fail at any point: btrfs commits the new
+# size in one transaction, so the root has the old size or the new one, and an installed system that finds the old
+# one grows it at its first start (rime-staged-cleanup). First both ends of the copy are cleared: no squashfs
+# signature is left in the partition's free space. A failure leaves a working, smaller root, so it is only a note.
+nixos_reclaim_tail() {  # $1=the root filesystem's device
+  [ "$NIXOS_TAIL_OFFSET" != 0 ] || return 0
+  local len m="$NIXOS_WORK/grow" ok=0
+  len="$NIXOS_TAIL_LEN"
+  mkdir -p "$m"
+  if nixos_tail_release "$1" \
+     && dd if=/dev/zero of="$1" bs=1M count=1 seek="$NIXOS_TAIL_OFFSET" oflag=seek_bytes,direct conv=notrunc >>"$LOG" 2>&1 \
+     && dd if=/dev/zero of="$1" bs=1M count=1 seek="$(( (NIXOS_TAIL_OFFSET + len + 1048575) / 1048576 * 1048576 - 1048576 ))" oflag=seek_bytes,direct conv=notrunc >>"$LOG" 2>&1 \
+     && mount -o subvolid=5 "$1" "$m" >>"$LOG" 2>&1; then
+    btrfs filesystem resize max "$m" >>"$LOG" 2>&1 && rm -f "$m/@nixos/var/lib/rime/install/grow-root" && ok=1
+    umount "$m" >>"$LOG" 2>&1 || ok=0
+  fi
+  if [ "$ok" = 1 ]; then log "nixos: the root filesystem now fills $1"
+  else note "Rime OS could not take back the space its installer used on $1. It works without it, and tries again at its first start."
+  fi
+  return 0
+}
+
 # ── the install: everything from here on destroys $DISK (or $TARGET) ────────
 nixos_install() {
   local esp root dev esp_uuid groups g have_groups espnum
   TARGET_DESC="${TARGET_DESC:-$DISK}"
   note "Installing Rime OS to $TARGET_DESC … (full log: $LOG)"
+  # shellcheck disable=SC2034  # read by die() in rime-install, which sources this file
   WROTE_DISK=1
   udevadm settle --timeout=30 >>"$LOG" 2>&1 || true
   if [ "$INSTALL_MODE" = partition ]; then
@@ -697,7 +943,9 @@ nixos_install() {
     log "luks: $root uuid=$LUKS_UUID mapper=$LUKS_MAPPER unlock-keymap=${UNLOCK_KEYMAP:-us}"
   fi
 
-  mkfs.btrfs -f -L "$NIXOS_ROOT_LABEL" "$dev" >>"$LOG" 2>&1 || nixos_fail "mkfs.btrfs failed on $dev"
+  # A staged Windows install reads its copy of Rime OS from the END of this partition while it installs: the
+  # filesystem stops before it, and takes those bytes afterwards.
+  nixos_mkroot "$root" "$dev"
   mkdir -p "$TROOT"
   mount -o subvolid=5 "$dev" "$TROOT" >>"$LOG" 2>&1 || nixos_fail "Could not mount the new root filesystem"
   local s
@@ -764,6 +1012,7 @@ nixos_install() {
   gen=${gen#system-}; gen=${gen%-link}
   nixos_release_state "$gen" || nixos_fail "Could not record the installed release"
   nixos_switches || nixos_fail "Could not switch on the features of the $NIXOS_INSTALL_VARIANT system"
+  # shellcheck disable=SC2034  # read by die() in rime-install, which sources this file
   INSTALLED_OK=1
   log "nixos: entries: $(ls "$TROOT/boot/loader/entries" | tr '\n' ' '); release $NIXOS_RELEASE generation $gen"
 
@@ -786,15 +1035,9 @@ nixos_install() {
     install -Dm0644 "$NIXOS_STAMPS/nixos-mok.der" "$TROOT/var/lib/rime/secureboot/rime-mok.der"
   fi
 
-  # A firmware boot entry for shim, as bootupd makes for a bootc install, but
-  # never for a loop-backed disk (BOOT-BREAKAGE-2026-09-20: that entry would
-  # land in the firmware of the machine RUNNING the installer).
-  if disk_is_loopback "$DISK"; then
-    log "nvram: $DISK is loop-backed — no firmware entry"
-  elif have efibootmgr && [ -d /sys/firmware/efi/efivars ]; then
-    efibootmgr -q --create --disk "$DISK" --part "$espnum" --label "Rime OS" --loader '\EFI\fedora\shimx64.efi' >>"$LOG" 2>&1 \
-      && log "nvram: Rime OS -> $DISK part $espnum \\EFI\\fedora\\shimx64.efi" \
-      || log "nvram: efibootmgr failed; the removable path EFI/BOOT/BOOTX64.EFI still boots"
+  # Until nixos_reclaim_tail is through, the installed system's rime-root-grow has it to do.
+  if [ "$NIXOS_TAIL_OFFSET" != 0 ]; then
+    install -Dm0644 /dev/null "$TROOT/var/lib/rime/install/grow-root" || nixos_fail "Could not write to the new system"
   fi
 
   # The Secure Boot way back the boot hook wrote under nixos-install, for nixos_mok's notes.
@@ -810,6 +1053,23 @@ nixos_install() {
     # names its partition by PARTUUID, not by label, so a retry still starts).
     nixos_relabel_esp "$esp" || nixos_fail "Could not name the EFI partition $esp \"$NIXOS_ESP_LABEL\""
   fi
+
+  # Every step that can fail is through; until here a computer with another system still starts that one.
+  # shellcheck disable=SC2034  # read by rime-install
+  NIXOS_STARTS=1
+  # A firmware boot entry for shim, as bootupd makes for a bootc install, but
+  # never for a loop-backed disk (BOOT-BREAKAGE-2026-09-20: that entry would
+  # land in the firmware of the machine RUNNING the installer).
+  if disk_is_loopback "$DISK"; then
+    log "nvram: $DISK is loop-backed — no firmware entry"
+  elif have efibootmgr && [ -d /sys/firmware/efi/efivars ]; then
+    efibootmgr -q --create --disk "$DISK" --part "$espnum" --label "Rime OS" --loader '\EFI\fedora\shimx64.efi' >>"$LOG" 2>&1 \
+      && log "nvram: Rime OS -> $DISK part $espnum \\EFI\\fedora\\shimx64.efi" \
+      || log "nvram: efibootmgr failed; the removable path EFI/BOOT/BOOTX64.EFI still boots"
+  fi
+
+  # Last of all: Rime OS is complete and starts from here on, whatever happens to the power.
+  [ "$INSTALL_MODE" != partition ] || nixos_reclaim_tail "$dev"
   udevadm settle --timeout=30 >>"$LOG" 2>&1 || true
   return 0
 }
@@ -906,6 +1166,8 @@ start it."
       log "secureboot: could not set MokTimeout; MokManager keeps its 10-second countdown"
       sb_wait="Press a key on it within 10 seconds, or it closes and boots on without the key."
     fi
+    case "${KEYMAP:-us}" in us|us,*) ;; *) sb_wait="$sb_wait
+It always uses the US keyboard layout, not yours." ;; esac
     if [ "$NIXOS_SB_MENU" = 1 ]; then
       sb_missed="If it does not appear, or the key does not get enrolled:
 

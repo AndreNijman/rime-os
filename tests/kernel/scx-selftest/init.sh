@@ -147,7 +147,8 @@ run_load() {
 args_for() {
     case "$1" in
         scx_layered) echo "--run-example" ;;   # needs a layer spec; this is upstream's built-in one
-        scx_flow) echo "--no-webui" ;;         # do not open a listening socket
+        scx_flow)                              # up to scx 1.1.4: do not open a listening socket
+            case "$("/usr/bin/$1" --help 2>&1)" in *--no-webui*) echo "--no-webui" ;; esac ;;
         *) echo "" ;;
     esac
 }

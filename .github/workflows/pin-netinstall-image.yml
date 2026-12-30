@@ -15,7 +15,9 @@
 #
 # Run it for every netinstall release, before publishing:
 #   gh workflow run pin-netinstall-image.yml -f digest=sha256:… -f release=v2.1.0
-# installer/test-installer.sh refuses any workflow that deletes package versions.
+# tests/check-no-image-version-deletion.sh refuses any workflow that deletes
+# package versions, and tests/check-netinstall-pin.sh runs the steps below
+# against a fake registry.
 name: Pin a netinstall image
 
 on:

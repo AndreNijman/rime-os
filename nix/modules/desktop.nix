@@ -64,6 +64,8 @@ let
       fi
     ''} %N";
   };
+  # Always ${files + "/one/file"}: the whole tree as a source makes a new system of every edit under files/, the image
+  # edition's included, and so a release of nothing (checks.release-unit refuses it).
   files = ../../files;
   sw = "/run/current-system/sw";
   sessionsDir = "/etc/rime/wayland-sessions";
@@ -88,7 +90,12 @@ let
     # The Orca this system runs. A link to another build is from before an update; GNOME's enable (no force)
     # cannot replace it ("File exists") and leaves it, pinning that build until it is collected.
     current=""
-    [[ $(${pkgs.coreutils}/bin/readlink -f /etc/systemd/user/orca.service) =~ $store ]] && current=''${BASH_REMATCH[1]}
+    system=$(${pkgs.coreutils}/bin/readlink -f /etc/systemd/user/orca.service)
+    [[ $system =~ $store ]] && current=''${BASH_REMATCH[1]}
+    # Plasma's switch (kded's screenreader module) keeps its state in the wants link and nowhere else, and does not
+    # enable the unit again at a login: with Plasma installed that link is the user's choice, so it is kept, and moved
+    # to the current build after an update.
+    plasma=${if config.rime.desktops.kde.enable then "yes" else "no"}
     for link in "$dir/orca.service" "$dir"/*.wants/orca.service; do
       [ -L "$link" ] || continue
       target=$(${pkgs.coreutils}/bin/readlink -- "$link") || continue
@@ -97,6 +104,10 @@ let
         # It decides nothing about whether a reader starts: it replaces the system's orca.service, kept current
         # by every update, with this one build.
         why="it replaced the system's orca.service with one build of it"
+      elif [ "$plasma" = yes ] && [ -n "$current" ]; then
+        [ "$target" = "$system" ] && continue
+        ${pkgs.coreutils}/bin/ln -sfn -- "$system" "$link" && echo "moved $link from $target to the system's Orca"
+        continue
       elif [ ! -e "$link" ]; then
         why="its target is gone"
       elif [ "$wanted" = no ]; then
@@ -151,11 +162,11 @@ let
   # /usr/share/rime/secrets-provider. Reached at ${sw}/share/... (stable, see the header).
   rimeDesktopData = pkgs.runCommand "rime-desktop-data" { } ''
     mkdir -p $out/share/rime $out/share/backgrounds/rime
-    cp -r ${files}/desktop/hypr $out/share/rime/hypr
-    cp -r ${files}/desktop/labwc $out/share/rime/labwc
-    cp -r ${files}/desktop/safe-graphics $out/share/rime/safe-graphics
-    cp ${files}/system/rime-secrets-provider $out/share/rime/secrets-provider
-    cp ${files}/branding/wallpapers/rime-wallpaper-default.jpg $out/share/backgrounds/rime/default.jpg
+    cp -r ${files + "/desktop/hypr"} $out/share/rime/hypr
+    cp -r ${files + "/desktop/labwc"} $out/share/rime/labwc
+    cp -r ${files + "/desktop/safe-graphics"} $out/share/rime/safe-graphics
+    cp ${files + "/system/rime-secrets-provider"} $out/share/rime/secrets-provider
+    cp ${files + "/branding/wallpapers/rime-wallpaper-default.jpg"} $out/share/backgrounds/rime/default.jpg
     chmod -R u+w $out
 
     # The session PATH (session.lua:16, labwc autostart:14) names only FHS bin dirs, which on NixOS
@@ -229,7 +240,7 @@ let
       Keywords=tiling;wayland;compositor;
       EOF
       for f in niri rime-labwc rime-safe-graphics; do
-        cp ${files}/desktop/wayland-sessions/$f.desktop $d/$f.desktop
+        cp ${files + "/desktop/wayland-sessions"}/$f.desktop $d/$f.desktop
       done
       chmod u+w $d/*
       sed -i 's|^Exec=niri --session$|Exec=${niriSession}|' $d/niri.desktop
@@ -254,8 +265,8 @@ let
       [ "$(printf '%s\n' "$subtext" | grep -c '^#')" = 1 ]
       mkdir -p $out/share/rime-greet/session-icons
       mark=$out/share/rime-greet/session-icons/rime-safe-graphics.svg
-      [ "$(grep -o '{{accent}}' ${files}/branding/ridge/templates/rime-symbol-small.svg.in | wc -l)" = 2 ]
-      sed "s/{{accent}}/$subtext/g" ${files}/branding/ridge/templates/rime-symbol-small.svg.in > $mark
+      [ "$(grep -o '{{accent}}' ${files + "/branding/ridge/templates/rime-symbol-small.svg.in"} | wc -l)" = 2 ]
+      sed "s/{{accent}}/$subtext/g" ${files + "/branding/ridge/templates/rime-symbol-small.svg.in"} > $mark
       if grep -q '{{' $mark; then exit 1; fi
       [ "$(grep -o "fill=\"$subtext\"" $mark | wc -l)" = 2 ]
       sed -i "/^Exec=/a Icon=$mark" $d/rime-safe-graphics.desktop
@@ -328,7 +339,7 @@ let
   # renames keyring files under a live daemon. checks.desktop asserts the comm and the guard.
   keyringLogin = pkgs.runCommand "rime-keyring-login" { } ''
     mkdir -p $out/libexec
-    cp ${files}/system/libexec/rime-keyring-login $out/libexec/rime-keyring-login
+    cp ${files + "/system/libexec/rime-keyring-login"} $out/libexec/rime-keyring-login
     chmod u+w,+x $out/libexec/rime-keyring-login
     substituteInPlace $out/libexec/rime-keyring-login \
       --replace-fail '#!/usr/bin/python3' '#!${pkgs.python3}/bin/python3' \
@@ -844,15 +855,16 @@ in
       # ── Accessibility: Orca + the AT-SPI bus the greeter publishes on (Containerfile.core:1815) ──
       services.gnome.at-spi2-core.enable = true;
       services.orca.enable = true;
-      # Orca starts in GNOME, or for a live session whose user asked through Rime's switch, and nowhere else.
+      # Orca starts in GNOME and Plasma, or for a live session whose user asked through Rime's switch, and nowhere else.
       # GNOME's settings daemon (gsd-a11y-settings, manage_orca) answers screen-reader-enabled=true at every GNOME
       # start with StartUnit and, independently of it, a persistent EnableUnitFilesWithFlags (gnome-settings-systemd.c:
       # two separate D-Bus calls; a failed enable is only a warning): links in ~/.config/systemd/user (orca.service and
       # graphical-session.target.wants/orca.service) that point into the store. orca.service is
       # WantedBy=graphical-session.target, so from then on every graphical session of that user started a reader:
       # Rime's Hyprland, and COSMIC, where cosmic-session runs its own orca and the two `orca --replace` replaced each
-      # other until the unit's restart limit. A skipped unit is inactive with Result=exec-condition.
-      # checks.desktops-screen-reader-{gnome,cosmic}.
+      # other until the unit's restart limit. Plasma's own switch is the same enable and start of this unit (kded's
+      # screenreader module), so the unit runs there too. A skipped unit is inactive with Result=exec-condition.
+      # checks.desktops-screen-reader-{gnome,kde,cosmic}.
       systemd.user.services.orca = {
         overrideStrategy = "asDropin";
         serviceConfig.ExecCondition = "${orcaCondition}";
@@ -869,7 +881,8 @@ in
       };
       # The links that enable leaves behind, removed when the user manager starts: the one that replaces the
       # system's orca.service with one build of it (a garbage collection breaks it), a wants link to another Orca
-      # build than the system's, and the wants link unless the user has the reader on.
+      # build than the system's, and the wants link unless the user has the reader on. With Plasma installed the wants
+      # link stays and is moved to the system's build.
       systemd.user.services.rime-screen-reader-links = {
         description = "Remove the Orca links GNOME left in the user's systemd configuration";
         wantedBy = [ "default.target" ];

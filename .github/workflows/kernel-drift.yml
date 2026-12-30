@@ -41,6 +41,7 @@ on:
     # the new value is the newest, rather than a week later.
     paths:
       - 'kernel/kernel.pin'
+      - 'nix/pkgs/kernel/kernel.pin'
       - 'tests/check-kernel-drift.sh'
       - '.github/workflows/kernel-drift.yml'
 
@@ -58,7 +59,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Is kernel/kernel.pin still current?
+      - name: Are the kernel pins still current?
         id: check
         run: |
           set +e
@@ -85,7 +86,7 @@ jobs:
           if [ "${RC}" = "2" ]; then
             head="A drift lookup COULD NOT BE PERFORMED. This is not a pass and not drift — it means the check could not answer."
           else
-            head="kernel/kernel.pin has drifted from upstream. Details below; the report says which input moved and what to bump."
+            head="A kernel pin has drifted from upstream (kernel/kernel.pin is bootc, nix/pkgs/kernel/kernel.pin is NixOS). Details below; the report says which input moved and what to bump."
           fi
           {
             echo "${head}"

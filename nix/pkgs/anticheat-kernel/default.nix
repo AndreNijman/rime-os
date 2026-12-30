@@ -20,12 +20,12 @@ let
     akmods = fetch {
       name = "ublue-akmods-${rel}-rpms";
       inherit (pin.akmods) repository layer rpms;
-      outputHash = "sha256-czYILB58qn31GCbr+J7Yq6/47/Okt2CbaEjklmnPSoo=";
+      outputHash = "sha256-T4jEAH7P8pgAhvqeRIagthchz2vk4B1ZF7duITgY8CI=";
     };
     nvidia = fetch {
       name = "ublue-akmods-nvidia-open-${rel}-rpms";
       inherit (pin.nvidia) repository layer rpms;
-      outputHash = "sha256-rMCOAeHRqTTe8oLMMtHA8CfCxr96k3QpEhlFRR8mW1I=";
+      outputHash = "sha256-KpbMsZ6WZ2ICuzy+MpR2ot22AJ48S2mqOKipCrIOb9A=";
     };
   };
   rpm = dir: path: "${dir}/${builtins.baseNameOf path}";
@@ -224,7 +224,8 @@ let
   kmodSigner = pkgs.kmod.overrideAttrs (o: {
     pname = "kmod-with-openssl";
     buildInputs = o.buildInputs ++ [ pkgs.openssl ];
-    configureFlags = o.configureFlags ++ [ "--with-openssl" ];
+    # Meson builds kmod now; the last value of a repeated option wins.
+    mesonFlags = o.mesonFlags ++ [ "-Dopenssl=enabled" ];
   });
 
   # linuxPackages for the vendor kernel. Nothing in it may be BUILT against this kernel (there are no headers, and a

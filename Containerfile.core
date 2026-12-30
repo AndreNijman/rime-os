@@ -296,6 +296,8 @@ FROM ${RIME_KERNEL_IMAGE} AS kernel-rpms
 # scx-builder` builds only this and the kernel tier.
 FROM quay.io/fedora/fedora-bootc:45 AS scx-builder
 ENV CARGO_HOME=/build/.cargo
+# Held at 1.1.4 with the 7.2.11 kernel (2026-12-29; nix/pkgs/kernel/kernel.pin says why): the scheduler set is
+# only ever proven against the kernel it ships with. NixOS has 1.1.5 on 7.3.
 ARG SCX_VERSION=1.1.4
 ARG SCX_SHA256=efce300f7816c2ef14028acee58150c792dadf4ebe4950aff263b54771adb2f4
 # scx_loader + scxctl live in their own repository since scx 1.0.18. Same tag
@@ -704,6 +706,20 @@ RUN set -eux; \
     echo "firmware: iwlwifi $(find /usr/lib/firmware -name 'iwlwifi*' | wc -l) files, SOF + UCM2 present"; \
     dnf5 clean all
 
+# MT7925 Wi-Fi firmware, held at build 20260813: the next one is reported to cut downloads to 16-30 Mbit/s
+# (nix/pkgs/mt7925-firmware.nix says which and when to drop this; checks.wifi-firmware keeps the two pins equal).
+# firmware/updates is searched before the packaged files, and an uncompressed file before a compressed one.
+RUN set -eux; \
+    d=/usr/lib/firmware/updates/mediatek/mt7925; mkdir -p "$d"; cd "$d"; \
+    for f in WIFI_MT7925_PATCH_MCU_1_1_hdr.bin WIFI_RAM_CODE_MT7925_1_1.bin; do \
+        curl -fsSL --retry 3 -o "$f" "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/a2dcb924f0897368b0b4f305cbf9808cdda90ce0/mediatek/mt7925/$f"; \
+    done; \
+    printf '%s\n' \
+        '8eb46014d2a6b4124472eee7476d995008a6f40b1daffef87eb42f30d98699e1  WIFI_MT7925_PATCH_MCU_1_1_hdr.bin' \
+        '23ff53b4bb639b30481e2e06bb1688569ad1ba971b897936db539882abfbd120  WIFI_RAM_CODE_MT7925_1_1.bin' \
+        | sha256sum -c -; \
+    chmod 0644 ./*.bin
+
 # ── Stage 1a2: the disk-unlock chain is an EXPLICIT dependency ─────────────
 #
 # cryptsetup was in this image, and nothing asked for it. `rpm -q --whatrequires
@@ -898,6 +914,11 @@ RUN --mount=type=secret,id=rime_sb_key --mount=type=secret,id=rime_sb_crt \
     dnf5 -y copr enable shdwchn10/xpadneo; \
     dnf5 -y install akmods kmodtool gcc make curl zstd; \
     dnf5 -y install akmod-nvidia akmod-xone akmod-xpadneo; \
+    NV="$(rpm -q --qf '%{VERSION}' akmod-nvidia)"; \
+    if [ "$(printf '%s\n' 7.3 "${KVER}" | sort -V | head -1)" = 7.3 ] \
+        && [ "$(printf '%s\n' 620.85.02 "${NV}" | sort -V | head -1)" != 620.85.02 ]; then \
+        echo "FATAL: Linux ${KVER} needs NVIDIA 620.85.02 or newer, not ${NV}: older drivers never power the card down on 7.3"; exit 1; \
+    fi; \
     for k in ${RIME_AKMODS}; do \
         echo "=== akmods: building ${k} for ${KVER} ==="; \
         akmods_rc=0; \
@@ -1736,7 +1757,6 @@ RUN set -eux; \
 # anything but English; kept, and named in the devstack below) and nodejs-docs:
 # 98 MiB of HTML that nothing on the machine reads. Excluded.
 RUN set -eux; \
-    dnf5 -y copr enable zeno/scrcpy; \
     dnf5 -y install --exclude='nodejs*-docs' \
         firefox \
         Thunar thunar-volman thunar-archive-plugin \
@@ -1752,11 +1772,10 @@ RUN set -eux; \
         gparted parted gdisk udisks2 smartmontools \
         fwupd \
         bluez bluez-tools bluez-obexd blueman pipewire-codec-aptx \
-        scrcpy android-tools; \
-    rpm -q scrcpy android-tools; \
+        android-tools; \
+    rpm -q android-tools; \
     rpm -q fwupd; \
     command -v fwupdmgr; \
-    command -v scrcpy; \
     command -v adb; \
     # ncurses-term is named, not assumed. It used to arrive as someone else's
     # dependency and stopped arriving when fedora-bootc moved (the core built
@@ -1801,10 +1820,45 @@ RUN set -eux; \
     # needs no unit enabled, but it needs to be installed — and it was only
     # here as somebody else's dependency, which is not a thing to rely on.
     test -x /usr/libexec/bluetooth/obexd; \
-    dnf5 -y copr disable zeno/scrcpy; \
     dnf5 -y install --skip-unavailable unrar; \
     systemctl enable bluetooth.service; \
     dnf5 clean all
+
+# ── scrcpy: the project's own Linux build, pinned ──────────────────────────
+# Fedora does not package it. It came from a one-person COPR that was deleted
+# on 2026-12-30, and the core build failed until this replaced it. The bytes
+# come from the project's release, checked against a hash kept here.
+#
+# To update: SCRCPY_VERSION, and SCRCPY_SHA256 from the release's SHA256SUMS.
+#
+# This build looks for adb and scrcpy-server beside its own binary, following
+# symlinks. adb is the image's (android-tools): two adb versions restart each
+# other's server, and the phone drops out.
+ARG SCRCPY_VERSION=5.2
+ARG SCRCPY_SHA256=b5a13b73dd82d39dd2816b68e28c2f1ef8944d116b29b21b7f0ffd4cda174a9d
+RUN set -eux; \
+    t="$(mktemp -d)"; \
+    curl -fsSL --retry 5 -o "$t/scrcpy.tar.gz" \
+        "https://github.com/Genymobile/scrcpy/releases/download/v${SCRCPY_VERSION}/scrcpy-linux-x86_64-v${SCRCPY_VERSION}.tar.gz"; \
+    echo "${SCRCPY_SHA256}  $t/scrcpy.tar.gz" | sha256sum -c -; \
+    tar -xzf "$t/scrcpy.tar.gz" -C "$t" --strip-components=1 --no-same-owner; \
+    install -Dm755 "$t/scrcpy" /usr/lib/scrcpy/scrcpy; \
+    install -m644 "$t/scrcpy-server" "$t/scrcpy.png" "$t/disconnected.png" /usr/lib/scrcpy/; \
+    ln -s ../../bin/adb /usr/lib/scrcpy/adb; \
+    ln -s ../lib/scrcpy/scrcpy /usr/bin/scrcpy; \
+    install -Dm644 "$t/scrcpy.1" /usr/share/man/man1/scrcpy.1; \
+    install -Dm644 "$t/LICENSE" /usr/share/licenses/scrcpy/LICENSE; \
+    install -Dm644 "$t/scrcpy.png" /usr/share/icons/hicolor/256x256/apps/scrcpy.png; \
+    install -d /usr/share/applications; \
+    printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=scrcpy' \
+        'GenericName=Android Remote Control' \
+        'Comment=Display and control your Android device' \
+        'Exec=scrcpy' 'Icon=scrcpy' 'Terminal=false' 'StartupNotify=false' \
+        'Categories=Utility;RemoteAccess;' > /usr/share/applications/scrcpy.desktop; \
+    rm -rf "$t"; \
+    test -x /usr/lib/scrcpy/adb; \
+    test -s /usr/lib/scrcpy/scrcpy-server; \
+    scrcpy --version | grep -F "scrcpy ${SCRCPY_VERSION} "
 
 # ── Stage 5a-print: printing + scanning ────────────────────────────────────
 # The image had NO print stack at all — no cups, no drivers, no discovery. A
@@ -2222,8 +2276,8 @@ RUN set -eux; \
 # personal repos. Take the official static musl release, pinned by version AND
 # verified against its published sha256 — an unverified curl|tar into /usr/bin
 # is a supply-chain hole, not a convenience.
-ARG STARSHIP_VERSION=v1.26.0
-ARG STARSHIP_SHA256=b7c232b0e8249d8e55a40beb79c5c43a7d370f3f9408bd215deb0170daeaadf3
+ARG STARSHIP_VERSION=v1.28.1
+ARG STARSHIP_SHA256=e37c84a07c3ed34da273934c2474380ddac1f1c67a6593051e8a938b04e3e168
 RUN set -eux; \
     url="https://github.com/starship/starship/releases/download/${STARSHIP_VERSION}/starship-x86_64-unknown-linux-musl.tar.gz"; \
     curl -fsSL "$url" -o /tmp/starship.tgz; \
@@ -2245,8 +2299,8 @@ RUN set -eux; \
 # block above uses. sing-box degrades one optional tab; a silently missing
 # zellij would reinstate exactly the defect this is closing — a product claim
 # naming a program the image does not ship.
-ARG ZELLIJ_VERSION=v0.45.1
-ARG ZELLIJ_SHA256=40bcc2e03f5d5ae8e054e39f676081fe12ab70871506996ba595834c3718eefc
+ARG ZELLIJ_VERSION=v0.46.2
+ARG ZELLIJ_SHA256=f2b958c18cbb44dd05b6bc470e49fa96e1e20954de2b7c6436f9e8f2afc0e838
 RUN set -eux; \
     url="https://github.com/zellij-org/zellij/releases/download/${ZELLIJ_VERSION}/zellij-x86_64-unknown-linux-musl.tar.gz"; \
     curl -fsSL "$url" -o /tmp/zellij.tgz; \

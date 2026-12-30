@@ -47,8 +47,9 @@ in
 
   config = lib.mkIf cfg.enable {
     # First release Rime installs on. Never bump it for an existing machine.
-    # Below mkDefault so the NixOS test framework and hosts can set their own without a conflict.
-    system.stateVersion = lib.mkOverride 1200 "26.11";
+    # Below mkDefault so hosts can set their own without a conflict, and above the NixOS test framework's 1200, which
+    # is nixpkgs' current release: the checks then test the value machines have.
+    system.stateVersion = lib.mkOverride 1190 "26.11";
 
     networking.hostName = lib.mkOverride 1200 "rime";
     networking.networkmanager.enable = true;

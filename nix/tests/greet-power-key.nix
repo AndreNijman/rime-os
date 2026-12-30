@@ -109,10 +109,10 @@ let
       # (6.18.59) it does not: QEMU's power button is the ACPI fixed-feature one (LNXPWRBN), that kernel's `button`
       # driver never binds it, and `tiny_power_button` does, which sends SIGRTMIN+4 straight to PID 1 (poweroff)
       # past logind and everything that holds a lock with it (measured: no "Power Button" input device, and the VM
-      # powered off with the greeter's lock held). The shipped kernel is 7.2 (kernel/kernel.pin) with
+      # powered off with the greeter's lock held). The shipped kernel is 7.3 (nix/pkgs/kernel/kernel.pin) with
       # CONFIG_ACPI_BUTTON=y (nix/pkgs/kernel/config), which leaves tiny_power_button unbuildable (Kconfig: depends on
-      # !ACPI_BUTTON). nixpkgs' 7.2 builds both drivers as modules, so tiny_power_button is kept out by name.
-      boot.kernelPackages = pkgs.linuxPackages_7_2;
+      # !ACPI_BUTTON). nixpkgs' 7.3 builds both drivers as modules, so tiny_power_button is kept out by name.
+      boot.kernelPackages = pkgs.linuxPackages_7_3;
       boot.blacklistedKernelModules = [ "tiny_power_button" ];
     };
 

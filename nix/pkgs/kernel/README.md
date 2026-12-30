@@ -1,28 +1,28 @@
 # Rime's kernel on NixOS
 
-CachyOS `cachyos-7.2.11-1` + BORE + sched_ext, x86-64-v3, HZ 1000, BTF on: the same kernel the bootc kernel
-tier builds (`Containerfile.kernel`, `kernel/`), built with nixpkgs' `linuxManualConfig` (PLAN.md 4.6, D7).
+CachyOS `cachyos-7.3.10-1` + BORE + sched_ext, x86-64-v3, HZ 1000, BTF on, built with nixpkgs' `linuxManualConfig` (PLAN.md 4.6, D7).
 
 | File | What it is |
 |---|---|
-| `pin.nix` | reads `kernel/kernel.pin` (still the one pin for both builds) |
+| `kernel.pin` | what the kernel is: tag, URLs, sha256s (bootc has its own, `kernel/kernel.pin`) |
+| `pin.nix` | reads `kernel.pin` |
 | `sources.nix` | the tarball, BORE patch and upstream config, fetched by kernel.pin's URL + sha256 |
 | `config.nix` | generates the .config: upstream config + the spec's `%prep` edits + NixOS options, `olddefconfig` |
 | `config` | the generated .config, committed; the kernel is built from THIS file |
 | `default.nix` | the kernel (`pkgs.rime.rime-kernel`) |
-| `packages.nix` | linuxPackages extension: msi-ec d7fbbd88 (into `updates/`), NVIDIA pinned to 615.78.08 |
-| `scx.nix` | `pkgs.rime.rime-scx`: the 16 schedulers bootc ships, from nixpkgs scx 1.1.4 |
+| `mt7925-no-self-managed-regd.patch` | keeps MT7925 Wi-Fi on the 7.2 regulatory path; drop it when upstream fixes the 0 dBm limits |
+| `packages.nix` | linuxPackages extension: msi-ec 92102fc1 (into `updates/`), NVIDIA pinned to 620.85.02 |
+| `scx.nix` | `pkgs.rime.rime-scx`: 15 sched-ext schedulers, from nixpkgs scx 1.1.5 |
 | `gate.nix` | the bootc kernel-tier gate as a check (`checks.kernel-gate`) |
 
-Checks (`nix/tests/kernel.nix`): `kernel-config-fresh`, `kernel-gate`, `kernel-vm`, `kernel-boot-budget`.
+Checks (`nix/tests/kernel.nix`): `kernel-config-fresh`, `kernel-nvidia-pairing`, `kernel-gate`, `kernel-vm`, `kernel-boot-budget`.
 
 - `kernel-gate` also runs bootc's `files/system/src/scx/check-sched-ext-ops.sh`: every member of this kernel's
-  `struct sched_ext_ops` must exist in the scx pin's bundled BPF header (7.2.9 and 7.2.11: 45 kernel members, 53 in the
-  header, 8 header-only). `rime-scx` asserts the scx source is the tarball bootc pinned (SCX_SHA256 efce300f…)
-  and that scx_lavd carries the stall fix (upstream 6d31ddd89).
+  `struct sched_ext_ops` must exist in the scx pin's bundled BPF header (7.3.10: 53 members in
+  both). `rime-scx` asserts that scx_lavd carries the stall fix (upstream 6d31ddd89).
 - `kernel-boot-budget` ports bootc's initramfs budget (`files/scripts/check-initramfs-budget.sh`): on a
   laptop-shaped system with `rime.kernel`, boot image + initrd stay under 130 MiB per generation (measured
-  16 + 28 MiB on 7.2.11) and the initrd holds no firmware-bearing KMS driver (nvidia*, nouveau, amdgpu, i915, xe, radeon)
+  17 + 27 MiB on 7.3.10) and the initrd holds no firmware-bearing KMS driver (nvidia*, nouveau, amdgpu, i915, xe, radeon)
   and no GPU firmware. The shipped host configuration replaces that stand-in once it exists.
 - `kernel-vm` also proves `modprobe nouveau` is refused (bootc's `install nouveau /bin/false`), and that
   nvidia and msi-ec, which cannot initialise without their hardware, still pass signature verification: a
@@ -30,9 +30,9 @@ Checks (`nix/tests/kernel.nix`): `kernel-config-fresh`, `kernel-gate`, `kernel-v
 
 ## Bumping the kernel
 
-1. Edit `kernel/kernel.pin` (tag, URLs, sha256s), as on bootc.
+1. Edit `kernel.pin` here (tag, URLs, sha256s).
 2. `nix build path:.#rime-kernel-config` and copy the result over `nix/pkgs/kernel/config`; review the diff.
-3. `nix build path:.#checks.x86_64-linux.kernel-gate` (builds the kernel, ~30-75 min) and `…kernel-vm`.
+3. Set `APEX_KERNEL_BUILD` back to 1 if the version moved. `nix build path:.#checks.x86_64-linux.kernel-gate` (builds the kernel, ~30-75 min) and `…kernel-vm`.
 
 `kernel-config-fresh` fails while step 2 is pending; `kernel-gate` fails if the build's own `oldconfig`
 changed anything in the committed config.
@@ -55,7 +55,7 @@ Value changes:
 
 | Option | bootc | Nix | Why |
 |---|---|---|---|
-| `LOCALVERSION` | `""` (release came from `EXTRAVERSION=-cachyos1.apex1.fc45.x86_64`) | `"-cachyos1-rime1"` | `uname -r` = `7.2.11-cachyos1-rime1`; `rime1` = kernel.pin `APEX_KERNEL_BUILD` |
+| `LOCALVERSION` | `""` (release came from `EXTRAVERSION=-cachyos1.apex1.fc45.x86_64`) | `"-cachyos1-rime1"` | `uname -r` = `7.3.10-cachyos1-rime1`; `rime1` = kernel.pin `APEX_KERNEL_BUILD` |
 | `LSM` | `lockdown,yama,integrity,selinux,bpf,landlock` | `lockdown,yama,integrity,bpf,landlock` | decision A2: no SELinux on NixOS (`SECURITY_SELINUX` stays built, inactive) |
 | `MODULE_SIG_KEY` | `"certs/signing_key.pem"` (ephemeral per build) | `""` | kmodigest signs modules deterministically (nixpkgs common-flags `cmd_sign`) |
 | `SYSTEM_EXTRA_CERTIFICATE` | unset | `y`, size 3120000 | slot `rebuildImage` fills with every module's kmodigest certificate |
@@ -81,18 +81,19 @@ config environment, and the IMA sub-options that become visible once `IMA=y`. Up
 
 ## Out-of-tree modules and scx
 
-- NVIDIA 615.78.08 open modules (`nvidiaPackages.new_feature`, version asserted), msi-ec d7fbbd88 (bootc's
+- NVIDIA 620.85.02 open modules (`nvidiaPackages.production`, version asserted), msi-ec 92102fc1 (pinned by
   tarball sha256, installed to `updates/`; its Makefile reads `$(src)`, so the build unsets stdenv's `$src`),
   xone 0.5.8 + xpad-noone, xpadneo 0.10.5: all built against this kernel (`kernel-vm` checks each one's
   vermagic and signature).
 - NVIDIA eager loading (nixpkgs puts `nvidia_uvm` in `boot.kernelModules`) goes through a modprobe `install`
   gate that loads only when an NVIDIA display controller exists, so modules-load does not fail elsewhere.
-- scx: `pkgs.rime.rime-scx` = the 16 schedulers bootc ships (from nixpkgs scx 1.1.4) + scxtop, under nixpkgs'
+- scx: `pkgs.rime.rime-scx` = 15 schedulers (from nixpkgs scx 1.1.5; bootc also has scx_rustland, which upstream moved to its
+  experimental group) + scxtop, under nixpkgs'
   `services.scx-loader`. As on bootc, scx_loader is not started at boot (D-Bus activated by `scxctl`) and reads
   the package's own config.toml (no default scheduler). nixpkgs would write an EMPTY `/etc/scx_loader.toml`,
   which scx_loader 1.1.3 refuses ("The config file is empty!").
 - `kernel-vm` runs bootc's own `tests/kernel/scx-selftest/init.sh` (adapted to a booted system) and parses it
-  with bootc's `run-scx-selftest.sh --parse-only`: 16 schedulers attach under load and detach, and a SIGKILLed
+  with bootc's `run-scx-selftest.sh --parse-only`: every shipped scheduler attaches under load and detaches, and a SIGKILLed
   scheduler hands a busy task back to the kernel class (`busy_ext_enabled_before=1 after=0`).
 
 ## Module signing (D7): what is built, what is left

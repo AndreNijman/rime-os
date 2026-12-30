@@ -12,12 +12,15 @@ ISO would need a MOK-signed kernel, and shim refuses one when no MOK is enrolled
 engine's install half; the GUI, the answers file, the refusals before erasing and the MOK enrolment flow are the bootc
 installer's own.
 
-## Two kinds of NixOS ISO
+## Three kinds of NixOS ISO
 
 `NIXOS_SYSTEM=/nix/store/...-nixos-system-...` switches `installer/build-live-iso.sh` to NixOS mode. The bootc build is
 unchanged when it is unset.
 
-* **Production (the default): a network install.** No `NIXOS_CACHE_DIR`: the ISO carries no packages, only the stamps
+* **Offline (the ISO that is published).** `installer/build-offline-iso.sh <release>` makes it from a published release;
+  see "The offline ISO" below. It holds every package of `plain` and `plain-gaming` with the signatures the release's
+  own caches gave them, trusts those two production keys and no other, and needs no network at any point.
+* **Network install (the default of `build-live-iso.sh`).** No `NIXOS_CACHE_DIR`: the ISO carries no packages, only the stamps
   below, and downloads the system while it installs (`NETINSTALL=1`, the bootc netinstall's shape). The caches and keys
   come from `installer/nixos-production.env`: `https://cache.rimeos.com` with
   `rime-cache-1:LXocssi9/mdVEgEUlO+thxyiumct4b+HfqW2nIFmX1k=` for Rime's own paths, `https://cache.nixos.org` with
@@ -25,10 +28,12 @@ unchanged when it is unset.
   and the release repository `ghcr.io/andrenijman/rime-os`. These are the values an installed system's `rime update`
   uses (`nix/modules/update.nix`, `rime.update.*`); `checks.installer-production-defaults` fails when the two disagree
   (mutant: the env file naming `cache.example.com` fails it, `artifacts/installer2/mutants/production-defaults-url.log`).
-* **Lab (offline).** `NIXOS_CACHE_DIR` embeds a signed binary cache holding the whole closure as `nix-cache/` on the
-  ISO (stamp `nixos-cache = iso`). This is how the OVMF lab runs without a public cache. It is never a release build.
+* **Lab (one key).** `NIXOS_CACHE_DIR` with `NIXOS_CACHE_PUB` embeds a cache signed by one TEST key. This is how the
+  OVMF lab runs without a public cache. It is never a release build: `NIXOS_OFFLINE=1` refuses `NIXOS_CACHE_PUB`,
+  `NIXOS_UPSTREAM_PUB`, `NIXOS_CACHE_URL`, `NIXOS_UPSTREAM_URL`, `PRODUCTION=0`, an unsigned kernel and a release
+  record of another repository, signer or issuer (`checks.installer-production-defaults`).
 
-Either kind is built from a release: `NIXOS_RELEASE_DIR` (or `NIXOS_RELEASE_REF`, fetched with skopeo) is the signed
+Every kind is built from a release: `NIXOS_RELEASE_DIR` (or `NIXOS_RELEASE_REF`, fetched with skopeo) is the signed
 release record, and the build refuses a system that is not that release's `NIXOS_VARIANT` toplevel (the same check the
 engine repeats on the target machine).
 
@@ -38,6 +43,8 @@ engine repeats on the target machine).
 | `NIXOS_VARIANT` | `nixos-variant` | which of the release's variants this ISO installs |
 | `NIXOS_RELEASE_DIR` / `NIXOS_RELEASE_REF` | `nixos-release/` | the release manifest (skopeo `dir:` layout), its cosign `.sig` object, the pinned Fulcio root, the allowed signers and OIDC issuer |
 | `NIXOS_CACHE_URL` or `NIXOS_CACHE_DIR` | `nixos-cache` (a URL, or `iso`) | Rime's binary cache |
+| `NIXOS_OFFLINE=1` | `nixos-upstream-cache` is `iso` too | the offline ISO: both signers' paths in one cache on the medium, each still checked against its own key |
+| (made by the build) | `nixos-cache-image` (`<sha256> <bytes>`) | the one `nix-cache.img` this live environment installs from |
 | `NIXOS_CACHE_PUB` | `nixos-cache.pub` | the only key trusted for that cache |
 | `NIXOS_UPSTREAM_URL`, `NIXOS_UPSTREAM_PUB` | `nixos-upstream-cache`, `nixos-upstream-cache.pub` | the upstream cache and its key (absent on a lab ISO whose cache holds everything) |
 | `NIXOS_MOK_CERT` | `nixos-mok.der` | the certificate the kernel is signed with, offered for enrolment |
@@ -49,6 +56,54 @@ verifier) and `findutils` (`xargs`). Those are installed only when `Containerfil
 `--build-arg NIXOS=1`; with `NIXOS=0` (every bootc ISO) the build asserts their absence: "OK: bootc ISO: no nix-core,
 no bootupd" (`artifacts/installer2/item3-bootc-iso-no-nix.txt`: the bootc installer image is 26.4 MB smaller,
 3,395,661,496 against 3,422,076,087 bytes).
+
+## The offline ISO
+
+```sh
+installer/build-offline-iso.sh YYYY.MM.DD.N          # a release an update channel names
+installer/build-offline-iso.sh sha256:<64 hex>       # any release, by its manifest digest
+```
+
+It writes `rime-os-x86_64.iso`, `.iso.sha256` and `.iso.json` (release, digest, size, SHA-256, bytes by part) and
+publishes nothing. `.github/workflows/build-offline-iso.yml` runs the same command on a hosted runner, boots the file
+three ways with no network card, attests it, and hands it to the download host only when asked (`upload`, off by
+default, its own job, the only one with the host's credentials).
+
+**Signatures.** The script verifies the release manifest first, then copies every path from the release's two caches
+with `require-sigs` and only `rime-cache-1` and `cache.nixos.org-1` trusted. It packs the paths again at zstd 19. A
+narinfo's signature covers the store path, NarHash, NarSize and references, not the compression, so the original
+signatures stay valid and are the only ones on the ISO; nothing is signed by the build. The finished cache is then
+verified, content and signature, each path against the key of the cache its `origin` names.
+
+**One file.** The cache is `nix-cache.img` at the root of the ISO, a squashfs of a plain `file://` binary cache (the
+NARs are stored as they are). The live environment carries its size and SHA-256 (`nixos-cache-image`). A file over
+4 GiB is stored in several extents (ISO 9660 level 3); Linux and the Windows app both read that.
+
+**Before anything is erased** the engine compares the image's size and SHA-256 with the stamp and mounts it, runs the
+release check below, and then `nix store verify` WITH contents (a network install leaves contents to the copy, which
+checks each path as it arrives). So a stick that went bad is found while the disk is still whole. The refusal starts
+"This USB stick's copy of Rime OS cannot be used" and names the cause: missing, the wrong size, or damaged.
+
+**After it** the machine is an ordinary Rime OS install. Caches, keys, release repository and channel are the
+installed system's own configuration, the release record is where `rime update` keeps its own, and nothing of the
+installer's cache is written down on it.
+
+### "Verification failed: Security Violation"
+
+shim shows this when the GRUB it read is not the GRUB that was signed. On a real PC, first suspect how the file was
+read, not the signature: **use another USB port (one on the PC itself, not a hub), write the ISO to the stick again and
+let the writing tool verify it, then try another stick.** Check the ISO's SHA-256 before writing. Secure Boot stays on:
+it has just caught a damaged file, and starting that file anyway would only move the failure.
+
+**The virtual stick and QEMU 11.1.2.** The same message appeared in the lab on 2026-12-30 with a correct ISO, in about
+4 of 10 starts, on the L16 with QEMU 11.1.2. The varstores of a refused and an accepted start were the same byte for
+byte, the SBAT level included. A memory dump of a refused start held GRUB with one hole (320 KiB in one run, 704 KiB in
+another) of the firmware's `0xAF` fill. The USB trace shows why: now and then a read is handed to the virtual stick and
+never completes; EDK2 202608 gives up after exactly 5 s and carries on as if it had the data. Five lost 64 KiB reads
+were the 320 KiB hole. Fedora's firmware build, direct disk access and boot files already in memory made no difference.
+QEMU 10.1.5 on the same machine: no refusal. So the lab pins QEMU 10.1.5 (`nix/installer/lab/offline.sh`), every result
+names the QEMU it ran on, and `offline.sh starts usb 10` / `starts cdrom 5` count starts in a row. Not known: whether
+11.1.2 or its combination with that host's kernel is at fault.
 
 ## Release check: the installed system is a signed Rime OS release
 
@@ -84,12 +139,16 @@ reported as a network problem, not as a forged release.
 
 ## What the engine refuses (installer/rime-install-nixos.sh), before anything is erased
 
+* a computer started in legacy BIOS mode: Rime OS boots through UEFI only. The stick itself starts in BIOS mode, and the
+  GUI's first page then says so and what to change in the firmware settings, with no way on;
+* offline: a `nix-cache.img` that is missing, of another size, damaged, or not described by the live environment; a
+  staged copy whose hand-off position is outside the partition or leaves less than the install needs in front of it;
 * a root filesystem other than btrfs;
 * a disk below the chosen system's floor in whole-disk mode, or a root partition below it in partition mode. The
-  floors are `nix/release/floors.nix`'s, stamped as `nixos-choices.json`: **16 GB** disk / **14 GB** partition for
-  `plain`, **19 GB** / **16 GB** for `plain-gaming` (18 GB disk before 2026-11-13's re-measure) (a fresh system and one update staged beside it, the figures
+  floors are `nix/release/floors.nix`'s, stamped as `nixos-choices.json`: **17 GB** disk / **15 GB** partition for
+  `plain`, **19 GB** / **17 GB** for `plain-gaming` (closure.md §13) (a fresh system and one update staged beside it, the figures
   `rime update`'s space gate and `rime install steam` use). The refusal names the choice: "/dev/vdc is too small for
-  Rime OS with gaming (Steam): 17 GB. ... Without gaming Rime OS needs 16 GB: go back and leave gaming off". The
+  Rime OS with gaming (Steam): 17 GB. ... Without gaming Rime OS needs 17 GB: go back and leave gaming off". The
   engine states no number of its own (`checks.installer-choices`);
 * an ISO without `nixos-choices.json`, `gaming=yes` on an ISO or release without a gaming system, `gaming=` other than
   `yes`/`no`, and `gaming=yes` on a bootc ISO;
@@ -154,21 +213,27 @@ From there the engine runs in partition mode with `ESP_IS_LIVE=1`: the live medi
 is bind-mounted instead of mounted twice. At the first boot `rime-staged-cleanup.service` (`nix/modules/boot.nix`)
 removes `rimeinst/` and `EFI/rimeinst/`, as the bootc system does.
 
-**Decision on the .exe:** the app is ISO-agnostic. It pins one ISO by URL, size and SHA-256
-(`build-installer-iso.yml` sets `RIME_ISO_*`) and copies `EFI/BOOT/{BOOTX64.EFI,grubx64.efi,mmx64.efi}`,
-`images/pxeboot/{vmlinuz,initrd.img}` and `LiveOS/squashfs.img`; the lab NixOS ISO carries all six (checked with
-`xorriso -find`), and the NixOS stamps live inside the squashfs. So the same workflow pins a NixOS netinstall ISO with no
-change to the app, with two consequences:
+**What the app copies.** It pins one ISO by URL, size and SHA-256 (`RIME_ISO_*`) and puts
+`EFI/BOOT/{BOOTX64.EFI,grubx64.efi,mmx64.efi}`, `images/pxeboot/{vmlinuz,initrd.img}` and `LiveOS/squashfs.img` on
+Rime's own ESP. An offline ISO's `nix-cache.img` is too large for FAT32, so it goes raw into the END of the empty
+root partition: 1 MiB aligned, in front of the partition's last MiB, read back and compared like every other file.
+`handoff.cfg` gains `cache_offset` and `cache_bytes`. The engine treats both as untrusted: it checks them against the
+partition, and the bytes against the live environment's stamp. It then makes the btrfs end in front of the copy
+(`--byte-count`, no discard), installs from it, and as its very last step zeroes the copy's first and last MiB and
+grows the filesystem over it. If the power goes before that step, the installed system's first boot does the growing
+(`rime-root-grow`, which runs only where the installer left its marker, `/var/lib/rime/install/grow-root`;
+`checks.root-grow` shows it runs nothing anywhere else). A second partition for the copy was rejected: deleting it later means another write to a
+partition table Windows shares.
 
-* **only a production (network) ISO can be installed from Windows.** The app does not stage `nix-cache/`, so a lab
-  ISO's `iso` cache does not exist on a staged ESP;
+* **the smallest root is the install floor plus the copy**, so what the app offers always holds both;
+* a network ISO, without `nix-cache.img`, is staged as before;
 * **the app's smallest root was 16 GB, below the engine's then 17 GB partition floor.** A space the app accepted could be
   refused by the engine after the GPT was rewritten. `MIN_ROOT_BYTES` is now 17 GB (the bootc engine accepts it too),
   with a test at 16.5 GB (`cargo test` 45 passed, `artifacts/installer2/windows-app-cargo-test.log`; with the floor
   back at 16 GB the new test fails, `artifacts/installer2/mutants/windows-app-floor16.log`). The published v3.2.0
   `.exe` and the website still carry 16 GB until the next installer release. The engine's partition floors are now
-  14 GB (`plain`) and 16 GB (`plain-gaming`), both below the app's 17 GB, so a space the app accepts is never refused
-  by the engine for size; the app's 17 GB is not lowered here (it is the published app's figure, P3 release).
+  15 GB (`plain`) and 17 GB (`plain-gaming`), neither above the app's 17 GB, so a space the app accepts is never refused
+  by the engine for size; `tests/test-windows-installer.sh` fails when the app's figure is below the gaming one.
 
 ESP room on a machine installed from Windows: the app sizes Rime's ESP as payload + 512 MiB + 16 MiB rounded up to
 256 MiB. For the lab ISO's six files (2,057,417,888 bytes) that is 2,684,354,560 bytes, leaving about 598 MiB beside

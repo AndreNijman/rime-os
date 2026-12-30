@@ -1065,13 +1065,38 @@ def refuse_incomplete(clo, plan):
     return want
 
 
+def refuse_outgrown_floors(clo, plan):
+    """Every variant still fits the disk the installer asks for (floors.nix `releaseCheck`): the installed system, a
+    whole second one beside it at the update gate's ratio, the reserves and the boot partition. The installed system's
+    size on disk is its closure size at the ratio recorded for the variant; checks.update-floors measures that ratio
+    in a VM, this holds every release to it."""
+    fl, over = plan.get("floors"), []
+    if not fl:
+        raise Refused("the plan names no disk floors")
+    refs = {p: i["references"] for p, i in clo["paths"].items()}
+    for n in sorted(clo["variants"]):
+        v = fl["variants"].get(n)
+        if v is None:
+            raise Refused(f"variant {n} has no disk floor (nix/release/floors.nix)")
+        nar = sum(int(clo["paths"][p]["nar_size"]) for p in closure_of(clo["variants"][n]["toplevel"], refs))
+        part = -(-nar * v["on_disk"] // v["unpacked"]) + -(-nar * fl["ratio_permille"] // 1000) + fl["fixed_bytes"]
+        for what, need, gb in (("disk", part + fl["boot_bytes"], v["disk_gb"]), ("partition", part, v["partition_gb"])):
+            if need > gb * 10**9:
+                over.append(f"{n} needs a {what} of {need / 1e9:.2f} GB, published {gb} GB (closure {nar / 1e9:.2f} GB)")
+    if over:
+        raise Refused("systems outgrew their published disk floors; run checks.update-floors.measure and update "
+                      "nix/release/floors.nix: " + "; ".join(over))
+
+
 def check_stage(artifact, plan):
     """What publish checks before it uploads anything, without a secret: the stage is whole and bound to closure.json,
-    every plan variant is in it (and nothing else), every catalogue app is, and nothing is unpublishable."""
+    every plan variant is in it (and nothing else), every catalogue app is, nothing is unpublishable, and every system
+    fits its published disk floor."""
     clo, split, staged = load_stage(artifact)
     refuse_unpublishable(plan, False)
     refuse_non_redistributable(clo, plan)
     names = refuse_incomplete(clo, plan)
+    refuse_outgrown_floors(clo, plan)
     for c in plan.get("catalogue", []):
         if c["out"] not in clo["paths"]:
             raise Refused(f"catalogue entry {c['name']}: {c['out']} is not in closure.json")
@@ -1188,6 +1213,8 @@ def cmd_merge(a):
 # names no wait). A 403 that says neither is a real refusal and is never retried. One request waits at most RATE_LIMIT_BUDGET in all.
 RATE_LIMIT_BUDGET = 3600
 RATE_LIMIT_MAX_WAIT = 900
+# Deltas are optional, so the time their uploads may take, waits included, is bounded for each of the two passes.
+DELTA_UPLOAD_BUDGET = 2700
 
 
 def rate_limit_wait(code, headers, body, n, now=None):
@@ -1203,6 +1230,10 @@ def rate_limit_wait(code, headers, body, n, now=None):
         wait = int(get("x-ratelimit-reset")) - int(now if now is not None else time.time()) + 1
     elif "secondary rate limit" in text or code == 429:
         wait = 60 * 2 ** n
+    elif "api rate limit exceeded" in text:
+        # The hourly limit, answered without its headers: uploads.github.com does that (publish run 52722692586,
+        # 2026-12-31), and the release was refused for it. The reset can be up to an hour away.
+        wait = RATE_LIMIT_MAX_WAIT
     else:
         return None
     return max(1, min(RATE_LIMIT_MAX_WAIT, wait))
@@ -1219,6 +1250,7 @@ class GitHub:
         self.repo, self.token = repo, token
         self.api, self.uploads, self.download = api.rstrip("/"), uploads.rstrip("/"), download.rstrip("/")
         self.max_assets = max_assets
+        self.deadline = None  # time.monotonic() after which no rate limit is waited out (optional uploads only)
 
     def _req(self, method, url, body=None, headers=None, ok=(200, 201, 204), length=None):
         import urllib.request
@@ -1250,6 +1282,8 @@ class GitHub:
                 # A rate limit refuses the request before it is processed (no asset is created), so asking again,
                 # after the wait GitHub names, is safe for uploads too. Its retries do not use up the 5xx ones.
                 wait = rate_limit_wait(e.code, dict(e.headers or {}), raw, limited)
+                if wait is not None and self.deadline is not None and time.monotonic() + wait > self.deadline:
+                    return e.code, raw[:500]
                 if wait is not None and waited + wait <= RATE_LIMIT_BUDGET:
                     log(f"github: {method} {url.split('?')[0]} rate limited ({e.code}); asking again in {wait} s")
                     time.sleep(wait)
@@ -1315,9 +1349,22 @@ class GitHub:
     def url(self, tag, name):
         return f"{self.download}/{self.repo}/releases/download/{tag}/{name}"
 
-    def put_assets(self, release_id, files):
+    def put_optional_assets(self, release_id, files, budget):
+        """put_assets for files a release can go out without: ({name: url}, uploaded, why it stopped or None). A
+        refusal, or `budget` seconds, ends the uploads; what is up already is still in the returned urls."""
+        urls, count, self.deadline = {}, [0], time.monotonic() + budget
+        try:
+            self.put_assets(release_id, files, urls, count)
+            return urls, count[0], None
+        except Refused as e:
+            return urls, count[0], str(e)
+        finally:
+            self.deadline = None
+
+    def put_assets(self, release_id, files, urls=None, count=None):
         """files: {asset name: local path}. Uploads what is not already an uploaded asset of the same size in the
-        release `release_id` or its parts (<id>-part2, ...), skipping the rest; returns ({name: url}, uploaded)."""
+        release `release_id` or its parts (<id>-part2, ...), skipping the rest; returns ({name: url}, uploaded).
+        `urls` and `count` ([n]), when given, are filled as it goes, so a caller has them after a refusal too."""
         for name, path in files.items():
             if not re.match(r"^[0-9a-z]{52}\.(nar(\.[a-z0-9]+)?|delta)$", name):
                 raise Refused(f"{name} is not a NAR or delta file name")
@@ -1332,15 +1379,22 @@ class GitHub:
                 break
             parts.append([tag, rel, {x["name"]: x for x in self.assets(rel)}])
             n += 1
-        urls, uploaded = {}, 0
-        for name, path in sorted(files.items()):
+        urls = {} if urls is None else urls
+        count = [0] if count is None else count
+        todo = []
+        for name, path in sorted(files.items()):  # what is up already first: a refusal below must not hide it
             size = os.path.getsize(path)
             where = next((p for p in parts if name in p[2]), None)
+            x = where[2][name] if where is not None else {}
+            if x.get("state") == "uploaded" and x.get("size") == size:
+                urls[name] = self.url(where[0], name)
+            else:
+                todo.append((name, path, where))
+        for name, path, where in todo:
+            if self.deadline is not None and time.monotonic() > self.deadline:
+                raise Refused(f"the time for optional uploads is used up, {len(files) - len(urls)} files left")
             if where is not None:
                 x = where[2][name]
-                if x.get("state") == "uploaded" and x.get("size") == size:
-                    urls[name] = self.url(where[0], name)
-                    continue
                 # A failed upload leaves the name taken (state "starter"/"new") or a wrong size: replace it.
                 log(f"github: replacing the broken asset {name} in {where[0]} ({x.get('state')}, {x.get('size')} B)")
                 self.delete_asset(x)
@@ -1354,8 +1408,8 @@ class GitHub:
                     parts.append(where)
             where[2][name] = self.upload(where[1], name, path)
             urls[name] = self.url(where[0], name)
-            uploaded += 1
-        return urls, uploaded
+            count[0] += 1
+        return urls, count[0]
 
 
 def git(args, cwd=None, env=None, check=True):
@@ -2100,8 +2154,10 @@ class EarlyDeltaUpload:
         def run():
             try:
                 if self.files:
-                    _, n = gh.put_assets(release, self.files)
+                    _, n, why = gh.put_optional_assets(release, self.files, DELTA_UPLOAD_BUDGET)
                     log(f"deltas: {n} uploaded while Pages deploys")
+                    if why:
+                        raise Refused(why)
             except Exception as e:  # reported; the authoritative pass uploads what is missing
                 self.error = e
                 log(f"deltas: the early upload stopped ({e}); publish uploads what is missing after the public check")
@@ -2113,11 +2169,15 @@ class EarlyDeltaUpload:
 
 
 def publish_deltas(gh, release, artifact, entries):
-    """Upload the bound deltas as release assets beside the NARs; [entry + file] for the ones that answer publicly."""
+    """Upload the bound deltas as release assets beside the NARs; [entry + file] for the ones that answer publicly.
+    A delta only makes a download smaller: the release goes out without the ones that could not be uploaded."""
     if not entries:
         return []
     files = {e["name"]: os.path.join(artifact, "deltas", e["name"]) for e in entries}
-    urls, uploaded = gh.put_assets(release, files)
+    urls, uploaded, why = gh.put_optional_assets(release, files, DELTA_UPLOAD_BUDGET)
+    if why:
+        log(f"deltas: the uploads stopped ({why}); {len(files) - len(urls)} paths are published without their delta")
+    entries = [e for e in entries if e["name"] in urls]
 
     def reachable(url):
         try:
@@ -3273,10 +3333,13 @@ def older_runs_in_flight(runs, run_id):
     """The IDs of the runs in `runs` (GitHub's workflow_runs objects, every run of this workflow on main that is not
     completed) created before run `run_id`: GitHub assigns run IDs in increasing order. `unchanged` holds only when
     there is none: an older run still building can publish after this one is skipped (a revert merged while the change
-    it reverts is in flight would leave edge on the reverted change)."""
+    it reverts is in flight would leave edge on the reverted change). A run titled exactly "nix-release refresh" does
+    not count: it only re-signs the channel document, and it may wait long behind a publish. A title that is missing
+    or cannot be read counts."""
     if not isinstance(runs, list) or not re.fullmatch(r"[1-9][0-9]*", str(run_id)):
         raise Refused(f"cannot read the runs in flight ({type(runs).__name__}) or this run's ID ({run_id!r})")
-    return sorted(int(r["id"]) for r in runs if int(r["id"]) < int(run_id) and r.get("status") != "completed")
+    return sorted(int(r["id"]) for r in runs if int(r["id"]) < int(run_id) and r.get("status") != "completed"
+                  and run_title_action(r.get("display_title")) != "refresh")
 
 
 def cmd_unchanged(a):
@@ -3329,8 +3392,9 @@ def cmd_unchanged(a):
 # step), so before any of its jobs enters a group, a run asks whether a NEWER run that builds past it is in flight,
 # and if so stops there ("superseded by run N"): only the newest run is left to cancel the others.
 #
-# Which runs build for the same action: a push or the schedule is always a release (its action is the default). The
-# runs listing does not show a dispatch's inputs, so a dispatch is told apart by its title, the workflow's run-name:
+# Which runs build for the same action: a push is always a release (its action is the default). The runs listing does
+# not show a dispatch's inputs or which cron started a scheduled run (the daily pickup builds a release, the daily
+# refresh of the channel document builds nothing), so both are told apart by their title, the workflow's run-name:
 # "nix-release <action>", with " (force)" or " (rollback)" after it when those inputs are set (RUN_TITLE_RE). A
 # verify is superseded only by a dispatch titled exactly "nix-release verify"; a dispatch with any other title, or
 # none (a run from before run-name), supersedes nothing: a promote or refresh waits in the writers' group and a
@@ -3352,9 +3416,9 @@ def run_title_action(title):
 def superseding_run(runs, run_id, branch, action, sha, descends, intent=False):
     """The newest run of `runs` (GitHub's workflow_runs objects) that supersedes run `run_id`, or None. It must be
     newer (a higher ID: GitHub assigns them in creation order, and a re-run keeps its ID), not completed, of the same
-    branch, of an event that builds for the same `action` (SUPERSEDING_EVENTS: a push or the schedule for a release;
-    for a verify, a dispatch whose title says verify, run_title_action), and on `sha` itself or a commit that descends
-    from it (`descends(head_sha)`: True, False, or an exception). A candidate that cannot be shown to descend does not
+    branch, of an event that builds for the same `action` (SUPERSEDING_EVENTS: a push for a release, or a
+    scheduled run whose title says release; for a verify, a dispatch whose title says verify, run_title_action), and on
+    `sha` itself or a commit that descends from it (`descends(head_sha)`: True, False, or an exception). A candidate that cannot be shown to descend does not
     count: this run builds. `intent` (this run is a dispatch with force or rollback): never superseded."""
     if not isinstance(runs, list) or not re.fullmatch(r"[1-9][0-9]*", str(run_id)):
         raise Refused(f"cannot read the runs ({type(runs).__name__}) or this run's ID ({run_id!r})")
@@ -3366,7 +3430,7 @@ def superseding_run(runs, run_id, branch, action, sha, descends, intent=False):
         if not (int(run["id"]) > int(run_id) and run.get("status") != "completed" and run.get("head_branch") == branch
                 and run.get("event") in events):
             continue
-        if run.get("event") == "workflow_dispatch" and run_title_action(run.get("display_title")) != action:
+        if run.get("event") != "push" and run_title_action(run.get("display_title")) != action:
             continue
         head = run.get("head_sha")
         try:

@@ -13,6 +13,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=RIME_ISO_URL");
     println!("cargo:rerun-if-env-changed=RIME_ISO_SHA256");
     println!("cargo:rerun-if-env-changed=RIME_ISO_BYTES");
+    println!("cargo:rerun-if-env-changed=RIME_ISO_OFFLINE");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }

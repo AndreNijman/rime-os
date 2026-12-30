@@ -131,8 +131,10 @@ let
     cosmic-wallpaper = { pkgs, lib, ... }: {
       environment.systemPackages = [
         (lib.setPrio (-20) (pkgs.runCommand "cosmic-bg-default" { } ''
-          mkdir -p $out/share/cosmic/com.system76.CosmicBackground/v1
-          cp ${pkgs.cosmic-bg}/share/cosmic/com.system76.CosmicBackground/v1/all $out/share/cosmic/com.system76.CosmicBackground/v1/
+          for m in Dark Light; do
+            mkdir -p $out/share/cosmic/com.system76.CosmicBackground.$m/v1
+            cp ${pkgs.cosmic-bg}/share/cosmic/com.system76.CosmicBackground.$m/v1/all $out/share/cosmic/com.system76.CosmicBackground.$m/v1/
+          done
         ''))
       ];
     };
@@ -178,6 +180,7 @@ let
       };
 
       testScript = ''
+        import datetime
         import shlex
 
         ID = "${id}"
@@ -282,12 +285,13 @@ let
                 machine.wait_until_succeeds(ORCA, timeout=60)
                 print(machine.succeed(user("systemctl --user status orca.service --no-pager 2>&1 | head -n 15 || true")))
                 print(machine.succeed("journalctl -b --no-pager -o cat _SYSTEMD_USER_UNIT=orca.service | tail -n 40 || true"))
-                print(machine.succeed(user("busctl --user get-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled ScreenReaderEnabled")))
+                print(machine.succeed(user("busctl --user get-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled")))
             else:
                 assert k != "true", f"screen-reader-enabled is {k!r} at the first login"
-                status = machine.succeed(user("busctl --user get-property org.a11y.Bus /org/a11y/bus org.a11y.Status ScreenReaderEnabled")).strip()
-                print("org.a11y.Status ScreenReaderEnabled:", status)
-                assert status == "b false", status
+                if ID == "cosmic":  # at-spi2-core 2.62 has it only where Rime puts it back (nix/desktops/default.nix)
+                    status = machine.succeed(user("busctl --user get-property org.a11y.Bus /org/a11y/bus org.a11y.Status ScreenReaderEnabled")).strip()
+                    print("org.a11y.Status ScreenReaderEnabled:", status)
+                    assert status == "b false", status
                 machine.fail(ORCA)
                 assert orca_links() == {}, orca_links()
 
@@ -385,7 +389,11 @@ let
             # own failed command, and what is typed next is a line of its own.
             machine.send_chars("\n")
             machine.sleep(2)
-            machine.send_chars("echo typed-in-terminal > /tmp/typed-term\n")
+            # At a person's pace, 60 ms a key, not the driver's 10 ms: a defect of cosmic-term under fast typing, not a
+            # slow VM. At 10 ms COSMIC 1.12's wrote "typed-in-terminaL" or "typed-in-terminAL" in 3 of 60 lines. The
+            # reading that fits (not proven in its source): running behind, it applies the Shift of the ">" two keys
+            # later to letters still waiting. The fields above keep 10 ms.
+            machine.send_chars("echo typed-in-terminal > /tmp/typed-term\n", delay=datetime.timedelta(milliseconds=60))
             machine.sleep(5)
             machine.screenshot(f"{ID}-terminal")
             machine.wait_until_succeeds("test -e /tmp/typed-term", timeout=30)
@@ -461,11 +469,11 @@ let
       + lib.optionalString (id == "cosmic") ''
 
         with subtest("Rime's wallpaper is what COSMIC shows by default (cosmic-bg's system default)"):
-            sysdefault = "/run/current-system/sw/share/cosmic/com.system76.CosmicBackground/v1/all"
+            sysdefault = "/run/current-system/sw/share/cosmic/com.system76.CosmicBackground.Dark/v1/all"
             print(machine.succeed(f"cat {sysdefault}"))
             machine.succeed(f"test -s {WALLPAPER}")
             # Nothing of the user's names a wallpaper: what shows is the system default.
-            machine.fail("grep -rs 'source:' /home/rime/.config/cosmic/com.system76.CosmicBackground/")
+            machine.fail("grep -rs 'source:' /home/rime/.config/cosmic/ --include=all | grep CosmicBackground")
             shows_wallpaper("cosmic-wallpaper")
       ''
       + lib.optionalString (id == "kde") ''

@@ -6,6 +6,7 @@ license = "MIT"
 description = "Rime's Gaming Mode and updates in COSMIC's panel"
 
 [dependencies]
+cosmic-launch.workspace = true
 libcosmic.workspace = true
 rime-cosmic-model = { path = "../model" }
 tokio.workspace = true

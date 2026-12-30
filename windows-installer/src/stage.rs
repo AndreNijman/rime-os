@@ -13,7 +13,13 @@
 //!    live files live there and not in the root partition: dracut keeps the
 //!    live medium mounted for the whole session, so a medium inside the
 //!    partition being formatted could not be formatted at all.
-//! 2. An empty Linux-typed partition takes the rest of the space.
+//! 2. An empty Linux-typed partition takes the rest of the space. An offline
+//!    image's packages (`nix-cache.img`, about 4 GB) go raw into its last
+//!    gigabytes, where nothing describes them but the hand-off file: FAT32
+//!    has no room for such a file, and a third partition would have to be
+//!    deleted afterwards. The Linux installer checks their SHA-256, makes its
+//!    filesystem end in front of them, installs from them, and then grows the
+//!    filesystem over them.
 //! 3. A one-shot firmware entry starts the live environment once (BootNext).
 //!
 //! Windows' own ESP is never opened for writing; Rime boots from its own.
@@ -40,10 +46,11 @@ pub const MIB: u64 = 1024 * 1024;
 const ALIGN_LBA: u64 = 2048;
 /// The smallest root partition offered: the Linux installer's own floor for a
 /// root partition, so a space this app accepts is never refused after it has
-/// rewritten the GPT. The NixOS engine refuses a partition below 17 GB
-/// (installer/rime-install-nixos.sh NIXOS_PART_MIN_GB: a fresh system, one
-/// update beside it and the rollback generation, closure.md A11); the bootc
-/// engine's 10 GB floor is lower, so this one constant serves both ISOs.
+/// rewritten the GPT. The NixOS engine refuses a partition below 15 GB, or
+/// 17 GB with gaming (nix/release/floors.nix publishedPartition: a fresh
+/// system and one update beside it, closure.md A11), and this app cannot know
+/// which will be chosen; the bootc engine's 10 GB floor is lower.
+/// tests/test-windows-installer.sh fails when this is below the gaming floor.
 pub const MIN_ROOT_BYTES: u64 = 17 * 1000 * 1000 * 1000;
 /// Free space left on Rime's ESP after the live files. Rime's own boot files
 /// need about 30 MB; the rest is room for the systemd-boot layout Rime is
@@ -64,6 +71,8 @@ pub const ISO_FILES: [(&str, &str); 6] = [
     ("images/pxeboot/initrd.img", "rimeinst/initrd.img"),
     ("LiveOS/squashfs.img", "rimeinst/LiveOS/squashfs.img"),
 ];
+/// The offline installer image's packages. An image without it downloads them.
+pub const ISO_CACHE: &str = "nix-cache.img";
 pub const GRUB_CFG: &str = "EFI/rimeinst/grub.cfg";
 pub const HANDOFF: &str = "rimeinst/handoff.cfg";
 
@@ -87,6 +96,25 @@ pub struct StagedFile {
     pub source: Source,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StagedCache {
+    pub iso_offset: u64,
+    pub size: u64,
+    /// From the start of the root partition, on a 1 MiB boundary.
+    pub root_offset: u64,
+}
+
+impl StagedCache {
+    /// What is written: whole sectors.
+    fn written(&self) -> u64 { self.size.div_ceil(512) * 512 }
+}
+
+/// What a cache of `size` bytes takes from the root partition: itself, up to
+/// a 1 MiB boundary, and the partition's last MiB, which stays zero.
+pub fn cache_room(size: u64) -> u64 {
+    if size == 0 { 0 } else { size.div_ceil(MIB) * MIB + MIB }
+}
+
 #[derive(Debug, Clone)]
 pub struct Plan {
     pub before: GptSnapshot,
@@ -97,6 +125,8 @@ pub struct Plan {
     pub root_slot: u32,
     pub fat: FatLayout,
     pub files: Vec<StagedFile>,
+    /// Where the packages go, inside the root partition.
+    pub cache: Option<StagedCache>,
     /// Byte ranges (disk offsets) zeroed so no stale signature from whatever
     /// used to live in the free space makes the new root look like a
     /// filesystem it is not. The Linux installer refuses a "Linux partition"
@@ -121,6 +151,9 @@ impl Plan {
             (self.esp_offset(), self.esp_bytes()),
         ];
         w.extend(self.wipes.iter().copied());
+        if let Some(c) = &self.cache {
+            w.push((self.root_offset() + c.root_offset, c.written()));
+        }
         w
     }
 }
@@ -130,6 +163,7 @@ impl Plan {
 #[derive(Debug, Clone)]
 pub struct Payload {
     pub files: Vec<(String, IsoFile)>,
+    pub cache: Option<IsoFile>,
 }
 
 pub fn locate_payload<R: Read + Seek>(iso: &mut R) -> io::Result<Payload> {
@@ -141,9 +175,16 @@ pub fn locate_payload<R: Read + Seek>(iso: &mut R) -> io::Result<Payload> {
         }
         files.push((dest.to_string(), f));
     }
-    Ok(Payload { files })
+    let cache = match payload::iso_find(iso, ISO_CACHE) {
+        Ok(f) if f.size > 0 => Some(f),
+        Ok(_) => return Err(refuse(&format!("{ISO_CACHE} is empty in the installer image"))),
+        Err(e) if e.to_string().contains("is not in the ISO") => None,
+        Err(e) => return Err(e),
+    };
+    Ok(Payload { files, cache })
 }
 
+/// The live files on Rime's ESP; the packages are not among them.
 pub fn payload_bytes(p: &Payload) -> u64 {
     p.files.iter().map(|(_, f)| f.size).sum()
 }
@@ -222,11 +263,15 @@ pub fn plan(i: &Inputs) -> io::Result<Plan> {
     // The root ends on a 1 MiB boundary too: whatever comes after it, the
     // backup GPT included, is never shared with a partial MiB.
     let root_last = ((end + 1) / ALIGN_LBA) * ALIGN_LBA - 1;
-    if root_last <= root_first || (root_last - root_first + 1) * gptwrite::SECTOR < MIN_ROOT_BYTES {
+    // The install floor is what the Linux installer asks of the space in front
+    // of the packages, so both fit together or the space is refused here.
+    let cache_size = i.payload.cache.as_ref().map_or(0, |c| c.size);
+    let min_root = MIN_ROOT_BYTES + cache_room(cache_size);
+    if root_last <= root_first || (root_last - root_first + 1) * gptwrite::SECTOR < min_root {
         return Err(refuse(&format!(
             "the chosen space holds {} after Rime's boot partition; Rime needs at least {}",
             crate::plan::human((end.saturating_sub(root_first) + 1) * gptwrite::SECTOR),
-            crate::plan::human(MIN_ROOT_BYTES)
+            crate::plan::human(min_root)
         )));
     }
     let root = NewPartition {
@@ -249,7 +294,13 @@ pub fn plan(i: &Inputs) -> io::Result<Plan> {
 
     let disk_guid = i.before.disk_guid();
     let grub_cfg = grub_cfg(&i.esp_guid, i.fat_volume_id);
-    let handoff = handoff(i, &disk_guid);
+    let root_bytes = (root_last - root_first + 1) * gptwrite::SECTOR;
+    let cache = i.payload.cache.as_ref().map(|c| StagedCache {
+        iso_offset: c.offset,
+        size: c.size,
+        root_offset: root_bytes - cache_room(c.size),
+    });
+    let handoff = handoff(i, &disk_guid, cache.as_ref());
     let mut files: Vec<StagedFile> = i
         .payload
         .files
@@ -274,9 +325,8 @@ pub fn plan(i: &Inputs) -> io::Result<Plan> {
     let fat = payload::plan_fat32(esp_lba * gptwrite::SECTOR, FAT_LABEL, i.fat_volume_id, &fat_files)?;
 
     let ro = root_first * gptwrite::SECTOR;
-    let rb = (root_last - root_first + 1) * gptwrite::SECTOR;
-    let wipes = vec![(ro, MIB), (ro + 64 * MIB, MIB), (ro + rb - MIB, MIB)];
-    Ok(Plan { before: i.before.clone(), after, esp, root, esp_slot, root_slot, fat, files, wipes, grub_cfg, handoff })
+    let wipes = vec![(ro, MIB), (ro + 64 * MIB, MIB), (ro + root_bytes - MIB, MIB)];
+    Ok(Plan { before: i.before.clone(), after, esp, root, esp_slot, root_slot, fat, files, cache, wipes, grub_cfg, handoff })
 }
 
 fn parsed(s: &GptSnapshot) -> io::Result<crate::Layout> {
@@ -320,7 +370,14 @@ pub fn grub_cfg(esp_guid: &str, fat_id: u32) -> String {
 /// The hand-off file the live installer reads (rime-installer-gui
 /// read_handoff, rime-install's cleanup). Identifiers only; no secrets: the
 /// account is created in the live installer, never on the Windows side.
-pub fn handoff(i: &Inputs, disk_guid: &str) -> String {
+///
+/// `cache_offset` and `cache_bytes` say where in the root partition the
+/// packages are. The Linux installer trusts neither: it checks them against
+/// the partition, and the bytes against the SHA-256 it was built with.
+pub fn handoff(i: &Inputs, disk_guid: &str, cache: Option<&StagedCache>) -> String {
+    let cache = cache.map_or(String::new(), |c| {
+        format!("cache_offset={}\ncache_bytes={}\n", c.root_offset, c.size)
+    });
     format!(
         "# Written by the Rime installer for Windows. Read by the Rime OS installer.\n\
          version=1\n\
@@ -329,7 +386,7 @@ pub fn handoff(i: &Inputs, disk_guid: &str) -> String {
          disk_guid={}\n\
          bootnum={:04X}\n\
          windows_bitlocker={}\n\
-         created={}\n\
+         {cache}created={}\n\
          app={}\n",
         i.esp_guid, i.root_guid, disk_guid, i.boot_number,
         if i.windows_bitlocker { 1 } else { 0 }, i.created, i.app_version
@@ -355,8 +412,9 @@ fn write_at<D: Write + Seek>(d: &mut D, offset: u64, b: &[u8]) -> io::Result<()>
 }
 
 /// Phase one: zero the root's signature areas and write the ESP's filesystem
-/// and files. The disk's partition table is not touched. Returns the
-/// SHA-256 of every file as it was written, for `verify_payload`.
+/// and files, and the packages. The disk's partition table is not touched.
+/// Returns the SHA-256 of every file as it was written, the packages' last,
+/// for `verify_payload`.
 pub fn write_payload<D: Read + Write + Seek, I: Read + Seek>(
     plan: &Plan,
     disk: &mut D,
@@ -377,7 +435,7 @@ pub fn write_payload<D: Read + Write + Seek, I: Read + Seek>(
     for (o, b) in plan.fat.metadata() {
         write_at(disk, base + o, &b)?;
     }
-    let total: u64 = plan.files.iter().map(file_len).sum();
+    let total: u64 = plan.files.iter().map(file_len).sum::<u64>() + plan.cache.map_or(0, |c| c.size);
     let mut done = 0u64;
     let mut hashes = Vec::new();
     let mut buf = vec![0u8; CHUNK];
@@ -398,27 +456,70 @@ pub fn write_payload<D: Read + Write + Seek, I: Read + Seek>(
                 done += fl;
             }
             Source::Iso { offset, size, .. } => {
-                iso.seek(SeekFrom::Start(*offset))?;
-                let mut left = *size;
-                let mut at = base + fo;
-                while left > 0 {
-                    let n = left.min(CHUNK as u64) as usize;
-                    iso.read_exact(&mut buf[..n])?;
-                    h.update(&buf[..n]);
-                    let padded = n.div_ceil(512) * 512;
-                    buf[n..padded].fill(0);
-                    write_at(disk, at, &buf[..padded])?;
-                    at += n as u64;
-                    left -= n as u64;
-                    done += n as u64;
+                copy_range(iso, *offset, disk, base + fo, *size, &mut h, &mut buf, &mut |n| {
+                    done += n;
                     progress(Phase::Payload, done, total);
-                }
+                })?;
             }
         }
         hashes.push(h.finalize());
     }
+    if let Some(c) = &plan.cache {
+        let mut h = Sha256::new();
+        copy_range(iso, c.iso_offset, disk, plan.root_offset() + c.root_offset, c.size, &mut h, &mut buf, &mut |n| {
+            done += n;
+            progress(Phase::Payload, done, total);
+        })?;
+        hashes.push(h.finalize());
+    }
     disk.flush()?;
     Ok(hashes)
+}
+
+/// Stream `size` bytes from the image to the disk in whole sectors, hashing
+/// exactly the file's own bytes.
+#[allow(clippy::too_many_arguments)]
+fn copy_range<D: Write + Seek, I: Read + Seek>(
+    iso: &mut I,
+    from: u64,
+    disk: &mut D,
+    mut at: u64,
+    size: u64,
+    h: &mut Sha256,
+    buf: &mut [u8],
+    step: &mut dyn FnMut(u64),
+) -> io::Result<()> {
+    iso.seek(SeekFrom::Start(from))?;
+    let mut left = size;
+    while left > 0 {
+        let n = left.min(CHUNK as u64) as usize;
+        iso.read_exact(&mut buf[..n])?;
+        h.update(&buf[..n]);
+        let padded = n.div_ceil(512) * 512;
+        buf[n..padded].fill(0);
+        write_at(disk, at, &buf[..padded])?;
+        at += n as u64;
+        left -= n as u64;
+        step(n as u64);
+    }
+    Ok(())
+}
+
+/// Hash `size` bytes of the disk. Reads stay whole sectors; the hash covers
+/// only the file's bytes.
+fn hash_range<D: Read + Seek>(disk: &mut D, at: u64, size: u64, buf: &mut [u8], step: &mut dyn FnMut(u64)) -> io::Result<[u8; 32]> {
+    disk.seek(SeekFrom::Start(at))?;
+    let mut h = Sha256::new();
+    let mut left = size;
+    while left > 0 {
+        let n = left.min(CHUNK as u64) as usize;
+        let padded = n.div_ceil(512) * 512;
+        disk.read_exact(&mut buf[..padded])?;
+        h.update(&buf[..n]);
+        left -= n as u64;
+        step(n as u64);
+    }
+    Ok(h.finalize())
 }
 
 fn file_len(f: &StagedFile) -> u64 {
@@ -446,27 +547,26 @@ pub fn verify_payload<D: Read + Seek>(
             return Err(io::Error::other(format!("the ESP's filesystem did not read back as written (at byte {o})")));
         }
     }
-    let total: u64 = plan.files.iter().map(file_len).sum();
+    let total: u64 = plan.files.iter().map(file_len).sum::<u64>() + plan.cache.map_or(0, |c| c.size);
     let mut done = 0;
     let mut buf = vec![0u8; CHUNK];
     for (idx, f) in plan.files.iter().enumerate() {
         let (fo, fl) = plan.fat.file_extent(idx);
-        disk.seek(SeekFrom::Start(base + fo))?;
-        let mut h = Sha256::new();
-        let mut left = fl;
-        while left > 0 {
-            // Reads stay whole sectors; the hash covers only the file's bytes.
-            let n = left.min(CHUNK as u64) as usize;
-            let padded = n.div_ceil(512) * 512;
-            disk.read_exact(&mut buf[..padded])?;
-            disk.seek(SeekFrom::Current(n as i64 - padded as i64))?;
-            h.update(&buf[..n]);
-            left -= n as u64;
-            done += n as u64;
+        let got = hash_range(disk, base + fo, fl, &mut buf, &mut |n| {
+            done += n;
             progress(Phase::Verify, done, total);
-        }
-        if h.finalize() != written[idx] {
+        })?;
+        if got != written[idx] {
             return Err(io::Error::other(format!("{} did not read back as written", f.dest)));
+        }
+    }
+    if let Some(c) = &plan.cache {
+        let got = hash_range(disk, plan.root_offset() + c.root_offset, c.size, &mut buf, &mut |n| {
+            done += n;
+            progress(Phase::Verify, done, total);
+        })?;
+        if Some(&got) != written.get(plan.files.len()) {
+            return Err(io::Error::other("the Rime OS packages did not read back as written"));
         }
     }
     for (o, l) in &plan.wipes {
@@ -571,7 +671,11 @@ mod tests {
             files.push((dest.to_string(), IsoFile { path: dest.to_string(), offset: off, size }));
             off = (off + size).div_ceil(2048) * 2048;
         }
-        (t, Payload { files })
+        // The packages: an odd length, so the padding to a sector is exercised.
+        let size = 33_000_123u64;
+        f.seek(SeekFrom::Start(off)).unwrap();
+        f.write_all(&(0..size).map(|i| (i % 241) as u8 + 1).collect::<Vec<u8>>()).unwrap();
+        (t, Payload { files, cache: Some(IsoFile { path: ISO_CACHE.into(), offset: off, size }) })
     }
 
     fn inputs<'a>(before: &'a GptSnapshot, payload: &'a Payload, space: Space) -> Inputs<'a> {
@@ -672,6 +776,23 @@ mod tests {
 
         let v = Command::new("sgdisk").arg("-v").arg(&disk.0).output().unwrap();
         assert!(String::from_utf8_lossy(&v.stdout).contains("No problems found"), "{}", String::from_utf8_lossy(&v.stdout));
+        // The packages are in the root partition, in front of its last MiB, where the hand-off file says.
+        let c = plan.cache.unwrap();
+        assert!(plan.handoff.contains(&format!("cache_offset={}\ncache_bytes=33000123\n", c.root_offset)), "{}", plan.handoff);
+        assert!(c.root_offset.is_multiple_of(MIB) && c.root_offset >= MIN_ROOT_BYTES);
+        assert_eq!(c.root_offset + 32 * MIB + MIB, plan.root_bytes(), "33,000,123 bytes round up to 32 MiB");
+        let mut d = File::open(&disk.0).unwrap();
+        let mut got = vec![0u8; 33_000_123 + 389];
+        d.seek(SeekFrom::Start(plan.root_offset() + c.root_offset)).unwrap();
+        d.read_exact(&mut got).unwrap();
+        assert!(got[..33_000_123].iter().enumerate().all(|(i, b)| *b == (i % 241) as u8 + 1));
+        assert!(got[33_000_123..].iter().all(|b| *b == 0));
+        // One changed byte in them is noticed.
+        let mut w = OpenOptions::new().read(true).write(true).open(&disk.0).unwrap();
+        w.seek(SeekFrom::Start(plan.root_offset() + c.root_offset + 20_000_000)).unwrap();
+        w.write_all(&[0]).unwrap();
+        let e = verify_payload(&plan, &mut w, &hashes, &mut pr).unwrap_err().to_string();
+        assert!(e.contains("packages did not read back"), "{e}");
         // The ESP, cut out of the disk, is a clean FAT32 filesystem.
         let esp = temp("esp");
         let mut src = File::open(&disk.0).unwrap();
@@ -721,7 +842,7 @@ mod tests {
         if !tool("sfdisk") {
             panic!("sfdisk is required (util-linux)");
         }
-        // The NixOS engine refuses a root partition below 17 GB (NIXOS_PART_MIN_GB). A space that leaves 16.5 GB
+        // The NixOS engine refuses a gaming root partition below 17 GB (NIXOS_PART_MIN_GB). A space that leaves 16.5 GB
         // after Rime's ESP must be refused HERE, before the GPT is rewritten, not by the engine after.
         let disk = windows_disk();
         let (_iso, payload) = fake_iso();
@@ -733,6 +854,18 @@ mod tests {
         let e = plan(&inputs(&before, &payload, short)).unwrap_err().to_string();
         assert!(e.contains("needs at least"), "{e}");
         let enough = Space::Free { first_lba: hole.0, last_lba: full.esp.last_lba + 17_100_000_000 / 512 };
-        assert!(plan(&inputs(&before, &payload, enough)).unwrap().root_bytes() >= 17_000_000_000);
+        assert!(plan(&inputs(&before, &payload, enough.clone())).unwrap().root_bytes() >= 17_000_000_000);
+        // The packages come on top of the floor, never out of it: with 4 GB of them the same space is too small.
+        let mut big = payload.clone();
+        big.cache.as_mut().unwrap().size = 4_100_000_000;
+        let e = plan(&inputs(&before, &big, enough)).unwrap_err().to_string();
+        assert!(e.contains("needs at least"), "{e}");
+        let enough = Space::Free { first_lba: hole.0, last_lba: full.esp.last_lba + 21_200_000_000 / 512 };
+        let p = plan(&inputs(&before, &big, enough)).unwrap();
+        assert!(p.cache.unwrap().root_offset >= MIN_ROOT_BYTES);
+        // An image without packages (it downloads them) is planned as before.
+        big.cache = None;
+        let p = plan(&inputs(&before, &big, Space::Free { first_lba: hole.0, last_lba: full.esp.last_lba + 17_100_000_000 / 512 })).unwrap();
+        assert!(p.cache.is_none() && !p.handoff.contains("cache_"));
     }
 }

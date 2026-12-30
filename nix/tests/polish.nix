@@ -100,7 +100,8 @@ pkgs.testers.runNixOSTest {
       rime.compat.apexNames.enable = false;
       services.kmscon.enable = lib.mkForce false;
       networking.networkmanager.dispatcherScripts = lib.mkForce [ ];
-      systemd.services.thermald.unitConfig.ConditionVirtualization = lib.mkForce "!container";
+      # The empty entry drops the condition thermald's own unit has, which nixpkgs installs too.
+      systemd.services.thermald.unitConfig.ConditionVirtualization = lib.mkForce [ "" "!container" ];
     };
 
   testScript = ''

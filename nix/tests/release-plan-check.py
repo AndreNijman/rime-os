@@ -160,18 +160,27 @@ for name, m in fl["measured"].items():
     unpacked, on_disk = m["unpacked"], m["onDisk"]
     estimate = -(-unpacked * fl["ratioPermille"] // 1000)
     store = on_disk + estimate + fl["reserve"] + fl["home"]
-    disk = store + fl["espBytes"] + fl["gptBytes"]
-    disk_gb = -(-disk // GB)
+    # The published figures hold 500 MB above the need, and the need at the gate's ratio for both systems.
+    published = max(store + 500_000_000, 2 * estimate + fl["reserve"] + fl["home"])
+    disk_gb = -(-(published + fl["espBytes"] + fl["gptBytes"]) // GB)
     comp = fl["computed"][name]
     check(comp["storeBytes"] == store, f"floor {name}: store bytes {comp['storeBytes']} == {store}")
     check(comp["diskGB"] == disk_gb, f"floor {name}: disk {comp['diskGB']} GB == {disk_gb} GB")
     check(fl["published"].get(name) == disk_gb, f"floor {name}: published {fl['published'].get(name)} GB == {disk_gb} GB")
-    part_gb = -(-store // GB)
+    part_gb = -(-published // GB)
     check(comp["partitionGB"] == part_gb, f"floor {name}: partition {comp['partitionGB']} GB == {part_gb} GB")
     check(fl["publishedPartition"].get(name) == part_gb,
           f"floor {name}: published partition {fl['publishedPartition'].get(name)} GB == {part_gb} GB")
     # The gate needs room for a whole second system on top of the installed one; a floor below that strands updates.
     check(store >= on_disk + estimate, f"floor {name} holds a full rebuild under the gate's own arithmetic")
+# What check-stage holds a release to (rime-nix-release refuse_outgrown_floors) is these same figures.
+rc = plan["floors"]
+check(rc["ratio_permille"] == fl["ratioPermille"] and rc["fixed_bytes"] == fl["reserve"] + fl["home"]
+      and rc["boot_bytes"] == fl["espBytes"] + fl["gptBytes"], "the plan carries the floors' arithmetic")
+for name in expected:
+    want = {"unpacked": fl["measured"][name]["unpacked"], "on_disk": fl["measured"][name]["onDisk"],
+            "disk_gb": fl["published"][name], "partition_gb": fl["publishedPartition"][name]}
+    check(rc["variants"].get(name) == want, f"the plan's floor {name} == {want}")
 # A desktop variant's floor is its base's measured system plus the sum of its desktops' measured deltas (D14).
 from itertools import combinations
 ids = sorted(fl["desktopDeltas"])

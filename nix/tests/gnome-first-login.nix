@@ -12,12 +12,13 @@
 #
 # The race is made certain here, not waited for: a runtime drop-in gives the user's bus unit an ExecStartPost of
 # 20 s, so the broker answers as soon as it is ready while the manager, which joins the bus only once the unit is
-# active, joins 20 s later. Then, in one VM, through rime-greet with the typed password:
-#   control   GNOME's entry with the bare `Exec=gnome-session` (/etc/rime/wayland-sessions replaced at runtime): the
-#             login must bounce, with gnome-session's SIGABRT in the journal and no gnome-shell. This is what proves
-#             the delay reproduces the defect on this run; without it, the next step would prove nothing.
-#   login     the shipped entry (rime-session-gnome): gnome-shell runs as the user and gnome-session did not abort
-#             again; the user manager joined the bus 15 s or more after the session opened (the delay was in effect
+# active, joins 20 s later. Until December 2026 a control login with the bare `Exec=gnome-session` came first and had to
+# bounce with that SIGABRT. gnome-session 51.0 with systemd 262 does not abort under the same delay: it waits on the bus
+# before its worker runs, and GNOME starts when the manager joins (measured: 20 s). The worker still g_error()s when the
+# name has no owner, so the wrapper stays; what is held here is that the shipped entry logs in through the delay. In one
+# VM, through rime-greet with the typed password:
+#   login     the shipped entry (rime-session-gnome): gnome-shell runs as the user and gnome-session did not
+#             abort; the user manager joined the bus 15 s or more after the session opened (the delay was in effect
 #             for this login too), GNOME Shell started within 8 s of the manager joining and less than 29 s after the
 #             session opened (so the wrapper went on when the name came, not when its 30 s ran out), and nothing was
 #             logged under rime-session-gnome. A wrapper that fell back would be green on gnome-shell alone: GNOME
@@ -26,9 +27,7 @@
 #             30 s, says so on stderr and in the journal, and execs gnome-session anyway (`--help`, which prints
 #             gnome-session's usage). Measured: at least 29 s and under 45 s.
 #
-# Mutants (passthru.mutants, built by hand; each must FAIL):
-#   bare-exec    the login step also runs the bare Exec, i.e. the product without rime-session-gnome: the login
-#                bounces and gnome-shell never runs.
+# Mutant (passthru.mutants, built by hand; it must FAIL):
 #   always-wait  the login step runs the shipped wrapper with the name it waits for changed to one nobody owns, so it
 #                always waits its full 30 s: GNOME still starts (the manager joined at 20 s) but late, and the
 #                fallback is logged.
@@ -37,7 +36,7 @@
 let
   inherit (pkgs) lib;
 
-  # atLogin: what GNOME's entry execs for the login step. "shipped" is the product; the others are the mutants.
+  # atLogin: what GNOME's entry execs for the login step. "shipped" is the product; the other is the mutant.
   mkTest = { name, atLogin }: pkgs.testers.runNixOSTest {
     inherit name;
     node.pkgsReadOnly = false;
@@ -130,22 +129,9 @@ let
               f"mkdir -p /run/systemd/user/{BUS_UNIT}.d && printf '[Service]\\nExecStartPost=/run/current-system/sw/bin/sleep 20\\n' "
               f"> /run/systemd/user/{BUS_UNIT}.d/rime-test-late-manager.conf")
 
-      with subtest("control: the bare gnome-session aborts and the login bounces"):
-          use_exec(GNOME_SESSION)
-          type_login()
-          machine.wait_until_succeeds(f"journalctl -b --no-pager -o cat | grep -E {shlex.quote(ABORT)}", timeout=120)
-          machine.wait_until_succeeds("journalctl -b -t greetd --no-pager -o cat | grep -q 'session closed for user rime'", timeout=60)
-          machine.fail("pgrep -u rime gnome-shell")
-          machine.screenshot("control-bounced")
-          assert aborts() == 1, aborts()
-          # The next login must start a new user manager, and with it a new user bus, for the delay to apply again.
-          machine.wait_until_fails("systemctl is-active user@1000.service", timeout=120)
-
       with subtest("the shipped entry logs in, through rime-session-gnome"):
           if AT_LOGIN == "shipped":
               use_shipped()
-          elif AT_LOGIN == "bare-exec":
-              machine.succeed("systemctl restart greetd.service")
           else:
               # always-wait: the shipped wrapper, waiting for a name nobody ever owns.
               machine.succeed(
@@ -164,7 +150,7 @@ let
           started = monotonic("Running GNOME Shell", "_UID=1000")
           print(f"session opened at {opened:.1f} s, user manager on the bus at {joined:.1f} s, GNOME Shell at {started:.1f} s")
           assert joined - opened >= 15, f"the manager joined {joined - opened:.1f} s after the session opened: the delay did not apply"
-          assert aborts() == 1, f"gnome-session aborted again ({aborts()} aborts in this boot)"
+          assert aborts() == 0, f"gnome-session aborted ({aborts()} aborts in this boot)"
           # -q: without it journalctl prints "-- No entries --" when nothing matches.
           fallback = machine.succeed("journalctl -b -q -t rime-session-gnome --no-pager -o cat").strip()
           # All three are checked before any fails, so a run that breaks one reports every one it breaks.
@@ -196,7 +182,6 @@ let
 in
 mkTest { name = "rime-gnome-first-login"; atLogin = "shipped"; } // {
   mutants = {
-    bare-exec = mkTest { name = "rime-gnome-first-login-mutant-bare-exec"; atLogin = "bare-exec"; };
     always-wait = mkTest { name = "rime-gnome-first-login-mutant-always-wait"; atLogin = "always-wait"; };
   };
 }

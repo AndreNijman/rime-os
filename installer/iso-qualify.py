@@ -44,7 +44,8 @@ import sys
 import threading
 import time
 
-OVMF = "/usr/share/edk2/ovmf"
+# Fedora's firmware directory, or one laid out like it (nix/installer/lab/offline.sh).
+OVMF = os.environ.get("RIME_OVMF", "/usr/share/edk2/ovmf")
 
 
 class Serial:
@@ -59,7 +60,7 @@ class Serial:
         threading.Thread(target=self._pump, daemon=True).start()
 
     def _pump(self):
-        deadline = time.time() + 30
+        deadline = time.time() + 30 * SLOW
         while self.sock is None and time.time() < deadline:
             try:
                 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -93,7 +94,7 @@ class Serial:
 
     def wait(self, pattern, timeout, since=0, proc=None):
         rx = re.compile(pattern)
-        deadline = time.time() + timeout
+        deadline = time.time() + timeout * SLOW
         while time.time() < deadline:
             m = rx.search(self.text(), since)
             if m:
@@ -153,8 +154,12 @@ def qemu_cmd(a, name, iso=None, media="cdrom", disk=None, firmware="uefi", displ
            "-nodefaults", "-no-user-config", "-display", "none",
            "-chardev", "socket,id=ser0,path=%s/%s.serial.sock,server=on,wait=off" % (work, name),
            "-serial", "chardev:ser0",
-           "-qmp", "unix:%s/%s.qmp.sock,server=on,wait=off" % (work, name),
-           "-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
+           "-qmp", "unix:%s/%s.qmp.sock,server=on,wait=off" % (work, name)]
+    # --no-network: no network card at all, the state an offline ISO claims to need nothing beyond.
+    if getattr(a, "no_network", False):
+        cmd += ["-nic", "none"]
+    else:
+        cmd += ["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
     if firmware == "bios":
         cmd += ["-machine", "q35,accel=%s" % a.accel]
     else:
@@ -184,22 +189,64 @@ def qemu_cmd(a, name, iso=None, media="cdrom", disk=None, firmware="uefi", displ
     return cmd
 
 
+# A busy machine needs more time for the same steps: every limit below is multiplied by LAB_SLOW (default 1).
+SLOW = float(os.environ.get("LAB_SLOW", "1"))
+PROCS = {}  # name -> the qemu process start() began, for report()
+
+
+def look(proc, qmp):
+    """What a VM is doing right now: reads per drive, each CPU's address and whether it is halted, CPU time used."""
+    drives = {d.get("qdev") or d.get("device"): {k: d["stats"].get(k) for k in ("rd_operations", "rd_bytes", "failed_rd_operations", "idle_time_ns")}
+              for d in qmp.cmd("query-blockstats").get("return", [])}
+    regs = qmp.cmd("human-monitor-command", **{"command-line": "info registers -a"}).get("return", "")
+    with open("/proc/%d/stat" % proc.pid) as f:
+        cpu = sum(int(x) for x in f.read().rsplit(")", 1)[1].split()[11:13])
+    return {"drives": drives, "rip": re.findall(r"RIP=([0-9a-f]+)", regs), "halted": re.findall(r"HLT=(\d)", regs), "cpu_ticks": cpu}
+
+
+def record(name, proc, ser, sock, out):
+    """Every start leaves NAME.start.jsonl: look() every ten seconds until the kernel speaks, and twice after that. A
+    start that hangs in the middle of any test is then on record, with its screen, without having to happen again."""
+    t, after = time.time(), 0
+    try:
+        qmp = Qmp(sock, t + 30 * SLOW, proc)
+        with open(os.path.join(out, name + ".start.jsonl"), "w") as f:
+            while after < 2 and time.time() < t + 900 * SLOW and proc.poll() is None:
+                m = re.search(r"Linux version \S+", ser.text())
+                after += bool(m)
+                f.write(json.dumps(dict(look(proc, qmp), s=round(time.time() - t, 1), load=os.getloadavg()[0], kernel=bool(m))) + "\n")
+                f.flush()
+                if not m and time.time() > t + 60:
+                    qmp.screendump(os.path.join(out, name + ".start.png"))
+                time.sleep(10)
+        qmp.f.close()
+    except (OSError, RuntimeError, ValueError):
+        pass  # the VM ended
+
+
 def start(a, name, cmd):
+    out = os.environ.get("LAB_STARTS", a.work)
+    rec = os.path.join(a.work, name + ".rec.sock")
+    if os.path.exists(rec):
+        os.unlink(rec)
+    cmd = cmd + ["-qmp", "unix:%s,server=on,wait=off" % rec]
     for suffix in (".serial.sock", ".qmp.sock", ".serial.log"):
         p = os.path.join(a.work, name + suffix)
         if os.path.exists(p):
             os.unlink(p)
     err = open(os.path.join(a.work, name + ".qemu.err"), "wb")
     proc = subprocess.Popen(cmd, stdout=err, stderr=subprocess.STDOUT)
+    PROCS[name] = proc
     # Serial first: its thread connects as soon as the socket exists, and qemu
     # drops what the guest writes while no client is connected.
     ser = Serial(os.path.join(a.work, name + ".serial.sock"), os.path.join(a.work, name + ".serial.log"))
     try:
-        qmp = Qmp(os.path.join(a.work, name + ".qmp.sock"), time.time() + 30, proc)
+        qmp = Qmp(os.path.join(a.work, name + ".qmp.sock"), time.time() + 30 * SLOW, proc)
     except (OSError, RuntimeError):
         err.flush()
         sys.stderr.write(open(os.path.join(a.work, name + ".qemu.err"), errors="replace").read())
         raise
+    threading.Thread(target=record, args=(name, proc, ser, rec, out), daemon=True).start()
     return proc, ser, qmp
 
 
@@ -222,19 +269,62 @@ def ocr(png):
     return r.stdout
 
 
+def qemu_version():
+    """In every result: QEMU 11.1.2 loses USB reads now and then, and shim then refuses GRUB
+    (docs/nixos/installer.md, "The virtual stick and QEMU 11.1.2")."""
+    r = subprocess.run(["qemu-system-x86_64", "--version"], capture_output=True, text=True)
+    m = re.search(r"version (\S+)", r.stdout)
+    return m.group(1) if m else "unknown"
+
+
+def ended_from_outside(a, name):
+    """How something other than this script ended the VM (an out-of-memory kill, a guard, a person), or None. qemu
+    names the sender of a signal it catches; a SIGKILL leaves only a negative exit code."""
+    proc = PROCS.get(name)
+    if proc is None or proc.poll() is None:
+        return None
+    if proc.returncode < 0:
+        return "signal %d" % -proc.returncode
+    with open(os.path.join(a.work, name + ".qemu.err"), errors="replace") as f:
+        m = re.search(r"terminating on signal (\d+)(?: from pid (\d+))?.*", f.read())
+    return m.group(0) if m and m.group(2) != str(os.getpid()) else None
+
+
 def report(a, name, verdict, **facts):
-    facts.update(name=name, verdict=verdict)
+    # A VM that was killed says nothing about the ISO: neither a pass nor a fail, and an exit code of its own (3).
+    ended = ended_from_outside(a, name) if verdict != "pass" else None
+    if ended:
+        facts["reason"] = "the VM was stopped from outside (%s) before: %s" % (ended, facts.get("reason", "the end of the run"))
+        verdict = "stopped"
+    facts.update(name=name, verdict=verdict, qemu=qemu_version())
     with open(os.path.join(a.work, name + ".json"), "w") as f:
         json.dump(facts, f, indent=2)
     print(json.dumps(facts, indent=2))
-    return 0 if verdict == "pass" else 1
+    return {"pass": 0, "stopped": 3}.get(verdict, 1)
+
+
+def stalled(a, name, proc, qmp):
+    """What a machine that stopped getting anywhere is doing: its screen, and over ten seconds what it reads and which
+    code it runs. A drive with an unfinished request that never moves is a lost read, not a slow machine."""
+    if proc.poll() is not None:
+        return None
+    qmp.screendump(os.path.join(a.work, name + "-stalled.png"))
+    first = look(proc, qmp)
+    time.sleep(10)
+    return [first, look(proc, qmp)]
+
+
+def names_rime(text):
+    """Is this the installer's own page? GRUB's "Booting `Install Rime OS'" stays on the screen for a while on a busy
+    machine, and is not."""
+    return bool(re.search(r"(?i)\brime\b", text)) and not re.search(r"(?i)\bbooting\b", text)
 
 
 def mode_live(a):
     name = a.name
     cmd = qemu_cmd(a, name, iso=a.iso, media=a.media, firmware=a.firmware)
     proc, ser, qmp = start(a, name, cmd)
-    facts = {"firmware": a.firmware, "media": a.media}
+    facts = {"firmware": a.firmware, "media": a.media, "network": not a.no_network}
     try:
         # GRUB draws its menu on the serial line too (the ISO's grub.cfg turns
         # the serial terminal on when a UART answers).
@@ -246,7 +336,7 @@ def mode_live(a):
         m = ser.wait(r"Linux version \S+", 120, proc=proc)
         facts["kernel"] = m.group(0) if m else None
         if not m:
-            return report(a, name, "fail", reason="the kernel never started", **facts)
+            return report(a, name, "fail", reason="the kernel never started", stalled=stalled(a, name, proc, qmp), **facts)
         if re.search(r"(?i)apex", ser.text()[:m.start()]):
             return report(a, name, "fail", reason="the boot menu says APEX", **facts)
         if a.firmware == "uefi-sb":
@@ -254,7 +344,7 @@ def mode_live(a):
             if not facts["secure_boot"]:
                 return report(a, name, "fail", reason="kernel did not report Secure Boot on", **facts)
         png = os.path.join(a.work, name + ".png")
-        deadline = time.time() + a.timeout
+        deadline = time.time() + a.timeout * SLOW
         text = ""
         while time.time() < deadline and proc.poll() is None:
             time.sleep(5)
@@ -263,11 +353,13 @@ def mode_live(a):
             text = ocr(png)
             if text is None:
                 return report(a, name, "fail", reason="tesseract is not installed", **facts)
-            if re.search(r"(?i)\brime\b", text):
+            if names_rime(text) and (not a.expect_text or re.search(a.expect_text, text)):
                 break
         facts["ocr"] = " ".join(text.split())[:600]
-        if not re.search(r"(?i)\brime\b", text):
+        if not names_rime(text):
             return report(a, name, "fail", reason="the installer never showed a page naming Rime", **facts)
+        if a.expect_text and not re.search(a.expect_text, text):
+            return report(a, name, "fail", reason="the installer's page does not say /%s/" % a.expect_text, **facts)
         if re.search(r"(?i)apex", text):
             return report(a, name, "fail", reason="the installer's page says APEX", **facts)
         return report(a, name, "pass", screenshot=png, **facts)
@@ -398,8 +490,8 @@ def login(a, ser):
         return "no password prompt"
     at = ser.mark()
     ser.send(a.password + "\n")
-    # zsh's default prompt ends in "% ".
-    m = ser.wait(r"\$ |# |> |% |Type one of the keys in parentheses", 90, since=at)
+    # zsh's default prompt ends in "% ", Rime's own in "❯" and a colour code.
+    m = ser.wait(r"\$ |# |> |% |❯|Type one of the keys in parentheses", 90, since=at)
     if not m:
         return "login did not give a shell"
     a.newuser_wizard = m.group(0).startswith("Type")
@@ -407,14 +499,18 @@ def login(a, ser):
         # zsh with no ~/.zshrc opens zsh-newuser-install on a first login; q leaves it without writing anything.
         at = ser.mark()
         ser.send("q")
-        if not ser.wait(r"\$ |# |> |% ", 30, since=at):
+        if not ser.wait(r"\$ |# |> |% |❯", 30, since=at):
             return "login did not give a shell (after leaving zsh-newuser-install)"
-    time.sleep(5)
-    ser.send("exec bash --norc --noprofile\n")
-    time.sleep(2)
-    ser.send("stty -echo; export TERM=dumb PS1='$ '\n")
-    time.sleep(1)
-    return None
+    # A shell that is still starting throws away what is typed, so ask until one answers.
+    for _ in range(6):
+        time.sleep(5)
+        at = ser.mark()
+        ser.send("\x15exec bash --norc --noprofile\n")
+        time.sleep(2 * SLOW)
+        ser.send("stty -echo; export TERM=dumb PS1='$ '; printf '__SH_%s__\\n' READY\n")
+        if ser.wait(r"__SH_READY__", 10, since=at):
+            return None
+    return "the shell never answered"
 
 
 def mode_firstboot_nixos(a):
@@ -469,6 +565,8 @@ def mode_firstboot_nixos(a):
             "printf '__RQ_%s__\\n' FS; findmnt -no FSTYPE,OPTIONS / | tr ',' ' '; findmnt -no OPTIONS /nix | tr ',' ' '; findmnt -no OPTIONS /var/home | tr ',' ' '; findmnt -no FSTYPE /boot; "
             "printf '__RQ_%s__\\n' BLS; sudo -n ls /boot/loader/entries; "
             "printf '__RQ_%s__\\n' CMDLINE; cat /proc/cmdline; "
+            # For the record, not judged: what failed or crashed on this system so far.
+            "printf '__RQ_%s__\\n' HEALTH; systemctl --failed --no-legend --plain --no-pager; sudo -n coredumpctl list --no-pager --no-legend 2>&1 | tail -n 8; "
             "printf '__RQ_%s__\\n' STAGED; sudo -n test -e /boot/rimeinst && echo present || echo absent; "
             "printf '__RQ_%s__\\n' WINDOWS; sudo -n cat /boot/grub2/custom.cfg 2>/dev/null | grep -c bootmgfw.efi; "
             "printf '__RQ_%s__\\n' NVRAM; sudo -n efibootmgr -v 2>&1 | grep -E '^Boot(Current|Order)|Rime OS'; "
@@ -483,11 +581,14 @@ def mode_firstboot_nixos(a):
             "printf '__RQ_%s__\\n' NOCOW; python3 -c 'import fcntl,os,struct; f=os.open(\"/var/log/journal\",os.O_RDONLY); "
             "print(\"C\" if struct.unpack(\"<I\",fcntl.ioctl(f,0x80086601,bytes(8))[:4])[0] & 0x800000 else \"-\")' 2>&1 | tail -n 1; "
             "sudo -n journalctl -b --no-pager 2>&1 | grep -c -i 'copy-on-write' || true; "
+            + (("printf '__RQ_%s__\\n' ONLINE; nm-online -q -t 60; rime trust --gate 2>&1; printf 'gate_rc=%s\\n' $?; "
+                "sudo -n rime update 2>&1 | tail -n 25; printf 'update_rc=%s\\n' ${PIPESTATUS[0]}; ")
+               if a.online else "") +
             "printf '__RQ_%s__\\n' GREETER; for i in $(seq 60); do g=$(" + greeter + "); case $g in *VTNr=1*Class=greeter*) break;; esac; sleep 2; done; echo \"$g\"; systemctl is-active greetd.service; "
             "printf '__RQ_%s__\\n' END\n"
         )
         ser.send(script)
-        if not ser.wait(r"__RQ_END__", 300, since=at):
+        if not ser.wait(r"__RQ_END__", 1500 if a.online else 300, since=at):
             return report(a, name, "fail", reason="the checks never finished", tail=ser.text()[-4000:], **facts)
         out = ser.text()[at:]
         out = out[out.index("__RQ_BEGIN__"):]
@@ -500,10 +601,12 @@ def mode_firstboot_nixos(a):
                      system=section("SYSTEM", "TZ"),
                      timezone=section("TZ", "LANG"), lang=section("LANG", "SB"),
                      secure_boot=section("SB", "FS"), mounts=section("FS", "BLS").splitlines(),
-                     bls_entries=section("BLS", "CMDLINE").split(), cmdline=section("CMDLINE", "STAGED"),
+                     bls_entries=section("BLS", "CMDLINE").split(), cmdline=section("CMDLINE", "HEALTH"),
+                     health=section("HEALTH", "STAGED").splitlines(),
                      staged=section("STAGED", "WINDOWS"), windows_entries=section("WINDOWS", "NVRAM"),
                      nvram=section("NVRAM", "JOURNALD").splitlines(), journald=section("JOURNALD", "GAMING").splitlines(),
-                     gaming=section("GAMING", "NOCOW").splitlines(), journal_nocow=section("NOCOW", "GREETER").splitlines(),
+                     gaming=section("GAMING", "NOCOW").splitlines(), journal_nocow=section("NOCOW", "ONLINE" if a.online else "GREETER").splitlines(),
+                     online=section("ONLINE", "GREETER") if a.online else None,
                      greeter=section("GREETER", "END"),
                      zsh_newuser_wizard=bool(getattr(a, "newuser_wizard", False)))
         if a.display:
@@ -538,6 +641,8 @@ def mode_firstboot_nixos(a):
                             % facts["journal_nocow"])
         if a.expect_windows_entry and facts["windows_entries"] != "1":
             problems.append("no Windows entry in /boot/grub2/custom.cfg (%r)" % facts["windows_entries"])
+        if a.online and not ("gate_rc=0" in facts["online"] and "update_rc=0" in facts["online"]):
+            problems.append("rime trust --gate or rime update failed: %r" % facts["online"][-600:])
         # The firmware's SecureBoot variable (1) and bootctl's reading of it, both.
         sb = [x.strip() for x in facts["secure_boot"].splitlines()]
         if a.vars_template and not (sb[:1] == ["1"] and any(x.startswith("Secure Boot: enabled") for x in sb)):
@@ -575,6 +680,8 @@ def main():
     ap.add_argument("--mem", type=int, default=6144)
     ap.add_argument("--smp", type=int, default=4)
     ap.add_argument("--accel", default="kvm:tcg")
+    ap.add_argument("--no-network", action="store_true", help="the machine has no network card")
+    ap.add_argument("--expect-text", help="live: the first page must also match this regular expression")
     ap.add_argument("--user", default="andre")
     ap.add_argument("--password", default="testpass")
     ap.add_argument("--expect-image", default="ghcr.io/andrenijman/rime-os:rime")
@@ -582,6 +689,7 @@ def main():
     # firstboot of a NixOS install (nix/installer/lab/run.sh): no bootc, no trust gate; see mode_firstboot_nixos.
     ap.add_argument("--nixos", action="store_true")
     ap.add_argument("--vars-template", help="firstboot --nixos: boot with Secure Boot on from this varstore")
+    ap.add_argument("--online", action="store_true", help="firstboot --nixos: also run `rime trust --gate` and `rime update`")
     ap.add_argument("--display", action="store_true", help="firstboot --nixos: a display, and a screenshot")
     ap.add_argument("--greeter-user", default="greetd")
     ap.add_argument("--expect-system")

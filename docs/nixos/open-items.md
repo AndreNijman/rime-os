@@ -229,7 +229,7 @@ check" means the wave-3 proof on the merged head: every `checks.x86_64-linux.*` 
    (7c4444c5e, 0592c75bf, 2f48d135a). Their licences for redistribution through the cache: see "Opened by wave 3" (R14).
 4. *P2 on real hardware, `-applaunch`, login, Proton.* P3/HARDWARE: P3-S1..S4 (Andre's Steam account, katana).
 5. *Floors should count on-disk bytes (14/16 GB).* FIXED on the release side: floors count on-disk bytes (5468b6bf5,
-   3ad89d90c; `nix/release/floors.nix`: plain disk 16 GB / partition 14 GB, plain-gaming 18 / 16). The installer
+   3ad89d90c; `nix/release/floors.nix`: plain disk 17 GB / partition 15 GB, plain-gaming 19 / 17 since 2026-12-30). The installer
    reads the same figures since nix/installer3 (`nix/installer/choices.nix`; "Opened by wave 3" row 1).
 6. *Refuse `rime install steam` below the gaming floor.* FIXED for `rime install` (`variant.rs`
    `steam_is_refused_by_name_below_the_gaming_floor`, 5468b6bf5). The installer refuses gaming below its floor by name

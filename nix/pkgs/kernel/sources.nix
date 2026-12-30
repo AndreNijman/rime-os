@@ -1,5 +1,4 @@
-# The three kernel inputs, fetched by the URL and sha256 kernel/kernel.pin records (the same bytes the bootc
-# kernel tier verified with sha256sum -c). fetchurl, not fetchFromGitHub: the pin hashes the tarball/file
+# The three kernel inputs, fetched by the URL and sha256 ./kernel.pin records. fetchurl, not fetchFromGitHub: the pin hashes the tarball/file
 # itself, and a NAR hash would be a second, unrelated pin for the same input.
 { lib, fetchurl }:
 

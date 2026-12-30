@@ -15,10 +15,12 @@
 #                             screen says so), then the right one (unlocked);
 #                           - `loginctl lock-session`; org.gnome.ScreenSaver.Lock (what gsd and the menus call);
 #                           - the idle timeout (idle-delay 10 s);
-#                           - suspend: the lock is set (SetLockedHint true, dbus-monitor) BEFORE the kernel's
-#                             "PM: suspend entry" (s2idle); the VM's virtio devices then refuse to suspend (-95) and
-#                             the kernel aborts the sleep, so the journal may gain exactly that abort and nothing else;
-#                             the session is still locked afterwards and the right password unlocks it.
+#                           - suspend: logind announces the sleep (PrepareForSleep), then the lock is set
+#                             (SetLockedHint true, dbus-monitor), both BEFORE the kernel's "PM: suspend entry" (s2idle).
+#                             The kernel freezes every process, waits and thaws them (pm_test "freezer"); no device
+#                             suspends, because the VM's virtio devices refuse to and can stop answering afterwards.
+#                             The journal gains no error; the session is still locked afterwards and the right password
+#                             unlocks it.
 #                         Each lock: the shield is up (ScreenSaver GetActive true); each unlock: logind LockedHint no,
 #                         GetActive false. Then: no session or seat was added (loginctl, against the list before the
 #                         first lock, again after suspend), the error-priority journal gained nothing during the
@@ -44,6 +46,10 @@
 #   gnome.pam-ignored   rime-gnome-unlock reports success whatever PAM answered: the wrong password unlocks.
 #   gnome.no-shim       rime-gnome-unlock's service is off: nothing owns org.gnome.DisplayManager, so GNOME Shell
 #                       builds no lock screen; the check fails at its owner assertion.
+#   gnome.no-sleep-lock GNOME's screen lock is switched off just before the suspend: the session is not locked when the
+#                       kernel starts to suspend.
+#   gnome.vm-silent     QEMU is paused after the suspend request: the subtest must fail on its own limit, not after the
+#                       driver's hour.
 #   gnome.start-limited the unit has a start limit (systemd's default burst of 5, over 60 s): the crash loop leaves
 #                       it failed.
 { pkgs, self }:
@@ -58,7 +64,8 @@ let
     cosmic = { session = "cosmic"; process = "cosmic-comp"; pam = "cosmic-greeter"; lockKey = "meta_l-esc"; };
   };
 
-  lockTest = { id, name, overlay ? null, extraConfig ? { } }:
+  # beforeSuspend, afterSuspend: a test script line around the suspend request (for the mutants).
+  lockTest = { id, name, overlay ? null, extraConfig ? { }, beforeSuspend ? "pass", afterSuspend ? "pass" }:
     let d = desktops.${id}; in
     pkgs.testers.runNixOSTest {
       inherit name;
@@ -98,7 +105,7 @@ let
         # 41850082101). The check has its own tests (update-client, update-e2e).
         systemd.timers.rime-update-check.enable = lib.mkForce false;
         systemd.tmpfiles.rules = [ "f+ /var/lib/rime-greet/last-session 0644 greetd greetd - ${d.session}" ];
-        # Suspend as s2idle, woken by an RTC alarm (rtcwake), so the VM resumes by itself.
+        # Suspend as s2idle; the suspend subtest ends it after the kernel's freezer (pm_test).
         systemd.sleep.settings.Sleep.SuspendState = "freeze";
         environment.systemPackages = [ pkgs.dbus pkgs.util-linux ];
       };
@@ -196,9 +203,10 @@ let
             kde_prompts_answered[0] = sum(1 for l in lines if l.startswith("[PAM worker kde]"))
 
         def type_password(password):
-            # Shift wakes a blanked screen and types nothing. GNOME's lock screen ignores it (js/ui/unlockDialog.js:678)
-            # and raises its prompt on the first character, which it keeps.
-            machine.send_key("shift")
+            # A modifier wakes a blanked screen and types nothing. GNOME's lock screen ignores Shift, so Ctrl there: it
+            # raises the prompt first. GNOME 51 hangs when the whole password and Enter arrive before its prompt has
+            # started the conversation (unlockDialog.js _selectAuthMechanism), which only a machine types fast enough for.
+            machine.send_key("ctrl" if ID == "gnome" else "shift")
             if ID == "kde":
                 kde_wait_for_prompt()
             else:
@@ -436,34 +444,44 @@ let
 
         with subtest("GNOME: suspend locks the session before the system sleeps"):
             machine.succeed("systemd-run --unit lockmon -p StandardOutput=file:/tmp/lockmon.log dbus-monitor --system "
-                            "\"type='method_call',interface='org.freedesktop.login1.Session',member='SetLockedHint'\"")
+                            "\"type='method_call',interface='org.freedesktop.login1.Session',member='SetLockedHint'\" "
+                            "\"type='signal',interface='org.freedesktop.login1.Manager',member='PrepareForSleep'\"")
+            # The path to sleep is the real one: logind, its inhibitors, PrepareForSleep, systemd-sleep, the kernel's
+            # freezer. Only the devices stay awake. Suspending them hung a CI run on main (52684251759): virtio-fs
+            # refused, the kernel resumed, and the virtual GPU and the driver's console did not answer again.
+            machine.succeed("echo freezer > /sys/power/pm_test", "grep -F '[freezer]' /sys/power/pm_test")
             machine.sleep(2)
+            ${beforeSuspend}
             start = float(machine.succeed("date +%s.%N"))
-            machine.succeed("rtcwake -m no -s 25")
             machine.succeed("systemctl suspend")
-            machine.wait_until_succeeds("journalctl -b -k --no-pager | grep -F 'PM: suspend exit'", timeout=180)
+            ${afterSuspend}
+            # wait_until_succeeds has its limit counted inside the guest and waits for the answer without one, so a VM
+            # that stops answering holds the test for the driver's whole hour. This limit is on the console itself.
+            assert machine.shell is not None
+            machine.shell.settimeout(90)
+            machine.wait_until_succeeds("journalctl -b -k --no-pager | grep -F 'PM: suspend exit'", timeout=60)
+            machine.shell.settimeout(None)
+            machine.succeed("journalctl -b -k --no-pager | grep -F 'suspend debug: Waiting for'",
+                            "echo none > /sys/power/pm_test")
             entry = [float(line.split()[0]) for line in machine.succeed(
                 "journalctl -b -k --no-pager -o short-unix | grep -F 'PM: suspend entry'").splitlines()]
             entry = [t for t in entry if t > start]
             assert entry, "the system never entered suspend"
             mon = machine.succeed("cat /tmp/lockmon.log").splitlines()
-            locks = []
-            for i, line in enumerate(mon):
-                if "member=SetLockedHint" in line and i + 1 < len(mon) and "boolean true" in mon[i + 1]:
-                    locks.append(float(line.split("time=")[1].split()[0]))
-            locks = [t for t in locks if t > start]
-            print(f"suspend requested {start:.3f}, SetLockedHint(true) {locks}, PM: suspend entry {entry}")
-            assert locks and locks[0] < entry[0], "the session was not locked before the system suspended"
+
+            def sent_true(member):
+                # When `member` was sent with "true", after the suspend request.
+                at = [float(line.split("time=")[1].split()[0]) for i, line in enumerate(mon)
+                      if f"member={member}" in line and i + 1 < len(mon) and "boolean true" in mon[i + 1]]
+                return [t for t in at if t > start]
+
+            prepare, locks = sent_true("PrepareForSleep"), sent_true("SetLockedHint")
+            print(f"suspend requested {start:.3f}, PrepareForSleep(true) {prepare}, SetLockedHint(true) {locks}, "
+                  f"PM: suspend entry {entry}")
+            assert prepare and prepare[0] < entry[0], "logind did not announce the sleep before the system suspended"
+            assert locks and prepare[0] < locks[0] < entry[0], "the session was not locked before the system suspended"
             machine.succeed("systemctl stop lockmon")
-            # The VM's virtio devices refuse s2idle (-95; virtio-fs: "suspend/resume not yet supported"), so the
-            # kernel aborts the sleep it had entered. QEMU's emulated SATA disk can also refuse the ATA CHECK POWER MODE
-            # probe libata sends while suspending (seen on a CI run). The lock ordering above is the proof; the journal
-            # may gain only those, nothing else.
-            vm_abort = re.compile(r"(virtio-pci \S+: PM: .*returns -95|virtio-pci \S+: PM: failed to suspend async: error -95"
-                                  r"|PM: Some devices failed to suspend, or early wake event detected"
-                                  r"|Failed to put system to sleep\. System resumed again: Operation not supported"
-                                  r"|Failed to start System Suspend\."
-                                  r"|ata\d+\.\d+: Check power mode failed \(err_mask=0x1\))")
+            # No device suspended, so the journal may gain no error from the sleep.
             errors = machine.succeed("journalctl -b -p err --no-pager -o cat | sort").splitlines()
             # The daemon-killed round can leave two pam_unix lines when its PAM worker had already entered
             # pam_authenticate (CI on main: 158.9 s, 60 s before this round). Exactly the ones it left, counted;
@@ -471,7 +489,7 @@ let
             pam_now = killed_prompt_pam()
             assert pam_now == PAM_AFTER_KILL, (pam_now, PAM_AFTER_KILL)
             other = [line for line in sorted(set(errors) - set(ERRORS_BEFORE))
-                     if not vm_abort.fullmatch(line) and not KILLED_PROMPT_PAM.fullmatch(line)]
+                     if not KILLED_PROMPT_PAM.fullmatch(line)]
             assert not other, other
             assert locked_hint() == "yes", "the session was not locked after resume"
             machine.sleep(5)
@@ -522,6 +540,16 @@ in
         id = "gnome";
         name = "rime-desktop-lock-gnome-no-shim";
         extraConfig = { lib, ... }: { systemd.services.rime-gnome-unlock.enable = lib.mkForce false; };
+      };
+      no-sleep-lock = lockTest {
+        id = "gnome";
+        name = "rime-desktop-lock-gnome-no-sleep-lock";
+        beforeSuspend = ''machine.succeed(user("gsettings set org.gnome.desktop.screensaver lock-enabled false"))'';
+      };
+      vm-silent = lockTest {
+        id = "gnome";
+        name = "rime-desktop-lock-gnome-vm-silent";
+        afterSuspend = ''machine.send_monitor_command("stop")'';
       };
       start-limited = lockTest {
         id = "gnome";

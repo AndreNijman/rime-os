@@ -36,15 +36,15 @@ let
   '';
 in
 {
-  # orca.service's ExecCondition: GNOME, or a live session that asked through Rime's switch. rime-screen-reader
-  # records the asking session's logind id in RIME_SCREEN_READER. The user manager outlives a session (another login
-  # of the user, a re-login inside logind's UserStopDelaySec), so a bare "it was asked" in its environment would
-  # start a reader at the next login of any desktop.
+  # orca.service's ExecCondition: GNOME or Plasma, whose switches start the unit, or a live session that asked through
+  # Rime's switch. rime-screen-reader records the asking session's logind id in RIME_SCREEN_READER. The user manager
+  # outlives a session (another login of the user, a re-login inside logind's UserStopDelaySec), so a bare "it was
+  # asked" in its environment would start a reader at the next login of any desktop.
   condition = ''
-    case ":''${XDG_CURRENT_DESKTOP:-}:" in *:GNOME:*) exit 0 ;; esac
+    case ":''${XDG_CURRENT_DESKTOP:-}:" in *:GNOME:* | *:KDE:*) exit 0 ;; esac
     s=''${RIME_SCREEN_READER:-}
     if [ -z "$s" ]; then
-      echo "not GNOME, and Rime's switch did not ask for a reader: not starting"
+      echo "not GNOME or Plasma, and Rime's switch did not ask for a reader: not starting"
       exit 1
     fi
     ${sessionState}

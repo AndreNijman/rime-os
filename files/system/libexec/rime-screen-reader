@@ -77,7 +77,14 @@ log() { printf '%s: %s\n' "$PROG" "$*" >&2; }
 # fails with "Failed to connect to bus", and an orca built without the unit
 # would return "not-found" for LoadState — in either case the direct path is
 # the right one, and the difference is invisible from `is-active` alone.
+#
+# Never at the login screen (RIME_GREETER, from rime-greet-session): the greetd
+# user's manager does not know the greeter's display, and as the unit the reader
+# found no desktop there ("cannot connect to the Desktop") and restarted until
+# systemd gave up, in silence. Started directly it has the greeter's buses and
+# display.
 use_systemd() {
+    [ -z "${RIME_GREETER:-}" ] || return 1
     command -v systemctl >/dev/null 2>&1 || return 1
     local state
     state="$(systemctl --user show -p LoadState --value orca.service 2>/dev/null)" || return 1

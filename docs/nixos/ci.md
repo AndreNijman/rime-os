@@ -132,6 +132,10 @@ the recorded waits of the 41 pull request runs since 12-22 that ran them, the te
 22.6 min if the jobs get random places in the queue and at 17.7 if they always get the earliest. For that, suites would share
 installed packages, `$HOME` and kernel settings, and one could pass because of another.
 
+Its `image` job builds `mobile-stage1`, `mobile-images` and `mobile-kernel-config-fresh` on x86, which `nix.yml` also runs.
+`nix.yml` evaluates nothing while the PC's kernel image has no signature, so a nixpkgs update that broke the phone's
+ramdisk went in unseen.
+
 ## Timeouts (11-02, from these figures)
 
 Each limit is at least twice the slowest measurement, so a slow day passes and a hang is still stopped long before

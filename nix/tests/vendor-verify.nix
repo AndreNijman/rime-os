@@ -12,7 +12,7 @@
 
 let
   vendor = pkgs.rime.rime-vendor;
-  tools = with pkgs; [ gnupg rpm binutils gnutar gzip coreutils gnused gnugrep gawk ];
+  tools = with pkgs; [ gnupg rpm binutils gnutar gzip zstd coreutils gnused gnugrep gawk ];
 in
 {
   vendor-verify = pkgs.runCommand "rime-vendor-verify" { nativeBuildInputs = tools; } ''
@@ -75,9 +75,11 @@ in
     %{ppath}
     SPEC
     sed -i 's/^    //' $TMPDIR/p.spec
-    # $1 repo, $2 key the rpm carries (named by the PINNED fingerprint, or "none"), $3 signing key
+    # $1 repo, $2 key the rpm carries (named by the PINNED fingerprint, or "none"), $3 signing key, $4 index
+    # compression (gz, or zst as OpenAI publishes it since December 2026)
     mkrpmmd() {
-      local r=$1 b=$TMPDIR/rpm-$RANDOM
+      local r=$1 b=$TMPDIR/rpm-$RANDOM z=''${4:-gz} pack=gzip
+      [ $z = gz ] || pack=zstd
       mkdir -p $r/repodata $b/src $b/tmp
       if [ "$2" = none ]; then cp $K/$3.asc $b/src/payload; ppath=/usr/share/chatgpt/key.asc
       else cp $K/$2.asc $b/src/payload; ppath=/etc/pki/rpm-gpg/RPM-GPG-KEY-chatgpt-$V.asc; fi
@@ -88,8 +90,8 @@ in
       rpmsign --addsign --define "_gpg_path $K/$3" --define "_gpg_name $3@example.invalid" \
         --define '_gpg_sign_cmd_extra_args --batch --pinentry-mode loopback --passphrase ""' $r/chatgpt-1.0.rpm
       printf '<metadata><package><location href="chatgpt-1.0.rpm"/></package></metadata>\n' \
-        | gzip > $r/repodata/0123abcd-primary.xml.gz
-      printf '<repomd><data type="primary"><location href="repodata/0123abcd-primary.xml.gz"/></data></repomd>\n' \
+        | $pack > $r/repodata/0123abcd-primary.xml.$z
+      printf '<repomd><data type="primary"><location href="repodata/0123abcd-primary.xml.%s"/></data></repomd>\n' $z \
         > $r/repodata/repomd.xml
     }
 
@@ -114,6 +116,7 @@ in
     mkapt $TMPDIR/apt-tamper vendor vendor tamper-deb
     mkapt $TMPDIR/apt-unnamed vendor vendor unnamed-packages
     mkrpmmd $TMPDIR/rpm-good vendor vendor
+    mkrpmmd $TMPDIR/rpm-good-zst vendor vendor zst
     mkrpmmd $TMPDIR/rpm-badsig vendor other
     mkrpmmd $TMPDIR/rpm-nokey none vendor
 
@@ -123,6 +126,7 @@ in
     refuse claude-desktop $TMPDIR/apt-tamper claude-tamper "does not match the sha256 its index publishes"
     refuse claude-desktop $TMPDIR/apt-unnamed claude-unnamed "its package index is not named by the signed InRelease"
     accept chatgpt $TMPDIR/rpm-good chatgpt-good
+    accept chatgpt $TMPDIR/rpm-good-zst chatgpt-good-zst
     refuse chatgpt $TMPDIR/rpm-badsig chatgpt-badsig "does not verify against the pinned key"
     refuse chatgpt $TMPDIR/rpm-nokey chatgpt-nokey "no longer carries the key Rime pins"
 

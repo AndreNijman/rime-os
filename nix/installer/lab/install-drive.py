@@ -55,6 +55,8 @@ def main():
     ap.add_argument("--mem", type=int, default=6144)
     ap.add_argument("--smp", type=int, default=4)
     ap.add_argument("--accel", default="kvm")
+    ap.add_argument("--no-network", action="store_true", help="no network card (the offline ISO)")
+    ap.add_argument("--expect-refused", help="the engine must refuse with this text (regular expression), nothing erased")
     # A prepared varstore (copied, never written): the lab's Microsoft keys + TEST MOK, for a machine where the Rime
     # key is already enrolled. The copy this run writes (<work>/<name>.vars.fd) keeps the installer's NVRAM entry.
     ap.add_argument("--vars-template")
@@ -68,28 +70,30 @@ def main():
             "-drive", "if=none,id=lab,format=raw,file=%s" % a.labdisk,
             "-device", "virtio-blk-pci,drive=lab,serial=rimelab"]
     proc, ser, qmp = iq.start(a, a.name, cmd)
-    facts = {"iso": a.iso, "firmware": "uefi-sb (Microsoft keys only)", "media": "usb"}
+    facts = {"iso": a.iso, "firmware": "uefi-sb (Microsoft keys only)", "media": "usb",
+             "network": not a.no_network}
     try:
         if not ser.wait(r"Install Rime OS", 180, proc=proc):
             return iq.report(a, a.name, "fail", reason="no boot menu on serial", **facts)
         m = ser.wait(r"Linux version \S+", 120, proc=proc)
         facts["kernel"] = m.group(0) if m else None
         if not m:
-            return iq.report(a, a.name, "fail", reason="the kernel never started", **facts)
+            return iq.report(a, a.name, "fail", reason="the kernel never started",
+                             stalled=iq.stalled(a, a.name, proc, qmp), **facts)
         facts["secure_boot"] = bool(ser.wait(r"Secure boot enabled", 30, proc=proc))
         if not facts["secure_boot"]:
             return iq.report(a, a.name, "fail", reason="the live kernel did not report Secure Boot on", **facts)
         png = os.path.join(a.work, a.name + "-gui.png")
         text = ""
-        deadline = time.time() + 240
+        deadline = time.time() + 240 * iq.SLOW
         while time.time() < deadline and proc.poll() is None:
             time.sleep(5)
             if qmp.screendump(png) and os.path.exists(png):
                 text = iq.ocr(png) or ""
-                if re.search(r"(?i)\brime\b", text):
+                if iq.names_rime(text):
                     break
         facts["gui_ocr"] = " ".join(text.split())[:400]
-        if not re.search(r"(?i)\brime\b", text):
+        if not iq.names_rime(text):
             return iq.report(a, a.name, "fail", reason="the installer GUI never showed a page naming Rime", **facts)
         facts["gui_screenshot"] = png
 
@@ -98,11 +102,11 @@ def main():
         for attempt in range(3):
             at = ser.mark()
             qmp.cmd("send-key", keys=[{"type": "qcode", "data": k} for k in ("ctrl", "alt", "f2")])
-            time.sleep(4)
+            time.sleep(4 * iq.SLOW)
             type_text(qmp, "root\n")
-            time.sleep(3)
+            time.sleep(3 * iq.SLOW)
             type_text(qmp, "rime\n")
-            time.sleep(4)
+            time.sleep(4 * iq.SLOW)
             type_text(qmp, "mount -L RIMELAB /media && bash /media/go\n")
             started = ser.wait(r"RIME-LAB-GO: started", 60, since=at, proc=proc)
             if started:
@@ -119,12 +123,14 @@ def main():
         facts["install_ok"] = "RIME-INSTALL-OK" in out
         f = re.search(r"RIME-INSTALL-FAILED: (.*)", out)
         facts["install_failed"] = f.group(1).strip() if f else None
-        for i in range(120):
+        for i in range(int(120 * iq.SLOW)):
             if proc.poll() is not None:
                 break
             time.sleep(1)
         facts["powered_off"] = proc.poll() is not None
         ok = facts["engine_rc"] == 0 and facts["install_ok"]
+        if a.expect_refused:
+            ok = facts["engine_rc"] != 0 and bool(re.search(a.expect_refused, out)) and "othing has been erased" in out
         return iq.report(a, a.name, "pass" if ok else "fail", **facts)
     finally:
         iq.stop(proc, qmp)

@@ -223,6 +223,12 @@ At the Rime menu:
 
 The graphical installer appears after about 30-60 seconds.
 
+**"Verification failed: Security Violation"** instead of the menu means the PC
+did not read the stick correctly. Try another USB port on the PC itself (not a
+hub), then write the ISO to the stick again and let the writing tool verify it,
+then try another stick. Leave Secure Boot on: it has just caught a damaged
+file.
+
 ---
 
 ### Step 5: Work through the installer
@@ -603,6 +609,7 @@ signing key: who holds it, why GitHub is not its backup, and how to rotate it.
 | `android/` | Rime Remote, the Android client (`:core` protocol, `:app` UI) |
 | `relay/` | The Cloudflare Worker Rime Remote rendezvouses through when off-network |
 | `tests/` | Image and integration tests |
+| `tools/` | Developer tools: `check.sh` (the checks your change needs), `perf-bench` |
 | `docs/` | Project documentation |
 | `.github/workflows/` | CI (image build, sign, publish) |
 

@@ -682,8 +682,8 @@ memory) and greetd restarted, because the test cannot pick a session with the ke
 
 - ~~Screen lock in KDE and COSMIC under rime-greet; GNOME has none.~~ Proven by `checks.desktop-lock-{gnome,kde,cosmic}` (§12.10).
 - What a lid close does in each desktop: the VM tests record the inhibitors, a VM has no lid.
-- A real suspend and resume while locked: the VM aborts s2idle, so `checks.desktop-lock-gnome` proves only that
-  the lock is set before the kernel starts to suspend (§12.10).
+- A real suspend and resume while locked: the VM's devices stay awake (`pm_test`), so `checks.desktop-lock-gnome`
+  proves only that the lock is set before the kernel starts to suspend (§12.10).
 - `checks.polish` was not re-run: it boots three VMs at once, over this host's two-VM limit for this work.
 - Real hardware: GNOME/KDE/COSMIC on katana's NVIDIA GPU and its panel.
 - The COSMIC battery applet showing rimed's profile: the VM has no battery, Initial Setup covers the panel in the
@@ -857,8 +857,10 @@ Found while building:
   (§3.5) is not affected today because it asks only sessions that run Rime Shell (open-items).
 - **Plasma's lock screen offers "Switch User"**, which needs a display manager that can start a second greeter;
   greetd cannot (`shots-kde-4/kde-wrong-password.png`; open-items, not changed here). GNOME's is turned off (§12.4).
-- **The VM cannot finish a suspend**: its virtio devices refuse s2idle (-95) and the kernel aborts. The check proves
-  the lock comes before `PM: suspend entry`, not a real sleep and wake; that is hardware (§12.5).
+- **The VM cannot finish a suspend**: its virtio devices refuse s2idle (-95) and the kernel aborts; once, in CI, the
+  virtual GPU and the console never answered after that. The check now stops the kernel after it has frozen the
+  processes (`pm_test` = `freezer`), so no device suspends. It proves the lock comes after logind's `PrepareForSleep`
+  and before `PM: suspend entry`, not a real sleep and wake; that is hardware (§12.5).
 - **Security review of 1ef5856cc (no bypass found; six hardening items), all done on this branch**: channels keyed by
   uid, two per uid, idle timeout, closed on `SessionRemoved`, `LimitNOFILE=1024` + fd watchdog, conversation started
   before the method returns (item 1); socket 0600 owned by the session uid, GLib's handshake checked in source
@@ -980,6 +982,7 @@ with the variant's features, logged in through rime-greet with a typed password.
   (`share/cosmic/com.system76.CosmicBackground/v1/all`) says `filter_by_theme: #true`, which cosmic-bg does not parse,
   so in cosmic-bg 1.11.0 its system default does not apply (measured: the same entry in the user's config with `true` shows Rime's
   wallpaper, with `#true` the nebula). Rime now ships that entry whole, naming Rime's wallpaper, ahead of cosmic-bg's.
+  cosmic-bg 1.12 has one entry for each mode (`com.system76.CosmicBackground.{Dark,Light}`), and Rime ships both.
 - **Plasma's wallpaper is not changed** (Plasma's own default image). Its default comes from the look-and-feel
   package (Breeze), so changing it means a Rime look-and-feel or a `plasma-org.kde.plasma.desktop-appletsrc` seeded
   per user; not done here. Since §12.17 it is Rime's, through Rime's global theme.
@@ -1221,13 +1224,16 @@ How, from the sources at the pin and measured in VMs:
 Fix (`nix/modules/desktop.nix`, the two session scripts in `nix/modules/screen-reader-session.nix`):
 
 - A drop-in gives orca.service an `ExecCondition=` (`rime-orca-condition`). The unit runs when
-  `XDG_CURRENT_DESKTOP` names GNOME, or when `RIME_SCREEN_READER` names a logind session that is active or online.
+  `XDG_CURRENT_DESKTOP` names GNOME or Plasma, or when `RIME_SCREEN_READER` names a logind session that is active or online.
   A session that logind says is closing, or that it has no such session for (`org.freedesktop.login1.NoSuchSession`),
   skips it: inactive, `Result=exec-condition`, no restart. When logind gives no answer three times, the unit starts
   (gdbus is given 5 s per call; with logind stopped in the VM each unanswered look took 9 to 10 s, and the reader
   started 19 s after the first unanswered look was logged): a session that cannot be shown to have ended keeps the reader its user asked for, a crashed
-  reader's restart included. GNOME's enable keeps working in GNOME. In Hyprland, niri, Plasma and COSMIC a GNOME
-  enable starts nothing, and COSMIC runs one Orca.
+  reader's restart included. GNOME's enable keeps working in GNOME. In Hyprland, niri and COSMIC a GNOME
+  enable starts nothing, and COSMIC runs one Orca. Plasma 6.8's own switch and shortcut are the same enable and start
+  of this unit, so there the two desktops share the setting: a reader turned on in GNOME is on in Plasma, where
+  Plasma's switch shows it and turns it off. (Until December 2026 the unit was skipped in Plasma and its switch did
+  nothing.)
 - `rime-screen-reader on` sets `RIME_SCREEN_READER` to its session's id (`XDG_SESSION_ID`, else the user manager's
   `RIME_SESSION_ID`, else `none`). It then starts the unit and checks `is-active`, because a skipped start exits 0.
   With `none` the unit is skipped and the switch runs orca directly, outside the unit: a reader with no restart,
@@ -1257,6 +1263,9 @@ Fix (`nix/modules/desktop.nix`, the two session scripts in `nix/modules/screen-r
   - it is a `.wants` link to another Orca build than the one `/etc/systemd/user/orca.service` resolves to, so
     GNOME's next enable links the current build.
 
+  With Plasma installed the `.wants` link is Plasma's only record of the user's choice, so instead of the last three
+  it is kept, and moved to the build the system runs.
+
   Each removal goes to the journal with its reason (`journalctl --user -t rime-screen-reader-links`). Nothing else
   is touched. It reads the user's own database (the
   one GNOME reads), not a `DCONF_PROFILE` a COSMIC session left in the user manager.
@@ -1279,7 +1288,7 @@ gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled false
 |---|---|---|
 | `checks.desktops-screen-reader-gnome` | First logins to Hyprland and GNOME (fresh home, and after Hyprland): key unset, no orca, no links, no bus write turning it on. GNOME's switch: orca runs, both links appear. Next Hyprland login: no orca, unit skipped (`Result=exec-condition`), the top link removed and logged, the `.wants` link kept. After an Orca update (the `.wants` link names an older build): the next GNOME login removes it, GNOME starts orca and links the current build. Rime's switch in Hyprland, run with Hyprland's own environment (what Super+Alt+S gets): orca under orca.service, asked in the seat session's id. The watcher's wakeups over 60 s. logind frozen (SIGSTOP): orca killed comes back under the unit, the watcher keeps it, both log the unanswered look; after logind answers again the reader is still on. No session id (`none`): the unit is skipped and orca runs directly, outside it. The laptop's links with the reader off are removed with their reasons (one dangling, one live to the current build). Two decoys named `orca.service` stay: a user-written one, and one in a store path that is not Orca's. Every bus-write record has a positive control. | `no-condition` (unit runs anywhere), `no-repair` (no links unit), `polling` (the watcher as it was: `loginctl` every 2 s), `watcher-fails-closed` (an unanswered look taken for the end), `condition-fails-closed` (three unanswered looks taken for the end) |
 | `checks.desktops-screen-reader-cosmic` | The laptop's state planted (key on, both links): COSMIC runs one orca, the same process 10 s later, orca.service skipped with no restarts. COSMIC's switch stops it, and the key is off in COSMIC's database and still on in the user's. Then a user manager that outlives the session (`UserStopDelaySec=10min`), with the key on and GNOME's wants link: Rime's switch in Hyprland, run with Hyprland's own environment, the session ends, and orca stops with it and the variable goes. The COSMIC login on the same manager runs one orca, COSMIC's own, with orca.service not running, and a start asked in the dead session's name is skipped (`Result=exec-condition`). | `no-condition`; `unbound` (the condition takes any value of the variable); `no-watcher` (no session watcher) |
-| `checks.desktops-typing-{gnome,kde,cosmic}` | The first login has no screen reader: the key read through the session's profile, `ScreenReaderEnabled` false, no orca, no links. | (the suite's own) |
+| `checks.desktops-typing-{gnome,kde,cosmic}` | The first login has no screen reader: the key read through the session's profile, `ScreenReaderEnabled` false (COSMIC, the only one that has it since at-spi2-core 2.62), no orca, no links. | (the suite's own) |
 | `checks.desktops-typing-gnome-screen-reader` | The laptop's state in GNOME: orca runs, and every printable key still reaches the app and the terminal. | none: a guard |
 
 ### 12.17 Rime's look in GNOME, Plasma and COSMIC (branch `feat/desktops-rime-look`)

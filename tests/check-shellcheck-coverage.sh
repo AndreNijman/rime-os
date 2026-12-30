@@ -34,7 +34,7 @@ FLAGS=(-S warning -x)
 
 command -v shellcheck >/dev/null || { echo "FATAL: shellcheck is not installed"; exit 1; }
 
-# Every shell script under tests/, files/, android/tools/ and kernel/. A shebang
+# Every shell script under tests/, files/, android/tools/, kernel/, tools/ and installer/. A shebang
 # naming zsh or fish is NOT a shell shellcheck can read, and counting one as a
 # failure would park it on the known-failing list for ever.
 #
@@ -63,8 +63,11 @@ command -v shellcheck >/dev/null || { echo "FATAL: shellcheck is not installed";
 # ten were clean at this severity, so this cost nothing either, which is the
 # point: the gap is only ever free until it is not. Discovery is now the shebang
 # alone. It reads the first two bytes of ~335 files and takes about a second.
+#
+# `tools` and `installer` were added 2026-12-30. The installer is the one place where a shell mistake can cost a disk,
+# and it was linted by nobody. Its findings were unused variables and wrong or missing annotations, not live bugs.
 mapfile -t scripts < <(
-    find tests files android/tools kernel -type f 2>/dev/null \
+    find tests files android/tools kernel tools installer -type f 2>/dev/null \
     | while IFS= read -r f; do
         case "$f" in */__pycache__/*|*/.git/*) continue ;; esac
         if [ "${f##*.}" = sh ]; then printf '%s\n' "$f"; continue; fi
@@ -77,15 +80,31 @@ known=()
 [ -f "$KNOWN" ] && mapfile -t known < <(grep -vE '^\s*(#|$)' "$KNOWN")
 is_known() { local n; for n in ${known[@]+"${known[@]}"}; do [ "$n" = "$1" ] && return 0; done; return 1; }
 
+# One shellcheck per processor. Each script answers with its own line, so one that was killed or never started is
+# noticed below: fewer answers than scripts must not read as fewer failures.
+# shellcheck disable=SC2016  # expanded by the inner shell
+mapfile -t answers < <(
+    printf '%s\0' ${scripts[@]+"${scripts[@]}"} \
+    | xargs -0 -r -n1 -P "$(nproc)" sh -c '
+        for f; do :; done       # the last argument; the others are the flags
+        if shellcheck "$@" >/dev/null 2>&1; then echo "ok $f"; else echo "bad $f"; fi
+      ' lint "${FLAGS[@]}" | sort -k2
+)
+
 new_fail=(); fixed=(); checked=0; skipped=0
-for f in ${scripts[@]+"${scripts[@]}"}; do
+for answer in ${answers[@]+"${answers[@]}"}; do
+    f=${answer#* }
     checked=$((checked + 1))
-    if shellcheck "${FLAGS[@]}" "$f" >/dev/null 2>&1; then
+    if [ "${answer%% *}" = ok ]; then
         is_known "$f" && fixed+=("$f")
     else
         is_known "$f" && skipped=$((skipped + 1)) || new_fail+=("$f")
     fi
 done
+if [ "$checked" -ne "${#scripts[@]}" ]; then
+    echo "FATAL: ${#scripts[@]} scripts discovered but $checked linted"
+    exit 1
+fi
 
 printf '\nshellcheck coverage: %d scripts discovered, %d known-failing, %d newly failing, %d now clean\n' \
     "$checked" "$skipped" "${#new_fail[@]}" "${#fixed[@]}"

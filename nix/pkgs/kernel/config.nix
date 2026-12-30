@@ -43,7 +43,7 @@ let
 
   # scripts/config arguments, applied in order to the upstream config before olddefconfig.
   edits = [
-    # ── bootc parity: kernel/kernel-cachyos.spec %prep, unchanged ──
+    # ── the bootc kernel's own edits (kernel/kernel-cachyos.spec %prep) ──
     "-e CACHY -e SCHED_BORE"
     "-u DEFAULT_HOSTNAME"
     "-d HZ_300 -e HZ_1000 --set-val HZ 1000"
@@ -53,6 +53,8 @@ let
     "--set-str LSM lockdown,yama,integrity,bpf,landlock"
     # Explicit: the Fedora build root had no rustc, so bootc's kernel ended with RUST unset; same here.
     "-d RUST"
+    # CachyOS moved to the Rust binder driver in 7.3, which needs RUST. Keep the C driver every earlier Rime kernel had.
+    "-e ANDROID_BINDER_IPC -e ANDROID_BINDERFS --set-str ANDROID_BINDER_DEVICES binder,hwbinder,vndbinder"
     # ── NixOS ──
     # kmodigest (nixpkgs common-flags.nix cmd_sign) signs every module with a deterministic per-module
     # certificate. An empty key stops the kernel generating its own ephemeral signing key (bootc's
