@@ -600,7 +600,7 @@ menuentry "Install Rime OS" {
 # This is worth stating because the launcher used to treat "no native KMS" as a
 # reason to give up on the GUI, which was wrong and is what stranded users in
 # the old text installer.
-menuentry "Install Rime OS (safe graphics — try this if the screen goes black)" {
+menuentry "Install Rime OS (safe graphics: try this if the screen goes black)" {
     rime_start $CMDLINE console=ttyS0,115200 console=tty0 nomodeset \$biosfb
 }
 # Drops to a dracut shell if the live root is not found, instead of hanging
@@ -608,7 +608,7 @@ menuentry "Install Rime OS (safe graphics — try this if the screen goes black)
 # Deliberately does NOT carry the biosfb vga mode: this entry doubles as the
 # escape hatch for a machine whose video BIOS misbehaves on the VESA mode set,
 # so it must stay bootable with the firmware console untouched.
-menuentry "Install Rime OS (troubleshoot — dracut shell on failure)" {
+menuentry "Install Rime OS (troubleshoot: dracut shell on failure)" {
     rime_start $CMDLINE console=ttyS0,115200 console=tty0 rd.shell rd.debug
 }
 EOF
