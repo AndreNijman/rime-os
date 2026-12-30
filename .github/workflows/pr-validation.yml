@@ -262,7 +262,10 @@ jobs:
           # A PR changing only the generator set rust+engine, not installer, and
           # skipped the one suite that checks it. The file an assertion is ABOUT
           # has to select the job that runs it.
-          grep -Eq '^(installer/|files/system/systemd/rime-keymap-env$)' <<<"$files" && installer=true
+          # `tests/lib/atspi.sh` and `tests/atspi-walk.py` for the same reason:
+          # installer/test-installer-a11y.sh reads the installer's screens with
+          # them, and only the installer-a11y job runs it.
+          grep -Eq '^(installer/|files/system/systemd/rime-keymap-env$|tests/(lib/atspi\.sh|atspi-walk\.py)$)' <<<"$files" && installer=true
           # files/** is the whole runtime payload of the image — the package
           # engine, session launchers, guards. A PR touching only that used to
           # run nothing but a syntax check that did not even reach it.
