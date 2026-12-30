@@ -37,6 +37,10 @@ A GitHub runner has them.)
   result, metrics and kept pass, one that fails does not stop the next, and one the time ran out for is recorded as
   `timeout`. The leg is red if any did not pass, and the summary counts per check as before. A stale cost line only skews the
   balance; refresh with `cihelp.py cost-table`. Tests and mutants: `test-groups.sh`.
+- **The phone's checks.** `nix-mobile.yml` runs `checks.aarch64-linux` with the same script on ARM runners: one plan job
+  that evaluates them, warm groups by `check-cost-arm.tsv`, a results cache of its own (`rime-check-results-arm-v1-`),
+  a summary that gates on every check. No ARM check is skipped. The phone's system holds a dozen packages nobody
+  serves, so nearly every check lands in one group.
 - **Evaluated once.** The shards also upload the derivations of the checks they evaluated (`drvs-K`), a leg imports them
   and builds `DRV^*`. When a derivation is not there, the leg evaluates the flake attribute, to the same derivation. The
   output it built must be the one the plan evaluated (`results-merge` refuses another).

@@ -136,10 +136,10 @@ all_pass; rm "$t/r/${g##* }.result"
 expect nonzero "one check of a group missing" -- bash "$RC" summary "$t/p" "$t/r"
 all_pass; expect nonzero "a planner that left no plan" -- bash "$RC" summary "$t/no-plan" "$t/r"
 
-echo "== nix.yml: the graph around the groups"
+echo "== nix.yml and nix-mobile.yml: the graph around the groups"
 graph() {
     python3 - "$1" << 'PY'
-import re, sys, yaml
+import sys, yaml
 j = yaml.safe_load(open(sys.argv[1]))["jobs"]
 c, s = j["check"], j["summary"]
 bad = []
@@ -149,12 +149,17 @@ b = [x for x in c["steps"] if "run-checks.sh build-group" in x.get("run", "")]
 if len(b) != 1 or "if" in b[0] or b[0].get("continue-on-error") or "$CHECKS" not in b[0]["run"]: bad.append("the group is not built unconditionally")
 if c.get("continue-on-error") or c["env"].get("CHECKS") != "${{ matrix.group.checks }}": bad.append("the leg does not run its group's checks")
 if c["strategy"].get("fail-fast") is not False: bad.append("one failure cancels the other groups")
-if s.get("if", "").replace(" ", "") != "${{always()}}" or not {"eval", "plan", "packages", "check"} <= set(s["needs"]): bad.append("the summary does not wait for every job")
+if s.get("if", "").replace(" ", "") != "${{always()}}" or set(s["needs"]) != set(j) - {"summary"}: bad.append("the summary does not wait for every job")
 if not any("run-checks.sh summary" in x.get("run", "") and "if" not in x and not x.get("continue-on-error") for x in s["steps"]): bad.append("the summary is conditional")
 print("\n".join(bad)); sys.exit(len(bad))
 PY
 }
 expect 0 "nix.yml runs the plan's groups and gates on every result" -- graph .github/workflows/nix.yml
+expect 0 "so does nix-mobile.yml" -- graph .github/workflows/nix-mobile.yml
+printf '%s\n' mobile-boot mobile-apps mobile-closure rimed-cargo-test mobile-new > "$t/arm"
+expect 0 "the ARM plan" -- env SYSTEM=aarch64-linux RIME_CI_SKIP_FILE=nix/ci/checks-not-in-ci-arm.txt RIME_CHECK_COST=nix/ci/check-cost-arm.tsv RIME_GROUP_TARGET=3000 \
+    RIME_FLAKE_CHECKS_FILE="$t/arm" bash "$RC" plan "$t/parm"
+[ "$(grouped "$t/parm/groups.json" | sort)" = "$(sort "$t/arm")" ] && ok "skips nothing" || bad "the ARM groups are not the ARM checks"
 m() { # WHAT FROM TO
     python3 -c 'import sys; s = open(sys.argv[1]).read(); assert sys.argv[3] in s; open(sys.argv[2], "w").write(s.replace(sys.argv[3], sys.argv[4], 1))' \
         .github/workflows/nix.yml "$t/m.yml" "$2" "$3" || { bad "mutant pattern: $1"; return; }

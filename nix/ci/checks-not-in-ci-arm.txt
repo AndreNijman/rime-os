@@ -1,0 +1,1 @@
+# checks.aarch64-linux checks nix-mobile.yml does not run, as in checks-not-in-ci.txt: <check> <reason>. None.

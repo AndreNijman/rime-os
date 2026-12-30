@@ -15,6 +15,23 @@ let
       ${pkgs.coreutils}/bin/sleep 0.1
     done
   '';
+  # udev goes through some 1,900 devices at a start, and the session needs the screen. Asking for the screen first
+  # (--prioritized-subsystem) does not get it first: in emulation, where a pass takes minutes, udevd began at the 953rd
+  # event and came back to the screen after 741 others, 88 s later. The session had restarted eight times by then, and
+  # once a serial console came later than the 300 s systemd gives it. So the screen and the consoles get a pass of their
+  # own, which ends before the rest is asked for. The rest leaves them out: a second `add` would reach a running session.
+  # Not --include-parents: it reaches /sys/devices/platform, which has no bus and so no event, and --settle waits for
+  # that one until the timeout. If the first pass fails, the second is the whole of it, as before.
+  coldplug = pkgs.writeShellScript "rime-phone-coldplug" ''
+    trigger=(${config.systemd.package}/bin/udevadm trigger --type=all --action=add)
+    rest=(--prioritized-subsystem=drm,module,block,tpmrm,net,tty,input)
+    if ${pkgs.coreutils}/bin/timeout 120 "''${trigger[@]}" --subsystem-match=drm --subsystem-match=tty --settle; then
+      rest=(--subsystem-nomatch=drm --subsystem-nomatch=tty --prioritized-subsystem=module,block,tpmrm,net,input)
+    else
+      echo "the screen's devices did not settle on their own; asking for every device" >&2
+    fi
+    exec "''${trigger[@]}" "''${rest[@]}"
+  '';
   labwcDir = "${config.rime.desktop.shell.package.shellDir}/dots-extra/mobile/labwc";
 
   # labwc runs this once it is up. What the user's units need of its environment goes to them first, then the target
@@ -52,11 +69,7 @@ in
     users.mutableUsers = true;
 
     systemd.defaultUnit = "graphical.target";
-    # udev goes through some 3,000 devices at a start. The screen first: the session waits for it, and little else does.
-    systemd.services.systemd-udev-trigger.serviceConfig.ExecStart = [
-      ""
-      "${config.systemd.package}/bin/udevadm trigger --type=all --action=add --prioritized-subsystem=drm,module,block,tpmrm,net,tty,input"
-    ];
+    systemd.services.systemd-udev-trigger.serviceConfig.ExecStart = [ "" "${coldplug}" ];
 
     systemd.services.rime-phone = {
       description = "Rime's phone session";
