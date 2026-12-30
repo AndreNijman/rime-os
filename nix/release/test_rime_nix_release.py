@@ -2656,6 +2656,12 @@ class Superseded(unittest.TestCase):
         got, asked = self.decide([self.run_(100, "push"), self.run_(101, "schedule", SHA_A)], me=100)
         self.assertEqual((got, asked), (101, []))
 
+    def test_the_daily_refresh_supersedes_nothing(self):
+        """A scheduled run titled refresh only re-signs the channel document: a release that stopped for it would never
+        be built. The daily pickup (titled release) does supersede; a title that cannot be read does not."""
+        for title, by in (("nix-release refresh", None), ("nix-release release", 101), ("x", None)):
+            self.assertEqual(self.decide([self.run_(101, "schedule", SHA_B, title=title)])[0], by, title)
+
     def test_a_re_run_is_not_newer_than_itself(self):
         """A re-run keeps its run ID: this run's own entry, or an older run re-run, never supersedes it."""
         self.assertEqual(self.decide([self.run_(100), self.run_(99, sha=SHA_B)], me=100)[0], None)

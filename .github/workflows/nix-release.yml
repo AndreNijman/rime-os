@@ -12,7 +12,7 @@
 #            stage of Rime's paths) and checks it as publish will: every variant of the plan and nothing else. Then the
 #            deltas. All or nothing: it runs only when every leg succeeded, and the release has no partial form.
 #            No job before publish holds a secret or a write token.
-#   On main (action release, also the daily schedule) and for a dispatch with action=verify on any ref, the jobs
+#   On main (action release, also the daily pickup) and for a dispatch with action=verify on any ref, the jobs
 #            above run in full; verify stops there (publish and payload are main and action=release only). A push to
 #            any other ref is a DRY-RUN proof only (checks job): when the release toplevels' derivations differ from
 #            the pushed-over commit's, it checks the flake and runs `nix build --dry-run` of them; when they do not
@@ -29,7 +29,8 @@
 #            `rime migrate start --payload` installs on a bootc machine) of the release's plain toplevel, signed with
 #            rime-bridge-payload-1 (RIME_BRIDGE_PAYLOAD_KEY), checked with the bridge's own verify_payload, pushed to
 #            ghcr.io/andrenijman/rime-os-nixos-payload:<release ID> and :edge, pulled back and compared.
-#   refresh  daily: re-signs the channel document (serial + 1, 14-day expiry); fails loudly under 7 days left.
+#   refresh  daily, in a scheduled run of its own: re-signs the channel document (serial + 1, 14-day expiry); fails
+#            loudly under 7 days left.
 #   promote  by hand: points one channel at a release; never at an older one.
 #
 # Every step is `rime-nix-release` (nix/release/rime_nix_release.py), built from THIS checkout in the job that runs
@@ -52,10 +53,11 @@
 name: nix-release
 # The run's title says what it does, because the runs listing does not show a dispatch's inputs and the superseded
 # check (variants job) reads it: "nix-release <action>", and " (force)" / " (rollback)" when those are set. A push or
-# the schedule is "nix-release release". rime_nix_release.RUN_TITLE_RE parses it; check_workflow.py holds the shape.
+# the daily pickup is "nix-release release", the daily refresh "nix-release refresh". rime_nix_release.RUN_TITLE_RE
+# parses it; check_workflow.py holds the shape.
 run-name: >-
-  ${{ format('nix-release {0}{1}{2}', inputs.action || 'release', inputs.force && ' (force)' || '',
-  inputs.rollback && ' (rollback)' || '') }}
+  ${{ format('nix-release {0}{1}{2}', github.event.schedule == '23 2 * * *' && 'refresh' || inputs.action || 'release',
+  inputs.force && ' (force)' || '', inputs.rollback && ' (rollback)' || '') }}
 
 on:
   push:
@@ -69,11 +71,14 @@ on:
       - "config/**"
       - ".github/workflows/nix-release.yml"
   schedule:
-    # Daily: the channel document refresh, and the rime-shell pickup (A15): a new rime-shell head is a new release
-    # even when rime-os did not move. An unchanged pair whose release verifies, carries every variant and is what
-    # edge offers stops after the variants job (rime-nix-release released); any other state builds, and publish
-    # finishes the release or refuses it.
+    # Two daily runs, told apart by github.event.schedule (the cron's text, so check_workflow.py holds both).
+    # The refresh of the channel document, and nothing else: it waits for no release, only for a writer at work.
     - cron: "23 2 * * *"
+    # The rime-shell pickup (A15): a new rime-shell head is a new release even when rime-os did not move. It waits for
+    # a release that runs, then reads the rime-shell head. An unchanged pair whose release verifies, carries every
+    # variant and is what edge offers stops after the variants job (rime-nix-release released); any other state, the
+    # failed release it waited for included, builds, and publish finishes the release or refuses it.
+    - cron: "53 2 * * *"
   workflow_dispatch:
     inputs:
       action:
@@ -118,13 +123,13 @@ on:
 permissions: {}
 
 # Never shared with build-image.yml. Two layers (§7):
-#   - The RUN. A push to main and the schedule share ONE group, never cancelled: a release that has started runs to its
+#   - The RUN. A push to main and the daily pickup share ONE group, never cancelled: a release that has started runs to its
 #     end, payload included, and of the runs that arrive meanwhile only the newest waits (GitHub keeps one pending run
 #     per group and cancels it, before it has a runner, for the next). It then finds what the finished release put in
 #     Rime's cache and builds only the rest. Until 2026-12-30 each run had a group of its own and a newer push's jobs
 #     cancelled an older run's: a merge threw away a base job 1 h 46 min into its build (run 52684251768).
-#     A dispatch on main and a verify are in a group of their own run (its run ID): they start at once. Off main, a push
-#     is a dry-run proof in a group of its ref, and the next push there cancels it.
+#     A dispatch on main, the daily refresh and a verify are in a group of their own run (its run ID): they start at
+#     once. Off main, a push is a dry-run proof in a group of its ref, and the next push there cancels it.
 #   - The JOBS. Every job that builds or checks (kernel-sign, base, the legs, the checks, assemble) is in a group of its
 #     own action, ref, job and matrix key. Only a dispatch's job, or one off main, cancels what runs in its group; a push's
 #     or the schedule's on main waits for it. That matters beside a release dispatch: GitHub cancels by ARRIVAL, so a
@@ -141,7 +146,8 @@ permissions: {}
 # check_workflow.py evaluates both layers for every trigger, ref and action, and plays pushes against a running release.
 concurrency:
   group: >-
-    ${{ (github.ref == 'refs/heads/main' && github.event_name != 'workflow_dispatch') && 'nix-release-run-main'
+    ${{ (github.ref == 'refs/heads/main' && github.event_name != 'workflow_dispatch'
+    && github.event.schedule != '23 2 * * *') && 'nix-release-run-main'
     || (github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.action == 'verify'))
     && format('nix-release-run-{0}', github.run_id)
     || format('nix-release-build-{0}', github.ref) }}
@@ -181,6 +187,7 @@ jobs:
         id: what
         env:
           EVENT: ${{ github.event_name }}
+          SCHEDULE: ${{ github.event.schedule }}
           INPUT_ACTION: ${{ inputs.action }}
           REF: ${{ github.ref }}
           SHA: ${{ github.sha }}
@@ -188,6 +195,7 @@ jobs:
           set -euo pipefail
           action=release
           [ "$EVENT" = workflow_dispatch ] && action="$INPUT_ACTION"
+          [ "$SCHEDULE" = "23 2 * * *" ] && action=refresh
           case "$action" in release|verify|refresh|promote) ;; *) echo "::error::unknown action"; exit 1 ;; esac
           # rime-shell main on every ref (A15). The pivot's feat/nixos branch of rime-shell no longer exists
           # (git ls-remote, 2026-12-14), and a proof run off main must build the Shell a release from main would.
@@ -1455,7 +1463,7 @@ jobs:
     needs: changes
     if: >-
       github.ref == 'refs/heads/main'
-      && (github.event_name == 'schedule' || needs.changes.outputs.action == 'refresh')
+      && needs.changes.outputs.action == 'refresh'
     runs-on: ubuntu-24.04
     environment: nix-release
     permissions:

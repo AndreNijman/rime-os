@@ -26,9 +26,9 @@ Refuses, for every workflow given:
     or a rollback that is not refused on a re-run (github.run_attempt other than 1: a re-run keeps its inputs);
   - for nix-release.yml, a publish job with no free-disk check (df, exit 1) before its artifact download;
   - for nix-release.yml, a deltas step that does not fail the job on exit 3 (a broken merged stage);
-  - for nix-release.yml, a concurrency that, evaluated for every trigger, ref and action, lets a push or the schedule on
+  - for nix-release.yml, a concurrency that, evaluated for every trigger, ref and action, lets a push or the daily pickup on
     main cancel or overtake a running release (release_kept_problems, concurrency_problems: they share one group, and
-    only the newest waits), serializes a dispatch on main or a verify as a whole (each is in a group of its own run),
+    only the newest waits), serializes a dispatch on main, the daily refresh or a verify as a whole (each is in a group of its own run),
     or does not cancel a dry run off main for the next push there, or that does not serialize the jobs
     (job_concurrency_problems): every job in the nix-release environment in ONE writer group (the payload in its
     own), never cancelled, queue: max (GitHub's default queue cancels a waiting job for the next); every build job in
@@ -94,7 +94,11 @@ PAYLOAD_GROUP = "nix-release-payload"
 INPUT_JOBS = ("changes", "variants")
 RUN_IDS = ("101", "102")
 CONCURRENCY_REFS = ("refs/heads/main", "refs/heads/feat/nixos", "refs/heads/feat/other")
-CONCURRENCY_RUNS = (("push", None), ("schedule", None), ("workflow_dispatch", "release"),
+# The two daily runs, by the text of their cron (github.event.schedule): the refresh of the channel document, which
+# builds nothing and never waits for a release, and the rime-shell pickup, a release like a push's.
+REFRESH_CRON, PICKUP_CRON = "23 2 * * *", "53 2 * * *"
+# (event, action); a scheduled run's action comes from its cron, never from an input (run_context).
+CONCURRENCY_RUNS = (("push", None), ("schedule", "release"), ("schedule", "refresh"), ("workflow_dispatch", "release"),
                     ("workflow_dispatch", "verify"), ("workflow_dispatch", "refresh"),
                     ("workflow_dispatch", "promote"))
 # The variant matrix comes from the flake (nix/release/variants.nix) and from nowhere else.
@@ -235,11 +239,49 @@ def _truthy(v):
     return v not in (None, False, 0, "", "false")
 
 
+def run_context(event, action, **more):
+    """What a run's expressions see: inputs only on a dispatch, github.event.schedule only on a scheduled run."""
+    return {"github.event_name": event, "inputs.action": action if event == "workflow_dispatch" else None,
+            "github.event.schedule": {"release": PICKUP_CRON, "refresh": REFRESH_CRON}[action]
+            if event == "schedule" else None, **more}
+
+
+def schedule_problems(wf):
+    """The daily refresh and the daily pickup are two crons: the refresh re-signs the channel document while a release
+    runs, and the pickup waits for that release. The `changes` job turns the refresh's cron into action refresh (which
+    builds nothing), and the job that refreshes runs for that action on main and no other."""
+    on, jobs, bad = wf.get("on", wf.get(True)) or {}, wf.get("jobs") or {}, []
+    crons = [e.get("cron") for e in (on.get("schedule") or [])]
+    if crons != [REFRESH_CRON, PICKUP_CRON]:
+        bad.append(f"schedule: the crons must be {REFRESH_CRON!r} (refresh) and {PICKUP_CRON!r} (pickup), not {crons}")
+    what = next((st for st in (jobs.get("changes") or {}).get("steps") or [] if st.get("id") == "what"), {})
+    line = f'[ "$SCHEDULE" = "{REFRESH_CRON}" ] && action=refresh'
+    if (what.get("env") or {}).get("SCHEDULE") != "${{ github.event.schedule }}" \
+            or line not in [ln.strip() for ln in str(what.get("run", "")).splitlines()]:
+        bad.append(f"schedule: the changes job must hold `{line}`, SCHEDULE from github.event.schedule")
+    signers = [j for j in jobs.values() if any(re.search(r'"\$tool" refresh\b', str(st.get("run", "")))
+                                               for st in j.get("steps") or [])]
+    if len(signers) != 1:
+        return bad + [f"schedule: one job must refresh the channel document, not {len(signers)}"]
+    for ref in CONCURRENCY_REFS:
+        for action in ("release", "verify", "refresh", "promote"):
+            for event in ("push", "schedule", "workflow_dispatch"):
+                ctx = {"github.ref": ref, "github.event_name": event, "needs.changes.outputs.action": action}
+                try:
+                    runs = _truthy(gh_expr("${{ " + _bare(str(signers[0].get("if", ""))) + " }}", ctx))
+                except ValueError as e:
+                    return bad + [f"schedule: the refresh job's if: {e}"]
+                if runs != (ref == "refs/heads/main" and action == "refresh"):
+                    bad.append(f"schedule: on {ref}, {event}, action {action}, the refresh job "
+                               f"{'runs' if runs else 'does not run'}")
+    return bad
+
+
 def concurrency_problems(c):
     """What is wrong with nix-release.yml's RUN-level concurrency block `c`, evaluated for every trigger, ref and
-    action. The pushes and the schedule on main share ONE group, never cancelled, GitHub's default queue: a release that
-    has started ends, and only the newest later one waits. A dispatch on main and a verify on any ref are never
-    serialized as a whole: each is in a group of its own run. Off main, a push is a dry-run proof in a group of its
+    action. The pushes and the daily pickup on main share ONE group, never cancelled, GitHub's default queue: a release that
+    has started ends, and only the newest later one waits. A dispatch on main, the daily refresh and a verify on any
+    ref are never serialized as a whole: each is in a group of its own run. Off main, a push is a dry-run proof in a group of its
     ref, cancelled by the next push there."""
     bad = []
     groups, releases = {}, set()
@@ -247,7 +289,7 @@ def concurrency_problems(c):
         for event, action in CONCURRENCY_RUNS:
             vals = []
             for run_id in RUN_IDS:
-                ctx = {"github.ref": ref, "github.event_name": event, "inputs.action": action, "github.run_id": run_id}
+                ctx = run_context(event, action, **{"github.ref": ref, "github.run_id": run_id})
                 try:
                     vals.append((gh_expr(c.get("group"), ctx), _truthy(gh_expr(c.get("cancel-in-progress"), ctx))))
                 except ValueError as e:
@@ -257,7 +299,7 @@ def concurrency_problems(c):
             if not isinstance(group, str) or not group.startswith(RUN_GROUP_PREFIXES):
                 bad.append(f"concurrency: {run} is in group {group!r}, outside {RUN_GROUP_PREFIXES}: a run-level group "
                            "may not be a job's (publish's, payload's or a build's)")
-            if ref == "refs/heads/main" and event != "workflow_dispatch":
+            if ref == "refs/heads/main" and event != "workflow_dispatch" and action != "refresh":
                 if group != group2:
                     bad.append(f"concurrency: {run} is in a group of its own run: two releases would build at once")
                 if cancel:
@@ -267,8 +309,8 @@ def concurrency_problems(c):
                 releases.add(group)
             elif ref == "refs/heads/main" or action == "verify":
                 if group == group2:
-                    bad.append(f"concurrency: {run} is in group {group!r} for every run: a dispatch on main or a "
-                               "verify is never serialized as a whole (it starts at once)")
+                    bad.append(f"concurrency: {run} is in group {group!r} for every run: a dispatch on main, the "
+                               "daily refresh or a verify is never serialized as a whole (it starts at once)")
                 if cancel:
                     bad.append(f"concurrency: {run} is cancelled as a whole; only its build jobs may be")
             else:
@@ -278,7 +320,7 @@ def concurrency_problems(c):
                     bad.append(f"concurrency: {run} is a superseded dry run and must cancel")
                 groups.setdefault(group, set()).add(ref)
     if len(releases) > 1:
-        bad.append(f"concurrency: a push and the schedule on main are in different groups ({sorted(releases)})")
+        bad.append(f"concurrency: a push and the daily pickup on main are in different groups ({sorted(releases)})")
     for g, refs in groups.items():
         if len(refs) > 1:
             bad.append(f"concurrency: group {g!r} is shared by {sorted(refs)}; a dry run gets a group of its own ref")
@@ -298,14 +340,13 @@ def release_kept_problems(wf):
     """A release that runs on main, played against what GitHub does when another run arrives (docs: "Control the
     concurrency of workflows and jobs"): a run or job entering a group that is in use cancels the holder when its own
     cancel-in-progress is true; otherwise it waits, and takes the place of one already waiting unless queue: max. Run
-    101 has every job of its own running when 102 and then 103 arrive, each of them a push or the schedule: nothing of
+    101 has every job of its own running when 102 and then 103 arrive, each of them a push or the daily pickup: nothing of
     101 may be cancelled, 102 must give way to 103, and 103 must wait. A dispatched release that runs when a push
     arrives keeps its jobs too."""
     top, jobs, bad = wf.get("concurrency") or {}, wf.get("jobs") or {}, []
 
     def ctx(event, run_id):
-        return {"github.ref": "refs/heads/main", "github.event_name": event, "github.run_id": run_id,
-                "inputs.action": "release" if event == "workflow_dispatch" else None}
+        return run_context(event, "release", **{"github.ref": "refs/heads/main", "github.run_id": run_id})
 
     def enters(event, run_id):
         c = ctx(event, run_id)
@@ -377,7 +418,7 @@ def job_concurrency_problems(jobs):
         for ref in CONCURRENCY_REFS:
             for event, action in CONCURRENCY_RUNS:
                 for mk in _matrix_keys(job):
-                    ctx = {"github.ref": ref, "github.event_name": event, "inputs.action": action, **mk}
+                    ctx = run_context(event, action, **{"github.ref": ref, **mk})
                     try:
                         group, cancel, queue = _job_group(job, ctx)
                     except ValueError as e:
@@ -914,15 +955,20 @@ SUPERSEDED_ENV = {"FORCE": "${{ inputs.force }}", "ROLLBACK": "${{ inputs.rollba
 def run_name_problems(wf):
     """The run's title is what `superseded` reads to tell a dispatch's action and intent (the runs listing does not
     show inputs): run-name must give "nix-release <action>" plus " (force)" / " (rollback)" when set, for every
-    dispatch, and "nix-release release" for a push or the schedule (rime_nix_release.RUN_TITLE_RE)."""
+    dispatch, "nix-release release" for a push or the daily pickup, and "nix-release refresh" for the daily refresh,
+    which must supersede no release (rime_nix_release.RUN_TITLE_RE)."""
     text = wf.get("run-name")
     if not isinstance(text, str):
         return ["run-name: missing (`superseded` tells a verify dispatch from a promote by the run's title)"]
-    cases = [({"inputs.action": None, "inputs.force": None, "inputs.rollback": None}, "nix-release release")]
+    none = {"inputs.force": None, "inputs.rollback": None}
+    cases = [({**run_context("push", None), **none}, "nix-release release"),
+             ({**run_context("schedule", "release"), **none}, "nix-release release"),
+             ({**run_context("schedule", "refresh"), **none}, "nix-release refresh")]
     for action in ("release", "verify", "refresh", "promote"):
         for force in (False, True):
             for rollback in (False, True):
-                cases.append(({"inputs.action": action, "inputs.force": force, "inputs.rollback": rollback},
+                cases.append(({**run_context("workflow_dispatch", action), "inputs.force": force,
+                               "inputs.rollback": rollback},
                               f"nix-release {action}" + (" (force)" if force else "") + (" (rollback)" if rollback else "")))
     bad = []
     for ctx, want in cases:
@@ -1089,6 +1135,7 @@ def check(path):
         bad += concurrency_problems(wf.get("concurrency") or {})
         bad += job_concurrency_problems(wf.get("jobs") or {})
         bad += release_kept_problems(wf)
+        bad += schedule_problems(wf)
         bad += downloads_uploaded(wf.get("jobs") or {})
         # The class 2 catalogue ships with the release (§3.1): the closure step names every app build, and the
         # build step runs checks.release-plan, which fails when a buildable catalogue app has no build.

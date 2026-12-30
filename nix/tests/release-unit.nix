@@ -396,6 +396,8 @@ open(os.environ["OUT"], "w").write(s.replace(os.environ["OLD"], os.environ["NEW"
   mutant "a run of another branch supersedes" ' and run.get("head_branch") == branch' ""
   mutant "a dispatch supersedes a release" \
     'SUPERSEDING_EVENTS = {"release": ("push", "schedule"),' 'SUPERSEDING_EVENTS = {"release": ("push", "schedule", "workflow_dispatch"),'
+  mutant "the daily refresh supersedes a release" \
+    'if run.get("event") != "push" and run_title_action' 'if run.get("event") == "workflow_dispatch" and run_title_action'
   mutant "a comparison error stops the check" \
     '        except Exception as e:  # noqa: BLE001 - a run that cannot be shown to build past this one does not count' \
     '        except KeyError as e:  # noqa: BLE001 - a run that cannot be shown to build past this one does not count'
@@ -408,7 +410,7 @@ open(os.environ["OUT"], "w").write(s.replace(os.environ["OLD"], os.environ["NEW"
   mutant "superseded ignores this run's rollback" \
     'intent=a.force == "true" or a.rollback == "true")' 'intent=a.force == "true")'
   mutant "a verify superseded by any newer dispatch" \
-    '        if run.get("event") == "workflow_dispatch" and run_title_action(run.get("display_title")) != action:' \
+    '        if run.get("event") != "push" and run_title_action(run.get("display_title")) != action:' \
     '        if False:'
   mutant "a dispatch with force taken for a plain one" \
     '    return m.group(1) if m and not m.group(2) and not m.group(3) else None' '    return m.group(1) if m else None'
@@ -513,9 +515,9 @@ open("mut.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))' 
     environment: nix-release"
   wmutant "the refresh signer off main through an or" \
     "github.ref == 'refs/heads/main'
-      && (github.event_name" \
+      && needs.changes.outputs.action == 'refresh'" \
     "github.ref == 'refs/heads/main' || true
-      && (github.event_name"
+      && needs.changes.outputs.action == 'refresh'"
   # The same restriction written without spaces or with the operands swapped is still main-only: refusing it was a
   # false refusal (wave 4 integration). Each rewrite must PASS; the exact-text checker before the fix refused both.
   waccept() {
@@ -551,8 +553,25 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
 " "    || format('nix-release-build-{0}', github.ref) }}
   queue: max
 "
-  wmutant "the schedule beside a push's release" \
-    "github.event_name != 'workflow_dispatch') && 'nix-release-run-main'" "github.event_name == 'push') && 'nix-release-run-main'"
+  # the daily pickup is a release like a push's; the daily refresh waits for none, supersedes none, builds nothing
+  wmutant "the daily pickup beside a push's release" \
+    "github.event_name != 'workflow_dispatch'
+    && github.event.schedule != '23 2 * * *') &&" "github.event_name == 'push') &&"
+  wmutant "the daily pickup cancels the running release's base job" "-base', inputs.action || 'release', github.ref) }}
+      cancel-in-progress: \''${{ github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}" "-base', inputs.action || 'release', github.ref) }}
+      cancel-in-progress: \''${{ github.ref != 'refs/heads/main' || github.event_name != 'push' }}"
+  wmutant "the daily refresh waits for the running release" \
+    "
+    && github.event.schedule != '23 2 * * *') &&" ") &&"
+  wmutant "the daily refresh titled a release (it would supersede one)" \
+    "github.event.schedule == '23 2 * * *' && 'refresh' || inputs.action" "inputs.action"
+  wmutant "the daily refresh builds a release" '          [ "$SCHEDULE" = "23 2 * * *" ] && action=refresh
+' ""
+  wmutant "a refresh cron the expressions do not know" '- cron: "23 2 * * *"' '- cron: "24 2 * * *"'
+  wmutant "no daily pickup" '    - cron: "53 2 * * *"
+' ""
+  wmutant "the channel document never refreshed" \
+    "      && needs.changes.outputs.action == 'refresh'" "      && needs.changes.outputs.action == 'promote'"
   wmutant "a dispatch on main serialized as a whole" \
     "&& format('nix-release-run-{0}', github.run_id)" "&& 'nix-release-run-main'"
   wmutant "a run on main cancelled as a whole (its publish with it)" \
