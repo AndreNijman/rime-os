@@ -28,6 +28,7 @@
       mobilePkgs = pkgs.pkgsCross.aarch64-multiplatform;
 
       devVm = import ./nix/dev { inherit pkgs self; };
+      devKernel = import ./nix/dev/dev-kernel.nix { inherit pkgs; };
 
       # The phone edition (nix/mobile, docs/nixos/mobile.md). Everything else in this flake is x86_64.
       mobileSystem = "aarch64-linux";
@@ -111,6 +112,12 @@
         ];
       };
 
+      # Rime's kernel, built incrementally and booted in QEMU (nix/dev, docs/nixos/dev-kernel.md).
+      apps.${system}.dev-kernel = {
+        type = "app";
+        program = "${devKernel.app}/bin/dev-kernel";
+      };
+
       # The persistent development VM (nix/dev, docs/nixos/dev-vm.md): `nix run path:.#dev-vm -- start` in the rime-nix
       # container, or nix/dev/dev-vm on the host. The systems it boots are legacyPackages, so CI's per-output
       # evaluation (nix/ci/eval-each.sh: checks and packages) does not evaluate four more full systems.
@@ -132,6 +139,8 @@
         // {
           # No VM: the dev-vm app's shellcheck, its refusals (+ a mutant) and that the hyprland dev VM evaluates.
           dev-vm = devVm.check;
+          # No VM and no kernel: shellcheck, and when dev-kernel must do a complete build (+ a mutant).
+          dev-kernel = devKernel.check;
           # Cheap: proves the rime-vm system evaluates without building or downloading it.
           eval = pkgs.runCommand "rime-vm-eval" { } ''
             echo ${builtins.unsafeDiscardStringContext self.nixosConfigurations.rime-vm.config.system.build.toplevel.drvPath} > $out

@@ -1,0 +1,17 @@
+#!/bin/busybox sh
+# PID 1 of the dev-kernel guest: load every module the kernel can load without hardware, run /test, report, power off.
+export PATH=/bin
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+echo "guest: Linux $(uname -r), up $(cut -d' ' -f1 /proc/uptime) s"
+fail=
+for f in $(cat /sys/bus/*/devices/*/modalias 2>/dev/null | sort -u); do modprobe -q "$f" 2>/dev/null; done
+echo "guest: $(wc -l < /proc/modules) modules loaded for this machine's devices"
+if [ -x /test ]; then /test || fail="test exit $?"; fi
+if dmesg | grep -E 'BUG:|Oops|WARNING:|Call Trace' ; then fail="$fail kernel warnings"; fi
+if [ -z "$fail" ]; then echo "guest: PASS"; else echo "guest: FAIL $fail"; fi
+sync
+echo o > /proc/sysrq-trigger
+sleep 5
