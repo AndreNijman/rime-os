@@ -1242,7 +1242,7 @@ in
               f"printf '%s\n' '#!/bin/sh' 'case \"$*\" in *\"{word}\"*) {body};; esac' "
               f"'exec {real} \"$@\"' > /tmp/cutbin/{at} && chmod +x /tmp/cutbin/{at} && sync",
           )
-          installer.execute(f"PATH=/tmp/cutbin:$PATH; {{ {ENV} {STAGED} rime-install --headless /tmp/answers; touch /tmp/cut.over; }} >/tmp/cut.log 2>&1 &")
+          installer.execute(f"PATH=/tmp/cutbin:$PATH; {{ {ENV} {STAGED} rime-install --headless /tmp/answers || true; touch /tmp/cut.over; }} >/tmp/cut.log 2>&1 &")
           installer.wait_until_succeeds("test -e /tmp/cut.hit || test -e /tmp/cut.over", timeout=900)
           rc, out = installer.execute("test -e /tmp/cut.hit || { cat /tmp/cut.log; exit 1; }")
           assert rc == 0, f"the install ended and never came to `{at} {word}`: {out}"
@@ -1323,7 +1323,7 @@ in
           print(mounts)
           assert "/run/rime-target/nix" in mounts and "/run/rime-installer/nixos/cache" in mounts, mounts
           ilog = installer.succeed("cat /var/log/rime-install.log")
-          installer.execute(f"rm -f /tmp/check.out; {{ {ENV} {STAGED} rime-install --check-copy /dev/vdd5; echo \"rc $?\"; }} >/tmp/check.out 2>&1 &")
+          installer.execute(f"rm -f /tmp/check.out; {{ rc=0; {ENV} {STAGED} rime-install --check-copy /dev/vdd5 || rc=$?; echo \"rc $rc\"; }} >/tmp/check.out 2>&1 &")
           installer.wait_until_succeeds("pgrep -xf 'flock -w 900 8'", timeout=120)
           installer.succeed("pkill -xf 'flock -w 900 8'")
           installer.wait_until_succeeds("grep -x 'rc [0-9]*' /tmp/check.out", timeout=120)
@@ -1383,7 +1383,7 @@ in
           hold("nix", " copy ", "during")
           installer.succeed("pkill -KILL -f '[r]ime-install --headless'")
           installer.succeed("findmnt /run/rime-target/nix && mountpoint /run/rime-installer/nixos/cache")
-          installer.execute(f"rm -f /tmp/check.out; {{ {ENV} {STAGED} rime-install --check-copy /dev/vdd5; echo \"rc $?\"; }} >/tmp/check.out 2>&1 &")
+          installer.execute(f"rm -f /tmp/check.out; {{ rc=0; {ENV} {STAGED} rime-install --check-copy /dev/vdd5 || rc=$?; echo \"rc $rc\"; }} >/tmp/check.out 2>&1 &")
           installer.wait_until_succeeds("pgrep -xf 'flock -w 900 8'", timeout=120)
           installer.succeed("pkill -CONT -x nix")
           installer.wait_until_succeeds("grep -x 'rc [0-9]*' /tmp/check.out", timeout=1200)
