@@ -631,7 +631,7 @@ NAR means no client ever sees a narinfo whose NAR is gone.
 | `checks` | hosted, fork-PR guard | `GITHUB_TOKEN` read | needs the three above: `eval-each.sh --merge` refuses unless every flake output was evaluated by exactly one shard, OK; off `main` a push's dry-run proof instead (the three above are skipped) |
 | `assemble` | hosted | `GITHUB_TOKEN` read | needs every leg and every check job above, each `success` (`check_workflow.py` release_checks): `merge` (refuses one path built two ways, a variant twice, a Rime path nobody staged, one NAR name with two contents), `check-stage` (every variant of the plan and nothing else, as `publish` checks, and every variant within its published disk floor, closure.md §13; against the plan the `base` job evaluated; `publish` evaluates its own), deltas; uploads the one artifact `publish` takes |
 | `publish` | `ubuntu-24.04`, environment `nix-release`, `if: github.ref == 'refs/heads/main'` | narinfo key, `RIME_CACHE_TOKEN`; `id-token: write`, `packages: write` | §18 GitHub fill, manifest, channel document, self-checks, site dispatch |
-| `refresh` | hosted, daily schedule, environment `nix-release`, `main` only | `id-token`, `packages` | re-signs the channel document (`serial + 1`, new `expires`); fails loudly when the live document has under 7 days left (§4) |
+| `refresh` | hosted, daily (a scheduled run of its own), environment `nix-release`, `main` only | `id-token`, `packages` | re-signs the channel document (`serial + 1`, new `expires`); fails loudly when the live document has under 7 days left (§4) |
 | `promote` | hosted, `workflow_dispatch` (channel, release, percent, halt, reason), environment `nix-release`, `main` only | `id-token`, `packages` | edits one channel entry, carries every other entry forward, refuses a release older than the one the channel offers (§4), re-signs |
 
 - **When nixpkgs moves, run `checks.update-floors` before the release** (`nix build .#checks.x86_64-linux.update-floors`,
@@ -728,40 +728,55 @@ NAR means no client ever sees a narinfo whose NAR is gone.
 - **A dry run of the whole release.** `gh workflow run nix-release.yml --ref <branch> -f action=verify` runs every job
   up to and including `assemble` on any ref, with no secret: publish and payload need `main` and `action=release`.
   Its jobs are in groups of action `verify`, never a release's, on main too.
-- **Who waits for whom.** A run on main, or a verify, is not serialized: its run-level group is its own run ID, so a
-  merge never waits for an older run to finish. The jobs are. Every job that builds or checks (base, the legs, the
-  checks, `unchanged`, `assemble`, kernel-sign) is in a group of its action, ref, job and matrix key with
-  `cancel-in-progress: true`, and an older run cancelled before `assemble` never reaches publish. Those jobs use
-  `!cancelled()`, not `always()`, in their if: GitHub does not cancel a running job whose if: is `always()`. The jobs
-  that write (publish, refresh, promote) share ONE group, `nix-release-publish`, never cancelled, with `queue: max`:
-  one at a time, and none replaces another while it waits (GitHub's default keeps one pending job per group and
-  cancels it for the next; under the old single run-level group this cancelled run 49656577082, a schedule, while it
-  waited behind a push). GitHub does not document in which order queued jobs start, and nothing here depends on it:
-  the older-source guard refuses a release whose commits do not descend from what edge offers, and the ordering guard
-  (below) re-reads the channel just before offering. The bridge payload has a group of its own the same way, so the
-  next release's publish does not wait for an older payload. Off main, a push is a dry-run proof in a group of its
-  ref, and the next push there cancels it. `check_workflow.py` evaluates both layers for every trigger, ref, action
-  and matrix key and refuses any other arrangement.
-- **Superseded runs.** GitHub cancels by arrival: whichever run's job enters a group LAST cancels the other's, which
-  is not always the newer commit (two merges a minute apart and runner pickup jitter; a push just after the 02:23
-  schedule, whose variants job runs one more step). So the variants job's last step, `rime-nix-release superseded`
+- **Who waits for whom.** The pushes to main and the daily pickup share one run-level group, never cancelled: a release that
+  has started runs to its end, payload included, and of the runs that arrive meanwhile only the newest waits (GitHub's
+  default queue: a newer one takes the waiting one's place, which then shows as cancelled without having had a runner).
+  When it starts, Rime's cache holds what the finished release published, so it builds only the rest; a failed release
+  leaves nothing to reuse. Until 2026-12-30 every run had a group of its own and a newer push's jobs cancelled an older
+  run's, which threw away a base job 1 h 46 min into its build. A dispatch on main and a verify are in groups of their
+  own run ID and start at once. Every job that builds or checks (base, the legs, the checks, `unchanged`, `assemble`,
+  kernel-sign) is in a group of its action, ref, job and matrix key too. A push's or the pickup's job on main waits
+  there; a dispatch's cancels what it finds, so a release dispatched while one runs still cancels that one's jobs, by
+  arrival. Those jobs use `!cancelled()`, not `always()`, in their if: GitHub does not cancel a running job whose if:
+  is `always()`. The jobs that write (publish, refresh, promote) share ONE group, `nix-release-publish`, never cancelled,
+  with `queue: max`: one at a time, and none replaces another while it waits. GitHub does not guarantee the order in
+  which queued jobs start, and nothing here depends on it: the older-source guard refuses a release whose commits do not
+  descend from what edge offers, and the ordering guard (below) re-reads the channel just before offering. The bridge
+  payload has a group of its own the same way. Off main, a push is a dry-run proof in a group of its ref, and the next
+  push there cancels it. `check_workflow.py` evaluates both layers for
+  every trigger, ref, action and matrix key, and plays pushes against a running release (`release_kept_problems`).
+- **Before a manual release, look for one that is running.** A dispatch with `action=release` on main starts at once and
+  cancels the build jobs of the release that runs there, whatever commit it is on: hours of work can be lost. Look first:
+  `gh run list -w nix-release.yml -b main -L 10`. A run titled "nix-release release" that is `in_progress` is a release
+  under way. Let it finish, unless the new one is urgent. (A publish that has started is never cancelled.) The
+  dispatch does not wait by itself because GitHub keeps one waiting run per group: the next push would replace it, and
+  a `rollback` or `force` would be lost with it.
+- **Two daily runs.** The refresh of the channel document and the rime-shell pickup are two crons, told apart by
+  `github.event.schedule`. The refresh (02:23 UTC, titled "nix-release refresh") is in a group of its own run: it waits
+  for no release, only its one job for a writer at work, and it builds and supersedes nothing. The pickup (02:53 UTC) is a
+  release like a push's. While a release runs, it waits without a runner, then reads the rime-shell head: a pair that
+  was released meanwhile stops after the variants job, a newer rime-shell head is built, and so is the same pair when the
+  release it waited for failed or was cancelled. That is why it waits instead of stopping with "being built by run N": such a run
+  would leave a failed release unbuilt until the next push or the next day. A push that arrives while it waits takes
+  its place and builds the same rime-shell head or a newer one. A release that fails when nothing waits is picked up by the
+  next push, the next pickup or a re-run. On 2026-12-30, with one cron and jobs that cancelled by arrival, the daily run
+  threw away 2 h 44 min of a release of the same commit (run 52698321508).
+- **Superseded runs.** A release that has not started building makes way for a newer one that waits behind it, and of two
+  verifies the older stops. The variants job's last step, `rime-nix-release superseded`
   (run from the checkout with the runner's python3, no Nix build), lists this workflow's runs and stops this run when
   a NEWER one (a higher run ID; a re-run keeps its ID) that is not finished, of the same branch, and that builds for
   the same action is on this commit or one that descends from it (the compare API). For a release, that is a push or
-  the schedule, never a dispatch. For a verify, it is a dispatch titled exactly "nix-release verify": the runs listing
+  the daily pickup, never the daily refresh or a dispatch. For a verify, it is a dispatch titled exactly "nix-release verify": the runs listing
   does not show a dispatch's inputs, so the workflow's `run-name` gives every run the title "nix-release <action>",
   with " (force)" or " (rollback)" when those are set, and a promote, refresh, release dispatch or untitled run never
   supersedes a verify. A dispatch with `force` or `rollback` is never superseded at all: no newer run carries that
-  intent (a push after it would find nothing to release, or refuse the rollback). Being exempt, it races a newer push
-  in the cancel-in-progress groups by arrival: usually the push's jobs arrive later and cancel the dispatch's (visible
-  as a cancelled run; dispatch again), and occasionally the dispatch's jobs cancel the push's, and that commit waits
-  for the next push or the daily schedule. Every job in a cancel-in-progress
-  group needs the variants job and carries `needs.variants.outputs.superseded != 'true'`, so a superseded run's build
+  intent (a push after it would find nothing to release, or refuse the rollback). Every build job
+  needs the variants job and carries `needs.variants.outputs.superseded != 'true'`, so a superseded run's build
   jobs never enter a group: the run ends green with a "Superseded by run N" summary and a notice, and the newer run
   builds. It fails open: an API error, or a check that takes over 2 minutes (`timeout 120`), is a warning and the run
-  builds (and may then cancel by arrival, as before). A newer run created only after an older run's check is not
-  seen; the older run builds, and its jobs normally reach each group first and are cancelled by the newer run's. If
-  the newer run fails, the older commit is not released by the superseded run; the next push or the schedule
+  builds. A newer run created only after an older run's check is not seen: the older run builds to its end and the newer
+  one waits. If the newer run
+  fails, the older commit is not released by the superseded run; the next push or the schedule
   releases. Re-running only the failed jobs of a run keeps its variants job's answer from the first attempt.
   `check_workflow.superseded_gate` and `run_name_problems` hold the step, every job's term and the titles; the
   decision is unit-tested.
@@ -781,14 +796,17 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   of `.#rime-bridge-payload`'s (nix/pkgs/rime-bridge/payload.nix and the scripts it wraps). A release published
   before that annotation existed has none, so the first run after it releases. When every one matches, the release
   would differ from edge's only in its commit IDs (release 2026.12.16.4 carried 0 new paths), so on a release run the
-  legs stop and assemble, publish and the payload are skipped, with a "Nothing to release" summary. The legs stop ONLY
+  base job, the checks and the legs stop and assemble, publish and the payload are skipped, with a "Nothing to release" summary. They stop ONLY
   when the job succeeded and answered `true`: any difference and any error is `unchanged=false`, and a failed,
-  cancelled or skipped job (the Nix install, a build, its 12-minute limit) releases too
+  cancelled or skipped job (the Nix install, a build, its 12-minute limit) releases too. An older run of this workflow
+  on main that has not finished is such a difference, since it may still publish; a refresh is not, since it cannot
   (`check_workflow.unchanged_gate` evaluates the legs' if: for every result, answer and action). The dispatch input
   `force` releases whatever the check finds, to repair a broken publish, and the summary says so; it needs a new
   commit, since the same rime-os + rime-shell pair is resumed by publish (`resume_existing`), not published again. A
-  change to the workflow's own publish or payload steps is not compared: release it with `force`. The job runs beside
-  the base job, so it adds nothing to a real release's time; a verify builds every leg and prints the decision.
+  change to the workflow's own publish or payload steps is not compared: release it with `force`. Every job that builds
+  or checks waits for the answer, so such a push builds nothing at all. That costs a real release, and a verify, the 7 to
+  9 minutes the job takes (four runs, 2026-12-29/30); before, the base job and the checks ran beside it and used about 165
+  runner-minutes whatever the answer was. A verify builds every leg and prints the decision.
 - **A re-run finishes or refuses.** When the manifest tag of the commit pair exists, `publish` does not report
   "released" on its face: it verifies the manifest's signature, checks it names this pair and carries every variant
   of the plan, and offers it on the channel if the channel offers an older release and is not halted (a run that
@@ -835,10 +853,10 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   stage, about 24 MB of legs, dry run 3's 52.5 MB of deltas). It frees the same preinstalled toolchains as the other
   jobs, prints the free space before and after the download, and fails with an error before downloading when
   `$RUNNER_TEMP` has under 8 GB free, or after it when under 4 GB remain for the tool build and the narinfo clone.
-- **The daily run stops early only for a released pair.** On the schedule, the `variants` job runs
+- **The daily pickup stops early only for a released pair.** On the schedule, the `variants` job runs
   `rime-nix-release released`: when the pair's manifest verifies, names this pair, carries every variant the flake
-  lists and is what `edge` offers, `base` and `checks` are skipped and so is everything after them (the refresh job
-  still runs). Any other state, a registry read error included, builds the whole matrix, and publish finishes the
+  lists and is what `edge` offers, `base` and `checks` are skipped and so is everything after them (the refresh is
+  a run of its own). Any other state, a registry read error included, builds the whole matrix, and publish finishes the
   release or refuses it. A push or a dispatch never stops early.
 - **Fork PRs never reach a self-hosted runner.** The `base`, `variant` and `checks` jobs carry the guard today's self-hosted jobs use:
   `if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository`,
@@ -1743,7 +1761,7 @@ read them with this list.
 - **rime-shell branch (A15).** The build resolves the head of rime-shell `main` on `main`, and of `feat/nixos` on any
   other branch while the pivot is unmerged, and builds with `--override-input rime-shell
   github:AndreNijman/rime-shell/<sha>`. `flake.lock` is not rewritten by the release job; the manifest's
-  `source.rime_shell` and the tag record the commit. The daily schedule is the pickup: a new rime-shell head is a new
+  `source.rime_shell` and the tag record the commit. The daily pickup (nix-release.yml's second cron) finds it: a new rime-shell head is a new
   release, an unchanged pair publishes nothing.
 - **Release IDs (§2).** The bootc `:daily` labels are read in the publish job before the fill, not re-read
   immediately before the push. The residual race with a bootc release published during the fill stays with the

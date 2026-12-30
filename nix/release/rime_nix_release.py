@@ -3333,10 +3333,13 @@ def older_runs_in_flight(runs, run_id):
     """The IDs of the runs in `runs` (GitHub's workflow_runs objects, every run of this workflow on main that is not
     completed) created before run `run_id`: GitHub assigns run IDs in increasing order. `unchanged` holds only when
     there is none: an older run still building can publish after this one is skipped (a revert merged while the change
-    it reverts is in flight would leave edge on the reverted change)."""
+    it reverts is in flight would leave edge on the reverted change). A run titled exactly "nix-release refresh" does
+    not count: it only re-signs the channel document, and it may wait long behind a publish. A title that is missing
+    or cannot be read counts."""
     if not isinstance(runs, list) or not re.fullmatch(r"[1-9][0-9]*", str(run_id)):
         raise Refused(f"cannot read the runs in flight ({type(runs).__name__}) or this run's ID ({run_id!r})")
-    return sorted(int(r["id"]) for r in runs if int(r["id"]) < int(run_id) and r.get("status") != "completed")
+    return sorted(int(r["id"]) for r in runs if int(r["id"]) < int(run_id) and r.get("status") != "completed"
+                  and run_title_action(r.get("display_title")) != "refresh")
 
 
 def cmd_unchanged(a):
@@ -3389,8 +3392,9 @@ def cmd_unchanged(a):
 # step), so before any of its jobs enters a group, a run asks whether a NEWER run that builds past it is in flight,
 # and if so stops there ("superseded by run N"): only the newest run is left to cancel the others.
 #
-# Which runs build for the same action: a push or the schedule is always a release (its action is the default). The
-# runs listing does not show a dispatch's inputs, so a dispatch is told apart by its title, the workflow's run-name:
+# Which runs build for the same action: a push is always a release (its action is the default). The runs listing does
+# not show a dispatch's inputs or which cron started a scheduled run (the daily pickup builds a release, the daily
+# refresh of the channel document builds nothing), so both are told apart by their title, the workflow's run-name:
 # "nix-release <action>", with " (force)" or " (rollback)" after it when those inputs are set (RUN_TITLE_RE). A
 # verify is superseded only by a dispatch titled exactly "nix-release verify"; a dispatch with any other title, or
 # none (a run from before run-name), supersedes nothing: a promote or refresh waits in the writers' group and a
@@ -3412,9 +3416,9 @@ def run_title_action(title):
 def superseding_run(runs, run_id, branch, action, sha, descends, intent=False):
     """The newest run of `runs` (GitHub's workflow_runs objects) that supersedes run `run_id`, or None. It must be
     newer (a higher ID: GitHub assigns them in creation order, and a re-run keeps its ID), not completed, of the same
-    branch, of an event that builds for the same `action` (SUPERSEDING_EVENTS: a push or the schedule for a release;
-    for a verify, a dispatch whose title says verify, run_title_action), and on `sha` itself or a commit that descends
-    from it (`descends(head_sha)`: True, False, or an exception). A candidate that cannot be shown to descend does not
+    branch, of an event that builds for the same `action` (SUPERSEDING_EVENTS: a push for a release, or a
+    scheduled run whose title says release; for a verify, a dispatch whose title says verify, run_title_action), and on
+    `sha` itself or a commit that descends from it (`descends(head_sha)`: True, False, or an exception). A candidate that cannot be shown to descend does not
     count: this run builds. `intent` (this run is a dispatch with force or rollback): never superseded."""
     if not isinstance(runs, list) or not re.fullmatch(r"[1-9][0-9]*", str(run_id)):
         raise Refused(f"cannot read the runs ({type(runs).__name__}) or this run's ID ({run_id!r})")
@@ -3426,7 +3430,7 @@ def superseding_run(runs, run_id, branch, action, sha, descends, intent=False):
         if not (int(run["id"]) > int(run_id) and run.get("status") != "completed" and run.get("head_branch") == branch
                 and run.get("event") in events):
             continue
-        if run.get("event") == "workflow_dispatch" and run_title_action(run.get("display_title")) != action:
+        if run.get("event") != "push" and run_title_action(run.get("display_title")) != action:
             continue
         head = run.get("head_sha")
         try:

@@ -12,7 +12,7 @@
 #            stage of Rime's paths) and checks it as publish will: every variant of the plan and nothing else. Then the
 #            deltas. All or nothing: it runs only when every leg succeeded, and the release has no partial form.
 #            No job before publish holds a secret or a write token.
-#   On main (action release, also the daily schedule) and for a dispatch with action=verify on any ref, the jobs
+#   On main (action release, also the daily pickup) and for a dispatch with action=verify on any ref, the jobs
 #            above run in full; verify stops there (publish and payload are main and action=release only). A push to
 #            any other ref is a DRY-RUN proof only (checks job): when the release toplevels' derivations differ from
 #            the pushed-over commit's, it checks the flake and runs `nix build --dry-run` of them; when they do not
@@ -29,7 +29,8 @@
 #            `rime migrate start --payload` installs on a bootc machine) of the release's plain toplevel, signed with
 #            rime-bridge-payload-1 (RIME_BRIDGE_PAYLOAD_KEY), checked with the bridge's own verify_payload, pushed to
 #            ghcr.io/andrenijman/rime-os-nixos-payload:<release ID> and :edge, pulled back and compared.
-#   refresh  daily: re-signs the channel document (serial + 1, 14-day expiry); fails loudly under 7 days left.
+#   refresh  daily, in a scheduled run of its own: re-signs the channel document (serial + 1, 14-day expiry); fails
+#            loudly under 7 days left.
 #   promote  by hand: points one channel at a release; never at an older one.
 #
 # Every step is `rime-nix-release` (nix/release/rime_nix_release.py), built from THIS checkout in the job that runs
@@ -52,10 +53,11 @@
 name: nix-release
 # The run's title says what it does, because the runs listing does not show a dispatch's inputs and the superseded
 # check (variants job) reads it: "nix-release <action>", and " (force)" / " (rollback)" when those are set. A push or
-# the schedule is "nix-release release". rime_nix_release.RUN_TITLE_RE parses it; check_workflow.py holds the shape.
+# the daily pickup is "nix-release release", the daily refresh "nix-release refresh". rime_nix_release.RUN_TITLE_RE
+# parses it; check_workflow.py holds the shape.
 run-name: >-
-  ${{ format('nix-release {0}{1}{2}', inputs.action || 'release', inputs.force && ' (force)' || '',
-  inputs.rollback && ' (rollback)' || '') }}
+  ${{ format('nix-release {0}{1}{2}', github.event.schedule == '23 2 * * *' && 'refresh' || inputs.action || 'release',
+  inputs.force && ' (force)' || '', inputs.rollback && ' (rollback)' || '') }}
 
 on:
   push:
@@ -69,15 +71,18 @@ on:
       - "config/**"
       - ".github/workflows/nix-release.yml"
   schedule:
-    # Daily: the channel document refresh, and the rime-shell pickup (A15): a new rime-shell head is a new release
-    # even when rime-os did not move. An unchanged pair whose release verifies, carries every variant and is what
-    # edge offers stops after the variants job (rime-nix-release released); any other state builds, and publish
-    # finishes the release or refuses it.
+    # Two daily runs, told apart by github.event.schedule (the cron's text, so check_workflow.py holds both).
+    # The refresh of the channel document, and nothing else: it waits for no release, only for a writer at work.
     - cron: "23 2 * * *"
+    # The rime-shell pickup (A15): a new rime-shell head is a new release even when rime-os did not move. It waits for
+    # a release that runs, then reads the rime-shell head. An unchanged pair whose release verifies, carries every
+    # variant and is what edge offers stops after the variants job (rime-nix-release released); any other state, the
+    # failed release it waited for included, builds, and publish finishes the release or refuses it.
+    - cron: "53 2 * * *"
   workflow_dispatch:
     inputs:
       action:
-        description: "release = build and publish; verify = build every variant and run publish's checks, publish nothing; refresh = re-sign the channel document; promote = point a channel"
+        description: "release = build and publish, and CANCELS the build jobs of a release that is running on main (look first: gh run list -w nix-release.yml -b main -L 10); verify = build every variant and run publish's checks, publish nothing; refresh = re-sign the channel document; promote = point a channel"
         type: choice
         options: [release, verify, refresh, promote]
         default: release
@@ -118,25 +123,32 @@ on:
 permissions: {}
 
 # Never shared with build-image.yml. Two layers (§7):
-#   - The RUN is not serialized on main, nor for a verify: each such run has a group of its own (its run ID), so a
-#     merge never waits for an older run to finish. Off main, a push is a dry-run proof in a group of its ref, and the
-#     next push there cancels it.
-#   - The JOBS are. Every job that builds or checks (kernel-sign, base, the legs, the checks, assemble) is in a group
-#     of its own action, ref, job and matrix key, cancel-in-progress, and an older run cancelled before assemble never
-#     reaches publish. GitHub cancels by ARRIVAL (whichever run's job enters the group last cancels the other's), not
-#     by commit, so each run first asks whether a newer run builds its commit or one after it (the variants job's last
-#     step, `rime-nix-release superseded`; every build job needs it) and, if one does, stops there with "superseded by
-#     run N": only the newest run is left to cancel the others. It fails open (an error builds).
+#   - The RUN. A push to main and the daily pickup share ONE group, never cancelled: a release that has started runs to its
+#     end, payload included, and of the runs that arrive meanwhile only the newest waits (GitHub keeps one pending run
+#     per group and cancels it, before it has a runner, for the next). It then finds what the finished release put in
+#     Rime's cache and builds only the rest. Until 2026-12-30 each run had a group of its own and a newer push's jobs
+#     cancelled an older run's: a merge threw away a base job 1 h 46 min into its build (run 52684251768).
+#     A dispatch on main, the daily refresh and a verify are in a group of their own run (its run ID): they start at
+#     once. Off main, a push is a dry-run proof in a group of its ref, and the next push there cancels it.
+#   - The JOBS. Every job that builds or checks (kernel-sign, base, the legs, the checks, assemble) is in a group of its
+#     own action, ref, job and matrix key. Only a dispatch's job, or one off main, cancels what runs in its group; a push's
+#     or the schedule's on main waits for it. That matters beside a release dispatch: GitHub cancels by ARRIVAL, so a
+#     dispatched release still cancels a running one's jobs, and a push no longer cancels a dispatched one's.
+#     Before its first build job each run asks whether a newer run builds its commit or one after it (the variants
+#     job's last step, `rime-nix-release superseded`; every build job needs it) and, if one does, waiting included, stops
+#     there with "superseded by run N". It fails open (an error builds).
 #     Every job that writes the cache, the channel document or a channel (publish, refresh, promote) is in ONE group,
 #     never cancelled, queue: max: one at a time, and none replaces another while it waits (GitHub's default keeps one
-#     pending job per group and cancels it for the next). GitHub does not document the order in which queued jobs
+#     pending job per group and cancels it for the next). GitHub does not guarantee the order in which queued jobs
 #     start, so nothing relies on it: publish's older-source guard refuses a release whose commits do not descend from
 #     what edge offers, and its ordering guard re-reads the channel just before offering. The bridge payload has a
 #     group of its own, the same way. A verify's jobs are in groups of action `verify`, never the release's.
-# check_workflow.py evaluates both layers for every trigger, ref and action.
+# check_workflow.py evaluates both layers for every trigger, ref and action, and plays pushes against a running release.
 concurrency:
   group: >-
-    ${{ (github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.action == 'verify'))
+    ${{ (github.ref == 'refs/heads/main' && github.event_name != 'workflow_dispatch'
+    && github.event.schedule != '23 2 * * *') && 'nix-release-run-main'
+    || (github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.action == 'verify'))
     && format('nix-release-run-{0}', github.run_id)
     || format('nix-release-build-{0}', github.ref) }}
   cancel-in-progress: >-
@@ -175,6 +187,7 @@ jobs:
         id: what
         env:
           EVENT: ${{ github.event_name }}
+          SCHEDULE: ${{ github.event.schedule }}
           INPUT_ACTION: ${{ inputs.action }}
           REF: ${{ github.ref }}
           SHA: ${{ github.sha }}
@@ -182,6 +195,7 @@ jobs:
           set -euo pipefail
           action=release
           [ "$EVENT" = workflow_dispatch ] && action="$INPUT_ACTION"
+          [ "$SCHEDULE" = "23 2 * * *" ] && action=refresh
           case "$action" in release|verify|refresh|promote) ;; *) echo "::error::unknown action"; exit 1 ;; esac
           # rime-shell main on every ref (A15). The pivot's feat/nixos branch of rime-shell no longer exists
           # (git ls-remote, 2026-12-14), and a proof run off main must build the Shell a release from main would.
@@ -211,7 +225,7 @@ jobs:
   # only put the key in reach of every push. The pivot's signing proof on feat/nixos is a deliberate act: dispatch
   # nix-kernel-sign.yml itself on feat/nixos (its sign job allows main and feat/nixos). check_workflow.py refuses a
   # caller of nix-kernel-sign.yml that is not restricted to main.
-  # It waits for the variants job's superseded answer, as every job in a cancel-in-progress group does.
+  # It waits for the variants job's superseded answer, as every build job does.
   kernel-sign:
     needs: [changes, variants]
     if: >-
@@ -222,7 +236,7 @@ jobs:
       contents: read
     concurrency:
       group: ${{ format('nix-release-{0}-{1}-kernel-sign', inputs.action || 'release', github.ref) }}
-      cancel-in-progress: true
+      cancel-in-progress: ${{ github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
     uses: ./.github/workflows/nix-kernel-sign.yml
     with:
       host: ${{ vars.RIME_NIX_KERNEL_HOST }}
@@ -308,11 +322,11 @@ jobs:
           "$RUNNER_TEMP/tool/bin/rime-nix-release" released --repo "$IMAGE_REPO" \
             --fulcio-root files/system/trust/fulcio-root.pem --signer "$NIX_SIGNER" \
             --rime-os "$OS_SHA" --rime-shell "$SHELL_SHA" --names "$RUNNER_TEMP/names.json" --out "$GITHUB_OUTPUT"
-      # Superseded? The LAST step before any job of this run enters a cancel-in-progress group (every one needs this
+      # Superseded? The LAST step before any build job of this run enters its group (every one needs this
       # job): a newer run of this workflow for this branch and action, not finished, on this commit or one that
       # descends from it, means this run stops here with "superseded by run N" (its summary and a notice), and the newer
-      # run builds. Otherwise an older run whose jobs reach their groups later would cancel the newer run's (two merges
-      # a minute apart; a push just after the schedule). Run from this checkout with the runner's python3 (stdlib only),
+      # run builds: a release that has not started building makes way for the one waiting behind it. Between verifies it
+      # also keeps an older run whose jobs reach their groups later from cancelling the newer run's. Run from this checkout with the runner's python3 (stdlib only),
       # so no Nix build is on the way to the build jobs. FAILS OPEN: an API error is a warning and the run builds, and so
       # does a check that takes over 2 minutes (a rate-limited API can wait 300 s per request, and this job has 30).
       # A dispatch with force or rollback is never superseded: no newer run carries that intent. A verify is superseded
@@ -336,8 +350,9 @@ jobs:
   # Is there anything to release? (rime-nix-release unchanged) A merge that changes no variant's toplevel, none of
   # their components and no catalogue app (documentation, tests, a file no closure reads) would publish a release that
   # differs from what edge offers only in its commit IDs. This job reads edge's manifest (anonymously, verified with
-  # cosign as a client verifies it) beside the plan, in parallel with the base job (it evaluates the plan, about 5
-  # minutes; the base job takes over 20), and on a release run the legs, and so assemble and publish, stop ONLY when
+  # cosign as a client verifies it) beside the plan. It evaluates the plan, 7 to 9 minutes (four runs, 2026-12-29/30), and
+  # every job that builds or checks waits for it, so a push that changes no variant builds nothing (before, the base job
+  # and the checks ran beside it, about 165 runner-minutes). On a release run they, assemble and publish stop ONLY when
   # this job succeeded and said `unchanged=true`. Any other answer, a read error included, is false, and a failed,
   # cancelled or skipped job releases too: the run releases as before. So does an older run of this workflow on main
   # that has not finished: it can still publish (a revert merged while the change it reverts builds would otherwise
@@ -357,14 +372,13 @@ jobs:
     permissions:
       actions: read
       contents: read
-    # The legs wait for this job, so a hang must not hold a release past the base job (measured on verify runs: 17.5
-    # minutes for 32 variants, 61 minutes for 48).
+    # Every build waits for this job, so a hang must not hold a release for long.
     timeout-minutes: 12
     outputs:
       unchanged: ${{ steps.unchanged.outputs.unchanged }}
     concurrency:
       group: ${{ format('nix-release-{0}-{1}-unchanged', inputs.action || 'release', github.ref) }}
-      cancel-in-progress: true
+      cancel-in-progress: ${{ github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -395,11 +409,12 @@ jobs:
           nix eval --raw "${o[@]}" .#rime-bridge-payload.outPath > "$t/payload-tools"
           forced=()
           if [ "$FORCE" = true ]; then forced=(--force); fi
-          # This workflow's runs on main that are not finished (an older one can still publish). A failed listing
+          # This workflow's runs on main that are not finished (an older one can still publish, unless its title says
+          # it is a refresh). A failed listing
           # leaves no runs.json, which the tool answers with unchanged=false: the run releases.
           if ! for st in requested queued pending waiting in_progress; do
                  gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nix-release.yml/runs?branch=main&status=$st&per_page=100" \
-                   --jq '.workflow_runs[] | {id, status}' || exit 1
+                   --jq '.workflow_runs[] | {id, status, display_title}' || exit 1
                done | python3 -c 'import json,sys; print(json.dumps([json.loads(l) for l in sys.stdin if l.strip()]))' > "$t/runs.json"; then
             echo "::warning::could not list the runs in flight; releasing"
             rm -f "$t/runs.json"
@@ -437,12 +452,13 @@ jobs:
   # refuses both). The owner's gaming laptop is never a release builder.
   base:
     name: build what the variants share, and stage it
-    needs: [changes, kernel-sign, variants]
+    needs: [changes, kernel-sign, variants, unchanged]
     runs-on: ubuntu-24.04
     if: >-
       !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.build == 'full'
       && needs.variants.result == 'success' && needs.variants.outputs.released != 'true'
       && needs.variants.outputs.superseded != 'true'
+      && (needs.unchanged.result != 'success' || needs.unchanged.outputs.unchanged != 'true' || needs.changes.outputs.action != 'release')
       && (needs.kernel-sign.result == 'success' || needs.kernel-sign.result == 'skipped')
       && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     permissions:
@@ -450,7 +466,7 @@ jobs:
     timeout-minutes: 300
     concurrency:
       group: ${{ format('nix-release-{0}-{1}-base', inputs.action || 'release', github.ref) }}
-      cancel-in-progress: true
+      cancel-in-progress: ${{ github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -600,7 +616,7 @@ jobs:
     timeout-minutes: 150
     concurrency:
       group: ${{ format('nix-release-{0}-{1}-variant-{2}', inputs.action || 'release', github.ref, matrix.leg) }}
-      cancel-in-progress: true
+      cancel-in-progress: ${{ github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -729,12 +745,13 @@ jobs:
   # shard cannot leave an output unevaluated, and the merge refuses a run where one is. Evaluation only: no free disk.
   checks-eval:
     name: evaluate the flake, shard ${{ matrix.shard }}
-    needs: [changes, kernel-sign, variants]
+    needs: [changes, kernel-sign, variants, unchanged]
     runs-on: ubuntu-24.04
     if: >-
       !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.build == 'full'
       && needs.variants.result == 'success' && needs.variants.outputs.released != 'true'
       && needs.variants.outputs.superseded != 'true'
+      && (needs.unchanged.result != 'success' || needs.unchanged.outputs.unchanged != 'true' || needs.changes.outputs.action != 'release')
       && (needs.kernel-sign.result == 'success' || needs.kernel-sign.result == 'skipped')
       && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     permissions:
@@ -747,7 +764,7 @@ jobs:
         shard: [1, 2, 3, 4, 5, 6, 7, 8]
     concurrency:
       group: ${{ format('nix-release-{0}-{1}-checks-eval-{2}', inputs.action || 'release', github.ref, matrix.shard) }}
-      cancel-in-progress: true
+      cancel-in-progress: ${{ github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -786,12 +803,13 @@ jobs:
   # for the real variants (release-plan). Each evaluates the plan (~11 GB), so they run one after the other here.
   checks-release:
     name: the release tool's tests and the plan check
-    needs: [changes, kernel-sign, variants]
+    needs: [changes, kernel-sign, variants, unchanged]
     runs-on: ubuntu-24.04
     if: >-
       !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.build == 'full'
       && needs.variants.result == 'success' && needs.variants.outputs.released != 'true'
       && needs.variants.outputs.superseded != 'true'
+      && (needs.unchanged.result != 'success' || needs.unchanged.outputs.unchanged != 'true' || needs.changes.outputs.action != 'release')
       && (needs.kernel-sign.result == 'success' || needs.kernel-sign.result == 'skipped')
       && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     permissions:
@@ -799,7 +817,7 @@ jobs:
     timeout-minutes: 120
     concurrency:
       group: ${{ format('nix-release-{0}-{1}-checks-release', inputs.action || 'release', github.ref) }}
-      cancel-in-progress: true
+      cancel-in-progress: ${{ github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -831,12 +849,13 @@ jobs:
   # cargoTest), and a failing test stops the release before anything is published.
   checks-rimed:
     name: rimed's cargo test
-    needs: [changes, kernel-sign, variants]
+    needs: [changes, kernel-sign, variants, unchanged]
     runs-on: ubuntu-24.04
     if: >-
       !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.build == 'full'
       && needs.variants.result == 'success' && needs.variants.outputs.released != 'true'
       && needs.variants.outputs.superseded != 'true'
+      && (needs.unchanged.result != 'success' || needs.unchanged.outputs.unchanged != 'true' || needs.changes.outputs.action != 'release')
       && (needs.kernel-sign.result == 'success' || needs.kernel-sign.result == 'skipped')
       && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     permissions:
@@ -844,7 +863,7 @@ jobs:
     timeout-minutes: 120
     concurrency:
       group: ${{ format('nix-release-{0}-{1}-checks-rimed', inputs.action || 'release', github.ref) }}
-      cancel-in-progress: true
+      cancel-in-progress: ${{ github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -878,7 +897,7 @@ jobs:
   # run succeeded. Off main, a push gets the dry-run proof here instead (header), and the jobs above are skipped.
   checks:
     name: merge the evaluation shards, or off main the dry-run proof
-    needs: [changes, kernel-sign, variants, checks-eval, checks-release, checks-rimed]
+    needs: [changes, kernel-sign, variants, unchanged, checks-eval, checks-release, checks-rimed]
     runs-on: ubuntu-24.04
     if: >-
       !cancelled() && needs.changes.result == 'success'
@@ -886,6 +905,7 @@ jobs:
       && (needs.variants.result == 'success' || needs.variants.result == 'skipped')
       && needs.variants.outputs.released != 'true'
       && needs.variants.outputs.superseded != 'true'
+      && (needs.unchanged.result != 'success' || needs.unchanged.outputs.unchanged != 'true' || needs.changes.outputs.action != 'release')
       && (needs.kernel-sign.result == 'success' || needs.kernel-sign.result == 'skipped')
       && (needs.checks-eval.result == 'success' || needs.checks-eval.result == 'skipped')
       && (needs.checks-release.result == 'success' || needs.checks-release.result == 'skipped')
@@ -897,7 +917,7 @@ jobs:
     timeout-minutes: 120
     concurrency:
       group: ${{ format('nix-release-{0}-{1}-checks', inputs.action || 'release', github.ref) }}
-      cancel-in-progress: true
+      cancel-in-progress: ${{ github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -997,7 +1017,7 @@ jobs:
     timeout-minutes: 240
     concurrency:
       group: ${{ format('nix-release-{0}-{1}-assemble', inputs.action || 'release', github.ref) }}
-      cancel-in-progress: true
+      cancel-in-progress: ${{ github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -1444,7 +1464,7 @@ jobs:
     needs: changes
     if: >-
       github.ref == 'refs/heads/main'
-      && (github.event_name == 'schedule' || needs.changes.outputs.action == 'refresh')
+      && needs.changes.outputs.action == 'refresh'
     runs-on: ubuntu-24.04
     environment: nix-release
     permissions:

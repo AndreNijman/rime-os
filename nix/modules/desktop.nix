@@ -64,6 +64,8 @@ let
       fi
     ''} %N";
   };
+  # Always ${files + "/one/file"}: the whole tree as a source makes a new system of every edit under files/, the image
+  # edition's included, and so a release of nothing (checks.release-unit refuses it).
   files = ../../files;
   sw = "/run/current-system/sw";
   sessionsDir = "/etc/rime/wayland-sessions";
@@ -160,11 +162,11 @@ let
   # /usr/share/rime/secrets-provider. Reached at ${sw}/share/... (stable, see the header).
   rimeDesktopData = pkgs.runCommand "rime-desktop-data" { } ''
     mkdir -p $out/share/rime $out/share/backgrounds/rime
-    cp -r ${files}/desktop/hypr $out/share/rime/hypr
-    cp -r ${files}/desktop/labwc $out/share/rime/labwc
-    cp -r ${files}/desktop/safe-graphics $out/share/rime/safe-graphics
-    cp ${files}/system/rime-secrets-provider $out/share/rime/secrets-provider
-    cp ${files}/branding/wallpapers/rime-wallpaper-default.jpg $out/share/backgrounds/rime/default.jpg
+    cp -r ${files + "/desktop/hypr"} $out/share/rime/hypr
+    cp -r ${files + "/desktop/labwc"} $out/share/rime/labwc
+    cp -r ${files + "/desktop/safe-graphics"} $out/share/rime/safe-graphics
+    cp ${files + "/system/rime-secrets-provider"} $out/share/rime/secrets-provider
+    cp ${files + "/branding/wallpapers/rime-wallpaper-default.jpg"} $out/share/backgrounds/rime/default.jpg
     chmod -R u+w $out
 
     # The session PATH (session.lua:16, labwc autostart:14) names only FHS bin dirs, which on NixOS
@@ -238,7 +240,7 @@ let
       Keywords=tiling;wayland;compositor;
       EOF
       for f in niri rime-labwc rime-safe-graphics; do
-        cp ${files}/desktop/wayland-sessions/$f.desktop $d/$f.desktop
+        cp ${files + "/desktop/wayland-sessions"}/$f.desktop $d/$f.desktop
       done
       chmod u+w $d/*
       sed -i 's|^Exec=niri --session$|Exec=${niriSession}|' $d/niri.desktop
@@ -263,8 +265,8 @@ let
       [ "$(printf '%s\n' "$subtext" | grep -c '^#')" = 1 ]
       mkdir -p $out/share/rime-greet/session-icons
       mark=$out/share/rime-greet/session-icons/rime-safe-graphics.svg
-      [ "$(grep -o '{{accent}}' ${files}/branding/ridge/templates/rime-symbol-small.svg.in | wc -l)" = 2 ]
-      sed "s/{{accent}}/$subtext/g" ${files}/branding/ridge/templates/rime-symbol-small.svg.in > $mark
+      [ "$(grep -o '{{accent}}' ${files + "/branding/ridge/templates/rime-symbol-small.svg.in"} | wc -l)" = 2 ]
+      sed "s/{{accent}}/$subtext/g" ${files + "/branding/ridge/templates/rime-symbol-small.svg.in"} > $mark
       if grep -q '{{' $mark; then exit 1; fi
       [ "$(grep -o "fill=\"$subtext\"" $mark | wc -l)" = 2 ]
       sed -i "/^Exec=/a Icon=$mark" $d/rime-safe-graphics.desktop
@@ -337,7 +339,7 @@ let
   # renames keyring files under a live daemon. checks.desktop asserts the comm and the guard.
   keyringLogin = pkgs.runCommand "rime-keyring-login" { } ''
     mkdir -p $out/libexec
-    cp ${files}/system/libexec/rime-keyring-login $out/libexec/rime-keyring-login
+    cp ${files + "/system/libexec/rime-keyring-login"} $out/libexec/rime-keyring-login
     chmod u+w,+x $out/libexec/rime-keyring-login
     substituteInPlace $out/libexec/rime-keyring-login \
       --replace-fail '#!/usr/bin/python3' '#!${pkgs.python3}/bin/python3' \

@@ -2513,6 +2513,16 @@ class NothingToRelease(RegistryFake):
         self.assertEqual(self.unchanged(runs=[{"id": 499, "status": "completed"}, {"id": 501, "status": "queued"}]),
                          "unchanged=true\n")
 
+    def test_an_older_refresh_in_flight_does_not_count(self):
+        """A refresh of the channel document cannot publish a release, and can wait long behind a publish. Any other
+        title does count, a missing one too, and so does a release beside a refresh."""
+        self.published()
+        refresh = {"id": 498, "status": "queued", "display_title": "nix-release refresh"}
+        self.assertEqual(self.unchanged(runs=[refresh]), "unchanged=true\n")
+        for title in ("nix-release release", "nix-release promote", "nix-release refresh (force)", None):
+            older = {"id": 499, "status": "in_progress", "display_title": title}
+            self.assertEqual(self.unchanged(runs=[refresh, older]), "unchanged=false\n", title)
+
     def test_runs_that_cannot_be_read_are_a_release(self):
         self.published()
         runs_file = os.path.join(self.tmp.name, "runs.json")
@@ -2754,6 +2764,12 @@ class Superseded(unittest.TestCase):
         # a schedule created after a push builds main's head then: the same commit (no comparison asked) or later
         got, asked = self.decide([self.run_(100, "push"), self.run_(101, "schedule", SHA_A)], me=100)
         self.assertEqual((got, asked), (101, []))
+
+    def test_the_daily_refresh_supersedes_nothing(self):
+        """A scheduled run titled refresh only re-signs the channel document: a release that stopped for it would never
+        be built. The daily pickup (titled release) does supersede; a title that cannot be read does not."""
+        for title, by in (("nix-release refresh", None), ("nix-release release", 101), ("x", None)):
+            self.assertEqual(self.decide([self.run_(101, "schedule", SHA_B, title=title)])[0], by, title)
 
     def test_a_re_run_is_not_newer_than_itself(self):
         """A re-run keeps its run ID: this run's own entry, or an older run re-run, never supersedes it."""
