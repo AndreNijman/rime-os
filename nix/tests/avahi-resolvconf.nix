@@ -63,6 +63,8 @@ let
               machine.succeed("rm -f /tmp/hup.pid /tmp/hup.ready")
               machine.succeed(f"python3 ${poller} {hookfile} /tmp/hup.ready > /tmp/hup.pid 2>&1 &")
               machine.wait_until_succeeds("test -e /tmp/hup.ready", timeout=30)
+              # Ten starts in seconds can pass systemd's start limit (5 in 10 s); that limit is not under test.
+              machine.succeed("systemctl reset-failed avahi-daemon.service avahi-daemon.socket")
               machine.succeed("systemctl start avahi-daemon.service || true")
               machine.wait_until_succeeds("test -s /tmp/hup.pid", timeout=30)
               hup = machine.succeed("cat /tmp/hup.pid").strip()
