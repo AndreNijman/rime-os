@@ -429,6 +429,12 @@ open(os.environ["OUT"], "w").write(s.replace(os.environ["OLD"], os.environ["NEW"
     echo "$(cat "mutants/$i.result"): $name"
   done
 
+  echo "== no package takes all of files/ as its source (each edit there would be a new system, and a release)"
+  whole() { grep -rnE '\$\{(files|(\.\./)+files)\}' "$@" | grep -vE '^[^:]+:[0-9]+: *#'; }
+  if whole ${../modules} ${../pkgs}; then echo "FAIL: name the file, \''${files + \"/path\"}"; exit 1; fi
+  printf '%s\n' 'x: cp ''${files}/a $out' > whole.nix
+  whole whole.nix /dev/null > /dev/null || { echo "FAIL: the search finds no whole tree"; exit 1; }
+
   echo "== the workflow's security shape"
   cp -r ${workflows} wf
   chmod -R u+w wf
