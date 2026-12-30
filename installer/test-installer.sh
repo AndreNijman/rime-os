@@ -54,7 +54,7 @@
 #  ROOT podman storage (built here on first run if missing).
 # ─────────────────────────────────────────────────────────────────────────────
 set -uo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")" || exit 1
 
 ENGINE=./rime-install
 ANS=$(mktemp /tmp/rime-test-answers.XXXXXX)
@@ -764,6 +764,7 @@ fi
 # The result record a reattaching front end reads: root-only, and it carries
 # the recovery key (the only on-machine copy once the front end is gone).
 _rf=$(mktemp -d /var/tmp/rime-result-test.XXXXXX)
+# shellcheck disable=SC2034  # read by write_result, which eval lifts out of the engine
 (
     set +u
     eval "$(sed -n '/^write_result() {/,/^}/p' "$ENGINE")"
@@ -797,6 +798,7 @@ else
     printf 'FAIL  %-30s %s\n' "GUI reads the result back" "$(tail -1 "$_rf/pyerr")"; fail=$((fail+1))
 fi
 # A withdrawn pinned image is not a network failure, and must not say it is.
+# shellcheck disable=SC2034  # read by pinned_image_gone, which eval lifts out of the engine
 (
     set +u
     eval "$(sed -n '/^pinned_image_gone() {/,/^}/p' "$ENGINE")"
@@ -823,11 +825,13 @@ printf '#!/bin/sh\necho "chvt $*" >> "%s/order"\n' "$_rf" > "$_rf/bin/chvt"
 printf '#!/bin/sh\necho gui >> "%s/order"\n' "$_rf" > "$_rf/bin/gui"
 chmod +x "$_rf/bin/chvt" "$_rf/bin/gui"
 _launch_fns="$(sed -n '/^front_tty1() {/,/^}/p; /^start_gui() {/,/^}/p' rime-installer-launch)"
+# shellcheck disable=SC2034  # GUI_CMD is read by start_gui, which eval lifts out of the launcher
 ( set +u; PATH="$_rf/bin:$PATH"; LOG="$_rf/launch.log"; log() { :; }; GUI_CMD=("$_rf/bin/gui")
   eval "$_launch_fns"; start_gui 1 ) >/dev/null 2>&1
 _order="$(tr '\n' ' ' < "$_rf/order" 2>/dev/null)"
 printf '#!/bin/sh\nexec sleep 30\n' > "$_rf/bin/chvt"; : > "$_rf/order"
 _t0=$SECONDS
+# shellcheck disable=SC2034  # as above
 ( set +u; PATH="$_rf/bin:$PATH"; LOG="$_rf/launch.log"; log() { :; }; GUI_CMD=("$_rf/bin/gui")
   eval "$_launch_fns"; start_gui 2 ) >/dev/null 2>&1
 _hung=$((SECONDS - _t0))
@@ -887,6 +891,7 @@ else
             --timeout) return "$_TIMEOUT_RC" ;;
         esac
     }
+    # shellcheck disable=SC2034  # read by nixos_mok, which eval lifts out of the engine
     run() {  # $1 = SB enabled|disabled  $2 = password or ""  $3 = import rc  $4 = timeout rc  $5 = menu 0|1
         _SB=$1; MOKPW=$2; _IMPORT_RC=$3; _TIMEOUT_RC=$4; NIXOS_SB_MENU=$5
         rm -f "$_t/notes" "$_t/mok.args"
@@ -1214,6 +1219,7 @@ MEASURE_WIDTHS="$(for s in $sizes; do printf '%s ' "${s%x*}"; done)" \
 exec python3 /out/analyze.py
 INNER
 
+    # shellcheck disable=SC2024  # the log is ours, in our own folder; only podman needs root
     sudo -n podman run --rm --network=none -v "$WORK":/out:Z "$RANDR" \
         bash /out/inner.sh "$SIZES" "$PAGES" >"$WORK/render.log" 2>&1 || true
 

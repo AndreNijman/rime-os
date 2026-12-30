@@ -4,9 +4,8 @@
 # check-shellcheck-coverage.sh fails both ways — a discovered script that is
 # not listed and does not pass, and a listed script that has started passing —
 # so the file cannot rot into a permanent exemption in either direction. An
-# empty list means every shell script under tests/, files/ and android/tools/
-# passes at warning severity, which is the point; it does not mean the check
-# has nothing to do.
+# empty list means every shell script the checker discovers passes at warning
+# severity, which is the point; it does not mean the check has nothing to do.
 #
 # Measured 2026-09-13, after the 27 entries this file was created with were
 # fixed: 150 scripts discovered, 0 failing.
@@ -20,5 +19,5 @@
 #       docker.io/koalaman/shellcheck-alpine:v0.9.0 \
 #       shellcheck -S warning -x <path>
 #
-# If you must add a line: one path, then nothing. A reason belongs in the
-# commit message, and a fix belongs in the script.
+# If you must add a line: one path, then nothing, with the reason in a comment
+# line above it. A fix belongs in the script.

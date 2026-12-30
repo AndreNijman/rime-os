@@ -848,7 +848,7 @@ PY2
         ok "a resumed session rebuilds the keyboard page"
     else
         bad "a resumed session rebuilds the keyboard page" \
-            "$(printf '%s' "$r_out" | grep -E '^RESUME' | head -2 | tr '\n' ' ')"
+            "rc=$r_rc $(printf '%s' "$r_out" | grep -E '^RESUME' | head -2 | tr '\n' ' ')"
     fi
 
     pre_l="$(printf '%s' "$r_out" | sed -n 's/.*RESUME preselect layout=\([^ ]*\).*/\1/p' | head -1)"

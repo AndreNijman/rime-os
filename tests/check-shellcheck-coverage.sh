@@ -34,7 +34,7 @@ FLAGS=(-S warning -x)
 
 command -v shellcheck >/dev/null || { echo "FATAL: shellcheck is not installed"; exit 1; }
 
-# Every shell script under tests/, files/, android/tools/ and kernel/. A shebang
+# Every shell script under tests/, files/, android/tools/, kernel/, tools/ and installer/. A shebang
 # naming zsh or fish is NOT a shell shellcheck can read, and counting one as a
 # failure would park it on the known-failing list for ever.
 #
@@ -63,8 +63,11 @@ command -v shellcheck >/dev/null || { echo "FATAL: shellcheck is not installed";
 # ten were clean at this severity, so this cost nothing either, which is the
 # point: the gap is only ever free until it is not. Discovery is now the shebang
 # alone. It reads the first two bytes of ~335 files and takes about a second.
+#
+# `tools` and `installer` were added 2026-12-30. The installer is the one place where a shell mistake can cost a disk,
+# and it was linted by nobody. Its findings were unused variables and wrong or missing annotations, not live bugs.
 mapfile -t scripts < <(
-    find tests files android/tools kernel -type f 2>/dev/null \
+    find tests files android/tools kernel tools installer -type f 2>/dev/null \
     | while IFS= read -r f; do
         case "$f" in */__pycache__/*|*/.git/*) continue ;; esac
         if [ "${f##*.}" = sh ]; then printf '%s\n' "$f"; continue; fi

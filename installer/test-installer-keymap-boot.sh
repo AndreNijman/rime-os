@@ -97,6 +97,7 @@ sudo -n rm -rf "$W"; mkdir -p "$W" || die "could not create $W"
 
 if ! sudo -n podman image exists "$LAB" 2>/dev/null; then
     echo "note: building the boot lab image ($LAB) — qemu and swtpm are build-time tooling and are deliberately not installed on Rime machines"
+    # shellcheck disable=SC2024  # the log is ours, in our own folder; only podman needs root
     sudo -n podman build -t "$LAB" -f "$REPO/bootlab/Containerfile" "$REPO" >"$W/bootlab-build.log" 2>&1 \
         || die "could not build $LAB (see $W/bootlab-build.log)"
 fi
