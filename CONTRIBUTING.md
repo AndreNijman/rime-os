@@ -59,6 +59,10 @@ out people's names, machine names and quotes.
 
 ## Testing
 
+`tools/check.sh` runs what a change needs: the suites, crates and linters that
+it can affect, quickest first, isolated from your session. It ends
+with what it did not run ([docs/local-checks.md](docs/local-checks.md)).
+
 Run every test in [.github/workflows/pr-validation.yml](.github/workflows/pr-validation.yml)
 that touches what you changed; most are plain `tests/*.sh` scripts you can run
 from a checkout. In particular:

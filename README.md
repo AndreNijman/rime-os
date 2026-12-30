@@ -603,6 +603,7 @@ signing key: who holds it, why GitHub is not its backup, and how to rotate it.
 | `android/` | Rime Remote, the Android client (`:core` protocol, `:app` UI) |
 | `relay/` | The Cloudflare Worker Rime Remote rendezvouses through when off-network |
 | `tests/` | Image and integration tests |
+| `tools/` | Developer tools: `check.sh` (the checks your change needs), `perf-bench` |
 | `docs/` | Project documentation |
 | `.github/workflows/` | CI (image build, sign, publish) |
 

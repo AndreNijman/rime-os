@@ -77,15 +77,31 @@ known=()
 [ -f "$KNOWN" ] && mapfile -t known < <(grep -vE '^\s*(#|$)' "$KNOWN")
 is_known() { local n; for n in ${known[@]+"${known[@]}"}; do [ "$n" = "$1" ] && return 0; done; return 1; }
 
+# One shellcheck per processor. Each script answers with its own line, so one that was killed or never started is
+# noticed below: fewer answers than scripts must not read as fewer failures.
+# shellcheck disable=SC2016  # expanded by the inner shell
+mapfile -t answers < <(
+    printf '%s\0' ${scripts[@]+"${scripts[@]}"} \
+    | xargs -0 -r -n1 -P "$(nproc)" sh -c '
+        for f; do :; done       # the last argument; the others are the flags
+        if shellcheck "$@" >/dev/null 2>&1; then echo "ok $f"; else echo "bad $f"; fi
+      ' lint "${FLAGS[@]}" | sort -k2
+)
+
 new_fail=(); fixed=(); checked=0; skipped=0
-for f in ${scripts[@]+"${scripts[@]}"}; do
+for answer in ${answers[@]+"${answers[@]}"}; do
+    f=${answer#* }
     checked=$((checked + 1))
-    if shellcheck "${FLAGS[@]}" "$f" >/dev/null 2>&1; then
+    if [ "${answer%% *}" = ok ]; then
         is_known "$f" && fixed+=("$f")
     else
         is_known "$f" && skipped=$((skipped + 1)) || new_fail+=("$f")
     fi
 done
+if [ "$checked" -ne "${#scripts[@]}" ]; then
+    echo "FATAL: ${#scripts[@]} scripts discovered but $checked linted"
+    exit 1
+fi
 
 printf '\nshellcheck coverage: %d scripts discovered, %d known-failing, %d newly failing, %d now clean\n' \
     "$checked" "$skipped" "${#new_fail[@]}" "${#fixed[@]}"
