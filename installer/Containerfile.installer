@@ -203,7 +203,7 @@ RUN dnf -y install --setopt=install_weak_deps=False \
         mesa-dri-drivers mesa-vulkan-drivers \
         adwaita-icon-theme jetbrains-mono-fonts google-noto-sans-fonts \
         abattis-cantarell-fonts \
-        grub2-tools-extra grub2-efi-x64-modules grub2-pc-modules \
+        grub2-tools-extra grub2-efi-x64-modules grub2-pc-modules busybox cpio \
         shim-x64 grub2-efi-x64 mokutil efibootmgr xorriso \
         $( [ "$NIXOS" = 1 ] && echo nix-core bootupd openssl findutils || echo bootc podman skopeo policycoreutils ) \
     && dnf clean all

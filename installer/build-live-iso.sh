@@ -422,7 +422,21 @@ sudo podman run --rm --security-opt label=disable -v "$WORK":/w "$IMG" \
   dracut --force --no-hostonly --nomdadmconf --nolvmconf \
     --add "dmsquash-live pollcdrom" \
     --add-drivers "squashfs iso9660 sr_mod cdrom loop ext4 dm-snapshot" \
+    --zstd \
     /w/initrd.img "$KVER"
+# In front of it, an archive with the program that says so when the rest was read wrong (medium-check has the story).
+sudo install -m 0755 "$HERE/medium-check" "$WORK/medium-check"
+sudo podman run --rm --security-opt label=disable -v "$WORK":/w --entrypoint bash "$IMG" -c '
+  set -euo pipefail
+  T=/run/medium-check; mkdir -p $T/rime-check
+  install -m 0755 /usr/sbin/busybox $T/rime-check/busybox || install -m 0755 /usr/bin/busybox $T/rime-check/busybox
+  install -m 0755 /w/medium-check $T/rime-check/init
+  $T/rime-check/busybox sh -n $T/rime-check/init
+  $T/rime-check/busybox --list > $T/list
+  for a in sh dmesg grep mkdir mount sleep reboot; do grep -qx $a $T/list; done
+  (cd $T && find rime-check | sort | cpio --quiet -o -H newc --owner 0:0) > /w/check.cpio
+  cat /w/check.cpio /w/initrd.img > /w/initrd.new; mv /w/initrd.new /w/initrd.img; rm -rf $T
+'
 sudo cp "$WORK/rootfs/usr/lib/modules/$KVER/vmlinuz" "$WORK/vmlinuz"
 
 echo "== 5. ext4 rootfs.img inside squashfs (classic LiveOS layout) =="
@@ -527,6 +541,28 @@ fi
 # search works identically, so the same file serves both firmwares unmodified.
 search --no-floppy --set=root --label $LABEL
 
+# Loads the kernel (with the entry's arguments) and the initrd. With Secure Boot on, a
+# kernel that was read wrong is refused here, by shim (with it off, the kernel's own unpacking says so), and a read that
+# fails outright is reported: both end in words and the menu, not in a kernel started without its initrd. A damaged initrd is found by its own first program (installer/medium-check).
+function rime_start {
+    echo "Loading the installer. A slow USB stick needs a minute."
+    if linux /images/pxeboot/vmlinuz rdinit=/rime-check/init "\$@"; then
+        if initrd /images/pxeboot/initrd.img; then return; fi
+    fi
+    echo ""
+    echo "The installer could not be read correctly from this USB stick or disc."
+    echo "Nothing on this computer has been changed."
+    echo ""
+    echo "Try another USB port. If this message comes back, write the stick again,"
+    echo "or use another one."
+    echo ""
+    echo "The menu returns in 60 seconds, or press Esc."
+    sleep --interruptible 60
+    # Never fall through: with the kernel loaded and no initrd, GRUB would start it. The condition is a test because
+    # the signed GRUB has no true command, and a command it does not know ends the loop.
+    while [ 1 = 1 ]; do configfile /boot/grub2/grub.cfg; done
+}
+
 set default=0
 set timeout=10
 
@@ -540,8 +576,7 @@ set timeout=10
 # console=tty0 LAST so the screen is the primary console; ttyS0 first keeps
 # QEMU/CI serial observability.
 menuentry "Install Rime OS" {
-    linux /images/pxeboot/vmlinuz $CMDLINE console=ttyS0,115200 console=tty0 \$biosfb
-    initrd /images/pxeboot/initrd.img
+    rime_start $CMDLINE console=ttyS0,115200 console=tty0 \$biosfb
 }
 # For machines whose GPU the kernel cannot mode-set. "Menu, then black" is the
 # signature symptom, and this is the standard escape: no KMS, firmware
@@ -566,8 +601,7 @@ menuentry "Install Rime OS" {
 # reason to give up on the GUI, which was wrong and is what stranded users in
 # the old text installer.
 menuentry "Install Rime OS (safe graphics — try this if the screen goes black)" {
-    linux /images/pxeboot/vmlinuz $CMDLINE console=ttyS0,115200 console=tty0 nomodeset \$biosfb
-    initrd /images/pxeboot/initrd.img
+    rime_start $CMDLINE console=ttyS0,115200 console=tty0 nomodeset \$biosfb
 }
 # Drops to a dracut shell if the live root is not found, instead of hanging
 # black. Use when the USB enumerates slowly or the ISO label is not matched.
@@ -575,8 +609,7 @@ menuentry "Install Rime OS (safe graphics — try this if the screen goes black)
 # escape hatch for a machine whose video BIOS misbehaves on the VESA mode set,
 # so it must stay bootable with the firmware console untouched.
 menuentry "Install Rime OS (troubleshoot — dracut shell on failure)" {
-    linux /images/pxeboot/vmlinuz $CMDLINE console=ttyS0,115200 console=tty0 rd.shell rd.debug
-    initrd /images/pxeboot/initrd.img
+    rime_start $CMDLINE console=ttyS0,115200 console=tty0 rd.shell rd.debug
 }
 EOF
 # TEST/CI builds only: the unattended-install menu entry (auto-wipes /dev/vda).
@@ -585,8 +618,7 @@ EOF
 if [ "$PRODUCTION" != 1 ]; then
 cat >> "$WORK/grub.cfg" <<EOF
 menuentry "Unattended install to /dev/vda -- WIPES /dev/vda (QEMU/CI only)" {
-    linux /images/pxeboot/vmlinuz $CMDLINE console=ttyS0,115200 rime.unattended rime.disk=/dev/vda rime.user=andre rime.pass=testpass rime.host=rime rime.karg=console=ttyS0,115200 rime.poweroff \$biosfb
-    initrd /images/pxeboot/initrd.img
+    rime_start $CMDLINE console=ttyS0,115200 rime.unattended rime.disk=/dev/vda rime.user=andre rime.pass=testpass rime.host=rime rime.karg=console=ttyS0,115200 rime.poweroff \$biosfb
 }
 EOF
 fi
@@ -805,6 +837,22 @@ sudo test -f "$ISOROOT/boot/grub2/i386-pc/normal.mod" \
 # grub.cfg heredoc: gfxpayload is a NO-OP on Fedora's BIOS grub, the kernel
 # has to set the mode itself). Check both the guard that sets biosfb and that
 # at least the default + safe-graphics entries actually reference it.
+# The check of a damaged initrd: our archive first, and a checksum in the zstd stream for the kernel to verify.
+sudo python3 -I - "$ISOROOT/images/pxeboot/initrd.img" <<'PY' || { echo "BUILD ASSERT FAILED: the initrd cannot tell that it was read wrong (installer/medium-check)"; exit 1; }
+import sys
+d = open(sys.argv[1], "rb").read()
+p, names = 0, []
+while d[p:p + 6] == b"070701":
+    size, n = int(d[p + 54:p + 62], 16), int(d[p + 94:p + 102], 16)
+    names.append(d[p + 110:p + 109 + n].decode())
+    p = (((p + 110 + n + 3) & ~3) + size + 3) & ~3
+    while d[p:p + 1] == b"\0":
+        p += 1
+assert names.index("rime-check/init") < names.index("TRAILER!!!"), names
+assert d[p:p + 4] == bytes.fromhex("28b52ffd") and d[p + 4] & 4, "no zstd stream with a checksum after the plain archives"
+PY
+[ "$(grep -c '^    rime_start ' "$WORK/grub.cfg")" = "$(grep -c '^menuentry ' "$WORK/grub.cfg")" ] \
+  || { echo "BUILD ASSERT FAILED: a menu entry starts the kernel without rime_start's check of what was read"; exit 1; }
 grep -q 'biosfb=vga=791' "$WORK/grub.cfg" \
   || { echo "BUILD ASSERT FAILED: grub.cfg lost its BIOS vga=791 framebuffer handoff — driverless legacy machines would get no GUI"; exit 1; }
 [ "$(grep -c '\$biosfb' "$WORK/grub.cfg")" -ge 2 ] \

@@ -1,0 +1,28 @@
+#!/rime-check/busybox sh
+# The live system's first program (rdinit=/rime-check/init on the ISO's menu entries).
+#
+# A worn USB stick, or firmware that carries on after a read it gave up on, hands the kernel a damaged initrd. The
+# kernel notices: the initrd is one zstd stream with a checksum. But it only logs that and goes on with whatever came
+# out, which ends in a panic or a black screen. So the ISO's initrd starts with a small archive of its own holding this
+# script and a static busybox. It asks the kernel's log whether the unpacking went well and hands over to the real init
+# at once, or says what happened and what to do. Nothing is read twice, so it costs no time.
+B=/rime-check/busybox
+if [ -x /init ] && ! $B dmesg | $B grep -qE 'Initramfs unpacking failed|rootfs image is not initramfs|junk (within|at the end of) compressed archive'; then
+    exec /init "$@"
+fi
+$B mkdir -p /dev; $B mount -t devtmpfs dev /dev 2>/dev/null
+# On the screen, and on a serial console if there is one.
+say() { echo "$1"; echo "$1" > /dev/ttyS0; } 2>/dev/null
+# Only the message on the screen: the kernel's own lines stop here and are cleared away.
+$B dmesg -n 1
+printf '\033[2J\033[H\n'
+say "The installer could not be read correctly from this USB stick or disc."
+say "Nothing on this computer has been changed."
+say ""
+say "Try another USB port. If this message comes back, write the stick again, or use another one."
+say ""
+say "Press Enter to restart."
+read -r _
+$B reboot -f
+# Never return: the kernel would panic over the message.
+while :; do $B sleep 3600; done
