@@ -24,6 +24,16 @@
 #  card appeared, before udev had finished with it, and the greeter came up a
 #  second late.
 #
+#  The real card can take over the firmware card's number (226:0), and then the
+#  "seat" tag that is already there is still the removed card's. A compositor
+#  started on it gets the old card's removal from udev afterwards, takes it for
+#  its own card and dies. Measured in a VM with a very busy host (2026-12-30):
+#  the removal arrived 57 s after the swap, sway aborted, and the login screen
+#  came up only when greetd had started it again. So when the firmware card was
+#  seen here and the new card has its number, udev's record of that number has
+#  to have been renewed (the I: line of /run/udev/data/c<major>:<minor>, the
+#  time udev first knew the device).
+#
 #  WHAT
 #  Returns as soon as /sys/class/drm has a card whose driver is not the
 #  firmware framebuffer's and which udev has tagged "seat"
@@ -31,15 +41,23 @@
 #  initramfs, or simply faster) does not wait at all. After RIME_GPU_WAIT
 #  seconds (default 5: what Type=idle used to cost) it gives up and lets the
 #  greeter start on whatever there is, so a machine with only a firmware
-#  framebuffer, or no card, still reaches a login screen.
+#  framebuffer, or no card, still reaches a login screen. Only while udev has
+#  not finished such a swap does it wait up to RIME_GPU_SWAP_WAIT seconds
+#  (default 60): a greeter started before that is certain to be thrown out.
 #
 #  Always exits 0: this is an ordering aid, never a reason not to log in.
 # ─────────────────────────────────────────────────────────────────────────────
 set -u
 DRM="${RIME_DRM_SYSFS:-/sys/class/drm}"
 TAGS="${RIME_UDEV_TAGS:-/run/udev/tags}"
+DATA="${RIME_UDEV_DATA:-/run/udev/data}"
 WAIT="${RIME_GPU_WAIT:-5}"
 case "$WAIT" in ''|*[!0-9]*) WAIT=5 ;; esac
+SWAP_WAIT="${RIME_GPU_SWAP_WAIT:-60}"
+case "$SWAP_WAIT" in ''|*[!0-9]*) SWAP_WAIT=60 ;; esac
+
+# When udev first knew the device with this number (empty: it does not know it).
+known_since() { sed -n 's/^I://p' "$DATA/c$1" 2>/dev/null; }
 
 # The driver bound to a card: the last component of its device/driver link.
 # Empty when the card has no bound driver.
@@ -49,27 +67,38 @@ card_driver() {
     printf '%s' "${link##*/}"
 }
 
+declare -A firmware=()   # number of a firmware card seen here -> known_since
+swap=0                   # a real card has such a number, and udev's record is still the old card's
+
+# Sets drv to the driver of a card that is ready. Not in a subshell: it remembers the firmware cards.
 real_card() {
-    local c drv
+    local c dev
+    swap=0
     for c in "$DRM"/card[0-9]*; do
         # card0-eDP-1 and the like are connectors, not cards.
         case "${c##*/}" in card*[!0-9]*) continue ;; esac
         [ -e "$c" ] || continue
         drv="$(card_driver "$c")"
+        dev="$(cat "$c/dev" 2>/dev/null)"
         case "$drv" in
-            ''|simple-framebuffer|simpledrm|efi-framebuffer|vesa-framebuffer) continue ;;
+            '') continue ;;
+            simple-framebuffer|simpledrm|efi-framebuffer|vesa-framebuffer)
+                [ -z "$dev" ] || firmware[$dev]="$(known_since "$dev")"
+                continue ;;
         esac
         # what logind requires before it hands the card out
-        dev="$(cat "$c/dev" 2>/dev/null)"
         [ -n "$dev" ] && [ -e "$TAGS/seat/c$dev" ] || continue
-        printf '%s' "$drv"; return 0
+        if [ -n "${firmware[$dev]:-}" ] && [ "$(known_since "$dev")" = "${firmware[$dev]}" ]; then
+            swap=1; continue
+        fi
+        return 0
     done
     return 1
 }
 
 tries=0
-while ! drv="$(real_card)"; do
-    if [ "$tries" -ge $(( WAIT * 10 )) ]; then
+while ! real_card; do
+    if [ "$tries" -ge $(( (swap ? SWAP_WAIT : WAIT) * 10 )) ]; then
         echo "rime-greet-wait-gpu: no graphics driver has a card after ${WAIT} s; starting the greeter on what there is"
         exit 0
     fi

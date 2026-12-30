@@ -12,6 +12,7 @@ pub mod pin;
 pub mod plan;
 pub mod replace;
 pub mod stage;
+pub mod words;
 #[cfg(windows)]
 pub mod winwrite;
 #[cfg(windows)]

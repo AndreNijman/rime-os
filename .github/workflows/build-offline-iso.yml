@@ -1,0 +1,254 @@
+# The Rime OS installer ISO (NixOS edition): one file that installs with no network, built from a PUBLISHED release.
+#
+#   gh workflow run build-offline-iso.yml -f release=YYYY.MM.DD.N
+#
+# build    installer/build-offline-iso.sh, the same command a developer runs. It fetches the named release's signed
+#          manifest and every path of the plain and plain-gaming systems from the release's own two caches, requires
+#          the two production signatures on them, and writes rime-os-x86_64.iso with its SHA-256 and bytes by part.
+# boot     the file itself, in qemu with NO network card: a USB stick with Secure Boot on (Microsoft's keys only), a
+#          USB stick on legacy BIOS (which must say that Rime OS needs UEFI mode), a CD on plain UEFI. The page is
+#          read off the screen. installer/iso-qualify.py makes the observations.
+# windows  the Windows app, pinned to this ISO's address, size and SHA-256. Off unless asked for.
+# attest   build provenance for what the jobs above produced (main only).
+# upload   OFF unless asked for: hands the finished, booted, attested file to the download host. It is the only job
+#          with the host's credentials. The ISO is over GitHub's 2 GiB limit for a release asset.
+#
+# NOT TESTED HERE: an install. nix/installer/lab/offline.sh does that for a release, from this same file: whole disk,
+# gaming, encrypted, beside Windows, first boots with Secure Boot on, and the refusals of a changed ISO.
+name: Build the offline installer ISO
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Published release: its name (YYYY.MM.DD.N) while an update channel names it, or sha256:<manifest digest>"
+        type: string
+        required: true
+      windows_app:
+        description: "Also build the Windows app for this ISO"
+        type: boolean
+        default: false
+      upload:
+        description: "Upload the ISO to the download host after it boots (main only)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: offline-iso-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  ISO: rime-os-x86_64.iso
+  # Where the upload job puts the file: <DOWNLOADS>/<release>/rime-os-x86_64.iso.
+  DOWNLOADS: https://downloads.rimeos.com
+
+jobs:
+  build:
+    name: Build the ISO
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    outputs:
+      release: ${{ steps.sum.outputs.release }}
+      sha256: ${{ steps.sum.outputs.sha256 }}
+      bytes: ${{ steps.sum.outputs.bytes }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Only Ubuntu's own apt sources (a third-party source's 403 fails apt-get update)
+        uses: ./.github/actions/apt-ubuntu-only
+      # The build holds the unpacked systems (14 GB), their packed cache (4 GB), the live environment and the ISO.
+      - uses: ./.github/actions/free-disk-space
+        with:
+          required-gb: "60"
+      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+      - name: Install the build tools the runner lacks
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends squashfs-tools
+          mksquashfs -version | head -1
+      - name: Build
+        env:
+          RELEASE: ${{ inputs.release }}
+        run: |
+          set -euo pipefail
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /var/tmp/rime-offline-iso
+          ( while sleep 60; do df -m / | awk 'NR==2 {print "disk: " $4 " MB free"}'; done ) & mon=$!
+          trap 'kill $mon' EXIT
+          WORK=/var/tmp/rime-offline-iso OUT_DIR="$RUNNER_TEMP/iso" \
+            installer/build-offline-iso.sh "$RELEASE" 2>&1 | tee "$RUNNER_TEMP/build.log"
+      - name: Size and SHA-256
+        id: sum
+        run: |
+          set -euo pipefail
+          cp "$RUNNER_TEMP/build.log" "$RUNNER_TEMP/iso/"
+          cd "$RUNNER_TEMP/iso"
+          sha256sum -c "$ISO.sha256"
+          python3 -I - "$ISO.json" >> "$GITHUB_OUTPUT" <<'EOF'
+          import json, sys
+          d = json.load(open(sys.argv[1]))
+          for k in ("release", "sha256", "bytes"):
+              print(f"{k}={d[k]}")
+          EOF
+          python3 -I - "$ISO.json" >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          import json, sys
+          d = json.load(open(sys.argv[1]))
+          print(f"### {d['file']}: Rime OS {d['release']}\n\n- sha256 `{d['sha256']}`\n- {d['bytes']:,} bytes\n"
+                f"- installs `{d['digest']}`, {d['paths']} packages\n\n| part | bytes |\n|---|---|")
+          for k, v in d["parts"].items():
+              print(f"| {k} | {v:,} |")
+          EOF
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: iso
+          path: ${{ runner.temp }}/iso/
+          compression-level: 0
+          retention-days: 5
+          if-no-files-found: error
+
+  boot:
+    name: Boot ${{ matrix.firmware }} from ${{ matrix.media }}, no network
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { firmware: uefi-sb, media: usb, says: "(?i)no internet connection" }
+          - { firmware: bios, media: usb, says: "(?i)legacy BIOS mode" }
+          - { firmware: uefi, media: cdrom, says: "(?i)no internet connection" }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: iso
+          path: iso
+      - name: Qemu, firmware and OCR
+        run: |
+          set -euo pipefail
+          sudo chmod 0666 /dev/kvm
+          podman build -t localhost/rime-isoq -f - . <<'EOF'
+          FROM registry.fedoraproject.org/fedora:43
+          RUN dnf -y install --setopt=install_weak_deps=False \
+                qemu-system-x86-core edk2-ovmf python3 tesseract tesseract-langpack-eng \
+              && dnf clean all
+          EOF
+      - name: Boot the ISO to the installer
+        env:
+          FIRMWARE: ${{ matrix.firmware }}
+          MEDIA: ${{ matrix.media }}
+          SAYS: ${{ matrix.says }}
+          SHA256: ${{ needs.build.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          echo "$SHA256  iso/$ISO" | sha256sum -c
+          mkdir -p out
+          podman run --rm --device /dev/kvm -v "$PWD:/w:z" -w /w localhost/rime-isoq \
+            python3 installer/iso-qualify.py live --work out --name "$FIRMWARE-$MEDIA" --no-network --expect-text "$SAYS" \
+              --iso "iso/$ISO" --firmware "$FIRMWARE" --media "$MEDIA" --timeout 300
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: boot-${{ matrix.firmware }}-${{ matrix.media }}
+          path: |
+            out/*.png
+            out/*.json
+            out/*.log
+            out/*.err
+
+  windows:
+    name: Build the Windows app for this ISO
+    needs: build
+    if: inputs.windows_app
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Cross-build, pinned to the ISO
+        env:
+          RELEASE: ${{ needs.build.outputs.release }}
+          RIME_ISO_BYTES: ${{ needs.build.outputs.bytes }}
+          RIME_ISO_SHA256: ${{ needs.build.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          export RIME_ISO_URL="$DOWNLOADS/$RELEASE/$ISO" RIME_ISO_OFFLINE=1
+          windows-installer/build-windows.sh "$RUNNER_TEMP/win"
+          cd "$RUNNER_TEMP/win"
+          sha256sum rime-windows-installer.exe > rime-windows-installer.exe.sha256
+          strings -el rime-windows-installer.exe | grep -F "$RIME_ISO_SHA256" >/dev/null \
+            || strings rime-windows-installer.exe | grep -F "$RIME_ISO_SHA256" >/dev/null \
+            || { echo "::error::the .exe does not carry the ISO's SHA-256"; exit 1; }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-installer
+          path: |
+            ${{ runner.temp }}/win/rime-windows-installer.exe
+            ${{ runner.temp }}/win/rime-windows-installer.exe.sha256
+          if-no-files-found: error
+
+  attest:
+    name: Attest where it was built
+    needs: [build, boot, windows]
+    # `windows` may be skipped; nothing may have failed.
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.build.result == 'success' && needs.boot.result == 'success' && needs.windows.result != 'failure' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: iso
+          path: out
+      - if: inputs.windows_app
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-installer
+          path: out
+      - name: The file the boots ran
+        env:
+          SHA256: ${{ needs.build.outputs.sha256 }}
+        run: cd out && echo "$SHA256  $ISO" | sha256sum -c
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-path: |
+            out/${{ env.ISO }}
+            out/*.exe
+
+  # ── UPLOAD: the one step that knows the download host ─────────────────────────────────────────────────────────────
+  # Takes the finished file and its SHA-256, nothing else. Off by default. Needs, in the GitHub environment
+  # `downloads`: secrets DOWNLOADS_S3_ENDPOINT, DOWNLOADS_S3_BUCKET, DOWNLOADS_S3_KEY_ID, DOWNLOADS_S3_SECRET.
+  # It never replaces or deletes a file: a published Windows app and checksum name exactly one.
+  # A file that is there already is accepted when it has this SHA-256, so a failed run can be started again.
+  upload:
+    name: Upload to the download host
+    needs: [build, attest]
+    if: ${{ !cancelled() && inputs.upload && github.ref == 'refs/heads/main' && needs.attest.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: downloads
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: iso
+          path: out
+      - name: Upload, then read it back
+        env:
+          RELEASE: ${{ needs.build.outputs.release }}
+          SHA256: ${{ needs.build.outputs.sha256 }}
+          ENDPOINT: ${{ secrets.DOWNLOADS_S3_ENDPOINT }}
+          BUCKET: ${{ secrets.DOWNLOADS_S3_BUCKET }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.DOWNLOADS_S3_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.DOWNLOADS_S3_SECRET }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+        run: |
+          set -euo pipefail
+          installer/upload-offline-iso.sh "out/$ISO" "$SHA256" "$RELEASE"
+          echo "- published at $DOWNLOADS/$RELEASE/$ISO" >> "$GITHUB_STEP_SUMMARY"

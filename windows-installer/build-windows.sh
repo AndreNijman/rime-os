@@ -55,7 +55,7 @@ mkdir -p "$OUT"
 # the host's own build artefacts cannot influence the result.
 podman run --rm \
     -e RIME_ISO_URL="${RIME_ISO_URL:-}" -e RIME_ISO_BYTES="${RIME_ISO_BYTES:-}" \
-    -e RIME_ISO_SHA256="${RIME_ISO_SHA256:-}" \
+    -e RIME_ISO_SHA256="${RIME_ISO_SHA256:-}" -e RIME_ISO_OFFLINE="${RIME_ISO_OFFLINE:-}" \
     -v "$HERE":/src:ro,z \
     -v "$OUT":/out:z \
     "$IMAGE" bash -euo pipefail -c '

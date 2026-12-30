@@ -197,8 +197,235 @@ in
       test ${toString (lib.length u.cacheKeys)} = 1 && test ${toString (lib.length u.upstreamCacheKeys)} = 1
       # build-live-iso.sh reads these, and only https production URLs leave the build without a TEST seam.
       grep -F '. "$HERE/nixos-production.env"' ${../../installer/build-live-iso.sh} >/dev/null
+      # The offline ISO trusts those two keys and no other: an override, a lab key or an unsigned kernel stops the
+      # build before it reads anything else. The script runs up to that refusal; `sudo` and podman are never reached.
+      cp -r ${../../installer} installer && chmod -R u+w installer && mkdir -p c w && : > c/nix-cache-info
+      offline() { env HOME=$PWD WORK=$PWD/w NIXOS_OFFLINE=1 NIXOS_KERNEL_SIGNED=signed NIXOS_CACHE_DIR=$PWD/c \
+          NIXOS_SYSTEM=/nix/store/${lib.concatStrings (lib.genList (_: "0") 32)}-x "$@" \
+          ${pkgs.bash}/bin/bash installer/build-live-iso.sh 2>&1; }
+      says() { w=$1; shift; said=$(offline "$@") && { echo "not refused: $*"; exit 1; }
+        case $said in *"$w"*) echo "refused: $w";; *) echo "$* said: $said"; exit 1;; esac; }
+      for v in NIXOS_CACHE_PUB NIXOS_UPSTREAM_PUB NIXOS_CACHE_URL NIXOS_UPSTREAM_URL; do
+        says "$v is set: the offline ISO trusts the production keys only" $v=x
+      done
+      says "production build" PRODUCTION=0
+      says "NIXOS_KERNEL_SIGNED=signed" NIXOS_KERNEL_SIGNED=unsigned
+      # A release record that names another signer is not a production record.
+      mkdir -p rel/manifest rel/sig; : > rel/manifest/manifest.json; : > rel/sig/manifest.json; : > rel/fulcio-root.pem
+      echo ${lib.escapeShellArg u.repository} > rel/repo; echo someone-else > rel/signers; echo x > rel/issuer
+      says "is not a record of this repository's release workflow" NIXOS_RELEASE_DIR=$PWD/rel
       cp $env $out
     '';
+
+  # rime-root-grow runs on every Rime PC, so: with no marker it runs nothing at all, even where the root filesystem
+  # IS smaller than its partition (an owner may want that); with the marker it grows the root once and is done.
+  root-grow =
+    let unit = self.nixosConfigurations.rime.config.systemd.services.rime-root-grow;
+    in pkgs.testers.runNixOSTest {
+      name = "rime-root-grow";
+      nodes.machine = { lib, ... }: {
+        virtualisation = {
+          # A blank disk: the driver makes the default one (vda) ext4.
+          emptyDiskImages = [ 3072 ];
+          fileSystems."/" = lib.mkForce { device = "/dev/vdb"; fsType = "btrfs"; autoFormat = true; };
+        };
+        # The release configuration's own unit, unchanged.
+        systemd.services.rime-root-grow = {
+          inherit (unit) description unitConfig wantedBy;
+          serviceConfig = { inherit (unit.serviceConfig) Type ExecStart; };
+        };
+      };
+      testScript = ''
+        MARK = "/var/lib/rime/install/grow-root"
+
+        def size():
+            return int(machine.succeed("findmnt -bno SIZE /"))
+
+        def unit():
+            out = machine.succeed("systemctl show rime-root-grow -p ConditionResult,ActiveState,ExecMainStartTimestampMonotonic,Result")
+            return dict(line.split("=", 1) for line in out.split())
+
+        def restart():
+            machine.succeed("sync")
+            machine.shutdown()
+            machine.start()
+            machine.wait_for_unit("multi-user.target")
+
+        def idle():
+            u = unit()
+            assert u["ConditionResult"] == "no" and u["ActiveState"] == "inactive" and u["ExecMainStartTimestampMonotonic"] == "0", u
+            machine.fail("journalctl -b -o cat _SYSTEMD_UNIT=rime-root-grow.service | grep .")
+
+        machine.wait_for_unit("multi-user.target")
+        full = size()
+        with subtest("a root that fills its disk, no marker: skipped, nothing run"):
+            idle()
+
+        with subtest("a root smaller than its disk, no marker, and what an old install leaves behind: skipped, the size stays"):
+            machine.succeed("btrfs filesystem resize 2G /", "mkdir -p /boot/rimeinst /var/lib/rime/nix", "touch /boot/rimeinst/handoff.cfg")
+            small = size()
+            assert small < full
+            restart()
+            idle()
+            assert size() == small
+
+        with subtest("with the installer's marker: grown at the next start, the marker gone"):
+            machine.succeed(f"install -Dm0644 /dev/null {MARK}")
+            restart()
+            assert unit()["Result"] == "success" and unit()["ExecMainStartTimestampMonotonic"] != "0", unit()
+            assert size() >= full, (size(), full)
+            machine.fail(f"test -e {MARK}")
+
+        with subtest("and never again"):
+            machine.succeed("btrfs filesystem resize 2G /")
+            restart()
+            idle()
+            assert size() == small
+      '';
+    };
+
+  # The copy of Rime OS that the Windows app leaves at the END of the partition it is installed to, and nixos_mkroot
+  # making the root filesystem in front of it: the engine's own functions, on a disk that really discards, with the
+  # copy hashed from the HOST's side of the disk before anything in the machine reads it again.
+  installer-staged-copy = pkgs.testers.runNixOSTest {
+    name = "rime-installer-staged-copy";
+    nodes.machine = {
+      virtualisation.qemu.options = [
+        "-drive if=none,id=staged,file=staged.raw,format=raw,cache=writeback,discard=unmap,detect-zeroes=off"
+        "-device virtio-blk-pci,drive=staged,serial=staged"
+      ];
+      environment.systemPackages = with pkgs; [ btrfs-progs squashfsTools python3 lvm2 gptfdisk ];
+      environment.etc."engine.sh".source = ../../installer/rime-install-nixos.sh;
+      # What rime-install brings for these functions, and a mkfs.btrfs that waits once it has made the filesystem.
+      environment.etc."lab.sh".text = ''
+        LOG=/tmp/engine.log; NIXOS_STAMPS=/tmp/stamps; TROOT=/mnt; P=/dev/disk/by-id/virtio-staged-part1
+        export RIME_NIXOS_STAMPS=/tmp/stamps RIME_LIVE_MEDIUM=/tmp/live
+        note() { echo "$*"; }; log() { echo "$*" >> $LOG; }; die() { echo "DIE: $1"; exit 1; }
+        . /etc/engine.sh
+        INSTALL_MODE=partition; TARGET=$(realpath $P); DISK=''${TARGET%1}; ESP_IS_LIVE=1; NIXOS_TAIL_MIN=1000000000
+        mkfs.btrfs() {
+          command mkfs.btrfs "$@"; local rc=$?
+          sync; touch /tmp/made; while [ -e /tmp/hold ]; do sleep 0.2; done; return $rc
+        }
+      '';
+    };
+    testScript = ''
+      import hashlib, os
+
+      MiB = 1048576
+      raw = machine.state_dir / "staged.raw"
+      with open(raw, "wb") as f:
+          f.truncate(3072 * MiB)
+
+      def engine(script):
+          return machine.execute(f"rm -f /tmp/engine.log; bash -c '. /etc/lab.sh; {script}' 2>&1; rc=$?; cat /tmp/engine.log >&2; exit $rc")
+
+      def host(at, n):
+          """The bytes on the host's side, where no cache of the machine's can answer for the disk."""
+          h = hashlib.sha256()
+          with open(raw, "rb") as f:
+              f.seek(MiB + at)
+              while n:
+                  b = f.read(min(n, MiB))
+                  assert b, "the disk ended"
+                  h.update(b)
+                  n -= len(b)
+          return h.hexdigest()
+
+      machine.wait_for_unit("multi-user.target")
+      machine.succeed(
+          "sgdisk -n 1:2048:0 -t 1:8304 /dev/disk/by-id/virtio-staged && udevadm settle",
+          "mkdir -p /mnt /tmp/stamps /tmp/live/rimeinst /tmp/c && touch /tmp/stamps/nixos-system",
+          "echo StoreDir: /nix/store > /tmp/c/nix-cache-info && head -c 300M /dev/urandom > /tmp/c/nar",
+          "mksquashfs /tmp/c /tmp/copy -no-progress >&2 && rm /tmp/c/nar")
+      dev = machine.succeed("realpath /dev/disk/by-id/virtio-staged-part1").strip()
+      size = int(machine.succeed(f"blockdev --getsize64 {dev}"))
+      clen = int(machine.succeed("stat -c %s /tmp/copy"))
+      want = machine.succeed("sha256sum < /tmp/copy").split()[0]
+      off = (size // MiB - 1 - (clen + MiB - 1) // MiB) * MiB
+      guid = machine.succeed(f"blkid -s PARTUUID -o value {dev}").strip()
+      machine.succeed(
+          f"echo '{want} {clen}' > /tmp/stamps/nixos-cache-image",
+          f"printf 'version=1\\nroot_partuuid={guid}\\ncache_offset={off}\\ncache_bytes={clen}\\n' > /tmp/live/rimeinst/handoff.cfg")
+
+      def fill():
+          """No filesystem, every block in front of the copy written, the copy, zeros in the last MiB."""
+          machine.succeed(
+              f"dd if=/dev/urandom of={dev} bs=1M count={off // MiB} oflag=direct status=none",
+              f"dd if=/tmp/copy of={dev} bs=1M seek={off // MiB} conv=notrunc,fsync status=none",
+              f"dd if=/dev/zero of={dev} bs=1M seek={size // MiB - 1} count=1 oflag=direct status=none")
+          assert host(off, clen) == want
+
+      def blocks():
+          return os.stat(raw).st_blocks * 512 // MiB
+
+      with subtest("the disk really discards, and mkfs.btrfs keeps its discard inside --byte-count"):
+          fill()
+          full = blocks()
+          out = machine.succeed(f"mkfs.btrfs -f --byte-count {off} {dev} 2>&1; sync")
+          assert full - blocks() > off // MiB * 9 // 10, (full, blocks(), out)
+          assert host(off, clen) == want
+
+      with subtest("control: without --byte-count the copy is gone, so the hash would have shown it"):
+          machine.succeed(f"mkfs.btrfs -f {dev}; sync")
+          assert host(off, clen) != want
+
+      with subtest("the old order: mkfs.btrfs refuses because the copy is mounted, and for no other reason"):
+          fill()
+          rc, out = engine(f'nixos_medium_attach {want} $TARGET {off} {clen} || exit 9; command mkfs.btrfs -f --byte-count {off} --nodiscard $TARGET; echo "mkfs $?"; nixos_medium_close; command mkfs.btrfs -f --byte-count {off} --nodiscard $TARGET >/dev/null; echo "then $?"')
+          print(out)
+          assert f"ERROR: {dev} is mounted" in out and "mkfs 1" in out and "then 0" in out, out
+
+      with subtest("the engine's order: opened, let go, formatted, and the copy whole before anything reads it"):
+          fill()
+          machine.succeed("rm -f /tmp/made /tmp/out; touch /tmp/hold")
+          machine.succeed("(bash -c '. /etc/lab.sh; nixos_medium_open; nixos_mkroot $TARGET $TARGET; test -f $NIXOS_WORK/cache/nix-cache-info && sha256sum < $NIXOS_WORK/cache/nar; echo END' > /tmp/out 2>&1 &)")
+          machine.wait_until_succeeds("test -e /tmp/made", timeout=300)
+          machine.succeed(f"test -z \"$(losetup --associated {dev})\"", f"test \"$(blkid -p -s LABEL -o value {dev})\" = rime-root")
+          assert host(off, clen) == want
+          machine.succeed("rm /tmp/hold")
+          machine.wait_until_succeeds("grep -E 'END|DIE' /tmp/out", timeout=300)
+          out = machine.succeed("cat /tmp/out /tmp/engine.log")
+          print(out)
+          assert "END" in out and "DIE" not in out and "is unchanged after mkfs" in out, out
+          machine.succeed(f"bash -c '. /etc/lab.sh; nixos_medium_close; mount {dev} /mnt && test $(findmnt -bno SIZE /mnt) -le {off} && umount /mnt && btrfs check --readonly {dev}' >&2")
+          assert host(off, clen) == want
+
+      with subtest("a copy that changed while the partition was formatted is not used"):
+          fill()
+          machine.succeed("rm -f /tmp/made /tmp/out; touch /tmp/hold")
+          machine.succeed("(bash -c '. /etc/lab.sh; nixos_medium_open; nixos_mkroot $TARGET $TARGET; echo USED' > /tmp/out 2>&1 &)")
+          machine.wait_until_succeeds("test -e /tmp/made", timeout=300)
+          machine.succeed(f"printf damaged! | dd of={dev} bs=1 seek={off + clen // 2} conv=notrunc,fsync status=none", "rm /tmp/hold")
+          machine.wait_until_succeeds("grep -E 'USED|DIE' /tmp/out", timeout=300)
+          out = machine.succeed("cat /tmp/out")
+          print(out)
+          assert "changed while the partition was being prepared" in out and "USED" not in out, out
+          machine.fail("mountpoint -q /run/rime-installer/nixos/medium")
+
+      # Everything that can hold the partition is found by the preflight, with the disk as it was.
+      for what, hold, free in (
+          ("a loop device", f"losetup --find --read-only {dev}", "losetup -D"),
+          ("device-mapper", f"dmsetup create held --table '0 2048 linear {dev} 0'", "dmsetup remove held")):
+          with subtest(f"held by {what}: refused before anything is erased"):
+              fill()
+              before = host(0, size)
+              machine.succeed(hold)
+              rc, out = engine("nixos_medium_open; echo OPEN")
+              print(out)
+              assert rc == 1 and f"another program holds {dev} open" in out and "Nothing has been erased" in out and "OPEN" not in out, out
+              assert host(0, size) == before
+              machine.succeed(free)
+              rc, out = engine("nixos_check_copy $TARGET")
+              assert rc == 0 and "RIME-COPY-OK" in out, out
+              assert host(0, size) == before
+
+      with subtest("held by a mount in another namespace: it is not let go"):
+          rc, out = engine(f"nixos_medium_attach {want} $TARGET {off} {clen} || exit 9; unshare --mount --propagation private sleep 60 & sleep 2; nixos_tail_release $TARGET && echo FREE; kill %1; wait; nixos_tail_release $TARGET && echo LATER")
+          print(out)
+          assert "FREE" not in out and "LATER" in out, out
+    '';
+  };
 
   # What the installed system looks like on its first boot, from the configuration a release ISO installs:
   # `splash` once on the kernel command line (plymouth adds it; desktop.nix only says quiet), a Fedora-style
@@ -228,6 +455,7 @@ in
 
   installer-nixos = pkgs.testers.runNixOSTest {
     name = "rime-installer-nixos";
+    globalTimeout = 2 * 3600; # a dozen installs and five power cuts
 
     nodes.installer = { pkgs, ... }: {
       virtualisation = {
@@ -263,11 +491,13 @@ in
         pkgs.findutils
         pkgs.e2fsprogs
         pkgs.skopeo
+        pkgs.squashfsTools
+        pkgs.zstd
       ];
     };
 
     testScript = ''
-      import json, shlex
+      import json, re, shlex
       SYSTEM = "${target}"
       GAMING = "${targetGaming}"
       KEYS = "${keys}"
@@ -473,6 +703,8 @@ in
           )
           refused("/dev/vdb", "RIME_NIXOS_CACHE=file:///tmp/cache-same",
                   "is not signed by rime-test-cache-1 (file:///tmp/cache-same)")
+          # Those words also cover a cache that does not answer; the log says which it was.
+          installer.succeed("grep -F 'is untrusted' /var/log/rime-install.log")
           installer.succeed("rm -rf /tmp/cache-same")
 
       with subtest("refused by name, nothing written: another disk already answers to Rime's root label"):
@@ -663,6 +895,106 @@ in
               "umount /mnt",
           )
 
+      # ── the offline ISO: one cache on the medium, two signers, no network ──────────────────────────────────────
+      OFF = "RIME_NIXOS_STAMPS=/tmp/s-off RIME_LIVE_MEDIUM=/tmp/live"
+
+      def medium(cache, stamp=True):
+          # nix-cache.img as build-live-iso.sh makes it, and the live environment's record of it.
+          installer.succeed(
+              "mkdir -p /tmp/live && rm -f /tmp/live/nix-cache.img",
+              f"mksquashfs {cache} /tmp/live/nix-cache.img -comp zstd -b 1M -noD -all-root -no-progress >/dev/null",
+          )
+          if stamp:
+              installer.succeed("echo \"$(sha256sum < /tmp/live/nix-cache.img | cut -d' ' -f1) $(stat -c %s /tmp/live/nix-cache.img)\" > /tmp/s-off/nixos-cache-image")
+
+      def spoiled(name):
+          # The medium's cache with the narinfo and NAR of one Rime-signed path its own to change.
+          installer.succeed(f"rm -rf /tmp/{name} && cp -a /tmp/offcache /tmp/{name}")
+          h = SYSTEM.removeprefix("/nix/store/")[:32]
+          return f"/tmp/{name}/{h}.narinfo"
+
+      with subtest("offline: an ISO whose cache mixes both signers, each path keeping its own cache's signature"):
+          installer.succeed(
+              "cp -a /tmp/httpcache /tmp/offcache && cp -a /tmp/upcache/. /tmp/offcache/",
+              "wipefs -a /dev/vdb2 /dev/vdb1 /dev/vdb", "udevadm settle",
+              "ip route del default || true",
+          )
+          stamps("/tmp/s-off", "/tmp/rel-up")
+          installer.succeed("echo iso | tee /tmp/s-off/nixos-cache > /tmp/s-off/nixos-upstream-cache",
+                            "cp /tmp/up.pub /tmp/s-off/nixos-upstream-cache.pub")
+          medium("/tmp/offcache")
+          answers("/dev/vdb")
+
+      with subtest("refused by name, nothing written: a computer started in legacy BIOS mode"):
+          refused("/dev/vdb", OFF + " RIME_EFI_SYSFS=/nonexistent", "legacy BIOS mode", "set the boot mode to UEFI")
+
+      with subtest("refused by name, nothing written: no copy on the medium, a truncated one, a damaged one"):
+          installer.succeed("mv /tmp/live/nix-cache.img /tmp/good.img")
+          refused("/dev/vdb", OFF, "nix-cache.img is missing", "This USB stick's copy of Rime OS cannot be used")
+          installer.succeed("head -c -4096 /tmp/good.img > /tmp/live/nix-cache.img")
+          refused("/dev/vdb", OFF, "bytes instead of")
+          installer.succeed("cp /tmp/good.img /tmp/live/nix-cache.img",
+                            "printf '\\377\\376' | dd of=/tmp/live/nix-cache.img bs=1 seek=5000000 conv=notrunc status=none")
+          refused("/dev/vdb", OFF, "it is damaged (its SHA-256")
+          installer.succeed("rm /tmp/s-off/nixos-cache-image", "cp /tmp/good.img /tmp/live/nix-cache.img")
+          refused("/dev/vdb", OFF, "does not say which copy of Rime OS it carries")
+
+      with subtest("refused by name, nothing written: a package changed inside the ISO's cache (the ISO's own hashes agree)"):
+          ni = spoiled("c-path")
+          installer.succeed(
+              f"nar=/tmp/c-path/$(sed -n 's/^URL: //p' {ni}); zstd -dc $nar > /tmp/x.nar && rm $nar",
+              # One bit of the last file in the archive: it still unpacks, its content hash is wrong.
+              f"{PY} -c 'd=bytearray(open(\"/tmp/x.nar\",\"rb\").read()); t=b\"\\x08\"+bytes(7)+b\"contents\"; i=d.index(t)+24; d[i]^=1; open(\"/tmp/x.nar\",\"wb\").write(d)'",
+              f"zstd -q /tmp/x.nar -o /tmp/c-path/$(sed -n 's/^URL: //p' {ni})",
+          )
+          medium("/tmp/c-path")
+          refused("/dev/vdb", OFF, f"{SYSTEM} was changed or damaged since it was signed")
+
+      with subtest("refused by name, nothing written: a package in the ISO's cache signed by another key of the same name"):
+          ni = spoiled("c-sig")
+          installer.succeed("nix key generate-secret --key-name rime-test-cache-1 > /tmp/same2.sec",
+                            f"sed -i '/^Sig: /d' {ni}",
+                            f"echo \"Sig: rime-test-cache-1:$(head -c 64 /dev/urandom | base64 -w0)\" >> {ni}")
+          medium("/tmp/c-sig")
+          refused("/dev/vdb", OFF, "it is not signed by rime-test-cache-1")
+
+      with subtest("refused by name, nothing written: an upstream path that only the Rime key's name vouches for"):
+          installer.succeed("rm -rf /tmp/c-up && cp -a /tmp/offcache /tmp/c-up",
+                            "h=$(basename $(head -1 /tmp/up.paths) | cut -c1-32); sed -i 's/^Sig: rime-test-upstream-1:/Sig: rime-test-cache-1:/' /tmp/c-up/$h.narinfo")
+          medium("/tmp/c-up")
+          refused("/dev/vdb", OFF, "failed its release check", "is not signed by rime-test-upstream-1")
+          installer.succeed("rm -rf /tmp/c-path /tmp/c-sig /tmp/c-up /tmp/x.nar")
+
+      with subtest("refused by name, nothing written: the manifest on an offline ISO changed after it was signed"):
+          medium("/tmp/offcache")
+          installer.succeed(
+              "cp -a /tmp/s-off /tmp/s-off-m",
+              "sed -i 's/\"release\":\"2026.11.02\"/\"release\":\"2026.11.03\"/' "
+              f"/tmp/s-off-m/nixos-release/manifest/$({PY} -c 'import json; print(json.load(open(\"/tmp/s-off-m/nixos-release/manifest/manifest.json\"))[\"layers\"][0][\"digest\"].split(\":\")[1])')",
+          )
+          refused("/dev/vdb", OFF.replace("/tmp/s-off", "/tmp/s-off-m"), "the release manifest does not match its signed digest",
+                  "download the ISO again")
+
+      with subtest("offline: installs with no network at all, and the installed system names the normal update caches"):
+          rc, out = run(OFF)
+          print(out)
+          assert rc == 0 and "RIME-INSTALL-OK" in out and "ownload" not in out, out
+          installer.succeed(
+              "mount -o subvol=@nix /dev/vdb2 /mnt",
+              "for p in $(cat /tmp/up.paths); do test -e /mnt/store/$(basename $p); done",
+              f"test -e /mnt/store/{SYSTEM.removeprefix('/nix/store/')}",
+              "umount /mnt",
+              "! findmnt /run/rime-installer/nixos/cache && ! findmnt /run/rime-installer/nixos/medium && ! losetup -l | grep nix-cache",
+              # Nothing of the installer's cache is written down on the installed system.
+              "mount -o subvol=@nixos /dev/vdb2 /mnt && ! grep -rIl 'rime-installer/nixos/cache' /mnt/etc /mnt/var; umount /mnt",
+          )
+          # The record `rime update` starts from is this release's (the TEST registry does not serve it, so no gate here;
+          # the OVMF lab runs the gate and an update on a real release).
+          assert installer.succeed(
+              "mount -o ro,subvol=@nixos /dev/vdb2 /mnt; cat /mnt/var/lib/rime/nix/applied.json; umount /mnt"
+          ).count(installer.succeed("sha256sum < /tmp/rel-up/manifest/manifest.json | cut -d' ' -f1").strip()) == 1
+          installer.succeed("ip route add default via 192.168.1.254 dev eth1")
+
       with subtest("LUKS with a German keymap: installed, and the unlock prompt's keymap is on the boot entry"):
           # D9 refused this until the initrd carried every console keymap (nix/modules/keymap.nix): the boot hook
           # now puts host.toml's console keymap on every entry (rd.vconsole.keymap=de).
@@ -787,6 +1119,282 @@ in
           print(nv)
           assert "Rime OS Setup" not in nv, nv
           installer.succeed("efibootmgr -v | grep -F 'Rime OS' | grep -i 'shimx64.efi' | grep -iF 'HD(4,GPT'")
+
+      # ── an offline install the Windows app staged: the cache is raw at the end of the root partition ───────────
+      size = int(installer.succeed("blockdev --getsize64 /dev/vdd5"))
+      clen = int(installer.succeed("stat -c %s /tmp/live/nix-cache.img"))
+      MiB = 1048576
+      off = (size // MiB - 1 - (clen + MiB - 1) // MiB) * MiB
+      root_id = installer.succeed("blkid -s PARTUUID -o value /dev/vdd5").strip()
+      STAGED = "RIME_NIXOS_STAMPS=/tmp/s-off RIME_LIVE_MEDIUM=/tmp/staged"
+
+      def staged(offset=off, length=clen, guid=root_id):
+          installer.succeed(
+              "mkdir -p /tmp/staged/rimeinst",
+              f"printf 'version=1\nroot_partuuid={guid}\ncache_offset={offset}\ncache_bytes={length}\n' > /tmp/staged/rimeinst/handoff.cfg")
+
+      def put_cache():
+          installer.succeed(
+              "wipefs -a /dev/vdd5",
+              f"dd if=/tmp/live/nix-cache.img of=/dev/vdd5 bs=1M seek={off // MiB} conv=notrunc,fsync status=none")
+
+      def windows_same():
+          assert installer.succeed("sha256sum /dev/vdd1 /dev/vdd2 /dev/vdd3 | cut -d' ' -f1") == win
+
+      with subtest("staged by Windows: a hand-off that points elsewhere, and a damaged copy, are refused by name"):
+          put_cache()
+          answers("/dev/vdd", mode="partition", target="/dev/vdd5", esp="/dev/vdd4")
+          for kw, want in ((dict(offset=off + 4096), "places it outside"), (dict(offset=size - MiB), "places it outside"),
+                           (dict(offset=9007199254740992), "places it outside"), (dict(length=clen - 4096), "bytes instead of"),
+                           (dict(offset=off - MiB), "it is damaged"), (dict(offset=0), "nix-cache.img is missing"),
+                           (dict(offset=1024 * MiB), "leaves only 1 GB"),
+                           (dict(guid="00000000-0000-4000-8000-000000000000"), "is gone")):
+              staged(**kw)
+              rc, out = run(STAGED)
+              print(out)
+              assert rc != 0 and want in out and "Nothing has been erased" in out, (kw, out)
+          staged()
+          installer.succeed(f"printf x | dd of=/dev/vdd5 bs=1 seek={off + clen // 2} conv=notrunc status=none")
+          rc, out = run(STAGED)
+          assert rc != 0 and "it is damaged" in out and "Nothing has been erased" in out, out
+          installer.succeed("t=$(blkid -p -s TYPE -o value /dev/vdd5 || true); test -z \"$t\"")
+
+      with subtest("staged by Windows: the whole disk is refused while it holds the installer's own copy"):
+          put_cache()
+          answers("/dev/vdd")
+          rc, out = run(STAGED)
+          print(out)
+          assert rc != 0 and "/dev/vdd holds the copy of Rime OS this installer installs from. Nothing has been erased" in out, out
+
+      with subtest("staged by Windows: the installer fails after the erase: the computer still starts Windows, and it says so"):
+          order = installer.succeed("efibootmgr | grep BootOrder")
+          answers("/dev/vdd", mode="partition", target="/dev/vdd5", esp="/dev/vdd4")
+          installer.succeed("rm -rf /tmp/failbin; mkdir /tmp/failbin; printf '#!/bin/sh\\nexit 1\\n' > /tmp/failbin/chattr; chmod +x /tmp/failbin/chattr")
+          rc, out = run(f"PATH=/tmp/failbin:$PATH {STAGED}")
+          print(out)
+          assert rc != 0 and "NOT completely installed" in out and "still starts Windows" in out and "Nothing was written" not in out, out
+          assert installer.succeed("efibootmgr | grep BootOrder") == order
+          assert installer.succeed("sha256sum /dev/vdd1 /dev/vdd2 /dev/vdd3 | cut -d' ' -f1") == win
+
+      with subtest("staged by Windows: installs from the partition it installs into, then takes the space back"):
+          answers("/dev/vdd", mode="partition", target="/dev/vdd5", esp="/dev/vdd4")
+          rc, out = run(STAGED)
+          print(out)
+          assert rc == 0 and "RIME-INSTALL-OK" in out, out
+          ilog = installer.succeed("cat /var/log/rime-install.log")
+          assert "the root filesystem now fills /dev/vdd5" in ilog, ilog[-3000:]
+          dev = int(installer.succeed("mount -o subvolid=5,ro /dev/vdd5 /mnt; btrfs filesystem usage -b /mnt | sed -n 's/^ *Device size:[^0-9]*//p'; umount /mnt"))
+          assert size - dev < 65536, (size, dev)
+          # Nothing is left for the installed system to do.
+          installer.succeed("mount -o ro,subvol=@nixos /dev/vdd5 /mnt; test ! -e /mnt/var/lib/rime/install/grow-root; rc=$?; umount /mnt; exit $rc")
+          assert installer.succeed("sha256sum /dev/vdd1 /dev/vdd2 /dev/vdd3 | cut -d' ' -f1") == win
+          installer.succeed(
+              "btrfs check --readonly /dev/vdd5",
+              # One signature on the partition, btrfs', and none where the copy began.
+              "test \"$(wipefs -n -p /dev/vdd5 | grep -vc '^#')\" -ge 1 && ! wipefs -n /dev/vdd5 | grep -i squashfs",
+              f"test \"$(dd if=/dev/vdd5 bs=1M skip={off // MiB} count=1 status=none | head -c 4)\" != hsqs",
+              f"! blkid -p -O {off} /dev/vdd5 | grep squashfs",
+          )
+
+      with subtest("staged by Windows, as on a real computer: started from Rime's own EFI partition, the copy at the end of the target"):
+          put_cache()
+          installer.succeed(
+              "test ! -e /run/initramfs/live/nix-cache.img && ! mountpoint -q /run/initramfs/live",
+              "efibootmgr -q --create --disk /dev/vdd --part 4 --label 'Rime OS Setup' --loader '\\EFI\\rimeinst\\shimx64.efi'",
+              "bn=$(efibootmgr | sed -n 's/^Boot\\([0-9A-F]\\{4\\}\\)\\*\\{0,1\\} Rime OS Setup.*/\\1/p'); test ''${#bn} = 4 && mount /dev/vdd4 /stage && mkdir -p /stage/rimeinst "
+              f"&& printf \"bootnum=$bn\\nversion=1\\nroot_partuuid={root_id}\\ncache_offset={off}\\ncache_bytes={clen}\\n\" > /stage/rimeinst/handoff.cfg && umount /stage",
+              "mount -o ro /dev/vdd4 /run/initramfs/live",
+          )
+          answers("/dev/vdd", mode="partition", target="/dev/vdd5", esp="/dev/vdd4")
+          rc, out = run("RIME_NIXOS_STAMPS=/tmp/s-off")
+          print(out)
+          assert rc == 0 and "RIME-INSTALL-OK" in out and "beside Windows" in out, out
+          ilog = installer.succeed("cat /var/log/rime-install.log")
+          assert f"nixos: cache: {clen} bytes at {off} of /dev/vdd5 (staged by the Windows app)" in ilog, ilog[-3000:]
+          assert "the root filesystem now fills /dev/vdd5" in ilog, ilog[-3000:]
+          windows_same()
+          installer.succeed(
+              "findmnt -no OPTIONS /run/initramfs/live | grep -E '(^|,)ro(,|$)'",
+              "umount /run/initramfs/live",
+              "test \"$(blkid -p -s LABEL -o value /dev/vdd4)\" = RIME-ESP",
+              "mount -o ro /dev/vdd4 /esp && cmp /esp/EFI/fedora/shimx64.efi /tmp/efi/shimx64.efi && ls /esp/loader/entries/*.conf; rc=$?; umount /esp; exit $rc",
+              "mount -o ro,subvol=@nixos /dev/vdd5 /mnt; test -e /mnt/etc/NIXOS; rc=$?; umount /mnt; exit $rc",
+          )
+          nv = installer.succeed("efibootmgr -v")
+          assert "Rime OS Setup" not in nv and any("shimx64.efi" in l.lower() and "HD(4,GPT" in l for l in nv.splitlines()), nv
+
+      # The power goes at a chosen command of a staged install: the machine is killed there, nothing is flushed. Each
+      # case first proves, on the running machine, that the install is at the point its name says, so that a cut that
+      # came too early or too late fails the case and does not pass for a test of something else.
+      # `at`: the command and a word of its arguments; `do`: before it runs, in the middle of it, or after it ended.
+      def hold(at, word, do):
+          put_cache()
+          answers("/dev/vdd", mode="partition", target="/dev/vdd5", esp="/dev/vdd4")
+          # By its name in the profile: dd is one of coreutils' many names for one program.
+          real = f"/run/current-system/sw/bin/{at}"
+          body = {
+              "before": "touch /tmp/cut.hit; sleep 9999",
+              "during": f'touch /tmp/cut.hit; until test -e /tmp/cut.go; do sleep 0.1; done; {real} "$@"; rc=$?; touch /tmp/cut.end; exit $rc',
+              "after": f'{real} "$@" && touch /tmp/cut.hit; sleep 9999',
+          }[do]
+          installer.succeed(
+              "rm -rf /tmp/cutbin /tmp/cut.* && mkdir -p /tmp/cutbin",
+              f"printf '%s\n' '#!/bin/sh' 'case \"$*\" in *\"{word}\"*) {body};; esac' "
+              f"'exec {real} \"$@\"' > /tmp/cutbin/{at} && chmod +x /tmp/cutbin/{at} && sync",
+          )
+          installer.execute(f"PATH=/tmp/cutbin:$PATH; {{ {ENV} {STAGED} rime-install --headless /tmp/answers || true; touch /tmp/cut.over; }} >/tmp/cut.log 2>&1 &")
+          installer.wait_until_succeeds("test -e /tmp/cut.hit || test -e /tmp/cut.over", timeout=900)
+          rc, out = installer.execute("test -e /tmp/cut.hit || { cat /tmp/cut.log; exit 1; }")
+          assert rc == 0, f"the install ended and never came to `{at} {word}`: {out}"
+          if at == "nix":
+              middle_of_copy()
+          elif do == "during":
+              middle_of_resize()
+          else:
+              # What the disk itself says: is the copy's squashfs still there, and how large is the filesystem?
+              copy = installer.succeed(f"dd if=/dev/vdd5 bs=4096 skip={off // 4096} count=1 iflag=direct status=none | head -c 4 | od -An -c | tr -d ' \n'") == "hsqs"
+              grown = at != "dd" and int(installer.succeed("btrfs filesystem usage -b /run/rime-installer/nixos/grow | sed -n 's/^ *Device size:[^0-9]*//p'")) > off
+              want = {"dd before": (True, False), "btrfs before": (False, False), "btrfs after": (False, True)}[f"{at} {do}"]
+              assert (copy, grown) == want, f"not {do} `{at} {word}`: the copy is there {copy}, the filesystem has grown {grown}, expected {want}"
+
+      def cut(at, word, do):
+          hold(at, word, do)
+          installer.crash()
+          installer.start()
+          installer.wait_for_unit("multi-user.target")
+
+      # Held in the middle, however fast this machine is: the copy is stopped once a quarter of the release's paths is
+      # there, and the power goes when some of that has reached the disk.
+      def middle_of_copy():
+          installer.succeed("touch /tmp/cut.go")
+          rc, out = installer.execute(f"""{PY} - 2>&1 <<'WATCH'
+      import glob, os, subprocess, sys, time
+      paths = {{l for f in glob.glob("/run/rime-installer/nixos/release/*.paths") for l in open(f).read().split()}}
+      def have():
+          try:
+              return sum(p[0] != "." and not p.endswith(".lock") for p in os.listdir("/run/rime-target/nix/store"))
+          except FileNotFoundError:
+              return 0
+      def written():
+          return next(int(l.split()[9]) // 2048 for l in open("/proc/diskstats") if l.split()[2] == "vdd5")
+      def until(ok, seconds, what):
+          end = time.monotonic() + seconds
+          while not ok():
+              if os.path.exists("/tmp/cut.over"): sys.exit("the install ended first: " + open("/tmp/cut.log").read()[-2000:])
+              if time.monotonic() > end: sys.exit(f"not in {{seconds}} s: {{what}} ({{have()}} of {{len(paths)}} paths, {{written()}} MiB)")
+              time.sleep(0.02)
+      base, quarter = written(), max(2, len(paths) // 4)
+      until(lambda: have() >= quarter, 900, "a quarter of the paths copied")
+      subprocess.run(["pkill", "-STOP", "-x", "nix"], check=True)
+      time.sleep(0.5)
+      n = have()
+      if n >= len(paths): sys.exit(f"the copy was already finished: {{n}} of {{len(paths)}} paths")
+      until(lambda: written() - base >= 8, 180, "8 MiB of the copy on the disk")
+      if have() != n: sys.exit("the copy went on after it was stopped")
+      print(f"cut in the middle of the copy: {{n}} of {{len(paths)}} paths, {{written() - base}} MiB on the disk")
+      WATCH
+      """, timeout=1200)
+          print(out)
+          assert rc == 0, f"not in the middle of the copy: {out}"
+
+      # The resize is over in a blink, so the disk is slowed to one write a second first. Its writes have begun and the
+      # command has not come back: that is the middle.
+      def middle_of_resize():
+          disk = re.search(r"(\w+) \(#block\d+\): \S*empty2\.qcow2", installer.send_monitor_command("info block"))
+          assert disk, "no disk of the machine has the file empty2.qcow2"
+          writes = "awk '$3 == \"vdd5\" { print $8 }' /proc/diskstats"
+          installer.succeed("btrfs filesystem sync /run/rime-installer/nixos/grow", "udevadm settle")
+          said = installer.send_monitor_command(f"block_set_io_throttle {disk[1]} 0 0 0 0 0 1")
+          assert "rror" not in said, said
+          rc, out = installer.execute(
+              f"base=$({writes}); touch /tmp/cut.go; for i in $(seq 1200); do "
+              "test ! -e /tmp/cut.end || { echo 'the resize was over before the cut'; exit 1; }; "
+              f"now=$({writes}); if test $now -gt $base && pgrep -x btrfs >/dev/null; then echo \"cut in the middle of the resize, after $((now - base)) writes\"; test ! -e /tmp/cut.end; exit; fi; "
+              "sleep 0.1; done; echo 'the resize wrote nothing in 2 minutes'; exit 1", timeout=300)
+          print(out)
+          assert rc == 0, f"not in the middle of the resize: {out}"
+
+      # A window that comes back during an install asks for its checks of the copy and of a passphrase. The first waits
+      # for the install and is stopped here; neither may touch what the install has mounted, and it has to finish.
+      with subtest("staged by Windows: the window's checks run in the middle of the copy, and the install still finishes"):
+          hold("nix", " copy ", "during")
+          held = "findmnt -rno TARGET,SOURCE,OPTIONS | grep -E '^/run/(rime-target|rime-installer/nixos)' | sort"
+          mounts = installer.succeed(held)
+          print(mounts)
+          assert "/run/rime-target/nix" in mounts and "/run/rime-installer/nixos/cache" in mounts, mounts
+          ilog = installer.succeed("cat /var/log/rime-install.log")
+          installer.execute(f"rm -f /tmp/check.out; {{ rc=0; {ENV} {STAGED} rime-install --check-copy /dev/vdd5 || rc=$?; echo \"rc $rc\"; }} >/tmp/check.out 2>&1 &")
+          installer.wait_until_succeeds("pgrep -xf 'flock -w 900 8'", timeout=120)
+          installer.succeed("pkill -xf 'flock -w 900 8'")
+          installer.wait_until_succeeds("grep -x 'rc [0-9]*' /tmp/check.out", timeout=120)
+          out = installer.succeed("cat /tmp/check.out")
+          print(out)
+          assert "rc 1" in out and "still being checked by another program" in out and "RIME-COPY-OK" not in out, out
+          rc, out = installer.execute(f"echo secret | {ENV} rime-install --check-passphrase us 2>&1")
+          assert rc == 0 and "typeable: yes" in out, (rc, out)
+          assert installer.succeed(held) == mounts, (mounts, installer.succeed(held))
+          assert installer.succeed("cat /var/log/rime-install.log").startswith(ilog), "the install's log was changed"
+          installer.succeed("test ! -e /tmp/cut.over && pkill -CONT -x nix")
+          installer.wait_until_succeeds("test -e /tmp/cut.over", timeout=1200)
+          out = installer.succeed("cat /tmp/cut.log")
+          print(out)
+          assert "RIME-INSTALL-OK" in out and "RIME-INSTALL-FAILED" not in out, out
+          assert "the root filesystem now fills /dev/vdd5" in installer.succeed("cat /var/log/rime-install.log")
+          windows_same()
+          part = set(installer.succeed("mount -o ro,subvol=@nix /dev/vdd5 /mnt; ls /mnt/store; umount /mnt").split())
+          whole = {p.removeprefix("/nix/store/") for p in installer.succeed(f"nix-store -qR {SYSTEM}").split()}
+          assert whole <= part, whole - part
+
+      with subtest("staged by Windows: the power goes during the copy, and starting setup again installs"):
+          cut("nix", " copy ", "during")
+          windows_same()
+          # What is on the disk is a part of the system, and no more.
+          part = int(installer.succeed("mount -o ro,subvol=@nix /dev/vdd5 /mnt; find /mnt -mindepth 2 -maxdepth 2 -path '/mnt/store/*' | wc -l; umount /mnt"))
+          whole = int(installer.succeed(f"nix-store -qR {SYSTEM} | wc -l"))
+          print(f"after the cut: {part} of {whole} paths on the disk")
+          assert part < whole, (part, whole)
+          # The installer's own copy was never written to, so the second run needs nothing from Windows.
+          answers("/dev/vdd", mode="partition", target="/dev/vdd5", esp="/dev/vdd4")
+          rc, out = run(STAGED)
+          print(out)
+          assert rc == 0 and "RIME-INSTALL-OK" in out, out
+
+      for at, word, do in (("dd", "seek_bytes", "before"), ("btrfs", "filesystem resize", "before"),
+                           ("btrfs", "filesystem resize", "during"), ("btrfs", "filesystem resize", "after")):
+          with subtest(f"staged by Windows: the power goes {do} `{at} {word}`, and the installed system is whole"):
+              cut(at, word, do)
+              windows_same()
+              installer.succeed(
+                  "btrfs check --readonly /dev/vdd5",
+                  f"mount -o subvol=@nix /dev/vdd5 /mnt && test -e /mnt/store/{SYSTEM.removeprefix('/nix/store/')}; rc=$?; umount /mnt; exit $rc",
+                  "mount -o ro /dev/vdd4 /esp && ls /esp/loader/entries/*.conf; rc=$?; umount /esp; exit $rc",
+                  # The installed system's rime-root-grow runs on its first start unless the resize was over
+                  # (checks.root-grow is that unit on a running machine).
+                  "mount -o ro,subvol=@nixos /dev/vdd5 /mnt; test -e /mnt/var/lib/rime/install/grow-root; rc=$?; umount /mnt; exit $rc",
+                  "mount /dev/vdd5 /mnt && btrfs filesystem resize max /mnt && umount /mnt",
+                  "btrfs check --readonly /dev/vdd5",
+              )
+              left = size - int(installer.succeed("mount -o ro /dev/vdd5 /mnt; btrfs filesystem usage -b /mnt | sed -n 's/^ *Device size:[^0-9]*//p'; umount /mnt"))
+              assert left < 65536, left
+
+      # The engine is killed, not asked to stop, so it cleans nothing up, and the copy it started goes on without it.
+      # "Try again" begins with the check, which has to wait for that copy, clear the target and find its own copy whole.
+      with subtest("staged by Windows: the installer is killed in the middle of the copy, and trying again works"):
+          hold("nix", " copy ", "during")
+          installer.succeed("pkill -KILL -f '[r]ime-install --headless'")
+          installer.succeed("findmnt /run/rime-target/nix && mountpoint /run/rime-installer/nixos/cache")
+          installer.execute(f"rm -f /tmp/check.out; {{ rc=0; {ENV} {STAGED} rime-install --check-copy /dev/vdd5 || rc=$?; echo \"rc $rc\"; }} >/tmp/check.out 2>&1 &")
+          installer.wait_until_succeeds("pgrep -xf 'flock -w 900 8'", timeout=120)
+          installer.succeed("pkill -CONT -x nix")
+          installer.wait_until_succeeds("grep -x 'rc [0-9]*' /tmp/check.out", timeout=1200)
+          out = installer.succeed("cat /tmp/check.out")
+          print(out)
+          assert "rc 0" in out and "RIME-COPY-OK" in out, out
+          installer.fail("findmnt -rno TARGET | grep -E '^/run/(rime-target|rime-installer/nixos)'")
+          rc, out = run(STAGED)
+          print(out)
+          assert rc == 0 and "RIME-INSTALL-OK" in out, out
+          windows_same()
     '';
   };
 }

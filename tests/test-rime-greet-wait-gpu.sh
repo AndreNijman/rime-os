@@ -21,11 +21,11 @@ card() {
 }
 # tag <tree> <name>: udev finishes with the card.
 tag() { : > "$1.tags/seat/c$(cat "$1/$2/dev")"; }
-# run <tree> <wait>: prints "<rc> <elapsed tenths> <output>"
+# run <tree> <wait> [swap wait]: prints "<rc> <elapsed tenths> <output>"
 run() {
     local t0 t1 out rc
     t0=$(date +%s%N)
-    out="$(RIME_DRM_SYSFS="$1" RIME_UDEV_TAGS="$1.tags" RIME_GPU_WAIT="$2" bash "$S" 2>&1)"; rc=$?
+    out="$(RIME_DRM_SYSFS="$1" RIME_UDEV_TAGS="$1.tags" RIME_UDEV_DATA="$1.data" RIME_GPU_WAIT="$2" RIME_GPU_SWAP_WAIT="${3:-60}" bash "$S" 2>&1)"; rc=$?
     t1=$(date +%s%N)
     echo "$rc $(( (t1 - t0) / 100000000 )) $out"
 }
@@ -69,6 +69,27 @@ read -r rc el out <<<"$(run "$D" 1)"
 ( sleep 0.6; tag "$D" card1 ) &
 read -r rc el out <<<"$(run "$D" 5)"; wait
 [ "$rc" = 0 ] && [ "$el" -ge 5 ] && [ "$el" -le 20 ] && ok "udev tags it after 0.6 s: returned after ${el}00 ms" || bad "tag arrives late: rc=$rc ${el}00 ms"
+
+# e3. the real driver takes over the firmware card's NUMBER: the tag that is there is the removed card's until udev
+#     has done the swap, and sway started before that gets the old card's removal and dies. Longer than the bound.
+swap() {   # swap <tree>: firmware card0 known to udev since 100; replaced after 0.4 s by a real card0, same number
+    D="$1"; card "$D" card0 simple-framebuffer; mkdir -p "$D.data"; N=$(cat "$D/card0/dev")
+    printf 'I:100\nQ:seat\n' > "$D.data/c$N"
+}
+real() { ln -sfn "$T/drivers/bochs-drm" "$1/card0/device/driver"; }
+mkdir -p "$T/drivers/bochs-drm"
+swap "$T/e3"
+( sleep 0.4; real "$D"; sleep 1.6; printf 'I:900\nQ:seat\n' > "$D.data/c$N" ) &
+read -r rc el out <<<"$(run "$D" 1)"; wait
+[ "$rc" = 0 ] && [ "$el" -ge 19 ] && [ "$el" -le 40 ] && ok "same number, udev still at the old card: waited for the swap (${el}00 ms), past the 1 s bound" || bad "swap not waited for: rc=$rc ${el}00 ms '$out'"
+swap "$T/e4"
+( sleep 0.4; real "$D" ) &
+read -r rc el out <<<"$(run "$D" 1 2)"; wait
+[ "$rc" = 0 ] && [ "$el" -ge 19 ] && [ "$el" -le 40 ] && ok "a swap udev never finishes: gives up at its own bound" || bad "endless swap: rc=$rc ${el}00 ms"
+# The same number, but the real card was there from the start: nothing to compare with, no wait.
+D="$T/e5"; card "$D" card0 amdgpu; mkdir -p "$D.data"; echo I:100 > "$D.data/c$(cat "$D/card0/dev")"
+read -r rc el out <<<"$(run "$D" 5)"
+[ "$rc" = 0 ] && [ "$el" -le 3 ] && ok "a real card from the start: no wait" || bad "real card held back: ${el}00 ms"
 
 # f. a bad bound falls back to 5 s rather than looping for ever or not at all.
 D="$T/a"
