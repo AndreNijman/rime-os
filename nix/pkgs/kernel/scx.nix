@@ -1,8 +1,10 @@
-# Rime's shipped sched-ext schedulers: nixpkgs' scx.rustscheds (scx 1.1.4, the same tag the bootc scx-builder
-# stage pinned) cut down to the set bootc ships (Containerfile.core scx-builder `--exclude` list).
+# Rime's shipped sched-ext schedulers: nixpkgs' scx.rustscheds (scx 1.1.5) cut down to the stable
+# schedulers (upstream's scheds/rust) plus the two experimental ones Rime has always shipped, scx_flow and scx_tickless.
 #
-# Excluded, as on bootc:
-#   scx_mavd, scx_nitosis, scx_mlfq  fail to attach on 7.2.9 (the bootc comment above the scx-builder stage)
+# Excluded:
+#   scx_mavd, scx_nitosis, scx_mlfq  failed to attach on 7.2.9; scx_mavd now requires 7.4
+#   scx_panda, scx_rburst, scx_reevdf, scx_rlocal, scx_rvtime   new in 1.1.5, experimental
+#   scx_rustland                     experimental since 1.1.5, and nixpkgs no longer builds it
 #   scx_rlfifo, scx_mitosis          excluded by the COPR spec bootc's build follows
 #   scx_characterize, scx_arena_libarena_selftests   tools, not schedulers
 #
@@ -30,7 +32,6 @@ let
     "scx_layered"
     "scx_p2dq"
     "scx_pandemonium"
-    "scx_rustland"
     "scx_rusty"
     "scx_tickless"
   ];
@@ -39,15 +40,14 @@ let
 in
 assert lib.assertMsg (missing == [ ])
   "rime-scx: nixpkgs scx ${base.version} no longer builds ${lib.concatStringsSep ", " missing}";
-# The same bytes bootc built from: this is the NAR hash of the unpacked v1.1.4 tarball whose file sha256 is
-# Containerfile.core's SCX_SHA256 (efce300f…), checked with `nix store prefetch-file [--unpack]`; nixpkgs applies no
-# patches to it.
-assert lib.assertMsg (base.src.outputHash == "sha256-V+YokID74tDLR1urSeinsX3HePLBP9HFeo/NYMolH1A=")
-  "rime-scx: nixpkgs' scx source is no longer the v1.1.4 tarball bootc pinned (SCX_SHA256 efce300f…)";
-assert lib.assertMsg (base.src.patches or [ ] == [ ] && base.patches or [ ] == [ ])
-  "rime-scx: nixpkgs now patches scx; review the patches against Rime's proven set";
-assert lib.assertMsg (base.version == "1.1.4")
-  "rime-scx: nixpkgs scx is ${base.version}; Rime's set was proven on 1.1.4. Re-run checks.kernel-scx and update this assert.";
+# The NAR hash of the unpacked v1.1.5 tarball, so a source change shows here. nixpkgs' one patch only
+# refreshes the BPF crates' lockfiles (reviewed 2026-12-29); any other set of patches fails here.
+assert lib.assertMsg (base.src.outputHash == "sha256-7UkjIKpuyqcCiS7lU0QedsmUdfmffrdISrH+a9YYNVk=")
+  "rime-scx: nixpkgs' scx source is no longer the v1.1.5 tarball Rime's set was proven on";
+assert lib.assertMsg (base.src.patches or [ ] == [ ] && map (p: p.name) (base.patches or [ ]) == [ "refresh_rust_bpf_lockfiles.patch" ])
+  "rime-scx: nixpkgs changed its scx patches; review the patches against Rime's proven set";
+assert lib.assertMsg (base.version == "1.1.5")
+  "rime-scx: nixpkgs scx is ${base.version}; Rime's set was proven on 1.1.5. Re-run checks.kernel-vm and update this assert.";
 runCommand "rime-scx-${base.version}"
   {
     passthru = {

@@ -36,13 +36,14 @@
   terminal-migrate = import ./terminal-migrate.nix { inherit pkgs self; };
   terminal-look = import ./terminal-look.nix { inherit pkgs self; };
   delta = import ./delta.nix { inherit pkgs self; };
+  wifi-firmware = import ./wifi-firmware.nix { inherit pkgs self; };
   unit-docs = import ./unit-docs.nix { inherit pkgs self; };
   rimed-session = import ./rimed-session.nix { inherit pkgs self; };
   earbuds = import ./earbuds.nix { inherit pkgs; system = self.nixosConfigurations.rime-vm.config; };
   # rimed's cargo test (nix/pkgs/rimed.nix cargoTest; the packages rimed is only compiled). nix-release builds it too.
   rimed-cargo-test = pkgs.rime.rimed.cargoTest;
 }
-# kernel-config-fresh, kernel-gate, kernel-vm, kernel-boot-budget
+# kernel-config-fresh, kernel-nvidia-pairing, kernel-gate, kernel-vm, kernel-boot-budget
 // import ./kernel.nix { inherit pkgs self; }
 # ci, ci-userns
 // import ./ci.nix { inherit pkgs self; }
@@ -116,7 +117,7 @@
 # desktops-typing-{gnome,gnome-gaming,gnome-screen-reader,kde,cosmic} (VM: every key reaches apps and the terminal,
 # fcitx5's panel in GNOME, the default wallpaper, no screen reader at the first login; + .mutants)
 // import ./desktops-typing.nix { inherit pkgs self; }
-# desktops-screen-reader-{gnome,cosmic} (VM: no screen reader unless asked; GNOME's orca.service enable stays in
+# desktops-screen-reader-{gnome,kde,cosmic} (VM: no screen reader unless asked; GNOME's orca.service enable stays in
 # GNOME; the leaked links are repaired; + .mutants)
 // import ./desktops-screen-reader.nix { inherit pkgs self; }
 # desktops-background-{gnome,kde,cosmic} (VM: what a first login starts in the background, measured; + kde .mutants)
@@ -145,7 +146,7 @@
 // import ./greet-power-key.nix { inherit pkgs self; }
 # avahi-resolvconf (+ .mutants: no-ready-gate, unprivileged-cleanup; nix/modules/avahi-resolvconf.nix)
 // { avahi-resolvconf = import ./avahi-resolvconf.nix { inherit pkgs self; }; }
-# gnome-first-login (VM: GNOME logs in although the user manager joins the bus late; + .mutants.bare-exec, .mutants.always-wait)
+# gnome-first-login (VM: GNOME logs in although the user manager joins the bus late; + .mutants.always-wait)
 // { gnome-first-login = import ./gnome-first-login.nix { inherit pkgs self; }; }
 # gnome-keyring-client-race (+ .mutants.unpatched; nix/modules/gnome-keyring-client-race.nix)
 // { gnome-keyring-client-race = import ./gnome-keyring-client-race.nix { inherit pkgs self; }; }

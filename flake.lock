@@ -2,28 +2,28 @@
   "nodes": {
     "nixpkgs": {
       "locked": {
-        "lastModified": 1793341285,
-        "narHash": "sha256-Y1CiZ4SoBUjLQyQM/pY+rS2dXD3CHLPstF0lmOc73D4=",
+        "lastModified": 1798465808,
+        "narHash": "sha256-5MIUMnEVzI7fB5zVYtp7fVQCyDzDlwexov826oEZs/E=",
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "1c89083e451e891152365b799595cf7790a43325",
+        "rev": "c4761e97a7a1219b83355ea42658cecc5f6d9b40",
         "type": "github"
       },
       "original": {
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "1c89083e451e891152365b799595cf7790a43325",
+        "rev": "c4761e97a7a1219b83355ea42658cecc5f6d9b40",
         "type": "github"
       }
     },
     "rime-shell": {
       "flake": false,
       "locked": {
-        "lastModified": 1798462726,
-        "narHash": "sha256-/8KqH/GkL+XFhYY3nHJn0pXMejq2NzgH1lG1F96d7I0=",
+        "lastModified": 1798561716,
+        "narHash": "sha256-PoZzv8egKY/n+XdvaorI8vh6lWei4ynn3Y+U/p1+ccI=",
         "owner": "AndreNijman",
         "repo": "rime-shell",
-        "rev": "52e845254ba3bd7cffe0d4368a29d9bd52752aa1",
+        "rev": "58f67047dcce95c9db0a6ae1c19c24f970c61bf4",
         "type": "github"
       },
       "original": {

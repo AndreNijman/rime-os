@@ -1,12 +1,12 @@
-# kernel/kernel.pin, read as data. The pin file stays the ONE place that says what Rime's kernel is, on bootc
-# and on NixOS alike: every URL and sha256 below comes from it, nothing is restated here. Bumping the kernel
-# is still "edit kernel.pin" (then regenerate ./config, see ./README.md).
+# ./kernel.pin, read as data. The pin file is the ONE place that says what Rime's NixOS kernel is: every URL and
+# sha256 below comes from it, nothing is restated here. Bumping the kernel is "edit kernel.pin" (then regenerate
+# ./config, see ./README.md). The bootc image has its own (kernel/kernel.pin); ./kernel.pin says why.
 #
 # Format (kernel.pin's own header): KEY=VALUE, `#` comments, no shell expansion.
 { lib }:
 
 let
-  text = builtins.readFile ../../../kernel/kernel.pin;
+  text = builtins.readFile ./kernel.pin;
   lines = lib.filter (l: l != "" && !(lib.hasPrefix "#" l)) (map lib.trim (lib.splitString "\n" text));
   parse =
     l:
@@ -18,8 +18,8 @@ let
   need = k: pin.${k} or (throw "kernel.pin: ${k} is missing");
 in
 {
-  version = need "KERNEL_VERSION"; # 7.2.11
-  tag = need "KERNEL_TAG"; # cachyos-7.2.11-1
+  version = need "KERNEL_VERSION";
+  tag = need "KERNEL_TAG";
   src = {
     url = need "KERNEL_SRC_URL";
     sha256 = need "KERNEL_SRC_SHA256";

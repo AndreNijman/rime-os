@@ -10,9 +10,9 @@
 not change that derivation, so its compiled crates are reused until a manifest or the lock moves.
 
 `prune` is what makes reusing them safe. cargo decides a path crate is fresh by comparing mtimes, so a dummy member
-artifact left in the target directory could be taken for the real crate. With every member's fingerprint, deps and
-build entries gone, cargo has no record of any member and compiles all of them; the third-party crates are
-registry (vendored) sources, which cargo fingerprints by version, features and flags, never by the source's mtime.
+artifact left in the target directory could be taken for the real crate. With every member's units gone, cargo has no
+record of any member and compiles all of them; the third-party crates are registry (vendored) sources, which cargo
+fingerprints by version, features and flags, never by the source's mtime.
 """
 import json
 import os
@@ -67,58 +67,74 @@ def members(metadata):
 
 
 def profile_dirs(target):
-    for dirpath, dirnames, _ in os.walk(target):
-        if ".fingerprint" in dirnames:
+    for dirpath, dirnames, filenames in os.walk(target):
+        if "build" in dirnames and ".cargo-lock" in filenames:
             yield dirpath
         # never descend into a profile's own subdirectories
-        dirnames[:] = [d for d in dirnames if d not in (".fingerprint", "deps", "build", "examples", "incremental")]
+        dirnames[:] = [d for d in dirnames if d not in ("build", "examples", "incremental")]
+
+
+def units(prof, members):
+    """(package, directory) of every unit: cargo 1.100 keeps one as build/<package>/<hash>/{fingerprint,out,run}.
+    A member's program also gets a directory with no fingerprint."""
+    build = os.path.join(prof, "build")
+    for package in sorted(os.listdir(build)):
+        for unit in sorted(os.listdir(os.path.join(build, package))):
+            path = os.path.join(build, package, unit)
+            if package not in members and not os.path.isdir(os.path.join(path, "fingerprint")):
+                sys.exit(f"rimed-deps: {path} has no fingerprint: cargo's target layout changed again")
+            yield package, path
 
 
 def prune(target, metadata):
     names, crates = members(metadata)
-    by_name = re.compile(r"^(?:%s)-[0-9a-f]{16}$" % "|".join(map(re.escape, sorted(names))))
     by_crate = re.compile(r"^(?:lib)?(?:%s)-[0-9a-f]{16}(?:\..*)?$" % "|".join(map(re.escape, sorted(crates))))
-    removed = 0
+    removed = kept = 0
     profiles = list(profile_dirs(target))
     if not profiles:
         sys.exit(f"rimed-deps: no cargo profile directory under {target}")
+    pruned = set()
     for prof in profiles:
-        for sub, pattern in ((".fingerprint", by_name), ("build", by_name), ("deps", by_crate), ("examples", by_crate)):
-            d = os.path.join(prof, sub)
-            if not os.path.isdir(d):
+        for package, _ in list(units(prof, names)):
+            if package not in names:
+                kept += 1
                 continue
-            for entry in os.listdir(d):
-                if pattern.match(entry):
-                    p = os.path.join(d, entry)
-                    shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.remove(p)
-                    removed += 1
+            removed += 1
+            pruned.add(package)
+        for package in names:
+            shutil.rmtree(os.path.join(prof, "build", package), ignore_errors=True)
+        examples = os.path.join(prof, "examples")
+        for entry in os.listdir(examples) if os.path.isdir(examples) else []:
+            if by_crate.match(entry):
+                os.remove(os.path.join(examples, entry))
+                removed += 1
         # The profile directory's own files are the members' uplifted binaries and their .d files.
         for entry in os.listdir(prof):
             p = os.path.join(prof, entry)
-            if os.path.isfile(p) and entry != ".cargo-lock":
+            if os.path.isfile(p) and not entry.startswith(".cargo-"):
                 os.remove(p)
                 removed += 1
         shutil.rmtree(os.path.join(prof, "incremental"), ignore_errors=True)
-    left = [e for prof in profiles for e in os.listdir(os.path.join(prof, ".fingerprint")) if by_name.match(e)]
+    if not kept:
+        sys.exit("rimed-deps: no third-party unit was kept")
+    left = [path for prof in profiles for package, path in units(prof, names) if package in names]
     if left:
-        sys.exit(f"rimed-deps: member fingerprints survived the prune: {left}")
-    kept = sum(len(os.listdir(os.path.join(prof, ".fingerprint"))) for prof in profiles)
-    print(f"rimed-deps: removed {removed} member artifacts; {kept} third-party units kept in {len(profiles)} profiles")
+        sys.exit(f"rimed-deps: member units survived the prune: {left}")
+    print(f"rimed-deps: removed {removed} artifacts of {len(pruned)} members; {kept} third-party units kept in {len(profiles)} profiles")
 
 
 def recompiled(target, metadata, marker):
     names, _ = members(metadata)
-    by_name = re.compile(r"^(?:%s)-[0-9a-f]{16}$" % "|".join(map(re.escape, sorted(names))))
     since = os.stat(marker).st_mtime_ns
     built, reused = [], 0
     for prof in profile_dirs(target):
-        fp = os.path.join(prof, ".fingerprint")
-        for entry in sorted(os.listdir(fp)):
-            if by_name.match(entry):
+        for package, path in units(prof, names):
+            if package in names:
                 continue
-            newest = max(os.stat(os.path.join(fp, entry, f)).st_mtime_ns for f in os.listdir(os.path.join(fp, entry)) or ["."])
+            fp = os.path.join(path, "fingerprint")
+            newest = max(os.stat(os.path.join(fp, f)).st_mtime_ns for f in os.listdir(fp) or ["."])
             if newest > since:
-                built.append(entry)
+                built.append(f"{package}-{os.path.basename(path)}")
             else:
                 reused += 1
     print(f"rimed-deps: {reused} third-party units reused, {len(built)} compiled here"

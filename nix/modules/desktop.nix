@@ -88,7 +88,12 @@ let
     # The Orca this system runs. A link to another build is from before an update; GNOME's enable (no force)
     # cannot replace it ("File exists") and leaves it, pinning that build until it is collected.
     current=""
-    [[ $(${pkgs.coreutils}/bin/readlink -f /etc/systemd/user/orca.service) =~ $store ]] && current=''${BASH_REMATCH[1]}
+    system=$(${pkgs.coreutils}/bin/readlink -f /etc/systemd/user/orca.service)
+    [[ $system =~ $store ]] && current=''${BASH_REMATCH[1]}
+    # Plasma's switch (kded's screenreader module) keeps its state in the wants link and nowhere else, and does not
+    # enable the unit again at a login: with Plasma installed that link is the user's choice, so it is kept, and moved
+    # to the current build after an update.
+    plasma=${if config.rime.desktops.kde.enable then "yes" else "no"}
     for link in "$dir/orca.service" "$dir"/*.wants/orca.service; do
       [ -L "$link" ] || continue
       target=$(${pkgs.coreutils}/bin/readlink -- "$link") || continue
@@ -97,6 +102,10 @@ let
         # It decides nothing about whether a reader starts: it replaces the system's orca.service, kept current
         # by every update, with this one build.
         why="it replaced the system's orca.service with one build of it"
+      elif [ "$plasma" = yes ] && [ -n "$current" ]; then
+        [ "$target" = "$system" ] && continue
+        ${pkgs.coreutils}/bin/ln -sfn -- "$system" "$link" && echo "moved $link from $target to the system's Orca"
+        continue
       elif [ ! -e "$link" ]; then
         why="its target is gone"
       elif [ "$wanted" = no ]; then
@@ -844,15 +853,16 @@ in
       # ── Accessibility: Orca + the AT-SPI bus the greeter publishes on (Containerfile.core:1815) ──
       services.gnome.at-spi2-core.enable = true;
       services.orca.enable = true;
-      # Orca starts in GNOME, or for a live session whose user asked through Rime's switch, and nowhere else.
+      # Orca starts in GNOME and Plasma, or for a live session whose user asked through Rime's switch, and nowhere else.
       # GNOME's settings daemon (gsd-a11y-settings, manage_orca) answers screen-reader-enabled=true at every GNOME
       # start with StartUnit and, independently of it, a persistent EnableUnitFilesWithFlags (gnome-settings-systemd.c:
       # two separate D-Bus calls; a failed enable is only a warning): links in ~/.config/systemd/user (orca.service and
       # graphical-session.target.wants/orca.service) that point into the store. orca.service is
       # WantedBy=graphical-session.target, so from then on every graphical session of that user started a reader:
       # Rime's Hyprland, and COSMIC, where cosmic-session runs its own orca and the two `orca --replace` replaced each
-      # other until the unit's restart limit. A skipped unit is inactive with Result=exec-condition.
-      # checks.desktops-screen-reader-{gnome,cosmic}.
+      # other until the unit's restart limit. Plasma's own switch is the same enable and start of this unit (kded's
+      # screenreader module), so the unit runs there too. A skipped unit is inactive with Result=exec-condition.
+      # checks.desktops-screen-reader-{gnome,kde,cosmic}.
       systemd.user.services.orca = {
         overrideStrategy = "asDropin";
         serviceConfig.ExecCondition = "${orcaCondition}";
@@ -869,7 +879,8 @@ in
       };
       # The links that enable leaves behind, removed when the user manager starts: the one that replaces the
       # system's orca.service with one build of it (a garbage collection breaks it), a wants link to another Orca
-      # build than the system's, and the wants link unless the user has the reader on.
+      # build than the system's, and the wants link unless the user has the reader on. With Plasma installed the wants
+      # link stays and is moved to the system's build.
       systemd.user.services.rime-screen-reader-links = {
         description = "Remove the Orca links GNOME left in the user's systemd configuration";
         wantedBy = [ "default.target" ];

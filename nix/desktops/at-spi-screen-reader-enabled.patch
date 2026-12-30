@@ -1,0 +1,120 @@
+Keep org.a11y.Status ScreenReaderEnabled.
+
+at-spi2-core 2.62 dropped the property (it was a view of the GSettings key screen-reader-enabled). COSMIC 1.12 still
+uses it and nothing else: cosmic-session starts and stops Orca when it changes, and COSMIC Settings' and Initial
+Setup's switches set it. Without it the screen reader cannot be turned on in COSMIC. Ported from 2.60.6. IsEnabled is
+left to 2.62's own rule (an assistive technology is listening), which Orca meets by itself.
+
+--- a/bus/at-spi-bus-launcher.c
++++ b/bus/at-spi-bus-launcher.c
+@@ -57,7 +57,9 @@
+   GMainLoop *loop;
+   gboolean launch_immediately;
+   gboolean a11y_enabled;
++  gboolean screen_reader_enabled;
+   GDBusConnection *session_bus;
++  GSettings *a11y_schema;
+   GSettings *interface_schema;
+   int name_owner_id;
+ 
+@@ -82,6 +84,7 @@
+ static A11yBusLauncher *_global_app = NULL;
+ 
+ static void handle_a11y_enabled_change (A11yBusLauncher *app, gboolean enabled, gboolean notify_gsettings);
++static void handle_screen_reader_enabled_change (A11yBusLauncher *app, gboolean enabled, gboolean notify_gsettings);
+ 
+ static const gchar introspection_xml[] =
+     "<node>"
+@@ -92,6 +95,7 @@
+     "  </interface>"
+     "  <interface name='org.a11y.Status'>"
+     "    <property name='IsEnabled' type='b' access='readwrite'/>"
++    "    <property name='ScreenReaderEnabled' type='b' access='readwrite'/>"
+     "  </interface>"
+     "</node>";
+ static GDBusNodeInfo *introspection_data = NULL;
+@@ -769,6 +773,8 @@
+ 
+   if (g_strcmp0 (property_name, "IsEnabled") == 0)
+     return g_variant_new ("b", app->a11y_enabled);
++  else if (g_strcmp0 (property_name, "ScreenReaderEnabled") == 0)
++    return g_variant_new ("b", app->screen_reader_enabled);
+   else
+     return NULL;
+ }
+@@ -801,6 +807,11 @@
+       handle_a11y_enabled_change (app, enabled, TRUE);
+       return TRUE;
+     }
++  else if (g_strcmp0 (property_name, "ScreenReaderEnabled") == 0)
++    {
++      handle_screen_reader_enabled_change (app, enabled, TRUE);
++      return TRUE;
++    }
+   else
+     {
+       g_set_error (error, G_DBUS_ERROR, G_DBUS_ERROR_INVALID_ARGS,
+@@ -844,6 +855,47 @@
+   g_variant_builder_clear (&invalidated_builder);
+ }
+ 
++static void
++handle_screen_reader_enabled_change (A11yBusLauncher *app, gboolean enabled, gboolean notify_gsettings)
++{
++  GVariantBuilder builder;
++  GVariantBuilder invalidated_builder;
++
++  if (enabled == app->screen_reader_enabled)
++    return;
++
++  app->screen_reader_enabled = enabled;
++
++  if (notify_gsettings && app->a11y_schema)
++    {
++      g_settings_set_boolean (app->a11y_schema, "screen-reader-enabled",
++                              enabled);
++      g_settings_sync ();
++    }
++
++  g_variant_builder_init (&builder, G_VARIANT_TYPE_ARRAY);
++  g_variant_builder_init (&invalidated_builder, G_VARIANT_TYPE ("as"));
++  g_variant_builder_add (&builder, "{sv}", "ScreenReaderEnabled",
++                         g_variant_new_boolean (enabled));
++
++  g_dbus_connection_emit_signal (app->session_bus, NULL, "/org/a11y/bus",
++                                 "org.freedesktop.DBus.Properties",
++                                 "PropertiesChanged",
++                                 g_variant_new ("(sa{sv}as)", "org.a11y.Status",
++                                                &builder,
++                                                &invalidated_builder),
++                                 NULL);
++
++  g_variant_builder_clear (&builder);
++  g_variant_builder_clear (&invalidated_builder);
++}
++
++static void
++screen_reader_key_changed (GSettings *gsettings, const gchar *key, void *user_data)
++{
++  handle_screen_reader_enabled_change (_global_app, g_settings_get_boolean (gsettings, key), FALSE);
++}
++
+ static const GDBusInterfaceVTable bus_vtable = {
+   handle_method_call,
+   NULL, /* handle_get_property, */
+@@ -1027,6 +1079,15 @@
+     }
+ 
+   _global_app->interface_schema = get_schema ("org.gnome.desktop.interface");
++  _global_app->a11y_schema = get_schema ("org.gnome.desktop.a11y.applications");
++  if (_global_app->a11y_schema)
++    {
++      _global_app->screen_reader_enabled =
++          g_settings_get_boolean (_global_app->a11y_schema, "screen-reader-enabled");
++      g_signal_connect (_global_app->a11y_schema,
++                        "changed::screen-reader-enabled",
++                        G_CALLBACK (screen_reader_key_changed), _global_app);
++    }
+ 
+   init_sigterm_handling (_global_app);
+ 

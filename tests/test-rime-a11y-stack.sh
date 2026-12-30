@@ -475,6 +475,34 @@ STUB
         bad "a unit that is restarting: the switch does not start a second reader beside it" \
             "it started orca directly while Restart=always was bringing the unit back"
     fi
+
+    # The login screen (rime-greet-session exports RIME_GREETER): a reader run by
+    # the greetd user's manager finds no desktop there.
+    cat >"$RB/systemctl" <<STUB
+#!/bin/sh
+printf '%s\n' "\$*" >>"$W/systemctl.calls"
+case "\$*" in
+    *'show -p LoadState'*) printf 'loaded\n'; exit 0 ;;
+    *'start orca.service'*) printf '%s\n' start >>"$W/systemctl.verbs"; exit 0 ;;
+esac
+exit 0
+STUB
+    : >"$W/systemctl.verbs"
+    RIME_GREETER=1 reader_do on
+    if stub_appears_within 50 && [ ! -s "$W/systemctl.verbs" ]; then
+        ok "at the login screen the switch starts orca itself, not as a unit"
+    else
+        bad "at the login screen the switch starts orca itself, not as a unit" \
+            "the user manager's reader cannot reach the greeter, and the login screen stays silent"
+    fi
+    RIME_GREETER=1 reader_do off
+    for _ in $(seq 50); do [ -z "$(stub_pids)" ] && break; sleep 0.1; done
+    if [ -z "$(stub_pids)" ]; then
+        ok "and again stops it there"
+    else
+        stub_pids | xargs -r kill -TERM 2>/dev/null
+        bad "and again stops it there" "the login screen's reader cannot be turned off"
+    fi
 fi
 
 # ═════════════════════════════════════════════════════════════════════════════

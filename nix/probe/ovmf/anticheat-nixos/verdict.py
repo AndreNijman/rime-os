@@ -11,7 +11,7 @@ import sys
 
 OUT = sys.argv[1]
 GAME_TITLE = "game kernel, anti-cheat"
-GAME_REL = "7.3.8-ogc1.1.fc45.x86_64"
+GAME_REL = "7.3.9-ogc2.1.fc45.x86_64"
 KEYS = ["secure-boot", "tpm", "kernel", "modules", "sig-enforce", "mok", "measured-boot", "iommu", "lockdown",
         "kexec", "bpf-lsm"]
 

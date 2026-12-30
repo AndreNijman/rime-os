@@ -10,7 +10,7 @@
 #                          tests/kernel/scx-selftest/init.sh (made safe to run inside a booted system) and parses
 #                          the result with bootc's own run-scx-selftest.sh --parse-only;
 #                        - scx_loader/scxctl drive a scheduler over D-Bus;
-#                        - out-of-tree modules are built for this kernel (nvidia 615.78.08 open, msi-ec from
+#                        - out-of-tree modules are built for this kernel (nvidia 620.85.02 open, msi-ec from
 #                          updates/, xone, xpadneo) and the ones that can load without hardware verify against
 #                          the kmodigest certificates inserted into the booted image (no `E` taint);
 #                        - NVIDIA eager loading is gated on hardware: no NVIDIA here, modules-load still succeeds;
@@ -137,6 +137,32 @@ in
         echo "PASS: no GPU driver or GPU firmware in the initrd" | tee $out
       '';
 
+  # Linux 7.3 or newer with a driver older than 620.85.02 must not evaluate (nix/modules/kernel.nix), in the default
+  # entry and in the anti-cheat entry, which has its own kernel and driver.
+  kernel-nvidia-pairing =
+    let
+      # Opted in to the anti-cheat entry, so both entries exist.
+      host = self.nixosConfigurations.rime.extendModules {
+        modules = [ { rime.gaming.enable = lib.mkForce true; rime.anticheat.enable = lib.mkForce true; } ];
+      };
+      refusals = config: map (a: a.message) (lib.filter (a: !a.assertion && lib.hasInfix "needs NVIDIA 620.85.02" a.message) config.assertions);
+      # (assertion first: other modules' messages may only evaluate when they fail)
+      with' = version: (host.extendModules {
+        modules = [ ({ config, lib, ... }: {
+          hardware.nvidia.package = lib.mkForce (config.boot.kernelPackages.rimeNvidia // { inherit version; });
+        }) ];
+      }).config;
+      both = config: [ (refusals config) (refusals config.specialisation.anticheat.configuration) ];
+      shipped = both host.config;
+      old = both (with' "615.78.08");
+    in
+    assert host.config.hardware.nvidia.package.version == host.config.boot.kernelPackages.rimeNvidia.version;
+    assert lib.assertMsg (shipped == [ [ ] [ ] ]) "the shipped kernel and NVIDIA driver do not pair: ${builtins.toJSON shipped}";
+    assert lib.assertMsg (lib.all (r: lib.length r == 1) old) "NVIDIA 615.78.08 on this kernel was not refused: ${builtins.toJSON old}";
+    pkgs.runCommand "rime-kernel-nvidia-pairing" { } ''
+      echo "Linux ${host.config.boot.kernelPackages.kernel.version} + NVIDIA ${host.config.hardware.nvidia.package.version}: allowed; + 615.78.08: refused" | tee $out
+    '';
+
   kernel-config-fresh = pkgs.runCommand "rime-kernel-config-fresh" { nativeBuildInputs = [ pkgs.diffutils ]; } ''
     if ! diff -u ${../pkgs/kernel/config} ${rime.rime-kernel-config}; then
       echo "nix/pkgs/kernel/config is stale: copy ${rime.rime-kernel-config} over it (see nix/pkgs/kernel/README.md)"
@@ -227,7 +253,7 @@ in
           path = machine.succeed("modinfo -n msi-ec").strip()
           assert "/updates/" in path, f"msi-ec resolves to {path}, not updates/ (the in-tree one has no Cooler Boost)"
           nv = machine.succeed("modinfo -F version nvidia").strip()
-          assert nv == "615.78.08", f"nvidia module is {nv}"
+          assert nv == "620.85.02", f"nvidia module is {nv}"
           lic = machine.succeed("modinfo -F license nvidia").strip()
           assert lic == "Dual MIT/GPL", f"nvidia licence {lic!r}: not the open kernel module"
           for m in ["nvidia", "nvidia_drm", "nvidia_modeset", "nvidia_uvm", "msi-ec", "xone_dongle", "hid_xpadneo"]:
@@ -240,8 +266,11 @@ in
 
       with subtest("NVIDIA eager loading is gated on hardware"):
           machine.fail("lsmod | grep -w '^nvidia'")
-          machine.succeed("modprobe nvidia_uvm")
-          machine.fail("lsmod | grep -w '^nvidia_uvm'")
+          for m in ["nvidia", "nvidia_drm", "nvidia_uvm"]:
+              machine.succeed(f"modprobe -n -v {m} | grep 'nvidia-modprobe-gate nvidia '")
+              machine.succeed(f"modprobe {m}")
+          machine.fail("lsmod | grep '^nvidia'")
+          machine.fail("journalctl -k --no-pager --grep 'No NVIDIA GPU found'")
 
       with subtest("nouveau can never load (bootc: blacklist + install /bin/false)"):
           machine.succeed("modinfo -n nouveau")

@@ -52,6 +52,9 @@ rustPlatform.buildRustPackage.override { stdenv = clangStdenv; } {
     cp -r --no-preserve=mode ${bionic} third_party/mcpelauncher-linker/bionic
     cp -r --no-preserve=mode ${core} third_party/mcpelauncher-linker/core
     cp -r --no-preserve=mode ${jnivm} third_party/libjnivm
+    # arm64's signal header uses __u128 since Linux 7.3, and the linker has its own, shorter linux/types.h.
+    printf '\ntypedef unsigned __int128 __u128 __attribute__((aligned(16)));\n' \
+      >> third_party/mcpelauncher-linker/include/linux/types.h
     install -Dm644 ${./rime-roblox.rs} crates/cordial-update/src/bin/rime-roblox.rs
   '';
 

@@ -1,7 +1,7 @@
 # The NVIDIA userspace of the anti-cheat entry: nixpkgs' NVIDIA driver build at the version of Universal Blue's
 # kmod-nvidia (./pin.nix nvidia.driverVersion), with that signed kmod as its `open` kernel module. The kernel module
 # and the userspace must be the same release (the driver refuses a mismatch, "API mismatch"); the default entry keeps
-# Rime's own pin (nix/pkgs/kernel/packages.nix, 615.78.08). The userspace is not signed and is built by Nix as usual;
+# Rime's own pin (nix/pkgs/kernel/packages.nix, the same release today). The userspace is not signed and is built by Nix as usual;
 # only the module is the vendor's. checks.anticheat-artifacts asserts version(userspace) == version(kmod).
 #
 # Hashes: prefetched 2026-12-18 (nix store prefetch-file / nix flake prefetch github:NVIDIA/<repo>/620.85.02).

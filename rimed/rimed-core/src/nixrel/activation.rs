@@ -13,9 +13,9 @@ use serde::{Deserialize, Serialize};
 use crate::live::{Component, DeferReason, MachineState};
 
 /// Units a live switch may stop or restart (§9 rule 3). Grows one unit at a time, each with a VM test.
-/// `polkit.service`: nixpkgs restarts it whenever `system.path` changes (`restartTriggers = [ config.system.path ]`),
-/// and every Rime package (the Shell, rimed, the polkit actions) is in `system.path`, so without it no Rime-only release
-/// could go live. It holds no session state; nix/tests/update-client.nix proves the restart happens and the switch lands.
+/// `polkit.service`: nixpkgs restarts it when its package changes, and until December 2026 also whenever `system.path`
+/// did, which every Rime-only release changes (it is a reload now: nix/tests/update-client.nix). It holds no session
+/// state.
 /// `systemd-udevd.service`: nixpkgs restarts it when the udev rules or hwdb change (a desktop brings its own rules); it
 /// holds no session state and replays nothing missed (nix/tests/desktops.nix, desktops-install-gnome).
 /// `geoclue.service`: restarted when its agent whitelist changes (GNOME adds gnome-shell's); clients reconnect

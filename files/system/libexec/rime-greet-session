@@ -85,6 +85,10 @@ if [ -z "${RIME_GREET_JOURNAL:-}" ] && command -v systemd-cat >/dev/null 2>&1 \
 fi
 unset RIME_GREET_JOURNAL
 
+# Said to rime-screen-reader: at the login screen it runs orca itself, inside
+# this session, and not through the user manager's orca.service.
+export RIME_GREETER=1
+
 # ── a runtime directory ─────────────────────────────────────────────────────
 # logind normally gives the greetd user one. If it did not, the bus sockets have
 # to live somewhere private rather than somewhere shared: a world-readable
@@ -105,7 +109,11 @@ fi
 # the greetd user, which is both a surface nobody audits and the thing that
 # polluted the accessibility tree the first time this harness was built. Every
 # process this script wants is execed by hand, so activation has nothing to do.
+#
+# Where pam_systemd already named the user manager's bus (every greetd session
+# with a user manager), that one is used and none is started here.
 _busdir="${XDG_RUNTIME_DIR:-/tmp}/rime-greet-bus"
+_inherited="${DBUS_SESSION_BUS_ADDRESS:-}"
 if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-daemon >/dev/null 2>&1; then
     if mkdir -p "$_busdir/no-services" 2>/dev/null; then
         chmod 700 "$_busdir" 2>/dev/null
@@ -158,8 +166,21 @@ if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
     done
 
     if [ -n "$_launcher" ]; then
-        "$_launcher" >/dev/null 2>&1 &
-        printf '%s\n' "$!" >"$_busdir/a11y.pid" 2>/dev/null
+        # On the user manager's bus the launcher is that manager's
+        # at-spi-dbus-bus.service, and the greeter's own Qt client asks for it
+        # by name: a second launcher started here raced it, and the loser takes
+        # the socket ($XDG_RUNTIME_DIR/at-spi/bus) with it when it goes, so a
+        # reader found no desktop. There the unit is started, which systemd
+        # does once however many ask; the direct start stays for a manager that
+        # has no such unit, and for the bus made above.
+        (
+            if [ -n "$_inherited" ] && command -v systemctl >/dev/null 2>&1 \
+               && systemctl --user start at-spi-dbus-bus.service; then
+                exit 0
+            fi
+            exec "$_launcher"
+        ) >/dev/null 2>&1 &
+        [ -d "$_busdir" ] && printf '%s\n' "$!" >"$_busdir/a11y.pid"
         # The registry has to come up AFTER org.a11y.Bus has a name to answer
         # on, so the wait happens in its own subshell rather than in front of
         # the compositor. It is bounded: ten seconds and then give up quietly,
@@ -188,7 +209,7 @@ if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
                 done
                 exec "$_registryd" >/dev/null 2>&1
             ) &
-            printf '%s\n' "$!" >"$_busdir/registry.pid" 2>/dev/null
+            [ -d "$_busdir" ] && printf '%s\n' "$!" >"$_busdir/registry.pid"
         fi
     fi
 fi

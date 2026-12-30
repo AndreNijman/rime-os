@@ -508,13 +508,13 @@ in
       EOF
       good() {
         printf '%s\n' \
-          '     Running unittests src/lib.rs (/b/target/release/deps/alpha-0123456789abcdef)' \
+          '     Running unittests src/lib.rs (/b/target/release/build/alpha/0123456789abcdef/out/alpha-0123456789abcdef)' \
           'running 3 tests' 'test tests::a ... ok' 'test tests::b ... ok' 'test tests::c ... ignored, needs a GPU' \
           'test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 1 filtered out; finished in 0.01s' \
-          '     Running tests/wire.rs (/b/target/release/deps/wire-fedcba9876543210)' \
+          '     Running tests/wire.rs (/b/target/release/build/alpha/fedcba9876543210/out/wire-fedcba9876543210)' \
           'running 1 test' 'test w ... ok' "$1" \
           'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s' \
-          '     Running unittests src/main.rs (/b/target/release/deps/beta_d-00112233aabbccdd)' \
+          '     Running unittests src/main.rs (/b/target/release/build/beta-d/00112233aabbccdd/out/beta_d-00112233aabbccdd)' \
           'running 4 tests' \
           'test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s' \
           '   Doc-tests alpha' 'running 0 tests' \
@@ -578,32 +578,34 @@ in
       mkt() {
         rm -rf t
         for prof in t/release t/x86_64-unknown-linux-gnu/release; do
-          mkdir -p $prof/.fingerprint $prof/deps $prof/build $prof/incremental/x
-          for u in a-0123456789abcdef b-core-0123456789abcdef serde-0123456789abcdef; do
-            mkdir -p $prof/.fingerprint/$u && touch $prof/.fingerprint/$u/lib-x
+          mkdir -p $prof/incremental/x
+          for u in a/0123456789abcdef a/fedcba9876543210 b-core/0123456789abcdef serde/0123456789abcdef; do
+            mkdir -p $prof/build/$u/fingerprint $prof/build/$u/out && touch $prof/build/$u/fingerprint/lib-x
           done
-          touch $prof/deps/liba-0123456789abcdef.rlib $prof/deps/b_core-0123456789abcdef.d $prof/deps/wire-0123456789abcdef \
-            $prof/deps/libserde-0123456789abcdef.rlib $prof/deps/libserde-0123456789abcdef.rmeta $prof/a $prof/a.d $prof/.cargo-lock
-          mkdir -p $prof/build/a-0123456789abcdef $prof/build/serde-0123456789abcdef
+          mkdir -p $prof/build/a/00000000000000aa/out  # a member's program: no fingerprint
+          touch $prof/build/a/0123456789abcdef/out/liba-0123456789abcdef.rlib $prof/build/a/fedcba9876543210/out/wire-fedcba9876543210 \
+            $prof/build/b-core/0123456789abcdef/out/b_core-0123456789abcdef.d \
+            $prof/build/serde/0123456789abcdef/out/libserde-0123456789abcdef.rlib \
+            $prof/build/serde/0123456789abcdef/out/libserde-0123456789abcdef.rmeta $prof/a $prof/a.d $prof/.cargo-lock
         done
       }
       mkt
       expect 0 "prune" -- python3 ${deps} prune t meta.json
       has "third-party units kept in 2 profiles"
-      left=$(find t \( -name 'a-*' -o -name 'liba-*' -o -name 'b-core-*' -o -name 'b_core-*' -o -name 'wire-*' -o -name a -o -name a.d -o -name incremental \) | sort)
-      kept=$(find t \( -name 'serde-*' -o -name 'libserde-*' -o -name .cargo-lock \) | wc -l)
-      if [ -z "$left" ] && [ "$kept" = 10 ]; then ok "every member artifact gone, every crates.io one kept"
-      else bad "prune left [$left], kept $kept of 10"; fi
+      left=$(find t \( -name 'a-*' -o -name 'liba-*' -o -name b-core -o -name 'b_core-*' -o -name 'wire-*' -o -name a -o -name a.d -o -name incremental \) | sort)
+      kept=$(find t \( -name serde -o -name 'libserde-*' -o -name .cargo-lock \) | wc -l)
+      if [ -z "$left" ] && [ "$kept" = 8 ]; then ok "every member artifact gone, every crates.io one kept"
+      else bad "prune left [$left], kept $kept of 8"; fi
       echo "== mutant: a prune that does not know one member (b-core)"
-      sed 's/sorted(names)/sorted(names - {"b-core"})/' ${deps} > deps-m.py
+      sed 's/for package in names:/for package in names - {"b-core"}:/' ${deps} > deps-m.py
       grep -F 'names - {"b-core"}' deps-m.py > /dev/null || bad "mutant not applied"
       mkt
       python3 deps-m.py prune t meta.json > /dev/null 2>&1 || true
-      if [ -n "$(find t -name 'b-core-*')" ]; then ok "killed: the member fingerprint it left behind is seen"; else bad "the mutant was not seen"; fi
+      if [ -n "$(find t -name b-core)" ]; then ok "killed: the member it left behind is seen"; else bad "the mutant was not seen"; fi
       mkt
-      touch -d @1 $(find t -path '*/.fingerprint/*' -type f)
+      touch -d @1 $(find t -path '*/fingerprint/*' -type f)
       touch -d @100 marker  # an explicit time: two touches in one clock tick compared equal on a hosted runner
-      touch t/release/.fingerprint/serde-0123456789abcdef/lib-x
+      touch t/release/build/serde/0123456789abcdef/fingerprint/lib-x
       expect 0 "recompiled" -- python3 ${deps} recompiled t meta.json marker
       has "rimed-deps: 1 third-party units reused, 1 compiled here: serde-0123456789abcdef"
       cd "$NIX_BUILD_TOP"

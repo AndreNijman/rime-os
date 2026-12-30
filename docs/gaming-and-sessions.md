@@ -725,6 +725,10 @@ the signed-in Discord page (`src/main/arrpc/index.ts`:
 nothing reaches Discord, and anything else that posted a presence would have to
 log in with the account's token, which Discord bans accounts for.
 
+By 3.3.8 Equibop has its own server in place of arRPC (`src/main/rpc/index.ts`); it
+opens `discord-ipc-0` only once the signed-in Discord page is ready. A game that
+starts before that has to try again, and signed out there is no socket at all.
+
 So Gaming Mode starts Equibop itself, with nothing of it on screen or audible.
 
 ### How it runs

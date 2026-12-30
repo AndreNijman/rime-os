@@ -1,0 +1,24 @@
+wifi: mt76: mt7925: do not use the self-managed regulatory path
+
+7.3 made the driver manage its own regulatory domain when the firmware has a
+regulatory table (e9f3f1cc133f). At probe it then sends the firmware its rate
+power table before cfg80211 has applied that domain, so the limits of every
+20 MHz rate are 0 dBm and frames are lost.
+
+Report the feature as unsupported. Every branch that remains is the 7.2 code:
+the kernel's regulatory database decides, and the country power tables (CLC)
+stay on. Drop this once the driver sends the table after the domain is applied.
+
+--- a/drivers/net/wireless/mediatek/mt76/mt7925/regd.h
++++ b/drivers/net/wireless/mediatek/mt76/mt7925/regd.h
+@@ -55,9 +55,7 @@
+ 	u8 data[];
+ };
+ 
+-#define MT7925_REGD_SUPPORTED(phy) \
+-	(((phy)->chip_cap & MT792x_CHIP_CAP_REGD_EN) && \
+-	(phy)->clc[MT792x_CLC_REGD])
++#define MT7925_REGD_SUPPORTED(phy)	false
+ 
+ int mt7925_mcu_regd_update(struct mt792x_dev *dev, u8 *alpha2,
+ 			   enum environment_cap country_ie_env);

@@ -50,7 +50,7 @@ enum Message {
 fn spawn(program: &str, args: &[&str]) {
     let mut cmd = std::process::Command::new(program);
     cmd.args(args);
-    tokio::spawn(cosmic::process::spawn(cmd));
+    tokio::spawn(cosmic_launch::process::spawn(cmd));
 }
 
 /// Sends what is drawn to the VM tests' sink, if one runs, in the order it was drawn.

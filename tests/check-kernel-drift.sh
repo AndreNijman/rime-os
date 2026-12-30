@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
-# check-kernel-drift.sh — has the world moved away from kernel/kernel.pin?
+# check-kernel-drift.sh — has the world moved away from the kernel pins?
+#
+# Two pins since 2026-12-29: nix/pkgs/kernel/kernel.pin (NixOS) and
+# kernel/kernel.pin (the bootc image). With no argument both are checked; an
+# argument names one pin file. "kernel.pin" below is whichever is being checked.
 #
 # WHY THIS EXISTS
 #
@@ -33,7 +37,21 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PIN="${ROOT}/kernel/kernel.pin"
+
+if [ "$#" -eq 0 ]; then
+    worst=0
+    for p in nix/pkgs/kernel/kernel.pin kernel/kernel.pin; do
+        "${BASH_SOURCE[0]}" "${ROOT}/${p}"
+        rc=$?
+        # 2 (could not tell) outranks 1 (drift); anything else is the script failing.
+        case "${rc}" in 0|1|2) ;; *) rc=2 ;; esac
+        [ "${rc}" -gt "${worst}" ] && worst="${rc}"
+        echo
+    done
+    exit "${worst}"
+fi
+PIN="$1"
+NAME="${PIN#"${ROOT}"/}"
 
 drift=0
 unknown=0
@@ -51,7 +69,7 @@ set -a
 . "${PIN}"
 set +a
 
-echo "kernel/kernel.pin: KERNEL_TAG=${KERNEL_TAG} DWARVES_NVR=${DWARVES_NVR}"
+echo "${NAME}: KERNEL_TAG=${KERNEL_TAG}${DWARVES_NVR:+ DWARVES_NVR=${DWARVES_NVR}}"
 echo
 
 # `curl -f` so an HTML error page is a failure rather than a body to parse, and
@@ -106,6 +124,33 @@ else
     fi
 fi
 
+# ── 1b. does kernel.org still maintain the pinned series? ───────────────────
+# "Newest tag in the series" stays true for ever once the series ends. 7.2 left
+# kernel.org's list in December 2026 with the pin on its last tag, and this
+# script reported no drift every week. A series that is not listed, or is
+# listed as end of life, gets no more fixes: that is drift.
+KSERIES="$(printf '%s' "${KERNEL_VERSION}" | cut -d. -f1,2)"
+if ! releases="$(fetch https://www.kernel.org/releases.json)" || [ -z "${releases}" ]; then
+    unknowable "could not read kernel.org's release list"
+elif ! state="$(printf '%s' "${releases}" | KSERIES="${KSERIES}" python3 -c '
+import json, os, sys
+s = os.environ["KSERIES"]
+rel = [r for r in json.load(sys.stdin)["releases"] if r["moniker"] in ("mainline", "stable", "longterm")]
+if not rel:
+    sys.exit(3)
+mine = [r for r in rel if r["version"] == s or r["version"].startswith(s + ".")]
+print("gone" if not mine else "eol" if all(r["iseol"] for r in mine) else mine[0]["version"])
+' 2>/dev/null)"; then
+    unknowable "kernel.org's release list is not in the form this reads"
+else
+    case "${state}" in
+        gone|eol)
+            drifted "Linux ${KSERIES} is end of life: kernel.org no longer maintains it."
+            echo "         No security fix will reach ${KERNEL_TAG}. Move the pin to a maintained series." ;;
+        *) current "Linux ${KSERIES} is maintained (kernel.org has ${state})" ;;
+    esac
+fi
+
 # ── 2. is the pinned dwarves still what Fedora has? ─────────────────────────
 # 1.32 was in updates-testing when it was pinned, which is why kernel.pin uses
 # koji NVR URLs rather than `dnf install dwarves`.
@@ -118,6 +163,9 @@ fi
 # date_stable=None. That false positive was live in this script until it was
 # checked against a second source. Bodhi carries the status as the answer
 # rather than as a footnote.
+# Only the bootc pin names one; the NixOS kernel takes pahole from nixpkgs and
+# the build checks its version (PAHOLE_VERSION_EXPECTED).
+if [ -n "${DWARVES_NVR:-}" ]; then
 DW_NVR="dwarves-${DWARVES_NVR}"
 # The Fedora release the pin was built for, from its own dist tag
 # (1.32-1.fc45 -> F45), so this asks bodhi about the release the kernel is
@@ -175,14 +223,14 @@ print(status or "-", newest_stable or "-")
         esac
     fi
 fi
+fi
 
 # ── 3. do the pinned artefacts still exist? ─────────────────────────────────
 # An update in updates-testing can be UNPUSHED. Koji keeps a built package's
 # URL valid, so this is expected to stay green -- which is the point. If it ever
 # does not, the pin is naming something that no longer exists and the next
 # build fails at the download rather than at anything informative.
-for pair in "DWARVES_RPM_URL=${DWARVES_RPM_URL}" \
-            "LIBDWARVES_RPM_URL=${LIBDWARVES_RPM_URL}" \
+for pair in ${DWARVES_NVR:+"DWARVES_RPM_URL=${DWARVES_RPM_URL}" "LIBDWARVES_RPM_URL=${LIBDWARVES_RPM_URL}"} \
             "KERNEL_SRC_URL=${KERNEL_SRC_URL}" \
             "KERNEL_CONFIG_URL=${KERNEL_CONFIG_URL}" \
             "KERNEL_PATCH_BORE_URL=${KERNEL_PATCH_BORE_URL}"; do
@@ -210,8 +258,8 @@ if [ "${unknown}" -gt 0 ]; then
     exit 2
 fi
 if [ "${drift}" -gt 0 ]; then
-    echo "kernel drift: ${drift} item(s) moved. kernel/kernel.pin needs a human."
+    echo "kernel drift: ${drift} item(s) moved. ${NAME} needs a human."
     exit 1
 fi
-echo "kernel drift: none. Every pinned input is current and still resolves."
+echo "kernel drift: none (${NAME}). Every pinned input is current and still resolves."
 exit 0

@@ -94,7 +94,8 @@ let
   # the manager logged it 1.2 to 5.4 ms BEFORE the broker's Ready). GDM is not in this path.
   # gdbus wait watches the name (no race with its appearance); if it never comes, GNOME is started anyway and fails as
   # it would have, rather than the login hanging, and the fallback is logged to the journal (tag rime-session-gnome).
-  # TryExec stays GNOME's own. checks.gnome-first-login reproduces the race and holds all of this.
+  # TryExec stays GNOME's own. checks.gnome-first-login delays the manager and holds all of
+  # this. gnome-session 51.0 no longer lost that race when it was tried, but its worker still aborts on the same call.
   gnomeSession =
     pkgs:
     let
@@ -425,6 +426,19 @@ in
             });
           })
         ];
+        # COSMIC's screen reader switch works through org.a11y.Status ScreenReaderEnabled alone, which at-spi2-core
+        # 2.62 dropped: cosmic-session never started Orca and the switch did nothing. The accessibility bus launcher
+        # COSMIC systems run has it back; everything else keeps nixpkgs' at-spi2-core. Drop this when COSMIC reads the
+        # setting another way.
+        systemd.user.services.at-spi-dbus-bus.serviceConfig.ExecStart = [
+          ""
+          "${
+            pkgs.at-spi2-core.overrideAttrs (o: {
+              pname = "rime-at-spi-bus-launcher";
+              patches = (o.patches or [ ]) ++ [ ./at-spi-screen-reader-enabled.patch ];
+            })
+          }/libexec/at-spi-bus-launcher"
+        ];
         # rimed owns the CPU policy (scx, cpusets, tiers); system76-scheduler would fight it.
         services.system76-scheduler.enable = lib.mkForce false;
         # COSMIC's module sets qt.platformTheme = "qt5ct" (mkDefault), which puts QT_QPA_PLATFORMTHEME=qt5ct into
@@ -432,9 +446,10 @@ in
         # machine were themed with qt5ct (desktops.md §4, "Several desktops"). The theme goes in COSMIC's session wrapper instead
         # (cosmicSession); its plugins stay installed.
         qt.platformTheme = null;
-        # Rime's wallpaper on the desktop: cosmic-bg's system default entry (share/cosmic/
-        # com.system76.CosmicBackground/v1/all, found through XDG_DATA_DIRS), ahead of cosmic-bg's own in the system
-        # profile. Written out whole rather than edited from cosmic-bg's copy: that copy says `filter_by_theme: #true`,
+        # Rime's wallpaper on the desktop: cosmic-bg's system default entries (share/cosmic/
+        # com.system76.CosmicBackground.{Dark,Light}/v1/all since 1.12, one for each mode, found through XDG_DATA_DIRS),
+        # ahead of cosmic-bg's own in the system profile. Written out whole rather than edited from cosmic-bg's copy:
+        # that copy says `filter_by_theme: #true`,
         # which cosmic-bg 1.11.0 does not parse, so it falls back to the image compiled into it (the COSMIC nebula)
         # (measured: the same entry with `true` shows Rime's wallpaper, with `#true` the nebula). A wallpaper the user picks is written to ~/.config/cosmic and still wins.
         environment.systemPackages = [
@@ -451,18 +466,23 @@ in
           # Keyboard writes a user's own choice to ~/.config/cosmic, which wins. cosmic-settings ships no such file.
           # Not enough for the keypad: with fcitx5 the first key typed turns Num Lock off again (measured, §12.18).
           (pkgs.writeTextDir "share/cosmic/com.system76.CosmicComp/v1/keyboard_config" "(numlock_state: BootOn)")
-          (lib.hiPrio (pkgs.writeTextDir "share/cosmic/com.system76.CosmicBackground/v1/all" ''
-            (
-                output: "all",
-                source: Path("${wallpaper}"),
-                filter_by_theme: true,
-                rotation_frequency: 3600,
-                filter_method: Lanczos,
-                scaling_mode: Zoom,
-                sampling_method: Alphanumeric,
-            )
-          ''))
-        ];
+        ]
+        ++ map (
+          mode:
+          lib.hiPrio (
+            pkgs.writeTextDir "share/cosmic/com.system76.CosmicBackground.${mode}/v1/all" ''
+              (
+                  output: "all",
+                  source: Path("${wallpaper}"),
+                  filter_by_theme: true,
+                  rotation_frequency: 3600,
+                  filter_method: Lanczos,
+                  scaling_mode: Zoom,
+                  sampling_method: Alphanumeric,
+              )
+            ''
+          )
+        ) [ "Dark" "Light" ];
       };
   };
 }
