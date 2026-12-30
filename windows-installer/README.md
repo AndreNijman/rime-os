@@ -27,7 +27,9 @@ owner of the machine, not for a script.
    model, serial and size (never by "Disk 1": disk numbers change between
    restarts). Install.
 4. Restart. Rime's installer starts once, by itself: keyboard, network,
-   account, confirm. It downloads Rime OS and installs it into the space.
+   account, confirm. With an offline image it installs Rime OS into the space
+   from the packages this program put there and needs no internet connection;
+   with a network image it downloads Rime OS then.
 
 Afterwards the computer starts Rime OS. Windows is started from Rime's boot
 menu, or, where Windows uses BitLocker (including Windows 11's "Device
@@ -45,6 +47,7 @@ write API, a write IOCTL or a firmware variable name appears anywhere else.
 |---|---|---|
 | downloads the installer ISO | `%ProgramData%\Rime\Installer\` | delete the folder |
 | writes Rime's own **ESP** (FAT32, ~2.25 GiB: shim, GRUB, the live kernel, initramfs and squashfs) | the start of the free space | `undo` |
+| writes an offline image's packages (`nix-cache.img`, about 4 GB) into the end of the new root partition | the last gigabytes of the free space, except its last MiB | nothing to undo: the Linux installer gives the space to Rime's filesystem as its last step |
 | zeroes 3 MiB of the new root partition (old signatures) | the rest of the free space | nothing to undo |
 | adds **two GPT entries**: Rime's ESP and an empty Linux root | the partition table, edited in place, primary header last | `undo` (and a byte copy of both tables is saved first) |
 | creates one firmware entry, **"Rime OS Setup"**, and sets **BootNext** to it | UEFI NVRAM; BootOrder untouched | the firmware consumes BootNext; Rime's installer removes the entry after a successful install; `undo` removes it otherwise |
@@ -101,6 +104,8 @@ lab/install-e2e ISO EXE WORK                  # the whole thing, four boots
 
 Set `RIME_ISO_URL`, `RIME_ISO_BYTES`, `RIME_ISO_SHA256` before
 `build-windows.sh` to pin an image; without them the .exe refuses to install.
+`RIME_ISO_OFFLINE=1` says that the image holds everything it installs, and
+changes what the window says about the internet.
 
 Commands (`rime-windows-installer --help`): no arguments opens the window;
 `candidates`, `install ID [--iso FILE]`, `undo`, `download`, plus the

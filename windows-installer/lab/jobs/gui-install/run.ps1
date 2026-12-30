@@ -20,7 +20,7 @@ if (-not (Test-Path $marker)) {
     @'
 Start-Transcript -Path 'C:\rimelab\gui-install.log' -Force | Out-Null
 $iso = Get-Volume | Where-Object { $_.FileSystemLabel -eq 'RIMEISO' -and $_.DriveLetter } | Select-Object -First 1
-Copy-Item "$($iso.DriveLetter):\rime-os-netinstall-x86_64.iso" 'C:\rimelab\rime-os-netinstall-x86_64.iso'
+Copy-Item "$($iso.DriveLetter):\rime-os-*.iso" 'C:\rimelab\'
 Add-Type @"
 using System; using System.Runtime.InteropServices; using System.Text;
 public static class W {

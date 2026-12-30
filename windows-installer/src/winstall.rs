@@ -160,10 +160,13 @@ pub struct Candidate {
 }
 
 /// The space Rime needs: its own ESP (sized for the pinned image, which is
-/// larger than the files taken from it) plus the smallest root offered.
+/// larger than the files taken from it) plus the smallest root offered. The
+/// image's size also covers an offline image's packages, which go into the
+/// root: live files and packages together are never more than the image. The
+/// extra 256 MiB is the ESP's rounding, so what is offered is never refused.
 pub fn needed_bytes() -> u64 {
     let iso = pin::pin().map(|p| p.bytes).unwrap_or(2_000_000_000);
-    stage::esp_size_bytes(iso) + stage::MIN_ROOT_BYTES + 2 * stage::MIB
+    stage::esp_size_bytes(iso) + stage::MIN_ROOT_BYTES + 258 * stage::MIB
 }
 
 fn read_at(dev: &mut w::Device, offset: u64, len: usize) -> io::Result<Vec<u8>> {
@@ -320,7 +323,7 @@ pub fn obtain_iso(given: Option<&Path>, ev: &mut dyn FnMut(Event)) -> io::Result
     // right; like any other copy it is used only if it hashes to the pin.
     let beside = std::env::current_exe()
         .ok()
-        .and_then(|e| e.parent().map(|d| d.join(pin::ISO_FILE_NAME)))
+        .and_then(|e| e.parent().and_then(|d| pin::iso_file_name(pin::ISO_URL).map(|n| d.join(n))))
         .filter(|p| fs::metadata(p).map(|m| m.len() == pin_bytes()).unwrap_or(false));
     // Only a file this program downloaded is ever deleted; a file the user
     // supplied is theirs, wrong or not.
@@ -329,7 +332,7 @@ pub fn obtain_iso(given: Option<&Path>, ev: &mut dyn FnMut(Event)) -> io::Result
     let path = match supplied {
         Some(g) => g,
         None => {
-            let dest = data_dir()?.join(pin::ISO_FILE_NAME);
+            let dest = data_dir()?.join(pin::cache_name(&p.sha256));
             ev(Event::Step("Downloading the Rime OS installer".into()));
             let mut last_err = None;
             for attempt in 1..=5 {

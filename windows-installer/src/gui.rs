@@ -467,18 +467,8 @@ fn goto(p: Page) {
     match p {
         Page::Welcome => with(|u| {
             set_text(u.title, "Install Rime OS next to Windows");
-            let mut t = String::from(
-                "This puts Rime OS on this computer beside Windows. Windows stays exactly as it is.\n\n\
-                 What happens:\n\
-                 1.  You choose free space on a disk (make some first by shrinking C: in Disk Management).\n\
-                 2.  This program downloads the Rime OS installer (about 1.9 GB), checks it, and puts it in \
-                 a new partition of its own in that space. Windows' own boot files are never written.\n\
-                 3.  You restart. Rime OS's installer starts once, by itself, and you create your account \
-                 there. It finishes the installation from the internet.\n\n\
-                 Afterwards your computer starts Rime OS, and Windows is still there to choose.\n\n\
-                 Back up anything important before changing a disk. That is good advice for any installer, \
-                 and this one is no exception.",
-            );
+            let size = crate::pin::pin().map_or(String::new(), |p| format!(" ({})", crate::plan::human(p.bytes)));
+            let mut t = crate::words::welcome(crate::pin::OFFLINE, &size);
             if staged {
                 t.push_str("\n\nRime OS's installer has already been prepared on this computer. Restart to continue it, or remove it with the button below.");
             }
@@ -670,12 +660,11 @@ fn start_install() {
         sh.lock().unwrap().result = Some(match r {
             Ok(o) => Ok(format!(
                 "Rime OS's installer is ready.\n\n\
-                 Restart the computer. It starts Rime OS's installer once, by itself: choose your keyboard, \
-                 connect to the internet, create your account, and confirm. The installer then downloads \
-                 and installs Rime OS into the space you chose. That takes a while, depending on your connection.\n\n\
+                 {}\n\n\
                  If you restart and change your mind, just turn the computer off at the installer's first page: \
                  Windows starts as usual next time, and this program can remove what it prepared.{}\n\n\
                  What was prepared is recorded in {}.",
+                crate::words::after_restart(crate::pin::OFFLINE),
                 if o.bitlocker_suspended {
                     "\n\nBitLocker on C: is suspended until Windows next starts, so the new partitions do not \
                      make it ask for your recovery key. It turns itself back on."

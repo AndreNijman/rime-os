@@ -34,7 +34,7 @@ Get-Partition | Format-Table -AutoSize DiskNumber, PartitionNumber, DriveLetter,
 
 $iso = Get-Volume | Where-Object { $_.FileSystemLabel -eq 'RIMEISO' -and $_.DriveLetter } | Select-Object -First 1
 if (-not $iso) { "FATAL: no RIMEISO volume"; exit 3 }
-$isoPath = "$($iso.DriveLetter):\rime-os-netinstall-x86_64.iso"
+$isoPath = (Get-ChildItem "$($iso.DriveLetter):\rime-os-*.iso" | Select-Object -First 1).FullName
 "installer image: $isoPath"
 
 $r = Run-Installer @('candidates')
