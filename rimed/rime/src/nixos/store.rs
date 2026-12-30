@@ -28,6 +28,17 @@ const TRANSPORT: &[&str] = &[
     "Empty reply from server", "transfer closed",
 ];
 
+/// The error [`copy_from_cache`] returns when the disk filled up during the download.
+pub const DISK_FULL: &str = "the disk is full";
+
+/// True when an error Nix printed says that the disk filled up: ENOSPC, or the store database's own words for it.
+pub fn disk_full(stderr: &str) -> bool {
+    stderr
+        .lines()
+        .filter(|l| l.trim_start().starts_with("error"))
+        .any(|l| l.contains("No space left on device") || l.contains("database or disk is full"))
+}
+
 /// True when every error Nix printed is a download the server turned away for now (HTTP 429 or 5xx) or a connection
 /// that failed: worth asking again later. A signature or hash refusal, a 404 or anything else is not. Only `error:`
 /// lines count: a download Nix retried into success leaves warnings, and the HTML of an error page follows the line.
@@ -139,6 +150,8 @@ pub fn copy_from_cache(cfg: &Config, from: &str, paths: &[&str], keys: &[String]
         Ok(())
     } else if server_busy(&r.stderr) {
         Err(BUSY.to_string())
+    } else if disk_full(&r.stderr) {
+        Err(DISK_FULL.to_string())
     } else {
         Err(r.why())
     }
@@ -367,6 +380,16 @@ error: unable to download 'http://127.0.0.1:37601/nar/1dikbm0p80imkqq7pn8ppp5mwy
         let mut n = 0;
         assert!(ask_again(|| { n += 1; Err("could not run nix".to_string()) }, &wait).is_err());
         assert_eq!(n, 1, "a call that could not run is not repeated");
+    }
+
+    #[test]
+    fn a_full_disk_is_told_from_a_bad_signature() {
+        assert!(disk_full("copying 2 paths...\nerror: writing to file: No space left on device\n"));
+        assert!(disk_full("error (ignored): x\n       error: writing to file: No space left on device\n"));
+        assert!(disk_full("error: executing SQLite query 'insert': database or disk is full (in '/nix/var/nix/db/db.sqlite')\n"));
+        assert!(!disk_full("error: cannot add path '/nix/store/x' because it lacks a signature by a trusted key\n"));
+        assert!(!disk_full("warning: No space left on device\n"));
+        assert!(!disk_full(NAR_503));
     }
 
     #[test]
