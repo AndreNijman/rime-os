@@ -965,6 +965,11 @@ jobs:
         if: ${{ !cancelled() }}
         run: ./tests/test-installer-messages.sh
 
+      # The offline ISO's upload, against a folder instead of the download host.
+      - name: Offline ISO upload never replaces a file
+        if: ${{ !cancelled() }}
+        run: ./tests/test-upload-offline-iso.sh
+
       # The boot splash handed to the login screen (NixOS today; the script is
       # shared). In `static` for the same reason (checks.seamless-boot boots it).
       - name: Boot splash handed to the login screen, never to the text console
