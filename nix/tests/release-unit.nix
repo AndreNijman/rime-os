@@ -532,7 +532,22 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
           case "$CHANNEL" in'
   # Concurrency (check_workflow.concurrency_problems, job_concurrency_problems). The expressions hold single quotes
   # and GitHub expressions, so they are built in single quotes.
-  wmutant "a run on main serialized as a whole (a merge waits for the older run)" \
+  # a release that runs is kept (check_workflow.release_kept_problems)
+  wmutant "a push that does not wait for the release that runs" \
+    "&& 'nix-release-run-main'" "&& format('nix-release-run-{0}', github.run_id)"
+  wmutant "a push cancels the running release's base job" "-base', inputs.action || 'release', github.ref) }}
+      cancel-in-progress: \''${{ github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}" "-base', inputs.action || 'release', github.ref) }}
+      cancel-in-progress: true"
+  wmutant "a push cancels the running release's legs" "github.ref, matrix.leg) }}
+      cancel-in-progress: \''${{ github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}" "github.ref, matrix.leg) }}
+      cancel-in-progress: true"
+  wmutant "every push waits, not only the newest" "    || format('nix-release-build-{0}', github.ref) }}
+" "    || format('nix-release-build-{0}', github.ref) }}
+  queue: max
+"
+  wmutant "the schedule beside a push's release" \
+    "github.event_name != 'workflow_dispatch') && 'nix-release-run-main'" "github.event_name == 'push') && 'nix-release-run-main'"
+  wmutant "a dispatch on main serialized as a whole" \
     "&& format('nix-release-run-{0}', github.run_id)" "&& 'nix-release-run-main'"
   wmutant "a run on main cancelled as a whole (its publish with it)" \
     'github.ref != '"'"'refs/heads/main'"'"' && !(' 'true || !('
@@ -556,8 +571,8 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
   wmutant "a leg's group without its variant (the legs cancel each other)" \
     "-variant-{2}', inputs.action || 'release', github.ref, matrix.leg)" "-variant', inputs.action || 'release', github.ref)"
   wmutant "a verify cancels a release's build" "-base', inputs.action || 'release', github.ref)" "-base', 'release', github.ref)"
-  wmutant "an older run's assemble left running" "-assemble', inputs.action || 'release', github.ref) }}
-      cancel-in-progress: true" "-assemble', inputs.action || 'release', github.ref) }}
+  wmutant "an older dispatch's assemble left running" "-assemble', inputs.action || 'release', github.ref) }}
+      cancel-in-progress: \''${{ github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}" "-assemble', inputs.action || 'release', github.ref) }}
       cancel-in-progress: false"
   wmutant "a build job that ignores its cancellation (always())" \
     "      !cancelled() && needs.changes.result == 'success' && needs.variants.result == 'success'
@@ -566,8 +581,26 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
   # nothing to release (rime-nix-release unchanged): only a release's legs stop, and only on the answer true of a job
   # that SUCCEEDED (check_workflow.unchanged_gate evaluates the legs' whole if:)
   wmutant "the legs built when there is nothing to release" \
-    "      && (needs.unchanged.result != 'success' || needs.unchanged.outputs.unchanged != 'true' || needs.changes.outputs.action != 'release')
-" ""
+    "github.repository)
+      && needs.variants.outputs.superseded != 'true'
+      && (needs.unchanged.result != 'success' || needs.unchanged.outputs.unchanged != 'true' || needs.changes.outputs.action != 'release')
+" "github.repository)
+      && needs.variants.outputs.superseded != 'true'
+"
+  # base, the evaluation shards, the two release check jobs and the shards' merge stop with them
+  for job in base checks-eval checks-release checks-rimed checks; do
+    JOB="$job" python3 -c '
+import os
+s = open("wf/nix-release.yml").read()
+i = s.index("\n  " + os.environ["JOB"] + ":\n")
+j = s.index("&& (needs.unchanged.result", i)
+assert "\n    permissions:" not in s[i:j]
+open("wf-mut-nix-release.yml", "w").write(s[:j] + s[s.index("\n", j) + 1:].lstrip())'
+    if python3 rel/check_workflow.py wf-mut-nix-release.yml > job.txt 2>&1; then echo "FAIL: $job builds with nothing to release"; exit 1; fi
+    grep -q "job $job: with unchanged success, answer .true., action release, the job runs" job.txt \
+      || { echo "FAIL: $job refused for another reason"; cat job.txt; exit 1; }
+    echo "killed: $job built when there is nothing to release"
+  done
   wmutant "a failed nothing-to-release check stops the release" \
     "&& (needs.unchanged.result != 'success' || needs.unchanged" "&& needs.unchanged.result == 'success' && (needs.unchanged"
   wmutant "a cancelled nothing-to-release check stops the release" \
@@ -581,16 +614,18 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
   wmutant "a verify that skips the legs" \
     "needs.unchanged.outputs.unchanged != 'true' || needs.changes.outputs.action != 'release')" \
     "needs.unchanged.outputs.unchanged != 'true')"
-  # superseded (check_workflow.superseded_gate): a build job's group cancels by arrival, so every job in one waits
-  # for the variants job's answer, and the answer comes from one fail-open step, last before any group is entered
+  # superseded (check_workflow.superseded_gate): every build job waits for the variants job's answer, and the answer
+  # comes from one fail-open step, last before any group is entered
   wmutant "the base job enters its group before the superseded answer" \
     "      && needs.variants.result == 'success' && needs.variants.outputs.released != 'true'
       && needs.variants.outputs.superseded != 'true'
 " "      && needs.variants.result == 'success' && needs.variants.outputs.released != 'true'
 "
   wmutant "a leg enters its group before the superseded answer" \
-    "      && needs.variants.outputs.superseded != 'true'
-      && (needs.unchanged.result" "      && (needs.unchanged.result"
+    "github.repository)
+      && needs.variants.outputs.superseded != 'true'
+      && (needs.unchanged.result" "github.repository)
+      && (needs.unchanged.result"
   wmutant "kernel-sign enters its group before the superseded answer" \
     "      && needs.variants.result == 'success' && needs.variants.outputs.superseded != 'true'
 " "      && needs.variants.result == 'success'
@@ -769,8 +804,8 @@ open("acc.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"]))' \
         if: needs.changes.outputs.build == 'full'
         continue-on-error: true"
   wmutant "the merge before the shards" \
-    'needs: [changes, kernel-sign, variants, checks-eval, checks-release, checks-rimed]' \
-    'needs: [changes, kernel-sign, variants, checks-release, checks-rimed]'
+    'needs: [changes, kernel-sign, variants, unchanged, checks-eval, checks-release, checks-rimed]' \
+    'needs: [changes, kernel-sign, variants, unchanged, checks-release, checks-rimed]'
   wmutant "rimed's cargo test never run" '.#checks.x86_64-linux.rimed-cargo-test' '.#rimed'
   wmutant "release-unit behind an if:" \
     "      - name: release-unit and release-plan
@@ -875,7 +910,7 @@ s = open("wf/nix-release.yml").read()
 assert os.environ["OLD"] in s
 open("wf-mut-nix-release.yml", "w").write(s.replace(os.environ["OLD"], os.environ["NEW"], 1))'
   if python3 rel/check_workflow.py wf-mut-nix-release.yml > group.txt 2>&1; then echo "FAIL: a numeric group passed"; exit 1; fi
-  grep -F "job base: a build job must be in a cancel-in-progress group" group.txt >/dev/null \
+  grep -F "job base: a build job must be in a group of its own action" group.txt >/dev/null \
     || { echo "FAIL: a numeric group was not a finding:"; cat group.txt; exit 1; }
   echo "killed (as a finding): a build job's group that is not a string"
 
