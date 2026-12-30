@@ -57,7 +57,7 @@
 // import ./catalogue.nix { inherit pkgs self; }
 # branding-surfaces-static, branding-surfaces (the ridge on os-release, the splash and the greeter)
 // import ./branding-surfaces.nix { inherit pkgs self; }
-# installer-nixos, installer-target-eval (the NixOS install path of installer/rime-install)
+# installer-nixos, installer-target-eval (the NixOS install path of installer/rime-install), root-grow (its first-boot part)
 // import ./installer.nix { inherit pkgs self; }
 # boot-loader-scan, boot-microcode, boot-esp-budget, luks-boot, kernel-vm-signed
 // import ./bootmatrix.nix { inherit pkgs self; }

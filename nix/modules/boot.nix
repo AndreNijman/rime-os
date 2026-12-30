@@ -203,6 +203,23 @@ in
       wantedBy = [ "multi-user.target" ];
     };
 
+    # The Windows app keeps an offline installer's packages in the last gigabytes of the root partition, and the
+    # installer hands that space to the filesystem as its very last step (rime-install-nixos.sh nixos_reclaim_tail).
+    # If the power goes just before that, it happens here. Only the installer writes the marker, and only when it
+    # installed from such a partition: on every other machine systemd skips this unit without running anything.
+    systemd.services.rime-root-grow = {
+      description = "Give Rime OS the disk space its installer used";
+      unitConfig.ConditionPathExists = "/var/lib/rime/install/grow-root";
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = [
+          "${pkgs.btrfs-progs}/bin/btrfs filesystem resize max /"
+          "${pkgs.coreutils}/bin/rm -f /var/lib/rime/install/grow-root"
+        ];
+      };
+      wantedBy = [ "multi-user.target" ];
+    };
+
     # What the Secure Boot entry's own text tells a user to run once they have started Rime OS with Secure Boot off
     # and the key file was missing: the hook again, which puts the certificate and the entry in place.
     systemd.services.rime-secureboot-key = {

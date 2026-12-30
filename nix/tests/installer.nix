@@ -200,6 +200,73 @@ in
       cp $env $out
     '';
 
+  # rime-root-grow runs on every Rime PC, so: with no marker it runs nothing at all, even where the root filesystem
+  # IS smaller than its partition (an owner may want that); with the marker it grows the root once and is done.
+  root-grow =
+    let unit = self.nixosConfigurations.rime.config.systemd.services.rime-root-grow;
+    in pkgs.testers.runNixOSTest {
+      name = "rime-root-grow";
+      nodes.machine = { lib, ... }: {
+        virtualisation = {
+          # A blank disk: the driver makes the default one (vda) ext4.
+          emptyDiskImages = [ 3072 ];
+          fileSystems."/" = lib.mkForce { device = "/dev/vdb"; fsType = "btrfs"; autoFormat = true; };
+        };
+        # The release configuration's own unit, unchanged.
+        systemd.services.rime-root-grow = {
+          inherit (unit) description unitConfig wantedBy;
+          serviceConfig = { inherit (unit.serviceConfig) Type ExecStart; };
+        };
+      };
+      testScript = ''
+        MARK = "/var/lib/rime/install/grow-root"
+
+        def size():
+            return int(machine.succeed("findmnt -bno SIZE /"))
+
+        def unit():
+            out = machine.succeed("systemctl show rime-root-grow -p ConditionResult,ActiveState,ExecMainStartTimestampMonotonic,Result")
+            return dict(line.split("=", 1) for line in out.split())
+
+        def restart():
+            machine.succeed("sync")
+            machine.shutdown()
+            machine.start()
+            machine.wait_for_unit("multi-user.target")
+
+        def idle():
+            u = unit()
+            assert u["ConditionResult"] == "no" and u["ActiveState"] == "inactive" and u["ExecMainStartTimestampMonotonic"] == "0", u
+            machine.fail("journalctl -b -o cat _SYSTEMD_UNIT=rime-root-grow.service | grep .")
+
+        machine.wait_for_unit("multi-user.target")
+        full = size()
+        with subtest("a root that fills its disk, no marker: skipped, nothing run"):
+            idle()
+
+        with subtest("a root smaller than its disk, no marker, and what an old install leaves behind: skipped, the size stays"):
+            machine.succeed("btrfs filesystem resize 2G /", "mkdir -p /boot/rimeinst /var/lib/rime/nix", "touch /boot/rimeinst/handoff.cfg")
+            small = size()
+            assert small < full
+            restart()
+            idle()
+            assert size() == small
+
+        with subtest("with the installer's marker: grown at the next start, the marker gone"):
+            machine.succeed(f"install -Dm0644 /dev/null {MARK}")
+            restart()
+            assert unit()["Result"] == "success" and unit()["ExecMainStartTimestampMonotonic"] != "0", unit()
+            assert size() >= full, (size(), full)
+            machine.fail(f"test -e {MARK}")
+
+        with subtest("and never again"):
+            machine.succeed("btrfs filesystem resize 2G /")
+            restart()
+            idle()
+            assert size() == small
+      '';
+    };
+
   # What the installed system looks like on its first boot, from the configuration a release ISO installs:
   # `splash` once on the kernel command line (plymouth adds it; desktop.nix only says quiet), a Fedora-style
   # ~/.zshrc for every new account (no zsh-newuser-install wizard on first login), the staged Windows installer
