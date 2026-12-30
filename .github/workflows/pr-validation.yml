@@ -1311,6 +1311,12 @@ jobs:
         if: ${{ !cancelled() }}
         run: ./tests/check-no-image-version-deletion.sh
 
+      # In this job for the same reason: a change to only the pinning workflow
+      # skipped the check that it never moves a pin.
+      - name: A netinstall image's pin is written once and names its exact digest
+        if: ${{ !cancelled() }}
+        run: ./tests/check-netinstall-pin.sh
+
       - name: Every shell script is linted, by discovery
         # A hand-written list of scripts cannot cover a file nobody remembered to
         # add: on 2026-09-12, 102 of 140 scripts were linted by nothing. This

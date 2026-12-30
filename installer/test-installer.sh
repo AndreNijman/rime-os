@@ -533,8 +533,8 @@ done
 # package versions (tests/check-no-image-version-deletion.sh, in the CI job
 # that always runs), and every release pins its digest with a durable
 # netinstall-<release> tag through pin-netinstall-image.yml (write-once, and
-# byte-for-byte: --preserve-digests), checked further down.
-_wf=../.github/workflows
+# byte-for-byte: tests/check-netinstall-pin.sh, in the same job). What is
+# checked here, further down, is that the ISO build says to run it.
 # Secure Boot enrolment (5b) runs after the installed system is unmounted, so
 # everything it needs from the deployment must be read before that unmount.
 # It used to read the key and the kernel's signing state from the empty mount
@@ -835,16 +835,12 @@ else
 fi
 rm -rf "$_rf"
 
-_pin="$_wf/pin-netinstall-image.yml"
-if [ -f "$_pin" ] && grep -q -- '--preserve-digests' "$_pin" \
-   && grep -q 'netinstall-\$RELEASE' "$_pin" && grep -q 'write-once' "$_pin" \
-   && grep -q "grep -q 'manifest unknown'" "$_pin" \
-   && grep -q 'pin-netinstall-image.yml' ./build-live-iso.sh \
+if grep -q 'pin-netinstall-image.yml' ./build-live-iso.sh \
    && ! grep -q 'release=vX.Y.Z' ./build-live-iso.sh; then
-    printf 'PASS  %-30s\n' "netinstall digest gets pinned"; pass=$((pass+1))
+    printf 'PASS  %-30s\n' "ISO build says to pin"; pass=$((pass+1))
 else
-    printf 'FAIL  %-30s %s\n' "netinstall digest gets pinned" \
-        "pin-netinstall-image.yml missing or not write-once/--preserve-digests, or build-live-iso.sh no longer says to run it"
+    printf 'FAIL  %-30s %s\n' "ISO build says to pin" \
+        "build-live-iso.sh no longer says to run pin-netinstall-image.yml with the real release"
     fail=$((fail+1))
 fi
 
