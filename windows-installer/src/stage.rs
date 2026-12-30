@@ -40,10 +40,11 @@ pub const MIB: u64 = 1024 * 1024;
 const ALIGN_LBA: u64 = 2048;
 /// The smallest root partition offered: the Linux installer's own floor for a
 /// root partition, so a space this app accepts is never refused after it has
-/// rewritten the GPT. The NixOS engine refuses a partition below 17 GB
-/// (installer/rime-install-nixos.sh NIXOS_PART_MIN_GB: a fresh system, one
-/// update beside it and the rollback generation, closure.md A11); the bootc
-/// engine's 10 GB floor is lower, so this one constant serves both ISOs.
+/// rewritten the GPT. The NixOS engine refuses a partition below 15 GB, or
+/// 17 GB with gaming (nix/release/floors.nix publishedPartition: a fresh
+/// system and one update beside it, closure.md A11), and this app cannot know
+/// which will be chosen; the bootc engine's 10 GB floor is lower.
+/// tests/test-windows-installer.sh fails when this is below the gaming floor.
 pub const MIN_ROOT_BYTES: u64 = 17 * 1000 * 1000 * 1000;
 /// Free space left on Rime's ESP after the live files. Rime's own boot files
 /// need about 30 MB; the rest is room for the systemd-boot layout Rime is
@@ -721,7 +722,7 @@ mod tests {
         if !tool("sfdisk") {
             panic!("sfdisk is required (util-linux)");
         }
-        // The NixOS engine refuses a root partition below 17 GB (NIXOS_PART_MIN_GB). A space that leaves 16.5 GB
+        // The NixOS engine refuses a gaming root partition below 17 GB (NIXOS_PART_MIN_GB). A space that leaves 16.5 GB
         // after Rime's ESP must be refused HERE, before the GPT is rewritten, not by the engine after.
         let disk = windows_disk();
         let (_iso, payload) = fake_iso();

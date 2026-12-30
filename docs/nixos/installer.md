@@ -86,10 +86,10 @@ reported as a network problem, not as a forged release.
 
 * a root filesystem other than btrfs;
 * a disk below the chosen system's floor in whole-disk mode, or a root partition below it in partition mode. The
-  floors are `nix/release/floors.nix`'s, stamped as `nixos-choices.json`: **16 GB** disk / **14 GB** partition for
-  `plain`, **19 GB** / **16 GB** for `plain-gaming` (18 GB disk before 2026-11-13's re-measure) (a fresh system and one update staged beside it, the figures
+  floors are `nix/release/floors.nix`'s, stamped as `nixos-choices.json`: **17 GB** disk / **15 GB** partition for
+  `plain`, **19 GB** / **17 GB** for `plain-gaming` (closure.md §13) (a fresh system and one update staged beside it, the figures
   `rime update`'s space gate and `rime install steam` use). The refusal names the choice: "/dev/vdc is too small for
-  Rime OS with gaming (Steam): 17 GB. ... Without gaming Rime OS needs 16 GB: go back and leave gaming off". The
+  Rime OS with gaming (Steam): 17 GB. ... Without gaming Rime OS needs 17 GB: go back and leave gaming off". The
   engine states no number of its own (`checks.installer-choices`);
 * an ISO without `nixos-choices.json`, `gaming=yes` on an ISO or release without a gaming system, `gaming=` other than
   `yes`/`no`, and `gaming=yes` on a bootc ISO;
@@ -167,8 +167,8 @@ change to the app, with two consequences:
   with a test at 16.5 GB (`cargo test` 45 passed, `artifacts/installer2/windows-app-cargo-test.log`; with the floor
   back at 16 GB the new test fails, `artifacts/installer2/mutants/windows-app-floor16.log`). The published v3.2.0
   `.exe` and the website still carry 16 GB until the next installer release. The engine's partition floors are now
-  14 GB (`plain`) and 16 GB (`plain-gaming`), both below the app's 17 GB, so a space the app accepts is never refused
-  by the engine for size; the app's 17 GB is not lowered here (it is the published app's figure, P3 release).
+  15 GB (`plain`) and 17 GB (`plain-gaming`), neither above the app's 17 GB, so a space the app accepts is never refused
+  by the engine for size; `tests/test-windows-installer.sh` fails when the app's figure is below the gaming one.
 
 ESP room on a machine installed from Windows: the app sizes Rime's ESP as payload + 512 MiB + 16 MiB rounded up to
 256 MiB. For the lab ISO's six files (2,057,417,888 bytes) that is 2,684,354,560 bytes, leaving about 598 MiB beside

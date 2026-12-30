@@ -236,9 +236,9 @@ in
         cores = 4;
         diskSize = 12288;
         # vdb: the whole-disk target (21.5 GB, above every floor); vdc: 16 GiB = 17.2 GB, above the plain floor
-        # (16 GB) and below the gaming one (19 GB); vdd: a Windows-shaped disk for partition mode; vde: a small stick
-        # for the recovery key; vdf: 14 GiB = 15.0 GB, below the plain floor.
-        emptyDiskImages = [ 20480 16384 24576 64 14336 ];
+        # (17 GB) and below the gaming one (19 GB); vdd: a Windows-shaped disk for partition mode; vde: a small stick
+        # for the recovery key; vdf: 15 GiB = 16.1 GB, below the plain floor.
+        emptyDiskImages = [ 20480 16384 24576 64 15360 ];
         additionalPaths = [ target targetGaming ];
       };
       nix.settings.experimental-features = [ "nix-command" ];
@@ -360,7 +360,7 @@ in
 
       with subtest("refused by name, nothing written: a disk below the plain floor (floors.nix: ${toString choicesData.variants.plain.disk_gb} GB)"):
           answers("/dev/vdf")
-          refused("/dev/vdf", "", "/dev/vdf is too small for Rime OS: 15 GB",
+          refused("/dev/vdf", "", "/dev/vdf is too small for Rime OS: 16 GB",
                   "Rime OS needs a disk of at least ${toString choicesData.variants.plain.disk_gb} GB")
 
       with subtest("refused by name, nothing written: gaming chosen on a disk below the gaming floor (${toString choicesData.variants.plain-gaming.disk_gb} GB)"):
@@ -370,7 +370,7 @@ in
                   "Without gaming Rime OS needs ${toString choicesData.variants.plain.disk_gb} GB")
 
       with subtest("refused by name, nothing written: gaming chosen on a partition below the gaming partition floor (${toString choicesData.variants.plain-gaming.partition_gb} GB); plain fits it (dry run)"):
-          # vdf2 is about 14.5 GB: above the plain partition floor (14 GB), below the gaming one (16 GB).
+          # vdf2 is about 15.6 GB: above the plain partition floor (15 GB), below the gaming one (17 GB).
           installer.succeed(
               "sgdisk -n 1:0:+512M -t 1:ef00 -n 2:0:0 -t 2:8304 /dev/vdf", "udevadm settle",
               "mkfs.vfat -F 32 -n ESPTEST /dev/vdf1")
@@ -378,7 +378,7 @@ in
           rc, out = run()
           print(out)
           assert rc != 0 and "Nothing has been erased" in out, out
-          for w in ("/dev/vdf2 is too small for Rime OS with gaming (Steam): 14 GB",
+          for w in ("/dev/vdf2 is too small for Rime OS with gaming (Steam): 15 GB",
                     "needs a partition of at least ${toString choicesData.variants.plain-gaming.partition_gb} GB",
                     "Without gaming Rime OS needs ${toString choicesData.variants.plain.partition_gb} GB"):
               assert w in out, (w, out)

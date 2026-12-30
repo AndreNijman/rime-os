@@ -16,17 +16,19 @@ pub const EFI_SYSTEM: &str = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b";
 pub const MICROSOFT_RESERVED: &str = "e3c9e316-0b5c-4db8-817d-f92df00215ae";
 pub const WINDOWS_RECOVERY: &str = "de94bba4-06d1-4d40-a16a-bfd50179d6ac";
 
-/// 16 decimal GB, borrowed from `installer/rime-install` and applied to a
-/// different thing.
+/// 17 decimal GB: the largest root partition the NixOS installer asks for
+/// (gaming, `nix/release/floors.nix` publishedPartition), and the same figure
+/// as `stage::MIN_ROOT_BYTES`. tests/test-windows-installer.sh fails when
+/// either is below it.
 ///
-/// That installer checks `$DISK` — in BOTH of its modes, whole-disk and
+/// The bootc installer's own 16 GB is applied to a different thing: it checks `$DISK` — in BOTH of its modes, whole-disk and
 /// partition (`installer/rime-install:849-855`), so in partition mode it never
 /// sizes the target partition at all. A 40 GB disk with a 2 GB free partition
-/// passes its check and still cannot hold Rime. This program applies the same
+/// passes its check and still cannot hold Rime. This program applies its
 /// number to the partition, which is the thing that has to hold the operating
 /// system, and is therefore **stricter than the Linux installer**, not equal
 /// to it. Worth knowing before anyone "aligns" the two.
-pub const MINIMUM_ROOT_BYTES: u64 = 16 * 1000 * 1000 * 1000;
+pub const MINIMUM_ROOT_BYTES: u64 = 17 * 1000 * 1000 * 1000;
 
 pub fn type_name(guid: &str) -> &'static str {
     match guid {
@@ -712,6 +714,6 @@ mod tests {
         assert_eq!(human(999), "999 bytes");
         assert_eq!(human(1_000), "1.0 kB");
         assert_eq!(human(500_107_862_016), "500.1 GB");
-        assert_eq!(human(MINIMUM_ROOT_BYTES), "16.0 GB");
+        assert_eq!(human(MINIMUM_ROOT_BYTES), "17.0 GB");
     }
 }

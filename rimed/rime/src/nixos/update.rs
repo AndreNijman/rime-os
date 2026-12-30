@@ -320,11 +320,13 @@ fn fetch_paths(
     Ok(())
 }
 
-/// A download that failed: the server busy (HTTP 429 or 5xx, or no connection, after every try), or anything else,
-/// which is a refused signature or hash (F15).
+/// A download that failed: the server busy (HTTP 429 or 5xx, or no connection, after every try), the disk
+/// full, or anything else, which is a refused signature or hash (F15).
 fn download_failed(e: &str) -> Stop {
     if e.contains(store::BUSY) {
         stop(store::BUSY_MESSAGE.to_string())
+    } else if e.contains(store::DISK_FULL) || store::disk_full(e) {
+        stop("rime: the disk filled up during the download. The partly downloaded paths are not used; the system was not changed. Free some space (`sudo rime gc` removes old generations) and try again.".to_string())
     } else {
         stop(format!("rime: a download did not match its signature ({e}). The partly downloaded paths are not used; nothing was changed."))
     }
@@ -939,6 +941,16 @@ pub fn catalogue_outs(m: &Manifest) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_full_disk_is_not_called_a_bad_signature() {
+        for e in [store::DISK_FULL, "error: writing to file: No space left on device"] {
+            let m = download_failed(e).message;
+            assert!(m.contains("the disk filled up") && m.contains("the system was not changed"), "{m}");
+            assert!(!m.contains("signature"), "{m}");
+        }
+        assert!(download_failed("hash mismatch").message.contains("did not match its signature"));
+    }
 
     #[test]
     fn a_non_default_boot_entry_holds_the_live_switch_back() {
