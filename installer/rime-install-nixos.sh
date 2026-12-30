@@ -96,6 +96,7 @@ NIXOS=0
 # digest, skopeo, the registry) apply: they are switched off here and the NixOS
 # path checks the network for its own cache (nixos_net_check).
 if [ "$NIXOS" = 1 ]; then
+  # shellcheck disable=SC2034  # read by rime-install, which sources this file
   NETINSTALL=0
 fi
 
@@ -365,8 +366,8 @@ nixos_net_diagnose() {  # $1=URL
 
 nixos_net_check() {  # $1=URL — waits for a just-connected link, then refuses by the layer that is missing
   case "$1" in file://*) return 0 ;; esac
-  local v="" w
-  for w in 1 2 3 4 5 6 7 8 9 10; do
+  local v=""
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
     v=$(nixos_net_diagnose "$1")
     [ "$v" = ok ] && break
     sleep 2
@@ -773,7 +774,7 @@ nixos_host_toml() {  # $1=file — host.toml for this machine (rime-hostlayer's 
 }
 
 nixos_esp() {  # $1=mounted ESP  $2=its FAT UUID — Fedora's shim + GRUB with bootupd's static config
-  local d="$1" u="$2" x f
+  local d="$1" u="$2" f
   # A Fedora-family neighbour's \EFI\fedora is rewritten below: its originals go to ESP_BACKUP_DIR first, as on
   # the bootc path (cp -n keeps the TRUE originals an earlier install backed up).
   if [ "${ESP_SHARED_FEDORA:-0}" = 1 ] && [ -d "$d/EFI/fedora" ]; then
@@ -875,6 +876,7 @@ nixos_install() {
   local esp root dev esp_uuid groups g have_groups espnum
   TARGET_DESC="${TARGET_DESC:-$DISK}"
   note "Installing Rime OS to $TARGET_DESC … (full log: $LOG)"
+  # shellcheck disable=SC2034  # read by die() in rime-install, which sources this file
   WROTE_DISK=1
   udevadm settle --timeout=30 >>"$LOG" 2>&1 || true
   if [ "$INSTALL_MODE" = partition ]; then
@@ -1010,6 +1012,7 @@ nixos_install() {
   gen=${gen#system-}; gen=${gen%-link}
   nixos_release_state "$gen" || nixos_fail "Could not record the installed release"
   nixos_switches || nixos_fail "Could not switch on the features of the $NIXOS_INSTALL_VARIANT system"
+  # shellcheck disable=SC2034  # read by die() in rime-install, which sources this file
   INSTALLED_OK=1
   log "nixos: entries: $(ls "$TROOT/boot/loader/entries" | tr '\n' ' '); release $NIXOS_RELEASE generation $gen"
 
@@ -1052,6 +1055,7 @@ nixos_install() {
   fi
 
   # Every step that can fail is through; until here a computer with another system still starts that one.
+  # shellcheck disable=SC2034  # read by rime-install
   NIXOS_STARTS=1
   # A firmware boot entry for shim, as bootupd makes for a bootc install, but
   # never for a loop-backed disk (BOOT-BREAKAGE-2026-09-20: that entry would

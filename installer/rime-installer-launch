@@ -403,6 +403,7 @@ log "diagnostic written — handing tty1 to an interactive root shell"
 # the last safety net — takes over.
 shopt -s execfail   # a failed exec must fall through to the exit below, not
                     # abort the script silently
+# shellcheck disable=SC2093  # execfail is set above, so the lines below do run when this exec fails
 exec /bin/bash -i </dev/tty1 >/dev/tty1 2>&1
 log "FATAL: could not exec a rescue shell on tty1"
 exit 70   # EX_SOFTWARE: internal error — unambiguously an installer defect

@@ -262,7 +262,10 @@ jobs:
           # A PR changing only the generator set rust+engine, not installer, and
           # skipped the one suite that checks it. The file an assertion is ABOUT
           # has to select the job that runs it.
-          grep -Eq '^(installer/|files/system/systemd/rime-keymap-env$)' <<<"$files" && installer=true
+          # `tests/lib/atspi.sh` and `tests/atspi-walk.py` for the same reason:
+          # installer/test-installer-a11y.sh reads the installer's screens with
+          # them, and only the installer-a11y job runs it.
+          grep -Eq '^(installer/|files/system/systemd/rime-keymap-env$|tests/(lib/atspi\.sh|atspi-walk\.py)$)' <<<"$files" && installer=true
           # files/** is the whole runtime payload of the image — the package
           # engine, session launchers, guards. A PR touching only that used to
           # run nothing but a syntax check that did not even reach it.
@@ -1300,6 +1303,29 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 \
             || echo "note: no apparmor userns restriction on this kernel"
           ./tests/test-local-check.sh
+
+      # An installer ISO and a machine going back to an earlier release both pull
+      # an old digest. It is in this job because this job always runs: as part of
+      # the installer suite it was skipped by a change to any other workflow.
+      - name: No workflow deletes published image versions
+        if: ${{ !cancelled() }}
+        run: ./tests/check-no-image-version-deletion.sh
+
+      # In this job for the same reason: a change to only the pinning workflow
+      # skipped the check that it never moves a pin.
+      - name: A netinstall image's pin is written once and names its exact digest
+        if: ${{ !cancelled() }}
+        run: ./tests/check-netinstall-pin.sh
+
+      - name: Every shell script is linted, by discovery
+        # A hand-written list of scripts cannot cover a file nobody remembered to
+        # add: on 2026-09-12, 102 of 140 scripts were linted by nothing. This
+        # finds them instead. It is in this job because this job always runs.
+        # While it sat in an `engine` shard, a change to only installer/, tools/,
+        # kernel/ or android/tools/ set no engine selector and skipped it.
+        # The runner image ships shellcheck; without one the check fails.
+        if: ${{ !cancelled() }}
+        run: ./tests/check-shellcheck-coverage.sh
 
   static-windows:
     name: Static validation — Windows installer
@@ -5569,32 +5595,6 @@ jobs:
         # and a skipped check reads as success.
         if: ${{ !cancelled() }}
         run: ./tests/check-no-conflict-markers.sh
-
-      - name: Every shell script is linted, by discovery
-        # `if: !cancelled()` for the reason the comment block below gives
-        # about placement, read in its other direction. That block is about a
-        # known-red step ABOVE the gates; the same "a skipped check counts as
-        # success" shape arrives from any red step above them, known or not.
-        # On run 34714159369 it did: `Run virtualization assertions` went red
-        # and BOTH of these gates reported `-`, so the branch that was wiring
-        # suites into CI got no runner evidence that the suite gate passed.
-        # A gate a defect elsewhere in the job can switch off is not a gate.
-        if: ${{ !cancelled() }}
-        run: |
-          # The step above lints a hand-written LIST. A list cannot cover a file
-          # nobody remembered to add, and on 2026-09-12 it did not: 140 shell
-          # scripts under tests/ and files/, 38 named, 102 not — including four
-          # suites landed in the previous two days and both of the checkers
-          # written to catch exactly this species of gap. That is the same
-          # defect as a path selector naming nothing: the step runs, reports
-          # success, and inspects nothing.
-          #
-          # This one FINDS the scripts. It lives in an `engine` shard because
-          # the engine selector — `^(files/|tests/|Containerfile|\.github/workflows/)`
-          # — covers every directory it walks, so no edit to a discovered script
-          # can reach `main` without this step running. Putting it anywhere else
-          # would make it another instance of the bug the comments above describe.
-          ./tests/check-shellcheck-coverage.sh
 
   # ── the release rechunker, on the runner type that runs it for real ─────
   # build-image.yml's image job runs rechunk/rechunk-image on ubuntu-24.04:

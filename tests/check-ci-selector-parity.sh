@@ -279,6 +279,17 @@ expect 'a PR changing only another workflow still selects only engine' \
     'rc=0 jobs=[engine]' \
     "$(onlyfile "$WORK/other" .github/workflows/nix.yml)"
 
+# The installer's accessibility suite reads the screens with these two, and only
+# the installer-a11y job runs it. Another file under tests/ does not select it.
+for f in tests/lib/atspi.sh tests/atspi-walk.py; do
+    expect "a PR changing only $f selects the installer jobs" \
+        'rc=0 jobs=[engine,installer,rust]' \
+        "$(onlyfile "$WORK/$(basename "$f")" "$f")"
+done
+expect 'a PR changing only another test does not select the installer jobs' \
+    'rc=0 jobs=[engine,rust]' \
+    "$(onlyfile "$WORK/othertest" tests/test-windows-installer.sh)"
+
 # ── the trigger and the in-step list must agree ──────────────────────────────
 if diff -q "$WORK/push-branches" "$WORK/integration-branches" >/dev/null 2>&1; then
     ok "on.push.branches equals the step's INTEGRATION_BRANCHES ($(tr '\n' ' ' < "$WORK/push-branches"))"

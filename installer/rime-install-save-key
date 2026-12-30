@@ -143,7 +143,7 @@ sync -f "$mnt/$name" 2>/dev/null || sync
 umount "$mnt" >>"$LOG" 2>&1 || fail "$target could not be unmounted after writing; do not remove it yet, then try again"
 # Read it back from the stick itself, not from the page cache of the mount that wrote it.
 blockdev --flushbufs "$target" >/dev/null 2>&1 || :
-# shellcheck disable=SC2086
+# shellcheck disable=SC2046  # two words for NTFS, none for the rest
 mount -o ro $([ "$fs" = ntfs ] && echo "-t ntfs3") "$target" "$mnt" >>"$LOG" 2>&1 || fail "$target could not be mounted again to check the copy"
 grep -Fx "    $KEY" "$mnt/$name" >/dev/null 2>&1 || fail "the copy on $target does not read back correctly"
 umount "$mnt" >>"$LOG" 2>&1 || :

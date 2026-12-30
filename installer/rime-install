@@ -213,7 +213,7 @@ NETINSTALL=0
 NIXOS=0
 for _nl in "${RIME_NIXOS_LIB:-/usr/lib/rime-installer/rime-install-nixos.sh}" "$(dirname "$0")/rime-install-nixos.sh"; do
   if [ -r "$_nl" ]; then
-    # shellcheck source=rime-install-nixos.sh
+    # shellcheck source-path=SCRIPTDIR source=rime-install-nixos.sh
     . "$_nl"
     break
   fi
