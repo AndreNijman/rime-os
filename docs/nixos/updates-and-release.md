@@ -741,6 +741,12 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   payload has a group of its own the same way. Off main, a push is a dry-run proof in a group of its ref, and the next
   push there cancels it. `check_workflow.py` evaluates both layers for
   every trigger, ref, action and matrix key, and plays pushes against a running release (`release_kept_problems`).
+- **Before a manual release, look for one that is running.** A dispatch with `action=release` on main starts at once and
+  cancels the build jobs of the release that runs there, whatever commit it is on: hours of work can be lost. Look first:
+  `gh run list -w nix-release.yml -b main -L 10`. A run titled "nix-release release" that is `in_progress` is a release
+  under way. Let it finish, unless the new one is urgent. (A publish that has started is never cancelled.) The
+  dispatch does not wait by itself because GitHub keeps one waiting run per group: the next push would replace it, and
+  a `rollback` or `force` would be lost with it.
 - **Two daily runs.** The refresh of the channel document and the rime-shell pickup are two crons, told apart by
   `github.event.schedule`. The refresh (02:23 UTC, titled "nix-release refresh") is in a group of its own run: it waits
   for no release, only its one job for a writer at work, and it builds and supersedes nothing. The pickup (02:53 UTC) is a

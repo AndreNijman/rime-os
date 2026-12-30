@@ -82,7 +82,7 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: "release = build and publish; verify = build every variant and run publish's checks, publish nothing; refresh = re-sign the channel document; promote = point a channel"
+        description: "release = build and publish, and CANCELS the build jobs of a release that is running on main (look first: gh run list -w nix-release.yml -b main -L 10); verify = build every variant and run publish's checks, publish nothing; refresh = re-sign the channel document; promote = point a channel"
         type: choice
         options: [release, verify, refresh, promote]
         default: release
