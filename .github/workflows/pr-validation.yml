@@ -1304,6 +1304,13 @@ jobs:
             || echo "note: no apparmor userns restriction on this kernel"
           ./tests/test-local-check.sh
 
+      # An installer ISO and a machine going back to an earlier release both pull
+      # an old digest. It is in this job because this job always runs: as part of
+      # the installer suite it was skipped by a change to any other workflow.
+      - name: No workflow deletes published image versions
+        if: ${{ !cancelled() }}
+        run: ./tests/check-no-image-version-deletion.sh
+
       - name: Every shell script is linted, by discovery
         # A hand-written list of scripts cannot cover a file nobody remembered to
         # add: on 2026-09-12, 102 of 140 scripts were linted by nothing. This

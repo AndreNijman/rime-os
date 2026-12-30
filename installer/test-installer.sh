@@ -530,18 +530,11 @@ done
 # A published netinstall ISO downloads a pinned DIGEST. Once :rime moves on,
 # that digest is untagged, and deleting untagged package versions would break
 # every ISO in the wild at its first pull. Two halves: no workflow may delete
-# package versions, and every release pins its digest with a durable
+# package versions (tests/check-no-image-version-deletion.sh, in the CI job
+# that always runs), and every release pins its digest with a durable
 # netinstall-<release> tag through pin-netinstall-image.yml (write-once, and
-# byte-for-byte: --preserve-digests).
+# byte-for-byte: --preserve-digests), checked further down.
 _wf=../.github/workflows
-# Comment lines are skipped: explaining why deletion is dangerous is not deletion.
-_del=$(grep -nE 'delete-package-versions|/packages/container/[^[:space:]]*/versions/|(-X|--method)[[:space:]]+DELETE[^#]*packages' "$_wf"/*.yml 2>/dev/null \
-       | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)
-if [ -n "$_del" ]; then
-    printf 'FAIL  %-30s %s\n' "no GHCR version deletion" "$(head -1 <<<"$_del")"; fail=$((fail+1))
-else
-    printf 'PASS  %-30s\n' "no GHCR version deletion"; pass=$((pass+1))
-fi
 # Secure Boot enrolment (5b) runs after the installed system is unmounted, so
 # everything it needs from the deployment must be read before that unmount.
 # It used to read the key and the kernel's signing state from the empty mount
