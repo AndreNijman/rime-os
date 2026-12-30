@@ -682,8 +682,8 @@ memory) and greetd restarted, because the test cannot pick a session with the ke
 
 - ~~Screen lock in KDE and COSMIC under rime-greet; GNOME has none.~~ Proven by `checks.desktop-lock-{gnome,kde,cosmic}` (§12.10).
 - What a lid close does in each desktop: the VM tests record the inhibitors, a VM has no lid.
-- A real suspend and resume while locked: the VM aborts s2idle, so `checks.desktop-lock-gnome` proves only that
-  the lock is set before the kernel starts to suspend (§12.10).
+- A real suspend and resume while locked: the VM's devices stay awake (`pm_test`), so `checks.desktop-lock-gnome`
+  proves only that the lock is set before the kernel starts to suspend (§12.10).
 - `checks.polish` was not re-run: it boots three VMs at once, over this host's two-VM limit for this work.
 - Real hardware: GNOME/KDE/COSMIC on katana's NVIDIA GPU and its panel.
 - The COSMIC battery applet showing rimed's profile: the VM has no battery, Initial Setup covers the panel in the
@@ -857,8 +857,10 @@ Found while building:
   (§3.5) is not affected today because it asks only sessions that run Rime Shell (open-items).
 - **Plasma's lock screen offers "Switch User"**, which needs a display manager that can start a second greeter;
   greetd cannot (`shots-kde-4/kde-wrong-password.png`; open-items, not changed here). GNOME's is turned off (§12.4).
-- **The VM cannot finish a suspend**: its virtio devices refuse s2idle (-95) and the kernel aborts. The check proves
-  the lock comes before `PM: suspend entry`, not a real sleep and wake; that is hardware (§12.5).
+- **The VM cannot finish a suspend**: its virtio devices refuse s2idle (-95) and the kernel aborts; once, in CI, the
+  virtual GPU and the console never answered after that. The check now stops the kernel after it has frozen the
+  processes (`pm_test` = `freezer`), so no device suspends. It proves the lock comes after logind's `PrepareForSleep`
+  and before `PM: suspend entry`, not a real sleep and wake; that is hardware (§12.5).
 - **Security review of 1ef5856cc (no bypass found; six hardening items), all done on this branch**: channels keyed by
   uid, two per uid, idle timeout, closed on `SessionRemoved`, `LimitNOFILE=1024` + fd watchdog, conversation started
   before the method returns (item 1); socket 0600 owned by the session uid, GLib's handshake checked in source
