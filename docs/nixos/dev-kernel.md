@@ -42,5 +42,7 @@ the source of exactly one object in vmlinux or in a module, it runs the compile 
 the link alone. In every other case (a header, a new or deleted file, a `.c` file that another one includes, another
 config) make does a complete build. `checks.dev-kernel` tests that choice, against a mutant.
 
-State is in `~/.cache/rime-dev-kernel/NAME` (`RIME_DEVKERNEL_ROOT`); a tree takes 3 to 4 GB. `RIME_DEVKERNEL_JOBS` sets
-the number of jobs, `RIME_DEVKERNEL_MIN_AVAIL_MB` the free memory it wants before it starts a VM.
+State is in `~/.cache/rime-dev-kernel/NAME` (`RIME_DEVKERNEL_ROOT`); a tree takes 3 to 4 GB. `RIME_DEVKERNEL_MIN_AVAIL_MB`
+sets the free memory it wants before it starts a VM.
+
+A build uses every core by default. On a desktop in use, set `RIME_DEVKERNEL_JOBS`, for example to 8.
