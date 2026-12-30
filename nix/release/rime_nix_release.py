@@ -1188,6 +1188,8 @@ def cmd_merge(a):
 # names no wait). A 403 that says neither is a real refusal and is never retried. One request waits at most RATE_LIMIT_BUDGET in all.
 RATE_LIMIT_BUDGET = 3600
 RATE_LIMIT_MAX_WAIT = 900
+# Deltas are optional, so the time their uploads may take, waits included, is bounded for each of the two passes.
+DELTA_UPLOAD_BUDGET = 2700
 
 
 def rate_limit_wait(code, headers, body, n, now=None):
@@ -1203,6 +1205,10 @@ def rate_limit_wait(code, headers, body, n, now=None):
         wait = int(get("x-ratelimit-reset")) - int(now if now is not None else time.time()) + 1
     elif "secondary rate limit" in text or code == 429:
         wait = 60 * 2 ** n
+    elif "api rate limit exceeded" in text:
+        # The hourly limit, answered without its headers: uploads.github.com does that (publish run 52722692586,
+        # 2026-12-31), and the release was refused for it. The reset can be up to an hour away.
+        wait = RATE_LIMIT_MAX_WAIT
     else:
         return None
     return max(1, min(RATE_LIMIT_MAX_WAIT, wait))
@@ -1219,6 +1225,7 @@ class GitHub:
         self.repo, self.token = repo, token
         self.api, self.uploads, self.download = api.rstrip("/"), uploads.rstrip("/"), download.rstrip("/")
         self.max_assets = max_assets
+        self.deadline = None  # time.monotonic() after which no rate limit is waited out (optional uploads only)
 
     def _req(self, method, url, body=None, headers=None, ok=(200, 201, 204), length=None):
         import urllib.request
@@ -1250,6 +1257,8 @@ class GitHub:
                 # A rate limit refuses the request before it is processed (no asset is created), so asking again,
                 # after the wait GitHub names, is safe for uploads too. Its retries do not use up the 5xx ones.
                 wait = rate_limit_wait(e.code, dict(e.headers or {}), raw, limited)
+                if wait is not None and self.deadline is not None and time.monotonic() + wait > self.deadline:
+                    return e.code, raw[:500]
                 if wait is not None and waited + wait <= RATE_LIMIT_BUDGET:
                     log(f"github: {method} {url.split('?')[0]} rate limited ({e.code}); asking again in {wait} s")
                     time.sleep(wait)
@@ -1315,9 +1324,22 @@ class GitHub:
     def url(self, tag, name):
         return f"{self.download}/{self.repo}/releases/download/{tag}/{name}"
 
-    def put_assets(self, release_id, files):
+    def put_optional_assets(self, release_id, files, budget):
+        """put_assets for files a release can go out without: ({name: url}, uploaded, why it stopped or None). A
+        refusal, or `budget` seconds, ends the uploads; what is up already is still in the returned urls."""
+        urls, count, self.deadline = {}, [0], time.monotonic() + budget
+        try:
+            self.put_assets(release_id, files, urls, count)
+            return urls, count[0], None
+        except Refused as e:
+            return urls, count[0], str(e)
+        finally:
+            self.deadline = None
+
+    def put_assets(self, release_id, files, urls=None, count=None):
         """files: {asset name: local path}. Uploads what is not already an uploaded asset of the same size in the
-        release `release_id` or its parts (<id>-part2, ...), skipping the rest; returns ({name: url}, uploaded)."""
+        release `release_id` or its parts (<id>-part2, ...), skipping the rest; returns ({name: url}, uploaded).
+        `urls` and `count` ([n]), when given, are filled as it goes, so a caller has them after a refusal too."""
         for name, path in files.items():
             if not re.match(r"^[0-9a-z]{52}\.(nar(\.[a-z0-9]+)?|delta)$", name):
                 raise Refused(f"{name} is not a NAR or delta file name")
@@ -1332,15 +1354,22 @@ class GitHub:
                 break
             parts.append([tag, rel, {x["name"]: x for x in self.assets(rel)}])
             n += 1
-        urls, uploaded = {}, 0
-        for name, path in sorted(files.items()):
+        urls = {} if urls is None else urls
+        count = [0] if count is None else count
+        todo = []
+        for name, path in sorted(files.items()):  # what is up already first: a refusal below must not hide it
             size = os.path.getsize(path)
             where = next((p for p in parts if name in p[2]), None)
+            x = where[2][name] if where is not None else {}
+            if x.get("state") == "uploaded" and x.get("size") == size:
+                urls[name] = self.url(where[0], name)
+            else:
+                todo.append((name, path, where))
+        for name, path, where in todo:
+            if self.deadline is not None and time.monotonic() > self.deadline:
+                raise Refused(f"the time for optional uploads is used up, {len(files) - len(urls)} files left")
             if where is not None:
                 x = where[2][name]
-                if x.get("state") == "uploaded" and x.get("size") == size:
-                    urls[name] = self.url(where[0], name)
-                    continue
                 # A failed upload leaves the name taken (state "starter"/"new") or a wrong size: replace it.
                 log(f"github: replacing the broken asset {name} in {where[0]} ({x.get('state')}, {x.get('size')} B)")
                 self.delete_asset(x)
@@ -1354,8 +1383,8 @@ class GitHub:
                     parts.append(where)
             where[2][name] = self.upload(where[1], name, path)
             urls[name] = self.url(where[0], name)
-            uploaded += 1
-        return urls, uploaded
+            count[0] += 1
+        return urls, count[0]
 
 
 def git(args, cwd=None, env=None, check=True):
@@ -2100,8 +2129,10 @@ class EarlyDeltaUpload:
         def run():
             try:
                 if self.files:
-                    _, n = gh.put_assets(release, self.files)
+                    _, n, why = gh.put_optional_assets(release, self.files, DELTA_UPLOAD_BUDGET)
                     log(f"deltas: {n} uploaded while Pages deploys")
+                    if why:
+                        raise Refused(why)
             except Exception as e:  # reported; the authoritative pass uploads what is missing
                 self.error = e
                 log(f"deltas: the early upload stopped ({e}); publish uploads what is missing after the public check")
@@ -2113,11 +2144,15 @@ class EarlyDeltaUpload:
 
 
 def publish_deltas(gh, release, artifact, entries):
-    """Upload the bound deltas as release assets beside the NARs; [entry + file] for the ones that answer publicly."""
+    """Upload the bound deltas as release assets beside the NARs; [entry + file] for the ones that answer publicly.
+    A delta only makes a download smaller: the release goes out without the ones that could not be uploaded."""
     if not entries:
         return []
     files = {e["name"]: os.path.join(artifact, "deltas", e["name"]) for e in entries}
-    urls, uploaded = gh.put_assets(release, files)
+    urls, uploaded, why = gh.put_optional_assets(release, files, DELTA_UPLOAD_BUDGET)
+    if why:
+        log(f"deltas: the uploads stopped ({why}); {len(files) - len(urls)} paths are published without their delta")
+    entries = [e for e in entries if e["name"] in urls]
 
     def reachable(url):
         try:
