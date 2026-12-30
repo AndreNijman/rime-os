@@ -8,7 +8,7 @@ the Nix store or sent to a cache. A change that works here still needs `checks.k
 real build.
 
 ```
-nix run .#dev-kernel -- setup          # once: source, patches, config (again after a kernel bump, under another --name)
+nix run .#dev-kernel -- setup          # source, patches, config; in a tree that exists, the config alone (after a bump: another --name)
 $EDITOR "$(nix run .#dev-kernel -- path)/drivers/char/random.c"
 nix run .#dev-kernel -- run            # build what changed, boot it
 nix run .#dev-kernel -- run --test ./my-test.sh    # my-test.sh runs in the guest, under busybox sh
@@ -17,6 +17,10 @@ nix run .#dev-kernel -- run --test ./my-test.sh    # my-test.sh runs in the gues
 `boot` passes when the guest has loaded the modules for its devices, the test script exits 0 and the kernel log has no
 warning or oops.
 
+Its version ends in `-qemu-only`, in `uname -r` and in every module, and `build` and `boot` refuse a tree without that.
+It is never a derivation, so it cannot get into a binary cache or a system profile by itself. The shipped kernels'
+store paths do not depend on any of these files.
+
 ## What differs from the shipped kernel
 
 The source, patches, compiler and config are those of `packages.rime-kernel`, except:
@@ -24,7 +28,7 @@ The source, patches, compiler and config are those of `packages.rime-kernel`, ex
 | Left out | Why | Effect |
 |---|---|---|
 | Debug information, and with it BTF | most of the compiler's output and a slow step in every link | no sched_ext and no BPF CO-RE; `setup --btf` keeps them |
-| Module compression, and signatures at install | a VM test does not need them | modules load unsigned |
+| Module compression and signatures | a VM test does not need them | modules load unsigned |
 | Modules a VM test does not need | about 6,400 modules become about 40 | `setup --keep drivers/hid` adds a directory |
 | `bzImage` | QEMU starts `vmlinux` itself (`CONFIG_PVH`) | the EFI stub and the decompressor are not tested |
 

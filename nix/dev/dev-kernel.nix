@@ -2,8 +2,8 @@
 #
 #   app     apps.x86_64-linux.dev-kernel (nix run .#dev-kernel): ./dev-kernel.sh. It takes the kernel's source, patches,
 #           config and tools from the checkout it is run in.
-#   check   checks.x86_64-linux.dev-kernel (no VM, no kernel build): shellcheck, flake8, and ./dev-kernel-suite.sh on a
-#           small fake build tree, against a mutant.
+#   check   checks.x86_64-linux.dev-kernel (no VM, no kernel build): shellcheck, flake8, the refusals, and
+#           ./dev-kernel-suite.sh on a small fake build tree, against a mutant.
 { pkgs }:
 
 let
@@ -34,6 +34,17 @@ let
         for a in "" frobnicate "build extra" "--name ../x path" "--keep"; do
           rc=0; HOME=$PWD ${app}/bin/dev-kernel $a > /dev/null 2>&1 || rc=$?
           [ $rc = 2 ] || { echo "FAIL: 'dev-kernel $a' gave $rc, not a usage error"; exit 1; }
+        done
+        echo "== a tree without the version suffix is neither built nor booted"
+        export RIME_DEVKERNEL_ROOT=$PWD/trees
+        t=$PWD/trees/default; mkdir -p $t/source $t/build/include/config
+        echo 'makeFlags=()' > $t/env.sh
+        echo 'CONFIG_LOCALVERSION="-cachyos1-rime1"' > $t/build/.config
+        echo 7.3.10-cachyos1-rime1 > $t/build/include/config/kernel.release
+        echo x > $t/build/vmlinux
+        for a in build boot; do
+          if ${app}/bin/dev-kernel $a > refused.log 2>&1; then echo "FAIL: '$a' took a tree without the suffix"; exit 1; fi
+          grep -F "no -qemu-only in" refused.log || { cat refused.log; exit 1; }
         done
         echo "== the suite"
         bash ${./dev-kernel-suite.sh} ${./dev-kernel-quick.py}

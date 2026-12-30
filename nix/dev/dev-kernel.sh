@@ -27,7 +27,7 @@ usage() {
   cat <<'EOF'
 dev-kernel: build Rime's kernel incrementally and boot it in QEMU (docs/nixos/dev-kernel.md)
 
-  dev-kernel setup [--btf] [--keep DIR]...   unpack and patch the source, make the config (once; again after a bump)
+  dev-kernel setup [--btf] [--keep DIR]...   unpack and patch the source, make the config; later: the config alone
   dev-kernel build                           build what changed
   dev-kernel boot [--test SCRIPT]            boot the last build; SCRIPT runs in the guest under busybox sh
   dev-kernel run [--test SCRIPT]             build, then boot
@@ -41,6 +41,8 @@ dev-kernel: build Rime's kernel incrementally and boot it in QEMU (docs/nixos/de
 EOF
 }
 
+# In uname -r, in the banner and in every module: this is not a release kernel. build and boot refuse a tree without it.
+SUFFIX=-qemu-only
 BTF='' TEST='' KEEP=() ARGS=()
 while [ $# -gt 0 ]; do
   case $1 in
@@ -82,8 +84,15 @@ setup() {
   nix print-dev-env "$(realpath "$FLAKE")#rime-kernel" > "$D/env.sh.new"
   mv "$D/env.sh.new" "$D/env.sh"
   enter
+  # shellcheck disable=SC2154,SC2124 # src and patches come from the environment
+  local from="$src ${patches[@]}"
   if [ -e "$TREE" ]; then
-    die "$TREE exists and may hold your edits: move it away, or use another --name"
+    [ "$(cat "$D/source.from" 2>/dev/null)" = "$from" ] \
+      || die "$TREE was made from another kernel version or other patches, and may hold your edits: use another --name"
+    echo "dev-kernel: $TREE exists: kept as it is, only the config is made again"
+    cp "$FLAKE/nix/pkgs/kernel/config" "$BUILD/.config"
+    configure
+    return
   fi
   mkdir -p "$TREE.new" "$BUILD"
   # shellcheck disable=SC2154 # src, patches and postPatch come from the environment
@@ -92,13 +101,16 @@ setup() {
   # shellcheck disable=SC2154,SC2068 # patches is an array or, without structured attributes, one string
   (cd "$TREE.new" && for p in ${patches[@]}; do patch -p1 -s < "$p"; done && set +eu && eval "$postPatch" && patchShebangs scripts > /dev/null)
   mv "$TREE.new" "$TREE"
+  echo "$from" > "$D/source.from"
   cp "$FLAKE/nix/pkgs/kernel/config" "$BUILD/.config"
   configure
   took setup "$t"
 }
 
 configure() {
-  local x=(-d MODULE_SIG -d MODULE_COMPRESS -d LOCALVERSION_AUTO)
+  local v; v=$(sed -n 's/^CONFIG_LOCALVERSION="\(.*\)"$/\1/p' "$BUILD/.config")
+  # MODULE_SIG itself stays, the lockdown LSM needs it; nothing is signed.
+  local x=(-d MODULE_SIG_ALL -d MODULE_COMPRESS -d LOCALVERSION_AUTO --set-str LOCALVERSION "${v%"$SUFFIX"}$SUFFIX")
   # shellcheck disable=SC2154
   if [ -z "$BTF" ]; then x+=(-d DEBUG_INFO_BTF -d DEBUG_INFO_DWARF5 -e DEBUG_INFO_NONE); fi
   "$TREE/scripts/config" --file "$BUILD/.config" "${x[@]}"
@@ -112,6 +124,7 @@ configure() {
 
 build() {
   local t='' what='' rc=0; t=$(ms)
+  grep -q "^CONFIG_LOCALVERSION=\".*$SUFFIX\"$" "$BUILD/.config" || die "the config has no $SUFFIX in CONFIG_LOCALVERSION"
   what=$(python3 "$QUICK" check "$TREE" "$BUILD" "$D/built.json" "$JOBS") || rc=$?
   case $rc:$what in
     0:nothing) echo "dev-kernel: nothing changed" ;;
@@ -126,11 +139,12 @@ build() {
 boot() {
   local t='' have='' rc=0 rel='' log=$D/serial.log
   [ -s "$BUILD/vmlinux" ] || die "nothing built yet: dev-kernel build"
+  rel=$(cat "$BUILD/include/config/kernel.release")
+  [[ $rel == *"$SUFFIX" ]] || die "$rel is not a dev-kernel build: no $SUFFIX in its version"
   have=$(awk '/^MemAvailable/{print int($2/1024)}' /proc/meminfo)
   [ "$have" -ge "$MIN_AVAIL_MB" ] || die "only $have MB of memory available, $MIN_AVAIL_MB wanted for a VM"
   [ -w /dev/kvm ] || die "/dev/kvm is not usable"
   t=$(ms)
-  rel=$(cat "$BUILD/include/config/kernel.release")
   local r=$D/initramfs
   rm -rf "$r"
   mkdir -p "$r"/{bin,proc,sys,dev,tmp} "$r/lib/modules/$rel"
