@@ -19,10 +19,10 @@ this measurement.
 | on disk after install (`plain`, btrfs zstd:3, optimised), re-measured (§9) | 5.45 GB; 4.30 GB before linux-firmware | bootc 5.4 GB (2026.10.04.2, 12 GiB VM) |
 | `rime install steam` on top of `plain`, re-measured after linux-firmware (§10) | **+0.50 GB** download, +2.20 GB unpacked, +0.88 GB on disk | |
 | **A4** | **gaming is opt-in** (`rime.gaming.enable` stays `false`; installs ship `plain`) | 10-04 decision kept |
-| **A11 disk floor** (install + one mass rebuild + boot), as built in wave 3 (§11: the gate counts on-disk bytes) | **16 GB** whole disk (2 GiB ESP counted), **14 GB** root partition; nix/release/floors.nix. Was 19 GB while the gate counted unpacked bytes (§9) | bootc 12 GB, which holds its 5.4 GB install plus one core update, barely (§6) |
+| **A11 disk floor** (install + one mass rebuild + boot), as built in wave 3 (§11: the gate counts on-disk bytes) | **17 GB** whole disk (2 GiB ESP counted), **15 GB** root partition (§13; 16 / 14 until 2026-12-30); nix/release/floors.nix. Was 19 GB while the gate counted unpacked bytes (§9) | bootc 12 GB, which holds its 5.4 GB install plus one core update, barely (§6) |
 | A11 install-only minimum (no update headroom), recomputed (§9) | 7 GB (6 GB before linux-firmware) | no bootc counterpart published |
-| A11 floor **with gaming** (§10, §11; re-measured 2026-11-13) | **19 GB** whole disk, **16 GB** root partition (18 GB disk before the bootc shell and developer tools came back: the re-measure needs 18.006 GB; was 22 GB under the unpacked gate); 8 GB install-only | |
-| A11 floor **with virtual machines** (§12, measured; was estimated in §11; re-measured 2026-11-13) | **17 GB** whole disk / **15 GB** root partition (`plain-virtualization`; 16 / 14 before the bootc shell and developer tools came back, +630 MB unpacked); **19 GB** / **17 GB** with gaming too (was 18 / 16). Plain keeps 16 / 14 | |
+| A11 floor **with gaming** (§10, §11; re-measured 2026-12-30, §13) | **19 GB** whole disk, **17 GB** root partition (19 / 16 from 2026-11-13; 18 GB disk before the bootc shell and developer tools came back: the re-measure needs 18.006 GB; was 22 GB under the unpacked gate); 8 GB install-only | |
+| A11 floor **with virtual machines** (§12, measured; was estimated in §11; re-measured 2026-12-30, §13) | **18 GB** whole disk / **16 GB** root partition (`plain-virtualization`; 17 / 15 from 2026-11-13; 16 / 14 before the bootc shell and developer tools came back, +630 MB unpacked); **20 GB** / **18 GB** with gaming too (was 19 / 17, before that 18 / 16) | |
 
 `plain` is the shape a fresh install ships (D9's generic rime-plain toplevel): every Rime area on, Rime's kernel with
 NVIDIA 615, no gaming, no test account. `rime-vm` is `nixosConfigurations.rime-vm` (gaming on, nixpkgs' kernel, no
@@ -496,3 +496,29 @@ size: the closure's `nix path-info --json` (megabytes) read back through the tes
 shorter document (1839 of 1923 paths), so the check now sums inside the VM with `jq` and cross-checks the path count
 against `nix-store -qR`. Not in hosted CI
 (`nix/ci/checks-not-in-ci.txt`): the variants carry the Rime kernel, which no binary cache holds yet.
+
+## 13. Re-measured, with room to grow (2026-12-30)
+
+`checks.update-floors.measure` after the move to nixpkgs 2026-12-28 and Linux 7.3:
+
+| variant | unpacked (NAR) | btrfs, optimised | root part (`storeBytes`) | whole disk | published disk | published root partition |
+|---|---|---|---|---|---|---|
+| `plain` | 11,256,217,384 B | 5,721,927,680 B | 13,912,847,242 B | 16,062,428,042 B | **17 GB** (was 16) | **15 GB** (was 14) |
+| `plain-gaming` | 13,301,062,936 B | 6,537,043,968 B | 15,852,628,583 B | 18,002,209,383 B | **19 GB** | **17 GB** (was 16) |
+| `plain-virtualization` | 12,023,543,776 B | 5,914,832,896 B | 14,527,781,973 B | 16,677,362,773 B | **18 GB** (was 17) | **16 GB** (was 15) |
+| `plain-gaming-virtualization` | 14,068,389,312 B | 6,722,813,952 B | 16,460,428,074 B | 18,610,008,874 B | **20 GB** (was 19) | **18 GB** (was 17) |
+
+`plain` had outgrown its published 16 GB by 62 MB, and 32 of the 48 variants had a figure with less than 500 MB to
+spare. The published figures therefore hold 500 MB above the need (`headroom`), and never less than the need with both
+systems counted at the gate's 0.55. `storeBytes`, which `rime install` compares with a disk already in use, holds no
+headroom. The desktops' and the anti-cheat entry's deltas were not measured again; the closures of release 2026.12.30.6
+are between 472 MB below and 7 MB above the sizes recorded for their variants.
+
+An existing machine on a smaller disk keeps working. `rime update` compares the room an update needs with the room
+there is before it downloads anything, and refuses with both figures and "Nothing was changed".
+
+Every release is held to the floors: `rime-nix-release check-stage` (the `assemble` job) computes each variant's need
+from its closure size and the disk ratio recorded for it, and refuses the release when a published figure is too low.
+That costs no build and no VM. What it cannot see is a change of the disk ratio itself, so **run
+`checks.update-floors` whenever nixpkgs moves** (about 55 minutes in a VM, not in hosted CI) and put its figures in
+`floors.nix`.

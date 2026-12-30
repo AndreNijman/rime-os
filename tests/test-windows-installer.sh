@@ -49,6 +49,21 @@ BUILDER=windows-installer/build-windows.sh
 WINLAB=windows-installer/lab/winlab
 [ -x "$BUILDER" ] || { echo "cannot find $BUILDER"; exit 2; }
 
+# ── the smallest root partition the app accepts ─────────────────────────────
+#  The app rewrites the GPT first and the Linux installer sizes the partition
+#  afterwards. A root the app accepts and the installer refuses would leave
+#  Windows shrunk for nothing, so neither constant may be below the largest
+#  partition floor that installer can ask for: gaming's (floors.nix).
+floor="$(sed -n '/^  publishedPartition = {/,/^  };/s/^ *plain-gaming = \([0-9]*\);.*/\1/p' nix/release/floors.nix)"
+for c in plan.rs:MINIMUM_ROOT_BYTES stage.rs:MIN_ROOT_BYTES; do
+    gb="$(sed -n "s/^pub const ${c#*:}: u64 = \([0-9]*\) \* 1000 \* 1000 \* 1000;.*/\1/p" "windows-installer/src/${c%%:*}")"
+    if [ -z "$floor" ] || [ -z "$gb" ] || [ "$gb" -lt "$floor" ]; then
+        echo "FAIL  ${c#*:} (${c%%:*}) is '${gb}' GB, the installer's gaming partition floor '${floor}' GB"
+        exit 1
+    fi
+    echo "PASS  ${c#*:} (${gb} GB) covers the installer's gaming partition floor (${floor} GB)"
+done
+
 if ! command -v podman >/dev/null 2>&1; then
     echo "SKIP  podman is absent; the Windows cross-build needs a container"
     exit 0

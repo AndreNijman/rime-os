@@ -1065,13 +1065,38 @@ def refuse_incomplete(clo, plan):
     return want
 
 
+def refuse_outgrown_floors(clo, plan):
+    """Every variant still fits the disk the installer asks for (floors.nix `releaseCheck`): the installed system, a
+    whole second one beside it at the update gate's ratio, the reserves and the boot partition. The installed system's
+    size on disk is its closure size at the ratio recorded for the variant; checks.update-floors measures that ratio
+    in a VM, this holds every release to it."""
+    fl, over = plan.get("floors"), []
+    if not fl:
+        raise Refused("the plan names no disk floors")
+    refs = {p: i["references"] for p, i in clo["paths"].items()}
+    for n in sorted(clo["variants"]):
+        v = fl["variants"].get(n)
+        if v is None:
+            raise Refused(f"variant {n} has no disk floor (nix/release/floors.nix)")
+        nar = sum(int(clo["paths"][p]["nar_size"]) for p in closure_of(clo["variants"][n]["toplevel"], refs))
+        part = -(-nar * v["on_disk"] // v["unpacked"]) + -(-nar * fl["ratio_permille"] // 1000) + fl["fixed_bytes"]
+        for what, need, gb in (("disk", part + fl["boot_bytes"], v["disk_gb"]), ("partition", part, v["partition_gb"])):
+            if need > gb * 10**9:
+                over.append(f"{n} needs a {what} of {need / 1e9:.2f} GB, published {gb} GB (closure {nar / 1e9:.2f} GB)")
+    if over:
+        raise Refused("systems outgrew their published disk floors; run checks.update-floors.measure and update "
+                      "nix/release/floors.nix: " + "; ".join(over))
+
+
 def check_stage(artifact, plan):
     """What publish checks before it uploads anything, without a secret: the stage is whole and bound to closure.json,
-    every plan variant is in it (and nothing else), every catalogue app is, and nothing is unpublishable."""
+    every plan variant is in it (and nothing else), every catalogue app is, nothing is unpublishable, and every system
+    fits its published disk floor."""
     clo, split, staged = load_stage(artifact)
     refuse_unpublishable(plan, False)
     refuse_non_redistributable(clo, plan)
     names = refuse_incomplete(clo, plan)
+    refuse_outgrown_floors(clo, plan)
     for c in plan.get("catalogue", []):
         if c["out"] not in clo["paths"]:
             raise Refused(f"catalogue entry {c['name']}: {c['out']} is not in closure.json")

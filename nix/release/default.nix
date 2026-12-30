@@ -91,6 +91,8 @@ let
         deviceBuilt;
     non_redistributable = lib.unique (map str (lib.concatLists
       (lib.mapAttrsToList (redist.vendorPaths plainPkgs.rime.rime-vendor-sources) deviceBuilt)));
+    # The published disk floors: check-stage refuses a release whose systems have outgrown them.
+    floors = (import ./floors.nix).releaseCheck;
   });
 
   # Building this builds every variant's toplevel; `result/<variant>` is each one.

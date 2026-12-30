@@ -629,11 +629,15 @@ NAR means no client ever sees a narinfo whose NAR is gone.
 | `checks-release` | hosted, fork-PR guard | `GITHUB_TOKEN` read | `release-unit`, then `release-plan`, beside `base` |
 | `checks-rimed` | hosted, fork-PR guard | `GITHUB_TOKEN` read | `rimed-cargo-test`, beside `base` |
 | `checks` | hosted, fork-PR guard | `GITHUB_TOKEN` read | needs the three above: `eval-each.sh --merge` refuses unless every flake output was evaluated by exactly one shard, OK; off `main` a push's dry-run proof instead (the three above are skipped) |
-| `assemble` | hosted | `GITHUB_TOKEN` read | needs every leg and every check job above, each `success` (`check_workflow.py` release_checks): `merge` (refuses one path built two ways, a variant twice, a Rime path nobody staged, one NAR name with two contents), `check-stage` (every variant of the plan and nothing else, as `publish` checks, against the plan the `base` job evaluated; `publish` evaluates its own), deltas; uploads the one artifact `publish` takes |
+| `assemble` | hosted | `GITHUB_TOKEN` read | needs every leg and every check job above, each `success` (`check_workflow.py` release_checks): `merge` (refuses one path built two ways, a variant twice, a Rime path nobody staged, one NAR name with two contents), `check-stage` (every variant of the plan and nothing else, as `publish` checks, and every variant within its published disk floor, closure.md §13; against the plan the `base` job evaluated; `publish` evaluates its own), deltas; uploads the one artifact `publish` takes |
 | `publish` | `ubuntu-24.04`, environment `nix-release`, `if: github.ref == 'refs/heads/main'` | narinfo key, `RIME_CACHE_TOKEN`; `id-token: write`, `packages: write` | §18 GitHub fill, manifest, channel document, self-checks, site dispatch |
 | `refresh` | hosted, daily schedule, environment `nix-release`, `main` only | `id-token`, `packages` | re-signs the channel document (`serial + 1`, new `expires`); fails loudly when the live document has under 7 days left (§4) |
 | `promote` | hosted, `workflow_dispatch` (channel, release, percent, halt, reason), environment `nix-release`, `main` only | `id-token`, `packages` | edits one channel entry, carries every other entry forward, refuses a release older than the one the channel offers (§4), re-signs |
 
+- **When nixpkgs moves, run `checks.update-floors` before the release** (`nix build .#checks.x86_64-linux.update-floors`,
+  about 55 minutes, on a machine with KVM; hosted CI does not run it). `check-stage` stops a release whose systems
+  outgrew their published disk floors, but it multiplies closure sizes by the disk ratio recorded in `floors.nix`. A new
+  nixpkgs can change that ratio, and nothing else notices: without this run the figure goes stale silently.
 - **Every job with `id-token: write` is a signer** (§5.3): the client cannot tell `publish`, `refresh` and `promote`
   apart. So all three run only on `main`, in the `nix-release` environment, on hosted runners, with third-party
   actions pinned by SHA. `promote`'s inputs are validated before use (channel from the fixed four, release matching
@@ -1229,9 +1233,9 @@ for `plain`, closure.md §10-§11) plus a margin. The ratio applies only when th
 longest mount in `/proc/self/mounts`) is btrfs mounted with `compress-force=zstd`; anything else counts unpacked bytes
 (ratio 1.0), and with the 1 GB reserve a machine on ext4 is not told an update fits when it does not (see below:
 the ratio alone does not hold that). The same gate runs before
-`rime install <class 2 app>` downloads. The disk floors follow: **16 GB plain, 19 GB gaming** (18 GB until the 2026-11-13 re-measure; with virtual
-machines 17 and 19 GB, closure.md), with the NixOS installer's 2 GiB ESP counted; a root partition alone needs **14 GB plain,
-16 GB gaming** (closure.md §11). Every floor is held to a VM install of the
+`rime install <class 2 app>` downloads. The disk floors follow: **17 GB plain, 19 GB gaming** (with virtual machines 18 and
+20 GB, closure.md §13), with the NixOS installer's 2 GiB ESP counted; a root partition alone needs **15 GB plain,
+17 GB gaming**. Every floor is held to a VM install of the
 real variant by `checks.update-floors` (closure.md §12). How it is proven: the compressed branch (btrfs
 `compress-force=zstd` → 0.55) by rimed unit tests and killed mutants (`variant.rs`), and end to end by
 `checks.update-variants` (§11.6): with the client's whole /nix on btrfs mounted `compress-force=zstd:3`, a release

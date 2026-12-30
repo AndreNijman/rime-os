@@ -40,6 +40,13 @@ SHA_B = "b" * 40
 SHA_N = "c" * 40
 
 
+def floors_for(*names, unpacked=1000, on_disk=500, disk_gb=17, partition_gb=15):
+    """A plan's `floors` (nix/release/floors.nix releaseCheck) for `names`."""
+    return {"ratio_permille": 550, "fixed_bytes": 2 * 10**9, "boot_bytes": 2050 * 1024 * 1024,
+            "variants": {n: {"unpacked": unpacked, "on_disk": on_disk, "disk_gb": disk_gb,
+                             "partition_gb": partition_gb} for n in names}}
+
+
 def synthetic():
     """closure.json, plan and public sizes for a toplevel -> {kernel, initrd, modules, shell -> glibc}."""
     glibc, shell, kernel, initrd, mods, top, stray = (sp(i, n) for i, n in enumerate(
@@ -68,6 +75,53 @@ def manifest(**kw):
                 cache_url_hint="https://cache.rimeos.com", cache_keys=[KEY])
     args.update(kw)
     return r.build_manifest(clo, plan, sizes, **args)
+
+
+class Floors(unittest.TestCase):
+    """The plain system as measured on 2026-12-30: 11,256,217,384 B of closure, 5,721,927,680 B on disk."""
+
+    def setUp(self):
+        self.clo, self.plan, _, n = synthetic()
+        self.top, self.stray = n["top"], n["stray"]
+        self.floors(17, 15)
+
+    def floors(self, disk, part):
+        self.plan["floors"] = floors_for("plain", unpacked=11256217384, on_disk=5721927680, disk_gb=disk,
+                                         partition_gb=part)
+
+    def size(self, nar):
+        rest = sum(i["nar_size"] for p, i in self.clo["paths"].items() if p != self.top)
+        self.clo["paths"][self.top]["nar_size"] = nar - rest
+
+    def test_the_measured_system_fits_and_the_old_floor_is_refused(self):
+        self.size(11256217384)
+        r.refuse_outgrown_floors(self.clo, self.plan)
+        self.floors(16, 15)
+        with self.assertRaisesRegex(r.Refused, r"plain needs a disk of 16\.06 GB, published 16 GB"):
+            r.refuse_outgrown_floors(self.clo, self.plan)
+        self.floors(17, 13)
+        with self.assertRaisesRegex(r.Refused, r"plain needs a partition of 13\.91 GB, published 13 GB"):
+            r.refuse_outgrown_floors(self.clo, self.plan)
+
+    def test_an_ordinary_update_fits_and_a_large_one_does_not(self):
+        self.size(11256217384 + 450 * 10**6)
+        r.refuse_outgrown_floors(self.clo, self.plan)
+        self.size(11256217384 + 1100 * 10**6)
+        with self.assertRaisesRegex(r.Refused, "outgrew"):
+            r.refuse_outgrown_floors(self.clo, self.plan)
+
+    def test_only_what_the_system_reaches_counts(self):
+        self.size(11256217384)
+        self.clo["paths"][self.stray] = {"nar_hash": nh("s"), "nar_size": 9 * 10**9, "references": []}
+        r.refuse_outgrown_floors(self.clo, self.plan)
+
+    def test_a_missing_floor_is_refused_not_skipped(self):
+        self.plan["floors"]["variants"] = {}
+        with self.assertRaisesRegex(r.Refused, "plain has no disk floor"):
+            r.refuse_outgrown_floors(self.clo, self.plan)
+        del self.plan["floors"]
+        with self.assertRaisesRegex(r.Refused, "names no disk floors"):
+            r.refuse_outgrown_floors(self.clo, self.plan)
 
 
 class Hashes(unittest.TestCase):
@@ -1645,7 +1699,8 @@ def matrix_case():
              "paths": {glibc: entry(glibc, []), rimed: entry(rimed, [glibc]), glue_a: entry(glue_a, []),
                        top_b: entry(top_b, [rimed, glue_a, glibc])}}
     plan = {"variants": {"plain": {"toplevel": top_a, "publishable": True},
-                         "plain-gaming": {"toplevel": top_b, "publishable": True}}, "catalogue": []}
+                         "plain-gaming": {"toplevel": top_b, "publishable": True}}, "catalogue": [],
+            "floors": floors_for("plain", "plain-gaming")}
     return base, leg_a, leg_b, plan, dict(glibc=glibc, rimed=rimed, tool=tool, top_a=top_a, top_b=top_b, glue=glue_a)
 
 
@@ -1818,6 +1873,11 @@ class Matrix(unittest.TestCase):
             # A leg alone is not a publishable stage: it names rimed and does not hold it.
             with self.assertRaisesRegex(r.Refused, "the stage lacks 1 Rime paths"):
                 r.check_stage(arts[1], {"variants": {"plain": plan["variants"]["plain"]}, "catalogue": []})
+            # The same whole stage with floors its systems outgrew stops the release here.
+            for v in plan["floors"]["variants"].values():
+                v["partition_gb"] = 2
+            with self.assertRaisesRegex(r.Refused, "plain needs a partition of 2.00 GB, published 2 GB"):
+                r.check_stage(out, plan)
 
     def test_a_packed_leg_merges_to_what_two_single_legs_do(self):
         """A leg that builds a twin pair (legs.nix) writes one closure.json and one stage for both variants. Merged with

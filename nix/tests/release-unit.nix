@@ -198,6 +198,9 @@ open(os.environ["OUT"], "w").write(s.replace(os.environ["OLD"], os.environ["NEW"
     'if not c["out"].endswith(".drv"):' 'if False:'
   mutant "publish uploads before its R14 refusal" \
     'refuse_non_redistributable(load_artifact(a.artifact)[0], plan)' 'None'
+  mutant "a system larger than its published floor is released" 'if need > gb * 10**9:' 'if False:'
+  mutant "check-stage skips the floors" \
+    '    refuse_outgrown_floors(clo, plan)' '    pass'
   mutant "a test variant is published" \
     'if not v.get("publishable") and not allow_test_variants:' 'if False:'
   mutant "the push hook runs in a real publish" \
