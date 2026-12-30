@@ -50,14 +50,25 @@ FROM registry.fedoraproject.org/fedora@sha256:c15d8d6067038f1d6b10d8e1b8440f787a
 # packaged entirely separately and recommended by nothing at all.
 #
 # Excluded: gnome-firmware (a GUI updater) and python3-virt-firmware (a library)
-# — neither ships hardware blobs.
+# — neither ships hardware blobs. And five packages for hardware that cannot be
+# the computer someone installs Rime OS on, measured 2026-12-30 at 1.2 GB of
+# the 3.2 GB live root:
+#   uhd-firmware            821 MB of FPGA images for USRP radio transmitters, in
+#                           /usr/share/uhd, where no kernel driver looks
+#   qcom-firmware           186 MB for Qualcomm ARM systems (this ISO is x86-64;
+#                           Qualcomm/Atheros Wi-Fi is atheros-firmware, kept)
+#   qcom-accel-firmware      12 MB for Qualcomm data-centre inference cards
+#   mlxsw_spectrum-firmware 107 MB and
+#   mrvlprestera-firmware    75 MB for data-centre network switches (the network
+#                           CARDS of both makers need neither)
+# These stay a deny list: a firmware package Fedora adds is still picked up.
 #
 # The assertions are the point. Every previous attempt at this failed SILENTLY
 # and shipped a black screen; a build that cannot prove it has GPU and wifi
 # firmware must not produce an ISO.
 RUN set -eux; \
     pkgs="$(dnf -q repoquery --qf '%{name}\n' '*-firmware' 2>/dev/null \
-            | grep -vE '^(gnome-firmware|python3-virt-firmware)$' \
+            | grep -vE '^(gnome-firmware|python3-virt-firmware|uhd-firmware|qcom-firmware|qcom-accel-firmware|mlxsw_spectrum-firmware|mrvlprestera-firmware)$' \
             | sort -u | tr '\n' ' ')"; \
     echo "installing firmware packages: $pkgs"; \
     dnf -y install --skip-unavailable $pkgs; \
@@ -71,7 +82,11 @@ RUN set -eux; \
         echo "  $d: $c files"; \
     done; \
     [ "$(find /lib/firmware -iname 'iwlwifi*' | wc -l)" -gt 0 ] \
-        || { echo "FATAL: no Intel wifi firmware"; exit 1; }
+        || { echo "FATAL: no Intel wifi firmware"; exit 1; }; \
+    for d in ath10k ath11k ath12k mediatek rtw89 brcm; do \
+        [ -d "/lib/firmware/$d" ] || { echo "FATAL: no $d (Wi-Fi) firmware"; exit 1; }; \
+    done; \
+    if [ -d /usr/share/uhd/images ]; then echo "FATAL: radio FPGA images came back"; exit 1; fi
 
 # Live-env + installer toolchain. kernel + dracut(+live) make it bootable as a
 # squashfs live image; bootc/skopeo run the install; btrfs-progs/
@@ -172,10 +187,11 @@ RUN set -eux; \
 # --build-arg NIXOS=1): nix copies the prebuilt system from its binary cache, bootupd is there for its static
 # GRUB configuration, openssl verifies the release signature (rime-install-nixos-release), xargs feeds
 # `nix store verify`. A bootc ISO runs none of them, so it does not carry them (docs/nixos/installer.md).
+# And the reverse: bootc, podman, skopeo and policycoreutils only on a bootc ISO (the NixOS path runs none of them).
 ARG NIXOS=0
 RUN dnf -y install --setopt=install_weak_deps=False \
         kernel systemd systemd-udev dracut dracut-live device-mapper \
-        bootc podman skopeo tpm2-tools policycoreutils \
+        tpm2-tools \
         ncurses util-linux coreutils bash shadow-utils \
         btrfs-progs dosfstools e2fsprogs xfsprogs gdisk parted \
         lvm2 cryptsetup mdadm \
@@ -189,7 +205,7 @@ RUN dnf -y install --setopt=install_weak_deps=False \
         abattis-cantarell-fonts \
         grub2-tools-extra grub2-efi-x64-modules grub2-pc-modules \
         shim-x64 grub2-efi-x64 mokutil efibootmgr xorriso \
-        $( [ "$NIXOS" = 1 ] && echo nix-core bootupd openssl findutils ) \
+        $( [ "$NIXOS" = 1 ] && echo nix-core bootupd openssl findutils || echo bootc podman skopeo policycoreutils ) \
     && dnf clean all
 
 # The installer TUI.
@@ -263,11 +279,16 @@ RUN set -eu; \
     fi; \
     bash -n /usr/bin/rime-install-save-key \
         || { echo "FATAL: rime-install-save-key has a bash syntax error"; exit 1; }; \
-    command -v bootc >/dev/null \
+    if [ "$NIXOS" = 1 ]; then \
+      ! command -v bootc >/dev/null && ! command -v podman >/dev/null \
+        || { echo "FATAL: a NixOS ISO carries bootc or podman, which it never runs"; exit 1; }; \
+    else \
+      command -v bootc >/dev/null \
         || { echo "FATAL: bootc is missing — rime-install installs with this environment's own bootc"; exit 1; }; \
-    command -v setfiles >/dev/null \
+      command -v setfiles >/dev/null \
         || { echo "FATAL: setfiles is missing — the files rime-install writes after bootc would ship unlabeled"; exit 1; }; \
-    echo "OK: bootc and setfiles present"; \
+      echo "OK: bootc and setfiles present"; \
+    fi; \
     bash -n /usr/bin/rime-installer-launch \
         || { echo "FATAL: rime-installer-launch has a bash syntax error"; exit 1; }; \
     echo "OK: rime-installer-launch parses"; \

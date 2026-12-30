@@ -259,7 +259,7 @@ def read_handoff():
         if not os.path.exists(link):
             return None, f"no partition with PARTUUID {kv[key]} is visible"
         dev = os.path.realpath(link)
-        rc, out = run(["lsblk", "-bdnP", "-o", "NAME,PKNAME,TYPE,PARTTYPE,PTUUID,FSTYPE,SIZE", dev])
+        rc, out = run(["lsblk", "-bdnP", "-o", "NAME,PKNAME,TYPE,PARTTYPE,PTUUID,FSTYPE,LABEL,SIZE", dev])
         f = dict(re.findall(r'([A-Z:]+)="([^"]*)"', out))
         if rc != 0 or f.get("TYPE") != "part" or not f.get("PKNAME"):
             return None, f"{dev} is not a partition"
@@ -278,12 +278,15 @@ def read_handoff():
     if os.environ.get("RIME_HANDOFF_FILE") is None and src.strip() != esp:
         return None, f"this session did not start from {esp}"
     rc, mnt = run(["findmnt", "-rno", "TARGET", "-S", root])
-    if mnt.strip():
+    # By this installer itself: an install is running, or was killed. The engine's check clears what a killed one left.
+    if [m for m in mnt.split() if not (m + "/").startswith(("/run/rime-target/", "/run/rime-installer/"))]:
         return None, f"{root} is mounted"
-    if rf.get("FSTYPE"):
+    # Rime's own root filesystem there is an install that did not finish: "Try again" comes back through here, and the
+    # copy it installs from is still behind it.
+    if rf.get("FSTYPE") and (rf["FSTYPE"], rf.get("LABEL")) != ("btrfs", "rime-root"):
         return None, f"{root} already holds a {rf['FSTYPE']} filesystem"
     return {"disk": f"/dev/{ef['PKNAME']}", "esp": esp, "target": root,
-            "size": int(rf.get("SIZE") or 0)}, ""
+            "size": int(rf.get("SIZE") or 0), "copy": "cache_offset" in kv}, ""
 
 
 CONTAINER_FS = {"LVM2_member", "crypto_LUKS", "linux_raid_member",
@@ -377,6 +380,83 @@ def gaming_offer():
     return dict(floors, summary=summary)
 
 
+STAMPS = os.environ.get("RIME_NIXOS_STAMPS", "/usr/lib/rime-installer")
+
+
+def stamp(name):
+    try:
+        with open(os.path.join(STAMPS, name)) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def nixos_iso():
+    return bool(stamp("nixos-system"))
+
+
+def offline_iso():
+    """True when everything Rime OS needs is on this medium (or, for an
+    install the Windows app staged, on the disk)."""
+    return stamp("nixos-cache") == "iso"
+
+
+def needs_uefi():
+    """The NixOS edition starts in UEFI mode only. The stick also starts on
+    legacy BIOS, so that it can say this instead of showing nothing."""
+    return nixos_iso() and not os.path.isdir(
+        os.environ.get("RIME_EFI_SYSFS", "/sys/firmware/efi"))
+
+
+# The kernel, initrd and boot loader of one system, rounded up. The engine
+# counts the release's exact bytes; this only spares someone the whole form.
+ESP_MIN_FREE = 512 * 1024 * 1024
+
+
+def probe_esp(dev):
+    """(holds Windows Boot Manager, free bytes) of an EFI partition, read
+    only; None when it cannot be read."""
+    m = tempfile.mkdtemp(prefix="rime-esp-")
+    try:
+        if run(["mount", "-o", "ro", dev, m])[0] != 0:
+            return None
+        try:
+            st = os.statvfs(m)
+            return (os.path.exists(f"{m}/EFI/Microsoft/Boot/bootmgfw.efi"),
+                    st.f_bavail * st.f_frsize)
+        finally:
+            run(["umount", m])
+    finally:
+        try:
+            os.rmdir(m)
+        except OSError:
+            pass
+
+
+def rime_esp(disk):
+    """(device, why not) for an install beside another system. The NixOS
+    edition keeps its kernels on an EFI partition of its own and the engine
+    refuses Windows' one, so with two on the disk the other one is chosen, and
+    with none that can be used the reason is known before anything is typed."""
+    if not nixos_iso():
+        return find_esp(disk), ""
+    esps = [p for p in list_partitions(disk)
+            if (p.get("parttype") or "").lower() in (GPT_ESP_TYPE, "0xef")]
+    why = ""
+    for p in esps:
+        got = probe_esp(p["dev"])
+        if got is None:
+            why = why or f"{p['dev']} could not be read."
+        elif got[0]:
+            why = (f"The EFI partition on this disk ({p['dev']}) belongs to "
+                   "Windows, and Rime OS does not write to it.")
+        elif got[1] < ESP_MIN_FREE:
+            why = why or f"The EFI partition {p['dev']} is too full or too small for Rime OS."
+        else:
+            return p["dev"], ""
+    return "", why or "This disk has no EFI partition."
+
+
 def netinstall():
     """True when this ISO downloads the OS instead of carrying it."""
     return os.path.exists("/usr/lib/rime-installer/netinstall")
@@ -394,7 +474,9 @@ def online():
     rc, txt = run(["ip", "route", "show", "default"], timeout=5)
     if not txt.strip():
         return False, "not connected to any network"
-    rc, _ = run(["getent", "hosts", "ghcr.io"], timeout=10)
+    # The host this ISO downloads from: its package cache, or the registry.
+    host = re.sub(r"^https?://([^/:]+).*$", r"\1", stamp("nixos-cache")) or "ghcr.io"
+    rc, _ = run(["getent", "hosts", host], timeout=10)
     if rc != 0:
         return False, "connected, but DNS is not answering"
     return True, ""
@@ -795,6 +877,9 @@ class Installer(Adw.Application):
         self.esp = ""
         self.staged = None
         self.staged_error = ""
+        self.copy_error = ""      # see check_copy()
+        self.copy_waits = False   # it waits for what a stopped install left running
+        self.copy_changed = None  # the confirm page's, while it is shown
         self.proc = None
         # None means "whatever GTK returns". Set to RESTART_RC by the keyboard
         # page to ask rime-installer-session for a new compositor; see there.
@@ -885,12 +970,7 @@ class Installer(Adw.Application):
                         else "welcome")
         start = os.environ.get("RIME_GUI_PAGE", default_page)
         self.attach = False
-        self.staged, self.staged_error = read_handoff()
-        if self.staged:
-            self.disk = self.staged["disk"]
-            self.target = self.staged["target"]
-            self.esp = self.staged["esp"]
-            self.answers["mode"] = "partition"
+        self.take_handoff()
         if "RIME_GUI_PAGE" in os.environ:
             # Test affordance: the suites render a page directly and supply
             # the state an earlier page would have chosen.
@@ -918,8 +998,47 @@ class Installer(Adw.Application):
             if r is not None:
                 self.load_result(r)
                 start = "done"
+        if start != "done":
+            self.check_copy()
         self.go(start)
         self.win.present()
+
+    def take_handoff(self):
+        """The disk, the mode and the partitions, when they were chosen in Windows."""
+        self.staged, self.staged_error = read_handoff()
+        if self.staged:
+            self.disk = self.staged["disk"]
+            self.target = self.staged["target"]
+            self.esp = self.staged["esp"]
+            self.answers["mode"] = "partition"
+
+    def check_copy(self, again=False):
+        """An offline install the Windows app staged reads Rime OS from the end of the partition it erases. The engine
+        tries that copy now, while the pages before the confirmation are filled in: whole, and closed and opened again
+        as the install will. The confirm page does not let anyone confirm before it is through.
+        A window that opens beside a running install leaves the copy to it. After a failure ("Try again") a lock that is
+        still held belongs to what a killed engine left running: the engine's check waits for that, and so does the
+        confirm page."""
+        if not (self.staged and self.staged["copy"]):
+            return
+        self.copy_waits = engine_running()
+        if self.copy_waits and not again:
+            return
+        self.copy_error = None    # None: still being read; "": good; else what is wrong with it
+
+        def worker():
+            rc, out = run([ENGINE, "--check-copy", self.staged["target"]], timeout=1800)
+            why = re.search(r"RIME-INSTALL-FAILED: (.*)", out)
+            error = ("" if rc == 0 and "RIME-COPY-OK" in out else
+                     why.group(1) if why else "This installer's own copy of Rime OS could not be checked.")
+
+            def done():
+                self.copy_error = error
+                if self.copy_changed:
+                    self.copy_changed()
+                return False
+            GLib.idle_add(done)
+        threading.Thread(target=worker, daemon=True).start()
 
     def go(self, name):
         """Rebuild on entry — every page reflects state chosen on earlier pages."""
@@ -1049,7 +1168,10 @@ class Installer(Adw.Application):
                  "Choose a disk, or a single partition to install alongside another OS.")
         for line in (
             "Choose your keyboard, so the password you set is the one you typed.",
-            "Connect to Wi-Fi so the installed system has network on first boot.",
+            ("Everything needed is already here: no internet connection is used. "
+             "Wi-Fi is optional, to have it ready on first boot."
+             if offline_iso() else
+             "Connect to Wi-Fi so the installed system has network on first boot."),
             where,
             "Create your account — no locked-out first boot.",
             "Review exactly what will be erased, then confirm.",
@@ -1071,6 +1193,25 @@ class Installer(Adw.Application):
         body.append(card)
         body.append(lbl("Nothing on any disk is touched until the confirmation step.",
                         "rime-dim"))
+        if needs_uefi():
+            w = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            w.add_css_class("rime-warn")
+            i = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP * 2)
+            i.set_margin_top(SP * 5); i.set_margin_bottom(SP * 5)
+            i.set_margin_start(SP * 5); i.set_margin_end(SP * 5)
+            i.append(lbl("This computer started in legacy BIOS mode. Rime OS needs "
+                         "UEFI mode.", "rime-danger"))
+            i.append(lbl("Restart and open the firmware setup (often F2, F10 or Del). "
+                         "Set the boot mode to UEFI, turn off CSM or Legacy boot, and "
+                         "start the USB stick again. If the boot menu lists the stick "
+                         "twice, choose the one that starts with \"UEFI\".", "rime-dim"))
+            i.append(lbl("A computer without UEFI cannot run Rime OS. Nothing on any "
+                         "disk has been changed.", "rime-dim"))
+            w.append(i)
+            body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP * 3)
+            body.append(w)
+            return self.frame("CANNOT INSTALL YET", "Install Rime OS", None, body,
+                              [(self.btn("Quit", "rime-ghost", lambda *_: self.quit()), True)])
         return self.frame("STEP 1 OF 7", "Install Rime OS",
                           "A guided install. You can go back at any point before confirming.",
                           body,
@@ -1583,7 +1724,9 @@ class Installer(Adw.Application):
              f"you are dedicating to Rime OS.", True),
             ("partition", "Install into one partition",
              "Keeps the other partitions and installs alongside your existing OS "
-             "(dual-boot). You choose which partition on the next screen.", False),
+             "(dual-boot). You choose which partition on the next screen."
+             + (" Rime OS also needs an EFI partition of its own, not Windows' one."
+                if nixos_iso() else ""), False),
         ):
             b = Gtk.Button()
             b.add_css_class("rime-row")
@@ -1610,8 +1753,28 @@ class Installer(Adw.Application):
     def p_part(self):
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP * 3)
         parts = list_partitions(self.disk)
-        self.esp = find_esp(self.disk)
+        self.esp, esp_why = rime_esp(self.disk)
         self._parts = [p for p in parts if p["dev"] != self.esp]
+
+        if not self.esp and nixos_iso():
+            w = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            w.add_css_class("rime-warn")
+            i = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP * 2)
+            i.set_margin_top(SP * 5); i.set_margin_bottom(SP * 5)
+            i.set_margin_start(SP * 5); i.set_margin_end(SP * 5)
+            i.append(lbl("Rime OS needs an EFI partition of its own here.", "rime-danger"))
+            i.append(lbl(esp_why, "rime-dim"))
+            i.append(lbl("Beside Windows, the easiest way is the Rime OS installer app "
+                         "for Windows: it makes both partitions in free space and "
+                         "leaves Windows' alone.", "rime-dim"))
+            i.append(lbl("Or make two partitions with a partition tool and come back: an "
+                         "EFI System Partition of at least 1 GB, formatted as FAT32, and "
+                         "one for Rime OS. To use the whole disk instead, go back; that "
+                         "erases everything on it.", "rime-dim"))
+            w.append(i)
+            body.append(w)
+            return self.frame("STEP 5 OF 7", "Choose a partition", self.disk, body,
+                              [(self.btn("Back", "rime-ghost", lambda *_: self.go("mode")), True)])
 
         if not self.esp:
             w = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -1991,11 +2154,17 @@ class Installer(Adw.Application):
                          "installed system, running mokutil by hand and rebooting "
                          "again.", "rime-dim"))
         i.append(lbl("Choose a one-time password. On the next boot a blue \"MOK "
-                     "management\" screen appears; if it says \"Press any key\", "
-                     "press one within 10 seconds. Then choose \"Enroll MOK\", "
+                     "management\" screen appears. Press a key when it asks, and "
+                     "don't wait: it may close by itself. Then choose \"Enroll MOK\", "
                      "\"Continue\", \"Yes\", type this password and choose "
                      "\"Reboot\". Missed it? \"Enrol the Rime OS Secure Boot "
                      "key\" in the boot menu does the same.", "rime-dim"))
+        # MokManager runs in the firmware: it knows no layout but the US one.
+        layout = self.answers.get("keymap") or active_layout()[0] or "us"
+        if layout.split(",")[0] != "us":
+            i.append(lbl("That blue screen always uses the US keyboard layout, not "
+                         "yours. A password made of digits is the easiest to type "
+                         "there.", "rime-dim"))
         if getattr(self, "_sb_state_stamp", "") == "unknown":
             i.append(lbl("This installer downloads Rime OS, so whether the kernel "
                          "it fetches carries the Rime signature is confirmed during "
@@ -2209,9 +2378,23 @@ class Installer(Adw.Application):
         body.append(sc)
 
         go = self.btn("Erase and install", "rime-destroy", lambda *_: self.begin(), False)
-        self.e_erase.connect("changed",
-                             lambda e: go.set_sensitive(e.get_text().strip() == "ERASE"
-                                                        and all(self._confirmed_ids.values())))
+        copy_state = lbl("", "rime-dim")
+
+        def update(*_):
+            if self.copy_error is None:
+                copy_state.set_text(("Waiting for the stopped installation to finish, then checking" if self.copy_waits
+                                     else "Checking") + " this installer's copy of Rime OS. You can erase when it is done.")
+            elif self.copy_error:
+                copy_state.set_text(self.copy_error + " Nothing has been erased. Restart into Windows and run the "
+                                    "Rime OS installer again.")
+                copy_state.add_css_class("rime-danger")
+            copy_state.set_visible(self.copy_error != "")
+            go.set_sensitive(self.e_erase.get_text().strip() == "ERASE" and self.copy_error == ""
+                             and all(self._confirmed_ids.values()))
+        body.append(copy_state)
+        self.copy_changed = update
+        self.e_erase.connect("changed", update)
+        update()
         self.e_erase.connect("activate",
                              lambda e: self.begin() if e.get_text().strip() == "ERASE" else None)
 
@@ -2232,7 +2415,7 @@ class Installer(Adw.Application):
         # Reached from the button AND from Enter in the entry, and the entry's
         # handler does not know whether the button is sensitive — so every
         # condition the button checks is checked again here.
-        if self.e_erase.get_text().strip() != "ERASE":
+        if self.e_erase.get_text().strip() != "ERASE" or self.copy_error != "":
             return
         if (not all(self._confirmed_ids.values()) or
                 any(device_fingerprint(dev) != self._confirmed_ids[name]
@@ -2343,6 +2526,10 @@ class Installer(Adw.Application):
             os.unlink(RESULT_FILE)
         except OSError:
             pass
+        # A window that opened in the middle of an install may not have been able to read it then.
+        if not self.staged:
+            self.take_handoff()
+        self.check_copy(again=True)
         self.go("welcome")
 
     def pulse(self):
@@ -2580,6 +2767,11 @@ class Installer(Adw.Application):
                          "/var/log/rime-install.log — switch to a shell with "
                          "Ctrl+Alt+F2 (root / rime) to read it, and Ctrl+Alt+F1 "
                          "to come back here.", "rime-dim"))
+            # The bootc edition's firmware entry may exist by now, so this is not true there.
+            if self.staged and nixos_iso():
+                i.append(lbl("Windows was not changed, and this computer still starts Windows. If trying again does "
+                             "not help, restart, open the Rime OS installer in Windows, choose \"Remove the prepared "
+                             "setup\" and start again.", None))
         card.append(i)
         body.append(card)
 

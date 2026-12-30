@@ -86,25 +86,46 @@ echo "build mode: PRODUCTION=$PRODUCTION (ALLOW_UNATTENDED=$ALLOW_UNATTENDED)"
 #                        nix/installer/choices.nix`): stamped as nixos-choices.json; it must name NIXOS_VARIANT, and
 #                        every system it offers must be a variant of the signed release (the installer installs the
 #                        release's toplevel of the one chosen)
-#   NIXOS_CACHE_DIR      a file:// binary cache holding the WHOLE closure, embedded on the ISO as nix-cache/ (the lab's
-#                        offline ISO), with NIXOS_CACHE_PUB its public key file; or nothing, for the production
-#                        network install: Rime's paths from cache.rimeos.com, nixpkgs' from cache.nixos.org, the keys
-#                        of installer/nixos-production.env (= what `rime update` trusts; NIXOS_CACHE_URL /
-#                        NIXOS_CACHE_PUB / NIXOS_UPSTREAM_URL / NIXOS_UPSTREAM_PUB override them for a stand-in)
+# and where its packages come from, one of three:
+#   NIXOS_OFFLINE=1      the PRODUCTION OFFLINE ISO (installer/build-offline-iso.sh calls it): NIXOS_CACHE_DIR is a
+#                        binary cache holding every path of every system the ISO offers, with the signatures the
+#                        published release's own caches gave them. It goes on the ISO as nix-cache.img. The ISO trusts
+#                        the two keys of installer/nixos-production.env and the release workflow's identity, exactly
+#                        what the network install and `rime update` trust, and nothing here can add or replace one:
+#                        setting any of the overrides below with it is an error.
+#   NIXOS_CACHE_DIR with NIXOS_CACHE_PUB   a LAB offline ISO: one cache, one key, the caller's own
+#   neither              the network install: Rime's paths from cache.rimeos.com, nixpkgs' from cache.nixos.org, the
+#                        keys of installer/nixos-production.env (NIXOS_CACHE_URL / NIXOS_CACHE_PUB /
+#                        NIXOS_UPSTREAM_URL / NIXOS_UPSTREAM_PUB override them for a stand-in)
+#
 #   NIXOS_MOK_CERT       the MOK certificate (DER) the system's kernel is signed with, offered for enrolment
 #   NIXOS_KERNEL_SIGNED  signed | unsigned (the system's kernel image; stamped as kernel-signed)
 # The release record is verified HERE (the build refuses an ISO it could not install from) and again by the
 # installer before it erases anything. No bootc inputs are carried and no OCI image is needed in this mode.
 NIXOS=0
+NIXOS_OFFLINE="${NIXOS_OFFLINE:-0}"
+[ "$NIXOS_OFFLINE" = 0 ] || [ -n "${NIXOS_SYSTEM:-}" ] || { echo "FATAL: NIXOS_OFFLINE=1 needs NIXOS_SYSTEM" >&2; exit 1; }
 if [ -n "${NIXOS_SYSTEM:-}" ]; then
   NIXOS=1
+  # Whose releases an ISO installs: the release workflow on main, the same identity `rime update` accepts.
+  NIXOS_SIGNER="https://github.com/AndreNijman/rime-os/.github/workflows/nix-release.yml@refs/heads/main"
+  NIXOS_ISSUER="https://token.actions.githubusercontent.com"
   # shellcheck source=nixos-production.env
   . "$HERE/nixos-production.env"
   [[ "$NIXOS_SYSTEM" =~ ^/nix/store/[a-z0-9]{32}-[^/]+$ ]] || { echo "FATAL: NIXOS_SYSTEM '$NIXOS_SYSTEM' is not a store path" >&2; exit 1; }
   NIXOS_VARIANT="${NIXOS_VARIANT:-plain}"
   [[ "$NIXOS_VARIANT" =~ ^[a-z][a-z0-9-]{0,31}$ ]] || { echo "FATAL: NIXOS_VARIANT '$NIXOS_VARIANT'" >&2; exit 1; }
   NIXOS_UP_URL="" NIXOS_UP_PUB=""
-  if [ -n "${NIXOS_CACHE_DIR:-}" ]; then
+  if [ "$NIXOS_OFFLINE" = 1 ]; then
+    [ "$PRODUCTION" = 1 ] && [ "$NETINSTALL" != 1 ] || { echo "FATAL: NIXOS_OFFLINE=1 is a production build without NETINSTALL" >&2; exit 1; }
+    for _v in NIXOS_CACHE_PUB NIXOS_UPSTREAM_PUB NIXOS_CACHE_URL NIXOS_UPSTREAM_URL; do
+      [ -z "${!_v:-}" ] || { echo "FATAL: $_v is set: the offline ISO trusts the production keys only (installer/nixos-production.env)" >&2; exit 1; }
+    done
+    [ -f "${NIXOS_CACHE_DIR:-/nonexistent}/nix-cache-info" ] || { echo "FATAL: NIXOS_OFFLINE=1 needs NIXOS_CACHE_DIR, a binary cache" >&2; exit 1; }
+    [ "${NIXOS_KERNEL_SIGNED:-}" = signed ] || { echo "FATAL: NIXOS_OFFLINE=1 needs NIXOS_KERNEL_SIGNED=signed" >&2; exit 1; }
+    NIXOS_PUB_TEXT="$NIXOS_DEFAULT_CACHE_KEY"
+    NIXOS_UP_URL=iso; NIXOS_UP_PUB="$NIXOS_DEFAULT_UPSTREAM_KEY"
+  elif [ -n "${NIXOS_CACHE_DIR:-}" ]; then
     # The lab's offline ISO: one cache on the ISO holds the whole closure.
     [ "$NETINSTALL" != 1 ] || { echo "FATAL: NETINSTALL=1 with NIXOS_CACHE_DIR: a NixOS ISO with its cache on it installs offline" >&2; exit 1; }
     [ -f "$NIXOS_CACHE_DIR/nix-cache-info" ] && [ -f "$NIXOS_CACHE_DIR/${NIXOS_SYSTEM:11:32}.narinfo" ] \
@@ -135,13 +156,20 @@ if [ -n "${NIXOS_SYSTEM:-}" ]; then
     skopeo --insecure-policy copy "docker://$_repo:$_d.sig" "dir:$NIXOS_RELEASE_DIR/sig" \
       || { echo "FATAL: $NIXOS_RELEASE_REF has no signature ($_repo:$_d.sig)" >&2; exit 1; }
     echo "$_repo" > "$NIXOS_RELEASE_DIR/repo"
-    echo "https://github.com/AndreNijman/rime-os/.github/workflows/nix-release.yml@refs/heads/main" > "$NIXOS_RELEASE_DIR/signers"
-    echo "https://token.actions.githubusercontent.com" > "$NIXOS_RELEASE_DIR/issuer"
+    echo "$NIXOS_SIGNER" > "$NIXOS_RELEASE_DIR/signers"
+    echo "$NIXOS_ISSUER" > "$NIXOS_RELEASE_DIR/issuer"
     cp "$HERE/../files/system/trust/fulcio-root.pem" "$NIXOS_RELEASE_DIR/fulcio-root.pem"
   fi
   for _f in manifest/manifest.json sig/manifest.json repo signers issuer fulcio-root.pem; do
     [ -f "$NIXOS_RELEASE_DIR/$_f" ] || { echo "FATAL: the release record $NIXOS_RELEASE_DIR has no $_f" >&2; exit 1; }
   done
+  if [ "$NIXOS_OFFLINE" = 1 ]; then
+    # A record handed in as a directory names who may have signed it; on a production ISO that is not its choice.
+    [ "$(cat "$NIXOS_RELEASE_DIR/repo")" = "$NIXOS_DEFAULT_RELEASE_REPO" ] \
+      && [ "$(cat "$NIXOS_RELEASE_DIR/signers")" = "$NIXOS_SIGNER" ] && [ "$(cat "$NIXOS_RELEASE_DIR/issuer")" = "$NIXOS_ISSUER" ] \
+      && cmp -s "$NIXOS_RELEASE_DIR/fulcio-root.pem" "$HERE/../files/system/trust/fulcio-root.pem" \
+      || { echo "FATAL: $NIXOS_RELEASE_DIR is not a record of this repository's release workflow" >&2; exit 1; }
+  fi
   _keys=(--key "$NIXOS_PUB_TEXT"); [ -z "$NIXOS_UP_PUB" ] || _keys+=(--key "$NIXOS_UP_PUB")
   [ -f "${NIXOS_CHOICES:-/nonexistent}" ] \
     || { echo "FATAL: set NIXOS_CHOICES (nix eval --json --file nix/installer/choices.nix): the installer reads its disk floors from it" >&2; exit 1; }
@@ -163,13 +191,25 @@ for n, v in sorted(c["variants"].items()):
     for _t in $(python3 -I -c 'import json,sys; print(" ".join(json.loads(sys.argv[1])["offered"].values()))' "$_verified"); do
       [ -f "$NIXOS_CACHE_DIR/${_t:11:32}.narinfo" ] || { echo "FATAL: $NIXOS_CACHE_DIR does not hold the offered system $_t" >&2; exit 1; }
     done
+    # Every path of each, bound to the signed manifest and naming its own cache's key: the installer's own check.
+    _up=(); [ -z "$NIXOS_UP_PUB" ] || _up=(--upstream-cache "file://$(realpath "$NIXOS_CACHE_DIR")" --upstream-key "$NIXOS_UP_PUB")
+    for _o in "${_offer[@]}"; do
+      _c=$(RIME_NIXOS_RELEASE_LIB="$HERE/../nix/release/rime_nix_release.py" python3 -I "$HERE/rime-install-nixos-release.py" check \
+          --release-dir "$NIXOS_RELEASE_DIR" --system "$NIXOS_SYSTEM" --variant "$NIXOS_VARIANT" --install-variant "$_o" \
+          --out "$WORK/check-$_o" --cache "file://$(realpath "$NIXOS_CACHE_DIR")" --key "$NIXOS_PUB_TEXT" "${_up[@]}") \
+        || { echo "FATAL: $NIXOS_CACHE_DIR cannot install the $_o system: $_c" >&2; exit 1; }
+      echo "cache holds $_o: $_c"
+    done
   fi
   case "${NIXOS_KERNEL_SIGNED:-}" in signed|unsigned) ;; *) echo "FATAL: NIXOS_KERNEL_SIGNED must be signed or unsigned" >&2; exit 1;; esac
   if [ "$NIXOS_KERNEL_SIGNED" = signed ]; then
     openssl x509 -inform DER -in "${NIXOS_MOK_CERT:-/nonexistent}" -noout >/dev/null 2>&1 \
       || { echo "FATAL: a signed kernel needs NIXOS_MOK_CERT (DER) to offer for enrolment" >&2; exit 1; }
   fi
-  echo "build mode: NIXOS (installs $NIXOS_SYSTEM, variant $NIXOS_VARIANT, $([ "$NETINSTALL" = 1 ] && echo "network install from $NIXOS_CACHE_URL + $NIXOS_UP_URL" || echo "offline, cache on the ISO"))"
+  if [ "$NETINSTALL" = 1 ]; then _how="network install from $NIXOS_CACHE_URL + $NIXOS_UP_URL"
+  elif [ "$NIXOS_OFFLINE" = 1 ]; then _how="PRODUCTION OFFLINE, the release's own signatures"
+  else _how="LAB offline, one cache signed by ${NIXOS_PUB_TEXT%%:*}"; fi
+  echo "build mode: NIXOS (installs $NIXOS_SYSTEM, variant $NIXOS_VARIANT, $_how)"
 fi
 
 mkdir -p "$WORK"
@@ -259,20 +299,37 @@ if [ "$NIXOS" = 1 ]; then
   sudo install -m0644 "$NIXOS_CHOICES" "$D/nixos-choices.json"
   if [ -n "${NIXOS_CACHE_DIR:-}" ]; then echo iso; else echo "$NIXOS_CACHE_URL"; fi | sudo tee "$D/nixos-cache" >/dev/null
   printf '%s\n' "$NIXOS_PUB_TEXT" | sudo tee "$D/nixos-cache.pub" >/dev/null
+  if [ -n "${NIXOS_CACHE_DIR:-}" ]; then
+    # One file, not 4600: it is what the Windows app stages. The packages are compressed already (-noD: stored as
+    # they are); the narinfos are not, and small files go into fragments, which are compressed. The live env is
+    # stamped with its size and SHA-256, so a truncated or changed file is named as such before it is even mounted.
+    sudo rm -f "$WORK/nix-cache.img"
+    sudo mksquashfs "$NIXOS_CACHE_DIR" "$WORK/nix-cache.img" -comp zstd -Xcompression-level 19 -b 1M -noD \
+      -all-root -all-time 0 -mkfs-time 0 -no-xattrs -noappend -no-progress >/dev/null
+    echo "$(sudo sha256sum "$WORK/nix-cache.img" | cut -d' ' -f1) $(sudo stat -c%s "$WORK/nix-cache.img")" \
+      | sudo tee "$D/nixos-cache-image" >/dev/null
+  fi
   if [ -n "$NIXOS_UP_URL" ]; then
     printf '%s\n' "$NIXOS_UP_URL" | sudo tee "$D/nixos-upstream-cache" >/dev/null
     printf '%s\n' "$NIXOS_UP_PUB" | sudo tee "$D/nixos-upstream-cache.pub" >/dev/null
-    # The GUI's network page: the system is downloaded while it installs.
-    sudo install -Dm644 /dev/null "$D/netinstall"
+    # The GUI's network page: the system is downloaded while it installs. Not on an offline ISO (`iso` twice).
+    if [ "$NETINSTALL" = 1 ]; then sudo install -Dm644 /dev/null "$D/netinstall"; fi
   fi
   sudo rm -rf "$D/nixos-release"; sudo cp -r "$NIXOS_RELEASE_DIR" "$D/nixos-release"
   # The checker and the verifier it shares with `rime update`'s port (nix/release), the ISO's own copies.
   sudo install -m0755 "$HERE/rime-install-nixos-release.py" "$D/rime-install-nixos-release.py"
   sudo install -m0644 "$HERE/../nix/release/rime_nix_release.py" "$D/rime_nix_release.py"
   if [ -n "${NIXOS_MOK_CERT:-}" ]; then sudo install -m0644 "$NIXOS_MOK_CERT" "$D/nixos-mok.der"; fi
+  if [ "$NIXOS_OFFLINE" = 1 ]; then
+    # Read back what a production ISO will trust: the two production keys, this medium, no network, nothing else.
+    [ "$(cat "$D/nixos-cache" "$D/nixos-cache.pub" "$D/nixos-upstream-cache" "$D/nixos-upstream-cache.pub")" \
+        = "$(printf '%s\n' iso "$NIXOS_DEFAULT_CACHE_KEY" iso "$NIXOS_DEFAULT_UPSTREAM_KEY")" ] \
+      && ! sudo test -e "$D/netinstall" \
+      || { echo "FATAL: the offline ISO's stamps are not the production ones" >&2; exit 1; }
+  fi
   grep -qx "$NIXOS_SYSTEM" "$D/nixos-system" || { echo "FATAL: nixos-system stamp not written"; exit 1; }
   sudo env RIME_NIXOS_RELEASE_LIB="$D/rime_nix_release.py" python3 -I "$D/rime-install-nixos-release.py" verify \
-      --release-dir "$D/nixos-release" --system "$NIXOS_SYSTEM" --variant "$NIXOS_VARIANT" "${_offers[@]}" --key "$NIXOS_PUB_TEXT" >/dev/null \
+      --release-dir "$D/nixos-release" --system "$NIXOS_SYSTEM" --variant "$NIXOS_VARIANT" "${_offers[@]}" "${_keys[@]}" >/dev/null \
     || { echo "FATAL: the release record stamped into the live env does not verify"; exit 1; }
   echo "nixos stamped: system $NIXOS_SYSTEM ($NIXOS_VARIANT), cache $(cat "$D/nixos-cache") key ${NIXOS_PUB_TEXT%%:*}${NIXOS_UP_URL:+, upstream $NIXOS_UP_URL key ${NIXOS_UP_PUB%%:*}}, release record verified"
 else
@@ -396,11 +453,10 @@ echo "== 5b. OCI dir on the ISO (bootc install source) =="
 # streams blobs directly off the ISO, so nothing is unpacked into the live
 # env's RAM-backed /var/tmp on the way to the disk.
 sudo rm -rf "$ISOROOT/container"
-sudo rm -rf "$ISOROOT/nix-cache"
 if [ "$NIXOS" = 1 ]; then
   if [ -n "${NIXOS_CACHE_DIR:-}" ]; then
-    sudo cp -a "$NIXOS_CACHE_DIR" "$ISOROOT/nix-cache"
-    echo "  nix-cache: $(sudo du -sh "$ISOROOT/nix-cache" | cut -f1) (the system closure, signed)"
+    sudo mv "$WORK/nix-cache.img" "$ISOROOT/nix-cache.img"
+    echo "  nix-cache.img: $(sudo stat -c%s "$ISOROOT/nix-cache.img") bytes (the packages of ${_offer[*]}, signed)"
   else
     echo "  (nixos: the closure comes from $NIXOS_CACHE_URL)"
   fi
@@ -635,9 +691,11 @@ echo "== 6b. build-time invariants (fail loudly rather than ship a broken ISO) =
 # user confirmed. Assert the things the installer depends on, in the ROOTFS.
 _need_bin() { sudo test -x "$WORK/rootfs/usr/bin/$1" || sudo test -x "$WORK/rootfs/usr/sbin/$1" \
     || { echo "BUILD ASSERT FAILED: /usr/bin/$1 missing from the live rootfs"; exit 1; }; }
-# skopeo is not optional on a netinstall ISO: it is what stages the image to
+# skopeo is not optional on a bootc netinstall ISO: it is what stages the image to
 # disk instead of the RAM overlay. df likewise — the scratch chooser uses it.
-for b in clear podman skopeo lsblk useradd chpasswd mount umount blkid udevadm partprobe awk sed \
+if [ "$NIXOS" = 1 ]; then _own="nix openssl xargs losetup python3"; else _own="podman skopeo"; fi
+# shellcheck disable=SC2086  # a list of fixed names
+for b in $_own clear lsblk useradd chpasswd mount umount blkid udevadm partprobe awk sed \
          mkfs.btrfs findmnt tput mktemp basename dirname chroot tee find df grep \
          mokutil efibootmgr; do
   _need_bin "$b"
@@ -660,10 +718,10 @@ for b in cage seatd Xwayland rime-installer-gui rime-installer-launch \
          rime-installer-session; do
   _need_bin "$b"
 done
-sudo chroot "$WORK/rootfs" python3 -c \
+sudo chroot "$WORK/rootfs" /usr/bin/env PATH=/usr/sbin:/usr/bin python3 -c \
   'import gi; gi.require_version("Gtk","4.0"); gi.require_version("Adw","1"); from gi.repository import Gtk, Adw, Gdk, GLib, Gio, Pango' \
   || { echo "BUILD ASSERT FAILED: the live rootfs cannot import GTK4/libadwaita — the GUI would not start (cairo typelib / gobject-introspection missing again?)"; exit 1; }
-sudo chroot "$WORK/rootfs" python3 -m py_compile /usr/bin/rime-installer-gui \
+sudo chroot "$WORK/rootfs" /usr/bin/env PATH=/usr/sbin:/usr/bin python3 -m py_compile /usr/bin/rime-installer-gui \
   || { echo "BUILD ASSERT FAILED: rime-installer-gui has a Python syntax error"; exit 1; }
 sudo rm -rf "$WORK/rootfs/usr/bin/__pycache__"
 sudo bash -n "$WORK/rootfs/usr/bin/rime-installer-launch" \
@@ -817,6 +875,9 @@ echo "asserts OK: emitted ISO carries BIOS+UEFI El Torito entries, isohybrid MBR
 sudo sha256sum "$OUT" | sudo tee "$OUT.sha256" >/dev/null
 echo "== DONE: $OUT =="
 ls -lh "$OUT"; cat "$OUT.sha256"
+echo "== bytes by part =="
+(cd "$ISOROOT" && sudo find . -type f -size +1M -printf '%s %P\n' | sort -rn)
+echo "$(stat -c%s "$OUT") the ISO"
 
 # A netinstall ISO is only as durable as the digest it pins: once :rime moves
 # on, that digest is untagged, and a registry cleanup of untagged versions
