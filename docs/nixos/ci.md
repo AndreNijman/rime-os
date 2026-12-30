@@ -102,6 +102,10 @@ same 17 checks took 58, the longest 30 min, with every cache empty (run 52612274
 `mobile-boot` needed under two minutes each. The phone's slowest packages are kept in a cache of their own from then on, and
 a check that passed with the same inputs is reused, as in nix.yml.
 
+Its `image` job builds `mobile-stage1`, `mobile-images` and `mobile-kernel-config-fresh` on x86, which `nix.yml` also runs.
+`nix.yml` evaluates nothing while the PC's kernel image has no signature, so a nixpkgs update that broke the phone's
+ramdisk went in unseen.
+
 ## Timeouts (11-02, from these figures)
 
 Each limit is at least twice the slowest measurement, so a slow day passes and a hang is still stopped long before

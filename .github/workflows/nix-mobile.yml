@@ -215,9 +215,27 @@ jobs:
           path: ${{ runner.temp }}/rime-slow-cache
           key: ${{ steps.slow.outputs.key }}
 
+  image:
+    # Checks of checks.x86_64-linux, because an x86 machine builds the phone's image. nix.yml runs them too, but not
+    # while the PC's kernel image waits for its signature: then nothing there evaluates, and an update of nixpkgs that
+    # broke the phone's ramdisk went in unseen.
+    name: The phone's ramdisk, images and kernel config
+    runs-on: ubuntu-24.04
+    # The kernel config compiles clang 21's ARM runtime first; the binary cache has none for a cross build.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+      - name: Build the checks
+        run: |
+          nix build --no-link -L --keep-going \
+            "$FLAKE#checks.x86_64-linux.mobile-stage1" \
+            "$FLAKE#checks.x86_64-linux.mobile-images" \
+            "$FLAKE#checks.x86_64-linux.mobile-kernel-config-fresh"
+
   summary:
     name: Nix mobile summary
-    needs: [plan, check]
+    needs: [plan, check, image]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -245,14 +263,16 @@ jobs:
       - name: Every ARM check passed or was reused
         env:
           PLAN_RESULT: ${{ needs.plan.result }}
+          IMAGE_RESULT: ${{ needs.image.result }}
         run: |
           set +e
           mkdir -p "$RUNNER_TEMP/results"
           table=$(nix/ci/run-checks.sh summary "$RUNNER_TEMP/plan" "$RUNNER_TEMP/results" 2>&1)
           rc=$?
           set -e
-          { echo "### Nix mobile: every ARM check"; echo; echo "$table"; echo; echo "Plan job: **$PLAN_RESULT**."; } | tee -a "$GITHUB_STEP_SUMMARY"
+          { echo "### Nix mobile: every ARM check"; echo; echo "$table"; echo; echo "Plan job: **$PLAN_RESULT**. Ramdisk, images and kernel config: **$IMAGE_RESULT**."; } | tee -a "$GITHUB_STEP_SUMMARY"
           [ "$PLAN_RESULT" = success ] || { echo "::error::the plan job did not succeed"; rc=1; }
+          [ "$IMAGE_RESULT" = success ] || { echo "::error::the phone's ramdisk, images or kernel config failed"; rc=1; }
           exit "$rc"
       - name: Merge this run's passes into the results cache
         id: merge
