@@ -1,0 +1,180 @@
+"""gui-drive.py: install Rime OS through the installer's own window, with a mouse and a keyboard and nothing else.
+
+Every page is read off the screen (OCR), clicked where the words are, and screenshotted: gui-NN-<page>.png. The machine
+has Secure Boot on and no network card. Gaming is ticked, encryption is turned off, the MOK password is set.
+"""
+import argparse
+import csv
+import importlib.util
+import io
+import os
+import re
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+spec = importlib.util.spec_from_file_location("install_drive", os.path.join(HERE, "install-drive.py"))
+drv = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(drv)
+iq = drv.iq
+W, H, ZOOM = 1280, 800, 2
+
+
+class Screen:
+    def __init__(self, qmp, work):
+        self.qmp, self.work, self.n, self.words = qmp, work, 0, []
+
+    def read(self, keep=None):
+        png = os.path.join(self.work, "gui-now.png")
+        self.qmp.screendump(png)
+        big = os.path.join(self.work, "gui-now-big.png")
+        subprocess.run(["magick", png, "-colorspace", "Gray", "-negate", "-resize", "%d%%" % (ZOOM * 100), big], check=True)
+        out = subprocess.run(["tesseract", big, "-", "--psm", "11", "tsv"], capture_output=True, text=True).stdout
+        self.words = [(r["text"], int(r["left"]) // ZOOM, int(r["top"]) // ZOOM, int(r["width"]) // ZOOM, int(r["height"]) // ZOOM)
+                      for r in csv.DictReader(io.StringIO(out), delimiter="\t", quoting=csv.QUOTE_NONE)
+                      if (r["text"] or "").strip()]
+        if keep:
+            self.n += 1
+            os.replace(png, os.path.join(self.work, "gui-%02d-%s.png" % (self.n, keep)))
+        return " ".join(w[0] for w in self.words)
+
+    def wait(self, pattern, timeout, never=None):
+        end = time.time() + timeout * iq.SLOW
+        while time.time() < end:
+            text = self.read()
+            if never and re.search(never, text):
+                raise RuntimeError("the window says: " + text)
+            if re.search(pattern, text):
+                time.sleep(1)
+                return self.read()
+            time.sleep(2)
+        raise RuntimeError("never saw /%s/; the screen says: %s" % (pattern, self.read(keep="stuck")))
+
+    def find(self, phrase):
+        want = phrase.split()
+        for i in range(len(self.words) - len(want) + 1):
+            if all(re.fullmatch(w, self.words[i + k][0].strip(".,:")) for k, w in enumerate(want)):
+                _, x, y, w, h = self.words[i]
+                return x + w // 2, y + h // 2
+        raise RuntimeError("no /%s/ on the screen: %s" % (phrase, " ".join(w[0] for w in self.words)))
+
+    def at(self, x, y):
+        self.qmp.cmd("input-send-event", events=[
+            {"type": "abs", "data": {"axis": "x", "value": x * 32767 // W}},
+            {"type": "abs", "data": {"axis": "y", "value": y * 32767 // H}}])
+        time.sleep(0.3)
+        for down in (True, False):
+            self.qmp.cmd("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
+            time.sleep(0.15)
+        time.sleep(0.8)
+
+    def click(self, phrase, dx=0):
+        x, y = self.find(phrase)
+        self.at(x + dx, y)
+
+    def key(self, *names):
+        self.qmp.cmd("send-key", keys=[{"type": "qcode", "data": k} for k in names])
+        time.sleep(0.3)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    for o in ("work", "iso", "disk", "password"):
+        ap.add_argument("--" + o, required=True)
+    ap.add_argument("--timeout", type=int, default=3600)
+    ap.add_argument("--start", metavar="VARSTORE", help="start the installed disk to its login screen instead")
+    a = ap.parse_args()
+    a.mem, a.smp, a.accel, a.no_network = 4096, 4, "kvm", True
+    if a.start:
+        cmd = iq.qemu_cmd(a, "gui-start", disk=a.disk, firmware="uefi-sb", vars_template=a.start)
+        proc, ser, qmp = iq.start(a, "gui-start", cmd)
+        s = Screen(qmp, a.work)
+        s.n = 90
+        try:
+            text = s.wait(r"alex|Alex", 420)
+            s.read(keep="login")
+            return iq.report(a, "gui-start", "pass", text=text)
+        except RuntimeError as e:
+            return iq.report(a, "gui-start", "fail", reason=str(e))
+        finally:
+            iq.stop(proc, qmp)
+    cmd = iq.qemu_cmd(a, "gui", iso=a.iso, media="usb", firmware="uefi-sb")
+    cmd += ["-device", "usb-tablet,bus=xhci.0", "-drive", "if=none,id=tgt,format=raw,file=" + a.disk,
+            "-device", "virtio-blk-pci,drive=tgt,serial=rimetarget,bootindex=1"]
+    proc, ser, qmp = iq.start(a, "gui", cmd)
+    s, facts = Screen(qmp, a.work), {"pages": []}
+
+    def page(name, pattern, timeout=60):
+        s.wait(pattern, timeout)
+        text = s.read(keep=name)
+        s.read()
+        facts["pages"].append({"page": name, "text": text})
+        if re.search(r"(?i)download(?!ed ISO)|connect to the internet", text):
+            raise RuntimeError("the %s page speaks of a download: %s" % (name, text))
+        return text
+
+    try:
+        page("welcome", r"no internet connection", 360)
+        s.click("Begin")
+        page("keyboard", r"Keyboard and time")
+        s.click("Continue")
+        # The session restarts itself when the layout changes; either way the next page is the network's.
+        page("network", r"Network|Wi-Fi", 120)
+        s.click("Continue")
+        t = page("disk", r"Select a disk")
+        facts["gaming_offered"] = bool(re.search(r"Include gaming", t))
+        s.click("Include")
+        s.read(keep="disk-gaming")
+        s.read()
+        s.click("Continue")
+        page("mode", r"How should this disk")
+        s.click("Use the entire")
+        page("account", r"Create your account")
+        s.click("Lowercase,?")
+        for text in ("alex", "rime-lab-gui", a.password, a.password):
+            s.key("ctrl", "a")
+            drv.type_text(qmp, text)
+            s.key("tab")
+        s.read(keep="account-filled")
+        s.read()
+        s.click("Continue")
+        page("encrypt", r"Encrypt this disk")
+        s.click("Encrypt this disk \\(recommended\\)")
+        s.read(keep="encrypt-off")
+        s.read()
+        s.click("Continue")
+        page("secureboot", r"Secure Boot")
+        x, y = s.find("One-time")
+        s.at(x, y)
+        drv.type_text(qmp, "labmok12")
+        x, y = s.find("Repeat")
+        s.at(x, y)
+        drv.type_text(qmp, "labmok12")
+        s.read()
+        s.click("Continue")
+        t = page("confirm", r"(?i)Type ERASE")
+        facts["confirm_names_gaming"] = "gaming" in t
+        x, y = s.find("Type ERASE to confirm")
+        s.at(x + 60, y + 34)
+        for c in "erase":
+            s.key("shift", c)
+        s.read(keep="confirm-typed")
+        s.read()
+        s.click("Erase and install")
+        time.sleep(20)
+        page("installing", r".")
+        t = s.wait(r"(?i)Rime OS is installed|Restart|Installation failed|failed", a.timeout)
+        s.read(keep="finished")
+        facts["last_page"] = t
+        ok = facts["gaming_offered"] and facts["confirm_names_gaming"] and not re.search(r"(?i)failed", t)
+        return iq.report(a, "gui", "pass" if ok else "fail", **facts)
+    except RuntimeError as e:
+        s.read(keep="error")
+        return iq.report(a, "gui", "fail", reason=str(e), **facts)
+    finally:
+        iq.stop(proc, qmp)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
