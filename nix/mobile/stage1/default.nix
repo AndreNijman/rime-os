@@ -18,6 +18,8 @@ pkgs.makeInitrdNG {
   name = "rime-mobile-stage1";
   compressor = "cat";
   extension = ".cpio";
+  # An argument without a default: left out, callPackage fills it with the package named `symlinks`.
+  symlinks = { };
   contents = [
     { source = ./init; target = "/init"; }
     { source = lib.getExe' hostPkgs.e2fsprogs "dumpe2fs"; target = "/bin/dumpe2fs"; }

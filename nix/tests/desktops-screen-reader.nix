@@ -198,6 +198,9 @@ let
         machine.succeed(
             f"printf %s {session} > /var/lib/rime-greet/last-session",
             "chown --reference=/var/lib/rime-greet /var/lib/rime-greet/last-session",
+            # This check's sessions can end inside rime-session-watchdog's 45 s grace. Three of those count as a
+            # desktop that does not start, and the greeter preselects Rime Safe Graphics.
+            "rm -f /var/lib/rime-greet/session-launch /var/lib/rime-greet/session-failures",
             "systemctl restart greetd",
         )
         machine.wait_until_succeeds("pgrep -u greetd -f 'qs -p .*/rime-greet/shell.qml'", timeout=120)

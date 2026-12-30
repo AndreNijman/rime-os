@@ -30,7 +30,7 @@
 #                       installs Merkuro (its tray widget started Akonadi at login), and no other system carries
 #                       the file (desktops.md §12.14);
 #                     - in every GNOME system, kimpanel is the build for its GNOME Shell and is enabled, and the dconf
-#                       defaults name Rime's wallpaper; in every COSMIC system, cosmic-bg's default entry names it
+#                       defaults name Rime's wallpaper; in every COSMIC system, cosmic-bg's dark and light entries name it
 #                       (desktops.md §12.12), with any other desktops on beside them;
 #                     - Rime's look (desktops.md §12.17, nix/desktops/look.nix) only where its desktop is: GNOME's dconf
 #                       defaults (dark, the accent, the cursor), Plasma's kdeglobals (Rime's global theme, Rime Blue)
@@ -131,7 +131,7 @@ let
         [ "org/gnome/desktop/interface" ];
       kimpanels = map (p: d p.drvPath) (lib.filter (p: lib.hasPrefix "gnome-shell-extension-kimpanel" (p.name or "")) c.environment.systemPackages);
       kimpanelForShell = d s.pkgs."gnome${lib.versions.major s.pkgs.gnome-shell.version}Extensions"."kimpanel@kde.org".drvPath;
-      cosmicBackgrounds = map (p: p.text or null) (lib.filter (p: (p.name or "") == "all") c.environment.systemPackages);
+      cosmicBackgrounds = map (p: [ (p.destination or null) (p.text or null) ]) (lib.filter (p: (p.name or "") == "all") c.environment.systemPackages);
       # Rime's look (nix/desktops/look.nix).
       dconfInterface = lib.mapAttrs (_: x: if builtins.isAttrs x then x.value else x)
         (lib.foldl' lib.recursiveUpdate { } (map (db: db.settings."org/gnome/desktop/interface" or { }) c.programs.dconf.profiles.user.databases));

@@ -152,9 +152,12 @@ for name, v in sorted(variants.items()):
     want = (["rime-plasma-look"] if "kde" in v["desktops"] else []) + (["rime-cosmic-theme"] if "cosmic" in v["desktops"] else [])
     check(sorted(v["lookPackages"]) == sorted(want), f"{name}: the look packages are its desktops' ({v['lookPackages']})")
     if "cosmic" in v["desktops"]:
-        texts = v["cosmicBackgrounds"]
-        check(len(texts) == 1 and f'source: Path("{WALLPAPER}")' in texts[0] and "filter_by_theme: true," in texts[0],
-              f"{name}: cosmic-bg's default entry is Rime's wallpaper, in a form cosmic-bg parses ({texts})")
+        # cosmic-bg 1.12 reads one entry for each mode.
+        entries = dict(v["cosmicBackgrounds"])
+        want = {f"/share/cosmic/com.system76.CosmicBackground.{mode}/v1/all" for mode in ("Dark", "Light")}
+        check(len(v["cosmicBackgrounds"]) == 2 and set(entries) == want
+              and all(f'source: Path("{WALLPAPER}")' in t and "filter_by_theme: true," in t for t in entries.values()),
+              f"{name}: cosmic-bg's dark and light entries are Rime's wallpaper, in a form cosmic-bg parses ({entries})")
     if "cosmic" in v["desktops"]:
         check(v["system76Scheduler"] is False, f"{name}: system76-scheduler is off")
         check("rime-cosmic-session" in v["sessionPackages"] and "cosmic-session" not in v["sessionPackages"],

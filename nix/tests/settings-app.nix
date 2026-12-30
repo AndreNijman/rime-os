@@ -260,7 +260,7 @@ let
             # session, and polkit would refuse it what the desktop allows the logged-in user.
             machine.succeed(user("systemd-run --user --scope --unit rime-settings-launch "
                                  "gtk-launch org.rimeos.Settings >/tmp/settings-launch.log 2>&1"))
-            machine.wait_until_succeeds("pgrep -u rime -f 'rime-shell/settings.qml'", timeout=60)
+            machine.wait_until_succeeds("pgrep -u rime -f 'rime-shell/settings.qml$'", timeout=60)
 
             machine.wait_until_succeeds(user("${windowsProbe} | grep -F org.rimeos"), timeout=60)
             w = machine.succeed(user("${windowsProbe}"))
@@ -276,7 +276,7 @@ let
             PPD = "org.freedesktop.UPower.PowerProfiles"
             PPCTL = "${pkgs.power-profiles-daemon}/bin/powerprofilesctl"
             # rime-settings runs "<qs> -n -p <settings.qml>": the same quickshell and path answer its IPC.
-            fields = machine.succeed("pgrep -u rime -a -f 'rime-shell/settings.qml' | head -n1").split()
+            fields = machine.succeed("pgrep -u rime -a -f 'rime-shell/settings.qml$' | head -n1").split()
             qs, app = fields[1], fields[-1]
             machine.succeed("rime tier balanced")
             # PowerProfileService's owner check, as the user's session sends it: the power-profiles name, asked for
@@ -422,8 +422,9 @@ let
         """Rime Settings from its desktop file, in a user scope (as a desktop starts apps); returns (qs, app)."""
         machine.succeed(user("systemd-run --user --scope --unit rime-settings-launch "
                              "gtk-launch org.rimeos.Settings >/tmp/settings-launch.log 2>&1"))
-        machine.wait_until_succeeds("pgrep -u rime -f 'rime-shell/settings.qml'", timeout=60)
-        fields = machine.succeed("pgrep -u rime -a -f 'rime-shell/settings.qml' | head -n1").split()
+        # `$`: the launcher first asks a running app with `qs -p .../settings.qml ipc show`, which is gone in a moment.
+        machine.wait_until_succeeds("pgrep -u rime -f 'rime-shell/settings.qml$'", timeout=60)
+        fields = machine.succeed("pgrep -u rime -a -f 'rime-shell/settings.qml$' | head -n1").split()
         return fields[1], fields[-1]
 
     def app_power(qs, app, tier):

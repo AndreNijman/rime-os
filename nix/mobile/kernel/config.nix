@@ -6,7 +6,7 @@
 # error, unless the option is in `expectedDrops`.
 {
   lib,
-  llvmPackages,
+  llvmPackages_21,
   buildPackages,
   path,
   fetchFromGitHub,
@@ -25,7 +25,7 @@
 let
   pin = import ./pin.nix { inherit fetchFromGitHub fetchurl; };
   series = import ./series.nix;
-  toolchain = import ./toolchain.nix { inherit llvmPackages buildPackages; };
+  toolchain = import ./toolchain.nix { inherit llvmPackages_21 buildPackages; };
   commonMakeFlags = import (path + "/pkgs/os-specific/linux/kernel/common-flags.nix") {
     inherit lib buildPackages;
     inherit (toolchain) stdenv extraMakeFlags;
