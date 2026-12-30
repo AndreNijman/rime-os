@@ -64,7 +64,8 @@ needs the built kernel (`nix/ci/checks-not-in-ci.txt`).
   restricted DMA pool is too small for ath11k's buffers. Close this before daily use.
 - **Firmware sleep is refused while Wi-Fi's link is up,** because nothing trains the link again. s2idle with Wi-Fi up has
   not been tried.
-- **clang from nixpkgs, where OmaMobile's releases use Android's clang build.** GCC does not compile this tree.
+- **clang from nixpkgs, where OmaMobile's releases use Android's clang build.** GCC does not compile this tree. The
+  version is held at 21, which the builds that ran on a 7a used; `toolchain.nix` says what raising it takes.
 - **No DWARF, BTF or ftrace.** `CONFIG_BPF_LSM` needs ftrace's events, so the `bpf` entry NixOS puts in `lsm=` has no
   effect here.
 - **`/dev/mem` is unrestricted** (`STRICT_DEVMEM` is off), as in OmaMobile's bring-up config. Turn it on before daily

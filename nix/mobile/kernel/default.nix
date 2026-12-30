@@ -10,8 +10,9 @@
 let
   inherit (pkgs) lib;
   pin = import ./pin.nix { inherit (pkgs) fetchFromGitHub fetchurl; };
-  toolchain = import ./toolchain.nix { inherit (pkgs) llvmPackages buildPackages; };
+  toolchain = import ./toolchain.nix { inherit (pkgs) llvmPackages_21 buildPackages; };
   configHas = line: lib.elem line (lib.splitString "\n" (builtins.readFile ./config));
+  clang = toolchain.stdenv.cc.version;
   kernel = pkgs.linuxManualConfig {
     pname = "linux-rime-mobile";
     inherit (pin) version modDirVersion src;
@@ -33,6 +34,9 @@ let
     };
   };
 in
+# A nixpkgs update must not change the compiler on the side (./toolchain.nix).
+assert lib.assertMsg (configHas ''CONFIG_CC_VERSION_TEXT="clang version ${clang}"'')
+  "nix/mobile/kernel/config was not made with clang ${clang}, the one ./toolchain.nix now gives";
 # modules_install strips each module and then signs it. nixpkgs strips the output again afterwards, which cuts the
 # signature off, because it sits past the end of the ELF file.
 kernel.overrideAttrs (old: {

@@ -3,13 +3,16 @@
 #
 # nixpkgs' kernel flags take clang from the stdenv but still name GNU ld and GNU binutils. All of them are replaced:
 # GNU objcopy cannot read the vmlinux that lld links here.
-{ llvmPackages, buildPackages }:
+#
+# The version is held at the one the kernels that ran on a 7a were built with. To raise it: rename
+# llvmPackages_21 in this directory, regenerate ./config, and boot the result on a real 7a before a release has it.
+{ llvmPackages_21, buildPackages }:
 
 let
-  inherit (buildPackages.llvmPackages) lld llvm;
+  inherit (buildPackages.llvmPackages_21) lld llvm;
 in
 {
-  inherit (llvmPackages) stdenv;
+  inherit (llvmPackages_21) stdenv;
   extraMakeFlags = [
     "LD=${lld}/bin/ld.lld"
     "AR=${llvm}/bin/llvm-ar"
