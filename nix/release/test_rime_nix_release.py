@@ -1011,6 +1011,45 @@ class GitHubAssets(unittest.TestCase):
         out = r.publish_deltas(self.gh(), "2026.11.01", d, entries)
         self.assertEqual(len(out), 3)
 
+    def stopping_gh(self, after):
+        gh, real, sent = self.gh(), r.GitHub.upload, []
+
+        def upload(rel, name, path):
+            if len(sent) >= after:
+                raise r.Refused(f"uploading {name} answered 403: API rate limit exceeded")
+            sent.append(name)
+            return real(gh, rel, name, path)
+        gh.upload = upload
+        return gh
+
+    def test_a_refused_delta_upload_publishes_the_others(self):
+        """Publish run 52722692586 (2026-12-31) refused a whole release over a delta GitHub would not take."""
+        d, entries = self.deltas_dir()
+        c = entries[2]["name"]  # uploaded by the early pass, and last by name: a refusal before it must not hide it
+        self.gh().put_assets("2026.11.01", {c: os.path.join(d, "deltas", c)})
+        logs, saved = [], r.log
+        r.log = logs.append
+        try:
+            out = r.publish_deltas(self.stopping_gh(1), "2026.11.01", d, entries)
+            none = r.publish_deltas(self.gh(token="WRONG"), "2026.11.02", d, entries)
+        finally:
+            r.log = saved
+        self.assertEqual([e["name"] for e in out], [entries[0]["name"], c])
+        self.assertTrue(any("1 paths are published without their delta" in x for x in logs), logs)
+        self.assertEqual(none, [])
+
+    def test_a_refused_nar_upload_still_refuses_the_release(self):
+        with self.assertRaises(r.Refused):
+            self.stopping_gh(1).put_assets("2026.11.01", self.files)
+
+    def test_optional_uploads_end_when_their_time_is_up(self):
+        gh = self.gh()
+        urls, n, why = gh.put_optional_assets("2026.11.01", self.files, -1)
+        self.assertEqual((urls, n), ({}, 0))
+        self.assertIn("3 files left", why)
+        self.assertIsNone(gh.deadline)  # the NARs' uploads wait as before
+        self.assertEqual(gh.put_assets("2026.11.01", self.files)[1], 3)
+
     def test_a_nar_over_the_asset_limit_is_refused_before_any_upload(self):
         old = r.GH_MAX_ASSET
         r.GH_MAX_ASSET = 4  # "three" is 5 bytes: over the (scaled-down) 2 GiB limit
@@ -1378,8 +1417,8 @@ class Deltas(unittest.TestCase):
     def test_a_delta_still_unreachable_after_its_tries_ships_without_it(self):
         # the fallback for an asset that never answers: publish goes on to the manifest without that delta
         class GH:
-            def put_assets(self, release, files):
-                return {n: f"https://github.test/o/n/releases/download/{release}/{n}" for n in files}, len(files)
+            def put_optional_assets(self, release, files, budget):
+                return {n: f"https://github.test/o/n/releases/download/{release}/{n}" for n in files}, len(files), None
 
         a, b = "a" * 52 + ".delta", "b" * 52 + ".delta"
         entries = [{"path": sp(1, "rime-shell"), "name": a}, {"path": sp(2, "rimed"), "name": b}]
@@ -2867,7 +2906,7 @@ class GitHubRateLimit(unittest.TestCase):
     """GitHub answers a rate limit with 403 or 429; _req waits as told and asks again, a bounded time in all. A 403
     that names no rate limit is a real refusal and is returned at once."""
 
-    def req(self, answers, method="GET", body=None):
+    def req(self, answers, method="GET", body=None, deadline=None):
         import io
         import urllib.error
         import urllib.request
@@ -2896,6 +2935,7 @@ class GitHubRateLimit(unittest.TestCase):
         urllib.request.urlopen, r.time.sleep = urlopen, slept.append
         try:
             gh = r.GitHub("o/n", "t", api="https://api.x", uploads="https://up.x")
+            gh.deadline = deadline
             return gh._req(method, "https://api.x/repos/o/n/releases", body), len(seen), slept
         finally:
             urllib.request.urlopen, r.time.sleep = saved
@@ -2918,6 +2958,19 @@ class GitHubRateLimit(unittest.TestCase):
                                    '{"message": "API rate limit exceeded"}'), 200])
         self.assertEqual((got[0], n), (200, 2))
         self.assertTrue(40 <= slept[0] <= 44, slept)
+
+    def test_an_exhausted_primary_limit_without_headers_is_waited_out(self):
+        # what uploads.github.com answered in publish run 52722692586
+        msg = '{"message":"API rate limit exceeded for user ID 1. If you reach out to GitHub Support for help"}'
+        got, n, slept = self.req([(403, {}, msg), (403, {}, msg), 200], method="POST")
+        self.assertEqual((got[0], n, slept), (200, 3, [r.RATE_LIMIT_MAX_WAIT] * 2))
+
+    def test_an_optional_upload_does_not_wait_past_its_deadline(self):
+        lim = (403, {"Retry-After": "50"}, "x")
+        got, n, slept = self.req([lim, 200], deadline=r.time.monotonic() + 10)
+        self.assertEqual((got[0], n, slept), (403, 1, []))
+        got, n, slept = self.req([lim, 200], deadline=r.time.monotonic() + 100)
+        self.assertEqual((got[0], n, slept), (200, 2, [50]))
 
     def test_a_secondary_limit_without_headers_backs_off_from_a_minute(self):
         msg = '{"message": "You have exceeded a secondary rate limit. Please wait a few minutes."}'
