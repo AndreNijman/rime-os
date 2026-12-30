@@ -80,6 +80,7 @@ PUSH_RE = re.compile(r"oras\"?\s+push\b")
 # a test key, a test configuration (rime-vm's test account), a shell hook from the environment and a stage below
 # level 19 (update-e2e's; `stage` takes no abbreviation of it, so the full name is the only spelling)
 # The listing `rime-nix-release unchanged` gets: this workflow's runs on main, per status, every status not completed.
+UNCHANGED_FIELDS = "{id, status, display_title}"  # the title tells a refresh, which cannot publish a release
 UNCHANGED_LISTING = 'actions/workflows/nix-release.yml/runs?branch=main&status=$st&per_page=100'
 TEST_ONLY = ("--test-signing", "--allow-test-variants", "RIME_TEST_BEFORE_PUSH", "--test-stage-level")
 FORK_GUARD = "github.event.pull_request.head.repo.full_name == github.repository"
@@ -1094,8 +1095,10 @@ def matrix_shape(text, jobs):
     # ... and it is told which older runs on main are still in flight, from a listing that fails as a whole.
     for u in unch:
         r = runs[u]
-        if not all(x in r for x in ('--runs "$t/runs.json" --run-id "$GITHUB_RUN_ID"', UNCHANGED_LISTING, "|| exit 1")):
-            bad.append(f"job {u}: `unchanged` must get --runs from {UNCHANGED_LISTING}... (each call || exit 1) "
+        if not all(x in r for x in ('--runs "$t/runs.json" --run-id "$GITHUB_RUN_ID"', UNCHANGED_LISTING,
+                                    UNCHANGED_FIELDS, "|| exit 1")):
+            bad.append(f"job {u}: `unchanged` must get --runs from {UNCHANGED_LISTING}... as "
+                       f"{UNCHANGED_FIELDS} (each call || exit 1) "
                        "and --run-id \"$GITHUB_RUN_ID\"")
     for n, j in jobs.items():
         cond = re.sub(r"\s+", " ", str(j.get("if", "")))

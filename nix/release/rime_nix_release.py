@@ -3273,10 +3273,13 @@ def older_runs_in_flight(runs, run_id):
     """The IDs of the runs in `runs` (GitHub's workflow_runs objects, every run of this workflow on main that is not
     completed) created before run `run_id`: GitHub assigns run IDs in increasing order. `unchanged` holds only when
     there is none: an older run still building can publish after this one is skipped (a revert merged while the change
-    it reverts is in flight would leave edge on the reverted change)."""
+    it reverts is in flight would leave edge on the reverted change). A run titled exactly "nix-release refresh" does
+    not count: it only re-signs the channel document, and it may wait long behind a publish. A title that is missing
+    or cannot be read counts."""
     if not isinstance(runs, list) or not re.fullmatch(r"[1-9][0-9]*", str(run_id)):
         raise Refused(f"cannot read the runs in flight ({type(runs).__name__}) or this run's ID ({run_id!r})")
-    return sorted(int(r["id"]) for r in runs if int(r["id"]) < int(run_id) and r.get("status") != "completed")
+    return sorted(int(r["id"]) for r in runs if int(r["id"]) < int(run_id) and r.get("status") != "completed"
+                  and run_title_action(r.get("display_title")) != "refresh")
 
 
 def cmd_unchanged(a):

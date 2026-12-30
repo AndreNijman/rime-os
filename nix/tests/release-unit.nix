@@ -350,7 +350,11 @@ open(os.environ["OUT"], "w").write(s.replace(os.environ["OLD"], os.environ["NEW"
   mutant "a NAR URL that does not answer accepted" '        if codes[url] != 200:' '        if False:'
   mutant "unchanged with an older run in flight" '        if older:' '        if False:'
   mutant "a finished older run counts as in flight" \
-    'if int(r["id"]) < int(run_id) and r.get("status") != "completed")' 'if int(r["id"]) < int(run_id))'
+    'if int(r["id"]) < int(run_id) and r.get("status") != "completed"' 'if int(r["id"]) < int(run_id)'
+  mutant "a refresh in flight makes every push a release" \
+    '                  and run_title_action(r.get("display_title")) != "refresh")' '                  )'
+  mutant "only a run titled release counts as in flight" \
+    'run_title_action(r.get("display_title")) != "refresh")' 'run_title_action(r.get("display_title")) == "release")'
   mutant "the offer ignores a halt set meanwhile" '    if a != b:  # the whole entry' \
     '    if (a or {}).get("digest") != (b or {}).get("digest"):  # the whole entry'
   # delta bases fetched from the caches, checked against the signed manifest's hash
@@ -635,7 +639,8 @@ open("wf-mut-nix-release.yml", "w").write(s[:j] + s[s.index("\n", j) + 1:].lstri
   wmutant "nothing to release with an older run still in flight" \
     "--runs \"\$t/runs.json\" --run-id \"\$GITHUB_RUN_ID\"" "--runs <(echo []) --run-id \"\$GITHUB_RUN_ID\""
   wmutant "a failed listing taken as no run in flight" \
-    "--jq '.workflow_runs[] | {id, status}' || exit 1" "--jq '.workflow_runs[] | {id, status}'"
+    "--jq '.workflow_runs[] | {id, status, display_title}' || exit 1" "--jq '.workflow_runs[] | {id, status, display_title}'"
+  wmutant "the runs in flight listed without their titles" "{id, status, display_title}" "{id, status}"
   wmutant "a verify that skips the legs" \
     "needs.unchanged.outputs.unchanged != 'true' || needs.changes.outputs.action != 'release')" \
     "needs.unchanged.outputs.unchanged != 'true')"

@@ -794,7 +794,8 @@ NAR means no client ever sees a narinfo whose NAR is gone.
   would differ from edge's only in its commit IDs (release 2026.12.16.4 carried 0 new paths), so on a release run the
   base job, the checks and the legs stop and assemble, publish and the payload are skipped, with a "Nothing to release" summary. They stop ONLY
   when the job succeeded and answered `true`: any difference and any error is `unchanged=false`, and a failed,
-  cancelled or skipped job (the Nix install, a build, its 12-minute limit) releases too
+  cancelled or skipped job (the Nix install, a build, its 12-minute limit) releases too. An older run of this workflow
+  on main that has not finished is such a difference, since it may still publish; a refresh is not, since it cannot
   (`check_workflow.unchanged_gate` evaluates the legs' if: for every result, answer and action). The dispatch input
   `force` releases whatever the check finds, to repair a broken publish, and the summary says so; it needs a new
   commit, since the same rime-os + rime-shell pair is resumed by publish (`resume_existing`), not published again. A

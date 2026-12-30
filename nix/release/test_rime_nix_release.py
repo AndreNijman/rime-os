@@ -2414,6 +2414,16 @@ class NothingToRelease(RegistryFake):
         self.assertEqual(self.unchanged(runs=[{"id": 499, "status": "completed"}, {"id": 501, "status": "queued"}]),
                          "unchanged=true\n")
 
+    def test_an_older_refresh_in_flight_does_not_count(self):
+        """A refresh of the channel document cannot publish a release, and can wait long behind a publish. Any other
+        title does count, a missing one too, and so does a release beside a refresh."""
+        self.published()
+        refresh = {"id": 498, "status": "queued", "display_title": "nix-release refresh"}
+        self.assertEqual(self.unchanged(runs=[refresh]), "unchanged=true\n")
+        for title in ("nix-release release", "nix-release promote", "nix-release refresh (force)", None):
+            older = {"id": 499, "status": "in_progress", "display_title": title}
+            self.assertEqual(self.unchanged(runs=[refresh, older]), "unchanged=false\n", title)
+
     def test_runs_that_cannot_be_read_are_a_release(self):
         self.published()
         runs_file = os.path.join(self.tmp.name, "runs.json")

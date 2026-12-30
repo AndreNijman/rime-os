@@ -409,11 +409,12 @@ jobs:
           nix eval --raw "${o[@]}" .#rime-bridge-payload.outPath > "$t/payload-tools"
           forced=()
           if [ "$FORCE" = true ]; then forced=(--force); fi
-          # This workflow's runs on main that are not finished (an older one can still publish). A failed listing
+          # This workflow's runs on main that are not finished (an older one can still publish, unless its title says
+          # it is a refresh). A failed listing
           # leaves no runs.json, which the tool answers with unchanged=false: the run releases.
           if ! for st in requested queued pending waiting in_progress; do
                  gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nix-release.yml/runs?branch=main&status=$st&per_page=100" \
-                   --jq '.workflow_runs[] | {id, status}' || exit 1
+                   --jq '.workflow_runs[] | {id, status, display_title}' || exit 1
                done | python3 -c 'import json,sys; print(json.dumps([json.loads(l) for l in sys.stdin if l.strip()]))' > "$t/runs.json"; then
             echo "::warning::could not list the runs in flight; releasing"
             rm -f "$t/runs.json"
