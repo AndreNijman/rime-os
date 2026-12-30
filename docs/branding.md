@@ -430,10 +430,10 @@ You can choose one of the available chroots explicitly:
 ```
 
 The test above hit `bieszczaders/kernel-cachyos`, which the build no longer
-uses now that Rime compiles its own kernel. The build path still enables seven
+uses now that Rime compiles its own kernel. The build path still enables six
 COPRs (`bieszczaders/kernel-cachyos-addons`, `ublue-os/akmods`,
 `ublue-os/packages`, `shdwchn10/xpadneo`, `sdegler/hyprland`,
-`errornointernet/quickshell`, `zeno/scrcpy`), and a user can enable more later.
+`errornointernet/quickshell`), and a user can enable more later.
 `$releasever` is safe, checked separately: it comes from `VERSION_ID`, not `ID`
 (`dnf5 --dump-variables` → `releasever = 43` with `ID=rime`). That narrows the
 blast radius without removing it.
