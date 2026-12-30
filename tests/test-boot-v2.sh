@@ -829,12 +829,21 @@ killme=$!
 # Wait for the fixture to reach its sleep, then signal it AND its child — a
 # container kill hits the whole cgroup, and bash defers a trapped signal until
 # the foreground child is gone.
-for _ in $(seq 1 50); do
-    child="$(pgrep -P "$killme" 2>/dev/null | head -1)" && [[ -n "$child" ]] && break
+#
+# The child must be the sleep itself. Loading lib.sh forks too, so "any child"
+# could be a helper that runs before the traps are set, and the signal then
+# killed a fixture that had no trap yet. Being NAMED sleep also means the exec
+# has happened, so the child no longer has bash's handlers and TERM ends it.
+child=""
+for _ in $(seq 1 600); do
+    child="$(pgrep -P "$killme" -x sleep 2>/dev/null)" && break
+    kill -0 "$killme" 2>/dev/null || break
     sleep 0.1
 done
+[[ -n "$child" ]] \
+    || bad "the fixture never reached its sleep, so the kill below proves nothing: $(tail -2 "$TMP/killed.log" | tr '\n' ' ')"
 kill -TERM "$killme" 2>/dev/null || true
-[[ -n "${child:-}" ]] && kill -TERM "$child" 2>/dev/null
+[[ -n "$child" ]] && kill -TERM "$child" 2>/dev/null
 krc=0; wait "$killme" || krc=$?
 eq 143 "$krc" "a SIGTERM'd run exits 143"
 grep -q 'KILLED by SIGTERM' "$TMP/killed.log" \
