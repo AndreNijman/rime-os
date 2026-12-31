@@ -58,9 +58,9 @@ Each step depends on the ones before it. The commands that change anything are t
 
          sudo mokutil --import /usr/share/rime-os/secureboot/rime-mok.der
 
-     Choose a one-time password, restart, and in the blue MOK screen pick "Enroll MOK" and type that password. The
-     keys already enrolled stay, so the kernel the machine boots today still starts. Afterwards
-     `mokutil --list-enrolled` shows the Rime key.
+     Choose a one-time password, restart, and in the blue MOK screen pick "Enroll MOK" and type that password. Do it
+     soon: after about five minutes the computer may restart by itself. The keys already enrolled stay, so the kernel
+     the machine boots today still starts. Afterwards `mokutil --list-enrolled` shows the Rime key.
    - **Or turn Secure Boot off in the firmware.** Any kernel then starts. You lose the firmware's check of the boot
      chain.
 

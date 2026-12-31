@@ -1093,7 +1093,9 @@ nixos_relabel_esp() {  # $1=ESP device — FAT label RIME-ESP (the live medium i
 # whenever a request is pending, Secure Boot on or off, and MokManager deletes
 # the request as soon as it reads it. A blue screen nobody answers within its
 # 10-second countdown uses the request up. `mokutil --timeout -1` (MokTimeout)
-# makes it wait for a key instead. The way back when it is missed anyway is the
+# opens the menu without a countdown, for that one start. In a VM, a menu nobody
+# touched ended in a restart after five minutes, and the next start had the
+# countdown again (2026-12-31). The way back when it is missed is the
 # boot hook's "Enrol the Rime OS Secure Boot key" entry (rime-boot, written by
 # nixos-install when the release's kernel is Rime-signed): it enrols the key
 # from the ESP, no password. NIXOS_SB_MENU says whether this install has it.
@@ -1160,8 +1162,8 @@ start it."
   if printf '%s\n%s\n' "$MOKPW" "$MOKPW" | mokutil --import "$cert" >>"$LOG" 2>&1; then
     log "secureboot: MOK enrolment queued"
     if mokutil --timeout -1 >>"$LOG" 2>&1; then
-      log "secureboot: MokTimeout set to -1 (MokManager waits for a key)"
-      sb_wait="It waits for you."
+      log "secureboot: MokTimeout set to -1 (MokManager opens its menu without a countdown)"
+      sb_wait="Do it soon: after about five minutes the computer may restart by itself."
     else
       log "secureboot: could not set MokTimeout; MokManager keeps its 10-second countdown"
       sb_wait="Press a key on it within 10 seconds, or it closes and boots on without the key."
@@ -1169,11 +1171,11 @@ start it."
     case "${KEYMAP:-us}" in us|us,*) ;; *) sb_wait="$sb_wait
 It always uses the US keyboard layout, not yours." ;; esac
     if [ "$NIXOS_SB_MENU" = 1 ]; then
-      sb_missed="If it does not appear, or the key does not get enrolled:
+      sb_missed="If you missed that screen, or the key does not get enrolled:
 
 $steps"
     else
-      sb_missed="If it does not appear, or the key does not get enrolled, turn Secure Boot
+      sb_missed="If you missed that screen, or the key does not get enrolled, turn Secure Boot
 off in your firmware settings, start Rime OS, and run
   sudo mokutil --import /var/lib/rime/secureboot/rime-mok.der
 then reboot and enrol it on the blue screen."

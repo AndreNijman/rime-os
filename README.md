@@ -294,10 +294,13 @@ Installation takes 10-25 minutes depending on your connection. When it finishes,
 remove the stick and reboot.
 
 If you set a Secure Boot password, a blue **MOK management** screen appears
-first. The firmware uses it to confirm a person is physically present, and it
-appears only once:
+first. It confirms that a person is physically present:
 
 > **Enroll MOK → Continue → Yes →** type that password **→ Reboot**
+
+Do it soon: after about five minutes the computer may restart by itself. If you
+missed the screen and Rime OS stops at "bad shim signature", press a key twice
+to get the boot menu and choose **Enrol the Rime OS Secure Boot key**.
 
 Then log in with the account you created. The first login needs no network:
 the shell and its setup ship in the image. Once the machine is online, it adds
