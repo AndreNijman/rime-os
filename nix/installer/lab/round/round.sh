@@ -15,7 +15,7 @@ o() { local n="$*"; step "${n// /-}" bash "$O" "$@"; }
 w() { step "window-$1" python3 -I wt/nix/installer/lab/window-drive.py "$1" && step "window-$1-start" python3 -I wt/nix/installer/lab/window-drive.py "$1" start; }
 g() { step "grub-$1" python3 -I gt.py "$1"; }
 case ${1:?} in
-  plain) o install plain && o firstboot plain ;;
+  plain) step prove-release python3 -I prove.py "$ISO_RELEASE"; o install plain && o firstboot plain ;;
   window-gaming) w gaming ;;
   encrypted) o install gb && o firstboot gb ;;
   window-encrypted) w enc ;;

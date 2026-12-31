@@ -13,6 +13,7 @@ concurrency:
 env:
   ISO_RUN: "52879173181"
   ISO_SHA256: 0d1cf4173636b6be511a8e0f2450ca19c6db918f57950beed209031ad9979c33
+  ISO_RELEASE: "2026.12.31.3"
   LABROOT: /var/tmp/rl
   LAB_REHEARSE: "1"   # the window and engine of the fix, on the ISO before it; empty for the real round
 jobs:
@@ -24,7 +25,7 @@ jobs:
       fail-fast: false
       max-parallel: 10
       matrix:
-        chain: [window-choices, window-gaming, window-encrypted, window-part]   # all: plain, window-gaming, encrypted, window-encrypted, windows, window-part, window-choices, mok, refusals, sticks, login, online-plain, online-gaming
+        chain: [plain] # all: plain, window-gaming, encrypted, window-encrypted, windows, window-part, window-choices, mok, refusals, sticks, login, online-plain, online-gaming
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
