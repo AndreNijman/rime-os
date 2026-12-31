@@ -24,12 +24,12 @@ COVERED="nixos_copy_wait nixos_medium_open nixos_mkroot nixos_medium_damaged nix
 # rime-install starts working when it is sourced, so its functions are taken out of it one by one.
 fn() { sed -n "/^$1() {/,/^}/p" "$ENGINE"; }
 # shellcheck disable=SC2016  # the pattern names a literal $2
-{ for f in write_result wrote_disk unmount_target clear_crashed_install die save_log_to_esp live_esp_readonly restore_console; do fn "$f"; done
+{ for f in refused write_result wrote_disk unmount_target clear_crashed_install die save_log_to_esp live_esp_readonly restore_console; do fn "$f"; done
   grep -E '^(log|have|note)\(\) *\{.*\}$' "$ENGINE"
   echo 'check_only_from() {'; sed -n '/^CHECK_ONLY=0$/,/^case/p' "$ENGINE"; echo '}; check_only_from'
   echo 'check_copy_arm() { case "$1" in'; sed -n '/^  --check-copy)$/,/^    ;;$/p' "$ENGINE"; echo 'esac; }'
 } > "$T/engine-functions.sh"
-for f in write_result wrote_disk unmount_target clear_crashed_install die save_log_to_esp live_esp_readonly restore_console log have note nixos_check_copy; do
+for f in refused write_result wrote_disk unmount_target clear_crashed_install die save_log_to_esp live_esp_readonly restore_console log have note nixos_check_copy; do
   grep -q "$f" "$T/engine-functions.sh" || bad "rime-install has no $f this test can take"
 done
 
@@ -49,7 +49,7 @@ world() {
   touch "$W"/efi/{shimx64.efi,grubx64.efi,mmx64.efi,BOOTX64.CSV} "$W"/grub/{grub-static-efi.cfg,grub-static-pre.cfg,configs.d/a.cfg}
   LOG="$W/log"; : > "$LOG"
   export RIME_NIXOS_STAMPS="$W/stamps" RIME_LIVE_MEDIUM="$W/live" RIME_COPY_LOCK="$W/lock" RIME_INSTALL_LOCK="$W/engine.lock" RIME_EFI_SYSFS="$W/uefi"
-  RESULT_ON=1; RESULT_FILE="$W/result"; WRITING_FILE="$W/writing"; RESULT_RECOVERY_KEY=""; RESULT_RECOVERY_SAVED=""; RESULT_RECOVERY_UNSAVED=""
+  RESULT_ON=1; RESULT_FILE="$W/result"; REFUSED_FILE="$W/refused"; WRITING_FILE="$W/writing"; RESULT_RECOVERY_KEY=""; RESULT_RECOVERY_SAVED=""; RESULT_RECOVERY_UNSAVED=""
   PRINTK_SAVED=""; WROTE_DISK=0; INSTALLED_OK=0; ESP_IS_LIVE=0; TROOT="$W/root"; DISK=/dev/fake; ENCRYPT=no
   USERNAME=person; HOSTNAME=rime; P1=secret; LUKS_MAPPER=""; SIZE=60000000000
   # shellcheck source=/dev/null
@@ -420,7 +420,7 @@ check("and when it is through, it can", go.sensitive and "Checking" not in words
 
 real_run, gui.run = gui.run, lambda cmd, timeout=15: calls.append(cmd) or (0, "RIME-COPY-OK\n")
 gui.threading = types.SimpleNamespace(Thread=Now)
-gui.ENGINE_LOCK, gui.RESULT_FILE = os.environ["T"] + "/engine.lock", os.environ["T"] + "/result"
+gui.ENGINE_LOCK, gui.RESULT_FILE, gui.REFUSED_FILE = (os.environ["T"] + n for n in ("/engine.lock", "/result", "/refused"))
 real_handoff, gui.read_handoff = gui.read_handoff, lambda: ({"disk": "/dev/fake", "target": "/dev/fake5", "esp": "/dev/fake4", "size": 1, "copy": True}, "")
 CHECK = [gui.ENGINE, "--check-copy", "/dev/fake5"]
 def opened(running, result=""):
@@ -445,6 +445,29 @@ got = opened(False); check("it opens: the staged copy is checked", got[0] == ["w
 got = opened(True); check("it opens again while an install runs: the copy is left to that install", got[0] == ["run"] and got[1] == [], got)
 got = opened(False, "status=failed\nmessage=x\n")
 check("it opens on a failed install: the copy is checked when that is tried again", got[0] == ["done", "welcome"] and got[1] == [] and got[2] == [CHECK], got)
+# A finished install, then a second attempt that changed no disk, and a window that crashed meanwhile.
+gui.key_sticks = lambda disk: []
+def record(refused):
+    open(gui.RESULT_FILE, "w").write("status=ok\nmessage=\nmode=disk\ndisk=/dev/fakeA\nusername=first\nhostname=h\nrecovery_key=abcd-efgh\n")
+    if refused: open(gui.REFUSED_FILE, "w").write("status=failed\nmessage=Too small. The Rime OS that was installed before is still there.\n")
+def opens():
+    a = gui.Installer(); a.went = []; a.go = a.went.append; a._log_tail = lambda: ""; a.startup(None); return a
+SHOW, STAY = "Show the finished installation", "Stay in the installer"
+real_flock, gui.engine_running = gui.engine_running, lambda: False
+record(True); a = opens(); page = a.p_done(); text = words(page)
+check("it opens after a refused second attempt: says so, not that it is installed", a.went == ["done"] and "Installation failed" in text and "Too small. The Rime OS that was installed before is still there." in text
+      and "Rime OS is installed." not in text and "abcd-efgh" not in text and button(page, SHOW), text)
+button(page, SHOW).on["clicked"](None); page = a.p_done(); text = words(page)
+check("and the finished install's page, with its key, is one button away", a.went == ["done", "done"] and "Rime OS is installed." in text and "abcd-efgh" in text and not os.path.exists(gui.REFUSED_FILE), text)
+def find(w, text): return w if w.text == text else next((f for f in (find(k, text) for k in w.kids) if f), None)
+ack, both = find(page, "I have written down the recovery key"), [button(page, STAY), button(page, "Reboot now")]
+before = [b.sensitive for b in both]; ack.on["toggled"](ack)
+check("it is left only when the key is written down", before == [False, False] and [b.sensitive for b in both] == [True, True], before)
+record(True); a = opens(); a.clear_result_and_restart()
+check("'Try again' keeps the finished install's record", not os.path.exists(gui.REFUSED_FILE) and gui.read_result()["recovery_key"] == "abcd-efgh", os.listdir(os.environ["T"]))
+os.unlink(gui.RESULT_FILE); a = opens(); a.ok, a.err = False, "x"
+check("without an earlier install there is no such button", a.went == ["welcome"] and not button(a.p_done(), SHOW), a.went)
+gui.engine_running = real_flock
 # The engine was killed and the copy it started goes on, with the engine's lock: "Try again" waits for it.
 def held(cmd, timeout=15):
     if cmd[0] == "flock": p = subprocess.run(cmd, capture_output=True, text=True); return p.returncode, p.stdout

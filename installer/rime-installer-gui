@@ -48,6 +48,7 @@ ENGINE = "/usr/bin/rime-install"
 # install. Overridable for the test suites only.
 ENGINE_LOCK = os.environ.get("RIME_INSTALL_LOCK", "/run/rime-install.lock")
 RESULT_FILE = os.environ.get("RIME_RESULT_FILE", "/run/rime-installer/result")
+REFUSED_FILE = os.path.join(os.path.dirname(RESULT_FILE), "refused")
 INSTALL_LOG = "/var/log/rime-install.log"
 EDITION_FILE = "/usr/lib/rime-installer/edition"
 
@@ -429,11 +430,21 @@ def engine_running():
     return rc == 75
 
 
-def read_result():
+def read_result(earlier=False):
     """The engine's recorded outcome, or None. key=value, one per line; the
-    file is root-only and written atomically by the engine."""
+    file is root-only and written atomically by the engine. An attempt that
+    changed no disk after a finished install has a file of its own, which comes
+    first; `earlier` asks for the finished install's."""
+    if not earlier:
+        r = read_record(REFUSED_FILE)
+        if r is not None:
+            return r
+    return read_record(RESULT_FILE)
+
+
+def read_record(path):
     try:
-        with open(RESULT_FILE, errors="replace") as f:
+        with open(path, errors="replace") as f:
             out = dict(l.rstrip("\n").split("=", 1) for l in f if "=" in l)
     except OSError:
         return None
@@ -2682,9 +2693,12 @@ class Installer(Adw.Application):
         """'Try again' after a failure: the old result must not be replayed if
         this front end later has to come back. A recorded success stays: the
         failure was then a later attempt that changed no disk (rime-install)."""
-        if (read_result() or {}).get("status") != "ok":
+        gone = [REFUSED_FILE]
+        if (read_result(earlier=True) or {}).get("status") != "ok":
+            gone.append(RESULT_FILE)
+        for path in gone:
             try:
-                os.unlink(RESULT_FILE)
+                os.unlink(path)
             except OSError:
                 pass
         # A window that opened in the middle of an install may not have been able to read it then.
@@ -2692,6 +2706,16 @@ class Installer(Adw.Application):
             self.take_handoff()
         self.check_copy(again=True)
         self.go("welcome")
+
+    def show_earlier(self):
+        """From a failed attempt that changed no disk, back to the last page of
+        the install before it, which has that system's recovery key."""
+        try:
+            os.unlink(REFUSED_FILE)
+        except OSError:
+            pass
+        self.load_result(read_result(earlier=True) or {})
+        self.go("done")
 
     def pulse(self):
         if self.stack.get_visible_child_name() != "run":
@@ -2990,7 +3014,7 @@ class Installer(Adw.Application):
             ri.append(self.key_save_box())
             ack = Gtk.CheckButton(label="I have written down the recovery key")
             a11y(ack, "I have written down the recovery key",
-                 "Rebooting is enabled once this is ticked.")
+                 "The buttons below work once this is ticked.")
             ri.append(ack)
             rc_.append(ri)
             body.append(rc_)
@@ -3001,16 +3025,19 @@ class Installer(Adw.Application):
                                   lambda *_: run(["systemctl", "reboot"], timeout=30))
             # A user who reboots past the recovery key never sees it again: the
             # installer's RAM disk goes with the reboot. So the button waits
-            # for them to say they have it. "Stay in the installer" is always
-            # available, so this cannot trap anyone.
+            # for them to say they have it. So does "Stay in the installer":
+            # another install from there would replace the record of this one.
+            stay_btn = self.btn("Stay in the installer", "rime-ghost", lambda *_: self.go("welcome"))
             if ack is not None:
-                reboot_btn.set_sensitive(False)
-                ack.connect("toggled",
-                            lambda c, b=reboot_btn: b.set_sensitive(c.get_active()))
-            acts.append((reboot_btn, True))
-            acts.insert(0, (self.btn("Stay in the installer", "rime-ghost",
-                                     lambda *_: self.go("welcome")), False))
+                def ticked(on):
+                    reboot_btn.set_sensitive(on)
+                    stay_btn.set_sensitive(on)
+                ticked(False)
+                ack.connect("toggled", lambda c: ticked(c.get_active()))
+            acts += [(stay_btn, False), (reboot_btn, True)]
         else:
+            if (read_result(earlier=True) or {}).get("status") == "ok":
+                acts.append((self.btn("Show the finished installation", "rime-ghost", lambda *_: self.show_earlier()), False))
             acts.append((self.btn("Quit", "rime-ghost", lambda *_: self.quit()), False))
             acts.append((self.btn("Try again", "rime-go",
                                   lambda *_: self.clear_result_and_restart()), True))

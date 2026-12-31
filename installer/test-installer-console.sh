@@ -213,8 +213,8 @@ is "wrote_disk is called by both engines" "3 1" "$(grep -cE '^ +wrote_disk( |$)'
 # shellcheck disable=SC2034  # read by the two functions, which eval lifts out of the engine
 (
     set +u; log() { :; }
-    eval "$(sed -n '/^wrote_disk() {/,/^}/p; /^write_result() {/,/^}/p' "$ENGINE")"
-    RESULT_FILE="$W/eng/result"; WRITING_FILE="$W/eng/writing"; RESULT_ON=1; DISK=/dev/fake; TARGET=/dev/fake2
+    eval "$(sed -n '/^refused() {/,/^}/p; /^wrote_disk() {/,/^}/p; /^write_result() {/,/^}/p' "$ENGINE")"
+    RESULT_FILE="$W/eng/result"; REFUSED_FILE="$W/eng/refused"; WRITING_FILE="$W/eng/writing"; RESULT_ON=1; DISK=/dev/fake; TARGET=/dev/fake2
     wrote_disk; printf '%s,' "$WROTE_DISK" "$(cat "$WRITING_FILE")"
     write_result failed no; [ -e "$WRITING_FILE" ] && printf 'kept,'
     write_result ok ""; [ -e "$WRITING_FILE" ] || printf 'gone,'
@@ -223,8 +223,11 @@ is "wrote_disk is called by both engines" "3 1" "$(grep -cE '^ +wrote_disk( |$)'
     RESULT_ON=1; RESULT_OK_WRITTEN=0; RESULT_RECOVERY_KEY=k; write_result ok ""
     RESULT_OK_WRITTEN=0; RESULT_RECOVERY_KEY=""
     eval "$(sed -n '/^if \[ "\$RIME_HOLDS_LOCK" = 1 \]/,/^fi$/p' "$ENGINE" | sed '1s/.*/if true; then/')"
-    write_result failed refused; grep -qx recovery_key=k "$RESULT_FILE" && printf 'refused-keeps-key,'
-    wrote_disk; [ -e "$RESULT_FILE" ] || printf 'change-ends-it,'
+    # An engine that is killed here has said so already; one that refuses says why.
+    grep -qx 'message=The installation stopped before it changed a disk. The Rime OS that was installed before is still there.' "$REFUSED_FILE" && printf 'told-from-the-start,'
+    write_result failed "Too small."; grep -qx recovery_key=k "$RESULT_FILE" && printf 'refused-keeps-key,'
+    grep -qx 'message=Too small. The Rime OS that was installed before is still there.' "$REFUSED_FILE" && printf 'says-why,'
+    wrote_disk; [ -e "$RESULT_FILE" ] || [ -e "$REFUSED_FILE" ] || printf 'change-ends-it,'
     write_result failed no; grep -qx status=failed "$RESULT_FILE" && printf 'failed,'
     eval "$(sed -n '/^if \[ "\$RIME_HOLDS_LOCK" = 1 \]/,/^fi$/p' "$ENGINE" | sed '1s/.*/if true; then/')"
     [ -e "$RESULT_FILE" ] || printf 'failure-cleared,'
@@ -232,7 +235,7 @@ is "wrote_disk is called by both engines" "3 1" "$(grep -cE '^ +wrote_disk( |$)'
     rm -rf "$W/eng/result"; mkdir "$W/eng/result"; mkdir "$W/eng/result/x"; mv() { return 1; }
     write_result ok ""; [ -e "$WRITING_FILE" ] && printf 'mark-last'
 ) > "$W/eng.out" 2>&1
-is "the mark: set before the change, kept by a failure, removed by a finished install" "1,/dev/fake2,kept,gone,dry-run-none,refused-keeps-key,change-ends-it,failed,failure-cleared,mark-last" "$(cat "$W/eng.out")"
+is "the mark: set before the change, kept by a failure, removed by a finished install" "1,/dev/fake2,kept,gone,dry-run-none,told-from-the-start,refused-keeps-key,says-why,change-ends-it,failed,failure-cleared,mark-last" "$(cat "$W/eng.out")"
 
 section "a signal cannot cut the engine's clean-up short"
 ( eval "$(sed -n '/^on_signal() {/,/^}/p' "$ENGINE")"

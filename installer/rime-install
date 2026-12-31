@@ -131,13 +131,21 @@ case "${1:-}" in --check-*) LOG=/var/log/rime-check.log ;; esac   # an install m
 # released, then shows this; one that finds no lock but a result shows the
 # result. A previous run's failure is cleared as this one starts. A previous
 # success stays until this run changes a disk: until then that system is still
-# there, and the record may be the only place that has its recovery key.
+# there, and the record may be the only place that has its recovery key. Such a
+# run says how it went in `refused` instead, from its start on: an engine that
+# is killed cannot. A front end shows that file first.
 RESULT_FILE="${RIME_RESULT_FILE:-/run/rime-installer/result}"
-RESULT_ON=0
+REFUSED_FILE="${RESULT_FILE%/*}/refused"
+RESULT_ON=0; RESULT_KEPT=0
+refused() {  # $1=why
+  printf 'status=failed\nmessage=%s The Rime OS that was installed before is still there.\n' "${1%.}." > "$REFUSED_FILE" 2>/dev/null || true
+}
 RESULT_RECOVERY_KEY=""; RESULT_RECOVERY_SAVED=""; RESULT_RECOVERY_UNSAVED=""
 if [ "$RIME_HOLDS_LOCK" = 1 ] && [ "${RIME_DRY_RUN:-0}" != 1 ] && [ "${1:-}" != --check-passphrase ]; then
   RESULT_ON=1
-  if grep -qx 'status=ok' "$RESULT_FILE" 2>/dev/null; then RESULT_OK_WRITTEN=1
+  rm -f "$REFUSED_FILE" 2>/dev/null || true
+  if grep -qx 'status=ok' "$RESULT_FILE" 2>/dev/null; then
+    RESULT_OK_WRITTEN=1; RESULT_KEPT=1; refused "The installation stopped before it changed a disk."
   else rm -f "$RESULT_FILE" 2>/dev/null || true; fi
 fi
 # Set just before the first change to a disk, removed only by an install that finished: while this file is there, that
@@ -147,7 +155,7 @@ wrote_disk() {
   WROTE_DISK=1
   [ "$RESULT_ON" = 1 ] || return 0
   { mkdir -p "$(dirname "$WRITING_FILE")" && printf '%s\n' "${TARGET:-${DISK:-}}" > "$WRITING_FILE"; } 2>/dev/null || true
-  RESULT_OK_WRITTEN=0; rm -f "$RESULT_FILE" 2>/dev/null || true   # an earlier install's record ends here
+  RESULT_OK_WRITTEN=0; RESULT_KEPT=0; rm -f "$RESULT_FILE" "$REFUSED_FILE" 2>/dev/null || true   # an earlier install's record ends here
 }
 write_result() {  # $1=ok|failed  $2=message (first line kept)
   [ "$RESULT_ON" = 1 ] || return 0
@@ -156,6 +164,7 @@ write_result() {  # $1=ok|failed  $2=message (first line kept)
   # install failure. That was how a finished install once read as "failed".
   if [ "$1" != ok ] && [ "${RESULT_OK_WRITTEN:-0}" = 1 ]; then
     log "not recording '$1' over a result that already says ok: ${2:-}"
+    if [ "${RESULT_KEPT:-0}" = 1 ]; then refused "$(printf '%s' "${2:-}" | head -1)"; fi
     return 0
   fi
   if [ "$1" = ok ]; then RESULT_OK_WRITTEN=1; fi

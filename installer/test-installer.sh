@@ -852,7 +852,7 @@ _rf=$(mktemp -d /var/tmp/rime-result-test.XXXXXX)
 # shellcheck disable=SC2034  # read by write_result, which eval lifts out of the engine
 (
     set +u
-    eval "$(sed -n '/^write_result() {/,/^}/p' "$ENGINE")"
+    eval "$(sed -n '/^refused() {/,/^}/p; /^write_result() {/,/^}/p' "$ENGINE")"
     RESULT_ON=1; RESULT_FILE="$_rf/sub/result"
     INSTALL_MODE=disk; DISK=/dev/vda; TARGET=/dev/vda; USERNAME=bob; HOSTNAME=rime
     RESULT_RECOVERY_KEY=abcd-efgh; RESULT_RECOVERY_SAVED=rime-recovery-key-rime.txt; RESULT_RECOVERY_UNSAVED=
