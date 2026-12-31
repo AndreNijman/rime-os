@@ -63,7 +63,12 @@ message() {
     case "$state" in
         installed)
             printf '  Rime OS is installed. Do not install it again.\n\n'
-            printf '  Press Enter to open the last page again. It shows the disk recovery key, if there is one.\n'
+            if [ -e "$DIR/refused" ]; then
+                printf '  The last attempt to install again changed nothing. Press Enter to see why. The button\n'
+                printf '  "Show the finished installation" there leads to the disk recovery key, if there is one.\n'
+            else
+                printf '  Press Enter to open the last page again. It shows the disk recovery key, if there is one.\n'
+            fi
             printf '  To restart into Rime OS, type r and press Enter, then take out the USB stick.\n\n' ;;
         half)
             printf '  The installation did not finish. What is on %s is not usable yet.\n\n' "${disk:-the disk}"

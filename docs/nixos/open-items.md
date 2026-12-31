@@ -304,8 +304,8 @@ check" means the wave-3 proof on the merged head: every `checks.x86_64-linux.*` 
    .exe: P3 (see "Opened by wave 3").
 5. *`rime.installTarget` and `rime.rootfs` overlap.* FIXED: one option set (ea835825d; `nix/installer/target.nix` maps
    onto `rime.rootfs`).
-6. *Recovery key written to the boot USB fails read-only.* DECIDED-NOT-TO: pre-existing bootc behaviour; the GUI
-   handles `recovery_unsaved` (installer.md).
+6. *Recovery key written to the boot USB fails read-only.* FIXED: the engine no longer writes the key to the
+   boot USB at all; the person can save it to a stick they choose (installer.md).
 7. *splash twice, journald restart, no static /etc/hostname, zsh-newuser-install.* FIXED: one `splash`, a stock
    `/etc/skel/.zshrc`, hostnamed reads `/etc/hostname` (da24223c4, ab01f061f; `checks.installer-polish-eval`,
    `checks.hygiene`; installer.md 177-199). The journald restart is explained in installer.md; the journal is No_COW

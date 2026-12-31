@@ -49,7 +49,7 @@ world() {
   touch "$W"/efi/{shimx64.efi,grubx64.efi,mmx64.efi,BOOTX64.CSV} "$W"/grub/{grub-static-efi.cfg,grub-static-pre.cfg,configs.d/a.cfg}
   LOG="$W/log"; : > "$LOG"
   export RIME_NIXOS_STAMPS="$W/stamps" RIME_LIVE_MEDIUM="$W/live" RIME_COPY_LOCK="$W/lock" RIME_INSTALL_LOCK="$W/engine.lock" RIME_EFI_SYSFS="$W/uefi"
-  RESULT_ON=1; RESULT_FILE="$W/result"; REFUSED_FILE="$W/refused"; WRITING_FILE="$W/writing"; RESULT_RECOVERY_KEY=""; RESULT_RECOVERY_SAVED=""; RESULT_RECOVERY_UNSAVED=""
+  RESULT_ON=1; RESULT_FILE="$W/result"; REFUSED_FILE="$W/refused"; WRITING_FILE="$W/writing"; RESULT_RECOVERY_KEY=""
   PRINTK_SAVED=""; WROTE_DISK=0; INSTALLED_OK=0; ESP_IS_LIVE=0; TROOT="$W/root"; DISK=/dev/fake; ENCRYPT=no
   USERNAME=person; HOSTNAME=rime; P1=secret; LUKS_MAPPER=""; SIZE=60000000000
   # shellcheck source=/dev/null

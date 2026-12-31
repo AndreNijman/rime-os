@@ -336,8 +336,8 @@ placeholders"). The OVMF lab's `--no-backup` run attaches no backup disk at all 
 `keys.json` and a README. `rime-migrate key-export --to DIR` does the same on its own (refusing a directory on the disk
 being migrated).
 
-**DECIDED-NOT-TO: export the LUKS recovery key.** The installer shows it once and writes it to the boot USB when it
-can (`installer/rime-install`); bootc never stores it, so there is nothing to export, and a header backup plus the
+**DECIDED-NOT-TO: export the LUKS recovery key.** The installer shows it once and stores it nowhere
+(`installer/rime-install`); bootc never stores it, so there is nothing to export, and a header backup plus the
 passphrase is what restores access. A TPM2 binding cannot leave the machine by design. Both are said in the README the
 export writes.
 

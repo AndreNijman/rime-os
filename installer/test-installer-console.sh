@@ -197,7 +197,9 @@ rm "$W/end.state/writing"; printf 'status=ok\n' > "$W/end.state/result"
 ended signal ""; is "after an install: does not start again by itself" "" "$(calls)"
 says "after an install: says that it is installed" "Rime OS is installed. Do not install it again." "recovery key" "!" "not usable" "another USB stick"
 ended signal "r\n"; is "after an install: r restarts" "--no-block reboot|" "$(calls)"
-rm "$W/end.state/result"
+echo status=failed > "$W/end.state/refused"
+ended signal ""; says "after an install and a refused second one: says where the key is" "Rime OS is installed. Do not install it again." "changed nothing" "Show the finished installation" "!" "open the last page again" "not usable"
+rm "$W/end.state/result" "$W/end.state/refused"
 
 OPEN=0 ended success ""; is "end of input (Ctrl+D) does not end the message" 124 "$end_rc"
 _n=$(grep -c "installer is closed" "$W/end.screen")
@@ -263,10 +265,8 @@ g = {"GLib": GLib}
 for n in ("take_recovery", "on_output"): exec(fn[n], g)
 class W:
     RECOVERY_PREFIX = "RIME-INSTALL-RECOVERY-KEY: "
-    RECOVERY_SAVED_PREFIX = "RIME-INSTALL-RECOVERY-SAVED: "
-    RECOVERY_UNSAVED_PREFIX = "RIME-INSTALL-RECOVERY-UNSAVED: "
     take_recovery = g["take_recovery"]; on_output = g["on_output"]
-    def __init__(s): s.log = ""; s.recovery_key = s.recovery_saved = ""; s.proc = s; s.run_state = s
+    def __init__(s): s.log = ""; s.recovery_key = ""; s.proc = s; s.run_state = s
     def poll(s): return 0
     wait = poll
     def set_text(s, t): s.log += t
@@ -274,10 +274,10 @@ class W:
     def finish(s, ok, err): s.done = ok
 import io
 for first in ("", "a line\n"):   # the key is the line just read, and one that was left over when the engine had ended
-    w = W(); w.on_output(io.StringIO(first + "RIME-INSTALL-RECOVERY-KEY: abcd-efgh\nRIME-INSTALL-RECOVERY-SAVED: f.txt\n"), 16)
-    print(w.recovery_key, w.recovery_saved, "abcd" in w.log, w.done)
+    w = W(); w.on_output(io.StringIO(first + "RIME-INSTALL-RECOVERY-KEY: abcd-efgh\nmore\n"), 16)
+    print(w.recovery_key, "abcd" in w.log, w.done)
 PY
-is "both ways of reading the key" "abcd-efgh f.txt False True|abcd-efgh f.txt False True|" "$(tr '\n' '|' < "$W/key.out")"
+is "both ways of reading the key" "abcd-efgh False True|abcd-efgh False True|" "$(tr '\n' '|' < "$W/key.out")"
 # shellcheck disable=SC2016  # a literal $KEY
 is "the copy's check does not hand the key to a program as an argument" 0 "$(grep -cE '(grep|sed|awk) [^<|]*\$KEY' "$PWD/rime-install-save-key")"
 

@@ -999,8 +999,10 @@ in
           # D9 refused this until the initrd carried every console keymap (nix/modules/keymap.nix): the boot hook
           # now puts host.toml's console keymap on every entry (rd.vconsole.keymap=de).
           answers("/dev/vdb", encrypt="yes", lukspass="rimecheckluks42", keymap="de")
+          # As a stick the machine started from: its small EFI partition, writable.
+          installer.succeed("mkfs.vfat -n RIMEEFI /dev/vde", "udevadm settle", "blkid -L RIMEEFI | grep -x /dev/vde")
           rc, out = run("RIME_KBD_KEYMAPS=${pkgs.kbd}/share/keymaps RIME_LUKS_ENROLL_LOCAL=${enrolStub} "
-                        "RIME_LUKS_PBKDF_MEMORY=32768 RIME_RECOVERY_DIR=/tmp/recovery")
+                        "RIME_LUKS_PBKDF_MEMORY=32768")
           print(out)
           assert rc == 0 and "RIME-INSTALL-OK" in out, out
           installer.succeed("test \"$(blkid -s TYPE -o value /dev/vdb2)\" = crypto_LUKS")
@@ -1013,6 +1015,14 @@ in
           key = installer.succeed("sed -n 's/^recovery_key=//p' /run/rime-installer/result").strip()
           assert len(key) == 71, key
           installer.succeed(f"printf %s {key} | cryptsetup open --test-passphrase --key-file - /dev/vdb2")
+
+      with subtest("the recovery key: nothing is written that nobody asked for"):
+          installer.succeed("sync", "blockdev --flushbufs /dev/vde", "mkdir -p /stick", "mount -o ro /dev/vde /stick",
+                            "test -z \"$(find /stick -mindepth 1)\"", "umount /stick")
+          for where in ("/dev/vde", "/dev/vdb1", "/var/log/rime-install.log"):
+              rc, out = installer.execute(f"grep -acF {key} {where}")
+              assert rc == 1 and out.strip() == "0", (where, rc, out)
+          installer.succeed("wipefs -a /dev/vde")
 
       with subtest("the recovery key: saved to another stick, never to the installed disk"):
           def save(dev, extra=""):
@@ -1040,6 +1050,7 @@ in
           installer.succeed(
               "mkdir -p /stick && mount -o ro /dev/vde /stick",
               f"grep -x '    {key}' /stick/rime-recovery-key-rime-check.txt",
+              "grep -x 'Anyone who has this stick can read the key and unlock the disk. Keep' /stick/rime-recovery-key-rime-check.txt",
               "umount /stick",
           )
           rc, out = save("/dev/vde", "RIME_RECOVERY_ALLOW_FIXED=1")

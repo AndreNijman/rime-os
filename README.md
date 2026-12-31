@@ -283,9 +283,9 @@ If you encrypted the disk, the final screen prints a **recovery key** and will
 not let you reboot until you tick that you have written it down. The key opens
 the disk when the passphrase will not, including when the keyboard produces the
 wrong characters, and its letters sit in the same place on nearly every layout.
-The installer also tries to put a copy on the USB stick you started from, and the
-screen says whether it did. Anyone who has that stick can read the key and unlock
-the disk, so store the key somewhere else and delete the file.
+The installer shows the key only then and stores it nowhere else. The last page
+can also save a copy to a USB stick you choose. Anyone who has that stick can read
+the key and unlock the disk, so keep it away from the computer.
 
 ---
 

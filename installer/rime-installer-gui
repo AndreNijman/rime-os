@@ -989,7 +989,6 @@ class Installer(Adw.Application):
         # shown on the final page and written to the USB stick by the engine,
         # and it is never put in the answers file or any log.
         self.recovery_key = ""
-        self.recovery_saved = ""
         self.disk = None
         self.target = None
         self.esp = ""
@@ -2687,7 +2686,6 @@ class Installer(Adw.Application):
         self.disk = r.get("disk") or getattr(self, "disk", "")
         self.target = r.get("target") or getattr(self, "target", None)
         self.recovery_key = r.get("recovery_key", "")
-        self.recovery_saved = r.get("recovery_saved", "")
 
     def clear_result_and_restart(self):
         """'Try again' after a failure: the old result must not be replayed if
@@ -2769,7 +2767,7 @@ class Installer(Adw.Application):
             return False
 
         # An earlier install's key must not appear on this one's last page.
-        self.recovery_key = self.recovery_saved = ""
+        self.recovery_key = ""
         try:
             self.proc = subprocess.Popen(
                 [ENGINE, "--headless", path],
@@ -2787,8 +2785,6 @@ class Installer(Adw.Application):
     # end has, and a key that arrived by a route the front end did not know
     # about would simply be lost.
     RECOVERY_PREFIX = "RIME-INSTALL-RECOVERY-KEY: "
-    RECOVERY_SAVED_PREFIX = "RIME-INSTALL-RECOVERY-SAVED: "
-    RECOVERY_UNSAVED_PREFIX = "RIME-INSTALL-RECOVERY-UNSAVED: "
 
     def take_recovery(self, line, s_):
         """Keep what a protocol line says about the recovery key. Returns what
@@ -2797,10 +2793,6 @@ class Installer(Adw.Application):
             self.recovery_key = s_[len(self.RECOVERY_PREFIX):]
             return ("Recovery key created — it is shown when the install "
                     "finishes.\n", "Recovery key created.")
-        if s_.startswith(self.RECOVERY_SAVED_PREFIX):
-            self.recovery_saved = s_[len(self.RECOVERY_SAVED_PREFIX):]
-        elif s_.startswith(self.RECOVERY_UNSAVED_PREFIX):
-            self.recovery_saved = ""
         return line, s_
 
     def on_output(self, src, cond):
@@ -2875,11 +2867,12 @@ class Installer(Adw.Application):
     # ── 8. done ──────────────────────────────────────────────────────────────
     def key_save_box(self):
         """A copy of the recovery key on ANOTHER USB stick (docs/nixos/installer.md
-        "Recovery key"). The stick the installer booted from is often read-only
-        (written from the ISO image), and it travels with the laptop anyway."""
+        "Recovery key"): the only copy the installer ever writes, and only when
+        the person asks for it here."""
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP)
         box.append(lbl("Save a copy to another USB stick — one you keep away "
-                       "from this computer. Plug it in, then choose it:", "rime-dim"))
+                       "from this computer. Anyone who has that stick can read the key and "
+                       "unlock this disk. Plug it in, then choose it:", "rime-dim"))
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=SP)
         drop = Gtk.DropDown(model=Gtk.StringList.new([]))
         drop.set_hexpand(True)
@@ -3002,15 +2995,9 @@ class Installer(Adw.Application):
                           "the same prompt instead. It always works, and its "
                           "letters are in the same place on nearly every "
                           "keyboard layout.", "rime-dim"))
-            if getattr(self, "recovery_saved", ""):
-                ri.append(lbl(f"A copy is on the USB stick you booted from, as "
-                              f"{self.recovery_saved}. Anyone who has that stick can "
-                              f"read the key and unlock this disk. Store the key "
-                              f"somewhere else, then delete that file from the stick.", "rime-dim"))
-            else:
-                ri.append(lbl("It could NOT be saved to the USB stick, so this "
-                              "screen is the only copy. Write it down now.",
-                              "rime-danger"))
+            ri.append(lbl("This is the only time the installer shows this key, and it "
+                          "is not stored anywhere else. Write it down before you "
+                          "restart.", "rime-danger"))
             ri.append(self.key_save_box())
             ack = Gtk.CheckButton(label="I have written down the recovery key")
             a11y(ack, "I have written down the recovery key",

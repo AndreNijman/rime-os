@@ -198,8 +198,6 @@ exit 0
 STUB
 chmod 755 "$HELPER"
 
-RECOVERY_DIR="$WORK/recovery"
-mkdir -p "$RECOVERY_DIR"
 
 ANS="$WORK/answers"
 {
@@ -234,7 +232,6 @@ sudo -n "$NVGUARD" --label "luks-live-install" --out "$WORK/nvram" -- \
     RIME_LIVE_ENV_IMAGE="$LIVE_ENV_IMAGE" \
     RIME_IMAGE="$IMAGE" \
     RIME_LUKS_ENROLL_LOCAL="$HELPER" \
-    RIME_RECOVERY_DIR="$RECOVERY_DIR" \
     RIME_LUKS_PBKDF_MEMORY=65536 \
     -- "$ENGINE" --headless "$ANS" > "$OUT" 2>&1 </dev/null
 rc=$?
@@ -348,35 +345,10 @@ LUKS_UUID=$(sudo -n cryptsetup luksUUID "$LUKS_PART" 2>/dev/null)
 if [ -n "$LUKS_UUID" ]; then ok "the header has a UUID" "$LUKS_UUID"
 else bad "the header has a UUID"; fi
 
-RECOVERY_FILE=$(find "$RECOVERY_DIR" -type f -name 'rime-recovery-key-*.txt' -print -quit 2>/dev/null)
-RECOVERY_KEY=""
-if [ -n "$RECOVERY_FILE" ]; then
-    ok "a recovery-key file was written where the user can find it" "$(basename "$RECOVERY_FILE")"
-    mode=$(stat -c %a "$RECOVERY_FILE" 2>/dev/null)
-    if [ "$mode" = 600 ]; then ok "the recovery-key file is 0600"
-    else bad "the recovery-key file is 0600" "mode $mode"; fi
-    # The mode is a number; this is the behaviour. An unprivileged reader must
-    # not be able to open it at all.
-    if head -c1 "$RECOVERY_FILE" >/dev/null 2>&1; then
-        bad "an unprivileged user cannot read the recovery key" "this one could"
-    else
-        ok "an unprivileged user cannot read the recovery key"
-    fi
-    # `sudo` to read it, because the engine writes it 0600 root -- which is the
-    # point. A suite that could read this file without privilege would be
-    # asserting the opposite of what it means to.
-    RECOVERY_KEY=$(sudo -n grep -oE '[a-z]{8}(-[a-z]{8})+' "$RECOVERY_FILE" | head -1)
-else
-    bad "a recovery-key file was written where the user can find it" "nothing in $RECOVERY_DIR"
-fi
 SHOWN_KEY=$(grep -m1 '^RIME-INSTALL-RECOVERY-KEY: ' "$OUT" | sed 's/^RIME-INSTALL-RECOVERY-KEY: //')
 if [ -n "$SHOWN_KEY" ]; then ok "the key was put on screen for the user"
 else bad "the key was put on screen for the user" "no protocol line in the engine's output"; fi
-if [ -n "$SHOWN_KEY" ] && [ "$SHOWN_KEY" = "$RECOVERY_KEY" ]; then
-    ok "the key on screen and the key in the file are the same key"
-else
-    bad "the key on screen and the key in the file are the same key" "screen='$SHOWN_KEY' file='$RECOVERY_KEY'"
-fi
+RECOVERY_KEY=$SHOWN_KEY
 # SECRET HYGIENE. The install log is copied onto the USB stick in the clear on
 # every failure, so a recovery key in it is a key nobody chose to write down.
 if [ -n "$RECOVERY_KEY" ] && grep -qF "$RECOVERY_KEY" "$LOGCOPY"; then
