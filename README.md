@@ -83,40 +83,27 @@ splash update together with `sudo rime update` and roll back together with
 
 ## Installing
 
-You need a USB stick of **4 GB or more** (it will be erased), a machine with at
-least **12 GB** of disk, and **internet on that machine while installing**: the
-installer downloads Rime OS during the install, straight onto the disk it
-installs to. Nothing is staged anywhere else.
-
-The installed system takes about **5.4 GB**, stored compressed. **20 GB is
-recommended**: Rime keeps the previous version for rollback, and an update that
-replaces the whole system downloads about 5 GB before it can start. After one
-such update the system and its rollback copy take about 9 GB, so on a 12 GB disk
-the next one can stop with "Insufficient free space" until you free some.
-
-Allow about 30 minutes start to finish, most of it waiting.
+You need a USB stick of **8 GB or more** (it will be erased) and a 64-bit PC
+that starts in **UEFI** mode with at least **17 GB** of disk, or **19 GB** with
+gaming. Everything is on the stick, so the PC needs **no internet** while
+installing. Those sizes are the least the installer accepts: they hold Rime OS
+and one update beside it, and your own files need more on top.
 
 ---
 
 ### Step 1: Download
 
-From the [Releases page](https://github.com/AndreNijman/apex-os/releases), take <!-- rime-rename: keep: GitHub redirects the old repository name -->
-the ISO plus its `.sha256` file:
+Download the ISO of release 2026.12.31.3 (about 5.5 GB) and its checksum:
 
-| File | What it installs |
-|------|------------------|
-| `rime-os-netinstall-x86_64.iso` | Rime OS. One ISO, because there is one image. |
+- <https://downloads.rimeos.com/2026.12.31.3/rime-os-x86_64.iso>
+- <https://downloads.rimeos.com/2026.12.31.3/rime-os-x86_64.iso.sha256>
 
-Releases before v3.0.0 were published under the old name, APEX-OS
-(`apex-os-netinstall-x86_64.iso`), and releases before v1.0.0 as one ISO per
-edition (`apex-os-daily-netinstall.iso`, `apex-os-gaming-nvidia-netinstall.iso`).
-Take the newest release.
+There is one ISO, with and without gaming: you choose while installing. The
+installed system follows the normal update channel, so the first
+`sudo rime update` brings it current once it is online.
 
-Each ISO downloads the exact Rime OS build it was tested with, not whatever was
-published last. The ISO records that image digest at
-`/usr/lib/rime-installer/image-digest`, and a release should quote it in its
-notes. The installed machine follows the normal `:rime` update channel from then
-on, so the first `sudo rime update` brings it current.
+The older `rime-os-netinstall-x86_64.iso` files on the Releases page install
+the previous edition and download it while installing.
 
 Check that the download is intact. A truncated ISO fails much later, in ways
 that look like hardware problems.
@@ -124,23 +111,26 @@ that look like hardware problems.
 **Linux / macOS**
 
 ```sh
-sha256sum -c rime-os-netinstall-x86_64.iso.sha256     # macOS: shasum -a 256 -c
+sha256sum -c rime-os-x86_64.iso.sha256     # macOS: shasum -a 256 -c
 ```
 
 **Windows** (PowerShell): compare the output to the contents of the `.sha256`
 file.
 
 ```powershell
-Get-FileHash .\rime-os-netinstall-x86_64.iso -Algorithm SHA256
+Get-FileHash .\rime-os-x86_64.iso -Algorithm SHA256
 ```
 
-The checksum proves the file is whole, not who made it. From v3.0.0 on, the ISO
-is built by GitHub Actions and GitHub signs a build-provenance attestation for
-it, naming the workflow, commit and run that produced it. With the GitHub CLI:
+The checksum proves the file is whole, not who made it. GitHub Actions builds the
+ISO, and GitHub signs a record of the workflow, commit and run that produced it.
+With the GitHub CLI:
 
 ```sh
-gh attestation verify rime-os-netinstall-x86_64.iso -R AndreNijman/rime-os
+gh attestation verify rime-os-x86_64.iso -R AndreNijman/rime-os
 ```
+
+The installer checks its own copy of Rime OS too: before it erases anything, it
+verifies that the copy is complete and signed by the project.
 
 ---
 
@@ -165,7 +155,7 @@ select image, select drive, Flash.
 
 ```sh
 lsblk                       # identify the stick — check SIZE, not just the name
-sudo dd if=rime-os-netinstall-x86_64.iso of=/dev/sdX bs=4M oflag=direct status=progress
+sudo dd if=rime-os-x86_64.iso of=/dev/sdX bs=4M oflag=direct status=progress
 sync
 ```
 
@@ -176,7 +166,7 @@ Use the **whole disk** (`/dev/sdX`), never a partition (`/dev/sdX1`).
 ```sh
 diskutil list                          # find the disk, e.g. /dev/disk4
 diskutil unmountDisk /dev/diskN
-sudo dd if=rime-os-netinstall-x86_64.iso of=/dev/rdiskN bs=4m
+sudo dd if=rime-os-x86_64.iso of=/dev/rdiskN bs=4m
 ```
 
 ---
@@ -186,7 +176,10 @@ sudo dd if=rime-os-netinstall-x86_64.iso of=/dev/rdiskN bs=4m
 Skip this if Rime is taking the whole disk.
 
 The installer can install into an existing partition, but it will **not** shrink
-Windows for you. Do that from Windows first:
+Windows for you. Beside Windows, Rime OS needs two partitions of its own: one
+for the system of at least **15 GB** (**17 GB** with gaming), and a small EFI
+partition of at least **1 GB**. It does not use Windows' EFI partition, which is
+too small for it. Make both from Windows first:
 
 1. **Suspend BitLocker**: Control Panel → BitLocker → *Suspend protection*.
    If you change the boot configuration with BitLocker active, Windows demands a
@@ -195,12 +188,26 @@ Windows for you. Do that from Windows first:
    power buttons do* → uncheck **Turn on fast startup**. Fast Startup leaves the
    Windows partition in a half-hibernated state that is unsafe to resize.
 3. **Shrink C:**: right-click Start → Disk Management → right-click `C:` →
-   *Shrink Volume*. Give Rime at least 10 GB; 18 GB leaves room for updates
-   beside the system, and your own files need more on top.
-4. **Create a partition in the free space**: right-click the unallocated space
-   → *New Simple Volume* → accept the defaults. The installer needs a real
-   partition to select; unallocated space will not appear.
-5. Reboot into Windows once, cleanly, before installing.
+   *Shrink Volume*. Free at least 17 GB (19 GB with gaming) for both partitions
+   together, and more for your own files.
+4. **Create the EFI partition**: Disk Management cannot make one, so open
+   *Terminal (Admin)*, run `diskpart` and type these lines. Take the disk number
+   from the list; it is the disk you just shrank.
+
+   ```text
+   list disk
+   select disk N
+   create partition efi size=2048
+   format quick fs=fat32
+   exit
+   ```
+
+   `create` only uses free space. If it reports an error, stop there and do not
+   type the `format` line.
+5. **Create the system partition**: back in Disk Management, right-click the
+   remaining unallocated space → *New Simple Volume* → accept the defaults. The
+   installer needs a real partition to select; unallocated space will not appear.
+6. Reboot into Windows once, cleanly, before installing.
 
 ---
 
@@ -210,8 +217,10 @@ Restart and open the **one-time boot menu**: usually <kbd>F12</kbd>, sometimes
 <kbd>F9</kbd>, <kbd>F10</kbd> or <kbd>Esc</kbd> (ThinkPad F12, Dell F12, HP F9,
 Acer F12, MSI F11, ASUS Esc). Pick the USB entry.
 
-If the stick is not listed, go into firmware setup and disable **Fast Boot**.
-The stick boots both UEFI and legacy BIOS machines, so either mode is fine.
+If the stick is not listed, go into firmware setup and disable **Fast Boot**. If
+it is listed twice, pick the one that starts with **UEFI**. Rime OS needs UEFI:
+started in legacy BIOS mode, the installer says so, explains what to change and
+goes no further.
 
 At the Rime menu:
 
@@ -223,11 +232,11 @@ At the Rime menu:
 
 The graphical installer appears after about 30-60 seconds.
 
-**"Verification failed: Security Violation"** instead of the menu means the PC
-did not read the stick correctly. Try another USB port on the PC itself (not a
-hub), then write the ISO to the stick again and let the writing tool verify it,
-then try another stick. Leave Secure Boot on: it has just caught a damaged
-file.
+**"Verification failed: Security Violation"** instead of the menu, or **"The
+installer could not be read correctly"** after it, means the PC did not read the
+stick correctly. Try another USB port on the PC itself (not a hub), then write
+the ISO to the stick again and let the writing tool verify it, then try another
+stick. Leave Secure Boot on: it has just caught a damaged file.
 
 ---
 
@@ -244,18 +253,19 @@ zone. Type into the test field and check the characters that come out. The
 disk passphrase prompt uses this layout at every boot, long before anything
 configurable has loaded.
 
-**3 · Network**: choose your Wi-Fi and enter the password. Enterprise networks
-(school, university, work) also ask for a username. For a network that does not
-broadcast its name, type it in the *hidden network* field. On Ethernet the page
-reports that you are connected.
-**Do not skip this.** The download needs it, and the installer copies the
-connection into the installed system so it is online at first login.
+**3 · Network** *(optional)*: nothing is downloaded, so you can skip this page.
+If you choose your Wi-Fi and enter its password here, the installed system is
+online at first login. Enterprise networks (school, university, work) also ask
+for a username. For a network that does not broadcast its name, type it in the
+*hidden network* field.
 
 **4 · Disk**: choose the target. The installer never offers the stick you booted
 from. An empty list usually means the drive is in RAID/RST mode in firmware:
-switch it to **AHCI** and rescan.
+switch it to **AHCI** and rescan. Tick **Include gaming (Steam)** here if you want
+it; `sudo rime install steam` adds it later just as well.
 
-**5 · Use**: the whole disk, or the single partition you prepared in Step 3.
+**5 · Use**: the whole disk, or the system partition you prepared in Step 3. The
+installer finds the EFI partition beside it by itself.
 
 **6 · Account**: the username must be **lowercase**, start with a letter or
 underscore, and contain no spaces. Set a password and a computer name.
@@ -276,8 +286,8 @@ switch it on later without reinstalling.
 **SHARED**. The installer has written nothing up to this point. Type `ERASE`
 and start the install. You confirm the disk itself, not its name: the installer
 records each device's serial, size and partition IDs on this page and checks
-them again immediately before the first write, so it cannot erase a USB drive
-swapped in during the download in place of the one you confirmed.
+them again immediately before the first write, so it cannot erase a drive
+swapped in meanwhile in place of the one you confirmed.
 
 If you encrypted the disk, the final screen prints a **recovery key** and will
 not let you reboot until you tick that you have written it down. The key opens
@@ -290,8 +300,8 @@ the same bag as the laptop, so move the key somewhere else and delete the file.
 
 ### Step 6: First boot
 
-Installation takes 10-25 minutes depending on your connection. When it finishes,
-remove the stick and reboot.
+How long the installation takes depends mostly on how fast the stick is. When it
+finishes, remove the stick and reboot.
 
 If you set a Secure Boot password, a blue **MOK management** screen appears
 first. The firmware uses it to confirm a person is physically present, and it
@@ -299,10 +309,7 @@ appears only once:
 
 > **Enroll MOK → Continue → Yes →** type that password **→ Reboot**
 
-Then log in with the account you created. The first login needs no network:
-the shell and its setup ship in the image. Once the machine is online, it adds
-the Flathub remote and installs the Zen browser from it in the background. Boot
-does not wait for either.
+Then log in with the account you created. The first login needs no network.
 
 ---
 
@@ -322,15 +329,24 @@ Please open an issue with the photograph or the log.
 ### Known limitations
 
 - **USB Wi-Fi adapters needing out-of-tree drivers** (RTL8812AU / 88x2bu /
-  8188eu) do not work in the installer. Use Ethernet or phone USB tethering.
+  8188eu) do not work in the installer. Installing does not need them.
 - **Captive-portal Wi-Fi** (hotel/airport sign-in pages) cannot be completed:
-  the installer has no browser.
+  the installer has no browser. Connect after installing.
 - **Tablets with no physical keyboard** cannot complete the account step; the
   installer has no on-screen keyboard yet.
 
 ### Building the ISOs yourself
 
-You need podman, about 90 GB free and about 40 minutes (the netinstall needs
+The ISO above is made from a published release with one command, which verifies
+the release's signatures, writes the ISO with its checksum and publishes
+nothing. [docs/nixos/installer.md](docs/nixos/installer.md) describes it:
+
+```sh
+installer/build-offline-iso.sh 2026.12.31.3
+```
+
+The rest of this section is about the ISOs of the previous edition. You need
+podman, about 90 GB free and about 40 minutes (the netinstall needs
 far less space, because it embeds no OS image).
 
 ```sh
@@ -371,7 +387,9 @@ The workflow checks the digest's signature and gives it a write-once
 
 ### Releasing an ISO
 
-Published ISOs are built by `.github/workflows/build-installer-iso.yml`, not on
+This, too, is about the previous edition; the current ISO comes from
+`.github/workflows/build-offline-iso.yml`. Netinstall ISOs are built by
+`.github/workflows/build-installer-iso.yml`, not on
 a developer machine. It runs `build-live-iso.sh` unchanged on a GitHub runner
 and then boots the ISO it built, the file that gets published, in qemu with
 `installer/iso-qualify.py`: from a USB stick with Secure Boot on, from a USB
