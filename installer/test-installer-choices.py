@@ -38,7 +38,9 @@ DATA_FIRST = {"xb1": (500 * GB, DATA, "ntfs", "Data", "", ""), "xb2": (2 * GB, E
 # Rime OS is on it already, and an earlier try of this installer that was killed still has it mounted.
 RETRY = {"xe1": (2 * GB, EFI, "vfat", "RIME-ESP", "", "/run/rime-target/boot"),
          "xe2": (90 * GB, "4f68bce3-e8cd-4db1-96e7-fbcaf984b709", "btrfs", "rime-root", "", "/run/rime-target")}
-DISKS = {"xa": (700 * GB, WINDOWS), "xb": (600 * GB, DATA_FIRST), "xc": (8 * GB, {}), "xe": (100 * GB, RETRY),
+ONE = {"xf1": (2 * GB, EFI, "vfat", "RIMEESP", "", ""), "xf2": (60 * GB, LINUX, "", "", "", ""),
+       "xf3": (60 * GB, "", "", "", "", "")}
+DISKS = {"xf": (200 * GB, ONE), "xa": (700 * GB, WINDOWS), "xb": (600 * GB, DATA_FIRST), "xc": (8 * GB, {}), "xe": (100 * GB, RETRY),
          "xd": (600 * GB, {})}
 
 FAKE = r'''#!%s
@@ -92,7 +94,7 @@ def one_page(page, disk):
     gui = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(gui)
     from gi.repository import GLib, Gtk
-    esp = {"xa": "/dev/xa5", "xb": "/dev/xb2"}.get(disk, "")
+    esp = {"xa": "/dev/xa5", "xb": "/dev/xb2", "xf": "/dev/xf1"}.get(disk, "")
     gui.rime_esp = lambda d: (esp, "")
     gui.live_disks = lambda: set()
     app, out = gui.Installer(), {}
@@ -125,8 +127,22 @@ def one_page(page, disk):
                 w.grab_focus()
                 yield 100
             out["after_focus"], out["continue_after_focus"] = chosen(), button().get_sensitive()
+            # As the keys do it: every arrow key and Tab step through the page, from the first row.
+            win, reached = app.win, set()
+            for way in (Gtk.DirectionType.DOWN, Gtk.DirectionType.TAB_FORWARD, Gtk.DirectionType.UP):
+                (rows()[0] if rows()[0].is_sensitive() else rows()[0].get_parent()).grab_focus()
+                for _ in range(len(rows()) + 3):
+                    win.child_focus(way)
+                    yield 50
+                    f = win.get_focus()
+                    reached.add(row_name(f) if f is not None else "")
+                    if chosen() or button().get_sensitive():
+                        out.setdefault("key_chose", []).append([way.value_nick, chosen()])
+            out["reached"] = sorted(reached - {""})
             last = [w for w in rows() if w.is_sensitive()][-1]
             last.activate()
+            yield 300
+            last.activate()  # pressing the choice again must not leave Continue on with nothing chosen
             yield 300
             out["picked"], out["continue_picked"] = chosen(), button().get_sensitive()
             want = row_name(last)
@@ -167,7 +183,9 @@ def common(name, r):
     check(name + ": Continue without a choice does nothing", "after_focus" in r, "went to %s with %s" % (r["after_continue"], r["target"]))
     if "after_focus" in r:
         check(name + ": moving the focus over the rows chooses nothing", r["after_focus"] == [] and not r["continue_after_focus"], r["after_focus"])
-        check(name + ": a choice turns Continue on and is the one used", r["continue_picked"] and r["picked"] == [r["want"]] and r["got"] == r["want"], r)
+        check(name + ": arrow keys and Tab choose nothing", "key_chose" not in r, r.get("key_chose"))
+        check(name + ": every row can be reached by key, the refused ones too", r["reached"] == sorted(r["rows"]), r["reached"])
+        check(name + ": a choice, also when pressed twice, turns Continue on and is the one used", r["continue_picked"] and r["picked"] == [r["want"]] and r["got"] == r["want"], r)
 
 
 def same_list():
@@ -199,11 +217,15 @@ def main():
         r = look("part", "xb", d)
         if r:
             common("large data partition first", r)
+        r = look("part", "xf", d)
+        if r:
+            common("one usable partition", r)
+            check("one usable partition: one of unknown type cannot be chosen", r["rows"].get("/dev/xf3") is False, r["rows"])
         r = look("disk", "xd", d)
         if r:
             common("whole disk", r)
             usable = {k for k, v in r["rows"].items() if v}
-            check("whole disk: a disk in use or too small cannot be chosen", usable == {"/dev/xb", "/dev/xd", "/dev/xe"}, r["rows"])
+            check("whole disk: a disk in use or too small cannot be chosen", usable == {"/dev/xb", "/dev/xd", "/dev/xe", "/dev/xf"}, r["rows"])
             check("whole disk: one with Rime OS, mounted by an earlier try, can be chosen again", r["rows"].get("/dev/xe"), r["rows"])
     same_list()
     print("installer-choices: %s" % ("FAILED (%d)" % bad if bad else "all passed"))

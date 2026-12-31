@@ -237,7 +237,7 @@ def foreign_mount(at):
     """Mounted or swap, and not left there by an earlier try of our own engine:
     that lets go of its leftovers when it starts, so they must not keep a user
     from trying again."""
-    return bool(at) and not (at + "/").startswith(("/run/rime-target/", "/run/rime-installer/nixos/"))
+    return bool(at) and not (at + "/").startswith(("/run/rime-target/", "/run/rime-installer/"))
 
 
 def in_use(disk):
@@ -263,6 +263,7 @@ def partition_refusal(p, gb):
     if p["fstype"] in CONTAINER_FS:
         return "holds an encrypted, RAID or LVM volume"
     return (protected_partition(p["parttype"], p["flags"])
+            or ("" if p["parttype"] else "of a type that could not be read")
             or ("in use" if p["used"] else "") or too_small(p["dev"], gb))
 
 
@@ -685,15 +686,17 @@ list > row:last-child {{ border-bottom: none; }}
 list {{ background-color: transparent; }}
 
 /* A disk or partition to choose. Nothing is chosen until the user does it. */
-.rime-choice {{ padding: 12px 16px; border-radius: 0; border-bottom: 1px solid alpha({text}, 0.06); }}
-.rime-choice:last-child {{ border-bottom: none; }}
+.rime-choice {{ padding: 12px 16px; border-radius: 0; }}
+.rime-choices > * {{ border-bottom: 1px solid alpha({text}, 0.06); }}
+.rime-choices > *:last-child {{ border-bottom: none; }}
+.rime-choice check {{ border-radius: 9999px; }}
 .rime-choice:hover {{ background-color: {raised}; }}
 .rime-choice:checked {{ background-color: alpha({accent}, 0.13);
                         box-shadow: inset 3px 0 0 {accent}; }}
-.rime-choice radio:checked {{ background-color: {accent}; color: {bg}; }}
+.rime-choice check:checked {{ background-color: {accent}; color: {bg}; }}
 .rime-choice:disabled, .rime-choice:disabled label {{ filter: none; }}
 .rime-choice:disabled check {{ opacity: 0; }}
-.rime-choice:focus-visible {{ outline: 2px solid alpha({accent}, 0.6); outline-offset: -2px; }}
+.rime-choice:focus-visible, .rime-refused:focus-visible {{ outline: 2px solid alpha({accent}, 0.6); outline-offset: -2px; }}
 
 .rime-go {{ background: {accent}; color: {bg}; font-weight: 600;
             border-radius: 4px; padding: 10px 28px; min-height: 44px; border: none; }}
@@ -946,6 +949,15 @@ def active_layout():
     """
     return (os.environ.get("XKB_DEFAULT_LAYOUT", "") or "us",
             os.environ.get("XKB_DEFAULT_VARIANT", "") or "")
+
+
+class RefusedRow(Gtk.Box):
+    """A row that cannot be chosen but can be reached by key. A plain Gtk.Box
+    passes the focus on to what is in it, and nothing in this one takes it."""
+    __gtype_name__ = "RimeRefusedRow"
+
+    def do_focus(self, _direction):
+        return not self.is_focus() and self.grab_focus()
 
 
 class Installer(Adw.Application):
@@ -1248,29 +1260,49 @@ class Installer(Adw.Application):
 
     def choices(self, rows, chosen):
         """A list to choose one disk or partition from: rows are (content,
-        name, refusal). Nothing is chosen when it appears, and moving the
-        keyboard focus onto a row does not choose it. (A Gtk.ListBox selects
-        the row that is given the focus, also when a page opens.) A row with a
-        refusal is shown and cannot be chosen. chosen(index) is called on a
-        choice."""
+        name, refusal). Nothing is chosen when it appears, and moving through
+        it with Tab or the arrow keys does not choose. (A Gtk.ListBox selects
+        the row that is given the focus, also when a page opens, and grouped
+        radio buttons select on an arrow key; so the rows are kept to one
+        choice here.) A row with a refusal can be reached, so that its reason
+        is read out, and not chosen. chosen(index) is called on a choice."""
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         box.add_css_class("rime-card")
+        box.add_css_class("rime-choices")
         box.set_valign(Gtk.Align.START)
-        first = None
+        usable = []
+
+        def toggled(w, i):
+            if not w.get_active():
+                if not any(o.get_active() for o in usable):
+                    w.set_active(True)  # pressed again: it stays the choice
+                return
+            for other in usable:
+                if other is not w:
+                    other.set_active(False)
+            chosen(i)
+
         for i, (content, name, refusal) in enumerate(rows):
-            b = Gtk.CheckButton()
+            b = Gtk.CheckButton(accessible_role=Gtk.AccessibleRole.RADIO)
             b.add_css_class("rime-choice")
             content.set_hexpand(True)
             content.set_margin_start(SP * 3)
             b.set_child(content)
-            a11y(b, f"{name}, cannot be used: {refusal}" if refusal else name)
             if refusal:
                 b.set_sensitive(False)
+                b.update_state([Gtk.AccessibleState.HIDDEN], [True])
+                b.set_hexpand(True)
+                row = RefusedRow(focusable=True, accessible_role=Gtk.AccessibleRole.RADIO)
+                row.add_css_class("rime-refused")
+                a11y(row, f"{name}, cannot be used: {refusal}")
+                row.update_state([Gtk.AccessibleState.DISABLED], [True])
+                row.append(b)
+                box.append(row)
             else:
-                b.set_group(first)
-                first = first or b
-                b.connect("toggled", lambda w, i=i: chosen(i) if w.get_active() else None)
-            box.append(b)
+                a11y(b, name)
+                usable.append(b)
+                b.connect("toggled", toggled, i)
+                box.append(b)
         sc = Gtk.ScrolledWindow(vexpand=True)
         sc.set_focusable(False)
         sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)

@@ -124,6 +124,7 @@ def main():
         s.click("Continue")
         t = page("disk", r"Select a disk")
         facts["gaming_offered"] = bool(re.search(r"Include gaming", t))
+        s.click("/dev/vda")   # nothing is chosen in advance
         s.click("Include")
         s.read(keep="disk-gaming")
         s.read()

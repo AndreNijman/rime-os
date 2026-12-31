@@ -334,16 +334,22 @@ print(subprocess.call(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=w, stderr=w
                 check "engine: an ordinary data partition gets past that" "The confirmation was typed for" \
                     "${pbase/target=$target/target=$kept}"
                 # A second try in the same session. The first was killed and
-                # left its encrypted volume open and mounted: the engine lets
-                # go of its own leftovers and the disk can be used again.
+                # left its encrypted volume open, with the EFI partition mounted
+                # inside it: the engine lets go of its own leftovers and the
+                # disk can be used again.
                 if command -v cryptsetup >/dev/null && command -v mkfs.ext4 >/dev/null; then
-                    _u=$(python3 -c 'import uuid; print(uuid.uuid4())')
-                    printf 'labpass-1' | sudo -n cryptsetup luksFormat --batch-mode --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --uuid "$_u" "$kept" - 2>/dev/null
-                    printf 'labpass-1' | sudo -n cryptsetup open --key-file - "$kept" "luks-$_u"
-                    sudo -n mkfs.ext4 -q "/dev/mapper/luks-$_u"; sudo -n mkdir -p /run/rime-target
+                    dbase=$(printf '%s\nconfirmed=ERASE\nconfirm_target=%s\nconfirm_disk_id=%s\n' "$base" "$LOOP_DEV" "$disk_fp")
+                    luks_left() {  # $1=label
+                        _u=$(python3 -c 'import uuid; print(uuid.uuid4())')
+                        printf 'labpass-1' | sudo -n cryptsetup luksFormat --type luks2 --label "$1" --batch-mode --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --uuid "$_u" "$kept" - \
+                            && printf 'labpass-1' | sudo -n cryptsetup open --key-file - "$kept" "luks-$_u" \
+                            && sudo -n mkfs.ext4 -q "/dev/mapper/luks-$_u"
+                    }
                     # shellcheck disable=SC2033  # the real mount, deliberately
-                    if sudo -n mount "/dev/mapper/luks-$_u" /run/rime-target; then
-                        printf '%s\n' "$pbase" > "$ANS"
+                    if luks_left RIMEROOT && sudo -n mkdir -p /run/rime-target \
+                       && sudo -n mount "/dev/mapper/luks-$_u" /run/rime-target \
+                       && sudo -n mkdir -p /run/rime-target/boot && sudo -n mount "$esp" /run/rime-target/boot; then
+                        printf '%s\n' "$dbase" > "$ANS"
                         out=$(sudo -n RIME_BOOTC="$BOOTC_STUB" RIME_IMAGE="$ENGINE_IMAGE" RIME_DRY_RUN=1 \
                               "$ENGINE" --headless "$ANS" 2>&1 </dev/null)
                         if grep -q 'RIME-INSTALL-DRYRUN-OK' <<<"$out" && [ ! -e "/dev/mapper/luks-$_u" ]; then
@@ -352,14 +358,21 @@ print(subprocess.call(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=w, stderr=w
                             printf 'FAIL  %-30s %s\n' "retry after a killed encrypted try" \
                                 "$(grep -m1 RIME-INSTALL-FAILED <<<"$out" || echo 'the volume is still open')"; fail=$((fail+1))
                         fi
-                        # The same volume mounted by somebody else is not ours to close.
-                        printf 'labpass-1' | sudo -n cryptsetup open --key-file - "$kept" "luks-$_u" 2>/dev/null
-                        # shellcheck disable=SC2033  # the real mount, deliberately
-                        _m=$(mktemp -d /var/tmp/rime-other.XXXXXX); sudo -n mount "/dev/mapper/luks-$_u" "$_m"
-                        check "engine: somebody else's open volume" "is in use" "$pbase"
-                        sudo -n umount "$_m"; rmdir "$_m"
                     else
                         echo "FAIL  retry after a killed encrypted try: the fixture did not mount"; fail=$((fail+1))
+                    fi
+                    # shellcheck disable=SC2033  # the real umount, deliberately
+                    sudo -n umount -R /run/rime-target 2>/dev/null; sudo -n cryptsetup close "luks-$_u" 2>/dev/null
+                    # An open volume that is not Rime's stays open, and the disk is refused.
+                    if luks_left other-system; then
+                        check "engine: an open volume of another system" "the encrypted volume /dev/mapper/luks-$_u on it is open" "$dbase"
+                        if [ -e "/dev/mapper/luks-$_u" ]; then
+                            printf 'PASS  %-30s\n' "that volume is left alone"; pass=$((pass+1))
+                        else
+                            printf 'FAIL  %-30s\n' "that volume is left alone"; fail=$((fail+1))
+                        fi
+                    else
+                        echo "FAIL  engine: an open volume of another system: no fixture"; fail=$((fail+1))
                     fi
                     sudo -n cryptsetup close "luks-$_u" 2>/dev/null; sudo -n wipefs -qa "$kept"
                 else
