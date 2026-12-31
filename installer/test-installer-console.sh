@@ -149,6 +149,7 @@ for u in "$UNIT" "$PWD/rime-installer-ended.service"; do
     if [[ "$s" =~ ^[1-9][0-9]?$ ]]; then ok "stopping $n has a limit, so it cannot hold up a shutdown"
     else bad "stopping $n has a limit, so it cannot hold up a shutdown" "got '$s'"; fi
     is "$n also hangs up a command line, which ignores SIGTERM" yes "$(sed -n 's/^SendSIGHUP=//p' "$u")"
+    is "$n leaves no crash dumps" 0 "$(sed -n 's/^LimitCORE=//p' "$u")"
     is "$n can start any number of times" 0 "$(sed -n 's/^StartLimitIntervalSec=//p' "$u")"
 done
 
@@ -555,14 +556,18 @@ fi
 # Leg 1, booted: what systemd actually LOADS for each name of a console on
 # tty1 and tty2. This is the check the symlinks above cannot make.
 mkdir -p "$W/boot"
-cp "$RUNBLOCK" "$W/boot/units.sh"; cp "$UNIT" "$PWD/rime-installer-ended.service" "$PWD/rime-installer-ended" "$W/boot/"
+cp "$RUNBLOCK" "$W/boot/units.sh"; cp "$UNIT" "$PWD/rime-installer-ended.service" "$PWD/rime-installer-ended" "$PWD/rime-plymouth-unstick" "$W/boot/"
+# The splash's limits, as the image sets them.
+awk '/^RUN for u in plymouth-read-write/ { on = 1 } on { print; if ($0 !~ /\\$/) exit }' "$CF" | sed '1s/^RUN //' > "$W/boot/bounds.sh"
 cat > "$W/boot/Containerfile" <<BOOTEOF
 FROM $IMAGE
 RUN dnf -q -y install --setopt=install_weak_deps=False systemd util-linux >/dev/null 2>&1
 RUN for u in seatd NetworkManager; do printf '[Service]\nExecStart=/bin/true\n[Install]\nWantedBy=multi-user.target\n' > /usr/lib/systemd/system/\$u.service; done
 COPY rime-installer.service rime-installer-ended.service /usr/lib/systemd/system/
 COPY --chmod=755 rime-installer-ended /usr/bin/rime-installer-ended
-COPY units.sh /units.sh
+COPY units.sh bounds.sh /
+COPY --chmod=755 rime-plymouth-unstick /usr/libexec/rime-plymouth-unstick
+RUN for u in read-write quit quit-wait; do printf '[Service]\nType=oneshot\nExecStart=/bin/sleep 600\n' > /usr/lib/systemd/system/plymouth-\$u.service; done; sh -e /bounds.sh
 RUN sh -e /units.sh
 BOOTEOF
 boot_ok=0; boot_why=""
@@ -600,24 +605,42 @@ for u in rime-installer rime-installer-ended; do
     printf '[Service]\nStandardInput=null\nStandardOutput=truncate:/run/%s.screen\nTTYPath=/dev/null\nTTYReset=no\nTTYVHangup=no\nEnvironment=RIME_INSTALLER_RETRY_WAIT=0 RIME_INSTALLER_TTY=/dev/null\n' $u \
         > /run/systemd/system/$u.service.d/t.conf
 done
-printf '#!/bin/bash\necho x >> /run/starts\n[ "$(cat /run/how)" = clean ] && exit 0\nkill -KILL $$\n' > /usr/bin/rime-installer-launch
+printf '#!/bin/bash\necho x >> /run/starts\nsh -c "ulimit -Hc" > /run/core.launch\n[ "$(cat /run/how)" = clean ] && exit 0\nkill -KILL $$\n' > /usr/bin/rime-installer-launch
 chmod +x /usr/bin/rime-installer-launch; systemctl daemon-reload
 until_screen() { for _ in $(seq 40); do grep -q "$1" /run/rime-installer-ended.screen 2>/dev/null && return; sleep 0.5; done; }
 echo killed > /run/how; systemctl start rime-installer
 until_screen 'could not stay open'; echo "KILLED_STARTS=$(wc -l < /run/starts)"
 echo "KILLED_SAYS=$(grep -c 'could not stay open' /run/rime-installer-ended.screen | sed 's/^[1-9].*/yes/')"
+pid=$(systemctl show -P MainPID rime-installer-ended); echo "ENDED_CORE=$(awk '/^Max core file size/ {print $5 "/" $6}' /proc/$pid/limits)"
+echo "LAUNCH_CORE=$(cat /run/core.launch)"
 systemctl stop rime-installer-ended; rm -f /run/starts /run/rime-installer-ended.screen
 echo clean > /run/how; systemctl start rime-installer
 until_screen 'installer is closed'; echo "CLEAN_STARTS=$(wc -l < /run/starts)"
 echo "CLEAN_SAYS=$(grep -c 'installer is closed' /run/rime-installer-ended.screen | sed 's/^[1-9].*/yes/')"
 cat /var/log/rime-installer-launch.log
+# A splash that does not answer: systemd ends the unit at its limit and tells the clean-up step so ($SERVICE_RESULT).
+mkdir -p /run/plymouth /run/systemd/system/plymouth-quit.service.d
+systemctl cat plymouth-quit.service | grep -c '^TimeoutStartSec=45' | sed 's/^/SPLASH_LIMIT=/'
+printf '[Service]\nTimeoutStartSec=2\n' > /run/systemd/system/plymouth-quit.service.d/60-short.conf; systemctl daemon-reload
+splash() { bash -c 'printf plymouthd > /proc/$$/comm; echo $$ > /run/plymouth/pid; while :; do sleep 1; done' & sleep 1; pd=$(cat /run/plymouth/pid); }
+splash; systemctl start plymouth-quit.service; sleep 1
+if kill -0 $pd 2>/dev/null; then echo SPLASH_STUCK=alive; else echo SPLASH_STUCK=stopped; fi
+printf '[Service]\nExecStart=\nExecStart=/bin/true\n' > /run/systemd/system/plymouth-quit.service.d/70-answers.conf; systemctl daemon-reload
+splash; systemctl start plymouth-quit.service; sleep 1
+if kill -0 $pd 2>/dev/null; then echo SPLASH_ANSWERS=alive; else echo SPLASH_ANSWERS=stopped; fi
+kill -KILL $pd
 INNER
     e() { sed -n "s/^$1=//p" "$W/ended.out"; }
     is "booted: an installer that is killed starts again twice, by itself" 3 "$(e KILLED_STARTS)"
     is "booted: then the message says that it could not stay open" yes "$(e KILLED_SAYS)"
     is "booted: an installer that is closed does not start again" 1 "$(e CLEAN_STARTS)"
     is "booted: and the message says that it is closed" yes "$(e CLEAN_SAYS)"
-    [ "$(e KILLED_STARTS)" = 3 ] || sed 's/^/      /' "$W/ended.out"
+    is "booted: programs started by the launcher cannot leave a crash dump" 0 "$(e LAUNCH_CORE)"
+    is "booted: nor can the message and what is started from it" 0/0 "$(e ENDED_CORE)"
+    is "booted: the splash's limit is the image's" 1 "$(e SPLASH_LIMIT)"
+    is "booted: a splash that does not answer is stopped at the limit" stopped "$(e SPLASH_STUCK)"
+    is "booted: a splash that answers is left alone" alive "$(e SPLASH_ANSWERS)"
+    [ "$(e KILLED_STARTS)" = 3 ] && [ "$(e SPLASH_STUCK)" = stopped ] || sed 's/^/      /' "$W/ended.out"
     podman stop -t 2 "$BOOT_CID" >/dev/null 2>&1; BOOT_CID=""
 fi
 

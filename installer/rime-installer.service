@@ -72,6 +72,9 @@ TTYVHangup=yes
 # line is an interactive bash, which ignores the SIGTERM systemd sends first.
 SendSIGHUP=yes
 TimeoutStopSec=20
+# No crash dumps: the window and the engine have the disk's passphrase and its recovery key in memory. Every program
+# started from here inherits this.
+LimitCORE=0
 Restart=no
 
 [Install]

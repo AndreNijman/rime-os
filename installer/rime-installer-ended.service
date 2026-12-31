@@ -18,6 +18,8 @@ TTYPath=/dev/tty1
 TTYReset=yes
 SendSIGHUP=yes
 TimeoutStopSec=5
+# As in rime-installer.service: no crash dumps.
+LimitCORE=0
 # The message is the last thing on this screen. If it breaks, it comes back.
 Restart=on-failure
 RestartSec=2

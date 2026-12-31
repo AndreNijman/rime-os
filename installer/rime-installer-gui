@@ -2980,10 +2980,9 @@ class Installer(Adw.Application):
                           "keyboard layout.", "rime-dim"))
             if getattr(self, "recovery_saved", ""):
                 ri.append(lbl(f"A copy is on the USB stick you booted from, as "
-                              f"{self.recovery_saved}. That stick lives in the "
-                              f"same bag as the laptop, so it protects nothing on "
-                              f"its own — move the key somewhere else and delete "
-                              f"that file.", "rime-dim"))
+                              f"{self.recovery_saved}. Anyone who has that stick can "
+                              f"read the key and unlock this disk. Store the key "
+                              f"somewhere else, then delete that file from the stick.", "rime-dim"))
             else:
                 ri.append(lbl("It could NOT be saved to the USB stick, so this "
                               "screen is the only copy. Write it down now.",
