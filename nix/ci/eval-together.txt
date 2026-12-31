@@ -1,0 +1,6 @@
+# Items that nix/ci/eval-each.sh evaluates in ONE evaluator, a line per group. Only for items that evaluate the same
+# thing: these four each walked all 48 release systems (nix/release/default.nix, `facts`), some 460 s and up to 12.7 GB
+# apiece on a hosted runner, and one evaluator walks them once. A group goes to one shard as a whole. Every item keeps
+# its own value and status. When a group fails, the item it was at is evaluated on its own, so the failure has its name.
+# Every item here is also in eval-heavy.txt.
+packages.x86_64-linux.rime-release-plan packages.x86_64-linux.rime-release-toplevels checks.x86_64-linux.release-plan checks.x86_64-linux.release-unit

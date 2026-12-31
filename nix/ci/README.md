@@ -10,8 +10,8 @@ nix/ci/run-checks.sh build rimed /work/scratch/res  # one check
 nix/ci/run-checks.sh build-group /work/scratch/res rimed shell   # several in one store, as one matrix leg runs them
 nix/ci/run-checks.sh summary /work/scratch/plan /work/scratch/res
 nix/ci/eval-each.sh path:.                        # evaluate every output, one process each
-nix/ci/eval-each.sh --shards 8 path:.             # which shard evaluates which output, and each one's estimate
-RIME_EVAL_PART=/work/scratch/parts/eval-3 nix/ci/eval-each.sh --shard 3/8 path:.   # one shard, as one eval leg runs it
+nix/ci/eval-each.sh --shards 5 path:.             # which shard evaluates which output, and each one's estimate
+RIME_EVAL_PART=/work/scratch/parts/eval-3 nix/ci/eval-each.sh --shard 3/5 path:.   # one shard, as one eval leg runs it
 RIME_EVAL_OUT=/work/scratch/drvs.tsv nix/ci/eval-each.sh --merge /work/scratch/parts path:.   # the plan job's merge
 bash nix/ci/test-groups.sh                        # the warm groups with a stub nix (checks.ci runs it)
 bash nix/ci/test-eval-shard.sh                    # the shards and the merge with a stub nix (checks.ci runs it)
@@ -20,6 +20,45 @@ RIME_FLAKE_CHECKS_FILE=/work/scratch/plan/checks.txt tests/check-suites-run-in-c
 
 (The container has no awk; run these under `nix shell nixpkgs#gawk nixpkgs#gnugrep nixpkgs#gnused nixpkgs#coreutils`.
 A GitHub runner has them.)
+
+## Day to day
+
+**Read a run.** Open the run's summary page. The table has one row per check: `pass` or `fail` with its seconds, `REUSED`
+with the run it passed in, or `SKIPPED` with the reason. A red "Checks NN" job holds several checks; the row, or the log
+group with the check's name, says which one failed. A red "Evaluate shard" means an expression does not evaluate, and its log
+has a `FAIL <output>` line with the error; no check ran. From a terminal: `nix/ci/ci-timings.py run ID`. A job's waiting time
+is from its creation to its start. Count that apart from its run time: on a busy day it is the larger part.
+
+**What is selected by itself.** Every output is evaluated in every run. A check is built unless it passed this week with
+exactly the same inputs, on `main` or earlier in the same pull request. So a text change builds a few checks, and a change
+to rimed or nixpkgs builds most of them. Nobody lists files or picks checks. PR validation does select its jobs by the files
+changed (`Select tests`), and a change to its own workflow runs them all.
+
+**Get more reuse.** Only a run that finished saves its results. Pushing again to a pull request cancels its running one, so
+push once with everything in it.
+
+**Run everything again.** Put the trailer `Rime-CI: fresh` in the head commit's message, or use Run workflow with `fresh`
+ticked, or push a branch named `nix/fresh-*`. For one check that you suspect of being flaky, run it locally with
+`run-checks.sh build`, or `nix build path:.#checks.x86_64-linux.NAME --rebuild`.
+
+**Add a check.** Add it to `nix/tests/default.nix` (the phone's: `nix/mobile/tests/default.nix`). It runs in the next push; there
+is no list to add it to. Without a line in `check-cost.tsv` it counts as an average check until somebody refreshes the
+table: download the `result-*` artifacts of a full run, then `cihelp.py cost-table check-cost.tsv DIR... > new.tsv`. A stale
+table makes groups uneven and never drops a check.
+
+**Add a slow build.** Needed by many checks: a line in `prebuild.txt`, and the packages job builds it once. Needed by one
+check and changing only with nixpkgs or a patch: a line in `slow-builds.txt`, and the job of that check keeps it. An output
+that takes over 4 GB to evaluate: a line in `eval-heavy.txt` (the log warns). Outputs that evaluate the same systems: a
+line in `eval-together.txt`.
+
+**Leave a check out.** A line with the reason in `checks-not-in-ci.txt` (the phone's: `checks-not-in-ci-arm.txt`). It shows as
+`SKIPPED` in every summary.
+
+**Turn a piece off.** Each can be undone alone, without touching a check: empty `eval-together.txt` for one evaluator per output,
+empty `slow-builds.txt` for no private caches, `RIME_GROUP_TARGET` in the workflow for smaller groups, and the `fresh`
+trailer for no reuse. If a group's evaluation runs out of memory, set `RIME_EVAL_GROUP_GC: "10"` in the shard's `env`.
+
+## How it works
 
 - **Which checks run.** Every flake check except the ones in `checks-not-in-ci.txt`, which carries one line per
   skipped check with its reason. A new check runs in CI the day it lands. A skip entry naming a check that does not
@@ -52,8 +91,9 @@ A GitHub runner has them.)
   refuses unless every output was evaluated exactly once and OK, whatever the shards' exit status said, then `plan`.
   Which shard gets which output is a pure function of the output list and N; `eval-cost.tsv` (hosted seconds per
   item, refresh it from the shards' `OK` lines) only balances them, an item it lacks gets 45 s. The heavy items in
-  `eval-heavy.txt` still run alone in their shard. `check-eval-shards.py` refuses a nix.yml in which a failed shard
-  could leave the plan, a check leg or the summary green. Measured and modelled times: `docs/nixos/ci.md`
+  `eval-heavy.txt` still run alone in their shard, except the ones a line of `eval-together.txt` names: they evaluate
+  the same systems, so one evaluator does them all and each keeps its own value and status. `check-eval-shards.py` refuses a nix.yml in which
+  a failed shard could leave the plan, a check leg or the summary green. Measured and modelled times: `docs/nixos/ci.md`
   "Evaluation in shards".
 - **The checks of this machinery** are `ci` and `ci-userns` (`nix/tests/ci.nix`): the plan, the summary,
   check-suites and the rimed test report against mutants that must be refused, the evaluation shards

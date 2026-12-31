@@ -131,6 +131,8 @@
         # nix-release.yml's matrix: the variant names and one toplevel per leg (nix/release/default.nix `matrix`).
         # Here, not in packages, so CI's per-output evaluation does not evaluate every variant once more.
         rime-release = (import ./nix/release { inherit pkgs self; }).matrix;
+        # For nix/ci/eval-each.sh: checks and packages under one attribute, so one evaluator can take items of both.
+        eval-items = { checks.${system} = self.checks.${system}; packages.${system} = self.packages.${system}; };
       };
 
       checks.${system} =

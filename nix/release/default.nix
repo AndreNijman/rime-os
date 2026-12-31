@@ -56,6 +56,10 @@ let
   };
 
   variants = import ./variants.nix { inherit self lib; };
+  # What the release and its checks read from the variants' systems, each system evaluated once and let go (withSystem;
+  # deepSeq leaves nothing of it in the result). Read through the flake, not from this import: everything that imports
+  # this file then shares one walk of the 48 systems within an evaluator, some 400 s that each of them took alone.
+  facts = self.legacyPackages.${pkgs.stdenv.hostPlatform.system}.rime-release.facts;
   catalogueData = import ../catalogue/catalogue.nix;
   catalogueApps = variants.plain.system.config.system.build.rimeCatalogue.passthru.apps;
   # R14 (nix/redistributable.nix): an app whose bytes the public cache may not carry is published as its derivation
@@ -75,13 +79,12 @@ let
   # the plan builds nothing), publishable, and the component paths. The workflow builds it from the checked-out
   # commit; `manifest` refuses a plan whose toplevel is not the one the build job produced.
   rime-release-plan = pkgs.writeText "rime-release-plan.json" (builtins.toJSON {
-    # withSystem, not system: every variant's configuration would otherwise stay in memory at once (variants.nix).
     variants = lib.mapAttrs
-      (_: v: v.withSystem (s: {
-        toplevel = str s.config.system.build.toplevel;
+      (n: v: {
+        toplevel = str facts.${n}.toplevel;
         inherit (v) publishable note;
-        components = lib.mapAttrs (_: map str) (components s.config s.pkgs);
-      }))
+        inherit (facts.${n}) components;
+      })
       variants;
     # The class 2 catalogue (§3.1 `catalogue[]`): one build per buildable `nix` entry of nix/catalogue/catalogue.nix,
     # from the plain system's own package set (system.build.rimeCatalogue), so every variant's machines fetch the
@@ -97,8 +100,7 @@ let
 
   # Building this builds every variant's toplevel; `result/<variant>` is each one.
   rime-release-toplevels = pkgs.linkFarm "rime-release-toplevels"
-    (lib.mapAttrsToList (name: v: { inherit name; path = v.withSystem (s: "${s.config.system.build.toplevel}"); })
-      variants);
+    (lib.mapAttrsToList (name: _: { inherit name; path = facts.${name}.toplevel; }) variants);
 
   # What nix-release.yml's matrix is made of (flake.nix: legacyPackages.<system>.rime-release, which CI's per-output
   # evaluation does not walk). `names` is the variant set itself: the workflow's matrix is `names` as JSON, never a
@@ -110,6 +112,29 @@ let
   # already served unchanged (the dry run lists only what is BUILT, not what is fetched).
   matrix = {
     names = lib.attrNames variants;
+    facts = lib.mapAttrs
+      (_: v: v.withSystem (s:
+        let
+          c = s.config;
+          f = {
+            # With its context: rime-release-toplevels builds it.
+            toplevel = "${c.system.build.toplevel}";
+            components = lib.mapAttrs (_: map str) (components c s.pkgs);
+            # What the system carries, for checks.release-plan.
+            carried = {
+              gaming = c.rime.gaming.enable;
+              virtualization = c.rime.virtualization.enable;
+              anticheat = c.rime.anticheat.enable;
+            } // lib.genAttrs (lib.attrNames (import ../desktops)) (d: c.rime.desktops.${d}.enable) // {
+              # A published system carries no account with a password in its configuration (rime-vm's rime/rime test
+              # account is why rime-vm was never publishable).
+              passwordAccounts = lib.attrNames (lib.filterAttrs (_: u: u.initialPassword != null || u.password != null
+                || u.initialHashedPassword != null || u.hashedPassword != null) c.users.users);
+            };
+          };
+        in
+        builtins.deepSeq f f))
+      variants;
     # The legs: which variants each matrix leg builds together (legs.nix). The estimates come from floors.nix; a
     # variant without one fails the evaluation, so the workflow's `variants` job, before any leg runs.
     legs = import ./legs.nix {
@@ -150,6 +175,6 @@ let
   };
 in
 {
-  inherit cosign rime-nix-release rime-release-plan rime-release-toplevels rime-release-catalogue rime-release-standin fixtures variants matrix rime-bridge-payload-closure;
+  inherit cosign rime-nix-release rime-release-plan rime-release-toplevels rime-release-catalogue rime-release-standin fixtures variants facts matrix rime-bridge-payload-closure;
   catalogue = { inherit published deviceBuilt; };
 }

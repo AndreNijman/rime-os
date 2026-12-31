@@ -71,6 +71,22 @@ Why not `nix-eval-jobs` or Nix's evaluation cache: every runner starts cold (the
 between runs, keyed by the flake's hash, so it helps only a re-run of the same revision), and the cost is dominated by
 single ~12 GB, ~100 s evaluations that neither can split.
 
+## One walk of the release systems (12-29)
+
+By December the longest shard took 500 s and the outputs 3,577 s of runner time (heavy items plus a quarter of the light
+ones). Four of them, `rime-release-plan`, `rime-release-toplevels`, `release-plan` and `release-unit`, each evaluated all
+48 release systems, 378 to 500 s apiece, for the same facts. `nix/release/default.nix` now reads those facts once
+(`facts`), and `eval-each.sh` gives the four to one evaluator (`nix/ci/eval-together.txt`): 433, 521 and 509 s on hosted
+runners, for all four. That leaves about 2,300 s, which five shards do as soon as eight.
+
+Memory of that evaluator on the 16 GB runner: 9.8, 9.4 and 10.7 GB, with 4.2 GB free at the least. A machine with more
+memory and cores shows more (12.7 to 17.2 GB on one with 62 GB). Above 12 GB `eval-each.sh` warns.
+`RIME_EVAL_GROUP_GC=10` brings it to 6.7 to 7.8 GB and costs about 90 s. When one of the four is broken, the group says
+where it was, that item is evaluated alone and named, and the rest go again together: 17 min in all, under the shard's 25.
+
+What sets the longest shard now is that group and `release-licences` (407 to 492 s), which evaluates the 48 systems with
+another configuration.
+
 ## Warm groups (12-29)
 
 Before (Nix run 52432584789, a full run of a PR: 115 legs, one check each): 102 min from push to the summary, 874
@@ -98,9 +114,23 @@ Why not batch the light evaluations too: measured on a hosted runner, one check 
 
 `nix-mobile.yml` ran each of the 17 ARM checks on a runner of its own, and eight of them compiled the same phone packages
 (Mesa, Rime's Roblox, the portal, Pure Maps): 252 runner-minutes, the longest leg 52 min (run 52561619633). In two groups the
-same 17 checks took 58, the longest 30 min, with every cache empty (run 52612274394): in the first group nine checks after
-`mobile-boot` needed under two minutes each. The phone's slowest packages are kept in a cache of their own from then on, and
-a check that passed with the same inputs is reused, as in nix.yml.
+same 17 checks took 58 (longest 30 min, run 52612274394) and 83 (longest 54 min, run 52626406279), both with every cache
+empty: in the first group nine checks after `mobile-boot` needed under two minutes each. The phone's slowest packages are kept
+in a cache of their own from then on, and a check that passed with the same inputs is reused, as in nix.yml.
+
+Why 58 and 83: not the caches and not the work. Both runs built the same 444 derivations for `mobile-boot` and fetched the
+same 2,068 paths; the second group took 28 and 27 min. The first group's runner was slower in the second run: Mesa 1,416 s
+against 843, Rime's Roblox 1,133 against 672, 1.45 times as long at the median of the 17 packages that took over 30 s, and the VM
+reached the same point of its boot after 343 s against 161. The phone's session then also restarted 24 times, against none.
+`mobile-boot` took 3,008 s against 1,601: 552 s of the difference is before its VM started, 855 s in it. Why that runner was
+slower is not known; the logs name no CPU.
+
+## PR validation: the engine jobs stay apart (12-29)
+
+Putting the ten "Package engine" jobs on four runners and the three installer jobs on one was worked out and rejected. Replayed on
+the recorded waits of the 41 pull request runs since 12-22 that ran them, the test stage ends at 21.0 min (median) as it is. Packed, it ends at
+22.6 min if the jobs get random places in the queue and at 17.7 if they always get the earliest. For that, suites would share
+installed packages, `$HOME` and kernel settings, and one could pass because of another.
 
 Its `image` job builds `mobile-stage1`, `mobile-images` and `mobile-kernel-config-fresh` on x86, which `nix.yml` also runs.
 `nix.yml` evaluates nothing while the PC's kernel image has no signature, so a nixpkgs update that broke the phone's

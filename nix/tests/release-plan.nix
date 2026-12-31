@@ -57,19 +57,9 @@ let
   complete = s: lib.all (f: lib.all (r: lib.elem r s) requires.${f}) s;
   expectedVariants = map (s: lib.concatStringsSep "-" ([ "plain" ] ++ lib.sort (a: b: a < b) s))
     (lib.filter complete (powerset offered));
-  desktopIds = lib.attrNames (import ../desktops);
 
-  # withSystem: one configuration in memory at a time (variants.nix); deepSeq leaves nothing of it in the result.
-  carried = lib.mapAttrs (_: v: v.withSystem (s: let c = s.config; r = {
-    gaming = c.rime.gaming.enable;
-    virtualization = c.rime.virtualization.enable;
-    anticheat = c.rime.anticheat.enable;
-  } // lib.genAttrs desktopIds (d: c.rime.desktops.${d}.enable) // {
-    # A published system carries no account with a password in its configuration (rime-vm's rime/rime test
-    # account is why rime-vm was never publishable).
-    passwordAccounts = lib.attrNames (lib.filterAttrs (_: u: u.initialPassword != null || u.password != null
-      || u.initialHashedPassword != null || u.hashedPassword != null) c.users.users);
-  }; in builtins.deepSeq r r)) release.variants;
+  # From the systems themselves (nix/release/default.nix, facts).
+  carried = lib.mapAttrs (_: f: f.carried) release.facts;
 
   plainEtc = release.variants.plain.system.config.environment.etc;
 

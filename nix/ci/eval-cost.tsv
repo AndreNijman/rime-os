@@ -115,9 +115,9 @@ checks.x86_64-linux.pkg-translate	4	552
 checks.x86_64-linux.polish	40	2300
 checks.x86_64-linux.release-github	10	970
 checks.x86_64-linux.release-licences	492	10799
-checks.x86_64-linux.release-plan	378	12693
+checks.x86_64-linux.release-plan	0	12700
 checks.x86_64-linux.release-standin	12	1029
-checks.x86_64-linux.release-unit	462	6675
+checks.x86_64-linux.release-unit	0	12700
 checks.x86_64-linux.rimed	13	716
 checks.x86_64-linux.rimed-cargo-test	3	340
 checks.x86_64-linux.rimed-session	10	645
@@ -179,9 +179,9 @@ packages.x86_64-linux.rime-mobile-stage1	3	216
 packages.x86_64-linux.rime-nix-release	2	286
 packages.x86_64-linux.rime-plymouth	2	185
 packages.x86_64-linux.rime-release-catalogue	11	682
-packages.x86_64-linux.rime-release-plan	500	10883
+packages.x86_64-linux.rime-release-plan	500	12700
 packages.x86_64-linux.rime-release-standin	2	344
-packages.x86_64-linux.rime-release-toplevels	487	6690
+packages.x86_64-linux.rime-release-toplevels	0	12700
 packages.x86_64-linux.rime-scx	2	170
 packages.x86_64-linux.rime-shell	2	371
 packages.x86_64-linux.rime-terminal	4	331
