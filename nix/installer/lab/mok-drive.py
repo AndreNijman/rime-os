@@ -24,6 +24,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     for o in ("--work", "--name", "--disk", "--vars", "--password"):
         ap.add_argument(o, required=True)
+    ap.add_argument("--idle", action="store_true", help="press nothing and record what the machine does")
     a = ap.parse_args()
     a.mem, a.smp, a.accel, a.no_network = 2048, 2, "kvm", True
     cmd = iq.qemu_cmd(a, a.name, disk=a.disk, firmware="uefi-sb", vars_template=a.vars) + ["-no-reboot"]
@@ -59,13 +60,22 @@ def main():
         qmp.key("ret")
 
     try:
-        screen(r"Press any key to perform MOK management", "press-any-key", 180)
+        # The installer sets MokTimeout to -1: MokManager then shows its menu at once, with no countdown before it.
+        screen(r"Press any key to perform MOK management|Perform MOK management", "menu", 180)
+        if a.idle:   # nobody comes: what the machine does then (the next start must offer the menu again)
+            began = time.time()
+            while proc.poll() is None and time.time() - began < 900:
+                time.sleep(2)
+            text = ser.text()
+            ended = proc.poll() is not None
+            return iq.report(a, a.name, "fail" if re.search(r"Linux version", text) else "pass", screens=seen,
+                             restarted_by_itself=ended, seconds=round(time.time() - began))
         time.sleep(15)  # longer than MokManager's own countdown: the installer promised that it waits
         if re.search(r"Linux version|bad shim signature", ser.text()):
             raise RuntimeError("the blue screen did not wait")
         shot("still-waiting")
-        qmp.key("spc")
-        screen(r"Perform MOK management", "menu")
+        if "Press any key to perform MOK management" in ANSI.sub("", ser.text()):
+            raise RuntimeError("the countdown screen came although the installer turned it off")
         choose("menu-enroll")
         screen(r"\[Enroll MOK\]|View key 0", "enroll-mok")
         choose("enroll-continue")

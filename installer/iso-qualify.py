@@ -33,6 +33,7 @@
 #  files, one sparse disk image and the ISO, all under --work, read by an
 #  ordinary qemu process.
 # ─────────────────────────────────────────────────────────────────────────────
+import codecs
 import argparse
 import json
 import os
@@ -71,6 +72,8 @@ class Serial:
         if self.sock is None:
             self.closed = True
             return
+        # One decoder for the whole stream: a character may arrive in two reads (the prompt's arrow did, and was missed).
+        decode = codecs.getincrementaldecoder("utf-8")("replace").decode
         with open(self.log, "ab") as out:
             while True:
                 try:
@@ -83,7 +86,7 @@ class Serial:
                 out.write(data)
                 out.flush()
                 with self.lock:
-                    self.buf += data.decode("utf-8", "replace")
+                    self.buf += decode(data)
 
     def text(self):
         with self.lock:

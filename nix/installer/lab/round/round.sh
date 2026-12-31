@@ -20,7 +20,11 @@ case ${1:?} in
   window-encrypted) g enc ;;
   windows) o install part && o firstboot part; g pages ;;
   windows-pages) g pages ;;
-  mok) o install plain && o mok plain && o mok-start plain && o mok-again plain ;;
+  mok) o install plain && cp "$LAB/run-plain/pristine.raw" "$LAB/run-plain/idle.raw" \
+         && step mok-idle python3 -I wt/nix/installer/lab/mok-drive.py --idle --work "$LAB/run-plain" --name idle-plain \
+              --disk "$LAB/run-plain/idle.raw" --vars "$LAB/run-plain/install-plain.vars.fd" --password labmok12 \
+         && cp "$LAB/run-plain/idle-plain.vars.fd" "$LAB/run-plain/install-plain.vars.fd" && rm "$LAB/run-plain/idle.raw" \
+         && o mok plain && o mok-start plain && o mok-again plain ;;
   refusals) o negative path; o negative signer; o negative manifest ;;
   sticks) step sticks bash mksticks.sh && { g chk-good; g chk-initrd; g chk-kernel; g menu-new-esc; } ;;
   login) o install plain && o firstboot plain && step race python3 -I race.py old ;;
