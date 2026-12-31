@@ -393,11 +393,11 @@ def whole_disk(w, facts, host):
     w.press("Use the entire disk")
     account(w, host)
     w.page("encrypt")
-    w.press("cb_encrypt")
-    w.until("encryption off", lambda s: not w.item("cb_encrypt")["chosen"])
+    fill(w, "e_luks1", DISKPW)
+    fill(w, "e_luks2", DISKPW)
     w.press("Continue")
     enrol(w)
-    confirm(w, "EVERYTHING ON /dev/vda", ("NOT ENCRYPTED",))
+    confirm(w, "EVERYTHING ON /dev/vda", ("ENCRYPTED — a passphrase",))
 
 
 CRASH = r"""S=/run/rime-installer; exec >/dev/ttyS0 2>&1
@@ -406,13 +406,19 @@ screen() { sleep 8; echo "LAB-SCREEN-$1"; tr -d "\0" </dev/vcs1 | sed "s/  \+/\n
 until [ -e $S/writing ]; do sleep 0.5; done; sleep 15
 echo LAB-KILL-DURING; systemctl kill -s KILL rime-installer.service; screen during
 until grep -qx status=ok $S/result; do sleep 1; done; sleep 20
-echo LAB-KILL-AFTER; systemctl kill -s KILL rime-installer.service; screen after
+K=$(mktemp -p /dev/shm); sed -n "s/^recovery_key=//p" $S/result >$K
+echo "LAB-KEY length $(($(wc -c <$K) - 1)), record $(stat -c "%a %U" $S/result) on $(findmnt -no FSTYPE -T $S/result); also in: \
+$(grep -rlFf $K /var/log /run /tmp /var/tmp /root /etc /home 2>/dev/null | grep -vx $S/result | tr "\n" " ")journal lines: $(journalctl -b --no-pager | grep -cFf $K) end"
+rm $K; echo LAB-KILL-AFTER; systemctl kill -s KILL rime-installer.service; screen after
+until pgrep -f "^python3 /usr/bin/rime-installer-gui" >/dev/null; do sleep 1; done; sleep 90
+systemctl kill -s KILL rime-installer.service; screen again
 """
 
 
 def case_crash(w, facts):
     """The installer is killed 15 s into the install and once more after it finished: no window opens by itself, the
-    message says what is on the disk, Enter opens the window, a second install over the half one works, r restarts."""
+    message says what is on the disk, Enter opens the window, a second install over the half one works, the last page
+    comes back with the same recovery key, r restarts."""
     whole_disk(w, facts, "rime-lab-crash")
     seen = w.count
     facts["during"] = screen_text(w, "during", "The installation did not finish.", "/dev/vda is not usable yet", "Press Enter to open the installer and start again")
@@ -424,6 +430,18 @@ def case_crash(w, facts):
     whole_disk(w, facts, "rime-lab-crash")
     finish(w, facts)
     facts["after"] = screen_text(w, "after", "Rime OS is installed. Do not install it again.", "type r and press Enter")
+    key, text = w.now().get("key_sha256"), w.text()
+    m = re.search(r"LAB-KEY length (\d+), record (\S+ \S+) on (\S+); also in: (.*?)journal lines: (\d+) end", w.b.ser.text(), re.S)
+    facts["key"] = m.groups() if m else None
+    if not key or not m or int(m.group(1)) < 60 or m.group(2, 3) != ("600 root", "tmpfs") or m.group(4).strip() or m.group(5) != "0":
+        raise Problem("the recovery key is not kept as it should be: %s" % (facts["key"],))
+    seen = w.count
+    w.b.key("ret")
+    w.until("a new window", lambda s: w.count > seen + 3, 100)
+    w.page("done", 100, shot="done-again")
+    if w.now().get("key_sha256") != key or "WRITE THIS DOWN" not in w.text() or "Rime OS is installed." not in w.text():
+        raise Problem("the last page does not come back with the same key: " + w.text())
+    facts["again"] = screen_text(w, "again", "Rime OS is installed. Do not install it again.")
     w.b.key("r")
     restarts(w, facts, lambda: w.b.key("ret"))
 
@@ -542,7 +560,7 @@ def first_start(case, work, drv):
             now = pixels(png)
             still = still + 1 if max(now) > 60 and apart(now, last) < 0.5 else 0
             last = now
-            if case == "enc" and still >= 3 and typed < 5:
+            if case in ("enc", "crash") and still >= 3 and typed < 5:
                 typed, still = typed + 1, 0
                 prompts.append(round(apart(pixels(png, "240x60+520+375"), good)))
                 os.replace(png, work + "/w9%d-disk-passphrase.png" % typed)

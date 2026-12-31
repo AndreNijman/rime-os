@@ -5,6 +5,7 @@ changed). It reads the window four times a second and changes nothing: page, wha
 page with its text, state and position. `hit` says that a click at x, y would reach the control. The disk recovery key
 and passwords are written as lengths only.
 """
+import hashlib
 import json
 import os
 import sys
@@ -93,6 +94,8 @@ def watch(path):
             items.append(item)
         state = {"page": stack.get_visible_child_name(), "moving": stack.get_transition_running(), "active": win.is_active(),
                  "size": [win.get_width(), win.get_height()], "items": items}
+        if getattr(app, "recovery_key", ""):   # to see that a later window shows the same one
+            state["key_sha256"] = hashlib.sha256(app.recovery_key.strip().encode()).hexdigest()
         tell(state)
 
     def tick():
