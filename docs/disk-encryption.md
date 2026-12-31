@@ -135,7 +135,8 @@ install log is copied onto the stick in the clear on every failure.
 Installers from v2.0.0 to v3.2.2 did try to put a copy on the stick they started
 from, without asking: `apex-recovery-key-<hostname>.txt` (v2.0.0 and v2.1.0) or
 `rime-recovery-key-<hostname>.txt` (v3.0.0 and later) on its small EFI partition.
-Look for that file on an old installer stick and delete it.
+Look for that file on an old installer stick, store the key somewhere safe, then
+overwrite the whole stick: a deleted file can still be read back.
 
 **Why the recovery key survives a wrong keyboard.** systemd writes its recovery
 key in a modhex alphabet whose characters sit in the same place on QWERTY,

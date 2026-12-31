@@ -1020,7 +1020,7 @@ in
           installer.succeed("sync", "blockdev --flushbufs /dev/vde", "mkdir -p /stick", "mount -o ro /dev/vde /stick",
                             "test -z \"$(find /stick -mindepth 1)\"", "umount /stick")
           for where in ("/dev/vde", "/dev/vdb1", "/var/log/rime-install.log"):
-              rc, out = installer.execute(f"grep -acF {key} {where}")
+              rc, out = installer.execute(f"tr '\\0' '\\n' < {where} | grep -cF {key}")  # no line of zeros for grep to hold
               assert rc == 1 and out.strip() == "0", (where, rc, out)
           installer.succeed("wipefs -a /dev/vde")
 

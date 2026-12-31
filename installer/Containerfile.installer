@@ -219,7 +219,7 @@ COPY rime-install         /usr/bin/rime-install
 # bootupd only for its static GRUB configuration (/usr/lib/bootupd/grub2-static), which the NixOS ESP uses.
 COPY rime-install-nixos.sh /usr/lib/rime-installer/rime-install-nixos.sh
 COPY rime-installer-gui   /usr/bin/rime-installer-gui
-# The final page's "save the recovery key to another USB stick" (the boot stick is often read-only).
+# The final page's "save the recovery key to another USB stick", the only copy the installer writes.
 COPY rime-install-save-key /usr/bin/rime-install-save-key
 COPY rime-installer-launch /usr/bin/rime-installer-launch
 # The session script owns the cage loop so the keyboard page can restart the

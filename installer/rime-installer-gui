@@ -987,8 +987,8 @@ class Installer(Adw.Application):
         # by the person it affects.
         self.answers = {"mode": "disk", "rootfs": "btrfs", "encrypt": "yes"}
         # Captured from the engine's stdout during the install. SECRET: it is
-        # shown on the final page and written to the USB stick by the engine,
-        # and it is never put in the answers file or any log.
+        # shown on the final page, saved only to a stick the person chooses
+        # there, and never put in the answers file or any log.
         self.recovery_key = ""
         self.disk = None
         self.target = None
