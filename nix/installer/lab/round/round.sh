@@ -22,11 +22,11 @@ case ${1:?} in
   windows) o install part && o firstboot part ;;
   window-part) w part ;;
   window-choices) step window-choices python3 -I wt/nix/installer/lab/window-drive.py choices ;;
-  mok) o install plain && cp "$LAB/run-plain/pristine.raw" "$LAB/run-plain/idle.raw" \
-         && step mok-idle python3 -I wt/nix/installer/lab/mok-drive.py --idle --work "$LAB/run-plain" --name idle-plain \
-              --disk "$LAB/run-plain/idle.raw" --vars "$LAB/run-plain/install-plain.vars.fd" --password labmok12 \
-         && cp "$LAB/run-plain/idle-plain.vars.fd" "$LAB/run-plain/install-plain.vars.fd" && rm "$LAB/run-plain/idle.raw" \
-         && o mok plain && o mok-start plain && o mok-again plain ;;
+  mok) R=$LAB/run-plain; m() { step "mok-$1" python3 -I wt/nix/installer/lab/mok-drive.py --work "$R" --name "mok-$1" --disk "$R/idle.raw" --vars "$2" --password labmok12 "${@:3}"; }
+       o install plain && cp "$R/install-plain.vars.fd" "$LAB/fresh.vars.fd" && { o mok plain && o mok-start plain && o mok-again plain
+       # nobody there for five minutes, then nobody there in the countdown either, then somebody
+       cp "$R/pristine.raw" "$R/idle.raw"; m idle "$LAB/fresh.vars.fd" --idle && cp "$R/mok-idle.vars.fd" "$LAB/idle.vars.fd" \
+         && m late "$LAB/idle.vars.fd" --late; m miss "$LAB/idle.vars.fd" --miss; } ;;
   refusals) o negative path; o negative signer; o negative manifest ;;
   sticks) step sticks bash mksticks.sh && { g chk-good; g chk-initrd; g chk-kernel; g menu-new-esc; } ;;
   login) o install plain && o firstboot plain && step race python3 -I race.py old ;;

@@ -12,9 +12,11 @@ import os
 import json
 import re
 import socket
+import subprocess
 import sys
 import threading
 import time
+import types
 
 spec = importlib.util.spec_from_file_location("drv", os.path.join(os.path.dirname(os.path.abspath(__file__)), "install-drive.py"))
 drv = importlib.util.module_from_spec(spec)
@@ -28,6 +30,8 @@ def main():
     for o in ("--work", "--name", "--disk", "--vars", "--password"):
         ap.add_argument(o, required=True)
     ap.add_argument("--idle", action="store_true", help="press nothing and record what the machine does")
+    ap.add_argument("--miss", action="store_true", help="let the countdown of a later start run out, then take the boot menu's own way back")
+    ap.add_argument("--late", action="store_true", help="a later start: press a key in the countdown, then enrol")
     a = ap.parse_args()
     a.mem, a.smp, a.accel, a.no_network = 2048, 2, "kvm", True
     cmd = iq.qemu_cmd(a, a.name, disk=a.disk, firmware="uefi-sb", vars_template=a.vars) + ["-no-reboot"]
@@ -76,6 +80,57 @@ def main():
         shot(label)
         qmp.key("ret")
 
+    me = types.SimpleNamespace(log=[], _since=0)
+
+    def way_back():
+        """The entry "Enrol the Rime OS Secure Boot key", as the installer's last page describes it: no password."""
+        spec = importlib.util.spec_from_file_location("hook", os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                                           "../../probe/ovmf/boothook/drive.py"))
+        hook = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hook)
+        text = lambda: ANSI.sub("", ser.text())
+
+        def wait_for(test, timeout):
+            end = time.time() + timeout * iq.SLOW
+            while time.time() < end and proc.poll() is None:
+                t = text()
+                if test(t):
+                    return t
+                time.sleep(0.3)
+            return None
+        b = types.SimpleNamespace(base=os.path.join(a.work, a.name), text=text, wait_for=wait_for,
+                                  qmp=types.SimpleNamespace(key=qmp.key, shot=qmp.screendump))
+        since = len(text())
+        for _ in range(3):
+            qmp.key("spc")
+            if wait_for(lambda t: "to select which entry" in t[since:], 2):
+                break
+        else:
+            raise RuntimeError("the boot menu did not come back")
+        time.sleep(1)
+        qmp.key("end")
+        time.sleep(1)
+        shot("boot-menu-entry")
+        since = len(text())
+        qmp.key("ret")
+        if not wait_for(lambda t: "Opening in 20 seconds" in t[since:], 30):
+            raise RuntimeError("the entry's text never showed")
+        shot("entry-text")
+        if not wait_for(lambda t: "Press any key to perform MOK management" in t[since:], 60):
+            raise RuntimeError("the entry did not open the key manager")
+        me._since = len(text())
+        qmp.key("spc")
+        for label, title, want in (("way-main", "Perform MOK management", "Enroll key from disk"),
+                                   ("way-volumes", "Select Key", lambda n: n[0] if len(n) == 1 else next(x for x in n if "RIME" in x.upper())),
+                                   ("way-root", "Select Key", "EFI/"), ("way-efi", "Select Key", "rime/"),
+                                   ("way-rime", "Select Key", "rime-mok.der"), ("way-enroll", "[Enroll MOK]", "Continue"),
+                                   ("way-confirm", "Enroll the key(s)?", "Yes"), ("way-reboot", "Perform MOK management", "Reboot")):
+            hook.SbRecovery.choose(me, b, label, title, want)
+        try:
+            proc.wait(60 * iq.SLOW)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("the machine did not restart after the enrolment")
+
     try:
         # The installer sets MokTimeout to -1: MokManager then shows its menu at once, with no countdown before it.
         screen(r"Press any key to perform MOK management|Perform MOK management", "menu", 180)
@@ -90,11 +145,18 @@ def main():
             return iq.report(a, a.name, "pass" if ok else "fail", screens=seen, ended=ended, qemu_events=events,
                              seconds_at_the_menu=waited, qemu_exit=proc.poll(), outside=iq.ended_from_outside(a, a.name),
                              tail=ANSI.sub("", ser.text())[-1500:])
+        if a.miss:
+            screen(r"bad shim signature", "rime-does-not-start", 120)
+            way_back()
+            return iq.report(a, a.name, "pass", screens=seen, steps=me.log, qemu_events=events)
+        if a.late:
+            qmp.key("ret")
+            screen(r"Enroll MOK", "menu-after-key")
         time.sleep(15)  # longer than MokManager's own countdown: the installer promised that it waits
         if re.search(r"Linux version|bad shim signature", ser.text()):
             raise RuntimeError("the blue screen did not wait")
         shot("still-waiting")
-        if "Press any key to perform MOK management" in ANSI.sub("", ser.text()):
+        if not a.late and "Press any key to perform MOK management" in ANSI.sub("", ser.text()):
             raise RuntimeError("the countdown screen came although the installer turned it off")
         choose("menu-enroll")
         screen(r"\[Enroll MOK\]|View key 0", "enroll-mok")
