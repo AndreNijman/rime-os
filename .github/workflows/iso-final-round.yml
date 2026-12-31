@@ -14,6 +14,7 @@ env:
   ISO_RUN: "52879173181"
   ISO_SHA256: 0d1cf4173636b6be511a8e0f2450ca19c6db918f57950beed209031ad9979c33
   LABROOT: /var/tmp/rl
+  LAB_REHEARSE: "1"   # the window and engine of the fix, on the ISO before it; empty for the real round
 jobs:
   chain:
     name: ${{ matrix.chain }}
@@ -23,7 +24,7 @@ jobs:
       fail-fast: false
       max-parallel: 10
       matrix:
-        chain: [windows-esp]
+        chain: [window-gaming, window-encrypted, window-part, window-choices, mok]   # all: plain, window-gaming, encrypted, window-encrypted, windows, window-part, window-choices, mok, refusals, sticks, login, online-plain, online-gaming
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -84,6 +85,7 @@ jobs:
             ${{ env.LABROOT }}/lab/run-*/*.png
             ${{ env.LABROOT }}/lab/run-*/*.json
             ${{ env.LABROOT }}/lab/run-*/*.log
+            ${{ env.LABROOT }}/lab/run-*/*.jsonl
             ${{ env.LABROOT }}/lab/run-*/*.err
             ${{ env.LABROOT }}/lab/grub/*.png
             ${{ env.LABROOT }}/lab/grub/*.log

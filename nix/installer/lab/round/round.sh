@@ -2,7 +2,7 @@
 # round.sh CHAIN: one chain of the final round on the ISO in $ISO. A step that needs an earlier one is not started when that failed.
 set -uo pipefail
 : "${LABROOT:?}" "${LAB:?}" "${ISO:?}" "${PLAN:?}"
-cd "$LABROOT"; O=$LABROOT/wt/nix/installer/lab/offline.sh; bad=0; mkdir -p "$LAB/out" steps
+export RIME_OVMF=$LAB/fw; cd "$LABROOT"; O=$LABROOT/wt/nix/installer/lab/offline.sh; bad=0; mkdir -p "$LAB/out" steps
 step() {   # step NAME COMMAND...
   local n=$1 s rc=0; shift; s=$(date +%s); echo "::group::$n"
   "$@" > "steps/$n.log" 2>&1 || rc=$?
@@ -12,15 +12,16 @@ step() {   # step NAME COMMAND...
   return $rc
 }
 o() { local n="$*"; step "${n// /-}" bash "$O" "$@"; }
+w() { step "window-$1" python3 -I wt/nix/installer/lab/window-drive.py "$1" && step "window-$1-start" python3 -I wt/nix/installer/lab/window-drive.py "$1" start; }
 g() { step "grub-$1" python3 -I gt.py "$1"; }
 case ${1:?} in
   plain) o install plain && o firstboot plain ;;
-  window-gaming) o gui && step gui-system bash syscheck.sh "$LAB/run-gui/disk.raw" plain-gaming && o gui-start ;;
+  window-gaming) w gaming ;;
   encrypted) o install gb && o firstboot gb ;;
-  window-encrypted) g enc ;;
-  windows) o install part && o firstboot part; g pages ;;
-  windows-pages) g pages ;;
-  windows-esp) g winesp ;;
+  window-encrypted) w enc ;;
+  windows) o install part && o firstboot part ;;
+  window-part) w part ;;
+  window-choices) step window-choices python3 -I wt/nix/installer/lab/window-drive.py choices ;;
   mok) o install plain && cp "$LAB/run-plain/pristine.raw" "$LAB/run-plain/idle.raw" \
          && step mok-idle python3 -I wt/nix/installer/lab/mok-drive.py --idle --work "$LAB/run-plain" --name idle-plain \
               --disk "$LAB/run-plain/idle.raw" --vars "$LAB/run-plain/install-plain.vars.fd" --password labmok12 \

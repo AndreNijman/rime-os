@@ -9,8 +9,11 @@ the installer, and MokManager resets the machine. A screenshot of every screen i
 import argparse
 import importlib.util
 import os
+import json
 import re
+import socket
 import sys
+import threading
 import time
 
 spec = importlib.util.spec_from_file_location("drv", os.path.join(os.path.dirname(os.path.abspath(__file__)), "install-drive.py"))
@@ -28,8 +31,22 @@ def main():
     a = ap.parse_args()
     a.mem, a.smp, a.accel, a.no_network = 2048, 2, "kvm", True
     cmd = iq.qemu_cmd(a, a.name, disk=a.disk, firmware="uefi-sb", vars_template=a.vars) + ["-no-reboot"]
-    proc, ser, qmp = iq.start(a, a.name, cmd)
-    seen, pos, shots = [], 0, 0
+    ev = os.path.join(a.work, a.name + ".events.sock")
+    proc, ser, qmp = iq.start(a, a.name, cmd + ["-qmp", "unix:%s,server=on,wait=off" % ev])
+    seen, pos, shots, events, began = [], 0, 0, [], time.time()
+
+    def listen():   # why the machine ended, in QEMU's own words
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.connect(ev)
+        f = s.makefile("rwb")
+        f.readline()
+        f.write(b'{"execute": "qmp_capabilities"}\n')
+        f.flush()
+        for line in f:
+            d = json.loads(line)
+            if d.get("event") in ("SHUTDOWN", "RESET", "WATCHDOG", "GUEST_PANICKED"):
+                events.append({"event": d["event"], "seconds": round(time.time() - began), **d.get("data", {})})
+    threading.Thread(target=listen, daemon=True).start()
 
     def shot(label):
         nonlocal shots
@@ -63,13 +80,16 @@ def main():
         # The installer sets MokTimeout to -1: MokManager then shows its menu at once, with no countdown before it.
         screen(r"Press any key to perform MOK management|Perform MOK management", "menu", 180)
         if a.idle:   # nobody comes: what the machine does then (the next start must offer the menu again)
-            began = time.time()
-            while proc.poll() is None and time.time() - began < 900:
+            menu = time.time()
+            while proc.poll() is None and time.time() - menu < 900:
                 time.sleep(2)
-            text = ser.text()
-            ended = proc.poll() is not None
-            return iq.report(a, a.name, "fail" if re.search(r"Linux version", text) else "pass", screens=seen,
-                             restarted_by_itself=ended, seconds=round(time.time() - began))
+            time.sleep(1)
+            waited, ended = round(time.time() - menu), proc.poll() is not None
+            by_itself = any(e.get("reason") == "guest-reset" for e in events)
+            ok = not re.search(r"Linux version", ser.text()) and (not ended or by_itself)
+            return iq.report(a, a.name, "pass" if ok else "fail", screens=seen, ended=ended, qemu_events=events,
+                             seconds_at_the_menu=waited, qemu_exit=proc.poll(), outside=iq.ended_from_outside(a, a.name),
+                             tail=ANSI.sub("", ser.text())[-1500:])
         time.sleep(15)  # longer than MokManager's own countdown: the installer promised that it waits
         if re.search(r"Linux version|bad shim signature", ser.text()):
             raise RuntimeError("the blue screen did not wait")
@@ -89,9 +109,10 @@ def main():
             proc.wait(60 * iq.SLOW)
         except Exception:
             raise RuntimeError("the machine did not restart after the enrolment")
-        return iq.report(a, a.name, "pass", screens=seen)
+        time.sleep(1)
+        return iq.report(a, a.name, "pass", screens=seen, qemu_events=events)
     except (RuntimeError, OSError) as e:
-        return iq.report(a, a.name, "fail", reason=str(e), screens=seen, tail=ANSI.sub("", ser.text())[-1500:])
+        return iq.report(a, a.name, "fail", reason=str(e), screens=seen, qemu_events=events, tail=ANSI.sub("", ser.text())[-1500:])
     finally:
         iq.stop(proc, qmp)
 

@@ -1,0 +1,3025 @@
+#!/usr/bin/env python3
+# ─────────────────────────────────────────────────────────────────────────────
+#  rime-installer-gui — graphical front end for the Rime OS installer
+#
+#  THIS IS A FRONT END ONLY. It collects answers and hands them to
+#  `rime-install --headless`, which is the install engine: every disk guard,
+#  LVM/LUKS refusal, ESP check, bootc invocation, account creation, SELinux
+#  relabel and Secure Boot step lives there, not here. There is exactly one
+#  install engine and this is not it.
+#
+#  It is also the ONLY front end. The text-mode installer that used to sit
+#  behind this as a fallback has been deleted: on real hardware the GUI failed
+#  to start for reasons that were all fixable image bugs, and users were
+#  stranded in a text UI they were never meant to see. Everything the text UI
+#  could collect, this must be able to collect — including the Secure Boot MOK
+#  password — or the capability simply no longer exists.
+#
+#  Design (see docs/branding.md — colours are the established Rime tokens, not
+#  invented here): industrial/technical instrument. Mono for anything the
+#  machine said (device paths, sizes, serials); humanist sans for prose. The
+#  accent is chartreuse, the Rime token: the editions converged into one image,
+#  so there is no longer a second accent for the installer to pick between.
+#
+#  The memorable screen is Confirm: a stark, honest inventory of what dies and
+#  what survives. That screen is why this exists — whiptail silently CLIPPED it
+#  when a disk had five or more partitions, hiding "ALL DATA WILL BE LOST"
+#  exactly when there was data to lose. A scrolling GTK list cannot do that.
+# ─────────────────────────────────────────────────────────────────────────────
+import gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Gtk, Adw, Gdk, GLib, Gio, Pango
+
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+import threading
+
+ENGINE = "/usr/bin/rime-install"
+# The engine holds this lock for its whole run and records its outcome in the
+# result file (see the top of rime-install). A front end that starts while the
+# lock is held is a front end that came back after the last one died — a VT
+# switch can take cage down — so it reattaches instead of offering a second
+# install. Overridable for the test suites only.
+ENGINE_LOCK = os.environ.get("RIME_INSTALL_LOCK", "/run/rime-install.lock")
+RESULT_FILE = os.environ.get("RIME_RESULT_FILE", "/run/rime-installer/result")
+INSTALL_LOG = "/var/log/rime-install.log"
+EDITION_FILE = "/usr/lib/rime-installer/edition"
+
+# ── keyboard ─────────────────────────────────────────────────────────────────
+# Where the chosen layout is handed back to rime-installer-session, which owns
+# the cage loop. See that script's header for why a restart is the only thing
+# that can change the keyboard under the user's hands: libxkbcommon links only
+# libc, reads no config file and answers no dbus call, so its five XKB_DEFAULT_*
+# variables are its entire configuration surface — and they are read when the
+# keymap is COMPILED, which for a wlroots compositor is once, at startup.
+XKB_RULES = "/usr/share/X11/xkb/rules/base.lst"
+TZ_TAB = "/usr/share/zoneinfo/zone1970.tab"
+SESSION_STATE = os.environ.get("RIME_INSTALLER_STATE",
+                               "/run/rime-installer/session-keymap")
+# EX_TEMPFAIL. Measured before being relied on: `cage -- sh -c 'exit 75'`
+# returns 75, so cage propagates its child's status.
+RESTART_RC = 75
+
+# ── design tokens ────────────────────────────────────────────────────────────
+# From files/branding/plymouth (background/surface/text) and docs/branding.md
+# (accents). Deliberately NOT re-picked here: the installer, the boot splash and
+# the greeter are the same product and must not drift apart.
+BG      = "#040508"
+SURFACE = "#0B0E14"
+RAISED  = "#131722"
+TEXT    = "#D9DEEB"
+DANGER  = "#FF5C5C"
+ACCENT  = "#D9F99D"
+
+
+def edition():
+    try:
+        with open(EDITION_FILE) as f:
+            return f.read().strip() or "rime"
+    except OSError:
+        return "rime"
+
+
+def run(cmd, timeout=15):
+    """Run a command, never raise. Returns (rc, stdout)."""
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return p.returncode, p.stdout
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return 1, ""
+
+
+SAVE_KEY = "/usr/bin/rime-install-save-key"
+
+
+def key_sticks(exclude_disk=""):
+    """USB sticks and cards a recovery key could be copied to: removable whole
+    disks other than the install target, as (device, description). Only a
+    menu: rime-install-save-key refuses the installed disk, the live medium and
+    anything it cannot write, whatever is chosen here."""
+    rc, txt = run(["lsblk", "-dnP", "-e", "7,11", "-o", "NAME,TYPE,RM,TRAN,SIZE,MODEL"])
+    out = []
+    for line in txt.splitlines() if rc == 0 else []:
+        f = dict(re.findall(r'(\w+)="([^"]*)"', line))
+        if f.get("TYPE") != "disk" or (f.get("RM") != "1" and f.get("TRAN") != "usb"):
+            continue
+        dev = "/dev/" + f.get("NAME", "")
+        if dev == exclude_disk:
+            continue
+        out.append((dev, f"{f.get('MODEL', '').strip() or 'USB stick'} ({f.get('SIZE', '?')}, {dev})"))
+    return out
+
+
+# ── hardware enumeration ─────────────────────────────────────────────────────
+# A front end presenting choices. The engine re-validates everything it is
+# handed, including refusing the live USB via its "currently mounted" guard, so
+# a bug here cannot wipe the boot stick.
+def live_disks():
+    """Disks backing the live session — excluded from the target list."""
+    out = set()
+    rc, txt = run(["lsblk", "-o", "NAME,MOUNTPOINT", "-rn"])
+    for line in txt.splitlines():
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        if re.search(r"(^|/)(live|install|ISO)", parts[1]):
+            rc2, parent = run(["lsblk", "-no", "PKNAME", f"/dev/{parts[0]}"])
+            p = parent.strip().splitlines()
+            out.add(p[0].strip() if p else parts[0])
+    return out
+
+
+def list_disks():
+    """Eligible whole disks. One lsblk in pairs format — quote-safe with spaces
+    in MODEL, which is what broke the TUI's positional parsing."""
+    skip = live_disks()
+    disks = []
+    rc, txt = run(["lsblk", "-dn", "-P", "-e", "7,11",
+                   "-o", "NAME,SIZE,TYPE,MODEL,TRAN,RM,SERIAL"])
+    for line in txt.splitlines():
+        d = dict(re.findall(r'(\w+)="([^"]*)"', line))
+        if d.get("TYPE") != "disk":
+            continue
+        if d.get("SIZE") in ("0B", "0", ""):
+            continue
+        name = d.get("NAME")
+        if not name or name in skip:
+            continue
+        dev = f"/dev/{name}"
+        rc2, ptxt = run(["lsblk", "-rno", "TYPE,SIZE,FSTYPE,LABEL", dev])
+        parts = [l for l in ptxt.splitlines() if l.split() and l.split()[0] == "part"]
+        disks.append({
+            "dev": dev,
+            "size": d.get("SIZE", "?"),
+            "model": (d.get("MODEL") or "disk").strip(),
+            "tran": d.get("TRAN", ""),
+            "removable": d.get("RM") == "1",
+            "serial": (d.get("SERIAL") or "")[-8:],
+            "nparts": len(parts),
+            "labels": [x.split()[-1] for x in parts if len(x.split()) >= 4][:3],
+        })
+    return disks
+
+
+def list_partitions(disk):
+    # -P (KEY="value" pairs), not whitespace columns. With -r an EMPTY column
+    # simply vanishes, so a partition with no filesystem shifted its label into
+    # the FSTYPE slot, and a label with a space in it ("Basic data partition")
+    # split into words that the old heuristics then guessed back together. The
+    # ESP detection below reads PARTTYPE out of this, so a guess here is a
+    # guess about which partition is safe to write boot files to.
+    rc, txt = run(["lsblk", "-nP", "-o",
+                   "NAME,TYPE,SIZE,FSTYPE,LABEL,PARTTYPE,PARTFLAGS,MOUNTPOINT", disk])
+    out = []
+    for line in txt.splitlines():
+        f = dict(re.findall(r'([A-Z:]+)="([^"]*)"', line))
+        if f.get("TYPE") == "part" and f.get("NAME"):
+            out.append({"dev": f"/dev/{f['NAME']}", "size": f.get("SIZE", "?"),
+                        "fstype": f.get("FSTYPE", ""), "label": f.get("LABEL", ""),
+                        "parttype": f.get("PARTTYPE", ""), "flags": f.get("PARTFLAGS", ""),
+                        "used": False})
+        # What sits on a partition (an opened LUKS or LVM volume) is listed right
+        # after it; in use there means the partition is in use.
+        if foreign_mount(f.get("MOUNTPOINT")) and out and f.get("TYPE") != "disk":
+            out[-1]["used"] = True
+    return out
+
+
+# Partitions other systems need, by partition type: never a place to install to.
+# The engine refuses the same ones by itself (protected_partition in rime-install);
+# test-installer-choices.py checks that the two lists are the same.
+PROTECTED_TYPES = {
+    "c12a7328-f81f-11d2-ba4b-00a0c93ec93b": "an EFI partition",
+    "0xef": "an EFI partition",
+    "bc13c2ff-59e6-4262-a352-b275fd6f7172": "a boot partition",
+    "21686148-6449-6e6f-744e-656564454649": "a boot partition",
+    "e3c9e316-0b5c-4db8-817d-f92df00215ae": "reserved by Windows",
+    "5808c8aa-7e8f-42e0-85d2-e1e90434cfb3": "part of a Windows dynamic disk",
+    "af9b60a0-1431-4f62-bc68-3311714a69ad": "part of a Windows dynamic disk",
+    "0x42": "part of a Windows dynamic disk",
+    "de94bba4-06d1-4d40-a16a-bfd50179d6ac": "a recovery partition",
+    "bfbfafe7-a34f-448a-9a5b-6213eb736c22": "a recovery partition",
+    "f4019732-066e-4e12-8273-346c5641494f": "a recovery partition",
+    "5265636f-7665-11aa-aa11-00306543ecac": "a recovery partition",
+    "0x27": "a recovery partition",
+    "0x12": "a recovery partition",
+    "0x5": "a container for other partitions",
+    "0xf": "a container for other partitions",
+    "0x85": "a container for other partitions",
+}
+
+
+def protected_partition(parttype, flags=""):
+    """Why a partition may never be installed to, or "". Bit 0 of a GPT
+    partition's attributes says the machine needs it to work."""
+    why = PROTECTED_TYPES.get((parttype or "").lower(), "")
+    if why:
+        return why
+    try:
+        return "needed by this computer" if int(flags or "0", 16) & 1 else ""
+    except ValueError:
+        return ""
+
+
+def size_bytes(dev):
+    """0 when it cannot be read; the engine then decides."""
+    rc, txt = run(["lsblk", "-bdno", "SIZE", dev])
+    return int(txt.strip()) if rc == 0 and txt.strip().isdigit() else 0
+
+
+def foreign_mount(at):
+    """Mounted or swap, and not left there by an earlier try of our own engine:
+    that lets go of its leftovers when it starts, so they must not keep a user
+    from trying again."""
+    return bool(at) and not (at + "/").startswith(("/run/rime-target/", "/run/rime-installer/"))
+
+
+def in_use(disk):
+    rc, txt = run(["lsblk", "-nrpo", "NAME,MOUNTPOINT", disk])
+    return any(foreign_mount(line.partition(" ")[2]) for line in txt.splitlines())
+
+
+def floor_gb(gaming, partition):
+    """The smallest disk or partition the engine takes."""
+    offer = gaming_offer()
+    if offer:
+        return offer["gaming" if gaming else "plain"][1 if partition else 0]
+    return 10 if partition else 12
+
+
+def too_small(dev, gb):
+    size = size_bytes(dev)
+    return f"too small, Rime OS needs {gb} GB" if 0 < size < gb * 1000 ** 3 else ""
+
+
+def partition_refusal(p, gb):
+    """Why this partition cannot be chosen, or ""."""
+    if p["fstype"] in CONTAINER_FS:
+        return "holds an encrypted, RAID or LVM volume"
+    return (protected_partition(p["parttype"], p["flags"])
+            or ("" if p["parttype"] else "of a type that could not be read")
+            or ("in use" if p["used"] else "") or too_small(p["dev"], gb))
+
+
+def disk_refusal(dev):
+    return "in use" if in_use(dev) else too_small(dev, floor_gb(False, False))
+
+
+def device_fingerprint(dev):
+    """What the confirm page binds the typed ERASE to. The engine computes the
+    same string with the same lsblk call immediately before its first write,
+    and refuses if they differ — a /dev path is a name, and between this page
+    and that write a disk can be unplugged and another take its name. Empty
+    means the device could not be read, which the confirm page treats as
+    'cannot confirm', never as 'matches anything'."""
+    rc, value = run(["lsblk", "-bdnP", "-o",
+                     "MAJ:MIN,SIZE,WWN,SERIAL,PTUUID,PARTUUID,PARTTYPE", dev])
+    return value.strip().splitlines()[0] if rc == 0 and value.strip() else ""
+
+
+def find_esp(disk):
+    """GPT ESP GUID or MBR 0xef only. A plain vfat partition is NOT assumed to
+    be an ESP — doing that once adopted a FAT32 photo partition and truncated
+    BOOTX64.EFI when it filled up."""
+    GPT_ESP = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
+    for p in list_partitions(disk):
+        pt = (p.get("parttype") or "").lower()
+        if pt == GPT_ESP or pt == "0xef":
+            return p["dev"]
+    return ""
+
+
+# ── An install the Windows app staged ───────────────────────────────────────
+# rime-windows-installer creates two partitions in free space it was shown
+# (Rime's own ESP and an empty Linux root), copies this live environment onto
+# the ESP and boots it once. It leaves this file beside the live files, naming
+# both partitions by PARTUUID: names like /dev/nvme0n1p5 are not known on the
+# Windows side, and would not be stable if they were. The file carries no
+# secrets; the account is created on the pages below, never in Windows.
+#
+# Everything in it is CHECKED here, not trusted: a partition it names must
+# exist, both must be on one disk whose GPT disk GUID it also names, the ESP
+# must be the medium this session booted from, and the root must still be an
+# empty Linux-typed partition. The engine re-runs its own guards on top.
+HANDOFF = os.environ.get("RIME_HANDOFF_FILE", "/run/initramfs/live/rimeinst/handoff.cfg")
+LIVE_MOUNT = "/run/initramfs/live"
+GPT_LINUX = "0fc63daf-8483-4772-8e79-3d69d8477de4"
+GPT_ESP_TYPE = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
+GUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def read_handoff():
+    """(handoff dict, "") when a staged install is valid; (None, reason) when a
+    hand-off file exists but cannot be used; (None, "") when there is none."""
+    if not os.path.exists(HANDOFF):
+        return None, ""
+    try:
+        with open(HANDOFF, encoding="ascii") as f:
+            text = f.read(8192)
+    except (OSError, UnicodeDecodeError) as e:
+        return None, f"the hand-off file could not be read ({e})"
+    kv = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        k, sep, v = line.partition("=")
+        if not sep:
+            return None, "the hand-off file has a malformed line"
+        kv[k.strip()] = v.strip().lower()
+    if kv.get("version") != "1":
+        return None, f"unsupported hand-off version {kv.get('version')!r}"
+    for key in ("esp_partuuid", "root_partuuid", "disk_guid"):
+        if not GUID_RE.fullmatch(kv.get(key, "")):
+            return None, f"the hand-off file has no valid {key}"
+    devs = {}
+    for key in ("esp_partuuid", "root_partuuid"):
+        link = f"/dev/disk/by-partuuid/{kv[key]}"
+        if not os.path.exists(link):
+            return None, f"no partition with PARTUUID {kv[key]} is visible"
+        dev = os.path.realpath(link)
+        rc, out = run(["lsblk", "-bdnP", "-o", "NAME,PKNAME,TYPE,PARTTYPE,PTUUID,FSTYPE,LABEL,SIZE", dev])
+        f = dict(re.findall(r'([A-Z:]+)="([^"]*)"', out))
+        if rc != 0 or f.get("TYPE") != "part" or not f.get("PKNAME"):
+            return None, f"{dev} is not a partition"
+        devs[key] = (dev, f)
+    esp, ef = devs["esp_partuuid"]
+    root, rf = devs["root_partuuid"]
+    if ef["PKNAME"] != rf["PKNAME"]:
+        return None, "the two partitions are on different disks"
+    if ef.get("PTUUID", "").lower() != kv["disk_guid"]:
+        return None, "the disk's GUID is not the one the Windows app prepared"
+    if ef.get("PARTTYPE", "").lower() != GPT_ESP_TYPE:
+        return None, f"{esp} is not an EFI System Partition"
+    if rf.get("PARTTYPE", "").lower() != GPT_LINUX:
+        return None, f"{root} is not a Linux partition"
+    rc, src = run(["findmnt", "-rno", "SOURCE", LIVE_MOUNT])
+    if os.environ.get("RIME_HANDOFF_FILE") is None and src.strip() != esp:
+        return None, f"this session did not start from {esp}"
+    rc, mnt = run(["findmnt", "-rno", "TARGET", "-S", root])
+    # By this installer itself: an install is running, or was killed. The engine's check clears what a killed one left.
+    if [m for m in mnt.split() if not (m + "/").startswith(("/run/rime-target/", "/run/rime-installer/"))]:
+        return None, f"{root} is mounted"
+    # Rime's own root filesystem there is an install that did not finish: "Try again" comes back through here, and the
+    # copy it installs from is still behind it.
+    if rf.get("FSTYPE") and (rf["FSTYPE"], rf.get("LABEL")) != ("btrfs", "rime-root"):
+        return None, f"{root} already holds a {rf['FSTYPE']} filesystem"
+    return {"disk": f"/dev/{ef['PKNAME']}", "esp": esp, "target": root,
+            "size": int(rf.get("SIZE") or 0), "copy": "cache_offset" in kv}, ""
+
+
+CONTAINER_FS = {"LVM2_member", "crypto_LUKS", "linux_raid_member",
+                "ddf_raid_member", "isw_raid_member", "zfs_member", "bcache"}
+
+
+# ── wifi ─────────────────────────────────────────────────────────────────────
+def radio_on():
+    """Unblock the Wi-Fi radio before doing anything else.
+
+    A soft rfkill block is invisible in the UI and indistinguishable from "this
+    laptop has no Wi-Fi": the device exists, the scan returns nothing, and the
+    user is told there are no networks. Laptops ship blocked more often than you
+    would think — a stray Fn-key press, a previous OS that left it off, or
+    firmware that boots the radio down. Both switches have to be thrown:
+    rfkill is the kernel-level block and `nmcli radio wifi` is NetworkManager's
+    own, and either one alone leaves the card dark.
+
+    A HARD block (physical switch) cannot be undone in software; wifi_blocked()
+    detects that so the page can say so instead of pretending to scan.
+    """
+    run(["rfkill", "unblock", "wifi"], timeout=5)
+    run(["rfkill", "unblock", "all"], timeout=5)
+    run(["nmcli", "radio", "wifi", "on"], timeout=5)
+
+
+def wifi_blocked():
+    """True when a HARD rfkill block is active — a physical switch or BIOS
+    setting that no amount of software can clear. Worth saying out loud rather
+    than leaving someone staring at an empty network list."""
+    rc, txt = run(["rfkill", "list", "wifi"], timeout=5)
+    return "Hard blocked: yes" in txt
+
+
+def eth_status():
+    """('connected'|'disconnected'|'absent', device). Ethernet needs no
+    configuration when a DHCP server answers, but when it does not, saying
+    "cable in, no address" is the difference between a user waiting forever and
+    a user plugging into a different port."""
+    rc, txt = run(["nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device"])
+    for line in txt.splitlines():
+        f = line.split(":")
+        if len(f) >= 3 and f[1] == "ethernet":
+            return ("connected" if f[2] == "connected" else "disconnected"), f[0]
+    return "absent", ""
+
+
+def engine_running():
+    """True while an install engine holds ENGINE_LOCK. `flock -n -E 75` exits
+    75 only on a conflict; any other failure (no flock, no lock file yet) means
+    nothing is running and must not be read as an install in progress."""
+    if not os.path.exists(ENGINE_LOCK):
+        return False
+    rc, _ = run(["flock", "-n", "-E", "75", ENGINE_LOCK, "true"], timeout=5)
+    return rc == 75
+
+
+def read_result():
+    """The engine's recorded outcome, or None. key=value, one per line; the
+    file is root-only and written atomically by the engine."""
+    try:
+        with open(RESULT_FILE, errors="replace") as f:
+            out = dict(l.rstrip("\n").split("=", 1) for l in f if "=" in l)
+    except OSError:
+        return None
+    return out if out.get("status") in ("ok", "failed") else None
+
+
+NIXOS_CHOICES = os.environ.get("RIME_NIXOS_CHOICES",
+                               "/usr/lib/rime-installer/nixos-choices.json")
+
+
+def gaming_offer():
+    """The NixOS ISO's gaming choice, or None when it offers none.
+
+    build-live-iso.sh stamps nix/installer/choices.nix as nixos-choices.json;
+    the engine (rime-install-nixos.sh nixos_choose) reads the same file and is
+    the one that refuses a disk below a floor. This front end only shows the
+    floors, so it never states a number of its own. Returns
+    {"plain": (disk_gb, partition_gb), "gaming": (disk_gb, partition_gb),
+     "summary": str} when the file offers both plain and plain-gaming."""
+    try:
+        with open(NIXOS_CHOICES) as f:
+            c = json.load(f)
+        v = c["variants"]
+        floors = {k: (int(v[n]["disk_gb"]), int(v[n]["partition_gb"]))
+                  for k, n in (("plain", "plain"), ("gaming", "plain-gaming"))}
+        summary = str(c["features"]["gaming"]["summary"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return dict(floors, summary=summary)
+
+
+STAMPS = os.environ.get("RIME_NIXOS_STAMPS", "/usr/lib/rime-installer")
+
+
+def stamp(name):
+    try:
+        with open(os.path.join(STAMPS, name)) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def nixos_iso():
+    return bool(stamp("nixos-system"))
+
+
+def offline_iso():
+    """True when everything Rime OS needs is on this medium (or, for an
+    install the Windows app staged, on the disk)."""
+    return stamp("nixos-cache") == "iso"
+
+
+def needs_uefi():
+    """The NixOS edition starts in UEFI mode only. The stick also starts on
+    legacy BIOS, so that it can say this instead of showing nothing."""
+    return nixos_iso() and not os.path.isdir(
+        os.environ.get("RIME_EFI_SYSFS", "/sys/firmware/efi"))
+
+
+# The kernel, initrd and boot loader of one system, rounded up. The engine
+# counts the release's exact bytes; this only spares someone the whole form.
+ESP_MIN_FREE = 512 * 1024 * 1024
+
+
+def probe_esp(dev):
+    """(holds Windows Boot Manager, free bytes) of an EFI partition, read
+    only; None when it cannot be read."""
+    m = tempfile.mkdtemp(prefix="rime-esp-")
+    try:
+        if run(["mount", "-o", "ro", dev, m])[0] != 0:
+            return None
+        try:
+            st = os.statvfs(m)
+            return (os.path.exists(f"{m}/EFI/Microsoft/Boot/bootmgfw.efi"),
+                    st.f_bavail * st.f_frsize)
+        finally:
+            run(["umount", m])
+    finally:
+        try:
+            os.rmdir(m)
+        except OSError:
+            pass
+
+
+def rime_esp(disk):
+    """(device, why not) for an install beside another system. The NixOS
+    edition keeps its kernels on an EFI partition of its own and the engine
+    refuses Windows' one, so with two on the disk the other one is chosen, and
+    with none that can be used the reason is known before anything is typed."""
+    if not nixos_iso():
+        return find_esp(disk), ""
+    esps = [p for p in list_partitions(disk)
+            if (p.get("parttype") or "").lower() in (GPT_ESP_TYPE, "0xef")]
+    why = ""
+    for p in esps:
+        got = probe_esp(p["dev"])
+        if got is None:
+            why = why or f"{p['dev']} could not be read."
+        elif got[0]:
+            why = (f"The EFI partition on this disk ({p['dev']}) belongs to "
+                   "Windows, and Rime OS does not write to it.")
+        elif got[1] < ESP_MIN_FREE:
+            why = why or f"The EFI partition {p['dev']} is too full or too small for Rime OS."
+        else:
+            return p["dev"], ""
+    return "", why or "This disk has no EFI partition."
+
+
+def netinstall():
+    """True when this ISO downloads the OS instead of carrying it."""
+    return os.path.exists("/usr/lib/rime-installer/netinstall")
+
+
+def online():
+    """(ok, reason). Cheap layered check, same shape as the engine's.
+
+    Exists because the first real install attempt reached the confirm screen,
+    typed ERASE, and only THEN discovered there was no network — the download
+    failed with a DNS error and the whole run was wasted. On an ISO that has to
+    download 5 GB, telling someone that before they commit is the difference
+    between a wasted minute and a wasted install.
+    """
+    rc, txt = run(["ip", "route", "show", "default"], timeout=5)
+    if not txt.strip():
+        return False, "not connected to any network"
+    # The host this ISO downloads from: its package cache, or the registry.
+    host = re.sub(r"^https?://([^/:]+).*$", r"\1", stamp("nixos-cache")) or "ghcr.io"
+    rc, _ = run(["getent", "hosts", host], timeout=10)
+    if rc != 0:
+        return False, "connected, but DNS is not answering"
+    return True, ""
+
+
+def wifi_available():
+    rc, txt = run(["nmcli", "-t", "-f", "TYPE", "device"])
+    return any(l.strip() == "wifi" for l in txt.splitlines())
+
+
+def wifi_scan():
+    radio_on()
+    run(["nmcli", "device", "wifi", "rescan"], timeout=20)
+    rc, txt = run(["nmcli", "-t", "-f", "SSID,SIGNAL,SECURITY", "device", "wifi", "list"], timeout=20)
+    seen, nets = set(), []
+    for line in txt.splitlines():
+        # nmcli -t escapes colons inside fields as \: — split on unescaped ones.
+        f = re.split(r"(?<!\\):", line)
+        if len(f) < 3:
+            continue
+        ssid = f[0].replace("\\:", ":").strip()
+        if not ssid or ssid in seen:
+            continue
+        seen.add(ssid)
+        try:
+            sig = int(f[1])
+        except ValueError:
+            sig = 0
+        sec = f[2].strip()
+        # WPA-Enterprise needs a username as well as a password, and a totally
+        # different nmcli invocation. Detect it here so the page can ask.
+        ent = bool(re.search(r"802\.1X|EAP", sec, re.I))
+        nets.append({"ssid": ssid, "signal": sig, "secure": bool(sec),
+                     "security": sec, "enterprise": ent})
+    nets.sort(key=lambda n: -n["signal"])
+    return nets
+
+
+def wifi_connect(ssid, password, identity="", hidden=False):
+    """Join a network. Never raises — a hung or missing nmcli must degrade to an
+    error message, not a stack trace with the status stuck on 'Connecting…'.
+
+    Three cases, because `nmcli device wifi connect … password …` only covers
+    the first one and silently cannot do the others:
+
+      * PSK / open      — the simple form.
+      * Hidden SSID     — same form plus `hidden yes`; without it nmcli will not
+                          associate with a network that does not beacon, and the
+                          user has no way to type a name that never appears in
+                          a scan.
+      * WPA-Enterprise  — needs a full connection profile with 802-1x settings.
+                          PEAP/MSCHAPv2 is the near-universal school, university
+                          and workplace configuration (eduroam included). Before
+                          this, enterprise networks could not be joined at all:
+                          the password field alone cannot express an identity,
+                          so anyone on a managed network was simply locked out
+                          of the network step.
+    """
+    try:
+        if identity:
+            name = f"rime-{ssid}"
+            run(["nmcli", "connection", "delete", name], timeout=15)
+            add = ["nmcli", "connection", "add", "type", "wifi",
+                   "con-name", name, "ssid", ssid,
+                   "wifi-sec.key-mgmt", "wpa-eap",
+                   "802-1x.eap", "peap", "802-1x.phase2-auth", "mschapv2",
+                   "802-1x.identity", identity, "802-1x.password", password]
+            if hidden:
+                add += ["wifi.hidden", "yes"]
+            p = subprocess.run(add, capture_output=True, text=True, timeout=30)
+            if p.returncode != 0:
+                return False, (p.stderr or p.stdout).strip()
+            p = subprocess.run(["nmcli", "connection", "up", name],
+                               capture_output=True, text=True, timeout=90)
+        else:
+            cmd = ["nmcli", "device", "wifi", "connect", ssid]
+            if password:
+                cmd += ["password", password]
+            if hidden:
+                cmd += ["hidden", "yes"]
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        return p.returncode == 0, (p.stderr or p.stdout).strip()
+    except subprocess.TimeoutExpired:
+        return False, "timed out"
+    except (subprocess.SubprocessError, OSError, ValueError) as e:
+        return False, str(e)
+
+
+# ── styling ──────────────────────────────────────────────────────────────────
+CSS = """
+window, .rime-bg {{ background-color: {bg}; }}
+.rime-title {{ font-size: 30px; font-weight: 600; letter-spacing: -0.02em; color: {text}; }}
+.rime-sub   {{ font-size: 14px; color: alpha({text}, 0.55); }}
+.rime-step  {{ font-family: "JetBrains Mono","monospace"; font-size: 11px;
+               letter-spacing: 0.10em; color: alpha({text}, 0.45); }}
+.rime-mono  {{ font-family: "JetBrains Mono","monospace"; font-size: 13px; color: {text}; }}
+.rime-dim   {{ color: alpha({text}, 0.55); }}
+.rime-accent{{ color: {accent}; }}
+.rime-danger{{ color: {danger}; font-weight: 600; }}
+
+.rime-card {{ background-color: {surface}; border-radius: 4px;
+              border: 1px solid alpha({text}, 0.07); }}
+.rime-row  {{ background-color: {surface}; border-radius: 4px;
+              border: 1px solid alpha({text}, 0.07); padding: 12px 20px; min-height: 44px; }}
+.rime-row:hover {{ background-color: {raised}; }}
+.rime-row-sel {{ border: 1px solid {accent}; background-color: {raised}; }}
+
+/* GNOME's default selection is a solid blue that fights the Rime accent and
+   flattens the per-column colouring in the disk/partition lists. Replace it with
+   an accent wash plus an accent rule down the left edge, and let the child
+   labels keep their own colours. */
+/* NOTE the node name: GTK4 calls GtkListBox's CSS node `list`, not `listbox`.
+   Styling `listbox` silently does nothing and you keep GNOME's blue. */
+list > row:selected,
+list > row:selected:focus {{
+    background-color: alpha({accent}, 0.13);
+    box-shadow: inset 3px 0 0 {accent};
+    outline: none;
+}}
+list > row {{ border-bottom: 1px solid alpha({text}, 0.06); }}
+list > row:last-child {{ border-bottom: none; }}
+list {{ background-color: transparent; }}
+
+/* A disk or partition to choose. Nothing is chosen until the user does it. */
+.rime-choice {{ padding: 12px 16px; border-radius: 0; }}
+.rime-choices > * {{ border-bottom: 1px solid alpha({text}, 0.06); }}
+.rime-choices > *:last-child {{ border-bottom: none; }}
+.rime-choice check {{ border-radius: 9999px; }}
+.rime-choice:hover {{ background-color: {raised}; }}
+.rime-choice:checked {{ background-color: alpha({accent}, 0.13);
+                        box-shadow: inset 3px 0 0 {accent}; }}
+.rime-choice check:checked {{ background-color: {accent}; color: {bg}; }}
+.rime-choice:disabled, .rime-choice:disabled label {{ filter: none; }}
+.rime-choice:disabled check {{ opacity: 0; }}
+.rime-choice:focus-visible, .rime-refused:focus-visible {{ outline: 2px solid alpha({accent}, 0.6); outline-offset: -2px; }}
+
+.rime-go {{ background: {accent}; color: {bg}; font-weight: 600;
+            border-radius: 4px; padding: 10px 28px; min-height: 44px; border: none; }}
+.rime-go:hover {{ opacity: 0.9; }}
+.rime-go:disabled {{ background: alpha({text}, 0.12); color: alpha({text}, 0.35); }}
+.rime-ghost {{ background: transparent; color: alpha({text}, 0.65);
+               border: 1px solid alpha({text}, 0.15); border-radius: 4px;
+               padding: 10px 22px; min-height: 44px; }}
+.rime-ghost:hover {{ color: {text}; border-color: alpha({text}, 0.35); }}
+.rime-destroy {{ background: {danger}; color: {bg}; font-weight: 600;
+                 border-radius: 4px; padding: 10px 28px; min-height: 44px; border: none; }}
+.rime-destroy:disabled {{ background: alpha({text}, 0.12); color: alpha({text}, 0.35); }}
+
+.rime-warn {{ background-color: alpha({danger}, 0.10);
+              border: 1px solid alpha({danger}, 0.45); border-radius: 4px; }}
+entry {{ background-color: {raised}; color: {text}; border-radius: 4px;
+         border: 1px solid alpha({text}, 0.12); padding: 10px 12px; min-height: 44px; }}
+entry:focus {{ border-color: {accent}; }}
+textview, textview text {{ background-color: {surface}; color: alpha({text}, 0.8);
+         font-family: "JetBrains Mono","monospace"; font-size: 11px; }}
+progressbar progress {{ background-color: {accent}; }}
+"""
+
+SP = 4  # base spacing unit; every gap below is a multiple
+
+
+def lbl(text, css=None, xalign=0.0, wrap=True, sel=False, pres=False):
+    """A label. `pres=True` keeps it OUT of the accessibility tree.
+
+    For text that is a picture: the Wi-Fi signal bars are drawn out of block
+    characters, and a screen reader spells them out one glyph at a time in front
+    of the network's name. The role is set at CONSTRUCTION rather than with
+    set_property afterwards -- `accessible-role` is settable at runtime on GTK
+    4.20 but has not always been, and a call that quietly does nothing on an
+    older toolkit is the failure mode this file's a11y() docstring warns about.
+    """
+    if pres:
+        w = Gtk.Label(label=text, xalign=xalign, wrap=wrap, selectable=sel,
+                      accessible_role=Gtk.AccessibleRole.PRESENTATION)
+    else:
+        w = Gtk.Label(label=text, xalign=xalign, wrap=wrap, selectable=sel)
+    w.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+    if css:
+        for c in css.split():
+            w.add_css_class(c)
+    return w
+
+
+def a11y(widget, label, description=None):
+    """Give a control the name a screen reader will announce.
+
+    Every text field on every page of this installer carries a
+    `placeholder-text`, and until this function existed that was the ONLY label
+    several of them had. A placeholder is painted inside the box and vanishes as
+    soon as the user types; GTK does not map it to the accessible name, so it is
+    read by nobody.
+
+    Measured page by page on the shipped GUI before this was added: TEN
+    focusable `text box` nodes on the accessibility bus with an empty name AND
+    an empty description -- the keyboard test field (1), the Wi-Fi password and
+    the hidden-network name (2), all four account fields including both
+    passwords (4), both Secure Boot enrolment passwords (2), and the "type
+    ERASE to confirm" field (1). A blind user tabbing through the account page
+    was told only "text box", four times in a row.
+
+    The captions beside the account fields are real Gtk.Labels, but a label that
+    merely sits next to a widget is not attached to it. The name is therefore
+    set explicitly, from the same string the caption uses, so the two cannot
+    drift apart.
+
+    An AT-SPI LABELLED_BY relation was tried as well and removed again:
+    PyGObject's update_relation() rejects the list-of-accessible shape and emits
+    a GLib warning instead of raising, so the guarding try/except never fired and
+    the call did nothing but print. A call that only produces a warning is worse
+    than no call -- it reads like the problem is handled.
+
+    Never allowed to be silently skipped: a caller that passes an empty label is
+    a bug in this file, not a widget that happens to have no name.
+    """
+    if not label:
+        raise ValueError("a11y() needs a non-empty label")
+    props = [Gtk.AccessibleProperty.LABEL]
+    vals = [label]
+    if description:
+        props.append(Gtk.AccessibleProperty.DESCRIPTION)
+        vals.append(description)
+    widget.update_property(props, vals)
+    return widget
+
+
+
+def xkb_layouts():
+    """Every layout xkb knows, as (code, human description), sorted by description.
+
+    Parsed out of xkeyboard-config's own base.lst rather than hardcoded, using
+    the same awk-shaped rule rime-shell-firstrun and the engine already use: the
+    `! layout` section runs until the next `!` heading, and each line is a code
+    then a description. xkeyboard-config is installed explicitly by
+    Containerfile.installer, so its absence is a build defect — but a missing
+    file must not leave the user with NO keyboard page, so we degrade to a short
+    built-in list instead of showing an empty one.
+    """
+    out = []
+    try:
+        with open(XKB_RULES, encoding="utf-8", errors="replace") as f:
+            in_section = False
+            for line in f:
+                if line.startswith("! layout"):
+                    in_section = True
+                    continue
+                if line.startswith("!"):
+                    in_section = False
+                    continue
+                if not in_section:
+                    continue
+                parts = line.split(None, 1)
+                if len(parts) == 2 and re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", parts[0]):
+                    out.append((parts[0], parts[1].strip()))
+    except OSError:
+        pass
+    if not out:
+        out = [("us", "English (US)"), ("gb", "English (UK)"), ("de", "German"),
+               ("fr", "French"), ("es", "Spanish"), ("it", "Italian"),
+               ("se", "Swedish"), ("no", "Norwegian"), ("dk", "Danish"),
+               ("fi", "Finnish"), ("pt", "Portuguese"), ("br", "Portuguese (Brazil)"),
+               ("ru", "Russian"), ("ua", "Ukrainian"), ("pl", "Polish"),
+               ("cz", "Czech"), ("hu", "Hungarian"), ("tr", "Turkish"),
+               ("gr", "Greek"), ("jp", "Japanese"), ("kr", "Korean")]
+    out.sort(key=lambda p: p[1].lower())
+    return out
+
+
+def xkb_variants(layout):
+    """Variants xkb offers for one layout, as (code, description). [] is normal.
+
+    The `! variant` section's second column names the layout the variant belongs
+    to, so a variant list is a filter over one file rather than a second lookup.
+    """
+    out = []
+    try:
+        with open(XKB_RULES, encoding="utf-8", errors="replace") as f:
+            in_section = False
+            for line in f:
+                if line.startswith("! variant"):
+                    in_section = True
+                    continue
+                if line.startswith("!"):
+                    in_section = False
+                    continue
+                if not in_section:
+                    continue
+                parts = line.split(None, 2)
+                # `nodeadkeys  de: German (no dead keys)`
+                if len(parts) >= 2 and parts[1].rstrip(":") == layout:
+                    desc = parts[2].strip() if len(parts) > 2 else parts[0]
+                    out.append((parts[0], desc))
+    except OSError:
+        pass
+    out.sort(key=lambda p: p[1].lower())
+    return out
+
+
+def timezones():
+    """Every zone tzdata ships, as (name, human hint), sorted by name.
+
+    Read from zone1970.tab — the file tzdata itself ships — rather than a
+    hardcoded list, for the same reason the layouts are read from base.lst: a
+    hardcoded list silently goes stale, and a zone the installed system does not
+    have produces an /etc/localtime pointing at nothing. The engine checks the
+    chosen zone exists in the DEPLOY root before linking it, so a zone that is
+    on the ISO but not in the image degrades loudly there rather than here.
+    """
+    out, seen = [], set()
+    try:
+        with open(TZ_TAB, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if line.startswith("#"):
+                    continue
+                parts = line.split("\t")
+                if len(parts) >= 3:
+                    name = parts[2].strip()
+                    if name and name not in seen:
+                        seen.add(name)
+                        hint = parts[3].strip() if len(parts) > 3 else ""
+                        out.append((name, hint))
+    except OSError:
+        pass
+    if not out:
+        out = [(z, "") for z in (
+            "Australia/Perth", "Australia/Sydney", "UTC", "Europe/London",
+            "Europe/Berlin", "Europe/Paris", "Europe/Madrid", "Europe/Moscow",
+            "America/New_York", "America/Chicago", "America/Los_Angeles",
+            "America/Sao_Paulo", "Asia/Tokyo", "Asia/Shanghai", "Asia/Kolkata",
+            "Asia/Dubai", "Africa/Cairo", "Africa/Lagos", "Pacific/Auckland")]
+    out.sort(key=lambda p: p[0])
+    return out
+
+
+def session_state():
+    """What the previous run of this process left for the one after the restart.
+
+    The compositor restart starts a NEW rime-installer-gui, so self.answers is
+    empty in it. The layout and variant come back through XKB_DEFAULT_*, because
+    the session script exported them — but nothing carries anything else, and a
+    value the user chose that does not survive is worse than one never offered:
+    the resume page tells them to check the keyboard, so nobody looks at the
+    time zone again, and the wrong one is written to the installed system.
+
+    Parsed key=value, not sourced: the file is written by this same program on a
+    tmpfs, and a crash mid-write must not be executed.
+    """
+    out = {}
+    try:
+        with open(SESSION_STATE) as f:
+            for line in f:
+                k, _, v = line.partition("=")
+                k = k.strip()
+                if k:
+                    out[k] = v.strip()
+    except OSError:
+        pass
+    return out
+
+
+def active_timezone():
+    """The zone this live environment resolved, as the sensible default.
+
+    /etc/localtime is a symlink into zoneinfo on any systemd system. The ISO's
+    kickstart hardcodes Australia/Perth, so that is what this normally returns —
+    which is exactly the value the user is here to change, but it is the honest
+    starting point rather than a guess.
+    """
+    try:
+        tgt = os.readlink("/etc/localtime")
+        if "/zoneinfo/" in tgt:
+            return tgt.split("/zoneinfo/", 1)[1]
+    except OSError:
+        pass
+    return "Australia/Perth"
+
+
+def active_layout():
+    """The layout the RUNNING compositor compiled its keymap from.
+
+    Not `localectl`, and not the installed system's config: what a wlroots
+    compositor hands its clients comes from XKB_DEFAULT_LAYOUT in its own
+    environment, and libxkbcommon's compiled-in default when that is unset is
+    `us`. Reading anything else here would report a layout the keyboard is not
+    actually on.
+    """
+    return (os.environ.get("XKB_DEFAULT_LAYOUT", "") or "us",
+            os.environ.get("XKB_DEFAULT_VARIANT", "") or "")
+
+
+class RefusedRow(Gtk.Box):
+    """A row that cannot be chosen but can be reached by key. A plain Gtk.Box
+    passes the focus on to what is in it, and nothing in this one takes it."""
+    __gtype_name__ = "RimeRefusedRow"
+
+    def do_focus(self, _direction):
+        return not self.is_focus() and self.grab_focus()
+
+
+class Installer(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id="org.rimeos.Installer",
+                         flags=Gio.ApplicationFlags.NON_UNIQUE)
+        self.connect("activate", self.startup)
+        self.ed = edition()
+        self.accent = ACCENT
+        # ── "LUKS2 by default" lives HERE ────────────────────────────────
+        # The engine refuses to guess: it needs `encrypt=` spelled out in the
+        # answers file. "By default" is therefore a property of the question
+        # this front end asks — the box arrives ticked — and not of the
+        # mechanism, which is the only place a default can be seen and changed
+        # by the person it affects.
+        self.answers = {"mode": "disk", "rootfs": "btrfs", "encrypt": "yes"}
+        # Captured from the engine's stdout during the install. SECRET: it is
+        # shown on the final page and written to the USB stick by the engine,
+        # and it is never put in the answers file or any log.
+        self.recovery_key = ""
+        self.recovery_saved = ""
+        self.disk = None
+        self.target = None
+        self.esp = ""
+        self.staged = None
+        self.staged_error = ""
+        self.copy_error = ""      # see check_copy()
+        self.copy_waits = False   # it waits for what a stopped install left running
+        self.copy_changed = None  # the confirm page's, while it is shown
+        self.proc = None
+        # None means "whatever GTK returns". Set to RESTART_RC by the keyboard
+        # page to ask rime-installer-session for a new compositor; see there.
+        self.exit_code = None
+
+    # ── shell ────────────────────────────────────────────────────────────────
+    def startup(self, _app):
+        Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
+        prov = Gtk.CssProvider()
+        prov.load_from_data(CSS.format(bg=BG, surface=SURFACE, raised=RAISED,
+                                       text=TEXT, accent=self.accent,
+                                       danger=DANGER).encode())
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+        # ── Text scale on high-density panels ────────────────────────────────
+        # cage does no output scaling, so on a 13" 3840x2160 laptop panel every
+        # control renders at a quarter of its intended size. That is not a
+        # crash, so nothing else catches it, and the person in front of it
+        # cannot read the installer well enough to use it.
+        #
+        # This has to happen HERE, in-process, and not via GDK_SCALE in the
+        # launcher. Measured on the exact GTK this image ships (4.20.4):
+        # GDK_SCALE is honoured on the X11 backend and IGNORED on Wayland,
+        # where the scale comes from the compositor — and we run on Wayland
+        # under cage. gtk-xft-dpi is a GtkSettings property, so it applies on
+        # any backend; it scales text, which is the part that has to be
+        # legible. The launcher measures the panel and passes the width; the
+        # decision lives here so it can act on it.
+
+        # ── Short panels ─────────────────────────────────────────────────────
+        # 1024x600 netbooks and 800x600 firmware fallback modes are real, and on
+        # them this installer's generous vertical rhythm stops being generous
+        # and starts hiding things. Measured on the confirm page at 1024x600:
+        # GTK could not fit its 611px minimum, so it squashed the partition
+        # inventory to about two rows and the ERASED row — the partition being
+        # destroyed — fell below the fold. That is the exact failure this page
+        # was written to prevent whiptail from committing, reappearing in a
+        # different form.
+        #
+        # So measure the panel and tighten the layout when it is short, rather
+        # than letting GTK silently decide what to squash.
+        try:
+            pw = int(os.environ.get("RIME_PANEL_WIDTH", "0"))
+        except ValueError:
+            pw = 0
+        if pw >= 2560:
+            st = Gtk.Settings.get_default()
+            if st is not None:
+                # gtk-xft-dpi is in 1024ths of a point; 96*1024 is the default.
+                st.set_property("gtk-xft-dpi", 96 * 1024 * 2)
+
+        self.win = Adw.ApplicationWindow(application=self)
+        self.win.set_title("Rime OS Installer")
+        self.win.set_default_size(1024, 700)
+        self.win.fullscreen()
+        self.win.add_css_class("rime-bg")
+
+        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE,
+                               transition_duration=200)
+        self.win.set_content(self.stack)
+
+        for name, build in (("welcome", self.p_welcome),
+                            ("keyboard", self.p_keyboard), ("wifi", self.p_wifi),
+                            ("disk", self.p_disk), ("mode", self.p_mode),
+                            ("part", self.p_part), ("account", self.p_account),
+                            ("encrypt", self.p_encrypt),
+                            ("secureboot", self.p_secureboot),
+                            ("confirm", self.p_confirm), ("run", self.p_run),
+                            ("done", self.p_done)):
+            self.stack.add_named(Gtk.Box(), name)
+        self.builders = {"welcome": self.p_welcome,
+                         "keyboard": self.p_keyboard, "wifi": self.p_wifi,
+                         "disk": self.p_disk, "mode": self.p_mode,
+                         "part": self.p_part, "account": self.p_account,
+                         "encrypt": self.p_encrypt,
+                         "secureboot": self.p_secureboot,
+                         "confirm": self.p_confirm, "run": self.p_run,
+                         "done": self.p_done}
+        # Test affordance: jump straight to a page for screenshotting. Only
+        # reachable by setting the env var explicitly; harmless in production.
+        # A resumed session is one rime-installer-session restarted to apply a
+        # keyboard layout. It comes back to the keyboard page rather than the
+        # welcome page: the user's last action was choosing a layout, and the
+        # page they land on is the one with the field to test it in.
+        default_page = ("keyboard"
+                        if os.environ.get("RIME_INSTALLER_RESUMED") == "1"
+                        else "welcome")
+        start = os.environ.get("RIME_GUI_PAGE", default_page)
+        self.attach = False
+        self.take_handoff()
+        if "RIME_GUI_PAGE" in os.environ:
+            # Test affordance: the suites render a page directly and supply
+            # the state an earlier page would have chosen.
+            if start not in ("welcome", "keyboard"):
+                self.disk = os.environ.get("RIME_GUI_DISK", "")
+                self.target = os.environ.get("RIME_GUI_TARGET", "") or None
+                self.esp = os.environ.get("RIME_GUI_ESP", "")
+                self.answers.setdefault("username", "andre")
+                self.answers.setdefault("hostname", "rime")
+                self.answers["mode"] = os.environ.get("RIME_GUI_MODE", "disk")
+                self.ok = os.environ.get("RIME_GUI_OK", "") == "1"
+        elif os.environ.get("RIME_INSTALLER_RESUMED") == "1":
+            # A keyboard-layout restart is deliberate and happens before any
+            # install: never reattach or replay an old result from here.
+            pass
+        elif engine_running():
+            # Came back after the last front end died, with the install still
+            # running: follow it rather than offer a second one.
+            self.attach = True
+            start = "run"
+        else:
+            # ...or it finished while nobody was watching. Show its result —
+            # the recovery key lives on that page and nowhere else here.
+            r = read_result()
+            if r is not None:
+                self.load_result(r)
+                start = "done"
+        if start != "done":
+            self.check_copy()
+        self.go(start)
+        self.win.present()
+
+    def take_handoff(self):
+        """The disk, the mode and the partitions, when they were chosen in Windows."""
+        self.staged, self.staged_error = read_handoff()
+        if self.staged:
+            self.disk = self.staged["disk"]
+            self.target = self.staged["target"]
+            self.esp = self.staged["esp"]
+            self.answers["mode"] = "partition"
+
+    def check_copy(self, again=False):
+        """An offline install the Windows app staged reads Rime OS from the end of the partition it erases. The engine
+        tries that copy now, while the pages before the confirmation are filled in: whole, and closed and opened again
+        as the install will. The confirm page does not let anyone confirm before it is through.
+        A window that opens beside a running install leaves the copy to it. After a failure ("Try again") a lock that is
+        still held belongs to what a killed engine left running: the engine's check waits for that, and so does the
+        confirm page."""
+        if not (self.staged and self.staged["copy"]):
+            return
+        self.copy_waits = engine_running()
+        if self.copy_waits and not again:
+            return
+        self.copy_error = None    # None: still being read; "": good; else what is wrong with it
+
+        def worker():
+            rc, out = run([ENGINE, "--check-copy", self.staged["target"]], timeout=1800)
+            why = re.search(r"RIME-INSTALL-FAILED: (.*)", out)
+            error = ("" if rc == 0 and "RIME-COPY-OK" in out else
+                     why.group(1) if why else "This installer's own copy of Rime OS could not be checked.")
+
+            def done():
+                self.copy_error = error
+                if self.copy_changed:
+                    self.copy_changed()
+                return False
+            GLib.idle_add(done)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def go(self, name):
+        """Rebuild on entry — every page reflects state chosen on earlier pages."""
+        # On an install the Windows app staged, the disk, the mode and the
+        # partition were chosen in Windows, and a different choice here could
+        # only point at partitions the app did not prepare. The pages are
+        # skipped; the confirm page still shows the whole disk.
+        if self.staged and name in ("disk", "mode", "part"):
+            name = "account"
+        page = self.builders[name]()
+        old = self.stack.get_child_by_name(name)
+        if old:
+            self.stack.remove(old)
+        self.stack.add_named(page, name)
+        self.stack.set_visible_child_name(name)
+
+    def is_compact(self):
+        """True on a panel too short for the full vertical rhythm.
+
+        Asked per page rather than once at startup: probing the monitor list in
+        `activate` returned nothing under a headless compositor, so a
+        startup-time flag silently stayed False and the tightening never
+        happened. By the time a page is built the window is mapped and
+        fullscreened, so its own allocated height is the reliable number, with
+        the monitor geometry only as a fallback for the very first page.
+        """
+        try:
+            h = self.win.get_height()
+            if h > 0:
+                return h < 700
+        except Exception:
+            pass
+        try:
+            mons = Gdk.Display.get_default().get_monitors()
+            hs = [mons.get_item(i).get_geometry().height
+                  for i in range(mons.get_n_items())]
+            if hs:
+                return min(hs) < 700
+        except Exception:
+            pass
+        return False
+
+    def scrolled(self, body):
+        """Wrap a page body so it can never push the action row off-screen.
+
+        The action row is the only way forward, so a page that overflows the
+        panel is a stranded user — and there is no text installer to escape to
+        any more. Pages with a list already bring their own scroller; this is
+        for the FORM pages, whose fixed content is tall enough to overflow a
+        1024x600 netbook or an 800x600 firmware fallback mode. Measured: the
+        account page lands around 700px and the Secure Boot page (three
+        paragraphs, two entries, a three-button row) was trimmed to fit exactly
+        720px, so both clip below that.
+
+        Do not wrap a body that already contains a ScrolledWindow — a scroller
+        inside a scroller gets unbounded natural height and the inner list
+        grows forever instead of scrolling.
+        """
+        sc = Gtk.ScrolledWindow(vexpand=True)
+        sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sc.set_propagate_natural_height(True)
+        sc.set_child(body)
+        return sc
+
+    def frame(self, step, title, subtitle, body, actions):
+        """Every page: step marker, title, subtitle, body, action row.
+        Consistent structure is what makes an installer feel trustworthy."""
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        outer.add_css_class("rime-bg")
+        clamp = Adw.Clamp(maximum_size=780, tightening_threshold=680)
+        # Vertical chrome is the first thing to give on a short panel: the
+        # generous top margin is presentation, the action row is function.
+        _tight = self.is_compact()
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
+                      spacing=SP * (2 if _tight else 4))
+        col.set_margin_top(SP * (4 if _tight else 14))
+        col.set_margin_bottom(SP * (3 if _tight else 8))
+        col.set_margin_start(SP * 6); col.set_margin_end(SP * 6)
+        col.set_valign(Gtk.Align.FILL)
+
+        col.append(lbl(f"Rime OS   ·   {step}", "rime-step"))
+        col.append(lbl(title, "rime-title"))
+        if subtitle:
+            col.append(lbl(subtitle, "rime-sub"))
+
+        body.set_vexpand(True)
+        body.set_margin_top(SP * (1 if _tight else 3))
+        col.append(body)
+
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=SP * 3)
+        row.set_margin_top(SP * 4)
+        row.set_halign(Gtk.Align.FILL)
+        for w, end in actions:
+            if end:
+                w.set_hexpand(False)
+                spacer = Gtk.Box(hexpand=True)
+                if not any(getattr(c, "_spacer", False) for c in row):
+                    spacer._spacer = True
+                    row.append(spacer)
+            row.append(w)
+        col.append(row)
+        clamp.set_child(col)
+        outer.append(clamp)
+        return outer
+
+    def btn(self, label, css, cb, enabled=True):
+        b = Gtk.Button(label=label)
+        b.add_css_class(css)
+        b.connect("clicked", cb)
+        b.set_sensitive(enabled)
+        return b
+
+    def choices(self, rows, chosen):
+        """A list to choose one disk or partition from: rows are (content,
+        name, refusal). Nothing is chosen when it appears, and moving through
+        it with Tab or the arrow keys does not choose. (A Gtk.ListBox selects
+        the row that is given the focus, also when a page opens, and grouped
+        radio buttons select on an arrow key; so the rows are kept to one
+        choice here.) A row with a refusal can be reached, so that its reason
+        is read out, and not chosen. chosen(index) is called on a choice."""
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        box.add_css_class("rime-card")
+        box.add_css_class("rime-choices")
+        box.set_valign(Gtk.Align.START)
+        usable = []
+
+        def toggled(w, i):
+            if not w.get_active():
+                if not any(o.get_active() for o in usable):
+                    w.set_active(True)  # pressed again: it stays the choice
+                return
+            for other in usable:
+                if other is not w:
+                    other.set_active(False)
+            chosen(i)
+
+        for i, (content, name, refusal) in enumerate(rows):
+            b = Gtk.CheckButton(accessible_role=Gtk.AccessibleRole.RADIO)
+            b.add_css_class("rime-choice")
+            content.set_hexpand(True)
+            content.set_margin_start(SP * 3)
+            b.set_child(content)
+            if refusal:
+                b.set_sensitive(False)
+                b.update_state([Gtk.AccessibleState.HIDDEN], [True])
+                b.set_hexpand(True)
+                row = RefusedRow(focusable=True, accessible_role=Gtk.AccessibleRole.RADIO)
+                row.add_css_class("rime-refused")
+                a11y(row, f"{name}, cannot be used: {refusal}")
+                row.update_state([Gtk.AccessibleState.DISABLED], [True])
+                row.append(b)
+                box.append(row)
+            else:
+                a11y(b, name)
+                usable.append(b)
+                b.connect("toggled", toggled, i)
+                box.append(b)
+        sc = Gtk.ScrolledWindow(vexpand=True)
+        sc.set_focusable(False)
+        sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sc.set_child(box)
+        return sc
+
+    # ── 1. welcome ───────────────────────────────────────────────────────────
+    def p_welcome(self):
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP * 3)
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP * 2)
+        card.add_css_class("rime-card")
+        card.set_margin_top(SP * 2)
+        for w in (SP * 5, SP * 5):
+            pass
+        card.set_margin_start(0); card.set_margin_end(0)
+        inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP * 3)
+        inner.set_margin_top(SP * 5); inner.set_margin_bottom(SP * 5)
+        inner.set_margin_start(SP * 5); inner.set_margin_end(SP * 5)
+        where = ("The space was chosen in Windows; nothing else on the disk changes."
+                 if self.staged else
+                 "Choose a disk, or a single partition to install alongside another OS.")
+        for line in (
+            "Choose your keyboard, so the password you set is the one you typed.",
+            ("Everything needed is already here: no internet connection is used. "
+             "Wi-Fi is optional, to have it ready on first boot."
+             if offline_iso() else
+             "Connect to Wi-Fi so the installed system has network on first boot."),
+            where,
+            "Create your account — no locked-out first boot.",
+            "Review exactly what will be erased, then confirm.",
+        ):
+            r = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=SP * 3)
+            r.append(lbl("—", "rime-accent rime-mono", wrap=False))
+            r.append(lbl(line, "rime-dim"))
+            inner.append(r)
+        card.append(inner)
+        if self.staged:
+            body.append(lbl("Prepared in Windows: Rime OS goes into the space you chose "
+                            f"there ({self.staged['target']}). Windows is not touched.",
+                            "rime-accent"))
+        elif self.staged_error:
+            body.append(lbl("This installer was started from Windows, but the space "
+                            f"prepared there cannot be used: {self.staged_error}. "
+                            "Restart into Windows and run the Rime installer again.",
+                            "rime-danger"))
+        body.append(card)
+        body.append(lbl("Nothing on any disk is touched until the confirmation step.",
+                        "rime-dim"))
+        if needs_uefi():
+            w = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            w.add_css_class("rime-warn")
+            i = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP * 2)
+            i.set_margin_top(SP * 5); i.set_margin_bottom(SP * 5)
+            i.set_margin_start(SP * 5); i.set_margin_end(SP * 5)
+            i.append(lbl("This computer started in legacy BIOS mode. Rime OS needs "
+                         "UEFI mode.", "rime-danger"))
+            i.append(lbl("Restart and open the firmware setup (often F2, F10 or Del). "
+                         "Set the boot mode to UEFI, turn off CSM or Legacy boot, and "
+                         "start the USB stick again. If the boot menu lists the stick "
+                         "twice, choose the one that starts with \"UEFI\".", "rime-dim"))
+            i.append(lbl("A computer without UEFI cannot run Rime OS. Nothing on any "
+                         "disk has been changed.", "rime-dim"))
+            w.append(i)
+            body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP * 3)
+            body.append(w)
+            return self.frame("CANNOT INSTALL YET", "Install Rime OS", None, body,
+                              [(self.btn("Quit", "rime-ghost", lambda *_: self.quit()), True)])
+        return self.frame("STEP 1 OF 7", "Install Rime OS",
+                          "A guided install. You can go back at any point before confirming.",
+                          body,
+                          [(self.btn("Quit", "rime-ghost", lambda *_: self.quit()), False),
+                           (self.btn("Begin", "rime-go", lambda *_: self.go("keyboard")), True)])
+
+    # ── 2. keyboard ──────────────────────────────────────────────────────────
+    # Placed here, second, for a reason that is not cosmetic: the criterion is
+    # "keyboard layout before password creation", and the account page is where
+    # the password is created. Putting the choice first also means the only
+    # state that has to survive the compositor restart is the layout itself —
+    # no Wi-Fi credentials, no disk selection, nothing to serialise.
+    def p_keyboard(self):
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP * 3)
+        cur_l, cur_v = active_layout()
+
+        layouts = xkb_layouts()
+        codes = [c for c, _ in layouts]
+        names = [f"{d}  ({c})" for c, d in layouts]
+
+        model = Gtk.StringList.new(names)
+        self.kb_drop = Gtk.DropDown(model=model)
+        a11y(self.kb_drop, "Keyboard layout")
+        self.kb_drop.set_enable_search(True)
+        self.kb_drop.set_expression(Gtk.PropertyExpression.new(Gtk.StringObject, None, "string"))
+        want = self.answers.get("keymap") or cur_l
+        if want in codes:
+            self.kb_drop.set_selected(codes.index(want))
+
+        self.kb_var_drop = Gtk.DropDown(model=Gtk.StringList.new(["Default"]))
+        a11y(self.kb_var_drop, "Keyboard variant")
+
+        def refill_variants(*_a):
+            sel = self.kb_drop.get_selected()
+            code = codes[sel] if 0 <= sel < len(codes) else "us"
+            vs = xkb_variants(code)
+            self._kb_variants = [""] + [v for v, _ in vs]
+            self.kb_var_drop.set_model(
+                Gtk.StringList.new(["Default"] + [d for _, d in vs]))
+            pick = self.answers.get("keyvariant") or (cur_v if code == cur_l else "")
+            if pick in self._kb_variants:
+                self.kb_var_drop.set_selected(self._kb_variants.index(pick))
+            else:
+                self.kb_var_drop.set_selected(0)
+
+        self._kb_variants = [""]
+        refill_variants()
+        self.kb_drop.connect("notify::selected", refill_variants)
+
+        # Time zone. On this page rather than a page of its own because it is
+        # the other thing the live ISO hardcodes (bib-config.toml pins
+        # Australia/Perth), it needs no restart to take effect on the installed
+        # system, and a second near-empty step is a worse installer than one
+        # honest one.
+        tzs = timezones()
+        tz_names = [z for z, _ in tzs]
+        self._tz_names = tz_names
+        self.tz_drop = Gtk.DropDown(model=Gtk.StringList.new(
+            [f"{z}{('  — ' + h) if h else ''}" for z, h in tzs]))
+        a11y(self.tz_drop, "Time zone")
+        self.tz_drop.set_enable_search(True)
+        self.tz_drop.set_expression(
+            Gtk.PropertyExpression.new(Gtk.StringObject, None, "string"))
+        # On a resume the answers dict is empty, so the choice has to come back
+        # from the state file the pre-restart process wrote. Falling straight
+        # through to active_timezone() here would silently reset the user's pick
+        # to whatever the live ISO resolved.
+        resumed = os.environ.get("RIME_INSTALLER_RESUMED") == "1"
+        want_tz = (self.answers.get("timezone")
+                   or (session_state().get("timezone") if resumed else "")
+                   or active_timezone())
+        if want_tz in tz_names:
+            self.tz_drop.set_selected(tz_names.index(want_tz))
+
+        grid = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP * 3)
+        grid.append(lbl("Keyboard layout", "rime-dim"))
+        grid.append(self.kb_drop)
+        grid.append(lbl("Variant", "rime-dim"))
+        grid.append(self.kb_var_drop)
+        grid.append(lbl("Time zone", "rime-dim"))
+        grid.append(self.tz_drop)
+        body.append(grid)
+
+        # The try-it field. This is the whole feature made visible: a layout that is
+        # merely recorded changes nothing you can feel, and a user who cannot
+        # verify the keyboard before typing a password into it is being asked to
+        # trust a dropdown. After the restart, the keys under their hands really
+        # are the ones they picked, and this is where they find that out.
+        body.append(lbl("Test it here — type the characters you expect, "
+                        "especially any in your password:", "rime-dim"))
+        self.kb_test = Gtk.Entry()
+        self.kb_test.set_property("placeholder-text",
+                                  "Type here to check your keyboard")
+        a11y(self.kb_test, "Keyboard test",
+             "Type here to check the layout before you set a password.")
+        body.append(self.kb_test)
+
+        self.kb_note = lbl("", "rime-dim")
+        body.append(self.kb_note)
+        if resumed:
+            self.kb_note.set_text(
+                f"The keyboard is now {cur_l}{('-' + cur_v) if cur_v else ''}. "
+                "Check it in the box above, then continue.")
+        else:
+            self.kb_note.set_text(
+                f"The keyboard is currently {cur_l}"
+                f"{('-' + cur_v) if cur_v else ''}. Choosing a different one "
+                "restarts the installer's display so the new keys take effect "
+                "straight away — nothing you have entered is lost, because "
+                "nothing has been entered yet.")
+
+        self.kb_err = lbl("", "rime-danger")
+        body.append(self.kb_err)
+        body.append(lbl("This layout is also written into the installed system, "
+                        "so the login screen and desktop come up on it too.",
+                        "rime-dim"))
+
+        def nxt(_b):
+            sel = self.kb_drop.get_selected()
+            if not 0 <= sel < len(codes):
+                self.kb_err.set_text("Pick a keyboard layout.")
+                return
+            code = codes[sel]
+            vsel = self.kb_var_drop.get_selected()
+            variant = (self._kb_variants[vsel]
+                       if 0 <= vsel < len(self._kb_variants) else "")
+            self.answers["keymap"] = code
+            self.answers["keyvariant"] = variant
+            tsel = self.tz_drop.get_selected()
+            if 0 <= tsel < len(self._tz_names):
+                self.answers["timezone"] = self._tz_names[tsel]
+
+            # Already on it: nothing to restart for. This is also what makes the
+            # restart terminate — after the relaunch the environment matches the
+            # choice, so the second pass through this branch simply continues.
+            if (code, variant) == (cur_l, cur_v):
+                self.go("wifi")
+                return
+
+            try:
+                os.makedirs(os.path.dirname(SESSION_STATE), exist_ok=True)
+                with open(SESSION_STATE, "w") as f:
+                    # The time zone rides along. The session script's parser
+                    # ignores keys it does not know, so this costs it nothing,
+                    # and it is the only way the choice survives the restart.
+                    f.write(f"layout={code}\nvariant={variant}\n"
+                            f"timezone={self.answers.get('timezone', '')}\n")
+                os.chmod(SESSION_STATE, 0o600)
+            except OSError as e:
+                # Not fatal to the install. The layout still reaches the
+                # INSTALLED system through the answers file; what is lost is
+                # only the live session's keyboard, so say exactly that rather
+                # than refusing to go on.
+                self.kb_err.set_text(
+                    f"Could not apply the layout to this session ({e}). "
+                    f"{code} will still be set on the installed system — but "
+                    "type carefully until then.")
+                self.go("wifi")
+                return
+
+            self.exit_code = RESTART_RC
+            self.quit()
+
+        return self.frame("STEP 2 OF 7", "Keyboard and time zone",
+                          "The password you create in a moment is typed on this "
+                          "layout, so set it now.",
+                          self.scrolled(body),
+                          [(self.btn("Back", "rime-ghost", lambda *_: self.go("welcome")), False),
+                           (self.btn("Continue", "rime-go", nxt), True)])
+
+    # ── 3. wifi (skippable) ──────────────────────────────────────────────────
+    def p_wifi(self):
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP * 3)
+        self.wifi_status = lbl("", "rime-dim")
+
+        if not wifi_available():
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP * 2)
+            box.add_css_class("rime-card")
+            i = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP * 2)
+            i.set_margin_top(SP * 5); i.set_margin_bottom(SP * 5)
+            i.set_margin_start(SP * 5); i.set_margin_end(SP * 5)
+            if wifi_blocked():
+                i.append(lbl("Wi-Fi is switched off by a hardware switch.", "rime-mono"))
+                i.append(lbl("Software cannot turn this back on. Look for a physical "
+                             "Wi-Fi switch on the side of the laptop, an Fn key with a "
+                             "radio symbol, or a Wireless setting in firmware setup.",
+                             "rime-dim"))
+            else:
+                i.append(lbl("No Wi-Fi adapter detected.", "rime-mono"))
+            # Do not just assume Ethernet is fine — say what it is doing. A cable
+            # in a port with no DHCP server looks identical to a working
+            # connection from here, and the netinstall download will fail later
+            # for a reason the user was never given a chance to see.
+            est, edev = eth_status()
+            if est == "connected":
+                i.append(lbl(f"Wired network is connected on {edev} — you already "
+                             "have network and can continue.", "rime-dim"))
+            elif est == "disconnected":
+                i.append(lbl(f"A wired adapter ({edev}) is present but has no "
+                             "connection. Plug in a cable, or check the other end — "
+                             "if the network has no DHCP server this will not come up "
+                             "on its own.", "rime-dim"))
+            else:
+                i.append(lbl("No wired adapter either. The system will come up "
+                             "offline and you can connect after first boot.",
+                             "rime-dim"))
+            box.append(i)
+            body.append(box)
+            return self.frame("STEP 3 OF 7", "Network", None, body,
+                              [(self.btn("Back", "rime-ghost", lambda *_: self.go("keyboard")), False),
+                               (self.btn("Continue", "rime-go", lambda *_: self.go("disk")), True)])
+
+        self.net_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
+        self.net_list.add_css_class("rime-card")
+        a11y(self.net_list, "Available Wi-Fi networks",
+             "Pick one, then type its password below.")
+        sc = Gtk.ScrolledWindow(vexpand=True)
+        sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sc.set_child(self.net_list)
+        # GTK makes a ScrolledWindow focusable so it can be scrolled from the
+        # keyboard, and it is the first focusable widget on this page -- so the
+        # page opened with the focus on a nameless scroll container, and a
+        # screen reader user was told nothing at all about where they were.
+        # Measured: `role=generic | name= | states=focusable,focused`. The list
+        # inside it takes Up/Down and scrolls itself, so nothing is lost by
+        # letting the focus start on the named list instead.
+        sc.set_focusable(False)
+        # …and with the scroll container out of the way nothing at all had the
+        # focus, which is worse: a keyboard user starts nowhere. So the page
+        # says where the keyboard is, rather than leaving it to the toolkit.
+        # idle_add because the widget is not realised while the page is being
+        # built and grab_focus on an unrealised widget does nothing.
+        GLib.idle_add(lambda: (self.net_list.grab_focus(), False)[1])
+        body.append(sc)
+
+        # Username, shown only for WPA-Enterprise. School, university and
+        # workplace networks (eduroam and friends) authenticate with an identity
+        # AND a password; a lone password field cannot express that, so before
+        # this anyone on a managed network simply could not get online.
+        self.wifi_user = Gtk.Entry()
+        self.wifi_user.set_property("placeholder-text", "Username (enterprise networks)")
+        a11y(self.wifi_user, "Network username",
+             "Only needed on WPA-Enterprise networks such as eduroam.")
+        self.wifi_user.set_visible(False)
+        body.append(self.wifi_user)
+
+        self.wifi_pw = Gtk.PasswordEntry(show_peek_icon=True)
+        self.wifi_pw.set_property("placeholder-text", "Network password")
+        a11y(self.wifi_pw, "Network password")
+        body.append(self.wifi_pw)
+
+        # A hidden network never appears in a scan, so without this there is no
+        # way to type its name and the user is simply stuck.
+        self.wifi_hidden = Gtk.Entry()
+        self.wifi_hidden.set_property("placeholder-text",
+                                      "Hidden network name (leave blank if it is in the list)")
+        a11y(self.wifi_hidden, "Hidden network name",
+             "Leave blank if the network is already in the list above.")
+        body.append(self.wifi_hidden)
+        body.append(self.wifi_status)
+
+        self._wifi_nets = []
+        # Scans and connects run on worker threads: nmcli can take 20–60s and
+        # blocking the main loop that long looks like a dead installer. Skip
+        # and Back stay live the whole time. Results come back via idle_add;
+        # a captured-widget check discards them if the page was rebuilt.
+        self._wifi_busy = False
+
+        def refresh(*_):
+            if self._wifi_busy:
+                self.wifi_status.set_text("Wait for the current scan or "
+                                          "connection to finish.")
+                return
+            self._wifi_busy = True
+            self.wifi_status.set_text("Scanning…")
+            netlist, status = self.net_list, self.wifi_status
+
+            def worker():
+                nets = wifi_scan()
+
+                def apply():
+                    if self.net_list is not netlist:
+                        return False  # page rebuilt while scanning — stale
+                    self._wifi_busy = False
+                    child = netlist.get_first_child()
+                    while child:
+                        netlist.remove(child)
+                        child = netlist.get_first_child()
+                    self._wifi_nets = nets
+                    for n in nets:
+                        r = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=SP * 3)
+                        r.set_margin_top(SP * 2); r.set_margin_bottom(SP * 2)
+                        r.set_margin_start(SP * 4); r.set_margin_end(SP * 4)
+                        bars = "▁▃▅▇"[:max(1, min(4, n["signal"] // 25 + 1))]
+                        # The signal bars are a picture drawn out of block
+                        # characters. A reader announces them one glyph at a time
+                        # -- "lower one eighth block, lower three eighths
+                        # block" -- in front of the network's name, so they are
+                        # marked presentational and the strength is said in words
+                        # in the row's description instead.
+                        r.append(lbl(bars, "rime-accent rime-mono", wrap=False,
+                                     pres=True))
+                        r.append(lbl(n["ssid"], "rime-mono"))
+                        lock = lbl("locked" if n["secure"] else "open", "rime-dim", wrap=False)
+                        lock.set_hexpand(True); lock.set_xalign(1.0)
+                        r.append(lock)
+                        # An explicit row, because the accessible name has to go
+                        # on the thing that takes the focus. A Gtk.Box handed
+                        # straight to ListBox.append is wrapped in a
+                        # GtkListBoxRow that GTK creates and this file never
+                        # sees -- and THAT is the node the Tab ring lands on.
+                        # Measured before this existed: seven `list item` nodes
+                        # on the bus, every one of them focusable with an empty
+                        # name and an empty description. A blind user tabbing
+                        # through this page was told "list item" seven times and
+                        # never heard a single network's name.
+                        row = Gtk.ListBoxRow()
+                        row.set_child(r)
+                        a11y(row, n["ssid"],
+                             "%s network, signal %d percent."
+                             % ("Secured" if n["secure"] else "Open",
+                                max(0, min(100, n["signal"]))))
+                        netlist.append(row)
+                    status.set_text(
+                        f"{len(nets)} network(s) found."
+                        if nets else "No networks found. Try scanning again, or "
+                                     "Skip — Wi-Fi can be set up after first boot.")
+                    return False
+                GLib.idle_add(apply)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def on_pick(_lb, _row):
+            # Reveal the username field only when it is needed. Showing it
+            # always would invite people to fill it in on a home network, where
+            # supplying an identity switches nmcli to an 802.1X profile that
+            # cannot possibly associate.
+            try:
+                r = self.net_list.get_selected_row()
+                ent = (r is not None and 0 <= r.get_index() < len(self._wifi_nets)
+                       and self._wifi_nets[r.get_index()].get("enterprise"))
+                self.wifi_user.set_visible(bool(ent))
+            except Exception:
+                pass
+        self.net_list.connect("row-selected", on_pick)
+
+        def connect(_b):
+            if self._wifi_busy:
+                self.wifi_status.set_text("Wait for the current scan or "
+                                          "connection to finish.")
+                return
+            # A typed hidden name wins over the list: if someone filled that in,
+            # the network they want is by definition not in the list.
+            hidden_name = self.wifi_hidden.get_text().strip()
+            if hidden_name:
+                n = {"ssid": hidden_name, "enterprise": bool(self.wifi_user.get_text().strip())}
+                is_hidden = True
+            else:
+                row = self.net_list.get_selected_row()
+                if row is None or not 0 <= row.get_index() < len(self._wifi_nets):
+                    self.wifi_status.set_text(
+                        "Pick a network first, or type a hidden network name.")
+                    return
+                n = self._wifi_nets[row.get_index()]
+                is_hidden = False
+
+            ident = self.wifi_user.get_text().strip()
+            if n.get("enterprise") and not ident:
+                self.wifi_status.set_text(
+                    f"{n['ssid']} is an enterprise network — enter your username as "
+                    "well as your password.")
+                return
+
+            self._wifi_busy = True
+            self.wifi_status.set_text(f"Connecting to {n['ssid']}…")
+            status, pw = self.wifi_status, self.wifi_pw.get_text()
+
+            def worker():
+                ok, err = wifi_connect(n["ssid"], pw, identity=ident, hidden=is_hidden)
+
+                def apply():
+                    if self.wifi_status is not status:
+                        return False  # page rebuilt while connecting — stale
+                    self._wifi_busy = False
+                    if ok:
+                        status.set_text(
+                            f"Connected to {n['ssid']}. This will be copied to "
+                            f"the installed system.")
+                    else:
+                        status.set_text(f"Could not connect: {err[:120]}")
+                    return False
+                GLib.idle_add(apply)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        refresh()
+        acts = [(self.btn("Back", "rime-ghost", lambda *_: self.go("keyboard")), False),
+                (self.btn("Rescan", "rime-ghost", refresh), False),
+                (self.btn("Connect", "rime-ghost", connect), False),
+                (self.btn("Skip", "rime-ghost", lambda *_: self.go("disk")), True),
+                (self.btn("Continue", "rime-go", lambda *_: self.go("disk")), False)]
+        return self.frame("STEP 3 OF 7", "Connect to Wi-Fi",
+                          "Optional. If you connect, the network is carried into the "
+                          "installed system so it has Wi-Fi on first boot.",
+                          body, acts)
+
+    # ── 3. disk ──────────────────────────────────────────────────────────────
+    def p_disk(self):
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP * 3)
+        # Set by begin() when a device changed under the confirm page; shown
+        # once, here, where the user can do something about it.
+        if getattr(self, "_disk_error", ""):
+            body.append(lbl(self._disk_error, "rime-danger"))
+            self._disk_error = ""
+        disks = list_disks()
+        self._disks = disks
+
+        if not disks:
+            w = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            w.add_css_class("rime-warn")
+            i = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP * 2)
+            i.set_margin_top(SP * 5); i.set_margin_bottom(SP * 5)
+            i.set_margin_start(SP * 5); i.set_margin_end(SP * 5)
+            i.append(lbl("No eligible disks found.", "rime-danger"))
+            i.append(lbl("The disk you booted from is excluded on purpose. If this "
+                         "machine has an internal drive and it is not listed, it may "
+                         "be in RAID/RST mode in firmware — switch it to AHCI and "
+                         "try again.", "rime-dim"))
+            w.append(i)
+            body.append(w)
+            return self.frame("STEP 4 OF 7", "Select a disk", None, body,
+                              [(self.btn("Back", "rime-ghost", lambda *_: self.go("wifi")), False),
+                               (self.btn("Rescan", "rime-ghost", lambda *_: self.go("disk")), True)])
+
+        rows, picked = [], []
+        go = self.btn("Continue", "rime-go", lambda *_: nxt(), False)
+        for d in disks:
+            refusal = disk_refusal(d["dev"])
+            r = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP)
+            top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=SP * 3)
+            top.append(lbl(d["dev"], "rime-mono rime-accent", wrap=False))
+            top.append(lbl(d["size"], "rime-mono", wrap=False))
+            m = lbl(d["model"], "rime-dim", wrap=False)
+            m.set_hexpand(True); m.set_xalign(1.0)
+            top.append(m)
+            r.append(top)
+            bits = []
+            if d["tran"]:
+                bits.append(d["tran"])
+            if d["removable"]:
+                bits.append("removable")
+            if d["serial"]:
+                bits.append(f"sn {d['serial']}")
+            bits.append(f"{d['nparts']} partition(s)" if d["nparts"] else "empty")
+            if d["labels"]:
+                bits.append(", ".join(d["labels"]))
+            r.append(lbl("   ".join(bits), "rime-dim rime-mono", wrap=False))
+            if refusal:
+                r.append(lbl(f"Cannot be used: {refusal}", "rime-danger"))
+            rows.append((r, f"{d['dev']}, {d['size']}, {d['model']}", refusal))
+
+        def chosen(i):
+            picked[:] = [disks[i]["dev"]]
+            go.set_sensitive(True)
+        body.append(self.choices(rows, chosen))
+        body.append(lbl("The disk you booted from is not listed.", "rime-dim"))
+
+        # NixOS ISOs only: install the gaming system (Steam, Gaming Mode) from
+        # the start. Its disk floor is higher, so the choice sits beside the
+        # disk it has to fit on. The engine refuses a disk below the floor.
+        offer = gaming_offer()
+        self.cb_gaming = None
+        if offer:
+            self.cb_gaming = Gtk.CheckButton(label="Include gaming (Steam)")
+            self.cb_gaming.set_active(self.answers.get("gaming") == "yes")
+            a11y(self.cb_gaming, "Include gaming (Steam)", offer["summary"])
+            body.append(self.cb_gaming)
+            body.append(lbl(f"{offer['summary']}. Needs a disk of at least "
+                            f"{offer['gaming'][0]} GB ({offer['plain'][0]} GB without "
+                            "gaming). You can add it later with rime install steam.",
+                            "rime-dim"))
+
+        self.disk_err = lbl("", "rime-danger")
+        body.append(self.disk_err)
+
+        def nxt():
+            if not picked:
+                return
+            gaming = self.cb_gaming is not None and self.cb_gaming.get_active()
+            small = too_small(picked[0], floor_gb(gaming, False))
+            if small:
+                self.disk_err.set_text(f"{picked[0]} is {small}{' with gaming' if gaming else ''}.")
+                return
+            self.disk = picked[0]
+            if self.cb_gaming is not None:
+                self.answers["gaming"] = "yes" if self.cb_gaming.get_active() else "no"
+            self.go("mode")
+
+        return self.frame("STEP 4 OF 7", "Select a disk",
+                          "Where should Rime OS go?", body,
+                          [(self.btn("Back", "rime-ghost", lambda *_: self.go("wifi")), False),
+                           (go, True)])
+
+    # ── 4. whole disk or one partition ───────────────────────────────────────
+    def p_mode(self):
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP * 3)
+        parts = list_partitions(self.disk)
+
+        def choose(mode):
+            def _cb(_b):
+                self.answers["mode"] = mode
+                self.go("part" if mode == "partition" else "account")
+            return _cb
+
+        for mode, title, desc, danger in (
+            ("disk", "Use the entire disk",
+             f"Erases every partition on {self.disk}. Simplest option on a machine "
+             f"you are dedicating to Rime OS.", True),
+            ("partition", "Install into one partition",
+             "Keeps the other partitions and installs alongside your existing OS "
+             "(dual-boot). You choose which partition on the next screen."
+             + (" Rime OS also needs an EFI partition of its own, not Windows' one."
+                if nixos_iso() else ""), False),
+        ):
+            b = Gtk.Button()
+            b.add_css_class("rime-row")
+            inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP)
+            t = lbl(title, "rime-danger" if danger else "rime-accent")
+            inner.append(t)
+            inner.append(lbl(desc, "rime-dim"))
+            b.set_child(inner)
+            b.connect("clicked", choose(mode))
+            body.append(b)
+
+        if parts:
+            body.append(lbl(f"{self.disk} currently holds {len(parts)} partition(s).",
+                            "rime-dim rime-mono"))
+        else:
+            body.append(lbl(f"{self.disk} has no partitions — it looks empty.",
+                            "rime-dim rime-mono"))
+
+        return self.frame("STEP 5 OF 7", "How should this disk be used?",
+                          self.disk, body,
+                          [(self.btn("Back", "rime-ghost", lambda *_: self.go("disk")), False)])
+
+    # ── 4b. pick the partition ───────────────────────────────────────────────
+    def p_part(self):
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP * 3)
+        parts = list_partitions(self.disk)
+        self.esp, esp_why = rime_esp(self.disk)
+        self._parts = [p for p in parts if p["dev"] != self.esp]
+
+        if not self.esp and nixos_iso():
+            w = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            w.add_css_class("rime-warn")
+            i = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP * 2)
+            i.set_margin_top(SP * 5); i.set_margin_bottom(SP * 5)
+            i.set_margin_start(SP * 5); i.set_margin_end(SP * 5)
+            i.append(lbl("Rime OS needs an EFI partition of its own here.", "rime-danger"))
+            i.append(lbl(esp_why, "rime-dim"))
+            i.append(lbl("Make two partitions in free space and come back: an EFI System "
+                         "Partition of at least 1 GB, formatted as FAT32, and one for "
+                         "Rime OS. Beside Windows, make them in Windows; the steps are at "
+                         "rimeos.com/install.", "rime-dim"))
+            i.append(lbl("To use the whole disk instead, go back; that erases everything "
+                         "on it.", "rime-dim"))
+            w.append(i)
+            body.append(w)
+            return self.frame("STEP 5 OF 7", "Choose a partition", self.disk, body,
+                              [(self.btn("Back", "rime-ghost", lambda *_: self.go("mode")), True)])
+
+        if not self.esp:
+            w = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            w.add_css_class("rime-warn")
+            i = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP * 2)
+            i.set_margin_top(SP * 5); i.set_margin_bottom(SP * 5)
+            i.set_margin_start(SP * 5); i.set_margin_end(SP * 5)
+            i.append(lbl("No EFI System Partition found on this disk.", "rime-danger"))
+            i.append(lbl("Dual-boot needs an existing ESP to add a boot entry to. "
+                         "Use the whole disk instead, or create an ESP first.",
+                         "rime-dim"))
+            w.append(i)
+            body.append(w)
+            return self.frame("STEP 5 OF 7", "Choose a partition", self.disk, body,
+                              [(self.btn("Back", "rime-ghost", lambda *_: self.go("mode")), False)])
+
+        if not self._parts:
+            w = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            w.add_css_class("rime-warn")
+            i = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP * 2)
+            i.set_margin_top(SP * 5); i.set_margin_bottom(SP * 5)
+            i.set_margin_start(SP * 5); i.set_margin_end(SP * 5)
+            i.append(lbl("No partition to install into.", "rime-danger"))
+            i.append(lbl(f"The only partition on this disk is the EFI System "
+                         f"Partition ({self.esp}), which is shared and never "
+                         f"formatted. Go back and use the whole disk, or create "
+                         f"a partition with another tool first.", "rime-dim"))
+            w.append(i)
+            body.append(w)
+            return self.frame("STEP 5 OF 7", "Choose a partition", self.disk, body,
+                              [(self.btn("Back", "rime-ghost", lambda *_: self.go("mode")), False)])
+
+        rows, picked = [], []
+        go = self.btn("Continue", "rime-go", lambda *_: nxt(), False)
+        gb = floor_gb(self.answers.get("gaming") == "yes", True)
+        for p in self._parts:
+            refusal = partition_refusal(p, gb)
+            r = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=SP * 3)
+            r.append(lbl(p["dev"], "rime-mono" + ("" if refusal else " rime-accent"), wrap=False))
+            r.append(lbl(p["size"], "rime-mono", wrap=False))
+            desc = p["fstype"] or "unformatted"
+            if p["label"]:
+                desc += f"  {p['label']}"
+            if refusal:
+                desc += f"   {refusal}"
+            d = lbl(desc, "rime-dim", wrap=False)
+            d.set_hexpand(True); d.set_xalign(1.0)
+            r.append(d)
+            rows.append((r, f"{p['dev']}, {p['size']}, {p['fstype'] or 'unformatted'} {p['label']}".strip(),
+                         refusal))
+
+        def chosen(i):
+            picked[:] = [self._parts[i]["dev"]]
+            go.set_sensitive(True)
+        body.append(self.choices(rows, chosen))
+        if all(refusal for _, _, refusal in rows):
+            body.append(lbl("None of these partitions can be used. Make one for Rime OS and "
+                            "come back; the steps are at rimeos.com/install.", "rime-danger"))
+        body.append(lbl(f"EFI System Partition: {self.esp} — shared, not erased.",
+                        "rime-dim rime-mono"))
+
+        def nxt():
+            if picked:
+                self.target = picked[0]
+                self.go("account")
+
+        return self.frame("STEP 5 OF 7", "Choose a partition",
+                          f"The partition you choose will be erased. Everything else "
+                          f"on {self.disk} is kept.", body,
+                          [(self.btn("Back", "rime-ghost", lambda *_: self.go("mode")), False),
+                           (go, True)])
+
+    # ── 5. account ───────────────────────────────────────────────────────────
+    def p_account(self):
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP * 3)
+        grid = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP * 3)
+
+        # No default username: this is the published installer, and whatever
+        # name sat here would be offered to every stranger who boots it.
+        self.e_user = Gtk.Entry(text=self.answers.get("username", ""))
+        self.e_user.set_property("placeholder-text", "Lowercase, for example alex")
+        self.e_host = Gtk.Entry(text=self.answers.get("hostname", "rime"))
+        self.e_pw1 = Gtk.PasswordEntry(show_peek_icon=True)
+        self.e_pw2 = Gtk.PasswordEntry(show_peek_icon=True)
+        self.e_pw1.set_property("placeholder-text", "Password")
+        self.e_pw2.set_property("placeholder-text", "Repeat password")
+
+        for caption, widget in (("Username", self.e_user),
+                                ("Password", self.e_pw1),
+                                ("Repeat password", self.e_pw2),
+                                ("Computer name", self.e_host)):
+            grid.append(lbl(caption, "rime-dim"))
+            # The caption is what a sighted user reads; these two lines are what
+            # everyone else gets. Both derive from the same string, so they
+            # cannot drift apart.
+            a11y(widget, caption)
+            grid.append(widget)
+        body.append(grid)
+        self.acct_err = lbl("", "rime-danger")
+        body.append(self.acct_err)
+        body.append(lbl("This account is created during installation and is an "
+                        "administrator. There is no locked-out first boot.",
+                        "rime-dim"))
+
+        RESERVED = {"root", "bin", "daemon", "adm", "nobody", "greetd"}
+
+        def nxt(_b):
+            u = self.e_user.get_text().strip()
+            h = self.e_host.get_text().strip()
+            p1, p2 = self.e_pw1.get_text(), self.e_pw2.get_text()
+            if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", u):
+                self.acct_err.set_text(
+                    "Username must be lowercase letters, digits, - or _, start with "
+                    "a letter or _, and be at most 32 characters.")
+                return
+            if u in RESERVED or u.startswith("systemd-"):
+                self.acct_err.set_text(f"'{u}' is a reserved system account.")
+                return
+            if not p1:
+                self.acct_err.set_text("Password cannot be empty.")
+                return
+            if p1 != p2:
+                self.acct_err.set_text("The two passwords do not match.")
+                return
+            if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9-]{0,62}", h):
+                self.acct_err.set_text(
+                    "Computer name must be letters, digits and hyphens only.")
+                return
+            self.answers.update(username=u, hostname=h, password=p1)
+            # Encryption is offered only in whole-disk mode, and the engine
+            # refuses the combination outright rather than inventing a place to
+            # put an unencrypted /boot inside somebody else's partition. Saying
+            # "no" here rather than leaving the key at its default is what stops
+            # the user meeting that refusal after the confirm page.
+            if self.answers["mode"] == "disk":
+                self.go("encrypt")
+            else:
+                self.answers["encrypt"] = "no"
+                self.go("secureboot" if self.sb_offer() else "confirm")
+
+        back = "part" if self.answers["mode"] == "partition" else "mode"
+        if self.staged:
+            back = "wifi"
+            if getattr(self, "_disk_error", ""):
+                body.prepend(lbl(self._disk_error, "rime-danger"))
+                self._disk_error = ""
+        return self.frame("STEP 6 OF 7", "Create your account", None,
+                          self.scrolled(body),
+                          [(self.btn("Back", "rime-ghost", lambda *_: self.go(back)), False),
+                           (self.btn("Continue", "rime-go", nxt), True)])
+
+    # ── 5a. disk encryption — on by default, and refusable ───────────────────
+    def p_encrypt(self):
+        """The one page that decides whether this machine can be stolen.
+
+        Two things on it are not decoration and must not be "simplified" away:
+
+        * The passphrase field can SHOW ITS CHARACTERS (show_peek_icon). The
+          passphrase is typed again at a boot prompt that has one keyboard
+          layout, no input method and no way back. Letting the user see what
+          their keyboard actually produced, here, while a mistake still costs
+          nothing, is the cheapest anti-lockout measure that exists.
+        * The layout they chose is named on the page. `y`/`z` swap between US
+          and German keyboards, and a passphrase is exactly the place where
+          that matters and is invisible.
+
+        Declining is a first-class answer. An encrypted machine the owner
+        cannot open is worse than an unencrypted one, so "No" is a plain button
+        and not a hidden link.
+        """
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP * 3)
+
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        card.add_css_class("rime-card")
+        i = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP * 2)
+        i.set_margin_top(SP * 4); i.set_margin_bottom(SP * 4)
+        i.set_margin_start(SP * 4); i.set_margin_end(SP * 4)
+        i.append(lbl("Everything on this disk is encrypted. Someone who takes the "
+                     "laptop, or the drive out of it, cannot read a thing without "
+                     "the passphrase.", "rime-dim"))
+        i.append(lbl("You will type this passphrase every time the machine starts, "
+                     "before anything else appears. It is NOT your login password.",
+                     "rime-dim"))
+        i.append(lbl("A recovery key is also made for you, and shown on the last "
+                     "screen. It opens the disk when the passphrase will not — "
+                     "including when the keyboard is typing the wrong characters. "
+                     "Write it down somewhere that is not this laptop.", "rime-dim"))
+        card.append(i)
+        body.append(card)
+
+        self.cb_encrypt = Gtk.CheckButton(
+            label="Encrypt this disk  (recommended)")
+        self.cb_encrypt.set_active(self.answers.get("encrypt", "yes") == "yes")
+        a11y(self.cb_encrypt, "Encrypt this disk",
+             "When on, the whole disk is encrypted and a passphrase is required "
+             "at every start.")
+        body.append(self.cb_encrypt)
+
+        self.e_luks1 = Gtk.PasswordEntry(show_peek_icon=True)
+        self.e_luks2 = Gtk.PasswordEntry(show_peek_icon=True)
+        self.e_luks1.set_property("placeholder-text", "Disk passphrase")
+        self.e_luks2.set_property("placeholder-text", "Repeat passphrase")
+        a11y(self.e_luks1, "Disk passphrase",
+             "Typed at every start, before the system loads. At least 8 "
+             "characters, ordinary letters, digits and punctuation only.")
+        a11y(self.e_luks2, "Repeat the disk passphrase")
+        body.append(self.e_luks1)
+        body.append(self.e_luks2)
+
+        layout = self.answers.get("keymap") or active_layout()[0] or "us"
+        variant = self.answers.get("keyvariant") or ""
+        body.append(lbl(f"Keyboard in use: {layout}{('  ' + variant) if variant else ''}"
+                        "   ·   use the eye icon to check what you actually typed",
+                        "rime-mono rime-dim"))
+
+        self.luks_err = lbl("", "rime-danger")
+        body.append(self.luks_err)
+
+        def toggled(_c):
+            on = self.cb_encrypt.get_active()
+            self.e_luks1.set_sensitive(on)
+            self.e_luks2.set_sensitive(on)
+            if not on:
+                self.luks_err.set_text("")
+        self.cb_encrypt.connect("toggled", toggled)
+        toggled(None)
+
+        def nxt(_b):
+            nxt_page = "secureboot" if self.sb_offer() else "confirm"
+            if not self.cb_encrypt.get_active():
+                self.answers["encrypt"] = "no"
+                self.answers.pop("lukspass", None)
+                self.go(nxt_page)
+                return
+            p1, p2 = self.e_luks1.get_text(), self.e_luks2.get_text()
+            if not p1:
+                self.luks_err.set_text("Choose a passphrase, or turn encryption off.")
+                return
+            if len(p1) < 8:
+                self.luks_err.set_text("The disk passphrase must be at least 8 characters.")
+                return
+            # The engine refuses non-ASCII for a reason it explains at length;
+            # refusing it HERE means the user finds out while they can still
+            # change it, instead of after the confirm page.
+            if any(ord(c) < 0x20 or ord(c) > 0x7e for c in p1):
+                self.luks_err.set_text(
+                    "The screen that asks for this passphrase runs before the system "
+                    "starts: it has no accents, no emoji and no input method. Please "
+                    "use ordinary letters, digits and punctuation. (Your login "
+                    "password is not restricted this way.)")
+                return
+            if p1 != p2:
+                self.luks_err.set_text("The two passphrases do not match.")
+                return
+            self.answers["encrypt"] = "yes"
+            self.answers["lukspass"] = p1
+            self.go(nxt_page)
+
+        return self.frame("STEP 6 OF 7", "Encrypt this disk",
+                          "On by default. You can turn it off — but a stolen "
+                          "laptop with an unencrypted disk is an open book.",
+                          self.scrolled(body),
+                          [(self.btn("Back", "rime-ghost", lambda *_: self.go("account")), False),
+                           (self.btn("Continue", "rime-go", nxt), True)])
+
+    # ── 5b. secure boot — shown only when the firmware has it enabled ────────
+    def sb_enabled(self):
+        """True when the firmware reports Secure Boot enabled RIGHT NOW.
+
+        Only used to choose the wording on the Secure Boot page, never to decide
+        whether to show it — see sb_offer()."""
+        if not hasattr(self, "_sb_state"):
+            rc, txt = run(["mokutil", "--sb-state"], timeout=10)
+            self._sb_state = "enabled" in txt.lower()
+        return self._sb_state
+
+    def sb_offer(self):
+        """True when this install should offer to enrol the Rime key.
+
+        Deliberately NOT gated on Secure Boot being on already. It used to be,
+        and that was wrong: with Secure Boot off — the state most machines ship
+        in, and the state of both machines this was developed on — the page
+        never appeared, so nothing was enrolled, so turning Secure Boot on later
+        meant installing, booting, running mokutil by hand and rebooting again.
+        That is a ridiculous amount of ceremony to impose on someone who just
+        wanted the option later.
+
+        Enrolling from here works because `mokutil --import` writes MokNew and
+        MokAuth to UEFI NVRAM. That is firmware state, not filesystem state: it
+        belongs to the machine, not to the OS on the disk, and it survives the
+        install. shim picks it up on the next boot and runs MokManager, and it
+        does that with Secure Boot OFF too (shim 16.1 mok.c; measured on
+        OVMF), so queueing it here works on any machine. What does NOT happen
+        is the request waiting: MokManager deletes it when it reads it, so a
+        blue screen nobody answers uses it up. The engine therefore also sets
+        MokTimeout to -1 (the screen waits for a key instead of counting down
+        10 seconds), and a missed or skipped enrolment can be done later from
+        the "Enrol the Rime OS Secure Boot key" boot menu entry.
+
+        Three things must hold:
+          * we booted UEFI — no efivars means no Secure Boot and no NVRAM to
+            write to (a legacy-BIOS boot lands here);
+          * mokutil exists;
+          * the image actually ships a kernel signed with the Rime key, which
+            build-live-iso.sh stamps into the live environment because the
+            marker inside the image cannot be read before it is installed.
+        """
+        if not hasattr(self, "_sb_offer"):
+            ok = os.path.isdir("/sys/firmware/efi/efivars")
+            if ok:
+                rc, _ = run(["mokutil", "--sb-state"], timeout=10)
+                ok = rc == 0
+            if ok:
+                # Offer unless we KNOW the kernel is unsigned.
+                #
+                # "signed"   — fat ISO, the embedded image is signed. Offer.
+                # "unknown"  — netinstall: the kernel belongs to whatever the
+                #              registry serves, which is not knowable here. Offer
+                #              anyway. Refusing would mean Secure Boot silently
+                #              never works for anyone who installs over the
+                #              network, which is most people, and a build-time
+                #              guess would go stale the moment CI republishes.
+                #              The engine re-checks the DEPLOYED image and skips
+                #              enrolment with an explanation if it turns out
+                #              unsigned, so the worst case is a password that
+                #              goes unused and a clear message saying so.
+                # "unsigned" — definitively no. Do not ask for a password that
+                #              cannot possibly be used.
+                try:
+                    with open("/usr/lib/rime-installer/kernel-signed") as f:
+                        self._sb_state_stamp = f.read().strip()
+                except OSError:
+                    self._sb_state_stamp = "unknown"
+                ok = self._sb_state_stamp != "unsigned"
+            self._sb_offer = ok
+        return self._sb_offer
+
+    def p_secureboot(self):
+        # Shown whenever the image ships a Rime-signed kernel and we booted
+        # UEFI — NOT only when Secure Boot is already on. See sb_offer() for
+        # why. The two situations need different words, though: with Secure
+        # Boot ON this is mandatory (skip it and the machine will not boot),
+        # and with it OFF this is an offer (do it now so switching Secure Boot
+        # on later is a firmware toggle instead of a second install-and-reboot
+        # dance). Saying "Secure Boot is enabled on this machine" to someone
+        # whose firmware has it off would be a plain lie, and this installer
+        # does not get to lie on the page immediately before it erases a disk.
+        on = self.sb_enabled()
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP * 3)
+
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        card.add_css_class("rime-card")
+        i = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP * 2)
+        i.set_margin_top(SP * 5); i.set_margin_bottom(SP * 5)
+        i.set_margin_start(SP * 5); i.set_margin_end(SP * 5)
+        i.append(lbl("Secure Boot is ON in this machine's firmware." if on
+                     else "Secure Boot is currently OFF in this machine's firmware.",
+                     "rime-mono"))
+        if on:
+            i.append(lbl("Rime OS ships its own kernel, signed with the Rime key "
+                         "rather than by Microsoft. Until your firmware trusts that "
+                         "key, it refuses to start Rime OS.", "rime-dim"))
+        else:
+            i.append(lbl("Rime OS installs and boots fine as things stand — you do "
+                         "not have to do anything here. But Rime ships its own "
+                         "kernel, which Microsoft does not sign, so if you ever turn "
+                         "Secure Boot on it will refuse to boot unless its key was "
+                         "enrolled first. Enrolling now costs one password and takes "
+                         "effect on the next boot; doing it later means booting the "
+                         "installed system, running mokutil by hand and rebooting "
+                         "again.", "rime-dim"))
+        i.append(lbl("Choose a one-time password. On the next boot a blue \"MOK "
+                     "management\" screen appears. Press a key when it asks, and "
+                     "don't wait: it may close by itself. Then choose \"Enroll MOK\", "
+                     "\"Continue\", \"Yes\", type this password and choose "
+                     "\"Reboot\". Missed it? \"Enrol the Rime OS Secure Boot "
+                     "key\" in the boot menu does the same.", "rime-dim"))
+        # MokManager runs in the firmware: it knows no layout but the US one.
+        layout = self.answers.get("keymap") or active_layout()[0] or "us"
+        if layout.split(",")[0] != "us":
+            i.append(lbl("That blue screen always uses the US keyboard layout, not "
+                         "yours. A password made of digits is the easiest to type "
+                         "there.", "rime-dim"))
+        if getattr(self, "_sb_state_stamp", "") == "unknown":
+            i.append(lbl("This installer downloads Rime OS, so whether the kernel "
+                         "it fetches carries the Rime signature is confirmed during "
+                         "the install. If it turns out unsigned, this step is "
+                         "skipped and you will be told — nothing breaks either way.",
+                         "rime-dim"))
+        card.append(i)
+        body.append(card)
+
+        # Placeholder-only entries (the wifi page's pattern) — with the
+        # explanation card above, captioned rows push the action row off a
+        # 720-pixel-tall screen.
+        self.e_mok1 = Gtk.PasswordEntry(show_peek_icon=True)
+        self.e_mok2 = Gtk.PasswordEntry(show_peek_icon=True)
+        self.e_mok1.set_property("placeholder-text", "One-time enrolment password")
+        self.e_mok2.set_property("placeholder-text", "Repeat password")
+        # These two have no visible caption at all -- the page is too short for
+        # captioned rows -- so the accessible name is the ONLY label they have.
+        a11y(self.e_mok1, "One-time enrolment password",
+             "Used once at the next boot to enrol the Secure Boot key.")
+        a11y(self.e_mok2, "Repeat the enrolment password")
+        body.append(self.e_mok1)
+        body.append(self.e_mok2)
+        self.mok_err = lbl("", "rime-danger")
+        body.append(self.mok_err)
+        body.append(lbl(
+            "If you skip, Rime OS will not start while Secure Boot is on. When "
+            "it stops at \"bad shim signature\", press a key twice and choose "
+            "\"Enrol the Rime OS Secure Boot key\", or turn Secure Boot off in "
+            "firmware setup." if on else
+            "If you skip, nothing changes — the system installs and boots "
+            "normally. You would only need this if you later switch Secure "
+            "Boot on.", "rime-dim"))
+
+        def nxt(_b):
+            p1, p2 = self.e_mok1.get_text(), self.e_mok2.get_text()
+            if not p1:
+                self.mok_err.set_text(
+                    "Choose a password, or skip and enrol the key later from "
+                    "the boot menu.")
+                return
+            if not 8 <= len(p1) <= 256:
+                self.mok_err.set_text(
+                    "The enrolment password must be 8 to 256 characters — the "
+                    "firmware tooling rejects anything else.")
+                return
+            if p1 != p2:
+                self.mok_err.set_text("The two passwords do not match.")
+                return
+            self.answers["mokpw"] = p1
+            self.go("confirm")
+
+        def skip(_b):
+            self.answers["mokpw"] = ""
+            self.go("confirm")
+
+        # Subtitle and skip label BOTH have to follow the firmware state. With
+        # Secure Boot off, "this machine will not boot Rime OS" is simply untrue,
+        # and offering to "turn Secure Boot off instead" offers to turn off
+        # something already off. Small strings, but this is the screen before the
+        # one that erases a disk and it does not get to say false things.
+        sub = ("Rime OS will not start on this machine until its key is "
+               "enrolled. Skip, and you can enrol it from the boot menu." if on else
+               "Optional. Enrol now and you can switch Secure Boot on later "
+               "without reinstalling.")
+        skip_label = ("Skip — enrol later from the boot menu" if on
+                      else "Skip — I don't use Secure Boot")
+        sb_back = "encrypt" if self.answers["mode"] == "disk" else "account"
+        return self.frame("STEP 6 OF 7", "Secure Boot", sub, self.scrolled(body),
+                          [(self.btn("Back", "rime-ghost", lambda *_: self.go(sb_back)), False),
+                           (self.btn(skip_label, "rime-ghost", skip), True),
+                           (self.btn("Enrol and continue", "rime-go", nxt), False)])
+
+    # ── 6. confirm — the screen this whole rewrite exists for ────────────────
+    def p_confirm(self):
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP * 3)
+        mode = self.answers["mode"]
+        target = self.target if mode == "partition" else self.disk
+        # Snapshot the identity of every device this page is about to name.
+        # begin() re-reads them, and the engine checks them again before its
+        # first write — see device_fingerprint().
+        self._confirmed_devices = {"disk": self.disk}
+        if mode == "partition":
+            self._confirmed_devices.update(target=self.target, esp=self.esp)
+        self._confirmed_ids = {name: device_fingerprint(dev)
+                               for name, dev in self._confirmed_devices.items()}
+
+        # The warning comes FIRST and is never truncated. whiptail clipped this
+        # silently once a disk had five partitions — hiding the destruction
+        # notice exactly when there was most to lose.
+        warn = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        warn.add_css_class("rime-warn")
+        wi = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP * 2)
+        wi.set_margin_top(SP * 4); wi.set_margin_bottom(SP * 4)
+        wi.set_margin_start(SP * 4); wi.set_margin_end(SP * 4)
+        if mode == "disk":
+            wi.append(lbl(f"EVERYTHING ON {self.disk} WILL BE ERASED", "rime-danger"))
+            wi.append(lbl("Every partition on this disk is destroyed, including any "
+                          "other operating system on it. This cannot be undone.",
+                          "rime-dim"))
+        else:
+            wi.append(lbl(f"{target} WILL BE ERASED", "rime-danger"))
+            wi.append(lbl(f"Only this partition is formatted. The rest of "
+                          f"{self.disk} is left alone.", "rime-dim"))
+        warn.append(wi)
+        body.append(warn)
+
+        # A netinstall with no network will fail at the download step, AFTER the
+        # user has typed ERASE. Say so here, while it still costs nothing.
+        if netinstall():
+            ok, why = online()
+            if not ok:
+                nb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+                nb.add_css_class("rime-warn")
+                ni = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP)
+                ni.set_margin_top(SP * 3); ni.set_margin_bottom(SP * 3)
+                ni.set_margin_start(SP * 4); ni.set_margin_end(SP * 4)
+                ni.append(lbl(f"NO NETWORK — this installer downloads Rime OS ({why}).",
+                              "rime-danger"))
+                ni.append(lbl("The install will stop at the download step and nothing "
+                              "will be erased, but you will have to start again. Go "
+                              "Back to the Network step and connect first.", "rime-dim"))
+                nb.append(ni)
+                body.append(nb)
+
+        # Full inventory, scrollable — never clipped.
+        inv = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP)
+        inv.add_css_class("rime-card")
+        ii = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP)
+        ii.set_margin_top(SP * 3); ii.set_margin_bottom(SP * 3)
+        ii.set_margin_start(SP * 4); ii.set_margin_end(SP * 4)
+        parts = list_partitions(self.disk)
+        for p in parts:
+            dying = (mode == "disk") or (p["dev"] == target)
+            keep_esp = (mode == "partition" and p["dev"] == self.esp)
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=SP * 3)
+            if keep_esp:
+                verdict, css = ("RIME ESP" if self.staged else "SHARED"), "rime-accent"
+            elif dying:
+                verdict, css = "ERASED", "rime-danger"
+            else:
+                verdict, css = "KEPT", "rime-dim"
+            v = lbl(verdict, f"{css} rime-mono", wrap=False)
+            v.set_size_request(80, -1)
+            row.append(v)
+            row.append(lbl(p["dev"], "rime-mono", wrap=False))
+            row.append(lbl(p["size"], "rime-mono rime-dim", wrap=False))
+            d = lbl(f"{p['fstype'] or 'unformatted'}  {p['label']}".strip(),
+                    "rime-dim", wrap=False)
+            d.set_hexpand(True); d.set_xalign(1.0)
+            row.append(d)
+            ii.append(row)
+        if not parts:
+            ii.append(lbl("No existing partitions — the disk is empty.", "rime-dim"))
+        inv.append(ii)
+
+        # ── What is fixed and what scrolls, and why ──────────────────────────
+        # The warning above is FIXED: it is the one thing that must be on screen
+        # no matter what, so it stays outside the scroller.
+        #
+        # Everything else — inventory, summary, the ERASE prompt — goes into ONE
+        # scroller, and the inventory no longer has a scroller of its own. That
+        # is the point of the change. A page's MINIMUM height is what GTK uses
+        # when deciding what to squash, and this page's minimum was 611px: on a
+        # 1024x600 panel GTK crushed the inventory to about two rows and the
+        # ERASED row — the partition about to be destroyed — fell below the fold
+        # behind a near-invisible overlay scrollbar. Exactly the sin this page
+        # exists to stop whiptail committing, in a new costume.
+        #
+        # Two earlier attempts failed and are worth recording. Setting
+        # min_content_height on the inventory made it WORSE (611 -> 693): it adds
+        # to the minimum, which is the number that hurts. Detecting a short panel
+        # at runtime and tightening margins did nothing either, because the
+        # window is not yet at its final size when the page is measured. Neither
+        # is a substitute for the page simply not DEMANDING more room than a
+        # small screen has. With one scroller the minimum collapses to the fixed
+        # chrome, while the natural size on a large screen is unchanged.
+        rest = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP * 3)
+        rest.append(inv)
+
+        summary = (f"{self.answers['username']} @ {self.answers['hostname']}"
+                   f"   ·   {self.ed}   ·   btrfs")
+        if self.answers.get("gaming") == "yes":
+            summary += "   ·   gaming (Steam)"
+        rest.append(lbl(summary, "rime-mono rime-dim"))
+        # The encryption decision belongs on the page where the disk is
+        # confirmed, not only on the page where it was made. A user who ticked
+        # or unticked the box four screens ago must be able to see, at the point
+        # of no return, which way it went.
+        if self.answers.get("encrypt") == "yes":
+            rest.append(lbl("ENCRYPTED — a passphrase is required at every start, "
+                            "and a recovery key is shown when the install finishes.",
+                            "rime-mono rime-accent"))
+        else:
+            rest.append(lbl("NOT ENCRYPTED — anyone holding this disk can read it.",
+                            "rime-mono rime-danger"))
+
+        rest.append(lbl("Type ERASE to confirm:", "rime-dim"))
+        self.e_erase = Gtk.Entry()
+        self.e_erase.set_property("placeholder-text", "ERASE")
+        # The last thing between the user and an irreversible erase. If any
+        # field in this installer must be announceable, it is this one.
+        a11y(self.e_erase, "Type ERASE to confirm",
+             "The disk is erased only after this word is typed exactly.")
+        rest.append(self.e_erase)
+
+        sc = Gtk.ScrolledWindow(vexpand=True)
+        sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sc.set_propagate_natural_height(True)
+        sc.set_child(rest)
+        body.append(sc)
+
+        go = self.btn("Erase and install", "rime-destroy", lambda *_: self.begin(), False)
+        copy_state = lbl("", "rime-dim")
+
+        def update(*_):
+            if self.copy_error is None:
+                copy_state.set_text(("Waiting for the stopped installation to finish, then checking" if self.copy_waits
+                                     else "Checking") + " this installer's copy of Rime OS. You can erase when it is done.")
+            elif self.copy_error:
+                copy_state.set_text(self.copy_error + " Nothing has been erased. Restart into Windows and run the "
+                                    "Rime OS installer again.")
+                copy_state.add_css_class("rime-danger")
+            copy_state.set_visible(self.copy_error != "")
+            go.set_sensitive(self.e_erase.get_text().strip() == "ERASE" and self.copy_error == ""
+                             and all(self._confirmed_ids.values()))
+        body.append(copy_state)
+        self.copy_changed = update
+        self.e_erase.connect("changed", update)
+        update()
+        self.e_erase.connect("activate",
+                             lambda e: self.begin() if e.get_text().strip() == "ERASE" else None)
+
+        if self.sb_offer():
+            back = "secureboot"
+        elif self.answers["mode"] == "disk":
+            back = "encrypt"
+        else:
+            back = "account"
+        return self.frame("STEP 7 OF 7", "Confirm",
+                          "Nothing has been written yet. This is the last point at "
+                          "which you can go back.", body,
+                          [(self.btn("Back", "rime-ghost", lambda *_: self.go(back)), False),
+                           (go, True)])
+
+    # ── 7. run ───────────────────────────────────────────────────────────────
+    def begin(self):
+        # Reached from the button AND from Enter in the entry, and the entry's
+        # handler does not know whether the button is sensitive — so every
+        # condition the button checks is checked again here.
+        if self.e_erase.get_text().strip() != "ERASE" or self.copy_error != "":
+            return
+        if (not all(self._confirmed_ids.values()) or
+                any(device_fingerprint(dev) != self._confirmed_ids[name]
+                    for name, dev in self._confirmed_devices.items())):
+            self._disk_error = ("A disk or partition changed while the confirm page "
+                                "was open. Nothing was written. Choose the disk again.")
+            self.go("disk")
+            return
+        self.answers["confirmed"] = "ERASE"
+        self.answers["confirm_target"] = (self.target if self.answers["mode"] == "partition"
+                                          else self.disk)
+        for name, identity in self._confirmed_ids.items():
+            self.answers[f"confirm_{name}_id"] = identity
+        self.go("run")
+
+    def p_run(self):
+        # A retry after failure re-enters here with the previous, dead process
+        # still in self.proc — pulse() would see poll() != None and stop the
+        # bar before the new engine even spawned. Reset first.
+        self.proc = None
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP * 3)
+        self.bar = Gtk.ProgressBar(show_text=False)
+        self.bar.set_pulse_step(0.06)
+        body.append(self.bar)
+        self.run_state = lbl("Preparing…", "rime-mono")
+        body.append(self.run_state)
+
+        self.logview = Gtk.TextView(editable=False, cursor_visible=False,
+                                    monospace=True, wrap_mode=Gtk.WrapMode.WORD_CHAR)
+        self.logbuf = self.logview.get_buffer()
+        sc = Gtk.ScrolledWindow(vexpand=True)
+        sc.add_css_class("rime-card")
+        sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sc.set_child(self.logview)
+        self.logscroll = sc
+        body.append(sc)
+        body.append(lbl("Do not power off. Full log: /var/log/rime-install.log",
+                        "rime-dim"))
+
+        if getattr(self, "attach", False):
+            # Reattached: the engine was started by a front end that has since
+            # died. Follow its log and wait for its result — never start a
+            # second one (it would refuse anyway: the lock is held).
+            self._log_pos = 0
+            self.run_state.set_text("Reconnected to the installation already in progress…")
+            page = self.frame("INSTALLING", "Installing Rime OS",
+                              "Reconnected — the installation kept running while "
+                              "the screen restarted.", body, [])
+            GLib.timeout_add(1000, self.attach_poll)
+            GLib.timeout_add(120, self.pulse)
+            return page
+        page = self.frame("INSTALLING", "Installing Rime OS",
+                          self.target if self.answers["mode"] == "partition" else self.disk,
+                          body, [])
+        GLib.idle_add(self.spawn_engine)
+        GLib.timeout_add(120, self.pulse)
+        return page
+
+    def attach_poll(self):
+        """Reattached run page: show what the engine has logged since we last
+        looked, and when it lets go of the lock, show the result it recorded."""
+        if self.stack.get_visible_child_name() != "run":
+            return False
+        try:
+            with open(INSTALL_LOG, errors="replace") as f:
+                f.seek(self._log_pos)
+                new = f.read()
+                self._log_pos = f.tell()
+        except OSError:
+            new = ""
+        if new:
+            self.append_log(new)
+            last = [l for l in new.splitlines() if l.strip() and not l.startswith("+")]
+            if last:
+                # log() lines carry an HH:MM:SS stamp; the status line reads
+                # better without it.
+                t = re.sub(r"^\d\d:\d\d:\d\d ", "", last[-1].strip())
+                self.run_state.set_text(t[:110])
+        if engine_running():
+            return True
+        r = read_result()
+        if r is None:
+            self.finish(False, "The installation stopped without recording a result. "
+                               "See the log below; it is safe to start again.")
+        else:
+            self.load_result(r)
+            self.finish(self.ok, self.err)
+        return False
+
+    def load_result(self, r):
+        """State the done page needs, from the engine's recorded result."""
+        self.ok = r.get("status") == "ok"
+        self.err = r.get("message", "")
+        self.answers["mode"] = r.get("mode") or self.answers.get("mode", "disk")
+        if r.get("username"):
+            self.answers["username"] = r["username"]
+        if r.get("hostname"):
+            self.answers["hostname"] = r["hostname"]
+        self.disk = r.get("disk") or getattr(self, "disk", "")
+        self.target = r.get("target") or getattr(self, "target", None)
+        self.recovery_key = r.get("recovery_key", "")
+        self.recovery_saved = r.get("recovery_saved", "")
+
+    def clear_result_and_restart(self):
+        """'Try again' after a failure: the old result must not be replayed if
+        this front end later has to come back."""
+        try:
+            os.unlink(RESULT_FILE)
+        except OSError:
+            pass
+        # A window that opened in the middle of an install may not have been able to read it then.
+        if not self.staged:
+            self.take_handoff()
+        self.check_copy(again=True)
+        self.go("welcome")
+
+    def pulse(self):
+        if self.stack.get_visible_child_name() != "run":
+            return False  # left the run page (e.g. spawn failed) — stop the timer
+        if self.proc is None or self.proc.poll() is None:
+            self.bar.pulse()
+            return True
+        return False
+
+    def append_log(self, text):
+        end = self.logbuf.get_end_iter()
+        self.logbuf.insert(end, text)
+        mark = self.logbuf.create_mark(None, self.logbuf.get_end_iter(), False)
+        self.logview.scroll_mark_onscreen(mark)
+        self.logbuf.delete_mark(mark)
+
+    def spawn_engine(self):
+        """Hand the answers to the ONE install engine. The password goes via a
+        0600 file, never argv — argv is world-readable in /proc."""
+        a = dict(self.answers)
+        a["disk"] = self.disk
+        if a["mode"] == "partition":
+            a["target"] = self.target
+            a["esp"] = self.esp
+
+        try:
+            fd, path = tempfile.mkstemp(prefix="rime-answers-", dir="/run")
+        except OSError as e:
+            self.finish(False, f"Could not create the answers file in /run: {e}")
+            return False
+        self._answers_path = path  # set before writing so finish() cleans up
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w") as f:
+                # mokpw is empty (or absent) when the user skipped enrolment or
+                # Secure Boot is off — the get() guard omits it and the engine
+                # skips the MOK step with an explanation.
+                # `encrypt` is ALWAYS written: the engine refuses an answers
+                # file without it, deliberately, so that a decision can never go
+                # missing between this front end and the disk. It is "yes" or
+                # "no", both truthy, so the get() guard below cannot drop it.
+                for k in ("mode", "disk", "target", "esp", "username", "password",
+                          "hostname", "rootfs", "mokpw", "encrypt", "lukspass",
+                          "keymap", "keyvariant", "timezone", "confirmed",
+                          "confirm_target", "confirm_disk_id",
+                          "confirm_target_id", "confirm_esp_id", "gaming"):
+                    if a.get(k):
+                        f.write(f"{k}={a[k]}\n")
+        except OSError as e:
+            self.finish(False, f"Could not write the answers file: {e}")
+            return False
+
+        try:
+            self.proc = subprocess.Popen(
+                [ENGINE, "--headless", path],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, bufsize=1)
+        except OSError as e:
+            self.finish(False, f"Could not start the install engine: {e}")
+            return False
+
+        GLib.io_add_watch(self.proc.stdout, GLib.IO_IN | GLib.IO_HUP, self.on_output)
+        return False
+
+    # The engine's protocol lines for the disk recovery key. They are prefixes
+    # rather than a side channel because stdout is the only channel this front
+    # end has, and a key that arrived by a route the front end did not know
+    # about would simply be lost.
+    RECOVERY_PREFIX = "RIME-INSTALL-RECOVERY-KEY: "
+    RECOVERY_SAVED_PREFIX = "RIME-INSTALL-RECOVERY-SAVED: "
+    RECOVERY_UNSAVED_PREFIX = "RIME-INSTALL-RECOVERY-UNSAVED: "
+
+    def on_output(self, src, cond):
+        line = src.readline()
+        if line:
+            s_ = line.strip()
+            # Capture the key BEFORE anything is appended to the on-screen log.
+            # It belongs on a page of its own where it is large, selectable and
+            # acknowledged — not as one line of scrolling install chatter the
+            # user watches go past.
+            if s_.startswith(self.RECOVERY_PREFIX):
+                self.recovery_key = s_[len(self.RECOVERY_PREFIX):]
+                # Deliberately NOT `return True` here. Returning early skips the
+                # HUP check below, so if this were ever the last line the engine
+                # wrote, finish() would never run and the installer would sit on
+                # the progress page for ever. Fall through with the raw line
+                # replaced instead.
+                line = ("Recovery key created — it is shown when the install "
+                        "finishes.\n")
+                s_ = "Recovery key created."
+            elif s_.startswith(self.RECOVERY_SAVED_PREFIX):
+                self.recovery_saved = s_[len(self.RECOVERY_SAVED_PREFIX):]
+            elif s_.startswith(self.RECOVERY_UNSAVED_PREFIX):
+                self.recovery_saved = ""
+            self.append_log(line)
+            s = s_
+            if s and not s.startswith("+"):
+                self.run_state.set_text(s[:110])
+            if "RIME-INSTALL-FAILED" in s:
+                self.finish(False, s.split("RIME-INSTALL-FAILED:", 1)[-1].strip())
+                return False
+        if cond & GLib.IO_HUP or (self.proc and self.proc.poll() is not None):
+            rc = self.proc.wait() if self.proc else 1
+            # Drain anything buffered after HUP so a failure reason is never lost:
+            # the engine can exit before its last lines have been read, and the
+            # RIME-INSTALL-FAILED line is the one that says why.
+            reason = ""
+            try:
+                for rest in src:
+                    self.append_log(rest)
+                    if not reason and "RIME-INSTALL-FAILED" in rest:
+                        reason = rest.split("RIME-INSTALL-FAILED:", 1)[-1].strip()
+            except (ValueError, OSError):
+                pass
+            self.finish(rc == 0, "" if rc == 0 else
+                        (reason or f"The installer exited with status {rc}."))
+            return False
+        return True
+
+    def finish(self, ok, err):
+        # If the engine is somehow still alive (failure banner printed but the
+        # process hung), stop it — "Try again" must never race a dying engine.
+        if self.proc is not None and self.proc.poll() is None:
+            try:
+                self.proc.terminate()
+            except OSError:
+                pass
+        # The answers file carries the password — remove it whatever happened.
+        p = getattr(self, "_answers_path", None)
+        if p:
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
+            self._answers_path = None
+        self.ok, self.err = ok, err
+        self.go("done")
+
+    def _log_tail(self, lines=40):
+        """Last lines of the install log: the live buffer from the run page
+        when it has content, else /var/log/rime-install.log. Never raises."""
+        text = ""
+        buf = getattr(self, "logbuf", None)
+        if buf is not None:
+            text = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False)
+        if not text.strip():
+            try:
+                with open("/var/log/rime-install.log", errors="replace") as f:
+                    text = f.read()
+            except OSError:
+                return ""
+        return "\n".join(text.splitlines()[-lines:])
+
+    # ── 8. done ──────────────────────────────────────────────────────────────
+    def key_save_box(self):
+        """A copy of the recovery key on ANOTHER USB stick (docs/nixos/installer.md
+        "Recovery key"). The stick the installer booted from is often read-only
+        (written from the ISO image), and it travels with the laptop anyway."""
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP)
+        box.append(lbl("Save a copy to another USB stick — one you keep away "
+                       "from this computer. Plug it in, then choose it:", "rime-dim"))
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=SP)
+        drop = Gtk.DropDown(model=Gtk.StringList.new([]))
+        drop.set_hexpand(True)
+        a11y(drop, "USB stick for the recovery key")
+        status = lbl("", "rime-dim")
+        sticks = []
+
+        def refresh(*_):
+            sticks[:] = key_sticks(getattr(self, "disk", "") or "")
+            drop.set_model(Gtk.StringList.new([d for _, d in sticks] or ["No USB stick found"]))
+            save.set_sensitive(bool(sticks))
+
+        def save_(*_):
+            i = drop.get_selected()
+            if not sticks or i >= len(sticks):
+                return
+            dev = sticks[i][0]
+            try:
+                p = subprocess.run([SAVE_KEY, dev, self.answers.get("hostname") or "rime"],
+                                   input=self.recovery_key + "\n", capture_output=True,
+                                   text=True, timeout=120)
+                line = (p.stdout.strip().splitlines() or [""])[-1]
+            except (subprocess.SubprocessError, OSError) as e:
+                line = f"RIME-RECOVERY-SAVE-FAILED: {e}"
+            if line.startswith("RIME-RECOVERY-SAVED: "):
+                status.set_text("Saved as " + line[len("RIME-RECOVERY-SAVED: "):]
+                                + ". You can unplug the stick.")
+            else:
+                status.set_text("Not saved: " + (line.split(": ", 1)[1] if ": " in line
+                                                 else "the copy failed"))
+
+        refresh_btn = Gtk.Button(label="Refresh")
+        refresh_btn.connect("clicked", refresh)
+        save = Gtk.Button(label="Save the key")
+        save.connect("clicked", save_)
+        row.append(drop); row.append(refresh_btn); row.append(save)
+        box.append(row); box.append(status)
+        refresh()
+        return box
+
+    def p_done(self):
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP * 3)
+        ok = getattr(self, "ok", False)
+
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        card.add_css_class("rime-card" if ok else "rime-warn")
+        i = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP * 2)
+        i.set_margin_top(SP * 5); i.set_margin_bottom(SP * 5)
+        i.set_margin_start(SP * 5); i.set_margin_end(SP * 5)
+
+        if ok:
+            i.append(lbl("Rime OS is installed.", "rime-accent"))
+            if self.answers["mode"] == "partition":
+                i.append(lbl(f"Installed into {self.target}. The other partitions "
+                             f"on {self.disk} were not touched.", "rime-dim"))
+            else:
+                i.append(lbl(f"Installed on {self.disk}.", "rime-dim"))
+            i.append(lbl(f"Log in as  {self.answers['username']}   ·   "
+                         f"hostname  {self.answers['hostname']}", "rime-mono"))
+            try:
+                n = len([f for f in os.listdir("/etc/NetworkManager/system-connections")
+                         if f.endswith(".nmconnection")])
+            except OSError:
+                n = 0
+            if n:
+                i.append(lbl(f"{n} saved network(s) carried over — Wi-Fi should "
+                             f"work on first boot.", "rime-dim"))
+        else:
+            i.append(lbl("Installation failed.", "rime-danger"))
+            i.append(lbl(getattr(self, "err", "") or "See the log for details.",
+                         "rime-dim", sel=True))
+            i.append(lbl("Nothing further will be written. The full log is at "
+                         "/var/log/rime-install.log — switch to a shell with "
+                         "Ctrl+Alt+F2 (root / rime) to read it, and Ctrl+Alt+F1 "
+                         "to come back here.", "rime-dim"))
+            # The bootc edition's firmware entry may exist by now, so this is not true there.
+            if self.staged and nixos_iso():
+                i.append(lbl("Windows was not changed, and this computer still starts Windows. If trying again does "
+                             "not help, restart, open the Rime OS installer in Windows, choose \"Remove the prepared "
+                             "setup\" and start again.", None))
+        card.append(i)
+        body.append(card)
+
+        if not ok:
+            # Put the evidence on screen — do not make a stranded user go
+            # hunting for a shell just to learn why it failed.
+            tail = self._log_tail()
+            if tail:
+                view = Gtk.TextView(editable=False, cursor_visible=False,
+                                    monospace=True, wrap_mode=Gtk.WrapMode.WORD_CHAR)
+                view.get_buffer().set_text(tail)
+                sc = Gtk.ScrolledWindow(vexpand=True)
+                sc.add_css_class("rime-card")
+                sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+                sc.set_child(view)
+                body.append(sc)
+
+        # ── THE RECOVERY KEY ─────────────────────────────────────────────────
+        # Shown whether the install succeeded or not. On success it is the way
+        # back into the machine; on failure the disk still carries a LUKS2
+        # header this key opens, and a user who wants to wipe or inspect it
+        # needs the key to do so. Either way, an encrypted disk whose recovery
+        # key was never shown to anybody is the stranding case this whole
+        # feature exists to prevent.
+        ack = None
+        if getattr(self, "recovery_key", ""):
+            rc_ = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            rc_.add_css_class("rime-warn")
+            ri = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP * 2)
+            ri.set_margin_top(SP * 4); ri.set_margin_bottom(SP * 4)
+            ri.set_margin_start(SP * 4); ri.set_margin_end(SP * 4)
+            ri.append(lbl("WRITE THIS DOWN — DISK RECOVERY KEY", "rime-danger"))
+            # Selectable, because on a machine with a working session the user
+            # may want to copy it, and monospace because it will be read back
+            # character by character off a screen.
+            ri.append(lbl(self.recovery_key, "rime-mono rime-accent", sel=True))
+            ri.append(lbl("If Rime OS ever refuses your disk passphrase — you "
+                          "forgot it, the keyboard types the wrong characters, "
+                          "or automatic unlocking stops working — type this at "
+                          "the same prompt instead. It always works, and its "
+                          "letters are in the same place on nearly every "
+                          "keyboard layout.", "rime-dim"))
+            if getattr(self, "recovery_saved", ""):
+                ri.append(lbl(f"A copy is on the USB stick you booted from, as "
+                              f"{self.recovery_saved}. That stick lives in the "
+                              f"same bag as the laptop, so it protects nothing on "
+                              f"its own — move the key somewhere else and delete "
+                              f"that file.", "rime-dim"))
+            else:
+                ri.append(lbl("It could NOT be saved to the USB stick, so this "
+                              "screen is the only copy. Write it down now.",
+                              "rime-danger"))
+            ri.append(self.key_save_box())
+            ack = Gtk.CheckButton(label="I have written down the recovery key")
+            a11y(ack, "I have written down the recovery key",
+                 "Rebooting is enabled once this is ticked.")
+            ri.append(ack)
+            rc_.append(ri)
+            body.append(rc_)
+
+        acts = []
+        if ok:
+            reboot_btn = self.btn("Reboot now", "rime-go",
+                                  lambda *_: run(["systemctl", "reboot"], timeout=30))
+            # A user who reboots past the recovery key never sees it again: the
+            # installer's RAM disk goes with the reboot. So the button waits
+            # for them to say they have it. "Stay in the installer" is always
+            # available, so this cannot trap anyone.
+            if ack is not None:
+                reboot_btn.set_sensitive(False)
+                ack.connect("toggled",
+                            lambda c, b=reboot_btn: b.set_sensitive(c.get_active()))
+            acts.append((reboot_btn, True))
+            acts.insert(0, (self.btn("Stay in the installer", "rime-ghost",
+                                     lambda *_: self.go("welcome")), False))
+        else:
+            acts.append((self.btn("Quit", "rime-ghost", lambda *_: self.quit()), False))
+            acts.append((self.btn("Try again", "rime-go",
+                                  lambda *_: self.clear_result_and_restart()), True))
+
+        return self.frame("DONE" if ok else "FAILED",
+                          "Installation complete" if ok else "Installation failed",
+                          None, body, acts)
+
+
+if __name__ == "__main__":
+    app = Installer()
+    rc = app.run(None)
+    # A restart request travels as the EXIT STATUS, because that is the only
+    # channel that survives cage: rime-installer-session reads it to decide
+    # whether to relaunch the compositor with a new XKB_DEFAULT_LAYOUT. Measured
+    # rather than assumed — `cage -- sh -c 'exit 75'` returns 75.
+    sys.exit(app.exit_code if app.exit_code is not None else rc)
