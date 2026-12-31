@@ -4,6 +4,7 @@
 #   $out/share/rime-shell/                        the QML tree        [/usr/share/rime-shell]
 #   $out/share/rime-shell/translations/*.qm       the catalogues      [Containerfile.base rime-i18n-catalogue]
 #   $out/lib/qt-6/qml/Rime/I18n/                  the Rime.I18n module [/usr/lib64/rime-shell/qml/Rime/I18n]
+#   $out/lib/qt-6/qml/Rime/Guard/                 the Rime.Guard module [/usr/lib64/rime-shell/qml/Rime/Guard]
 #   $out/share/polkit-1/actions/org.rimeos.shell.agent.policy        [/usr/share/polkit-1/actions]
 #   $out/lib/rime-shell-qml/                      the QML tree, compiled, and the Qt plugin that hands it to quickshell
 #                                                 (rime-qml-cache/), so a start does not translate it again
@@ -217,6 +218,10 @@ stdenv.mkDerivation (finalAttrs: {
       -Ibuild $(pkg-config --cflags --libs Qt6Qml Qt6Core)
     install -m0644 tests/rime-i18n-qmldir build/Rime/I18n/qmldir
 
+    # Rime.Guard: passwords, and what is behind the lock screen, stay off the accessibility bus. Without it the
+    # Shell starts and says so in its log, so its absence has to stop the build.
+    sh src/native/build-guard.sh build ${qt6.qtbase}/libexec/moc
+
     # The compiled QML and its plugin. Qt's private headers are of this exact Qt, as is the format of the units.
     mkdir -p build/qmlcache/plugins/generic
     cp ${./rime-qml-cache}/plugin.{cpp,json} build/qmlcache/
@@ -401,6 +406,15 @@ stdenv.mkDerivation (finalAttrs: {
       timeout 120 qml -platform offscreen $probe/probe.qml > $probe/out 2>&1 || { cat $probe/out; exit 1; }
     grep 'RIMEI18N: registerTypes uri=Rime.I18n' $probe/out \
       || { echo "Rime.I18n imported without its plugin registering anything:"; cat $probe/out; exit 1; }
+
+    # The same proof for Rime.Guard, and the Shell's own loader must ask for the module that was built.
+    grep -x 'import Rime.Guard' $out/share/rime-shell/src/services/system/SessionGuard.qml
+    printf '%s\n' 'import QtQml' 'import Rime.Guard' \
+      'QtObject { Component.onCompleted: Qt.exit(RimeGuard.closed === true ? 0 : 3) }' > $probe/guard.qml
+    QT_QPA_PLATFORM=offscreen QT_FORCE_STDERR_LOGGING=1 QML_IMPORT_PATH=$out/${qmlPrefix}:${qt6.qtdeclarative}/${qmlPrefix} \
+      timeout 120 qml -platform offscreen $probe/guard.qml > $probe/out 2>&1 || { cat $probe/out; exit 1; }
+    grep 'rime-guard: registerTypes uri=Rime.Guard' $probe/out \
+      || { echo "Rime.Guard imported without its plugin registering anything:"; cat $probe/out; exit 1; }
 
     for qm in $out/share/rime-shell/translations/rime-shell_*.qm; do
       [ -e "$qm" ] || continue
