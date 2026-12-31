@@ -2753,6 +2753,17 @@ jobs:
         working-directory: installer
         run: ./test-installer-a11y.sh
 
+      # The disk and partition pages choose nothing by themselves, and offer
+      # only what can be a target. Run as shipped, with made-up disks.
+      - name: Run installer disk and partition choice suite
+        working-directory: installer
+        run: |
+          set -euo pipefail
+          Xvfb :77 -screen 0 1280x800x24 >/dev/null 2>&1 & x=$!
+          sleep 2
+          env GTK_A11Y=none DISPLAY=:77 GDK_BACKEND=x11 python3 ./test-installer-choices.py
+          kill "$x"
+
   engine:
     name: Package engine
     needs: changes

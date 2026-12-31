@@ -527,6 +527,20 @@ place_secureboot_key() {  # $1 = mounted target root
   return 0
 }
 
+# Why the partition of type $1 (attribute bits $2) may never be installed to; nothing when it may. Bit 0 of a GPT
+# partition's attributes says the machine needs it to work. The front end's PROTECTED_TYPES is the same list.
+protected_partition() {
+  case "${1,,}" in
+    c12a7328-f81f-11d2-ba4b-00a0c93ec93b|0xef) echo "an EFI partition"; return ;;
+    bc13c2ff-59e6-4262-a352-b275fd6f7172|21686148-6449-6e6f-744e-656564454649) echo "a boot partition"; return ;;
+    e3c9e316-0b5c-4db8-817d-f92df00215ae) echo "reserved by Windows"; return ;;
+    5808c8aa-7e8f-42e0-85d2-e1e90434cfb3|af9b60a0-1431-4f62-bc68-3311714a69ad|0x42) echo "part of a Windows dynamic disk"; return ;;
+    de94bba4-06d1-4d40-a16a-bfd50179d6ac|bfbfafe7-a34f-448a-9a5b-6213eb736c22|f4019732-066e-4e12-8273-346c5641494f|5265636f-7665-11aa-aa11-00306543ecac|0x27|0x12) echo "a recovery partition"; return ;;
+    0x5|0xf|0x85) echo "a container for other partitions"; return ;;
+  esac
+  if [[ ${2:-} =~ ^0x[0-9a-fA-F]+$ ]] && [ $(( $2 & 1 )) = 1 ]; then echo "needed by this computer"; fi
+}
+
 # ── A disk with more than one ESP ───────────────────────────────────────────
 #
 # bootupd does not install to "the ESP the caller chose". Read at bootupd
@@ -2492,6 +2506,13 @@ if [ -n "$_disk_mounts" ]; then
   fi
 fi
 
+# The same for what findmnt names differently: a btrfs subvolume, a volume
+# opened on top of a partition (LUKS, LVM, RAID), and swap in use.
+_disk_used=$(lsblk -nrpo NAME,MOUNTPOINT "$DISK" 2>/dev/null \
+  | awk -v live="$ESP_IS_LIVE" -v esp="$ESP_DEV" '$2 != "" && !(live == 1 && $1 == esp && $2 == "/run/initramfs/live") { print $1 }' | sort -u | tr '\n' ' ' || true)
+[ -z "$_disk_used" ] \
+  || die "$DISK is in use (${_disk_used% }) — refusing. Nothing has been erased."
+
 # Refuse a target that cannot possibly hold the install, BEFORE erasing it.
 # There used to be no check at all in headless mode, so a too-small stick was
 # wiped and the install then failed on space several minutes later —
@@ -2589,6 +2610,14 @@ if [ "$INSTALL_MODE" = partition ]; then
     c12a7328-f81f-11d2-ba4b-00a0c93ec93b|0xef) : ;;
     *) die "$ESP_DEV is not an EFI System Partition (partition type '${_esp_type:-none}'). Writing boot files there would not make the machine boot, and would damage whatever is on it. Nothing has been erased." ;;
   esac
+  # Partitions the machine or another system needs, by partition type and never
+  # by name, label or position. The front end does not offer them either; this
+  # does not rely on that.
+  _tpart=$(lsblk -dnP -o PARTTYPE,PARTFLAGS "$TARGET" 2>/dev/null | head -1 || true)
+  _why=$(protected_partition "$(sed -n 's/.*PARTTYPE="\([^"]*\)".*/\1/p' <<<"$_tpart")" \
+                             "$(sed -n 's/.*PARTFLAGS="\([^"]*\)".*/\1/p' <<<"$_tpart")")
+  [ -z "$_why" ] \
+    || die "$TARGET is $_why, and Rime OS never installs over one. Choose another partition. Nothing has been erased."
   # Container-member refusal: mkfs on an LVM PV / LUKS header silently destroys
   # everything inside it, and the live env may not even have the tooling to
   # notice it is mounted.

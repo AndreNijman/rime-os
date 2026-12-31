@@ -174,16 +174,94 @@ def list_partitions(disk):
     # split into words that the old heuristics then guessed back together. The
     # ESP detection below reads PARTTYPE out of this, so a guess here is a
     # guess about which partition is safe to write boot files to.
-    rc, txt = run(["lsblk", "-nP", "-o", "NAME,TYPE,SIZE,FSTYPE,LABEL,PARTTYPE", disk])
+    rc, txt = run(["lsblk", "-nP", "-o",
+                   "NAME,TYPE,SIZE,FSTYPE,LABEL,PARTTYPE,PARTFLAGS,MOUNTPOINT", disk])
     out = []
     for line in txt.splitlines():
         f = dict(re.findall(r'([A-Z:]+)="([^"]*)"', line))
-        if f.get("TYPE") != "part" or not f.get("NAME"):
-            continue
-        out.append({"dev": f"/dev/{f['NAME']}", "size": f.get("SIZE", "?"),
-                    "fstype": f.get("FSTYPE", ""), "label": f.get("LABEL", ""),
-                    "parttype": f.get("PARTTYPE", "")})
+        if f.get("TYPE") == "part" and f.get("NAME"):
+            out.append({"dev": f"/dev/{f['NAME']}", "size": f.get("SIZE", "?"),
+                        "fstype": f.get("FSTYPE", ""), "label": f.get("LABEL", ""),
+                        "parttype": f.get("PARTTYPE", ""), "flags": f.get("PARTFLAGS", ""),
+                        "used": False})
+        # What sits on a partition (an opened LUKS or LVM volume) is listed right
+        # after it; in use there means the partition is in use.
+        if f.get("MOUNTPOINT") and out and f.get("TYPE") != "disk":
+            out[-1]["used"] = True
     return out
+
+
+# Partitions other systems need, by partition type: never a place to install to.
+# The engine refuses the same ones by itself (protected_partition in rime-install);
+# test-installer-choices.py checks that the two lists are the same.
+PROTECTED_TYPES = {
+    "c12a7328-f81f-11d2-ba4b-00a0c93ec93b": "an EFI partition",
+    "0xef": "an EFI partition",
+    "bc13c2ff-59e6-4262-a352-b275fd6f7172": "a boot partition",
+    "21686148-6449-6e6f-744e-656564454649": "a boot partition",
+    "e3c9e316-0b5c-4db8-817d-f92df00215ae": "reserved by Windows",
+    "5808c8aa-7e8f-42e0-85d2-e1e90434cfb3": "part of a Windows dynamic disk",
+    "af9b60a0-1431-4f62-bc68-3311714a69ad": "part of a Windows dynamic disk",
+    "0x42": "part of a Windows dynamic disk",
+    "de94bba4-06d1-4d40-a16a-bfd50179d6ac": "a recovery partition",
+    "bfbfafe7-a34f-448a-9a5b-6213eb736c22": "a recovery partition",
+    "f4019732-066e-4e12-8273-346c5641494f": "a recovery partition",
+    "5265636f-7665-11aa-aa11-00306543ecac": "a recovery partition",
+    "0x27": "a recovery partition",
+    "0x12": "a recovery partition",
+    "0x5": "a container for other partitions",
+    "0xf": "a container for other partitions",
+    "0x85": "a container for other partitions",
+}
+
+
+def protected_partition(parttype, flags=""):
+    """Why a partition may never be installed to, or "". Bit 0 of a GPT
+    partition's attributes says the machine needs it to work."""
+    why = PROTECTED_TYPES.get((parttype or "").lower(), "")
+    if why:
+        return why
+    try:
+        return "needed by this computer" if int(flags or "0", 16) & 1 else ""
+    except ValueError:
+        return ""
+
+
+def size_bytes(dev):
+    """0 when it cannot be read; the engine then decides."""
+    rc, txt = run(["lsblk", "-bdno", "SIZE", dev])
+    return int(txt.strip()) if rc == 0 and txt.strip().isdigit() else 0
+
+
+def in_use(disk):
+    """True when anything on this disk is mounted or used as swap."""
+    rc, txt = run(["lsblk", "-nrpo", "NAME,MOUNTPOINT", disk])
+    return any(len(line.split()) > 1 for line in txt.splitlines())
+
+
+def floor_gb(gaming, partition):
+    """The smallest disk or partition the engine takes."""
+    offer = gaming_offer()
+    if offer:
+        return offer["gaming" if gaming else "plain"][1 if partition else 0]
+    return 10 if partition else 12
+
+
+def too_small(dev, gb):
+    size = size_bytes(dev)
+    return f"too small, Rime OS needs {gb} GB" if 0 < size < gb * 1000 ** 3 else ""
+
+
+def partition_refusal(p, gb):
+    """Why this partition cannot be chosen, or ""."""
+    if p["fstype"] in CONTAINER_FS:
+        return "holds an encrypted, RAID or LVM volume"
+    return (protected_partition(p["parttype"], p["flags"])
+            or ("in use" if p["used"] else "") or too_small(p["dev"], gb))
+
+
+def disk_refusal(dev):
+    return "in use" if in_use(dev) else too_small(dev, floor_gb(False, False))
 
 
 def device_fingerprint(dev):
@@ -599,6 +677,17 @@ list > row:selected:focus {{
 list > row {{ border-bottom: 1px solid alpha({text}, 0.06); }}
 list > row:last-child {{ border-bottom: none; }}
 list {{ background-color: transparent; }}
+
+/* A disk or partition to choose. Nothing is chosen until the user does it. */
+.rime-choice {{ padding: 12px 16px; border-radius: 0; border-bottom: 1px solid alpha({text}, 0.06); }}
+.rime-choice:last-child {{ border-bottom: none; }}
+.rime-choice:hover {{ background-color: {raised}; }}
+.rime-choice:checked {{ background-color: alpha({accent}, 0.13);
+                        box-shadow: inset 3px 0 0 {accent}; }}
+.rime-choice radio:checked {{ background-color: {accent}; color: {bg}; }}
+.rime-choice:disabled, .rime-choice:disabled label {{ filter: none; }}
+.rime-choice:disabled check {{ opacity: 0; }}
+.rime-choice:focus-visible {{ outline: 2px solid alpha({accent}, 0.6); outline-offset: -2px; }}
 
 .rime-go {{ background: {accent}; color: {bg}; font-weight: 600;
             border-radius: 4px; padding: 10px 28px; min-height: 44px; border: none; }}
@@ -1151,6 +1240,37 @@ class Installer(Adw.Application):
         b.set_sensitive(enabled)
         return b
 
+    def choices(self, rows, chosen):
+        """A list to choose one disk or partition from: rows are (content,
+        name, refusal). Nothing is chosen when it appears, and moving the
+        keyboard focus onto a row does not choose it. (A Gtk.ListBox selects
+        the row that is given the focus, also when a page opens.) A row with a
+        refusal is shown and cannot be chosen. chosen(index) is called on a
+        choice."""
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        box.add_css_class("rime-card")
+        box.set_valign(Gtk.Align.START)
+        first = None
+        for i, (content, name, refusal) in enumerate(rows):
+            b = Gtk.CheckButton()
+            b.add_css_class("rime-choice")
+            content.set_hexpand(True)
+            content.set_margin_start(SP * 3)
+            b.set_child(content)
+            a11y(b, f"{name}, cannot be used: {refusal}" if refusal else name)
+            if refusal:
+                b.set_sensitive(False)
+            else:
+                b.set_group(first)
+                first = first or b
+                b.connect("toggled", lambda w, i=i: chosen(i) if w.get_active() else None)
+            box.append(b)
+        sc = Gtk.ScrolledWindow(vexpand=True)
+        sc.set_focusable(False)
+        sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sc.set_child(box)
+        return sc
+
     # ── 1. welcome ───────────────────────────────────────────────────────────
     def p_welcome(self):
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP * 3)
@@ -1646,12 +1766,11 @@ class Installer(Adw.Application):
                               [(self.btn("Back", "rime-ghost", lambda *_: self.go("wifi")), False),
                                (self.btn("Rescan", "rime-ghost", lambda *_: self.go("disk")), True)])
 
-        self.disk_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
-        self.disk_list.add_css_class("rime-card")
+        rows, picked = [], []
+        go = self.btn("Continue", "rime-go", lambda *_: nxt(), False)
         for d in disks:
+            refusal = disk_refusal(d["dev"])
             r = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP)
-            r.set_margin_top(SP * 3); r.set_margin_bottom(SP * 3)
-            r.set_margin_start(SP * 4); r.set_margin_end(SP * 4)
             top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=SP * 3)
             top.append(lbl(d["dev"], "rime-mono rime-accent", wrap=False))
             top.append(lbl(d["size"], "rime-mono", wrap=False))
@@ -1670,12 +1789,14 @@ class Installer(Adw.Application):
             if d["labels"]:
                 bits.append(", ".join(d["labels"]))
             r.append(lbl("   ".join(bits), "rime-dim rime-mono", wrap=False))
-            self.disk_list.append(r)
-        self.disk_list.select_row(self.disk_list.get_row_at_index(0))
-        sc = Gtk.ScrolledWindow(vexpand=True)
-        sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        sc.set_child(self.disk_list)
-        body.append(sc)
+            if refusal:
+                r.append(lbl(f"Cannot be used: {refusal}", "rime-danger"))
+            rows.append((r, f"{d['dev']}, {d['size']}, {d['model']}", refusal))
+
+        def chosen(i):
+            picked[:] = [disks[i]["dev"]]
+            go.set_sensitive(True)
+        body.append(self.choices(rows, chosen))
         body.append(lbl("The disk you booted from is not listed.", "rime-dim"))
 
         # NixOS ISOs only: install the gaming system (Steam, Gaming Mode) from
@@ -1693,11 +1814,18 @@ class Installer(Adw.Application):
                             "gaming). You can add it later with rime install steam.",
                             "rime-dim"))
 
-        def nxt(_b):
-            row = self.disk_list.get_selected_row()
-            if row is None:
+        self.disk_err = lbl("", "rime-danger")
+        body.append(self.disk_err)
+
+        def nxt():
+            if not picked:
                 return
-            self.disk = self._disks[row.get_index()]["dev"]
+            gaming = self.cb_gaming is not None and self.cb_gaming.get_active()
+            small = too_small(picked[0], floor_gb(gaming, False))
+            if small:
+                self.disk_err.set_text(f"{picked[0]} is {small}{' with gaming' if gaming else ''}.")
+                return
+            self.disk = picked[0]
             if self.cb_gaming is not None:
                 self.answers["gaming"] = "yes" if self.cb_gaming.get_active() else "no"
             self.go("mode")
@@ -1705,7 +1833,7 @@ class Installer(Adw.Application):
         return self.frame("STEP 4 OF 7", "Select a disk",
                           "Where should Rime OS go?", body,
                           [(self.btn("Back", "rime-ghost", lambda *_: self.go("wifi")), False),
-                           (self.btn("Continue", "rime-go", nxt), True)])
+                           (go, True)])
 
     # ── 4. whole disk or one partition ───────────────────────────────────────
     def p_mode(self):
@@ -1806,52 +1934,45 @@ class Installer(Adw.Application):
             return self.frame("STEP 5 OF 7", "Choose a partition", self.disk, body,
                               [(self.btn("Back", "rime-ghost", lambda *_: self.go("mode")), False)])
 
-        self.part_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
-        self.part_list.add_css_class("rime-card")
+        rows, picked = [], []
+        go = self.btn("Continue", "rime-go", lambda *_: nxt(), False)
+        gb = floor_gb(self.answers.get("gaming") == "yes", True)
         for p in self._parts:
+            refusal = partition_refusal(p, gb)
             r = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=SP * 3)
-            r.set_margin_top(SP * 3); r.set_margin_bottom(SP * 3)
-            r.set_margin_start(SP * 4); r.set_margin_end(SP * 4)
-            blocked = p["fstype"] in CONTAINER_FS
-            r.append(lbl(p["dev"], "rime-mono" + ("" if blocked else " rime-accent"), wrap=False))
+            r.append(lbl(p["dev"], "rime-mono" + ("" if refusal else " rime-accent"), wrap=False))
             r.append(lbl(p["size"], "rime-mono", wrap=False))
             desc = p["fstype"] or "unformatted"
             if p["label"]:
                 desc += f"  {p['label']}"
-            if blocked:
-                desc += "   — cannot be used (container member)"
-            d = lbl(desc, "rime-danger" if blocked else "rime-dim", wrap=False)
+            if refusal:
+                desc += f"   {refusal}"
+            d = lbl(desc, "rime-dim", wrap=False)
             d.set_hexpand(True); d.set_xalign(1.0)
             r.append(d)
-            self.part_list.append(r)
-        sc = Gtk.ScrolledWindow(vexpand=True)
-        sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        sc.set_child(self.part_list)
-        body.append(sc)
+            rows.append((r, f"{p['dev']}, {p['size']}, {p['fstype'] or 'unformatted'} {p['label']}".strip(),
+                         refusal))
+
+        def chosen(i):
+            picked[:] = [self._parts[i]["dev"]]
+            go.set_sensitive(True)
+        body.append(self.choices(rows, chosen))
+        if all(refusal for _, _, refusal in rows):
+            body.append(lbl("None of these partitions can be used. Make one for Rime OS and "
+                            "come back; the steps are at rimeos.com/install.", "rime-danger"))
         body.append(lbl(f"EFI System Partition: {self.esp} — shared, not erased.",
                         "rime-dim rime-mono"))
-        self.part_err = lbl("", "rime-danger")
-        body.append(self.part_err)
 
-        def nxt(_b):
-            row = self.part_list.get_selected_row()
-            if row is None:
-                self.part_err.set_text("Select a partition to install into.")
-                return
-            p = self._parts[row.get_index()]
-            if p["fstype"] in CONTAINER_FS:
-                self.part_err.set_text(
-                    f"{p['dev']} is a {p['fstype']} member. Formatting it would "
-                    f"destroy everything inside it. Pick another partition.")
-                return
-            self.target = p["dev"]
-            self.go("account")
+        def nxt():
+            if picked:
+                self.target = picked[0]
+                self.go("account")
 
         return self.frame("STEP 5 OF 7", "Choose a partition",
-                          f"This partition will be erased. Everything else on "
-                          f"{self.disk} is kept.", body,
+                          f"The partition you choose will be erased. Everything else "
+                          f"on {self.disk} is kept.", body,
                           [(self.btn("Back", "rime-ghost", lambda *_: self.go("mode")), False),
-                           (self.btn("Continue", "rime-go", nxt), True)])
+                           (go, True)])
 
     # ── 5. account ───────────────────────────────────────────────────────────
     def p_account(self):

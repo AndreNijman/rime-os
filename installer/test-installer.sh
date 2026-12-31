@@ -311,6 +311,35 @@ print(subprocess.call(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=w, stderr=w
                 # partition that takes a btrfs install is too small for it.
                 check "ext4 needs a bigger floor" "needs a partition of at least 16 GB" \
                     "${pbase}"$'\n'"rootfs=ext4"
+                # Partitions another system needs are refused by their type, also
+                # when they are large enough: p3 is over the floor and becomes
+                # one after the other. The data type it starts with is allowed.
+                for _t in "c12a7328-f81f-11d2-ba4b-00a0c93ec93b|an EFI partition" \
+                          "e3c9e316-0b5c-4db8-817d-f92df00215ae|reserved by Windows" \
+                          "de94bba4-06d1-4d40-a16a-bfd50179d6ac|a recovery partition" \
+                          "bfbfafe7-a34f-448a-9a5b-6213eb736c22|a recovery partition" \
+                          "bc13c2ff-59e6-4262-a352-b275fd6f7172|a boot partition" \
+                          "5808c8aa-7e8f-42e0-85d2-e1e90434cfb3|part of a Windows dynamic disk"; do
+                    sudo -n sgdisk -t3:"${_t%%|*}" "$LOOP_DEV" >/dev/null 2>&1
+                    sudo -n partprobe "$LOOP_DEV" >/dev/null 2>&1; sudo -n udevadm settle --timeout=10 >/dev/null 2>&1
+                    check "engine: ${_t#*|} (${_t%%-*})" "$kept is ${_t#*|}, and Rime OS never installs over one" \
+                        "${pbase/target=$target/target=$kept}"
+                done
+                sudo -n sgdisk -t3:0700 -A3:set:0 "$LOOP_DEV" >/dev/null 2>&1
+                sudo -n partprobe "$LOOP_DEV" >/dev/null 2>&1; sudo -n udevadm settle --timeout=10 >/dev/null 2>&1
+                check "engine: a partition marked required" "$kept is needed by this computer" \
+                    "${pbase/target=$target/target=$kept}"
+                sudo -n sgdisk -A3:clear:0 "$LOOP_DEV" >/dev/null 2>&1
+                sudo -n partprobe "$LOOP_DEV" >/dev/null 2>&1; sudo -n udevadm settle --timeout=10 >/dev/null 2>&1
+                check "engine: an ordinary data partition gets past that" "The confirmation was typed for" \
+                    "${pbase/target=$target/target=$kept}"
+                # Swap in use anywhere on the disk: findmnt does not list it.
+                if sudo -n mkswap "$small" >/dev/null 2>&1 && sudo -n swapon "$small" 2>/dev/null; then
+                    check "engine: swap in use on the disk" "is in use" "$pbase"
+                    sudo -n swapoff "$small"
+                else
+                    echo "SKIP  engine: swap in use (this machine takes no swap on a loop device)"
+                fi
                 # …and a correct NAME carrying another partition's identity is
                 # refused on the identity, which is the case a name check misses.
                 check "identity of a kept partition" "is not the partition that was confirmed" \
