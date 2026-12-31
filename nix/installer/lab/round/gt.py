@@ -1,7 +1,7 @@
 """gt.py CASE: start lab/grub/grub-CASE.iso (Secure Boot, USB). good must reach the kernel; the others must show the message."""
 import importlib.util, json, os, re, sys, time, types
 K=os.environ["LABROOT"]; case={"initrd":"chk-good"}.get(sys.argv[1],sys.argv[1]); os.environ["RIME_OVMF"]=K+"/lab/fw"
-if case in ("pages","enc"): import subprocess; sys.exit(subprocess.run([sys.executable,"-I",K+"/gui-pages.py",case]).returncode)
+if case in ("pages","winesp","enc"): import subprocess; sys.exit(subprocess.run([sys.executable,"-I",K+"/gui-pages.py",case]).returncode)
 if case.startswith("menu-"): import subprocess; sys.exit(subprocess.run([sys.executable,"-I",K+"/gt-menu.py",case[5:]]).returncode)
 s=importlib.util.spec_from_file_location("iq",K+"/wt/installer/iso-qualify.py"); iq=importlib.util.module_from_spec(s); s.loader.exec_module(iq)
 GOOD=("chk-good",); W=K+"/lab/grub"; a=types.SimpleNamespace(work=W,mem=4096,smp=2,accel="kvm",no_network=True); n=case
