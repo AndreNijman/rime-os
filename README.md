@@ -359,7 +359,8 @@ grep ^ID= /etc/os-release     # ID=nixos is the current one
 ```
 
 Anything else is the image-based edition. It keeps getting updates through
-`sudo rime update`. [Moving an older install](https://rimeos.com/docs/nixos)
+`sudo rime update`; an end date will be announced at least 30 days before.
+[Moving an older install](https://rimeos.com/docs/nixos)
 explains how such a computer moves to the current one, and
 [docs/image-edition.md](docs/image-edition.md) covers its updates, packages and
 ISOs. You can also back up your files and install from the ISO above.
