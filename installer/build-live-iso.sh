@@ -558,8 +558,9 @@ function rime_start {
     echo ""
     echo "The menu returns in 60 seconds, or press Esc."
     sleep --interruptible 60
-    # Never fall through: with the kernel loaded and no initrd, GRUB would start it. The condition is a test because
-    # the signed GRUB has no true command, and a command it does not know ends the loop.
+    # Never fall through: with the kernel loaded and no initrd, GRUB would start it. The loop is for Esc, which leaves
+    # the menu drawn here and would come back to this place: it draws the menu again. The condition is a test because
+    # the signed GRUB has no true command and prints an error for it.
     while [ 1 = 1 ]; do configfile /boot/grub2/grub.cfg; done
 }
 
