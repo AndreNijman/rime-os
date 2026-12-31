@@ -67,7 +67,7 @@ def main(case):
     t0, m, last = time.time(), None, None
     try:
         while not m and proc.poll() is None and time.time() - t0 < limit + 300:
-            m = ser.wait(r"__Q_B__", 10, proc=proc)
+            m = ser.wait(r"__Q_B__", 10 / iq.SLOW, proc=proc)
             p = "%s/s%04d.png" % (work, time.time() - t0)
             qmp.screendump(p)
             with open(p, "rb") as f:
