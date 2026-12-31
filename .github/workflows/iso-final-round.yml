@@ -24,7 +24,7 @@ jobs:
       fail-fast: false
       max-parallel: 10
       matrix:
-        chain: [window-gaming, window-encrypted, window-part]   # all: plain, window-gaming, encrypted, window-encrypted, windows, window-part, window-choices, mok, refusals, sticks, login, online-plain, online-gaming
+        chain: [window-choices, window-gaming, window-encrypted, window-part]   # all: plain, window-gaming, encrypted, window-encrypted, windows, window-part, window-choices, mok, refusals, sticks, login, online-plain, online-gaming
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

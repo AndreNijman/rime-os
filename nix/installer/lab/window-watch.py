@@ -10,17 +10,21 @@ import os
 import sys
 import threading
 import time
+import traceback
 
 
 def watch(path):
-    while "gi.repository.Gtk" not in sys.modules or "gi.repository.Gio" not in sys.modules:
-        time.sleep(0.1)
-    from gi.repository import Gio, GLib, Gtk
-    latest, ready = [None], threading.Condition()
+    latest, ready = [json.dumps({"waiting": "the window's program is loading"}).encode()], threading.Condition()
 
     def writer():   # its own thread: a port nobody reads must not stop the window
         last, at = None, 0
-        with open(path, "wb", buffering=0) as f:
+        while True:   # the port can appear after the window
+            try:
+                port = os.open(path, os.O_WRONLY)   # never made: a file of that name would swallow everything
+                break
+            except OSError:
+                time.sleep(0.5)
+        with os.fdopen(port, "wb", buffering=0) as f:
             while True:
                 with ready:
                     ready.wait(1)
@@ -28,6 +32,20 @@ def watch(path):
                 if line and (line != last or time.time() - at > 1):
                     f.write(b"\n" + line + b"\n")
                     last, at = line, time.time()
+
+    def tell(state):
+        with ready:
+            latest[0] = json.dumps(state).encode()
+            ready.notify()
+
+    threading.Thread(target=writer, daemon=True).start()
+    while not hasattr(sys.modules["__main__"], "Installer"):   # every import of the window's program is done
+        time.sleep(0.1)
+    try:
+        from gi.repository import Gio, GLib, Gtk
+    except BaseException:
+        tell({"error": traceback.format_exc()})
+        return
 
     def walk(w):
         yield w
@@ -44,8 +62,9 @@ def watch(path):
         app = Gio.Application.get_default()
         win, stack = getattr(app, "win", None), getattr(app, "stack", None)
         page = stack.get_visible_child() if stack is not None else None
-        if page is None or not win.get_mapped():
-            return True
+        if page is None or win is None or not win.get_mapped():
+            tell({"waiting": "no page is shown yet"})
+            return
         names = {id(v): k for k, v in list(vars(app).items()) if isinstance(v, Gtk.Widget)}
         focus, items = win.get_focus(), []
         for w in walk(page):
@@ -61,7 +80,8 @@ def watch(path):
                     "focus": focus is not None and (focus is w or focus.is_ancestor(w))}
             if kind == "text":
                 key = getattr(app, "recovery_key", "")
-                item = {"kind": kind, "text": w.get_text().replace(key, "(recovery key)") if key else w.get_text()}
+                item = {"kind": kind, "left": round(box.get_x()), "right": round(box.get_x() + box.get_width()),
+                        "cut": w.get_layout().is_ellipsized(), "text": w.get_text().replace(key, "(recovery key)") if key else w.get_text()}
             elif kind == "password":
                 item["length"] = len(w.get_text())
             elif kind == "entry":
@@ -73,12 +93,15 @@ def watch(path):
             items.append(item)
         state = {"page": stack.get_visible_child_name(), "moving": stack.get_transition_running(), "active": win.is_active(),
                  "size": [win.get_width(), win.get_height()], "items": items}
-        with ready:
-            latest[0] = json.dumps(state).encode()
-            ready.notify()
+        tell(state)
+
+    def tick():
+        try:
+            look()
+        except Exception:   # reported, and looked at again: a silent observer looks like a dead window
+            tell({"error": traceback.format_exc()})
         return True
-    threading.Thread(target=writer, daemon=True).start()
-    GLib.timeout_add(250, look)
+    GLib.timeout_add(250, tick)
 
 
 if os.environ.get("RIME_LAB_WATCH"):

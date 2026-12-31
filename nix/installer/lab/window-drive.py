@@ -37,12 +37,15 @@ class Window:
 
     def __init__(self, backend, out):
         self.b, self.out, self.n, self.log = backend, out, 0, []
-        self.state, self.count, self.lock = None, 0, threading.Lock()
+        self.state, self.count, self.lock, self.other = None, 0, threading.Lock(), "nothing was reported"
 
     def feed(self, line):
         try:
             state = json.loads(line)
         except ValueError:
+            return
+        if "page" not in state:
+            self.other = state
             return
         with self.lock:
             self.state, self.count, self.b.size = state, self.count + 1, state["size"]
@@ -64,7 +67,7 @@ class Window:
 
     def brief(self):
         s = self.now()
-        return s and json.dumps({"page": s["page"], "items": [{k: v for k, v in i.items() if k not in ("x", "y")} for i in s["items"]]})
+        return str(self.other) if s is None else json.dumps({"page": s["page"], "items": [{k: v for k, v in i.items() if k not in ("x", "y")} for i in s["items"]]})
 
     def page(self, name, timeout=20, shot=None):
         s = self.until("page " + name, lambda s: s["page"] == name, timeout)
@@ -322,7 +325,33 @@ def case_choices(w, facts):
     w.shot("part-chosen-by-key")
 
 
-CASES = {"gaming": (Mouse, case_gaming), "enc": (Keys, case_enc), "part": (Mouse, case_part), "choices": (Mouse, case_choices)}
+def case_small(w, facts):
+    """The Secure Boot page, the one with the most text, on the smallest screen: all of it can be read and used."""
+    to_disks(w)
+    choose(w, "/dev/vda")
+    w.press("Continue")
+    w.page("mode")
+    w.press("Use the entire disk")
+    account(w, "rime-lab-small")
+    w.page("encrypt")
+    w.press("cb_encrypt")
+    w.until("encryption off", lambda s: not w.item("cb_encrypt")["chosen"])
+    w.press("Continue")
+    s = w.page("secureboot")
+    facts["size"], facts["reach_at_once"] = s["size"], {i["name"] or i.get("text"): i["hit"] for i in s["items"] if i["kind"] != "text"}
+    if "after about five minutes" not in w.text():
+        raise Problem("the page does not say how long the blue screen stays")
+    for want in ("e_mok1", "e_mok2", "Enrol and continue"):
+        w.reach(want)
+    for _ in range(4):
+        w.b.wheel(s["size"][0] // 2, s["size"][1] // 2)
+    w.shot("secureboot-below")
+    out = [i for i in w.now()["items"] if i["kind"] == "text" and (i["cut"] or i["left"] < 0 or i["right"] > s["size"][0])]
+    if out:
+        raise Problem("text is wider than the window: %s" % out)
+
+
+CASES = {"small": (Mouse, case_small), "gaming": (Mouse, case_gaming), "enc": (Keys, case_enc), "part": (Mouse, case_part), "choices": (Mouse, case_choices)}
 
 
 # ── the VM ──────────────────────────────────────────────────────────────────
@@ -417,6 +446,11 @@ def first_start(case, work, drv):
     a = types.SimpleNamespace(work=work, mem=4096, smp=4, accel="kvm", no_network=True)
     proc, ser, qmp = iq.start(a, name, iq.qemu_cmd(a, name, disk=work + "/disk.raw", firmware="uefi-sb",
                                                    vars_template=os.environ["RIME_OVMF"] + "/vars-mok.fd"))
+    # The comparison must refuse a flat area of the mark's own brightness, and the mark upside down.
+    good = pixels(mark, "240x60+0+0")
+    mean = [sum(good[i::3]) // (len(good) // 3) for i in range(3)]
+    wrong = {"flat": round(apart(good, bytes(mean) * (len(good) // 3))), "upside_down": round(apart(good, good[::-1]))}
+    prompts = []
     t0, typed, still, last, png = time.time(), 0, 0, b"", work + "/w90-now.png"
     try:
         while time.time() - t0 < 300 * iq.SLOW and proc.poll() is None:
@@ -426,12 +460,14 @@ def first_start(case, work, drv):
                 time.sleep(20)   # it must stay
                 qmp.screendump(work + "/w99-login.png")
                 if is_login(work + "/w99-login.png", mark):
-                    return iq.report(a, name, "pass", seconds=round(time.time() - t0), passphrase_typed=typed)
+                    ok = min(list(wrong.values()) + prompts) >= 12   # far from the limit of 4, or it proves nothing
+                    return iq.report(a, name, "pass" if ok else "fail", wrong_screens=wrong, prompts=prompts, seconds=round(time.time() - t0), passphrase_typed=typed)
             now = pixels(png)
             still = still + 1 if max(now) > 60 and apart(now, last) < 0.5 else 0
             last = now
             if case == "enc" and still >= 3 and typed < 5:
                 typed, still = typed + 1, 0
+                prompts.append(round(apart(pixels(png, "240x60+520+375"), good)))
                 os.replace(png, work + "/w9%d-disk-passphrase.png" % typed)
                 drv.type_text(qmp, DISKPW + "\n")
         return iq.report(a, name, "fail", reason="no login screen", passphrase_typed=typed, qemu_exit=proc.poll())
@@ -479,6 +515,8 @@ def main():
         "-device", "usb-tablet,bus=xhci.0", "-smbios", "type=11,path=" + cred, "-device", "virtio-serial-pci",
         "-chardev", "socket,id=win,path=%s/window.sock,server=on,wait=off" % work,
         "-device", "virtserialport,chardev=win,name=lab.window"] + new
+    if case == "small":
+        cmd = [c.replace("yres=800", "yres=720") for c in cmd]
     for i, d in enumerate(disks):
         cmd += ["-drive", "if=none,id=t%d,format=raw,file=%s" % (i, d), "-device", "virtio-blk-pci,drive=t%d,serial=lab%d" % (i, i)]
     proc, ser, qmp = iq.start(a, case, cmd)
@@ -496,7 +534,7 @@ def main():
                     w.feed(line)
     threading.Thread(target=listen, daemon=True).start()
     try:
-        w.until("the window to report", lambda s: True, 420)
+        w.until("the window to report", lambda s: True, 100)
         steps(w, facts)
         ok = True
     except (Problem, RuntimeError, OSError) as e:
@@ -513,7 +551,7 @@ def main():
         after = [digest(d) for d in disks]
         facts["sha256"] = {"before": before, "after": after}
         ok = ok and facts["windows_unchanged"] and after[1] == before[1] and (case == "part" or after == before)
-    if ok and case != "choices":
+    if ok and case not in ("choices", "small"):
         c = subprocess.run(["bash", root + "/syscheck.sh", disks[0], "plain-gaming" if case == "gaming" else "plain"],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         facts["installed_system"], ok = c.stdout, c.returncode == 0

@@ -21,7 +21,8 @@ case ${1:?} in
   window-encrypted) w enc ;;
   windows) o install part && o firstboot part ;;
   window-part) w part ;;
-  window-choices) step window-choices python3 -I wt/nix/installer/lab/window-drive.py choices ;;
+  window-choices) step window-choices python3 -I wt/nix/installer/lab/window-drive.py choices
+                  step window-small python3 -I wt/nix/installer/lab/window-drive.py small ;;
   mok) R=$LAB/run-plain; m() { step "mok-$1" python3 -I wt/nix/installer/lab/mok-drive.py --work "$R" --name "mok-$1" --disk "$R/idle.raw" --vars "$2" --password labmok12 "${@:3}"; }
        o install plain && cp "$R/install-plain.vars.fd" "$LAB/fresh.vars.fd" && { o mok plain && o mok-start plain && o mok-again plain
        # nobody there for five minutes, then nobody there in the countdown either, then somebody
