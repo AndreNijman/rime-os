@@ -24,12 +24,12 @@ COVERED="nixos_copy_wait nixos_medium_open nixos_mkroot nixos_medium_damaged nix
 # rime-install starts working when it is sourced, so its functions are taken out of it one by one.
 fn() { sed -n "/^$1() {/,/^}/p" "$ENGINE"; }
 # shellcheck disable=SC2016  # the pattern names a literal $2
-{ for f in write_result unmount_target clear_crashed_install die save_log_to_esp live_esp_readonly restore_console; do fn "$f"; done
+{ for f in write_result wrote_disk unmount_target clear_crashed_install die save_log_to_esp live_esp_readonly restore_console; do fn "$f"; done
   grep -E '^(log|have|note)\(\) *\{.*\}$' "$ENGINE"
   echo 'check_only_from() {'; sed -n '/^CHECK_ONLY=0$/,/^case/p' "$ENGINE"; echo '}; check_only_from'
   echo 'check_copy_arm() { case "$1" in'; sed -n '/^  --check-copy)$/,/^    ;;$/p' "$ENGINE"; echo 'esac; }'
 } > "$T/engine-functions.sh"
-for f in write_result unmount_target clear_crashed_install die save_log_to_esp live_esp_readonly restore_console log have note nixos_check_copy; do
+for f in write_result wrote_disk unmount_target clear_crashed_install die save_log_to_esp live_esp_readonly restore_console log have note nixos_check_copy; do
   grep -q "$f" "$T/engine-functions.sh" || bad "rime-install has no $f this test can take"
 done
 
@@ -49,7 +49,7 @@ world() {
   touch "$W"/efi/{shimx64.efi,grubx64.efi,mmx64.efi,BOOTX64.CSV} "$W"/grub/{grub-static-efi.cfg,grub-static-pre.cfg,configs.d/a.cfg}
   LOG="$W/log"; : > "$LOG"
   export RIME_NIXOS_STAMPS="$W/stamps" RIME_LIVE_MEDIUM="$W/live" RIME_COPY_LOCK="$W/lock" RIME_INSTALL_LOCK="$W/engine.lock" RIME_EFI_SYSFS="$W/uefi"
-  RESULT_ON=1; RESULT_FILE="$W/result"; RESULT_RECOVERY_KEY=""; RESULT_RECOVERY_SAVED=""; RESULT_RECOVERY_UNSAVED=""
+  RESULT_ON=1; RESULT_FILE="$W/result"; WRITING_FILE="$W/writing"; RESULT_RECOVERY_KEY=""; RESULT_RECOVERY_SAVED=""; RESULT_RECOVERY_UNSAVED=""
   PRINTK_SAVED=""; WROTE_DISK=0; INSTALLED_OK=0; ESP_IS_LIVE=0; TROOT="$W/root"; DISK=/dev/fake; ENCRYPT=no
   USERNAME=person; HOSTNAME=rime; P1=secret; LUKS_MAPPER=""; SIZE=60000000000
   # shellcheck source=/dev/null
