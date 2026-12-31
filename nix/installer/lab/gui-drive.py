@@ -67,6 +67,10 @@ class Screen:
         for down in (True, False):
             self.qmp.cmd("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
             time.sleep(0.15)
+        # The pointer must not stay on the button: the next page has its own button there, and the text under the
+        # pointer is then misread ("Contirue").
+        self.qmp.cmd("input-send-event", events=[{"type": "abs", "data": {"axis": "x", "value": 200}},
+                                                 {"type": "abs", "data": {"axis": "y", "value": 200}}])
         time.sleep(0.8)
 
     def click(self, phrase, dx=0):

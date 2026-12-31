@@ -19,6 +19,7 @@ case ${1:?} in
   encrypted) o install gb && o firstboot gb ;;
   window-encrypted) g enc ;;
   windows) o install part && o firstboot part; g pages ;;
+  windows-pages) g pages ;;
   mok) o install plain && o mok plain && o mok-start plain && o mok-again plain ;;
   refusals) o negative path; o negative signer; o negative manifest ;;
   sticks) step sticks bash mksticks.sh && { g chk-good; g chk-initrd; g chk-kernel; g menu-new-esc; } ;;
