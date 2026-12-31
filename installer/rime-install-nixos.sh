@@ -583,7 +583,7 @@ Nothing has been erased. The ISO was built incorrectly; download it again."
     [ "$NIXOS_ESP_WINDOWS" = 0 ] || die "$ESP_DEV is Windows' EFI System Partition (it holds Windows Boot Manager). Rime OS keeps its kernels on its own EFI System Partition and does not put them beside Windows' boot files.
 
 Nothing has been erased — your disks are untouched.
-Install from Windows with the Rime OS installer app (it makes Rime's own EFI partition), or create a separate EFI System Partition of at least 1 GB for Rime and choose that one."
+Create a separate EFI System Partition of at least 1 GB for Rime, formatted as FAT32, and choose that one. The steps are at rimeos.com/install."
   fi
 
   # ── timezone: required ─────────────────────────────────────────────────────
