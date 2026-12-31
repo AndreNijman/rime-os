@@ -1,0 +1,92 @@
+# TEMPORARY, on this branch only: the final round on the finished installer ISO, in VMs on GitHub's runners.
+# It never builds an ISO, holds no secrets and publishes nothing. Not for main.
+name: Final round on the installer ISO
+on:
+  push:
+    branches: [ci/iso-final-round]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: iso-final-round
+  cancel-in-progress: false
+env:
+  ISO_RUN: "52879173181"
+  ISO_SHA256: 0d1cf4173636b6be511a8e0f2450ca19c6db918f57950beed209031ad9979c33
+  LABROOT: /var/tmp/rl
+jobs:
+  chain:
+    name: ${{ matrix.chain }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        chain: [plain]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/free-disk-space
+        with:
+          required-gb: "70"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: iso
+          path: /var/tmp/rl/iso
+          run-id: ${{ env.ISO_RUN }}
+          github-token: ${{ github.token }}
+      - name: The exact file
+        run: |
+          set -euo pipefail
+          cd "$LABROOT/iso"; echo "$ISO_SHA256  rime-os-x86_64.iso" | sha256sum -c
+          chmod a-w rime-os-x86_64.iso; cat rime-os-x86_64.iso.json
+      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+      - name: The lab's own tools, firmware and Rime's public key
+        run: |
+          set -euo pipefail
+          sudo chmod 0666 /dev/kvm; nproc; free -m; df -h /
+          D=nix/installer/lab/round
+          tools="zrf6n102wlh9zs6imv9dsy085iyxqiyi-qemu-host-cpu-only-10.1.5 xahxrjs30p3mw0a42bqg9ikgkikskw8m-python3-3.14.8
+            y1gravakn32yll26y7y6y8zfn19pd16d-dosfstools-4.2 kj81sima8i4g7knzfd0yg93wh7wbhalm-gptfdisk-1.0.10
+            c4drsidxxnycsp2ymzh0vw38h2q8a20d-imagemagick-7.1.2-34 lhd9l178hd77h3idwwwh0mgw4c85v6a8-libisoburn-1.5.8.pl02
+            nir241y4rfc6vwzdn9fk8nnf0hascnir-mtools-4.0.49 gz1libfmv7nvffamx1kk2k3jlbwxqa5h-ntfs3g-2026.9.28
+            p5ly7qc9305x9mn0wnc9wc5wd8ncvjf0-python3.14-virt-firmware-25.12 986sr0g2d92gsnrjn0kvb6gnxfmw8srg-squashfs-tools-4.7.5
+            djfdjhzmdmczy17knr21f0d43kq4xrra-tesseract-5.5.3"
+          P=
+          for t in $tools; do nix-store --realise "/nix/store/$t" >/dev/null; P="$P/nix/store/$t/bin:/nix/store/$t/sbin:"; done
+          mkdir -p "$LABROOT"/{lab,tmp,FV}; ln -s "$GITHUB_WORKSPACE" "$LABROOT/wt"; cp $D/* "$LABROOT/"
+          tar -C "$LABROOT/FV" -xJf $D/ovmf-ms.tar.xz
+          openssl x509 -in nix/pkgs/kernel/signing/rime-mok.pem -outform DER -out "$LABROOT/rime-mok.der"
+          echo "2fdd2f55e18d6d56ca97094bb9ffa116d9ad962c8cb5591484ee1e2a6958bcbb  $LABROOT/rime-mok.der" | sha256sum -c
+          cat > "$LABROOT/env.sh" <<EOF
+          export LABROOT=$LABROOT LAB=$LABROOT/lab ISO=$LABROOT/iso/rime-os-x86_64.iso PLAN=$LABROOT/iso/rime-os-x86_64.iso.json
+          export MOK=$LABROOT/rime-mok.der RIME_OVMF_SRC=$LABROOT/FV START_FREE_MB=6000 LAB_SLOW=5 TMPDIR=$LABROOT/tmp
+          export PATH=$P\$PATH
+          EOF
+          . "$LABROOT/env.sh"; qemu-system-x86_64 --version | head -1; bash nix/installer/lab/offline.sh prep; ls -l "$LAB/fw"
+      - name: Run the chain
+        env:
+          CHAIN: ${{ matrix.chain }}
+        run: |
+          . "$LABROOT/env.sh"; bash "$LABROOT/round.sh" "$CHAIN"
+      - if: always()
+        run: cat "$LABROOT/steps/results.txt" >> "$GITHUB_STEP_SUMMARY" || true
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: round-${{ matrix.chain }}
+          retention-days: 14
+          path: |
+            ${{ env.LABROOT }}/steps/
+            ${{ env.LABROOT }}/lab/out/
+            ${{ env.LABROOT }}/lab/run-*/*.png
+            ${{ env.LABROOT }}/lab/run-*/*.json
+            ${{ env.LABROOT }}/lab/run-*/*.log
+            ${{ env.LABROOT }}/lab/run-*/*.err
+            ${{ env.LABROOT }}/lab/grub/*.png
+            ${{ env.LABROOT }}/lab/grub/*.log
+            ${{ env.LABROOT }}/lab/grub/*.json
+            ${{ env.LABROOT }}/lab/race/*.png
+            ${{ env.LABROOT }}/lab/race/*.log

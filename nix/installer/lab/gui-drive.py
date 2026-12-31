@@ -29,7 +29,7 @@ class Screen:
         png = os.path.join(self.work, "gui-now.png")
         self.qmp.screendump(png)
         big = os.path.join(self.work, "gui-now-big.png")
-        subprocess.run(["magick", png, "-colorspace", "Gray", "-negate", "-resize", "%d%%" % (ZOOM * 100), big], check=True)
+        subprocess.run(["magick", png, "-colorspace", "Gray", "-level", "0%,50%", "-negate", "-resize", "%d%%" % (ZOOM * 100), big], check=True)
         out = subprocess.run(["tesseract", big, "-", "--psm", "11", "tsv"], capture_output=True, text=True).stdout
         self.words = [(r["text"], int(r["left"]) // ZOOM, int(r["top"]) // ZOOM, int(r["width"]) // ZOOM, int(r["height"]) // ZOOM)
                       for r in csv.DictReader(io.StringIO(out), delimiter="\t", quoting=csv.QUOTE_NONE)
@@ -92,7 +92,7 @@ def main():
         s = Screen(qmp, a.work)
         s.n = 90
         try:
-            text = s.wait(r"alex|Alex", 420)
+            text = s.wait(r"alex|Alex|Username|Enter password", 420)
             s.read(keep="login")
             return iq.report(a, "gui-start", "pass", text=text)
         except RuntimeError as e:

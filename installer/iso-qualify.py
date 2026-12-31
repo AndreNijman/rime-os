@@ -582,7 +582,8 @@ def mode_firstboot_nixos(a):
             "print(\"C\" if struct.unpack(\"<I\",fcntl.ioctl(f,0x80086601,bytes(8))[:4])[0] & 0x800000 else \"-\")' 2>&1 | tail -n 1; "
             "sudo -n journalctl -b --no-pager 2>&1 | grep -c -i 'copy-on-write' || true; "
             + (("printf '__RQ_%s__\\n' ONLINE; nm-online -q -t 60; rime trust --gate 2>&1; printf 'gate_rc=%s\\n' $?; "
-                "sudo -n rime update 2>&1 | tail -n 25; printf 'update_rc=%s\\n' ${PIPESTATUS[0]}; ")
+                "sudo -n rime update > /var/tmp/u.log 2>&1; printf 'update_rc=%s\\n' $?; tr '\\r' '\\n' < /var/tmp/u.log | grep -v '^Downloading' | grep -v '^ *$' | cut -c1-220 | tail -n 90; "
+                "printf 'profile=%s\\n' $(readlink -f /nix/var/nix/profiles/system); printf 'running=%s\\n' $(readlink -f /run/current-system); sudo -n ls /boot/loader/entries; ")
                if a.online else "") +
             "printf '__RQ_%s__\\n' GREETER; for i in $(seq 60); do g=$(" + greeter + "); case $g in *VTNr=1*Class=greeter*) break;; esac; sleep 2; done; echo \"$g\"; systemctl is-active greetd.service; "
             "printf '__RQ_%s__\\n' END\n"
