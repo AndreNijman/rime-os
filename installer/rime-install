@@ -1224,6 +1224,7 @@ quiet_console
 # Clear any mounts left behind by a previous aborted run, so a retry is not
 # blocked by its own leftovers ("currently mounted — refusing").
 unmount_target
+if [ "$CHECK_ONLY" = 0 ]; then umount -R "$TROOT" 2>/dev/null || true; fi
 # bootc installs from THIS environment (see "Where the OS comes from"), so its
 # absence is a refusal here and not a "command not found" after the disk is
 # prepared. --check-passphrase is exempt: it reads no image and no disk, and so
@@ -2495,6 +2496,13 @@ esac
 # the exception needs partition mode, the mounted device to BE the ESP named
 # in the answers, and it to be mounted exactly at the live medium's path.
 ESP_IS_LIVE=0
+# An encrypted install that was killed leaves its volume open (luks-UUID, the
+# name given below), and it would keep this disk busy until a restart. Closing
+# one that is still in use fails, and the checks that follow then refuse.
+while read -r _left; do
+  log "luks: closing $_left, left open by an earlier attempt"
+  cryptsetup close "$_left" >>"$LOG" 2>&1 || true
+done < <(lsblk -nrpo NAME,TYPE "$DISK" 2>/dev/null | awk '$2 == "crypt" && $1 ~ "^/dev/mapper/luks-" { print $1 }' | sort -u)
 _disk_mounts=$(findmnt -rno SOURCE,TARGET | awk -v d="$DISK" 'index($1, d) == 1 { s = substr($1, length(d) + 1); if (s == "" || s ~ /^p?[0-9]+$/) print }' | sort -u)
 if [ -n "$_disk_mounts" ]; then
   if [ "$INSTALL_MODE" = partition ] && [ -n "$ESP_DEV" ] \

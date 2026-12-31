@@ -186,7 +186,7 @@ def list_partitions(disk):
                         "used": False})
         # What sits on a partition (an opened LUKS or LVM volume) is listed right
         # after it; in use there means the partition is in use.
-        if f.get("MOUNTPOINT") and out and f.get("TYPE") != "disk":
+        if foreign_mount(f.get("MOUNTPOINT")) and out and f.get("TYPE") != "disk":
             out[-1]["used"] = True
     return out
 
@@ -233,10 +233,16 @@ def size_bytes(dev):
     return int(txt.strip()) if rc == 0 and txt.strip().isdigit() else 0
 
 
+def foreign_mount(at):
+    """Mounted or swap, and not left there by an earlier try of our own engine:
+    that lets go of its leftovers when it starts, so they must not keep a user
+    from trying again."""
+    return bool(at) and not (at + "/").startswith(("/run/rime-target/", "/run/rime-installer/nixos/"))
+
+
 def in_use(disk):
-    """True when anything on this disk is mounted or used as swap."""
     rc, txt = run(["lsblk", "-nrpo", "NAME,MOUNTPOINT", disk])
-    return any(len(line.split()) > 1 for line in txt.splitlines())
+    return any(foreign_mount(line.partition(" ")[2]) for line in txt.splitlines())
 
 
 def floor_gb(gaming, partition):

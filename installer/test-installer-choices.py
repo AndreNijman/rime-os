@@ -35,7 +35,11 @@ WINDOWS = {
 }
 DATA_FIRST = {"xb1": (500 * GB, DATA, "ntfs", "Data", "", ""), "xb2": (2 * GB, EFI, "vfat", "RIMEESP", "", ""),
               "xb3": (60 * GB, LINUX, "", "", "", "")}
-DISKS = {"xa": (700 * GB, WINDOWS), "xb": (600 * GB, DATA_FIRST), "xc": (8 * GB, {}), "xd": (600 * GB, {})}
+# Rime OS is on it already, and an earlier try of this installer that was killed still has it mounted.
+RETRY = {"xe1": (2 * GB, EFI, "vfat", "RIME-ESP", "", "/run/rime-target/boot"),
+         "xe2": (90 * GB, "4f68bce3-e8cd-4db1-96e7-fbcaf984b709", "btrfs", "rime-root", "", "/run/rime-target")}
+DISKS = {"xa": (700 * GB, WINDOWS), "xb": (600 * GB, DATA_FIRST), "xc": (8 * GB, {}), "xe": (100 * GB, RETRY),
+         "xd": (600 * GB, {})}
 
 FAKE = r'''#!%s
 import json, sys
@@ -199,7 +203,8 @@ def main():
         if r:
             common("whole disk", r)
             usable = {k for k, v in r["rows"].items() if v}
-            check("whole disk: a disk in use or too small cannot be chosen", usable == {"/dev/xb", "/dev/xd"}, r["rows"])
+            check("whole disk: a disk in use or too small cannot be chosen", usable == {"/dev/xb", "/dev/xd", "/dev/xe"}, r["rows"])
+            check("whole disk: one with Rime OS, mounted by an earlier try, can be chosen again", r["rows"].get("/dev/xe"), r["rows"])
     same_list()
     print("installer-choices: %s" % ("FAILED (%d)" % bad if bad else "all passed"))
     return 1 if bad else 0

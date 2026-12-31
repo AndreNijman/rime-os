@@ -333,6 +333,45 @@ print(subprocess.call(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=w, stderr=w
                 sudo -n partprobe "$LOOP_DEV" >/dev/null 2>&1; sudo -n udevadm settle --timeout=10 >/dev/null 2>&1
                 check "engine: an ordinary data partition gets past that" "The confirmation was typed for" \
                     "${pbase/target=$target/target=$kept}"
+                # A second try in the same session. The first was killed and
+                # left its encrypted volume open and mounted: the engine lets
+                # go of its own leftovers and the disk can be used again.
+                if command -v cryptsetup >/dev/null && command -v mkfs.ext4 >/dev/null; then
+                    _u=$(python3 -c 'import uuid; print(uuid.uuid4())')
+                    printf 'labpass-1' | sudo -n cryptsetup luksFormat --batch-mode --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --uuid "$_u" "$kept" - 2>/dev/null
+                    printf 'labpass-1' | sudo -n cryptsetup open --key-file - "$kept" "luks-$_u"
+                    sudo -n mkfs.ext4 -q "/dev/mapper/luks-$_u"; sudo -n mkdir -p /run/rime-target
+                    # shellcheck disable=SC2033  # the real mount, deliberately
+                    if sudo -n mount "/dev/mapper/luks-$_u" /run/rime-target; then
+                        printf '%s\n' "$pbase" > "$ANS"
+                        out=$(sudo -n RIME_BOOTC="$BOOTC_STUB" RIME_IMAGE="$ENGINE_IMAGE" RIME_DRY_RUN=1 \
+                              "$ENGINE" --headless "$ANS" 2>&1 </dev/null)
+                        if grep -q 'RIME-INSTALL-DRYRUN-OK' <<<"$out" && [ ! -e "/dev/mapper/luks-$_u" ]; then
+                            printf 'PASS  %-30s\n' "retry after a killed encrypted try"; pass=$((pass+1))
+                        else
+                            printf 'FAIL  %-30s %s\n' "retry after a killed encrypted try" \
+                                "$(grep -m1 RIME-INSTALL-FAILED <<<"$out" || echo 'the volume is still open')"; fail=$((fail+1))
+                        fi
+                        # The same volume mounted by somebody else is not ours to close.
+                        printf 'labpass-1' | sudo -n cryptsetup open --key-file - "$kept" "luks-$_u" 2>/dev/null
+                        # shellcheck disable=SC2033  # the real mount, deliberately
+                        _m=$(mktemp -d /var/tmp/rime-other.XXXXXX); sudo -n mount "/dev/mapper/luks-$_u" "$_m"
+                        check "engine: somebody else's open volume" "is in use" "$pbase"
+                        sudo -n umount "$_m"; rmdir "$_m"
+                    else
+                        echo "FAIL  retry after a killed encrypted try: the fixture did not mount"; fail=$((fail+1))
+                    fi
+                    sudo -n cryptsetup close "luks-$_u" 2>/dev/null; sudo -n wipefs -qa "$kept"
+                else
+                    echo "SKIP  retry after a killed encrypted try (no cryptsetup)"
+                fi
+                # Replacing an existing Rime OS: its own partition types are targets.
+                for _t in 8304 8300; do
+                    sudo -n sgdisk -t3:$_t "$LOOP_DEV" >/dev/null 2>&1
+                    sudo -n partprobe "$LOOP_DEV" >/dev/null 2>&1; sudo -n udevadm settle --timeout=10 >/dev/null 2>&1
+                    check "engine: a Linux partition ($_t) gets past that" "The confirmation was typed for" \
+                        "${pbase/target=$target/target=$kept}"
+                done
                 # Swap in use anywhere on the disk: findmnt does not list it.
                 if sudo -n mkswap "$small" >/dev/null 2>&1 && sudo -n swapon "$small" 2>/dev/null; then
                     check "engine: swap in use on the disk" "is in use" "$pbase"
