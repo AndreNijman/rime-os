@@ -407,10 +407,18 @@ until [ -e $S/writing ]; do sleep 0.5; done; sleep 15
 echo LAB-KILL-DURING; systemctl kill -s KILL rime-installer.service; screen during
 until grep -qx status=ok $S/result; do sleep 1; done; sleep 20
 K=$(mktemp -p /dev/shm); sed -n "s/^recovery_key=//p" $S/result >$K
-echo "LAB-KEY length $(($(wc -c <$K) - 1)), record $(stat -c "%a %U" $S/result) on $(findmnt -no FSTYPE -T $S/result); also in: \
-$(grep -rlFf $K /var/log /run /tmp /var/tmp /root /etc /home 2>/dev/null | grep -vx $S/result | tr "\n" " ")journal lines: $(journalctl -b --no-pager | grep -cFf $K) end"
+mkdir -p /mnt; HITS=$(grep -rlFf $K /var /tmp /root /etc /home /run 2>/dev/null | grep -vx $S/result; grep -lFf $K /proc/[0-9]*/cmdline 2>/dev/null)
+eval "$(sed -n "/^write_report() {/,/^}/p" /usr/bin/rime-installer-launch)"; LOG=/var/log/rime-installer-launch.log start_failures=0 relaunches=0
+write_report 1 >/dev/shm/report; REPORT=$(wc -l </dev/shm/report)/$(grep -cFf $K /dev/shm/report)
+sync; DISK=$(for p in $(lsblk -lnpo NAME,FSTYPE /dev/vda | awk "\$2 == \"vfat\" {print \$1}"); do echo $p:$(grep -acFf $K $p); done | tr "\n" " ")
+STICK=$(blkid -L RIMEEFI); mount -o ro $STICK /mnt && COPY=$(cd /mnt && ls -l >&2; grep -rlFf $K . | tr "\n" " "); umount /mnt
+echo "LAB-KEY length $(($(wc -c <$K) - 1)), record $(stat -c "%a %U" $S/result) on $(findmnt -no FSTYPE -T $S/result); also in: $HITS; \
+report lines/hits $REPORT; disk EFI hits: $DISK; stick $STICK: $COPY; journal lines: $(journalctl -b --no-pager | grep -cFf $K) end"
 rm $K; echo LAB-KILL-AFTER; systemctl kill -s KILL rime-installer.service; screen after
 until pgrep -f "^python3 /usr/bin/rime-installer-gui" >/dev/null; do sleep 1; done; sleep 90
+echo "LAB-LIMIT $(for p in $(pgrep -f "^python3 /usr/bin/rime-installer-gui"); do awk '/^Max core file size/ {print $5 "/" $6}' /proc/$p/limits; done | sort -u | tr "\n" " ")end"
+pkill -SEGV -f "^python3 /usr/bin/rime-installer-gui"; sleep 10
+echo "LAB-DUMPS $(find /var/lib/systemd/coredump /root /tmp /run /var/tmp -xdev -type f \( -name "core*" -o -path "*/coredump/*" \) 2>/dev/null | wc -l) end"
 systemctl kill -s KILL rime-installer.service; screen again
 """
 
@@ -431,10 +439,22 @@ def case_crash(w, facts):
     finish(w, facts)
     facts["after"] = screen_text(w, "after", "Rime OS is installed. Do not install it again.", "type r and press Enter")
     key, text = w.now().get("key_sha256"), w.text()
-    m = re.search(r"LAB-KEY length (\d+), record (\S+ \S+) on (\S+); also in: (.*?)journal lines: (\d+) end", w.b.ser.text(), re.S)
+    m = re.search(r"LAB-KEY length (\d+), record (\S+ \S+) on (\S+); also in: (.*?); report lines/hits (\d+)/(\d+); disk EFI hits: (.*?); "
+                  r"stick (\S*): (.*?); journal lines: (\d+) end", w.b.ser.text(), re.S)
     facts["key"] = m.groups() if m else None
-    if not key or not m or int(m.group(1)) < 60 or m.group(2, 3) != ("600 root", "tmpfs") or m.group(4).strip() or m.group(5) != "0":
+    efi = re.findall(r"(\S+):(\d+)", m.group(7)) if m else []
+    if (not key or not m or int(m.group(1)) < 60 or m.group(2, 3) != ("600 root", "tmpfs") or m.group(4).strip() or int(m.group(5)) < 10
+            or m.group(6) != "0" or not efi or any(n != "0" for _, n in efi) or m.group(10) != "0"):
         raise Problem("the recovery key is not kept as it should be: %s" % (facts["key"],))
+    # The one other place is the copy on the stick, and then the page must say so and what it means.
+    copy = m.group(9).split()
+    facts["copy_on_stick"] = copy
+    if copy not in ([], ["./rime-recovery-key-rime-lab-crash.txt"]):
+        raise Problem("the key is in unexpected files on the stick: %s" % copy)
+    if copy and not ("A copy is on the USB stick" in text and "Anyone who has that stick can read the key and unlock this disk" in text):
+        raise Problem("the page does not say what the copy on the stick means: " + text)
+    if not copy and "could NOT be saved to the USB stick" not in " ".join(text.split()):
+        raise Problem("the page does not say that there is no copy: " + text)
     seen = w.count
     w.b.key("ret")
     w.until("a new window", lambda s: w.count > seen + 3, 100)
@@ -442,6 +462,10 @@ def case_crash(w, facts):
     if w.now().get("key_sha256") != key or "WRITE THIS DOWN" not in w.text() or "Rime OS is installed." not in w.text():
         raise Problem("the last page does not come back with the same key: " + w.text())
     facts["again"] = screen_text(w, "again", "Rime OS is installed. Do not install it again.")
+    out = w.b.ser.text()
+    facts["core_limit"], facts["dumps"] = re.findall(r"LAB-LIMIT (.*?)end", out)[-1:], re.findall(r"LAB-DUMPS (\d+) end", out)[-1:]
+    if facts["core_limit"] != ["0/0 "] or facts["dumps"] != ["0"]:
+        raise Problem("a crash dump is possible: limits %s, files %s" % (facts["core_limit"], facts["dumps"]))
     w.b.key("r")
     restarts(w, facts, lambda: w.b.key("ret"))
 
@@ -623,6 +647,8 @@ def main():
         cmd += ["-smbios", "type=11,path=" + c]
     if case in ("crash", "gaming"):   # these end with a restart, which ends the machine
         cmd.append("-no-reboot")
+    if case == "crash":   # a stick that can be written, as a real one: into a temporary file, never into the ISO
+        cmd = [c.replace("id=stick,format=raw,readonly=on", "id=stick,format=raw,snapshot=on") for c in cmd]
     if case == "small":
         cmd = [c.replace("yres=800", "yres=720") for c in cmd]
     for i, d in enumerate(disks):

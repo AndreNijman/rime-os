@@ -11,8 +11,8 @@ concurrency:
   group: iso-final-round-${{ github.sha }}
   cancel-in-progress: false
 env:
-  ISO_RUN: "52879173181"
-  ISO_SHA256: 0d1cf4173636b6be511a8e0f2450ca19c6db918f57950beed209031ad9979c33
+  ISO_RUN: "52908903519"
+  ISO_SHA256: c7a0a89c39ae286cde7396db0d5a39099a7b2390694d45270e9b9cb41b4cc9a4
   ISO_RELEASE: "2026.12.31.3"
   LABROOT: /var/tmp/rl
   LAB_REHEARSE: ""
@@ -25,7 +25,7 @@ jobs:
       fail-fast: false
       max-parallel: 10
       matrix:
-        chain: [mok] # all: plain, window-gaming, encrypted, window-encrypted, windows, window-part, window-choices, mok, refusals, sticks, login, online-plain, online-gaming
+        chain: [plain, window-gaming, encrypted, window-encrypted, windows, window-part, window-choices, mok, refusals, sticks, login, online-plain, online-gaming]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
