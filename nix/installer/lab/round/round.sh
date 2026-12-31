@@ -33,6 +33,7 @@ case ${1:?} in
   login) o install plain && o firstboot plain && step race python3 -I race.py old ;;
   online-plain) o install plain && o firstboot plain && o online plain ;;
   online-gaming) o install gaming && o firstboot gaming && o online gaming ;;
+  slow-*) step "$1" python3 -I wt/nix/installer/lab/slow-drive.py "${1#slow-}" ;;
   *) echo "unknown chain $1"; exit 2 ;;
 esac
 echo; cat steps/results.txt; exit $bad
