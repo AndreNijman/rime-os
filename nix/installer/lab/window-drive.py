@@ -232,6 +232,30 @@ def case_gaming(w, facts):
     restarts(w, facts, lambda: w.press("Reboot now"))
 
 
+def save_key(w, facts):
+    """The person asks for a copy on the small stick, and the page names the file. main() reads it from the stick."""
+    facts["key_sha256"] = w.now().get("key_sha256")
+    drop = lambda: next(i for i in w.now()["items"] if i["kind"] == "dropdown")
+    facts["sticks"] = [drop()["text"]]
+    for _ in range(3):
+        if re.search(r"\(([^,]+), /dev/", drop()["text"]).group(1).strip() == "64M":
+            break
+        w.focus(drop()["text"])
+        for name in ("spc", "down", "ret"):
+            w.b.key(name)
+            time.sleep(1)
+        w.until("the page again", lambda s: True)
+        facts["sticks"].append(drop()["text"])
+    else:
+        raise Problem("the small stick cannot be chosen: %s" % facts["sticks"])
+    w.press("Save the key")
+    w.until("the copy to be named", lambda s: re.search(r"(Saved as|Not saved)", w.text()), 60)
+    facts["saved"] = re.search(r"(Saved as|Not saved).{0,120}", w.text()).group(0)
+    w.shot("key-saved")
+    if not re.match(r"Saved as rime-recovery-key-rime-lab-enc\.txt on /dev/sd[a-z]", facts["saved"]):
+        raise Problem("the copy was not saved: " + facts["saved"])
+
+
 def case_enc(w, facts):
     to_disks(w)
     choose(w, "/dev/vda")
@@ -253,6 +277,7 @@ def case_enc(w, facts):
     finish(w, facts)
     if "WRITE THIS DOWN" not in facts["last_page"]:
         raise Problem("no recovery key is shown")
+    save_key(w, facts)
     for name in ("pgdn",) * 6:
         w.b.key(name)
     w.shot("done-below")
@@ -410,7 +435,7 @@ K=$(mktemp -p /dev/shm); sed -n "s/^recovery_key=//p" $S/result >$K
 mkdir -p /mnt; HITS=$(grep -rlFf $K /var /tmp /root /etc /home /run 2>/dev/null | grep -vx $S/result; grep -lFf $K /proc/[0-9]*/cmdline 2>/dev/null)
 eval "$(sed -n "/^write_report() {/,/^}/p" /usr/bin/rime-installer-launch)"; LOG=/var/log/rime-installer-launch.log start_failures=0 relaunches=0
 write_report 1 >/dev/shm/report; REPORT=$(wc -l </dev/shm/report)/$(grep -cFf $K /dev/shm/report)
-sync; DISK=$(for p in $(lsblk -lnpo NAME,FSTYPE /dev/vda | awk "\$2 == \"vfat\" {print \$1}"); do echo $p:$(grep -acFf $K $p); done | tr "\n" " ")
+sync; DISK=$(for p in $(lsblk -lnpo NAME,FSTYPE /dev/vda | awk "\$2 == \"vfat\" {print \$1}"); do echo $p:$(tr "\\0" "\\n" <$p | grep -cFf $K); done | tr "\n" " ")
 STICK=$(blkid -L RIMEEFI); mount -o ro $STICK /mnt && COPY=$(cd /mnt && ls -l >&2; grep -rlFf $K . | tr "\n" " "); umount /mnt
 echo "LAB-KEY length $(($(wc -c <$K) - 1)), record $(stat -c "%a %U" $S/result) on $(findmnt -no FSTYPE -T $S/result); also in: $HITS; \
 report lines/hits $REPORT; disk EFI hits: $DISK; stick $STICK: $COPY; journal lines: $(journalctl -b --no-pager | grep -cFf $K) end"
@@ -446,15 +471,13 @@ def case_crash(w, facts):
     if (not key or not m or int(m.group(1)) < 60 or m.group(2, 3) != ("600 root", "tmpfs") or m.group(4).strip() or int(m.group(5)) < 10
             or m.group(6) != "0" or not efi or any(n != "0" for _, n in efi) or m.group(10) != "0"):
         raise Problem("the recovery key is not kept as it should be: %s" % (facts["key"],))
-    # The one other place is the copy on the stick, and then the page must say so and what it means.
-    copy = m.group(9).split()
-    facts["copy_on_stick"] = copy
-    if copy not in ([], ["./rime-recovery-key-rime-lab-crash.txt"]):
-        raise Problem("the key is in unexpected files on the stick: %s" % copy)
-    if copy and not ("A copy is on the USB stick" in text and "Anyone who has that stick can read the key and unlock this disk" in text):
-        raise Problem("the page does not say what the copy on the stick means: " + text)
-    if not copy and "could NOT be saved to the USB stick" not in " ".join(text.split()):
-        raise Problem("the page does not say that there is no copy: " + text)
+    # Nobody asked for a copy, so there is none on the stick the machine started from, which can be written here. Told at
+    # the end: the rest of this case is worth seeing either way.
+    late = []
+    if m.group(9).split():
+        late.append("the key is on the stick and nobody asked for it: " + m.group(9))
+    if "is not stored anywhere else" not in " ".join(text.split()):
+        late.append("the page does not say that the key is stored nowhere else")
     seen = w.count
     w.b.key("ret")
     w.until("a new window", lambda s: w.count > seen + 3, 100)
@@ -465,9 +488,11 @@ def case_crash(w, facts):
     out = w.b.ser.text()
     facts["core_limit"], facts["dumps"] = re.findall(r"LAB-LIMIT (.*?)end", out)[-1:], re.findall(r"LAB-DUMPS (\d+) end", out)[-1:]
     if facts["core_limit"] != ["0/0 "] or facts["dumps"] != ["0"]:
-        raise Problem("a crash dump is possible: limits %s, files %s" % (facts["core_limit"], facts["dumps"]))
+        late.append("a crash dump is possible: limits %s, files %s" % (facts["core_limit"], facts["dumps"]))
     w.b.key("r")
     restarts(w, facts, lambda: w.b.key("ret"))
+    if late:
+        raise Problem("; ".join(late))
 
 
 CASES = {"crash": (Mouse, case_crash), "small": (Mouse, case_small), "gaming": (Mouse, case_gaming), "enc": (Keys, case_enc), "part": (Mouse, case_part), "choices": (Mouse, case_choices)}
@@ -649,6 +674,10 @@ def main():
         cmd.append("-no-reboot")
     if case == "crash":   # a stick that can be written, as a real one: into a temporary file, never into the ISO
         cmd = [c.replace("id=stick,format=raw,readonly=on", "id=stick,format=raw,snapshot=on") for c in cmd]
+    keys = os.path.join(work, "keys.raw")
+    if case == "enc":   # the person's own stick, for the copy of the recovery key
+        sh("truncate -s 64M %s; mformat -i %s -v KEYS ::" % (keys, keys))
+        cmd += ["-drive", "if=none,id=keys,format=raw,file=" + keys, "-device", "usb-storage,bus=xhci.0,drive=keys,removable=on"]
     if case == "small":
         cmd = [c.replace("yres=800", "yres=720") for c in cmd]
     for i, d in enumerate(disks):
@@ -681,6 +710,14 @@ def main():
     finally:
         facts["window_seconds"] = round(time.time() - t0)
         iq.stop(proc, qmp)
+    if case == "enc" and ok:
+        files = subprocess.run(["mdir", "-b", "-i", keys, "::"], stdout=subprocess.PIPE, text=True).stdout.split()
+        copy = subprocess.run(["mcopy", "-n", "-i", keys, "::/rime-recovery-key-rime-lab-enc.txt", "-"], stdout=subprocess.PIPE, text=True).stdout
+        found = re.findall(r"^    ([a-z]{8}(?:-[a-z]{8}){7})$", copy, re.M)
+        facts["copy"] = {"files": files, "same_key": [hashlib.sha256(k.encode()).hexdigest() for k in found] == [facts["key_sha256"]],
+                         "says_who_can_read_it": "Anyone who has this stick can read the key" in copy}
+        if len(files) != 1 or not facts["copy"]["same_key"] or not facts["copy"]["says_who_can_read_it"]:
+            ok, facts["reason"] = False, "the saved copy is not right: %s" % facts["copy"]
     if beside:
         facts["windows_unchanged"] = windows(disks[0]) == win
         after = [digest(d) for d in disks]
