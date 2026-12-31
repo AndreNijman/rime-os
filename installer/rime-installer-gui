@@ -2235,8 +2235,8 @@ class Installer(Adw.Application):
         OVMF), so queueing it here works on any machine. What does NOT happen
         is the request waiting: MokManager deletes it when it reads it, so a
         blue screen nobody answers uses it up. The engine therefore also sets
-        MokTimeout to -1 (the screen waits for a key instead of counting down
-        10 seconds), and a missed or skipped enrolment can be done later from
+        MokTimeout to -1 (the menu opens at once, without the 10-second
+        countdown), and a missed or skipped enrolment can be done later from
         the "Enrol the Rime OS Secure Boot key" boot menu entry.
 
         Three things must hold:
@@ -2313,7 +2313,8 @@ class Installer(Adw.Application):
                          "again.", "rime-dim"))
         i.append(lbl("Choose a one-time password. On the next boot a blue \"MOK "
                      "management\" screen appears. Press a key when it asks, and "
-                     "don't wait: it may close by itself. Then choose \"Enroll MOK\", "
+                     "don't wait: it may close, or after about five minutes "
+                     "restart the computer, by itself. Then choose \"Enroll MOK\", "
                      "\"Continue\", \"Yes\", type this password and choose "
                      "\"Reboot\". Missed it? \"Enrol the Rime OS Secure Boot "
                      "key\" in the boot menu does the same.", "rime-dim"))

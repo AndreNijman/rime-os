@@ -3550,7 +3550,9 @@ kstate="${SB_KSTATE:-unknown}"
 #
 # Two things answer that. `mokutil --timeout -1` writes MokTimeout, which
 # MokManager reads (and deletes) before its countdown: a negative value skips
-# the countdown and opens the menu, which waits for a key. And the boot menu
+# the countdown and opens the menu. That lasts for one start and not for ever:
+# in a VM, a menu nobody touched ended in a restart after five minutes, and the
+# next start had the 10-second countdown again (2026-12-31). And the boot menu
 # entry place_secureboot_key added is the way back if the screen is missed or
 # was never queued: it enrols the key from the ESP, no password.
 #
@@ -3571,18 +3573,18 @@ if [ -n "${MOKPW:-}" ] || [ "$sb_on" = 1 ]; then
       if printf '%s\n%s\n' "$MOKPW" "$MOKPW" | mokutil --import "$cert" >>"$LOG" 2>&1; then
         log "secureboot: MOK enrolment queued"
         if mokutil --timeout -1 >>"$LOG" 2>&1; then
-          log "secureboot: MokTimeout set to -1 (MokManager waits for a key)"
-          sb_wait="It waits for you."
+          log "secureboot: MokTimeout set to -1 (MokManager opens its menu without a countdown)"
+          sb_wait="Do it soon: after about five minutes the computer may restart by itself."
         else
           log "secureboot: could not set MokTimeout; MokManager keeps its 10-second countdown"
           sb_wait="Press a key on it within 10 seconds, or it closes and boots on without the key."
         fi
         if [ "$sb_menu" = 1 ]; then
-          sb_missed="If it does not appear, or the key does not get enrolled:
+          sb_missed="If you missed that screen, or the key does not get enrolled:
 
 $SB_MENU_STEPS"
         else
-          sb_missed="If it does not appear, or the key does not get enrolled, turn Secure Boot
+          sb_missed="If you missed that screen, or the key does not get enrolled, turn Secure Boot
 off in your firmware settings, start Rime OS, and run
   sudo mokutil --import /usr/share/rime-os/secureboot/rime-mok.der
 then reboot and enrol it on the blue screen."

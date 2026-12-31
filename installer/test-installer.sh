@@ -744,6 +744,17 @@ if [ -n "$_imp" ] && [ -n "$_tmo" ] && [ "$_tmo" -gt "$_imp" ] && ! grep -q 'MOK
 else
     printf 'FAIL  %-30s import at %s, timeout at %s\n' "MokManager told to wait" "${_imp:-none}" "${_tmo:-none}"; fail=$((fail+1))
 fi
+# The window, both engines and the README say the same about how long that is.
+_saw=""
+for _w in ./rime-install ./rime-install-nixos.sh ./rime-installer-gui ../README.md; do
+    _say=$(grep -v '^[[:space:]]*#' "$_w" | tr -d '"\n' | tr -s ' ')
+    grep -q 'after about five minutes' <<<"$_say" && ! grep -qi 'it waits for you' <<<"$_say" || _saw+=" $_w"
+done
+if [ -z "$_saw" ]; then
+    printf 'PASS  %-30s\n' "blue screen: same words everywhere"; pass=$((pass+1))
+else
+    printf 'FAIL  %-30s not in:%s\n' "blue screen: same words everywhere" "$_saw"; fail=$((fail+1))
+fi
 if grep -qF 'Enrol the Rime OS Secure Boot key' <<<"$_5b" && grep -qF 'you chose to skip' <<<"$_5b"; then
     printf 'PASS  %-30s\n' "skip names the way back"; pass=$((pass+1))
 else
@@ -982,13 +993,14 @@ else
     run enabled 'pw12345678' 0 0 1
     _imp=$(grep -n '^--import' <<<"$A" | cut -d: -f1); _tmo=$(grep -n '^--timeout -1$' <<<"$A" | cut -d: -f1)
     if [ -n "$_imp" ] && [ -n "$_tmo" ] && [ "$_tmo" -gt "$_imp" ] && ! grep -q pw12345678 <<<"$A" \
-       && grep -qF 'It waits for you.' <<<"$N" && grep -qF 'Enrol the Rime OS Secure Boot key' <<<"$N"; then
+       && grep -qF 'after about five minutes the computer may restart by itself' <<<"$N" \
+       && grep -qF 'If you missed that screen' <<<"$N" && grep -qF 'Enrol the Rime OS Secure Boot key' <<<"$N"; then
         _ok "nixos: MokManager told to wait"
     else
         _bad "nixos: MokManager told to wait" "args [$(tr '\n' '|' <<<"$A")]"
     fi
     run enabled 'pw12345678' 0 1 1
-    if grep -qF 'within 10 seconds' <<<"$N" && ! grep -qF 'It waits for you.' <<<"$N"; then
+    if grep -qF 'within 10 seconds' <<<"$N" && ! grep -qF 'five minutes' <<<"$N"; then
         _ok "nixos: no MokTimeout, says so"
     else
         _bad "nixos: no MokTimeout, says so" "$(head -2 <<<"$N" | tr '\n' '|')"
