@@ -20,7 +20,7 @@ def page(name,pat,t=60):
     s.wait(pat,t); x=s.read(keep=name); s.read(); facts["pages"].append({"page":name,"text":x}); return x
 def fill():
     s.click("Lowercase,?")
-    for t in ("alex","rime-lab-"+mode,PW,PW): s.key("ctrl","a"); drv.type_text(qmp,t); s.key("tab")
+    for t in ("alex",PW,PW,"rime-lab-"+mode): s.key("ctrl","a"); drv.type_text(qmp,t); s.key("tab")
     s.read(keep="account-filled"); s.read(); s.click("Continue")
 def mok():
     page("secureboot",r"Secure Boot")
@@ -31,10 +31,10 @@ try:
     page("welcome",r"no internet connection",360); s.click("Begin"); page("keyboard",r"Keyboard and time"); s.click("Continue")
     page("network",r"Network|Wi-Fi",120); s.click("Continue"); page("disk",r"Select a disk")
     if mode=="pages":
-        s.click("45G"); s.read(); s.click("Continue"); page("mode-b",r"How should this disk"); s.click("Install into one partition")
+        s.at(500,298); s.read(); s.click("Continue"); page("mode-b",r"How should this disk"); s.click("Install into one partition")
         x=page("part-no-efi",r"Choose a partition"); facts["own_efi_asked"]="of its own here" in x
         s.click("Back"); s.wait(r"How should this disk",60); s.click("Back"); s.wait(r"Select a disk",60)
-        s.click("40G"); s.read(); s.click("Continue"); page("mode-a",r"How should this disk"); s.click("Install into one partition")
+        s.at(500,228); s.read(); s.click("Continue"); page("mode-a",r"How should this disk"); s.click("Install into one partition")
         x=page("part",r"Choose a partition"); s.click("Continue"); time.sleep(2); page("part-after",r"Choose a partition|Create your account")
         if not re.search(r"Create your account",s.read()): s.click("unformatted"); s.read(); s.click("Continue")
         page("account",r"Create your account"); s.click("Continue"); time.sleep(2); page("account-empty",r"Username must")
@@ -48,7 +48,7 @@ try:
         x,y=s.find("Type ERASE to confirm"); s.at(x+60,y+34)
         for c in "erase": s.key("shift",c)
         s.read(); s.click("Erase and install"); time.sleep(20); page("installing",r".")
-        x=s.wait(r"(?i)RECOVERY KEY|Installation failed",3600); s.read(keep="finished"); s.read()
+        x=s.wait(r"WRITE THIS DOWN|(?i:installation failed|did not finish)",3600); s.read(keep="finished"); s.read()
         for _ in range(12): s.key("pgdn")
         s.read(keep="finished-below"); facts["last_page"]=x; ok=facts["says_encrypted"] and not re.search(r"(?i)installation failed",x)
         c=subprocess.run(["bash",K+"/syscheck.sh",W+"/disk.raw","plain"],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True); facts["installed_system"]=c.stdout; ok=ok and c.returncode==0

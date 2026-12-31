@@ -5,6 +5,7 @@ has Secure Boot on and no network card. Gaming is ticked, encryption is turned o
 """
 import argparse
 import csv
+import difflib
 import importlib.util
 import io
 import os
@@ -18,14 +19,17 @@ spec = importlib.util.spec_from_file_location("install_drive", os.path.join(HERE
 drv = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(drv)
 iq = drv.iq
-W, H, ZOOM = 1280, 800, 2
+W, H = 1280, 800
+# Letters the text recognition takes for one another in the installer's fonts ("45G" read as "456").
+ALIKE = str.maketrans("GOolI|SB", "60011158")
 
 
 class Screen:
     def __init__(self, qmp, work):
-        self.qmp, self.work, self.n, self.words = qmp, work, 0, []
+        self.qmp, self.work, self.n, self.words, self.zoom = qmp, work, 0, [], 2
 
     def read(self, keep=None):
+        ZOOM = self.zoom
         png = os.path.join(self.work, "gui-now.png")
         self.qmp.screendump(png)
         big = os.path.join(self.work, "gui-now-big.png")
@@ -48,16 +52,31 @@ class Screen:
             if re.search(pattern, text):
                 time.sleep(1)
                 return self.read()
+            self.zoom = 5 - self.zoom   # the same still picture is read the same way again: look at another size
             time.sleep(2)
         raise RuntimeError("never saw /%s/; the screen says: %s" % (pattern, self.read(keep="stuck")))
 
     def find(self, phrase):
         want = phrase.split()
-        for i in range(len(self.words) - len(want) + 1):
-            if all(re.fullmatch(w, self.words[i + k][0].strip(".,:")) for k, w in enumerate(want)):
-                _, x, y, w, h = self.words[i]
-                return x + w // 2, y + h // 2
+        for zoom in (self.zoom, 5 - self.zoom):
+            if zoom != self.zoom:
+                self.zoom = zoom
+                self.read()
+            for same in (self.exact, self.alike):
+                for i in range(len(self.words) - len(want) + 1):
+                    if all(same(w, self.words[i + k][0]) for k, w in enumerate(want)):
+                        _, x, y, w, h = self.words[i]
+                        return x + w // 2, y + h // 2
         raise RuntimeError("no /%s/ on the screen: %s" % (phrase, " ".join(w[0] for w in self.words)))
+
+    @staticmethod
+    def exact(want, seen):
+        return re.fullmatch(want, seen.strip(".,:"))
+
+    @staticmethod
+    def alike(want, seen):
+        want, seen = (re.sub(r"[^A-Za-z0-9|-]", "", t.replace(",?", "")).translate(ALIKE) for t in (want, seen))
+        return seen == want or len(want) > 5 and difflib.SequenceMatcher(None, want, seen).ratio() >= 0.8
 
     def at(self, x, y):
         self.qmp.cmd("input-send-event", events=[
@@ -136,7 +155,7 @@ def main():
         s.click("Use the entire")
         page("account", r"Create your account")
         s.click("Lowercase,?")
-        for text in ("alex", "rime-lab-gui", a.password, a.password):
+        for text in ("alex", a.password, a.password, "rime-lab-gui"):   # the page's own order
             s.key("ctrl", "a")
             drv.type_text(qmp, text)
             s.key("tab")
@@ -168,7 +187,7 @@ def main():
         s.click("Erase and install")
         time.sleep(20)
         page("installing", r".")
-        t = s.wait(r"(?i)Rime OS is installed|Restart|Installation failed|failed", a.timeout)
+        t = s.wait(r"(?i)OS is installed|installation failed|did not finish", a.timeout)
         s.read(keep="finished")
         facts["last_page"] = t
         ok = facts["gaming_offered"] and facts["confirm_names_gaming"] and not re.search(r"(?i)failed", t)
