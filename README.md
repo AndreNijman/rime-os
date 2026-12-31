@@ -5,50 +5,27 @@
   <img alt="rime" src="files/branding/ridge/png/lockups/rime-lockup-horizontal-light@2x.png" height="96">
 </picture>
 
-Rime OS is an atomic Linux distribution built on **Fedora bootc** (OCI-native,
-image-based, transactional updates with rollback). Its desktop is
-[Rime Shell](https://github.com/AndreNijman/apex-shell) on Hyprland. The image <!-- rime-rename: keep: GitHub redirects the old repository name -->
-build vendors the shell into `/usr/share/rime-shell` instead of cloning it into
-your home directory, and **rimed**, a first-party system daemon, manages the
-machine.
+Rime OS is a Linux distribution for laptops and desktop PCs, built on **NixOS**.
+Every release is one signed system: an update puts it beside the one you are
+running, and you can go back. The desktop is
+[Rime Shell](https://github.com/AndreNijman/apex-shell) on Hyprland, and <!-- rime-rename: keep: GitHub redirects the old repository name -->
+**rimed**, a system daemon, manages power, fans and hardware profiles.
 
-## One image, every laptop
-
-Rime OS used to ship three editions (Daily, Gaming Mesa and Gaming NVIDIA), and
-you had to pick one at install time without the information to pick well.
-Someone with a gaming laptop who played a game now and then picked Daily and
-found their GPU had no driver.
-
-Now there is one image. CI builds the NVIDIA driver and the Xbox controller
-modules (xone, xpadneo) into it and signs them with the Rime Machine Owner Key.
-The gaming userspace stays out of the image and installs when you want it:
+One download covers every PC. The NVIDIA driver and the Xbox controller drivers
+come with the system, signed for Secure Boot. Gaming is a choice, while
+installing or later:
 
 ```sh
-sudo rime install steam gamescope mangohud gamemode
+sudo rime install steam     # Steam, Gaming Mode, gamescope and gamemode
+sudo rime update            # installs the system that has them
 ```
-
-The line between the two is technical. A kernel module has to be signed by a
-key that only CI holds, so nobody can add one to a running machine under Secure
-Boot; userspace has no such limit. Every kernel module ships in the image, and
-everything else is a package.
-
-`ghcr.io/andrenijman/rime-os:rime` is the image. `:apex`, `:daily`, `:gaming-mesa` <!-- rime-rename: keep -->
-and `:gaming-nvidia` resolve to the same digest, so machines installed before the
-merge keep updating and their owners have nothing to do. Every build is also
-published under the pre-rebrand name, `ghcr.io/andrenijman/apex-os`, with the <!-- rime-rename: keep -->
-same tags, for machines that have not moved to the new name yet.
-
-The mark is **Drift**: an ice hexagon cut on its 30 degree line, the top plate
-slid one lattice step along the cut, in one colour: the accent (Rime Blue,
-`#91C2DC`, unless the owner's wallpaper picks another). The bootc image draws
-the same mark in chartreuse. See [docs/branding.md](docs/branding.md).
 
 ## The desktop
 
 You log in to Hyprland running Rime Shell. The login screen also offers
 **niri**, **labwc** and **Rime Safe Graphics**; **Rime Gaming Mode** appears
-once you install gamescope. Each desktop is listed under its own name with its
-logo beside it.
+once you install gaming. `sudo rime install gnome`, `kde` or `cosmic` adds
+another desktop. Each is listed under its own name with its logo beside it.
 
 - **Rime Shell** is the redesigned shell from rime-shell's `main` branch. Its
   panels open and close on springs, and the Reduce Motion setting removes the
@@ -70,16 +47,13 @@ logo beside it.
 - **Boot splash.** On a black screen the Drift mark's bottom plate fades in,
   the top plate slides into place along the cut and the `rime` wordmark
   follows; a slow wave then dims the two plates in turn while the system
-  starts. The NixOS-based Rime draws it in the owner's accent beside the
-  wordmark, the bootc image in chartreuse above it. On an encrypted disk the passphrase prompt
+  starts, in your accent colour. On an encrypted disk the passphrase prompt
   appears on the splash, with a dot for each character you type and the
   keyboard layout in use.
 
-All of it ships in the image. Each build of `main` takes Rime Shell from
-rime-shell's `main` branch and records the commit in
-`/usr/share/rime-shell/.rime-shell-commit`. The shell, the login screen and the
-splash update together with `sudo rime update` and roll back together with
-`sudo rime rollback`; Rime Shell has no updater of its own.
+The shell, the login screen and the splash belong to the release: they update
+together with `sudo rime update` and go back together with `sudo rime rollback`.
+The logo is described in [docs/branding.md](docs/branding.md).
 
 ## Installing
 
@@ -154,7 +128,7 @@ select image, select drive, Flash.
 **Linux**
 
 ```sh
-lsblk                       # identify the stick — check SIZE, not just the name
+lsblk                       # find the stick by its SIZE, not only its name
 sudo dd if=rime-os-x86_64.iso of=/dev/sdX bs=4M oflag=direct status=progress
 sync
 ```
@@ -262,7 +236,7 @@ for a username. For a network that does not broadcast its name, type it in the
 **4 · Disk**: choose the target. The installer never offers the stick you booted
 from. An empty list usually means the drive is in RAID/RST mode in firmware:
 switch it to **AHCI** and rescan. Tick **Include gaming (Steam)** here if you want
-it; `sudo rime install steam` adds it later just as well.
+it; `sudo rime install steam` and `sudo rime update` add it later just as well.
 
 **5 · Use**: the whole disk, or the system partition you prepared in Step 3. The
 installer finds the EFI partition beside it by itself.
@@ -293,8 +267,8 @@ If you encrypted the disk, the final screen prints a **recovery key** and will
 not let you reboot until you tick that you have written it down. The key opens
 the disk when the passphrase will not, including when the keyboard produces the
 wrong characters, and its letters sit in the same place on nearly every layout.
-The installer also tries to drop a copy on the USB stick. That stick travels in
-the same bag as the laptop, so move the key somewhere else and delete the file.
+The last page also offers to save a copy on **another** USB stick. Keep that stick
+away from the computer.
 
 ---
 
@@ -337,171 +311,88 @@ Please open an issue with the photograph or the log.
 
 ### Building the ISOs yourself
 
-The ISO above is made from a published release with one command, which verifies
-the release's signatures, writes the ISO with its checksum and publishes
-nothing. [docs/nixos/installer.md](docs/nixos/installer.md) describes it:
+One command makes the ISO from a published release. It verifies the release's
+signatures, writes the ISO with its checksum and publishes nothing. Name the
+newest release, or give any release's manifest digest (`sha256:...`):
 
 ```sh
 installer/build-offline-iso.sh 2026.12.31.3
 ```
 
-The rest of this section is about the ISOs of the previous edition. You need
-podman, about 90 GB free and about 40 minutes (the netinstall needs
-far less space, because it embeds no OS image).
+It needs about 40 GB free; the top of the script lists the tools. [docs/nixos/installer.md](docs/nixos/installer.md)
+describes the ISO, and `.github/workflows/build-offline-iso.yml` builds the
+published one: it starts the finished file three ways without a network, and
+GitHub then signs where it was built.
 
-```sh
-cd installer
-
-# small ISO that downloads the OS during the install — this is the published one
-NETINSTALL=1 EDITION=rime WORK=/var/tmp/rime-iso \
-  OUT=/var/tmp/rime-iso/rime-os-netinstall-x86_64.iso sudo -E bash build-live-iso.sh
-
-# fat ISO with the whole OS embedded — installs with no network at all
-sudo skopeo copy containers-storage:localhost/rime-os:rime \
-  oci-archive:/var/tmp/rime-iso/rime.oci:rime-os-rime
-EDITION=rime WORK=/var/tmp/rime-iso \
-  OUT=/var/tmp/rime-iso/rime-os-x86_64.iso sudo -E bash build-live-iso.sh
-```
-
-`EDITION` names the tag the installed machine records as its update origin, so
-it has to match a published tag. `daily`, `gaming-mesa` and `gaming-nvidia`
-still work and resolve to the same image, but a production build
-(`PRODUCTION=1`, the default) refuses anything but `rime`.
-
-The netinstall build resolves `:rime` to a digest once, refuses it unless
-`build-image.yml` on `main` signed it (cosign), and stamps it into the ISO. Pass
-`RELEASE_DIGEST=sha256:…` to pin a specific build instead. Use the digest the
-boot-tested build printed, so the ISO you publish downloads the image you
-tested.
-
-Before you publish a netinstall ISO, pin that digest. The digest loses its tag
-when `:rime` moves on, and a registry cleanup removes untagged versions, so
-every copy of the ISO would fail at its first download:
-
-```sh
-gh workflow run pin-netinstall-image.yml -f digest=sha256:… -f release=v3.0.0
-```
-
-The workflow checks the digest's signature and gives it a write-once
-`netinstall-<release>` tag. The build prints the exact command at the end.
-
-### Releasing an ISO
-
-This, too, is about the previous edition; the current ISO comes from
-`.github/workflows/build-offline-iso.yml`. Netinstall ISOs are built by
-`.github/workflows/build-installer-iso.yml`, not on
-a developer machine. It runs `build-live-iso.sh` unchanged on a GitHub runner
-and then boots the ISO it built, the file that gets published, in qemu with
-`installer/iso-qualify.py`: from a USB stick with Secure Boot on, from a USB
-stick on legacy BIOS, and from a CD on UEFI. Each boot must reach the
-installer's first page, read by OCR, naming Rime and never APEX.
-
-CI does not install from the ISO. Before publishing, install from it by hand in
-a VM with the defaults (whole disk, encrypted, Secure Boot key enrolled), boot
-it, and check `rime trust --gate` there; the release notes say what was tried.
-`iso-qualify.py firstboot` reads the booted image, its digest and the trust gate
-off a disk whose kernel line has `console=ttyS0`. The same driver runs on a
-developer machine inside a container with `--device /dev/kvm`; it needs no root.
-To release:
-
-```sh
-gh workflow run pin-netinstall-image.yml -f digest=sha256:… -f release=v3.0.0
-gh workflow run build-installer-iso.yml -f release=v3.0.0 -f digest=sha256:… -f draft_release=true
-```
-
-On `main`, with `draft_release`, a green run attests the ISO's build provenance
-and creates a **draft** release carrying it and a `.sha256` that names the file
-as it is downloaded. The draft is refused unless the digest is already pinned.
-Publishing it stays a person's decision; keep the sentence that says which
-image it installs (`installs image \`sha256:…\`, pinned as \`netinstall-…\``),
-because the website's download manifest reads it.
-
-To build the OS images with a signed kernel, use `./build-local.sh`. It passes
-the Secure Boot signing key and refuses to produce an unsigned image by
-accident. `./build-local.sh kernel` builds the kernel tier on its own (about 45
-minutes); `core`, `base` and `rime` build the tiers above it.
-
+The ISOs of the image-based edition still come from `installer/build-live-iso.sh`
+and `.github/workflows/build-installer-iso.yml`; see
+[docs/image-edition.md](docs/image-edition.md#building-its-isos).
 
 ## Updating
 
-Rime OS is image-based, so an update replaces the whole OS atomically and you
-can roll it back:
-
 ```sh
-sudo rime update          # pull the newest image, then check firmware
-sudo rime update --check  # report what is available, download nothing
-sudo systemctl reboot     # boot into it
-sudo rime rollback        # go back to the previous image if anything broke
+rime update --check       # is there a newer release? installs nothing
+sudo rime update          # the newest release, then your apps and firmware
+sudo systemctl reboot     # when the update says a restart is needed
+sudo rime rollback        # go back to the previous system at the next start
 ```
 
-`rime update`, `rime rollback` and `rime pin` change the booted system and
-refuse to run without root. Each prints the exact `sudo` line to use instead of
-failing somewhere inside `bootc`. Everything else (`rime status`, `tier`,
-`battery`, `fan`, `doctor`) stays usable as your normal user, because the
-desktop drives those.
+An update downloads only the parts that changed and checks every one against the
+signed release. What can safely switch over does so at once; the rest, such as a
+new kernel or graphics driver, waits for the restart. `rime live status` shows
+which is which. You can also pick an older system from the boot menu.
 
-Updates are incremental. CI builds the image in four tiers (kernel, core, base,
-image) so that a typical release moves only the thin top ones.
-[docs/update-cost.md](docs/update-cost.md) explains how that works and why it
-matters: every update used to cost 5.3 GB.
+Rime keeps the newest three systems and the one you started, and removes older
+ones. `sudo rime pin` keeps the one you are running. To stay on one release, use
+`sudo rime update --pin RELEASE`, and `sudo rime update --unpin` to follow new
+releases again.
 
-There are four channels: `edge`, `beta`, `candidate` and `stable`. `:rime` (and
-its three aliases) moves on every successful build of `main`, so a machine you
-have never moved is on **edge**:
+There is one update channel today, **edge**: every release, as soon as it is
+published.
+
+### If your Rime is older
+
+Before this, Rime was an image built on Fedora. To see which one you have:
 
 ```sh
-rime channel status          # which one this machine follows, and how the last update went
-rime channel list            # what the four mean
-sudo rime channel set beta   # from the next update onwards
+grep ^ID= /etc/os-release     # ID=nixos is the current one
 ```
 
-CI enforces each promotion: it refuses a digest that is not already on the
-channel above, and one that this repository's workflow on `main` has not
-cosign-signed. Moving *toward* `stable` usually deploys an older image, so that
-direction pins the current deployment first and says what your persistent state
-will and will not roll back with it. See
-[docs/update-channels.md](docs/update-channels.md).
-
-The images are public, at `ghcr.io/andrenijman/rime-os`.
+Anything else is the image-based edition. It keeps getting updates through
+`sudo rime update`. [Moving an older install](https://rimeos.com/docs/nixos)
+explains how such a computer moves to the current one, and
+[docs/image-edition.md](docs/image-edition.md) covers its updates, packages and
+ISOs. You can also back up your files and install from the ISO above.
 
 ## Installing software
 
 ```sh
-sudo rime install android-tools   # any Fedora package
-sudo rime install org.gimp.GIMP   # a reverse-DNS id installs the Flatpak
-sudo rime install ~/app.rpm       # a path installs that RPM file
-sudo rime remove  android-tools
-rime search wireshark
-rime resolve obs-studio           # which source Rime would use, and why
-rime pkg list
+rime search wireshark              # Rime's catalogue and Flathub
+sudo rime install htop             # a name from the catalogue
+sudo rime install org.gimp.GIMP    # an application ID installs the Flatpak
+sudo rime remove htop
+rime resolve obs-studio            # where a name would come from, and why
+rime pkg list                      # what you installed
+sudo rime pkg rollback             # the previous set of apps
 ```
 
-A bare name can be an RPM, a Flatpak or something that belongs inside a
-container, so Rime ranks the sources. `rime resolve` shows the ranking, what
-vouches for each source, and the exact command for the alternatives; it is
-read-only and needs no root. `--source rpm|flatpak|capsule` overrides the
-ranking for one install. `sudo rime repo enable-copr OWNER/PROJECT` adds a COPR
-to search, install and upgrades.
+`rime install` looks in Rime's catalogue first, then on Flathub. The catalogue
+holds command-line tools (`neovim`, `android-tools`), apps (`wine`, `helium`,
+`gimp`, `discord`), the extra desktops, and parts of the system (`steam`,
+`podman`, `qemu`). A part of the system arrives with the next `sudo rime update`,
+so run that straight after. The catalogue's own apps are signed by Rime, others
+come from Flathub, and Claude Code comes from npm.
 
-Rime builds packages into a systemd system extension overlaid on `/usr`; it does
-**not** layer them with `rpm-ostree`. A single `rpm-ostree` layer puts the deployment
-into "local modifications" state, and `bootc upgrade` refuses to run from then
-on, so installing one CLI tool used to stop the machine updating without a
-word. Extensions leave the deployment untouched, so software installs and OS
-updates no longer exclude each other, and programs still land in the real
-`/usr/bin` with working `.desktop` files, units and udev rules.
+It takes no `.rpm`, `.deb` or AppImage files. An AppImage runs as it is: make it
+executable and start it. For software that is on neither list, use a capsule, a
+container that sees your home folder:
 
-A local `.rpm` file goes through the same pipeline, so it lands in the launcher
-with its icons and MIME types like any other application. Rime copies the file
-into `/var/lib/rime/pkg/local` and every later rebuild uses that copy, so
-`rime update` and the rebuild after an OS upgrade keep working once the original
-file is gone; its dependencies still come from the repositories. Rime refuses
-any RPM it cannot verify against a trusted key. To accept one anyway you pass an
-explicit `--allow-unsigned` for that file, and `rime pkg list` says so
-afterwards. Rime does not run `%post` scriptlets.
-
-Already have layered packages? `sudo rime pkg adopt` converts them and restores
-updates. See [docs/packages.md](docs/packages.md).
+```sh
+sudo rime install podman           # once
+sudo rime update                   # brings podman
+rime env create fedora
+rime install --source capsule NAME
+```
 
 ## Coding agents as an OS workload
 
@@ -511,13 +402,15 @@ the confinement they run inside, and the project state around them. It is off
 until you turn it on.
 
 ```sh
-rime agent enable               # per-user; works for any user, root included
-a                               # start an agent here
-a "fix the failing tests"       # with an opening instruction
-al                              # what is running
-aa                              # reattach
-ad                              # what it changed
+rime agent enable                   # once per user
+rime agent run                      # start an agent here
+rime agent run "fix the failing tests"
+rime agent list                     # what is running
+rime agent attach                   # back to a session
+rime agent diff                     # what it changed
 ```
+
+In the fish shell, `a`, `al`, `aa` and `ad` are short for the last five.
 
 Rime creates the PTY and then execs the ordinary agent binary inside it, so the
 agent needs no changes. A daemon owns the terminal instead of your shell, so
@@ -532,19 +425,13 @@ writable. [docs/agent-runtime.md](docs/agent-runtime.md) is the reference.
 
 ## The AI desktop apps
 
-ChatGPT, Claude Desktop and Claude Code are one command away rather than in the
-image, so a machine that never uses them does not carry or download them:
+ChatGPT, Claude Desktop and Claude Code are one command away:
 
 ```sh
 sudo rime install chatgpt
 sudo rime install claude-desktop
-rime install claude-code          # per user, and it keeps itself up to date
+sudo rime install claude-code       # installed for your own user
 ```
-
-The two desktop apps come from their vendors' own repositories and are checked
-against signing-key fingerprints pinned in this repository, never against a key
-taken from the package being installed. They update with `sudo rime update`,
-and neither brings a repository or an update timer of its own.
 
 ## Closing the lid without stopping the work
 
@@ -578,10 +465,6 @@ under its own `android-v<version>` tags, with a `.sha256` beside it. Each releas
 explains, for somebody who has never sideloaded an app, what Android will ask
 and how to answer it.
 
-**No APK release has been cut yet.** The signing key exists, the fingerprint
-below is real, and `.github/workflows/release-android.yml` is what publishes one;
-nobody has pushed an `android-v*` tag.
-
 One certificate signs every Rime Remote APK, and this is its SHA-256
 fingerprint:
 
@@ -611,40 +494,24 @@ signing key: who holds it, why GitHub is not its backup, and how to rotate it.
 
 | Path | Contents |
 |------|----------|
-| `Containerfile.kernel` | The kernel tier: Rime compiles its own kernel from pinned sources |
-| `Containerfile.core` | Slow-moving foundation: kernel install + MOK signing, desktop stack, apps (bootc) |
-| `Containerfile.base` | Thin per-commit tier on top of core: rimed, files/**, shell |
-| `Containerfile.rime` | The published image: variant stamp, splash, final initramfs |
-| `kernel/` | Kernel spec and `kernel.pin`: every input that decides what the kernel is |
-| `installer/` | The live ISO build, the install engine and its GTK front end |
-| `signing/` | The M0 Secure Boot signing-chain proof scripts (no private keys; production signing is in `Containerfile.core`) |
-| `files/branding/` | Logos, Plymouth boot themes, wallpapers |
-| `files/system/` | System-level files baked into the image |
-| `files/desktop/` | Desktop / Rime Shell integration files |
-| `files/scripts/` | Build and runtime helper scripts |
-| `rimed/` | The Rust workspace: rimed, the `rime` CLI, and the agent/secret/backup/remote daemons |
-| `config/sysprofiles/` | Per-machine hardware tuning profiles |
-| `android/` | Rime Remote, the Android client (`:core` protocol, `:app` UI) |
-| `relay/` | The Cloudflare Worker Rime Remote rendezvouses through when off-network |
-| `tests/` | Image and integration tests |
-| `tools/` | Developer tools: `check.sh` (the checks your change needs), `perf-bench` |
-| `docs/` | Project documentation |
-| `.github/workflows/` | CI (image build, sign, publish) |
+| `flake.nix`, `nix/` | The system: packages, modules, tests, the release and the installer's Nix side |
+| `installer/` | The ISO build, the install engine and its window |
+| `windows-installer/` | An installer app for Windows |
+| `rimed/` | The Rust workspace: rimed, the `rime` CLI, and the agent, secret, backup and remote daemons |
+| `files/` | Desktop, branding and system files, used by both editions |
+| `config/sysprofiles/` | Hardware tuning profiles |
+| `android/` | Rime Remote, the Android client |
+| `relay/` | The Cloudflare Worker Rime Remote uses when you are away from your network |
+| `tests/` | Tests that are not part of the flake |
+| `tools/` | Developer tools: `check.sh` runs the checks your change needs |
+| `docs/` | Documentation; `docs/nixos/` for the current system |
+| `Containerfile.*`, `kernel/`, `signing/` | The image-based edition ([docs/image-edition.md](docs/image-edition.md)) |
+| `.github/workflows/` | CI: checks, releases, ISOs |
 
 ## Status
 
-The latest release is **v2.1.0** (2026-09-26), on the
-[Releases page](https://github.com/AndreNijman/apex-os/releases). <!-- rime-rename: keep: GitHub redirects the old repository name -->
-
-**The image and CI.** `Containerfile.kernel` → `Containerfile.core` →
-`Containerfile.base` → `Containerfile.rime`. Rime compiles its own CachyOS-based
-kernel in the first tier from the inputs pinned in `kernel/kernel.pin`. Core
-installs it, signs it with the Rime MOK, builds the NVIDIA and controller akmods
-against that exact kernel, and carries the desktop and greeter stack, scx (with
-`scx_lavd` patched for an upstream stall while COPR ships 1.1.3) and Bazaar.
-`.github/workflows/build-image.yml` builds, cosign-signs (keyless), pushes, and
-verifies that `:rime`, `:daily`, `:gaming-mesa` and `:gaming-nvidia` all resolve
-to the one digest.
+Releases are published as they pass their checks, and
+[rimeos.com/updates](https://rimeos.com/updates) lists them with what changed.
 
 **rimed.** The `rimed/` cargo workspace ships `rimed-core` (fingerprint, layered
 profile selection, tier engine, `SysWriter`), the `rimed` daemon (frozen
