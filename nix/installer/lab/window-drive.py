@@ -392,30 +392,49 @@ def windows(path):
     return out
 
 
+def pixels(png, area=None):
+    crop = ["-crop", area, "+repage"] if area else ["-resize", "160x100!"]
+    return subprocess.run(["magick", png, "-alpha", "off", "-colorspace", "sRGB"] + crop + ["-depth", "8", "rgb:-"],
+                          check=True, stdout=subprocess.PIPE).stdout
+
+
+def apart(a, b):
+    """The mean difference of two pictures of one size, 0 to 255."""
+    return sum(abs(x - y) for x, y in zip(a, b)) / max(1, len(a)) if len(a) == len(b) else 255
+
+
+def is_login(png, mark):
+    """Rime's mark where the login screen has it, against an accepted picture of that screen (login-mark.png)."""
+    return apart(pixels(png, "240x60+520+375"), pixels(mark, "240x60+0+0")) < 4
+
+
 def first_start(case, work, drv):
-    """The disk the window installed, started untouched to its login screen. Only the disk's passphrase is typed, once the
-    screen that asks for it is there."""
-    spec = importlib.util.spec_from_file_location("gui", os.path.join(HERE, "gui-drive.py"))
-    gui = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(gui)
+    """The disk the window installed, started untouched to its login screen. Only the disk's passphrase is typed, when the
+    screen shows something, is not the login screen and stands still. No text is read."""
     if not os.path.exists(work + "/installed"):
         sys.exit("%s holds no finished install: nothing to start" % work)
-    iq, name = drv.iq, "start-" + case
+    iq, name, mark = drv.iq, "start-" + case, os.path.join(HERE, "round/login-mark.png")
     a = types.SimpleNamespace(work=work, mem=4096, smp=4, accel="kvm", no_network=True)
     proc, ser, qmp = iq.start(a, name, iq.qemu_cmd(a, name, disk=work + "/disk.raw", firmware="uefi-sb",
                                                    vars_template=os.environ["RIME_OVMF"] + "/vars-mok.fd"))
-    s, t0 = gui.Screen(qmp, work), time.time()
-    s.n = 90
+    t0, typed, still, last, png = time.time(), 0, 0, b"", work + "/w90-now.png"
     try:
-        if case == "enc":
-            s.wait(r"(?i)passphrase|unlock", 300)
-            s.read(keep="disk-passphrase")
-            drv.type_text(qmp, DISKPW + "\n")
-        text = s.wait(r"alex|Alex|Username|Enter password", 420)
-        s.read(keep="login")
-        return iq.report(a, name, "pass", text=text, seconds=round(time.time() - t0))
-    except RuntimeError as e:
-        return iq.report(a, name, "fail", reason=str(e))
+        while time.time() - t0 < 300 * iq.SLOW and proc.poll() is None:
+            time.sleep(5)
+            qmp.screendump(png)
+            if is_login(png, mark):
+                time.sleep(20)   # it must stay
+                qmp.screendump(work + "/w99-login.png")
+                if is_login(work + "/w99-login.png", mark):
+                    return iq.report(a, name, "pass", seconds=round(time.time() - t0), passphrase_typed=typed)
+            now = pixels(png)
+            still = still + 1 if max(now) > 60 and apart(now, last) < 0.5 else 0
+            last = now
+            if case == "enc" and still >= 3 and typed < 5:
+                typed, still = typed + 1, 0
+                os.replace(png, work + "/w9%d-disk-passphrase.png" % typed)
+                drv.type_text(qmp, DISKPW + "\n")
+        return iq.report(a, name, "fail", reason="no login screen", passphrase_typed=typed, qemu_exit=proc.poll())
     finally:
         iq.stop(proc, qmp)
 
