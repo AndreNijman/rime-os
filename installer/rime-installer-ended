@@ -1,25 +1,37 @@
 #!/usr/bin/env bash
 # rime-installer-ended — what the person at the screen gets when the installer is not running any more.
 #
-# ExecStopPost= of rime-installer.service, so it runs however the installer ended: closed, crashed, killed, or stopped
-# by systemd before its window opened. After a failure it starts the installer again by itself, twice at most. After
-# that, and after a normal end, it says what to do in plain words. Before this there was only a root prompt under the
-# boot messages, and nothing opened the installer again.
+# rime-installer-ended.service runs it however the installer ended: closed, crashed, killed, or stopped by systemd
+# before its window opened. After a failure it starts the installer again by itself, twice at most. After that, and
+# after a normal end, it says what to do in plain words. Before this there was only a root prompt under the boot
+# messages, and nothing opened the installer again.
+#
+# It never starts the installer by itself once an install has begun to change a disk: a fresh first page would hide
+# that the disk holds half a system. The engine itself says how far it got: `writing` is there from the first change to
+# a disk until an install finished, `result` holds the outcome (both in rime-install).
 set -u
-TTY="${RIME_INSTALLER_TTY:-/dev/tty1}"
-COUNT="${RIME_INSTALLER_RETRIES:-/run/rime-installer-retries}"
+DIR="${RIME_INSTALLER_STATE_DIR:-/run/rime-installer}"
+COUNT="$DIR/retries"
 LOG="${RIME_INSTALLER_LOG:-/var/log/rime-installer-launch.log}"
+TTY="${RIME_INSTALLER_TTY:-/dev/tty1}"
 UNIT=rime-installer.service
-result="${SERVICE_RESULT:-success}"
+result="${MONITOR_SERVICE_RESULT:-unknown}"
 
 log() { printf '%s ended: %s\n' "$(date '+%F %T')" "$*" >>"$LOG" 2>/dev/null || true; }
-# --no-block: this script is part of the stop the restart waits for.
-again() { systemctl --no-block restart "$UNIT" >>"$LOG" 2>&1; }
+start() { systemctl --no-block start "$UNIT" >>"$LOG" 2>&1; }
+running() { case "$(systemctl is-active "$UNIT" 2>/dev/null)" in active|activating) return 0 ;; esac; return 1; }
 
-# The computer is being turned off or restarted: say nothing and do not hold it up.
-if [ "$(systemctl is-system-running 2>/dev/null)" = stopping ]; then exit 0; fi
+# Ctrl+C and the like must not end this either: nothing is behind it. A handler, not '', so that a command line
+# opened from here gets the usual keys back.
+trap : INT QUIT TSTP
 
-log "the installer ended: $result ${EXIT_CODE:-} ${EXIT_STATUS:-}"
+# How far an install got: installed, half (a disk was changed, and no install finished) or none.
+if [ "$(sed -n 's/^status=//p' "$DIR/result" 2>/dev/null)" = ok ]; then state=installed
+elif [ -e "$DIR/writing" ]; then state=half
+else state=none; fi
+disk=$(head -n 1 "$DIR/writing" 2>/dev/null)
+log "the installer ended: $result ${MONITOR_EXIT_CODE:-} ${MONITOR_EXIT_STATUS:-}, install: $state"
+
 timeout 5 chvt 1 2>/dev/null || true
 # A compositor that was killed leaves the screen in graphics mode, where text is thrown away, and the keyboard off
 # (rime-installer-launch explains both).
@@ -29,40 +41,58 @@ fd = os.open(sys.argv[1], os.O_RDWR | os.O_NOCTTY)
 fcntl.ioctl(fd, 0x4B3A, 0)   # KDSETMODE, KD_TEXT
 fcntl.ioctl(fd, 0x4B45, 3)   # KDSKBMODE, K_UNICODE
 ' "$TTY" 2>>"$LOG" || true
-dmesg -n 1 2>/dev/null || true                       # no kernel messages over the text below
-env kill -s RTMIN+21 1 2>/dev/null || true           # and no "Started ..." lines from systemd
+dmesg -n 1 2>/dev/null || true                 # no kernel messages over the text below
+env kill -s RTMIN+21 1 2>/dev/null || true     # and no "Started ..." lines from systemd
 
 tries=$(cat "$COUNT" 2>/dev/null); case "$tries" in ''|*[!0-9]*) tries=0 ;; esac
-if [ "$result" != success ] && [ "$tries" -lt 2 ]; then
-    tries=$((tries + 1)); echo "$tries" >"$COUNT" 2>/dev/null
+if [ "$state" = none ] && [ "$result" != success ] && [ "$result" != unknown ] && [ "$tries" -lt 2 ]; then
+    tries=$((tries + 1)); mkdir -p "$DIR" 2>/dev/null; echo "$tries" >"$COUNT" 2>/dev/null
     printf '\033c\n  The Rime OS installer stopped. Starting it again (%s of 2).\n' "$tries"
     log "starting it again, $tries of 2"
     sleep "${RIME_INSTALLER_RETRY_WAIT:-3}"
-    again && exit 0
+    start && exit 0
     log "systemctl could not start it again"
 fi
 rm -f "$COUNT"
 
-while :; do
+message() {
     printf '\033c\n'
-    if [ "$result" = success ]; then
-        printf '  The Rime OS installer is closed.\n\n'
-    else
-        printf '  The Rime OS installer could not stay open.\n\n'
-    fi
-    printf '  Press Enter to open it again.\n\n'
-    if [ "$result" != success ]; then
+    case "$state" in
+        installed)
+            printf '  Rime OS is installed. Do not install it again.\n\n'
+            printf '  Press Enter to open the last page again. It shows the disk recovery key, if there is one.\n'
+            printf '  To restart into Rime OS, type r and press Enter, then take out the USB stick.\n\n' ;;
+        half)
+            printf '  The installation did not finish. What is on %s is not usable yet.\n\n' "${disk:-the disk}"
+            printf '  Press Enter to open the installer and start again.\n\n' ;;
+        *)
+            if [ "$result" = success ]; then printf '  The Rime OS installer is closed.\n\n'
+            else printf '  The Rime OS installer could not stay open.\n\n'; fi
+            printf '  Press Enter to open it again.\n\n' ;;
+    esac
+    if [ "$result" != success ] && [ "$state" != installed ]; then
         printf '  If this screen comes back:\n'
         printf '    - turn the computer off, put the USB stick in another port, and start from it again\n'
         printf '    - or write the ISO to another USB stick\n\n'
     fi
     printf '  For a command line, type c and press Enter.\n'
     printf '  Logs: %s and /var/log/rime-install.log\n\n  > ' "$LOG"
-    IFS= read -r answer || exit 0
+}
+
+message
+while :; do
+    IFS= read -r -t 2 answer; rc=$?
+    # The installer runs again (someone started it by hand): the screen is its own.
+    running && exit 0
+    if [ "$rc" -gt 128 ]; then continue; fi                  # nothing typed yet
+    if [ "$rc" -ne 0 ]; then sleep 1; message; continue; fi    # end of input (Ctrl+D), or no terminal: stay
     case "$answer" in
-        '') log "opened again from the message"; again && exit 0
-            printf '\n  That did not work. A command line follows.\n'; exec /bin/bash -l ;;
+        '') log "opened again from the message"
+            start && exit 0
+            printf '\n  That did not work. Try again, or type c for a command line.\n\n  > ' ;;
         c|C) printf '\n  Type exit to come back to this message.\n'
-             /bin/bash -l ;;
+             /bin/bash -l; message ;;
+        r|R) if [ "$state" = installed ]; then systemctl --no-block reboot >>"$LOG" 2>&1; else message; fi ;;
+        *) message ;;
     esac
 done

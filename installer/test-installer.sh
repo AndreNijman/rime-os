@@ -994,7 +994,7 @@ else
     _imp=$(grep -n '^--import' <<<"$A" | cut -d: -f1); _tmo=$(grep -n '^--timeout -1$' <<<"$A" | cut -d: -f1)
     if [ -n "$_imp" ] && [ -n "$_tmo" ] && [ "$_tmo" -gt "$_imp" ] && ! grep -q pw12345678 <<<"$A" \
        && grep -qF 'after about five minutes the computer may restart by itself' <<<"$N" \
-       && grep -qF 'If you missed that screen' <<<"$N" && grep -qF 'Enrol the Rime OS Secure Boot key' <<<"$N"; then
+       && grep -qF 'If you missed that screen' <<<"$N" && grep -qF 'choose "Continue boot", not "Reset MOK"' <<<"$N" && grep -qF 'Enrol the Rime OS Secure Boot key' <<<"$N"; then
         _ok "nixos: MokManager told to wait"
     else
         _bad "nixos: MokManager told to wait" "args [$(tr '\n' '|' <<<"$A")]"

@@ -766,6 +766,8 @@ for n in plymouth-read-write plymouth-quit plymouth-quit-wait; do
   sudo grep -q '^TimeoutStartSec=[1-9]' "$WORK/rootfs/usr/lib/systemd/system/$n.service.d/50-rime-bounded.conf" \
     || { echo "BUILD ASSERT FAILED: $n has no time limit in the live rootfs"; exit 1; }
 done
+sudo test -f "$WORK/rootfs/usr/lib/systemd/system/rime-installer-ended.service" \
+  || { echo "BUILD ASSERT FAILED: rime-installer-ended.service is missing from the live rootfs"; exit 1; }
 sudo test -x "$WORK/rootfs/usr/libexec/rime-plymouth-unstick" \
   || { echo "BUILD ASSERT FAILED: rime-plymouth-unstick is missing from the live rootfs"; exit 1; }
 # The launcher EXECS the session script. A rootfs without it has no installer at

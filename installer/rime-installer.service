@@ -32,7 +32,13 @@ After=systemd-user-sessions.service plymouth-quit-wait.service
 After=getty@tty1.service kmsconvt@tty1.service
 Conflicts=getty@tty1.service kmsconvt@tty1.service
 ConditionPathExists=/usr/bin/rime-installer-launch
-# Starting it again by hand must always work (rime-installer-ended offers it).
+# However the installer ends, the person at the screen gets a way on: that unit
+# starts it again after a failure, or says what to do. A unit of its own and not
+# ExecStopPost=, which would keep this one "stopping" for as long as the message
+# waits for an answer, and a shutdown with it.
+OnFailure=rime-installer-ended.service
+OnSuccess=rime-installer-ended.service
+# Starting it again must always work.
 StartLimitIntervalSec=0
 
 [Service]
@@ -48,8 +54,8 @@ Type=idle
 TimeoutStartSec=infinity
 ExecStart=/usr/bin/rime-installer-launch
 # StandardInput=tty stays: cage takes its input via libinput, not stdin — but
-# the failure-path root shell inside the launcher, and the ExecStopPost rescue
-# shell below, are interactive and need a real controlling terminal.
+# the failure-path root shell inside the launcher is interactive and needs a
+# real controlling terminal.
 StandardInput=tty
 StandardOutput=tty
 StandardError=journal+console
@@ -62,13 +68,10 @@ TTYReset=yes
 # TTYVHangup stays: hang up anything still attached to tty1 (e.g. a console
 # that lost the Conflicts= race) before we start, so cage gets the VT exclusively.
 TTYVHangup=yes
-# However the installer ends, the person at the screen gets a way on: it starts
-# again by itself after a failure (twice), and after that a plain message offers
-# to open it again or a command line.
-# TimeoutStopSec=infinity is REQUIRED: with the default stop timeout systemd
-# kills that message, or the command line opened from it, after 45 s.
-ExecStopPost=-/usr/bin/rime-installer-ended
-TimeoutStopSec=infinity
+# Stopping it must never hold up a shutdown. SendSIGHUP: the launcher's command
+# line is an interactive bash, which ignores the SIGTERM systemd sends first.
+SendSIGHUP=yes
+TimeoutStopSec=20
 Restart=no
 
 [Install]

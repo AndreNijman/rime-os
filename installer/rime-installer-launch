@@ -406,7 +406,7 @@ log "diagnostic written — handing tty1 to an interactive root shell"
 # A live root shell, explicitly wired to tty1 so this also behaves when the
 # script is run by hand from another terminal. bash may print a cosmetic
 # "cannot set terminal process group" warning; input still works. If even this
-# exec fails, exit 70 (EX_SOFTWARE) so the unit's ExecStopPost rescue shell —
+# exec fails, exit 70 (EX_SOFTWARE) so that rime-installer-ended.service —
 # the last safety net — takes over.
 shopt -s execfail   # a failed exec must fall through to the exit below, not
                     # abort the script silently

@@ -140,35 +140,80 @@ section "an installer that ends leaves a way on"
 is "nothing runs before the launcher" "" "$(sed -n 's/^ExecStartPre=//p' "$UNIT")"
 is "the start has no time limit" infinity "$(sed -n 's/^TimeoutStartSec=//p' "$UNIT")"
 is "a seatd that cannot start does not cancel the installer" "" "$(unit_list Requires)"
-is "the unit ends in rime-installer-ended" "-/usr/bin/rime-installer-ended" "$(sed -n 's/^ExecStopPost=//p' "$UNIT")"
-mkdir -p "$W/end"; for c in chvt dmesg kill python3 sleep; do printf '#!/bin/sh\nexit 0\n' > "$W/end/$c"; done
+for k in OnFailure OnSuccess; do
+    is "the unit hands over to the message ($k)" "rime-installer-ended.service" "$(unit_list "$k")"
+done
+is "nothing in the unit waits for an answer while it stops" "" "$(sed -n 's/^ExecStopPost=//p' "$UNIT")"
+if grep -h '^TimeoutStopSec=' "$UNIT" "$PWD/rime-installer-ended.service" | grep -vE '=[0-9]+$' >/dev/null; then
+    bad "stopping either unit has a limit, so neither can hold up a shutdown"
+else ok "stopping either unit has a limit, so neither can hold up a shutdown"; fi
+
+mkdir -p "$W/end"; for c in chvt dmesg kill python3; do printf '#!/bin/sh\nexit 0\n' > "$W/end/$c"; done
 cat > "$W/end/systemctl" <<'EOS'
 #!/bin/sh
-case "$*" in
-    is-system-running) echo "${STATE:-running}" ;;
-    *) echo "$*" >> "$CALLS"; exit "${RESTART_RC:-0}" ;;
-esac
+case "$*" in is-active*) echo "${ACTIVE:-failed}" ;; *) echo "$*" >> "$CALLS" ;; esac
 EOS
 chmod +x "$W/end/"*
-ended() {  # $1 = SERVICE_RESULT  $2 = what is typed; the calls and the screen land in $W/end.*
+ended() {  # $1 = the unit's result  $2 = what is typed, and then nothing: the terminal stays open. Up to 5 s.
     : > "$W/end.calls"
-    printf '%b' "$2" | env PATH="$W/end:$PATH" CALLS="$W/end.calls" SERVICE_RESULT="$1" RIME_INSTALLER_TTY=/dev/null \
-        RIME_INSTALLER_RETRIES="$W/end.count" RIME_INSTALLER_LOG="$W/end.log" \
-        timeout 20 "$PWD/rime-installer-ended" > "$W/end.screen" 2>&1
+    { printf '%b' "$2"; exec sleep "${OPEN:-5}"; } | env PATH="$W/end:$PATH" CALLS="$W/end.calls" MONITOR_SERVICE_RESULT="$1" \
+        RIME_INSTALLER_TTY=/dev/null RIME_INSTALLER_STATE_DIR="$W/end.state" RIME_INSTALLER_LOG="$W/end.log" \
+        RIME_INSTALLER_RETRY_WAIT=0 timeout 4 "$PWD/rime-installer-ended" > "$W/end.screen" 2>&1
+    end_rc=$?
 }
-_restart="--no-block restart rime-installer.service"
-ended timeout ""; is "first failure: starts again by itself" "$_restart" "$(cat "$W/end.calls")"
-ended signal "";  is "second failure: starts again by itself" "$_restart" "$(cat "$W/end.calls")"
-ended timeout ""; is "third failure: does not loop" "" "$(cat "$W/end.calls")"
-if grep -q "could not stay open" "$W/end.screen" && grep -q "Press Enter to open it again" "$W/end.screen" \
-   && grep -q "another USB stick" "$W/end.screen"; then ok "third failure: says what to do"
-else bad "third failure: says what to do" "$(tr '\n' '|' < "$W/end.screen")"; fi
-rm -f "$W/end.count"; echo 2 > "$W/end.count"
-ended timeout "\n"; is "Enter opens the installer again" "$_restart" "$(cat "$W/end.calls")"
-ended success "";  is "a normal end does not reopen it" "" "$(cat "$W/end.calls")"
-if grep -q "installer is closed" "$W/end.screen" && ! grep -q "another USB stick" "$W/end.screen"; then
-    ok "a normal end says so"; else bad "a normal end says so" "$(tr '\n' '|' < "$W/end.screen")"; fi
-STATE=stopping ended signal ""; is "a computer turning off is left alone" "" "$(cat "$W/end.calls")$(cat "$W/end.screen")"
+calls() { tr '\n' '|' < "$W/end.calls"; }
+says() {  # $1 = test name, then the texts that must be on the screen, after "!" the ones that must not
+    local n=$1 miss="" want=1 t; shift
+    for t in "$@"; do
+        if [ "$t" = "!" ]; then want=0; continue; fi
+        if grep -qF -- "$t" "$W/end.screen"; then [ $want = 1 ] || miss+=" [$t is there]"; else [ $want = 0 ] || miss+=" [no $t]"; fi
+    done
+    if [ -z "$miss" ]; then ok "$n"; else bad "$n" "$miss"; fi
+}
+_start="--no-block start rime-installer.service|"
+rm -rf "$W/end.state"; mkdir "$W/end.state"
+ended timeout ""; is "before an install, first failure: starts again by itself" "$_start" "$(calls)"
+ended signal "";  is "before an install, second failure: starts again by itself" "$_start" "$(calls)"
+ended timeout ""; is "third failure: does not loop" "" "$(calls)"
+says "third failure: says what to do" "could not stay open" "Press Enter to open it again" "another USB stick" "!" "did not finish"
+is "the message stays until it is answered" 124 "$end_rc"
+ended unknown "\n"; is "Enter opens the installer again" "$_start" "$(calls)"
+ended success "";   is "a normal end does not reopen it" "" "$(calls)"
+says "a normal end says so" "installer is closed" "!" "another USB stick"
+
+echo /dev/fake1 > "$W/end.state/writing"
+ended signal ""; is "during an install: does not start again by itself" "" "$(calls)"
+says "during an install: says that the disk is not usable" "did not finish" "/dev/fake1 is not usable yet" "Press Enter to open the installer and start again" "!" "is installed"
+printf 'status=failed\n' > "$W/end.state/result"
+ended signal "\n"; is "during an install, recorded as failed: Enter starts again" "$_start" "$(calls)"
+says "during an install, recorded as failed: the same message" "did not finish"
+rm "$W/end.state/writing"; printf 'status=ok\n' > "$W/end.state/result"
+ended signal ""; is "after an install: does not start again by itself" "" "$(calls)"
+says "after an install: says that it is installed" "Rime OS is installed. Do not install it again." "recovery key" "!" "not usable" "another USB stick"
+ended signal "r\n"; is "after an install: r restarts" "--no-block reboot|" "$(calls)"
+rm "$W/end.state/result"
+
+OPEN=0 ended success ""; is "end of input (Ctrl+D) does not end the message" 124 "$end_rc"
+_n=$(grep -c "installer is closed" "$W/end.screen")
+if [ "$_n" -ge 2 ] && [ "$_n" -le 6 ]; then ok "it is shown again, about once a second"; else bad "it is shown again, about once a second" "$_n times in 4 s"; fi
+ACTIVE=active ended success "x\n"; is "an installer that runs again gets the screen" "0 " "$end_rc $(calls)"
+ended success "c\n"; says "c opens a command line" "Type exit to come back"
+
+section "the engine marks the disk before it changes it"
+# Every place that says the disk is being changed goes through wrote_disk; none sets the variable past it.
+is "no change to a disk without the mark" "" "$(grep -hn '^[[:space:]]*WROTE_DISK=1' "$ENGINE" "$PWD/rime-install-nixos.sh" | grep -v '^[0-9]*:  WROTE_DISK=1$')"
+is "wrote_disk is called by both engines" "3 1" "$(grep -cE '^ +wrote_disk( |$)' "$ENGINE") $(grep -cE '^ +wrote_disk( |$)' "$PWD/rime-install-nixos.sh")"
+# shellcheck disable=SC2034  # read by the two functions, which eval lifts out of the engine
+(
+    set +u; log() { :; }
+    eval "$(sed -n '/^wrote_disk() {/,/^}/p; /^write_result() {/,/^}/p' "$ENGINE")"
+    RESULT_FILE="$W/eng/result"; WRITING_FILE="$W/eng/writing"; RESULT_ON=1; DISK=/dev/fake; TARGET=/dev/fake2
+    wrote_disk; printf '%s,' "$WROTE_DISK" "$(cat "$WRITING_FILE")"
+    write_result failed no; [ -e "$WRITING_FILE" ] && printf 'kept,'
+    write_result ok ""; [ -e "$WRITING_FILE" ] || printf 'gone,'
+    RESULT_ON=0; wrote_disk; [ -e "$WRITING_FILE" ] || printf 'dry-run-none'
+) > "$W/eng.out" 2>&1
+is "the mark: set before the change, kept by a failure, removed by a finished install" "1,/dev/fake2,kept,gone,dry-run-none" "$(cat "$W/eng.out")"
 
 section "a boot splash that does not answer cannot hold the stick"
 for n in plymouth-read-write plymouth-quit plymouth-quit-wait; do

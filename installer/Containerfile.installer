@@ -227,7 +227,7 @@ COPY rime-installer-launch /usr/bin/rime-installer-launch
 # XKB_DEFAULT_LAYOUT). rime-installer-launch EXECS this path, so an image
 # missing it has no installer at all.
 COPY rime-installer-session /usr/bin/rime-installer-session
-# What the person gets when the installer is not running (its unit's ExecStopPost=), and the end of a stuck boot splash.
+# What the person gets when the installer is not running (rime-installer-ended.service), and the end of a stuck boot splash.
 COPY rime-installer-ended /usr/bin/rime-installer-ended
 COPY rime-plymouth-unstick /usr/libexec/rime-plymouth-unstick
 RUN chmod 0755 /usr/bin/rime-install /usr/bin/rime-installer-gui /usr/bin/rime-install-save-key \
@@ -372,7 +372,7 @@ RUN if [ "$ALLOW_UNATTENDED" = 1 ]; then \
 # of kmsconvt@, which the getty@ enable below cannot overwrite, and the live
 # env is meant to give agetty on VT 2-6 (it never contends with cage for DRM).
 # kmsconvt@tty1 is masked anyway as defence in depth, not as coverage.
-COPY rime-installer.service /usr/lib/systemd/system/rime-installer.service
+COPY rime-installer.service rime-installer-ended.service /usr/lib/systemd/system/
 # The boot splash's client units, bounded. The installer starts after them, and as plymouth ships them
 # plymouth-read-write and plymouth-quit-wait wait for plymouthd without a limit: one that stops answering would hold
 # the live stick for good, before the installer. Longer bounds than the installed system's, for slow sticks.
