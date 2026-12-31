@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# rime-plymouth-unstick UNIT — stop a boot splash that no longer answers, so the live stick still reaches the installer.
+#
+# ExecStopPost= of plymouth-read-write, plymouth-quit and plymouth-quit-wait, which Containerfile.installer bounds.
+# As plymouth ships them, two of the three wait without any limit, and plymouthd is known to stop answering now and
+# then (docs/nixos/ci.md; the installed system has the same bounds in nix/modules/desktop.nix). SIGKILL, because a
+# stopped process ignores SIGTERM.
+set -u
+[ "${SERVICE_RESULT:-success}" = success ] && exit 0
+pid=$(cat "${RIME_PLYMOUTH_PID:-/run/plymouth/pid}" 2>/dev/null) || exit 0
+# A stale pid file must not name some other process.
+[ "$(cat "/proc/$pid/comm" 2>/dev/null)" = plymouthd ] || exit 0
+echo "<4>rime: plymouthd (pid $pid) did not answer ${1:-} ($SERVICE_RESULT); stopping it so the start goes on" \
+    > "${RIME_KMSG:-/dev/kmsg}" 2>/dev/null
+kill -KILL "$pid"

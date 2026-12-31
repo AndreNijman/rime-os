@@ -132,6 +132,61 @@ else
     ok "rime-installer.service does not name autovt@tty1 (it would unmask getty@tty1)"
 fi
 
+# ─────────────────────────────────────────────────────────────────────────────
+section "an installer that ends leaves a way on"
+# ─────────────────────────────────────────────────────────────────────────────
+# Measured in a VM: a step before the launcher ran past systemd's 45 s start limit, the unit failed, and the person got
+# a root prompt under the boot messages, with nothing that opened the installer again.
+is "nothing runs before the launcher" "" "$(sed -n 's/^ExecStartPre=//p' "$UNIT")"
+is "the start has no time limit" infinity "$(sed -n 's/^TimeoutStartSec=//p' "$UNIT")"
+is "a seatd that cannot start does not cancel the installer" "" "$(unit_list Requires)"
+is "the unit ends in rime-installer-ended" "-/usr/bin/rime-installer-ended" "$(sed -n 's/^ExecStopPost=//p' "$UNIT")"
+mkdir -p "$W/end"; for c in chvt dmesg kill python3 sleep; do printf '#!/bin/sh\nexit 0\n' > "$W/end/$c"; done
+cat > "$W/end/systemctl" <<'EOS'
+#!/bin/sh
+case "$*" in
+    is-system-running) echo "${STATE:-running}" ;;
+    *) echo "$*" >> "$CALLS"; exit "${RESTART_RC:-0}" ;;
+esac
+EOS
+chmod +x "$W/end/"*
+ended() {  # $1 = SERVICE_RESULT  $2 = what is typed; the calls and the screen land in $W/end.*
+    : > "$W/end.calls"
+    printf '%b' "$2" | env PATH="$W/end:$PATH" CALLS="$W/end.calls" SERVICE_RESULT="$1" RIME_INSTALLER_TTY=/dev/null \
+        RIME_INSTALLER_RETRIES="$W/end.count" RIME_INSTALLER_LOG="$W/end.log" \
+        timeout 20 "$PWD/rime-installer-ended" > "$W/end.screen" 2>&1
+}
+_restart="--no-block restart rime-installer.service"
+ended timeout ""; is "first failure: starts again by itself" "$_restart" "$(cat "$W/end.calls")"
+ended signal "";  is "second failure: starts again by itself" "$_restart" "$(cat "$W/end.calls")"
+ended timeout ""; is "third failure: does not loop" "" "$(cat "$W/end.calls")"
+if grep -q "could not stay open" "$W/end.screen" && grep -q "Press Enter to open it again" "$W/end.screen" \
+   && grep -q "another USB stick" "$W/end.screen"; then ok "third failure: says what to do"
+else bad "third failure: says what to do" "$(tr '\n' '|' < "$W/end.screen")"; fi
+rm -f "$W/end.count"; echo 2 > "$W/end.count"
+ended timeout "\n"; is "Enter opens the installer again" "$_restart" "$(cat "$W/end.calls")"
+ended success "";  is "a normal end does not reopen it" "" "$(cat "$W/end.calls")"
+if grep -q "installer is closed" "$W/end.screen" && ! grep -q "another USB stick" "$W/end.screen"; then
+    ok "a normal end says so"; else bad "a normal end says so" "$(tr '\n' '|' < "$W/end.screen")"; fi
+STATE=stopping ended signal ""; is "a computer turning off is left alone" "" "$(cat "$W/end.calls")$(cat "$W/end.screen")"
+
+section "a boot splash that does not answer cannot hold the stick"
+for n in plymouth-read-write plymouth-quit plymouth-quit-wait; do
+    if grep -E "$n:[1-9][0-9]*" "$CF" >/dev/null; then ok "$n has a time limit"; else bad "$n has a time limit"; fi
+done
+# A process with plymouthd's name, stopped, as in the real fault.
+# shellcheck disable=SC2016  # $$ is the inner shell's
+bash -c 'printf plymouthd > /proc/$$/comm; kill -STOP $$' & _pd=$!
+sleep 0.5; echo "$_pd" > "$W/pd.pid"
+RIME_PLYMOUTH_PID="$W/pd.pid" RIME_KMSG="$W/kmsg" SERVICE_RESULT=success "$PWD/rime-plymouth-unstick" t
+if kill -0 "$_pd" 2>/dev/null; then ok "an answering splash is left alone"; else bad "an answering splash is left alone"; fi
+RIME_PLYMOUTH_PID="$W/pd.pid" RIME_KMSG="$W/kmsg" SERVICE_RESULT=timeout "$PWD/rime-plymouth-unstick" t
+wait "$_pd" 2>/dev/null; is "a stuck splash is killed" 137 "$?"
+sleep 60 & _pd=$!; echo "$_pd" > "$W/pd.pid"
+RIME_PLYMOUTH_PID="$W/pd.pid" RIME_KMSG="$W/kmsg" SERVICE_RESULT=timeout "$PWD/rime-plymouth-unstick" t
+if kill -0 "$_pd" 2>/dev/null; then ok "another process under that pid is left alone"; else bad "another process under that pid is left alone"; fi
+kill "$_pd" 2>/dev/null
+
 # The live env's enable/mask block, exactly as the image runs it: the whole
 # RUN instruction (first line to the first line without a continuation) that
 # sets the default target.

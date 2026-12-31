@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# rime-installer-ended — what the person at the screen gets when the installer is not running any more.
+#
+# ExecStopPost= of rime-installer.service, so it runs however the installer ended: closed, crashed, killed, or stopped
+# by systemd before its window opened. After a failure it starts the installer again by itself, twice at most. After
+# that, and after a normal end, it says what to do in plain words. Before this there was only a root prompt under the
+# boot messages, and nothing opened the installer again.
+set -u
+TTY="${RIME_INSTALLER_TTY:-/dev/tty1}"
+COUNT="${RIME_INSTALLER_RETRIES:-/run/rime-installer-retries}"
+LOG="${RIME_INSTALLER_LOG:-/var/log/rime-installer-launch.log}"
+UNIT=rime-installer.service
+result="${SERVICE_RESULT:-success}"
+
+log() { printf '%s ended: %s\n' "$(date '+%F %T')" "$*" >>"$LOG" 2>/dev/null || true; }
+# --no-block: this script is part of the stop the restart waits for.
+again() { systemctl --no-block restart "$UNIT" >>"$LOG" 2>&1; }
+
+# The computer is being turned off or restarted: say nothing and do not hold it up.
+if [ "$(systemctl is-system-running 2>/dev/null)" = stopping ]; then exit 0; fi
+
+log "the installer ended: $result ${EXIT_CODE:-} ${EXIT_STATUS:-}"
+timeout 5 chvt 1 2>/dev/null || true
+# A compositor that was killed leaves the screen in graphics mode, where text is thrown away, and the keyboard off
+# (rime-installer-launch explains both).
+python3 -c '
+import fcntl, os, sys
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_NOCTTY)
+fcntl.ioctl(fd, 0x4B3A, 0)   # KDSETMODE, KD_TEXT
+fcntl.ioctl(fd, 0x4B45, 3)   # KDSKBMODE, K_UNICODE
+' "$TTY" 2>>"$LOG" || true
+dmesg -n 1 2>/dev/null || true                       # no kernel messages over the text below
+env kill -s RTMIN+21 1 2>/dev/null || true           # and no "Started ..." lines from systemd
+
+tries=$(cat "$COUNT" 2>/dev/null); case "$tries" in ''|*[!0-9]*) tries=0 ;; esac
+if [ "$result" != success ] && [ "$tries" -lt 2 ]; then
+    tries=$((tries + 1)); echo "$tries" >"$COUNT" 2>/dev/null
+    printf '\033c\n  The Rime OS installer stopped. Starting it again (%s of 2).\n' "$tries"
+    log "starting it again, $tries of 2"
+    sleep "${RIME_INSTALLER_RETRY_WAIT:-3}"
+    again && exit 0
+    log "systemctl could not start it again"
+fi
+rm -f "$COUNT"
+
+while :; do
+    printf '\033c\n'
+    if [ "$result" = success ]; then
+        printf '  The Rime OS installer is closed.\n\n'
+    else
+        printf '  The Rime OS installer could not stay open.\n\n'
+    fi
+    printf '  Press Enter to open it again.\n\n'
+    if [ "$result" != success ]; then
+        printf '  If this screen comes back:\n'
+        printf '    - turn the computer off, put the USB stick in another port, and start from it again\n'
+        printf '    - or write the ISO to another USB stick\n\n'
+    fi
+    printf '  For a command line, type c and press Enter.\n'
+    printf '  Logs: %s and /var/log/rime-install.log\n\n  > ' "$LOG"
+    IFS= read -r answer || exit 0
+    case "$answer" in
+        '') log "opened again from the message"; again && exit 0
+            printf '\n  That did not work. A command line follows.\n'; exec /bin/bash -l ;;
+        c|C) printf '\n  Type exit to come back to this message.\n'
+             /bin/bash -l ;;
+    esac
+done

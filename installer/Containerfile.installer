@@ -227,9 +227,13 @@ COPY rime-installer-launch /usr/bin/rime-installer-launch
 # XKB_DEFAULT_LAYOUT). rime-installer-launch EXECS this path, so an image
 # missing it has no installer at all.
 COPY rime-installer-session /usr/bin/rime-installer-session
+# What the person gets when the installer is not running (its unit's ExecStopPost=), and the end of a stuck boot splash.
+COPY rime-installer-ended /usr/bin/rime-installer-ended
+COPY rime-plymouth-unstick /usr/libexec/rime-plymouth-unstick
 RUN chmod 0755 /usr/bin/rime-install /usr/bin/rime-installer-gui /usr/bin/rime-install-save-key \
                 /usr/bin/rime-installer-launch \
-                /usr/bin/rime-installer-session
+                /usr/bin/rime-installer-session /usr/bin/rime-installer-ended \
+                /usr/libexec/rime-plymouth-unstick
 
 # ── Build-time assertions: the GUI stack must provably work ──────────────────
 # Every previous instance of this class of bug shipped SILENTLY: the missing
@@ -295,6 +299,8 @@ RUN set -eu; \
     bash -n /usr/bin/rime-installer-session \
         || { echo "FATAL: rime-installer-session has a bash syntax error"; exit 1; }; \
     echo "OK: rime-installer-session parses"; \
+    bash -n /usr/bin/rime-installer-ended && bash -n /usr/libexec/rime-plymouth-unstick \
+        || { echo "FATAL: rime-installer-ended or rime-plymouth-unstick has a bash syntax error"; exit 1; }; \
     _t=$(grep -oE '^GUI_CMD=\(([^ )]+)' /usr/bin/rime-installer-launch | cut -d'(' -f2); \
     [ -x "$_t" ] \
         || { echo "FATAL: rime-installer-launch execs '$_t', which is not an executable in this image"; exit 1; }; \
@@ -367,6 +373,16 @@ RUN if [ "$ALLOW_UNATTENDED" = 1 ]; then \
 # env is meant to give agetty on VT 2-6 (it never contends with cage for DRM).
 # kmsconvt@tty1 is masked anyway as defence in depth, not as coverage.
 COPY rime-installer.service /usr/lib/systemd/system/rime-installer.service
+# The boot splash's client units, bounded. The installer starts after them, and as plymouth ships them
+# plymouth-read-write and plymouth-quit-wait wait for plymouthd without a limit: one that stops answering would hold
+# the live stick for good, before the installer. Longer bounds than the installed system's, for slow sticks.
+RUN for u in plymouth-read-write:45 plymouth-quit:45 plymouth-quit-wait:60; do \
+        n=${u%:*}; [ -f "/usr/lib/systemd/system/$n.service" ] \
+            || { echo "FATAL: $n.service is gone; the bounds on the boot splash need another look"; exit 1; }; \
+        mkdir -p "/usr/lib/systemd/system/$n.service.d"; \
+        printf '[Service]\nTimeoutStartSec=%s\nExecStopPost=-/usr/libexec/rime-plymouth-unstick %s\n' "${u#*:}" "$n" \
+            > "/usr/lib/systemd/system/$n.service.d/50-rime-bounded.conf"; \
+    done
 RUN if rpm -q kmscon >/dev/null 2>&1; then \
         echo "FATAL: kmscon entered the live env (a dependency pulled it in): it is unsupported here, VT 2-6 must be agetty (see the comment above)"; exit 1; \
     fi \

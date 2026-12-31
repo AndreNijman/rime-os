@@ -191,7 +191,7 @@ if [ -n "$_gpu" ]; then
 fi
 
 # ── Make sure seatd is actually serving before cage asks it for the seat ─────
-# The unit has Requires=seatd.service + After=seatd.service, so normally the
+# The unit has Wants=seatd.service + After=seatd.service, so normally the
 # socket already exists. This block covers the remaining ways it doesn't:
 # seatd.service somehow not enabled in this image, seatd started but not yet
 # listening, or this script run by hand for debugging. The wait is BOUNDED —
@@ -224,14 +224,16 @@ fi
 # NOT guarantee plymouthd has actually released the device, and a late release
 # is an independent, real black-screen cause. Ask it to quit and WAIT for the
 # release. Guarded on both sides: no plymouth binary, or a plymouthd that is
-# already gone, is harmless. (The unit also does this in an ExecStartPre=-;
-# repeating it here keeps the by-hand debugging path honest.)
+# already gone, is harmless. Bounded: a plymouthd that stopped answering would
+# hold this line, and so the installer, for good. It is killed then.
 if command -v plymouth >/dev/null 2>&1; then
-    if plymouth quit --wait >>"$LOG" 2>&1; then
-        log "plymouth: quit --wait completed (DRM master released)"
-    else
-        log "plymouth: quit --wait failed or plymouthd not running — harmless, continuing"
-    fi
+    timeout -k 5 "${RIME_INSTALLER_SPLASH_WAIT:-45}" plymouth quit --wait >>"$LOG" 2>&1
+    case $? in
+        0) log "plymouth: quit --wait completed (DRM master released)" ;;
+        124|137) log "plymouth: the boot splash did not answer — stopping it"
+             pkill -KILL -x plymouthd 2>>"$LOG" ;;
+        *) log "plymouth: quit --wait failed or plymouthd not running — harmless, continuing" ;;
+    esac
 else
     log "plymouth: binary not present — nothing to quit"
 fi
@@ -273,6 +275,9 @@ start_gui() {
     log "attempt $1: cage exited rc=$rc"
     return "$rc"
 }
+
+# Loading the window from a slow stick takes a while, with nothing else on the screen.
+printf '\033c\n  Opening the Rime OS installer. From a slow USB stick this can take a few minutes.\n' >/dev/tty1 2>/dev/null || true
 
 attempt=0; start_failures=0; relaunches=0
 while :; do
@@ -344,6 +349,8 @@ write_report() {
     fi
     printf ' Please photograph this screen and report it to the Rime OS developers,\n'
     printf ' along with /var/log/rime-installer-launch.log if you can copy it off.\n'
+    printf ' To try again, type exit and press Enter. Or put the USB stick in another port\n'
+    printf ' and start from it again.\n'
     printf ' You now have a root shell below. Full log: less %s\n' "$LOG"
 }
 
