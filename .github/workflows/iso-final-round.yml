@@ -23,7 +23,7 @@ jobs:
       fail-fast: false
       max-parallel: 10
       matrix:
-        chain: [plain]
+        chain: [window-gaming, encrypted, window-encrypted, windows, mok, refusals, sticks, login, online-plain, online-gaming]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
