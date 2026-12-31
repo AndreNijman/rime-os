@@ -446,6 +446,13 @@ got = opened(True); check("it opens again while an install runs: the copy is lef
 got = opened(False, "status=failed\nmessage=x\n")
 check("it opens on a failed install: the copy is checked when that is tried again", got[0] == ["done", "welcome"] and got[1] == [] and got[2] == [CHECK], got)
 # A finished install, then a second attempt that changed no disk, and a window that crashed meanwhile.
+def lsblk(cmd, timeout=15):
+    if "MOUNTPOINT" in cmd[2]: return 0, "sda \nsda1 /run/initramfs/live\nsdb \nvda \n"
+    if "PKNAME" in cmd: return 0, "sda\n"
+    return 0, "".join('NAME="%s" TYPE="disk" RM="%s" TRAN="%s" SIZE="8G" MODEL="Stick"\n' % d for d in (("sda", 1, "usb"), ("sdb", 1, "usb"), ("sdc", 1, "usb"), ("nvme0n1", 0, "nvme")))
+before_run, gui.run = gui.run, lsblk
+got = [d for d, _ in gui.key_sticks("/dev/sdc")]; gui.run = before_run
+check("a copy of the key is not offered to the installer's own stick, nor to the installed or a fixed disk", got == ["/dev/sdb"], got)
 gui.key_sticks = lambda disk: []
 def record(refused):
     open(gui.RESULT_FILE, "w").write("status=ok\nmessage=\nmode=disk\ndisk=/dev/fakeA\nusername=first\nhostname=h\nrecovery_key=abcd-efgh\n")

@@ -101,9 +101,10 @@ SAVE_KEY = "/usr/bin/rime-install-save-key"
 
 def key_sticks(exclude_disk=""):
     """USB sticks and cards a recovery key could be copied to: removable whole
-    disks other than the install target, as (device, description). Only a
-    menu: rime-install-save-key refuses the installed disk, the live medium and
+    disks other than the install target and the stick this installer runs
+    from, as (device, description). Only a menu: rime-install-save-key refuses the installed disk, the live medium and
     anything it cannot write, whatever is chosen here."""
+    skip = live_disks()
     rc, txt = run(["lsblk", "-dnP", "-e", "7,11", "-o", "NAME,TYPE,RM,TRAN,SIZE,MODEL"])
     out = []
     for line in txt.splitlines() if rc == 0 else []:
@@ -111,7 +112,7 @@ def key_sticks(exclude_disk=""):
         if f.get("TYPE") != "disk" or (f.get("RM") != "1" and f.get("TRAN") != "usb"):
             continue
         dev = "/dev/" + f.get("NAME", "")
-        if dev == exclude_disk:
+        if dev == exclude_disk or f.get("NAME") in skip:
             continue
         out.append((dev, f"{f.get('MODEL', '').strip() or 'USB stick'} ({f.get('SIZE', '?')}, {dev})"))
     return out

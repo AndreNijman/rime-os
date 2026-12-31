@@ -74,6 +74,11 @@ fi
 # cache, which lags a stick formatted a moment ago and is empty for a label-less
 # volume.
 probe() { blkid -p -o value -s "$1" "$2" 2>/dev/null | head -1; }
+live=$(findmnt -no SOURCE /run/initramfs/live 2>/dev/null || true)
+if [ -n "$live" ]; then
+  lp=$(lsblk -dno PKNAME "$live" 2>/dev/null | head -1 | tr -d ' ')
+  [ "$live" = "$disk" ] || [ "/dev/$lp" = "$disk" ] && fail "$disk is the stick this installer is running from"
+fi
 for name in $(lsblk -rpno NAME "$disk" 2>/dev/null); do
   label=$(probe LABEL "$name")
   case "$label" in
@@ -82,12 +87,6 @@ for name in $(lsblk -rpno NAME "$disk" 2>/dev/null); do
   esac
   [ "$(probe TYPE "$name")" = crypto_LUKS ] && fail "$disk holds an encrypted volume ($name): choose a stick that holds only files"
 done
-live=$(findmnt -no SOURCE /run/initramfs/live 2>/dev/null || true)
-if [ -n "$live" ]; then
-  lp=$(lsblk -dno PKNAME "$live" 2>/dev/null | head -1 | tr -d ' ')
-  [ "$live" = "$disk" ] || [ "/dev/$lp" = "$disk" ] && fail "$disk is the stick this installer is running from"
-fi
-
 # The filesystem to write to: the device itself, or the disk's first partition
 # that has one this program can mount.
 target=""
