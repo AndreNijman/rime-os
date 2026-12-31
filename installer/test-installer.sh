@@ -311,6 +311,87 @@ print(subprocess.call(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=w, stderr=w
                 # partition that takes a btrfs install is too small for it.
                 check "ext4 needs a bigger floor" "needs a partition of at least 16 GB" \
                     "${pbase}"$'\n'"rootfs=ext4"
+                # Partitions another system needs are refused by their type, also
+                # when they are large enough: p3 is over the floor and becomes
+                # one after the other. The data type it starts with is allowed.
+                for _t in "c12a7328-f81f-11d2-ba4b-00a0c93ec93b|an EFI partition" \
+                          "e3c9e316-0b5c-4db8-817d-f92df00215ae|reserved by Windows" \
+                          "de94bba4-06d1-4d40-a16a-bfd50179d6ac|a recovery partition" \
+                          "bfbfafe7-a34f-448a-9a5b-6213eb736c22|a recovery partition" \
+                          "bc13c2ff-59e6-4262-a352-b275fd6f7172|a boot partition" \
+                          "5808c8aa-7e8f-42e0-85d2-e1e90434cfb3|part of a Windows dynamic disk"; do
+                    sudo -n sgdisk -t3:"${_t%%|*}" "$LOOP_DEV" >/dev/null 2>&1
+                    sudo -n partprobe "$LOOP_DEV" >/dev/null 2>&1; sudo -n udevadm settle --timeout=10 >/dev/null 2>&1
+                    check "engine: ${_t#*|} (${_t%%-*})" "$kept is ${_t#*|}, and Rime OS never installs over one" \
+                        "${pbase/target=$target/target=$kept}"
+                done
+                sudo -n sgdisk -t3:0700 -A3:set:0 "$LOOP_DEV" >/dev/null 2>&1
+                sudo -n partprobe "$LOOP_DEV" >/dev/null 2>&1; sudo -n udevadm settle --timeout=10 >/dev/null 2>&1
+                check "engine: a partition marked required" "$kept is needed by this computer" \
+                    "${pbase/target=$target/target=$kept}"
+                sudo -n sgdisk -A3:clear:0 "$LOOP_DEV" >/dev/null 2>&1
+                sudo -n partprobe "$LOOP_DEV" >/dev/null 2>&1; sudo -n udevadm settle --timeout=10 >/dev/null 2>&1
+                check "engine: an ordinary data partition gets past that" "The confirmation was typed for" \
+                    "${pbase/target=$target/target=$kept}"
+                # A second try in the same session. The first was killed and
+                # left its encrypted volume open, with the EFI partition mounted
+                # inside it: the engine lets go of its own leftovers and the
+                # disk can be used again.
+                if command -v cryptsetup >/dev/null && command -v mkfs.ext4 >/dev/null; then
+                    dbase=$(printf '%s\nconfirmed=ERASE\nconfirm_target=%s\nconfirm_disk_id=%s\n' "$base" "$LOOP_DEV" "$disk_fp")
+                    luks_left() {  # $1=label
+                        _u=$(python3 -c 'import uuid; print(uuid.uuid4())')
+                        printf 'labpass-1' | sudo -n cryptsetup luksFormat --type luks2 --label "$1" --batch-mode --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --uuid "$_u" "$kept" - \
+                            && printf 'labpass-1' | sudo -n cryptsetup open --key-file - "$kept" "luks-$_u" \
+                            && sudo -n mkfs.ext4 -q "/dev/mapper/luks-$_u"
+                    }
+                    # shellcheck disable=SC2033  # the real mount, deliberately
+                    if luks_left RIMEROOT && sudo -n mkdir -p /run/rime-target \
+                       && sudo -n mount "/dev/mapper/luks-$_u" /run/rime-target \
+                       && sudo -n mkdir -p /run/rime-target/boot && sudo -n mount "$esp" /run/rime-target/boot; then
+                        printf '%s\n' "$dbase" > "$ANS"
+                        out=$(sudo -n RIME_BOOTC="$BOOTC_STUB" RIME_IMAGE="$ENGINE_IMAGE" RIME_DRY_RUN=1 \
+                              "$ENGINE" --headless "$ANS" 2>&1 </dev/null)
+                        if grep -q 'RIME-INSTALL-DRYRUN-OK' <<<"$out" && [ ! -e "/dev/mapper/luks-$_u" ]; then
+                            printf 'PASS  %-30s\n' "retry after a killed encrypted try"; pass=$((pass+1))
+                        else
+                            printf 'FAIL  %-30s %s\n' "retry after a killed encrypted try" \
+                                "$(grep -m1 RIME-INSTALL-FAILED <<<"$out" || echo 'the volume is still open')"; fail=$((fail+1))
+                        fi
+                    else
+                        echo "FAIL  retry after a killed encrypted try: the fixture did not mount"; fail=$((fail+1))
+                    fi
+                    # shellcheck disable=SC2033  # the real umount, deliberately
+                    sudo -n umount -R /run/rime-target 2>/dev/null; sudo -n cryptsetup close "luks-$_u" 2>/dev/null
+                    # An open volume that is not Rime's stays open, and the disk is refused.
+                    if luks_left other-system; then
+                        check "engine: an open volume of another system" "the encrypted volume /dev/mapper/luks-$_u on it is open" "$dbase"
+                        if [ -e "/dev/mapper/luks-$_u" ]; then
+                            printf 'PASS  %-30s\n' "that volume is left alone"; pass=$((pass+1))
+                        else
+                            printf 'FAIL  %-30s\n' "that volume is left alone"; fail=$((fail+1))
+                        fi
+                    else
+                        echo "FAIL  engine: an open volume of another system: no fixture"; fail=$((fail+1))
+                    fi
+                    sudo -n cryptsetup close "luks-$_u" 2>/dev/null; sudo -n wipefs -qa "$kept"
+                else
+                    echo "SKIP  retry after a killed encrypted try (no cryptsetup)"
+                fi
+                # Replacing an existing Rime OS: its own partition types are targets.
+                for _t in 8304 8300; do
+                    sudo -n sgdisk -t3:$_t "$LOOP_DEV" >/dev/null 2>&1
+                    sudo -n partprobe "$LOOP_DEV" >/dev/null 2>&1; sudo -n udevadm settle --timeout=10 >/dev/null 2>&1
+                    check "engine: a Linux partition ($_t) gets past that" "The confirmation was typed for" \
+                        "${pbase/target=$target/target=$kept}"
+                done
+                # Swap in use anywhere on the disk: findmnt does not list it.
+                if sudo -n mkswap "$small" >/dev/null 2>&1 && sudo -n swapon "$small" 2>/dev/null; then
+                    check "engine: swap in use on the disk" "is in use" "$pbase"
+                    sudo -n swapoff "$small"
+                else
+                    echo "SKIP  engine: swap in use (this machine takes no swap on a loop device)"
+                fi
                 # …and a correct NAME carrying another partition's identity is
                 # refused on the identity, which is the case a name check misses.
                 check "identity of a kept partition" "is not the partition that was confirmed" \

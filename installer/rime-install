@@ -527,6 +527,67 @@ place_secureboot_key() {  # $1 = mounted target root
   return 0
 }
 
+# Why the partition of type $1 (attribute bits $2) may never be installed to; nothing when it may. Bit 0 of a GPT
+# partition's attributes says the machine needs it to work. The front end's PROTECTED_TYPES is the same list.
+protected_partition() {
+  case "${1,,}" in
+    c12a7328-f81f-11d2-ba4b-00a0c93ec93b|0xef) echo "an EFI partition"; return ;;
+    bc13c2ff-59e6-4262-a352-b275fd6f7172|21686148-6449-6e6f-744e-656564454649) echo "a boot partition"; return ;;
+    e3c9e316-0b5c-4db8-817d-f92df00215ae) echo "reserved by Windows"; return ;;
+    5808c8aa-7e8f-42e0-85d2-e1e90434cfb3|af9b60a0-1431-4f62-bc68-3311714a69ad|0x42) echo "part of a Windows dynamic disk"; return ;;
+    de94bba4-06d1-4d40-a16a-bfd50179d6ac|bfbfafe7-a34f-448a-9a5b-6213eb736c22|f4019732-066e-4e12-8273-346c5641494f|5265636f-7665-11aa-aa11-00306543ecac|0x27|0x12) echo "a recovery partition"; return ;;
+    0x5|0xf|0x85) echo "a container for other partitions"; return ;;
+  esac
+  if [[ ${2:-} =~ ^0x[0-9a-fA-F]+$ ]] && [ $(( $2 & 1 )) = 1 ]; then echo "needed by this computer"; fi
+}
+
+# ONE mount on DISK is allowed, and only one: an install the Windows app
+# staged boots this live environment out of Rime's OWN new ESP on the target
+# disk (rime-windows-installer writes the live files there, because that is the
+# one partition the install never formats), and dracut keeps the live medium
+# mounted read-only at /run/initramfs/live for the whole session. So on that
+# path the ESP is mounted by construction. Every other mount still refuses:
+# the exception needs partition mode, the mounted device to BE the ESP named
+# in the answers, and it to be mounted exactly at the live medium's path.
+ESP_IS_LIVE=0
+refuse_disk_in_use() {
+  local _part _left _disk_mounts _disk_used
+  # An encrypted install that was killed leaves its volume open (luks-UUID), and
+  # that would keep this disk busy until a restart. Only Rime's own volume is
+  # closed, by the label the install gives it, and only for a whole-disk
+  # install: partition mode never makes one. Any other open one refuses.
+  if [ "${INSTALL_MODE:-disk}" != partition ]; then
+    while read -r _part; do
+      [ "$(blkid -p -o value -s LABEL "$_part" 2>/dev/null || true)" = RIMEROOT ] || continue
+      while read -r _left; do
+        log "luks: closing $_left, left open by an earlier attempt"
+        cryptsetup close "${_left#/dev/mapper/}" >>"$LOG" 2>&1 || true
+      done < <(lsblk -nrpo NAME,TYPE "$_part" 2>/dev/null | awk '$2 == "crypt" && $1 ~ "^/dev/mapper/luks-" { print $1 }')
+    done < <(lsblk -nrpo NAME,TYPE "$DISK" 2>/dev/null | awk '$2 == "part" { print $1 }')
+    _left=$(lsblk -nrpo NAME,TYPE "$DISK" 2>/dev/null | awk '$2 == "crypt" { print $1; exit }' || true)
+    [ -z "$_left" ] \
+      || die "$DISK is in use: the encrypted volume $_left on it is open. Nothing has been erased."
+  fi
+  _disk_mounts=$(findmnt -rno SOURCE,TARGET | awk -v d="$DISK" 'index($1, d) == 1 { s = substr($1, length(d) + 1); if (s == "" || s ~ /^p?[0-9]+$/) print }' | sort -u) \
+    || die "Could not read what is mounted. Nothing has been erased."
+  if [ -n "$_disk_mounts" ]; then
+    if [ "${INSTALL_MODE:-disk}" = partition ] && [ -n "${ESP_DEV:-}" ] \
+       && [ "$_disk_mounts" = "$ESP_DEV /run/initramfs/live" ]; then
+      ESP_IS_LIVE=1
+      log "live medium: $ESP_DEV is this session's live medium and the ESP to install to (a staged Windows install)"
+    else
+      die "$DISK (or a partition of it) is currently mounted — refusing."
+    fi
+  fi
+
+  # The same for what findmnt names differently: a btrfs subvolume, a volume
+  # opened on top of a partition (LUKS, LVM, RAID), and swap in use.
+  _disk_used=$(lsblk -nrpo NAME,MOUNTPOINT "$DISK" 2>/dev/null \
+    | awk -v live="$ESP_IS_LIVE" -v esp="${ESP_DEV:-}" '$2 != "" && !(live == 1 && $1 == esp && $2 == "/run/initramfs/live") { print $1 }' | sort -u | tr '\n' ' ' || true)
+  [ -z "$_disk_used" ] \
+    || die "$DISK is in use (${_disk_used% }) — refusing. Nothing has been erased."
+}
+
 # ── A disk with more than one ESP ───────────────────────────────────────────
 #
 # bootupd does not install to "the ESP the caller chose". Read at bootupd
@@ -1061,6 +1122,7 @@ restore_console() {
 # run refused with "currently mounted", stranding the user on a half-installed
 # disk with no way forward. Deepest mount first. Safe to call at any time.
 TROOT=/run/rime-target
+NEW_ROOT=/run/rime-installer/root   # where the account is made; a fixed place, so that the next run can release it
 # The window's questions (--check-passphrase, --check-copy) take no engine lock, so an install may be running beside
 # them, and what is mounted at $TROOT is then that install's. They let go of what they opened themselves, nothing else.
 CHECK_ONLY=0
@@ -1210,6 +1272,7 @@ quiet_console
 # Clear any mounts left behind by a previous aborted run, so a retry is not
 # blocked by its own leftovers ("currently mounted — refusing").
 unmount_target
+if [ "$CHECK_ONLY" = 0 ]; then umount -R "$TROOT" 2>/dev/null || true; umount -R "$NEW_ROOT" 2>/dev/null || true; fi
 # bootc installs from THIS environment (see "Where the OS comes from"), so its
 # absence is a refusal here and not a "command not found" after the disk is
 # prepared. --check-passphrase is exempt: it reads no image and no disk, and so
@@ -2002,6 +2065,7 @@ answers file carrying encrypt=yes and lukspass=." ;;
     *)   die "unattended: bad rime.encrypt='$U_ENCRYPT' (expected yes or no)." ;;
   esac
   [ -b "$DISK" ] || die "unattended: rime.disk=$DISK is not a block device."
+  refuse_disk_in_use
   log "UNATTENDED install: DISK=$DISK USER=$USERNAME HOST=$HOSTNAME"
   if [ "$NIXOS" = 1 ]; then
     INSTALL_MODE=disk; TARGET="$DISK"; ENCRYPT=no
@@ -2029,7 +2093,7 @@ answers file carrying encrypt=yes and lukspass=." ;;
   trap 'die "Unexpected error on line $LINENO (see log). This is a bug in the installer, not a silent failure."' ERR
   [ "$rc" = 0 ] || die "unattended: the install exited $rc (see $LOG)."
   INSTALLED_OK=1
-  MNT=$(mktemp -d)
+  MNT=$NEW_ROOT; install -d -m 700 "$MNT"
   udevadm settle --timeout=30 2>>"$LOG" || true
   partprobe "$DISK" 2>>"$LOG" || true
   udevadm settle --timeout=30 2>>"$LOG" || true
@@ -2472,25 +2536,7 @@ case "$_dtype" in
   disk|loop) : ;;
   *) die "$DISK is a '${_dtype:-unknown}', not a whole disk. Refusing — installing onto anything else produces a system that will not boot. Nothing has been erased." ;;
 esac
-# ONE mount on DISK is allowed, and only one: an install the Windows app
-# staged boots this live environment out of Rime's OWN new ESP on the target
-# disk (rime-windows-installer writes the live files there, because that is the
-# one partition the install never formats), and dracut keeps the live medium
-# mounted read-only at /run/initramfs/live for the whole session. So on that
-# path the ESP is mounted by construction. Every other mount still refuses:
-# the exception needs partition mode, the mounted device to BE the ESP named
-# in the answers, and it to be mounted exactly at the live medium's path.
-ESP_IS_LIVE=0
-_disk_mounts=$(findmnt -rno SOURCE,TARGET | awk -v d="$DISK" 'index($1, d) == 1 { s = substr($1, length(d) + 1); if (s == "" || s ~ /^p?[0-9]+$/) print }' | sort -u)
-if [ -n "$_disk_mounts" ]; then
-  if [ "$INSTALL_MODE" = partition ] && [ -n "$ESP_DEV" ] \
-     && [ "$_disk_mounts" = "$ESP_DEV /run/initramfs/live" ]; then
-    ESP_IS_LIVE=1
-    log "live medium: $ESP_DEV is this session's live medium and the ESP to install to (a staged Windows install)"
-  else
-    die "$DISK (or a partition of it) is currently mounted — refusing."
-  fi
-fi
+refuse_disk_in_use
 
 # Refuse a target that cannot possibly hold the install, BEFORE erasing it.
 # There used to be no check at all in headless mode, so a too-small stick was
@@ -2589,6 +2635,17 @@ if [ "$INSTALL_MODE" = partition ]; then
     c12a7328-f81f-11d2-ba4b-00a0c93ec93b|0xef) : ;;
     *) die "$ESP_DEV is not an EFI System Partition (partition type '${_esp_type:-none}'). Writing boot files there would not make the machine boot, and would damage whatever is on it. Nothing has been erased." ;;
   esac
+  # Partitions the machine or another system needs, by partition type and never
+  # by name, label or position. The front end does not offer them either; this
+  # does not rely on that.
+  _tpart=$(lsblk -dnP -o PARTTYPE,PARTFLAGS "$TARGET" 2>/dev/null | head -1 || true)
+  _tkind=$(sed -n 's/.*PARTTYPE="\([^"]*\)".*/\1/p' <<<"$_tpart")
+  [ -n "$_tkind" ] \
+    || die "Could not read the partition type of $TARGET, so it is not known whether the computer or Windows needs it. Nothing has been erased."
+  _why=$(protected_partition "$_tkind" \
+                             "$(sed -n 's/.*PARTFLAGS="\([^"]*\)".*/\1/p' <<<"$_tpart")")
+  [ -z "$_why" ] \
+    || die "$TARGET is $_why, and Rime OS never installs over one. Choose another partition. Nothing has been erased."
   # Container-member refusal: mkfs on an LVM PV / LUKS header silently destroys
   # everything inside it, and the live env may not even have the tooling to
   # notice it is mounted.
@@ -3342,7 +3399,7 @@ INSTALLED_OK=1   # the OS is on the disk; only account setup remains
 
 # ── 5. create the account in the freshly installed system ─────────────────────
 note "Creating your account …"; log "post-install: create user $USERNAME"
-MNT=$(mktemp -d)
+MNT=$NEW_ROOT; install -d -m 700 "$MNT"
 # Find the root partition by WHAT IT IS, not by position. `lsblk … | tail -1` was
 # wrong: it can return the whole disk (no partitions yet visible) or a non-root
 # partition, producing a false FAILURE after a perfectly good install. Settle
