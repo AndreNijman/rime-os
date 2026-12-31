@@ -1764,13 +1764,12 @@ class Installer(Adw.Application):
             i.set_margin_start(SP * 5); i.set_margin_end(SP * 5)
             i.append(lbl("Rime OS needs an EFI partition of its own here.", "rime-danger"))
             i.append(lbl(esp_why, "rime-dim"))
-            i.append(lbl("Beside Windows, the easiest way is the Rime OS installer app "
-                         "for Windows: it makes both partitions in free space and "
-                         "leaves Windows' alone.", "rime-dim"))
-            i.append(lbl("Or make two partitions with a partition tool and come back: an "
-                         "EFI System Partition of at least 1 GB, formatted as FAT32, and "
-                         "one for Rime OS. To use the whole disk instead, go back; that "
-                         "erases everything on it.", "rime-dim"))
+            i.append(lbl("Make two partitions in free space and come back: an EFI System "
+                         "Partition of at least 1 GB, formatted as FAT32, and one for "
+                         "Rime OS. Beside Windows, make them in Windows; the steps are at "
+                         "rimeos.com/install.", "rime-dim"))
+            i.append(lbl("To use the whole disk instead, go back; that erases everything "
+                         "on it.", "rime-dim"))
             w.append(i)
             body.append(w)
             return self.frame("STEP 5 OF 7", "Choose a partition", self.disk, body,
