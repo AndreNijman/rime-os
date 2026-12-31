@@ -1000,7 +1000,10 @@ in
           # now puts host.toml's console keymap on every entry (rd.vconsole.keymap=de).
           answers("/dev/vdb", encrypt="yes", lukspass="rimecheckluks42", keymap="de")
           # As a stick the machine started from: its small EFI partition, writable.
-          installer.succeed("mkfs.vfat -n RIMEEFI /dev/vde", "udevadm settle", "blkid -L RIMEEFI | grep -x /dev/vde")
+          # `blkid -L` is how an engine finds that partition; udev learns of the new label only after mkfs has closed it.
+          installer.succeed("mkfs.vfat -n RIMEEFI /dev/vde", "udevadm trigger --action=change --settle /dev/vde")
+          print(installer.execute("blkid -L RIMEEFI; blkid -p /dev/vde; ls -l /dev/disk/by-label")[1])
+          installer.wait_until_succeeds("test \"$(blkid -L RIMEEFI)\" = /dev/vde", timeout=60)
           rc, out = run("RIME_KBD_KEYMAPS=${pkgs.kbd}/share/keymaps RIME_LUKS_ENROLL_LOCAL=${enrolStub} "
                         "RIME_LUKS_PBKDF_MEMORY=32768")
           print(out)
