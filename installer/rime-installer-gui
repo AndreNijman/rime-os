@@ -2680,11 +2680,13 @@ class Installer(Adw.Application):
 
     def clear_result_and_restart(self):
         """'Try again' after a failure: the old result must not be replayed if
-        this front end later has to come back."""
-        try:
-            os.unlink(RESULT_FILE)
-        except OSError:
-            pass
+        this front end later has to come back. A recorded success stays: the
+        failure was then a later attempt that changed no disk (rime-install)."""
+        if (read_result() or {}).get("status") != "ok":
+            try:
+                os.unlink(RESULT_FILE)
+            except OSError:
+                pass
         # A window that opened in the middle of an install may not have been able to read it then.
         if not self.staged:
             self.take_handoff()
@@ -2742,6 +2744,8 @@ class Installer(Adw.Application):
             self.finish(False, f"Could not write the answers file: {e}")
             return False
 
+        # An earlier install's key must not appear on this one's last page.
+        self.recovery_key = self.recovery_saved = ""
         try:
             self.proc = subprocess.Popen(
                 [ENGINE, "--headless", path],
@@ -2762,6 +2766,19 @@ class Installer(Adw.Application):
     RECOVERY_SAVED_PREFIX = "RIME-INSTALL-RECOVERY-SAVED: "
     RECOVERY_UNSAVED_PREFIX = "RIME-INSTALL-RECOVERY-UNSAVED: "
 
+    def take_recovery(self, line, s_):
+        """Keep what a protocol line says about the recovery key. Returns what
+        may go into the on-screen log instead: never the key itself."""
+        if s_.startswith(self.RECOVERY_PREFIX):
+            self.recovery_key = s_[len(self.RECOVERY_PREFIX):]
+            return ("Recovery key created — it is shown when the install "
+                    "finishes.\n", "Recovery key created.")
+        if s_.startswith(self.RECOVERY_SAVED_PREFIX):
+            self.recovery_saved = s_[len(self.RECOVERY_SAVED_PREFIX):]
+        elif s_.startswith(self.RECOVERY_UNSAVED_PREFIX):
+            self.recovery_saved = ""
+        return line, s_
+
     def on_output(self, src, cond):
         line = src.readline()
         if line:
@@ -2770,20 +2787,7 @@ class Installer(Adw.Application):
             # It belongs on a page of its own where it is large, selectable and
             # acknowledged — not as one line of scrolling install chatter the
             # user watches go past.
-            if s_.startswith(self.RECOVERY_PREFIX):
-                self.recovery_key = s_[len(self.RECOVERY_PREFIX):]
-                # Deliberately NOT `return True` here. Returning early skips the
-                # HUP check below, so if this were ever the last line the engine
-                # wrote, finish() would never run and the installer would sit on
-                # the progress page for ever. Fall through with the raw line
-                # replaced instead.
-                line = ("Recovery key created — it is shown when the install "
-                        "finishes.\n")
-                s_ = "Recovery key created."
-            elif s_.startswith(self.RECOVERY_SAVED_PREFIX):
-                self.recovery_saved = s_[len(self.RECOVERY_SAVED_PREFIX):]
-            elif s_.startswith(self.RECOVERY_UNSAVED_PREFIX):
-                self.recovery_saved = ""
+            line, s_ = self.take_recovery(line, s_)
             self.append_log(line)
             s = s_
             if s and not s.startswith("+"):
@@ -2799,6 +2803,7 @@ class Installer(Adw.Application):
             reason = ""
             try:
                 for rest in src:
+                    rest, _ = self.take_recovery(rest, rest.strip())
                     self.append_log(rest)
                     if not reason and "RIME-INSTALL-FAILED" in rest:
                         reason = rest.split("RIME-INSTALL-FAILED:", 1)[-1].strip()

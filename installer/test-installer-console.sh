@@ -144,19 +144,23 @@ for k in OnFailure OnSuccess; do
     is "the unit hands over to the message ($k)" "rime-installer-ended.service" "$(unit_list "$k")"
 done
 is "nothing in the unit waits for an answer while it stops" "" "$(sed -n 's/^ExecStopPost=//p' "$UNIT")"
-if grep -h '^TimeoutStopSec=' "$UNIT" "$PWD/rime-installer-ended.service" | grep -vE '=[0-9]+$' >/dev/null; then
-    bad "stopping either unit has a limit, so neither can hold up a shutdown"
-else ok "stopping either unit has a limit, so neither can hold up a shutdown"; fi
+for u in "$UNIT" "$PWD/rime-installer-ended.service"; do
+    n=${u##*/}; s=$(sed -n 's/^TimeoutStopSec=//p' "$u")
+    if [[ "$s" =~ ^[1-9][0-9]?$ ]]; then ok "stopping $n has a limit, so it cannot hold up a shutdown"
+    else bad "stopping $n has a limit, so it cannot hold up a shutdown" "got '$s'"; fi
+    is "$n also hangs up a command line, which ignores SIGTERM" yes "$(sed -n 's/^SendSIGHUP=//p' "$u")"
+    is "$n can start any number of times" 0 "$(sed -n 's/^StartLimitIntervalSec=//p' "$u")"
+done
 
 mkdir -p "$W/end"; for c in chvt dmesg kill python3; do printf '#!/bin/sh\nexit 0\n' > "$W/end/$c"; done
 cat > "$W/end/systemctl" <<'EOS'
 #!/bin/sh
-case "$*" in is-active*) echo "${ACTIVE:-failed}" ;; *) echo "$*" >> "$CALLS" ;; esac
+case "$*" in is-active*) echo "${ACTIVE:-failed}" ;; "show -P Result rime-installer.service") echo "$RESULT" ;; show*) echo 1 ;; *) echo "$*" >> "$CALLS" ;; esac
 EOS
 chmod +x "$W/end/"*
 ended() {  # $1 = the unit's result  $2 = what is typed, and then nothing: the terminal stays open. Up to 5 s.
     : > "$W/end.calls"
-    { printf '%b' "$2"; exec sleep "${OPEN:-5}"; } | env PATH="$W/end:$PATH" CALLS="$W/end.calls" MONITOR_SERVICE_RESULT="$1" \
+    { printf '%b' "$2"; exec sleep "${OPEN:-5}"; } | env PATH="$W/end:$PATH" CALLS="$W/end.calls" RESULT="$1" \
         RIME_INSTALLER_TTY=/dev/null RIME_INSTALLER_STATE_DIR="$W/end.state" RIME_INSTALLER_LOG="$W/end.log" \
         RIME_INSTALLER_RETRY_WAIT=0 timeout 4 "$PWD/rime-installer-ended" > "$W/end.screen" 2>&1
     end_rc=$?
@@ -177,7 +181,8 @@ ended signal "";  is "before an install, second failure: starts again by itself"
 ended timeout ""; is "third failure: does not loop" "" "$(calls)"
 says "third failure: says what to do" "could not stay open" "Press Enter to open it again" "another USB stick" "!" "did not finish"
 is "the message stays until it is answered" 124 "$end_rc"
-ended unknown "\n"; is "Enter opens the installer again" "$_start" "$(calls)"
+ended "" ""; is "a result systemd does not tell does not reopen it" "" "$(calls)"
+ended timeout "\n"; is "Enter opens the installer again" "$_start" "$(calls)"
 ended success "";   is "a normal end does not reopen it" "" "$(calls)"
 says "a normal end says so" "installer is closed" "!" "another USB stick"
 
@@ -201,7 +206,8 @@ ended success "c\n"; says "c opens a command line" "Type exit to come back"
 
 section "the engine marks the disk before it changes it"
 # Every place that says the disk is being changed goes through wrote_disk; none sets the variable past it.
-is "no change to a disk without the mark" "" "$(grep -hn '^[[:space:]]*WROTE_DISK=1' "$ENGINE" "$PWD/rime-install-nixos.sh" | grep -v '^[0-9]*:  WROTE_DISK=1$')"
+is "WROTE_DISK is set in one place" 1 "$(cat "$ENGINE" "$PWD/rime-install-nixos.sh" | grep -v '^[[:space:]]*#' | grep -cE '(^|[^A-Za-z_])WROTE_DISK=1')"
+is "and that place is wrote_disk" 1 "$(sed -n '/^wrote_disk() {/,/^}/p' "$ENGINE" | grep -c 'WROTE_DISK=1')"
 is "wrote_disk is called by both engines" "3 1" "$(grep -cE '^ +wrote_disk( |$)' "$ENGINE") $(grep -cE '^ +wrote_disk( |$)' "$PWD/rime-install-nixos.sh")"
 # shellcheck disable=SC2034  # read by the two functions, which eval lifts out of the engine
 (
@@ -211,11 +217,71 @@ is "wrote_disk is called by both engines" "3 1" "$(grep -cE '^ +wrote_disk( |$)'
     wrote_disk; printf '%s,' "$WROTE_DISK" "$(cat "$WRITING_FILE")"
     write_result failed no; [ -e "$WRITING_FILE" ] && printf 'kept,'
     write_result ok ""; [ -e "$WRITING_FILE" ] || printf 'gone,'
-    RESULT_ON=0; wrote_disk; [ -e "$WRITING_FILE" ] || printf 'dry-run-none'
+    RESULT_ON=0; wrote_disk; [ -e "$WRITING_FILE" ] || printf 'dry-run-none,'
+    # A finished install, then a second run that is refused before it changes anything, then one that does change a disk.
+    RESULT_ON=1; RESULT_OK_WRITTEN=0; RESULT_RECOVERY_KEY=k; write_result ok ""
+    RESULT_OK_WRITTEN=0; RESULT_RECOVERY_KEY=""
+    eval "$(sed -n '/^if \[ "\$RIME_HOLDS_LOCK" = 1 \]/,/^fi$/p' "$ENGINE" | sed '1s/.*/if true; then/')"
+    write_result failed refused; grep -qx recovery_key=k "$RESULT_FILE" && printf 'refused-keeps-key,'
+    wrote_disk; [ -e "$RESULT_FILE" ] || printf 'change-ends-it,'
+    write_result failed no; grep -qx status=failed "$RESULT_FILE" && printf 'failed,'
+    eval "$(sed -n '/^if \[ "\$RIME_HOLDS_LOCK" = 1 \]/,/^fi$/p' "$ENGINE" | sed '1s/.*/if true; then/')"
+    [ -e "$RESULT_FILE" ] || printf 'failure-cleared,'
+    # The mark goes last: with a result file that cannot be written it must stay.
+    rm -rf "$W/eng/result"; mkdir "$W/eng/result"; mkdir "$W/eng/result/x"; mv() { return 1; }
+    write_result ok ""; [ -e "$WRITING_FILE" ] && printf 'mark-last'
 ) > "$W/eng.out" 2>&1
-is "the mark: set before the change, kept by a failure, removed by a finished install" "1,/dev/fake2,kept,gone,dry-run-none" "$(cat "$W/eng.out")"
+is "the mark: set before the change, kept by a failure, removed by a finished install" "1,/dev/fake2,kept,gone,dry-run-none,refused-keeps-key,change-ends-it,failed,failure-cleared,mark-last" "$(cat "$W/eng.out")"
+
+section "a signal cannot cut the engine's clean-up short"
+( eval "$(sed -n '/^on_signal() {/,/^}/p' "$ENGINE")"
+  restore_console() { :; }; die() { kill -HUP "$BASHPID"; kill -TERM "$BASHPID"; echo cleaned; exit 1; }
+  trap on_signal INT TERM HUP; kill -TERM "$BASHPID"; sleep 1 ) > "$W/sig.out" 2>&1
+is "SIGHUP and SIGTERM during the clean-up are ignored" cleaned "$(tail -1 "$W/sig.out")"
+
+section "the launcher's report does not end a running install"
+eval "$(sed -n '/^write_report() {/,/^}/p' "$PWD/rime-installer-launch")"
+# shellcheck disable=SC2034  # read by write_report
+( LOG="$W/none"; start_failures=2; relaunches=0; RIME_INSTALL_LOCK="$W/engine.lock"
+  : > "$RIME_INSTALL_LOCK"; write_report 1 > "$W/rep.free"
+  exec 9>>"$RIME_INSTALL_LOCK"; flock -n 9; write_report 1 > "$W/rep.busy" ) 2>/dev/null
+is "no install running: exit tries again" "1 0" "$(grep -c 'To try again, type exit' "$W/rep.free") $(grep -c 'STILL RUNNING' "$W/rep.free")"
+is "an install running: says so, and not to type exit" "0 1" "$(grep -c 'To try again, type exit' "$W/rep.busy") $(grep -c 'STILL RUNNING. Do not type exit' "$W/rep.busy")"
+
+section "the recovery key stays out of the window's log and out of process arguments"
+python3 - "$PWD/rime-installer-gui" > "$W/key.out" 2>&1 <<'PY'
+import ast, sys, textwrap
+src = open(sys.argv[1]).read()
+cls = next(n for n in ast.parse(src).body if isinstance(n, ast.ClassDef) and "def on_output" in ast.get_source_segment(src, n))
+fn = {n.name: textwrap.dedent(" " * n.col_offset + ast.get_source_segment(src, n)) for n in cls.body if isinstance(n, ast.FunctionDef)}
+class GLib: IO_HUP = 16
+g = {"GLib": GLib}
+for n in ("take_recovery", "on_output"): exec(fn[n], g)
+class W:
+    RECOVERY_PREFIX = "RIME-INSTALL-RECOVERY-KEY: "
+    RECOVERY_SAVED_PREFIX = "RIME-INSTALL-RECOVERY-SAVED: "
+    RECOVERY_UNSAVED_PREFIX = "RIME-INSTALL-RECOVERY-UNSAVED: "
+    take_recovery = g["take_recovery"]; on_output = g["on_output"]
+    def __init__(s): s.log = ""; s.recovery_key = s.recovery_saved = ""; s.proc = s; s.run_state = s
+    def poll(s): return 0
+    wait = poll
+    def set_text(s, t): s.log += t
+    def append_log(s, t): s.log += t
+    def finish(s, ok, err): s.done = ok
+import io
+for first in ("", "a line\n"):   # the key is the line just read, and one that was left over when the engine had ended
+    w = W(); w.on_output(io.StringIO(first + "RIME-INSTALL-RECOVERY-KEY: abcd-efgh\nRIME-INSTALL-RECOVERY-SAVED: f.txt\n"), 16)
+    print(w.recovery_key, w.recovery_saved, "abcd" in w.log, w.done)
+PY
+is "both ways of reading the key" "abcd-efgh f.txt False True|abcd-efgh f.txt False True|" "$(tr '\n' '|' < "$W/key.out")"
+# shellcheck disable=SC2016  # a literal $KEY
+is "the copy's check does not hand the key to a program as an argument" 0 "$(grep -cE '(grep|sed|awk) [^<|]*\$KEY' "$PWD/rime-install-save-key")"
 
 section "a boot splash that does not answer cannot hold the stick"
+if grep -A4 'plymouth-switch-root.service.d;' "$CF" | grep 'TimeoutStartSec=[1-9]' >/dev/null \
+   && grep -- '--include /usr/lib/systemd/system/plymouth-switch-root.service.d ' "$ISO" >/dev/null; then
+    ok "plymouth-switch-root has a time limit in the initramfs"
+else bad "plymouth-switch-root has a time limit in the initramfs"; fi
 for n in plymouth-read-write plymouth-quit plymouth-quit-wait; do
     if grep -E "$n:[1-9][0-9]*" "$CF" >/dev/null; then ok "$n has a time limit"; else bad "$n has a time limit"; fi
 done
@@ -489,12 +555,13 @@ fi
 # Leg 1, booted: what systemd actually LOADS for each name of a console on
 # tty1 and tty2. This is the check the symlinks above cannot make.
 mkdir -p "$W/boot"
-cp "$RUNBLOCK" "$W/boot/units.sh"; cp "$UNIT" "$W/boot/rime-installer.service"
+cp "$RUNBLOCK" "$W/boot/units.sh"; cp "$UNIT" "$PWD/rime-installer-ended.service" "$PWD/rime-installer-ended" "$W/boot/"
 cat > "$W/boot/Containerfile" <<BOOTEOF
 FROM $IMAGE
 RUN dnf -q -y install --setopt=install_weak_deps=False systemd util-linux >/dev/null 2>&1
 RUN for u in seatd NetworkManager; do printf '[Service]\nExecStart=/bin/true\n[Install]\nWantedBy=multi-user.target\n' > /usr/lib/systemd/system/\$u.service; done
-COPY rime-installer.service /usr/lib/systemd/system/rime-installer.service
+COPY rime-installer.service rime-installer-ended.service /usr/lib/systemd/system/
+COPY --chmod=755 rime-installer-ended /usr/bin/rime-installer-ended
 COPY units.sh /units.sh
 RUN sh -e /units.sh
 BOOTEOF
@@ -526,6 +593,31 @@ else
             bad "booted: getty.target wants no console on tty1" "$deps" ;;
         *) ok "booted: getty.target wants no console on tty1" ;;
     esac
+    # What systemd itself does when the installer ends. Only the terminal is replaced: a container has no tty1.
+    podman exec -i "$BOOT_CID" bash -s > "$W/ended.out" 2>&1 <<'INNER'
+for u in rime-installer rime-installer-ended; do
+    mkdir -p /run/systemd/system/$u.service.d
+    printf '[Service]\nStandardInput=null\nStandardOutput=truncate:/run/%s.screen\nTTYPath=/dev/null\nTTYReset=no\nTTYVHangup=no\nEnvironment=RIME_INSTALLER_RETRY_WAIT=0 RIME_INSTALLER_TTY=/dev/null\n' $u \
+        > /run/systemd/system/$u.service.d/t.conf
+done
+printf '#!/bin/bash\necho x >> /run/starts\n[ "$(cat /run/how)" = clean ] && exit 0\nkill -KILL $$\n' > /usr/bin/rime-installer-launch
+chmod +x /usr/bin/rime-installer-launch; systemctl daemon-reload
+until_screen() { for _ in $(seq 40); do grep -q "$1" /run/rime-installer-ended.screen 2>/dev/null && return; sleep 0.5; done; }
+echo killed > /run/how; systemctl start rime-installer
+until_screen 'could not stay open'; echo "KILLED_STARTS=$(wc -l < /run/starts)"
+echo "KILLED_SAYS=$(grep -c 'could not stay open' /run/rime-installer-ended.screen | sed 's/^[1-9].*/yes/')"
+systemctl stop rime-installer-ended; rm -f /run/starts /run/rime-installer-ended.screen
+echo clean > /run/how; systemctl start rime-installer
+until_screen 'installer is closed'; echo "CLEAN_STARTS=$(wc -l < /run/starts)"
+echo "CLEAN_SAYS=$(grep -c 'installer is closed' /run/rime-installer-ended.screen | sed 's/^[1-9].*/yes/')"
+cat /var/log/rime-installer-launch.log
+INNER
+    e() { sed -n "s/^$1=//p" "$W/ended.out"; }
+    is "booted: an installer that is killed starts again twice, by itself" 3 "$(e KILLED_STARTS)"
+    is "booted: then the message says that it could not stay open" yes "$(e KILLED_SAYS)"
+    is "booted: an installer that is closed does not start again" 1 "$(e CLEAN_STARTS)"
+    is "booted: and the message says that it is closed" yes "$(e CLEAN_SAYS)"
+    [ "$(e KILLED_STARTS)" = 3 ] || sed 's/^/      /' "$W/ended.out"
     podman stop -t 2 "$BOOT_CID" >/dev/null 2>&1; BOOT_CID=""
 fi
 

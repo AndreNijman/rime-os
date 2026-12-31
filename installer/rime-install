@@ -129,13 +129,16 @@ case "${1:-}" in --check-*) LOG=/var/log/rime-check.log ;; esac   # an install m
 # run) also records its outcome here, root-only, on /run (RAM, this boot only).
 # A fresh front end that finds the lock held follows the log until it is
 # released, then shows this; one that finds no lock but a result shows the
-# result. The previous run's result is cleared as this one starts.
+# result. A previous run's failure is cleared as this one starts. A previous
+# success stays until this run changes a disk: until then that system is still
+# there, and the record may be the only place that has its recovery key.
 RESULT_FILE="${RIME_RESULT_FILE:-/run/rime-installer/result}"
 RESULT_ON=0
 RESULT_RECOVERY_KEY=""; RESULT_RECOVERY_SAVED=""; RESULT_RECOVERY_UNSAVED=""
 if [ "$RIME_HOLDS_LOCK" = 1 ] && [ "${RIME_DRY_RUN:-0}" != 1 ] && [ "${1:-}" != --check-passphrase ]; then
   RESULT_ON=1
-  rm -f "$RESULT_FILE" 2>/dev/null || true
+  if grep -qx 'status=ok' "$RESULT_FILE" 2>/dev/null; then RESULT_OK_WRITTEN=1
+  else rm -f "$RESULT_FILE" 2>/dev/null || true; fi
 fi
 # Set just before the first change to a disk, removed only by an install that finished: while this file is there, that
 # disk holds half an install. An engine that is killed cannot take it back, which is the point (rime-installer-ended).
@@ -144,6 +147,7 @@ wrote_disk() {
   WROTE_DISK=1
   [ "$RESULT_ON" = 1 ] || return 0
   { mkdir -p "$(dirname "$WRITING_FILE")" && printf '%s\n' "${TARGET:-${DISK:-}}" > "$WRITING_FILE"; } 2>/dev/null || true
+  RESULT_OK_WRITTEN=0; rm -f "$RESULT_FILE" 2>/dev/null || true   # an earlier install's record ends here
 }
 write_result() {  # $1=ok|failed  $2=message (first line kept)
   [ "$RESULT_ON" = 1 ] || return 0
@@ -154,7 +158,7 @@ write_result() {  # $1=ok|failed  $2=message (first line kept)
     log "not recording '$1' over a result that already says ok: ${2:-}"
     return 0
   fi
-  if [ "$1" = ok ]; then RESULT_OK_WRITTEN=1; rm -f "$WRITING_FILE" 2>/dev/null; fi
+  if [ "$1" = ok ]; then RESULT_OK_WRITTEN=1; fi
   local dir tmp msg
   dir=$(dirname "$RESULT_FILE"); msg=$(printf '%s' "${2:-}" | head -1)
   mkdir -p "$dir" 2>/dev/null || return 0
@@ -170,7 +174,8 @@ write_result() {  # $1=ok|failed  $2=message (first line kept)
       printf 'recovery_key=%s\n' "$RESULT_RECOVERY_KEY"
       printf 'recovery_saved=%s\n' "$RESULT_RECOVERY_SAVED"
       printf 'recovery_unsaved=%s\n' "$RESULT_RECOVERY_UNSAVED"
-    } > "$tmp" ) 2>/dev/null && mv -f "$tmp" "$RESULT_FILE" 2>/dev/null
+    } > "$tmp" ) 2>/dev/null && mv -f "$tmp" "$RESULT_FILE" 2>/dev/null \
+    && [ "$1" = ok ] && rm -f "$WRITING_FILE" 2>/dev/null   # last: a kill in between must not look like "nothing written"
   rm -f "$tmp" 2>/dev/null
   return 0
 }
@@ -1252,7 +1257,10 @@ save_log_to_esp() {
 # Ctrl+C / SIGTERM during the install previously killed the installer with ZERO
 # output — leaving a half-wiped disk and no explanation.
 on_signal() {
-  trap - INT TERM HUP ERR
+  # Ignored from here, not reset: systemd sends SIGTERM and SIGHUP one after the other, and the second must not end
+  # the clean-up in die().
+  trap '' INT TERM HUP
+  trap - ERR
   restore_console
   echo
   echo "Interrupted by signal."
@@ -2120,6 +2128,7 @@ answers file carrying encrypt=yes and lukspass=." ;;
   copy_network_to "$deploy"
   set_locale_keymap_in "$deploy"
   sync || true; umount "$MNT" 2>/dev/null || true; rmdir "$MNT" 2>/dev/null || true
+  write_result ok ""
   echo "RIME-INSTALL-UNATTENDED-OK"; log "unattended install complete"
   if echo "$CMD" | grep -qw rime.poweroff; then sync; poweroff; fi
   exit 0

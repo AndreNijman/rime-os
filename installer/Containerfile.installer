@@ -383,6 +383,12 @@ RUN for u in plymouth-read-write:45 plymouth-quit:45 plymouth-quit-wait:60; do \
         printf '[Service]\nTimeoutStartSec=%s\nExecStopPost=-/usr/libexec/rime-plymouth-unstick %s\n' "${u#*:}" "$n" \
             > "/usr/lib/systemd/system/$n.service.d/50-rime-bounded.conf"; \
     done
+# The same wait once more, inside the initramfs, where nothing of the above exists yet: build-live-iso.sh puts this
+# drop-in there. Only a limit, no unstick: after the switch the three units above deal with the splash.
+RUN [ -f /usr/lib/systemd/system/plymouth-switch-root.service ] \
+        || { echo "FATAL: plymouth-switch-root.service is gone; the bounds on the boot splash need another look"; exit 1; }; \
+    mkdir -p /usr/lib/systemd/system/plymouth-switch-root.service.d; \
+    printf '[Service]\nTimeoutStartSec=45\n' > /usr/lib/systemd/system/plymouth-switch-root.service.d/50-rime-bounded.conf
 RUN if rpm -q kmscon >/dev/null 2>&1; then \
         echo "FATAL: kmscon entered the live env (a dependency pulled it in): it is unsupported here, VT 2-6 must be agetty (see the comment above)"; exit 1; \
     fi \

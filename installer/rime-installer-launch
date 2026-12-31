@@ -349,8 +349,18 @@ write_report() {
     fi
     printf ' Please photograph this screen and report it to the Rime OS developers,\n'
     printf ' along with /var/log/rime-installer-launch.log if you can copy it off.\n'
-    printf ' To try again, type exit and press Enter. Or put the USB stick in another port\n'
-    printf ' and start from it again.\n'
+    # The engine outlives its window and holds this lock until it is done. Leaving the shell ends the service, and
+    # systemd would then kill the engine in the middle of the disk.
+    local lock="${RIME_INSTALL_LOCK:-/run/rime-install.lock}" busy=0
+    if [ -e "$lock" ]; then flock -n -E 75 "$lock" true 2>/dev/null; [ $? = 75 ] && busy=1; fi
+    if [ "$busy" = 1 ]; then
+        printf ' AN INSTALLATION IS STILL RUNNING. Do not type exit and do not turn the computer off.\n'
+        printf ' It finishes by itself. To see how far it is: tail -f /var/log/rime-install.log\n'
+        printf ' (Ctrl+C ends that view.) When it has finished, type exit and press Enter.\n'
+    else
+        printf ' To try again, type exit and press Enter. Or put the USB stick in another port\n'
+        printf ' and start from it again.\n'
+    fi
     printf ' You now have a root shell below. Full log: less %s\n' "$LOG"
 }
 

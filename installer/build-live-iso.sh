@@ -422,8 +422,13 @@ sudo podman run --rm --security-opt label=disable -v "$WORK":/w "$IMG" \
   dracut --force --no-hostonly --nomdadmconf --nolvmconf \
     --add "dmsquash-live pollcdrom" \
     --add-drivers "squashfs iso9660 sr_mod cdrom loop ext4 dm-snapshot" \
+    --include /usr/lib/systemd/system/plymouth-switch-root.service.d /usr/lib/systemd/system/plymouth-switch-root.service.d \
     --zstd \
     /w/initrd.img "$KVER"
+sudo podman run --rm --security-opt label=disable -v "$WORK":/w "$IMG" \
+  lsinitrd -f usr/lib/systemd/system/plymouth-switch-root.service.d/50-rime-bounded.conf /w/initrd.img \
+  | grep -x 'TimeoutStartSec=45' >/dev/null \
+  || { echo "BUILD ASSERT FAILED: the boot splash has no time limit in the initramfs"; exit 1; }
 # In front of it, an archive with the program that says so when the rest was read wrong (medium-check has the story).
 sudo install -m 0755 "$HERE/medium-check" "$WORK/medium-check"
 sudo podman run --rm --security-opt label=disable -v "$WORK":/w --entrypoint bash "$IMG" -c '

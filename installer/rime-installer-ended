@@ -15,7 +15,10 @@ COUNT="$DIR/retries"
 LOG="${RIME_INSTALLER_LOG:-/var/log/rime-installer-launch.log}"
 TTY="${RIME_INSTALLER_TTY:-/dev/tty1}"
 UNIT=rime-installer.service
-result="${MONITOR_SERVICE_RESULT:-unknown}"
+# Asked of systemd, not read from $MONITOR_SERVICE_RESULT: that stays empty when one unit is named in both OnFailure=
+# and OnSuccess= of the same service, as here.
+result=$(systemctl show -P Result "$UNIT" 2>/dev/null); result=${result:-unknown}
+code=$(systemctl show -P ExecMainCode "$UNIT" 2>/dev/null)/$(systemctl show -P ExecMainStatus "$UNIT" 2>/dev/null)
 
 log() { printf '%s ended: %s\n' "$(date '+%F %T')" "$*" >>"$LOG" 2>/dev/null || true; }
 start() { systemctl --no-block start "$UNIT" >>"$LOG" 2>&1; }
@@ -30,7 +33,7 @@ if [ "$(sed -n 's/^status=//p' "$DIR/result" 2>/dev/null)" = ok ]; then state=in
 elif [ -e "$DIR/writing" ]; then state=half
 else state=none; fi
 disk=$(head -n 1 "$DIR/writing" 2>/dev/null)
-log "the installer ended: $result ${MONITOR_EXIT_CODE:-} ${MONITOR_EXIT_STATUS:-}, install: $state"
+log "the installer ended: $result ($code), install: $state"
 
 timeout 5 chvt 1 2>/dev/null || true
 # A compositor that was killed leaves the screen in graphics mode, where text is thrown away, and the keyboard off
