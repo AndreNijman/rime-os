@@ -22,6 +22,7 @@ spec = importlib.util.spec_from_file_location("drv", os.path.join(os.path.dirnam
 drv = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(drv)
 iq = drv.iq
+BAD = r"bad shim\s+signature"   # the serial console breaks the line there
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b[()][A-Z0-9]|\r")
 
 
@@ -57,7 +58,7 @@ def main():
         shots += 1
         qmp.screendump(os.path.join(a.work, "%s-%02d-%s.png" % (a.name, shots, label)))
 
-    def screen(pattern, label, timeout=60):
+    def screen(pattern, label, timeout=60, settle=1.5):
         """Wait for a screen's text after the one before it (MokManager redraws, so old screens stay in the log)."""
         nonlocal pos
         end = time.time() + timeout * iq.SLOW
@@ -66,7 +67,7 @@ def main():
             m = re.compile(pattern).search(text, pos)
             if m:
                 pos = m.end()
-                time.sleep(1.5 * iq.SLOW)
+                time.sleep(settle * iq.SLOW)
                 shot(label)
                 seen.append(label)
                 return
@@ -100,7 +101,7 @@ def main():
             return None
         b = types.SimpleNamespace(base=os.path.join(a.work, a.name), text=text, wait_for=wait_for,
                                   qmp=types.SimpleNamespace(key=qmp.key, shot=qmp.screendump))
-        since = len(text())
+        since = pos   # GRUB goes back to the menu by itself after a while; that counts too
         for _ in range(3):
             qmp.key("spc")
             if wait_for(lambda t: "to select which entry" in t[since:], 2):
@@ -133,7 +134,8 @@ def main():
 
     try:
         # The installer sets MokTimeout to -1: MokManager then shows its menu at once, with no countdown before it.
-        screen(r"Press any key to perform MOK management|Perform MOK management", "menu", 180)
+        screen(r"Press any key to perform MOK management|Perform MOK management", "menu", 180, 0.3 if a.late else 1.5)
+        began_at = pos
         if a.idle:   # nobody comes: what the machine does then (the next start must offer the menu again)
             menu = time.time()
             while proc.poll() is None and time.time() - menu < 900:
@@ -146,17 +148,24 @@ def main():
                              seconds_at_the_menu=waited, qemu_exit=proc.poll(), outside=iq.ended_from_outside(a, a.name),
                              tail=ANSI.sub("", ser.text())[-1500:])
         if a.miss:
-            screen(r"bad shim signature", "rime-does-not-start", 120)
+            screen(BAD, "rime-does-not-start", 120)
             way_back()
             return iq.report(a, a.name, "pass", screens=seen, steps=me.log, qemu_events=events)
-        if a.late:
+        if a.late:   # MokManager drops the request as soon as it opens, so the five idle minutes used it up: no "Enroll MOK"
             qmp.key("ret")
-            screen(r"Enroll MOK", "menu-after-key")
+            screen(r"Enroll hash from disk", "menu-after-key")
+            now = ANSI.sub("", ser.text())[began_at:]
+            if "Enroll MOK" in now or "Continue boot" not in now or "Reset MOK" not in now:
+                raise RuntimeError("the menu after the key is not the one the installer's text describes")
+            qmp.key("ret")   # "Continue boot" is the first line
+            screen(BAD, "rime-does-not-start", 120)
+            way_back()
+            return iq.report(a, a.name, "pass", screens=seen, steps=me.log, qemu_events=events)
         time.sleep(15)  # longer than MokManager's own countdown: the installer promised that it waits
-        if re.search(r"Linux version|bad shim signature", ser.text()):
+        if re.search(r"Linux version|" + BAD, ANSI.sub("", ser.text())):
             raise RuntimeError("the blue screen did not wait")
         shot("still-waiting")
-        if not a.late and "Press any key to perform MOK management" in ANSI.sub("", ser.text()):
+        if "Press any key to perform MOK management" in ANSI.sub("", ser.text()):
             raise RuntimeError("the countdown screen came although the installer turned it off")
         choose("menu-enroll")
         screen(r"\[Enroll MOK\]|View key 0", "enroll-mok")

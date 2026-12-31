@@ -17,6 +17,7 @@ g() { step "grub-$1" python3 -I gt.py "$1"; }
 case ${1:?} in
   plain) step prove-release python3 -I prove.py "$ISO_RELEASE"; o install plain && o firstboot plain ;;
   window-gaming) w gaming ;;
+  window-crash) w crash ;;
   encrypted) o install gb && o firstboot gb ;;
   window-encrypted) w enc ;;
   windows) o install part && o firstboot part ;;

@@ -229,6 +229,7 @@ def case_gaming(w, facts):
     enrol(w)
     confirm(w, "EVERYTHING ON /dev/vda", ("gaming (Steam)", "NOT ENCRYPTED"))
     finish(w, facts)
+    restarts(w, facts, lambda: w.press("Reboot now"))
 
 
 def case_enc(w, facts):
@@ -351,13 +352,89 @@ def case_small(w, facts):
         raise Problem("text is wider than the window: %s" % out)
 
 
-CASES = {"small": (Mouse, case_small), "gaming": (Mouse, case_gaming), "enc": (Keys, case_enc), "part": (Mouse, case_part), "choices": (Mouse, case_choices)}
+def screen_text(w, name, *phrases):
+    """What the text screen holds after the window was killed: read by the machine itself (/dev/vcs1), and a picture."""
+    for _ in range(int(3600 * w.b.slow)):
+        m = re.search("LAB-SCREEN-%s\\r?\\n(.*?)LAB-SCREEN-END" % name, w.b.ser.text(), re.S)
+        if m:
+            break
+        if not w.b.alive():
+            raise Problem("the machine ended before the message " + name)
+        time.sleep(1)
+    else:
+        raise Problem("no message " + name)
+    w.shot("message-" + name)
+    text = " ".join(m.group(1).split())
+    for p in phrases:
+        if p not in text:
+            raise Problem("the message %s does not say %r: %s" % (name, p, text))
+    return text
+
+
+def restarts(w, facts, key):
+    """The machine must go down by itself, and soon: nothing of the installer may hold it."""
+    t = time.time()
+    key()
+    while w.b.alive() and time.time() - t < 60 * w.b.slow:
+        time.sleep(0.2)
+    facts["seconds_to_restart"] = round(time.time() - t, 1)
+    if w.b.alive():
+        w.shot("not-restarting")
+        raise Problem("the machine did not restart")
+    if facts["seconds_to_restart"] > 60:
+        raise Problem("the restart was held up: %s s" % facts["seconds_to_restart"])
+
+
+def whole_disk(w, facts, host):
+    to_disks(w)
+    choose(w, "/dev/vda")
+    w.press("Continue")
+    w.page("mode")
+    w.press("Use the entire disk")
+    account(w, host)
+    w.page("encrypt")
+    w.press("cb_encrypt")
+    w.until("encryption off", lambda s: not w.item("cb_encrypt")["chosen"])
+    w.press("Continue")
+    enrol(w)
+    confirm(w, "EVERYTHING ON /dev/vda", ("NOT ENCRYPTED",))
+
+
+CRASH = r"""S=/run/rime-installer; exec >/dev/ttyS0 2>&1
+screen() { sleep 8; echo "LAB-SCREEN-$1"; tr -d "\0" </dev/vcs1 | sed "s/  \+/\n/g" | sed "/^ *$/d"; echo LAB-SCREEN-END
+  systemctl show rime-installer rime-installer-ended -p Id -p ActiveState -p Result -p NRestarts --no-pager; ls -l $S; }
+until [ -e $S/writing ]; do sleep 0.5; done; sleep 15
+echo LAB-KILL-DURING; systemctl kill -s KILL rime-installer.service; screen during
+until grep -qx status=ok $S/result; do sleep 1; done; sleep 20
+echo LAB-KILL-AFTER; systemctl kill -s KILL rime-installer.service; screen after
+"""
+
+
+def case_crash(w, facts):
+    """The installer is killed 15 s into the install and once more after it finished: no window opens by itself, the
+    message says what is on the disk, Enter opens the window, a second install over the half one works, r restarts."""
+    whole_disk(w, facts, "rime-lab-crash")
+    seen = w.count
+    facts["during"] = screen_text(w, "during", "The installation did not finish.", "/dev/vda is not usable yet", "Press Enter to open the installer and start again")
+    seen = w.count
+    time.sleep(5 * w.b.slow)
+    if w.count > seen + 1:
+        raise Problem("the window came back by itself during an install")
+    w.b.key("ret")
+    whole_disk(w, facts, "rime-lab-crash")
+    finish(w, facts)
+    facts["after"] = screen_text(w, "after", "Rime OS is installed. Do not install it again.", "type r and press Enter")
+    w.b.key("r")
+    restarts(w, facts, lambda: w.b.key("ret"))
+
+
+CASES = {"crash": (Mouse, case_crash), "small": (Mouse, case_small), "gaming": (Mouse, case_gaming), "enc": (Keys, case_enc), "part": (Mouse, case_part), "choices": (Mouse, case_choices)}
 
 
 # ── the VM ──────────────────────────────────────────────────────────────────
 class Machine:
     def __init__(self, qmp, proc, slow, drv):
-        self.qmp, self.proc, self.slow, self.drv, self.size = qmp, proc, slow, drv, (1280, 800)
+        self.qmp, self.proc, self.slow, self.drv, self.size, self.ser = qmp, proc, slow, drv, (1280, 800), drv.ser
 
     def alive(self):
         return self.proc.poll() is None
@@ -511,17 +588,30 @@ def main():
     cred = os.path.join(work, "watch.cred")
     with open(cred, "w") as f:
         f.write("io.systemd.credential.binary:systemd.unit-dropin.rime-installer.service=" + b64(dropin))
+    creds = [cred]
+    if case == "crash":
+        unit = ("[Unit]\nDefaultDependencies=no\nAfter=local-fs.target\n[Service]\nType=exec\n"
+                "ExecStart=/bin/bash -c 'echo %s | base64 -d | bash'\n" % b64(CRASH))
+        for k, t in (("systemd.extra-unit.labcrash.service", unit), ("systemd.unit-dropin.multi-user.target", "[Unit]\nWants=labcrash.service\n")):
+            creds.append(os.path.join(work, k + ".cred"))
+            with open(creds[-1], "w") as f:
+                f.write("io.systemd.credential.binary:%s=%s" % (k, b64(t)))
     a = types.SimpleNamespace(work=work, iso=os.environ["ISO"], mem=4096, smp=4, accel="kvm", no_network=True)
     cmd = iq.qemu_cmd(a, case, iso=a.iso, media="usb", firmware="uefi-sb") + [
-        "-device", "usb-tablet,bus=xhci.0", "-smbios", "type=11,path=" + cred, "-device", "virtio-serial-pci",
+        "-device", "usb-tablet,bus=xhci.0", "-device", "virtio-serial-pci",
         "-chardev", "socket,id=win,path=%s/window.sock,server=on,wait=off" % work,
         "-device", "virtserialport,chardev=win,name=lab.window"] + new
+    for c in creds:
+        cmd += ["-smbios", "type=11,path=" + c]
+    if case in ("crash", "gaming"):   # these end with a restart, which ends the machine
+        cmd.append("-no-reboot")
     if case == "small":
         cmd = [c.replace("yres=800", "yres=720") for c in cmd]
     for i, d in enumerate(disks):
         cmd += ["-drive", "if=none,id=t%d,format=raw,file=%s" % (i, d), "-device", "virtio-blk-pci,drive=t%d,serial=lab%d" % (i, i)]
     proc, ser, qmp = iq.start(a, case, cmd)
     kind, steps = CASES[case]
+    drv.ser = ser
     w, facts, ok, t0 = kind(Machine(qmp, proc, iq.SLOW, drv), work), {}, False, time.time()
 
     def listen():
