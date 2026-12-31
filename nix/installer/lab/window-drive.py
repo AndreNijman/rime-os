@@ -503,10 +503,11 @@ def main():
               "ExecStartPre=/bin/sh -c 'mkdir -p /run/lab; echo %s | base64 -d > /run/lab/sitecustomize.py'\n" % b64(watch))
     new = []
     if os.environ.get("LAB_REHEARSE"):   # a newer window and engine than the ISO's: a rehearsal of this script, no result
+        dropin += "TimeoutStartSec=infinity\n"   # the files come in slowly on some runners, past the 45 s a start may take
         for name, to in (("gui", "rime-installer-gui"), ("engine", "rime-install")):
             new += ["-fw_cfg", "name=opt/lab/%s,file=%s/new-%s" % (name, root, name)]
-            dropin += ("ExecStartPre=/bin/sh -c 'modprobe qemu_fw_cfg; cat /sys/firmware/qemu_fw_cfg/by_name/opt/lab/%s/raw "
-                       "> /run/lab/%s && install -m 755 /run/lab/%s /usr/bin/%s'\n" % (name, name, name, to))
+            dropin += ("ExecStartPre=/bin/sh -c 'echo LAB-HAND-IN $(cat /proc/uptime) > /dev/ttyS0; modprobe qemu_fw_cfg; cat /sys/firmware/qemu_fw_cfg/by_name/opt/lab/%s/raw "
+                       "> /run/lab/%s && install -m 755 /run/lab/%s /usr/bin/%s; echo LAB-HAND-IN-DONE $(cat /proc/uptime) > /dev/ttyS0'\n" % (name, name, name, to))
     cred = os.path.join(work, "watch.cred")
     with open(cred, "w") as f:
         f.write("io.systemd.credential.binary:systemd.unit-dropin.rime-installer.service=" + b64(dropin))
