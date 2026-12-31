@@ -96,6 +96,24 @@ class Screen:
         x, y = self.find(phrase)
         self.at(x + dx, y)
 
+    def reach(self, pattern, name):
+        """The text further down a page that scrolls: turn the mouse wheel over its middle until it is there."""
+        for _ in range(8):
+            text = self.read()
+            if re.search(pattern, text):
+                text = self.read(keep=name)
+                self.read()
+                return " " + text
+            self.qmp.cmd("input-send-event", events=[{"type": "abs", "data": {"axis": "x", "value": 16384}},
+                                                     {"type": "abs", "data": {"axis": "y", "value": 18000}}])
+            for down in (True, False) * 3:
+                self.qmp.cmd("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": "wheel-down"}}])
+                time.sleep(0.05)
+            self.qmp.cmd("input-send-event", events=[{"type": "abs", "data": {"axis": "x", "value": 200}},
+                                                     {"type": "abs", "data": {"axis": "y", "value": 200}}])
+            time.sleep(0.8)
+        raise RuntimeError("no /%s/ further down: %s" % (pattern, text))
+
     def key(self, *names):
         self.qmp.cmd("send-key", keys=[{"type": "qcode", "data": k} for k in names])
         time.sleep(0.3)
@@ -175,8 +193,9 @@ def main():
         s.at(x, y)
         drv.type_text(qmp, "labmok12")
         s.read()
-        s.click("Continue")
-        t = page("confirm", r"(?i)Type ERASE")
+        s.click("Enrol and continue")
+        t = page("confirm", r"WILL BE ERASED")
+        t += s.reach(r"(?i)Type ERASE", "confirm-below")
         facts["confirm_names_gaming"] = "gaming" in t
         x, y = s.find("Type ERASE to confirm")
         s.at(x + 60, y + 34)

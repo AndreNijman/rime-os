@@ -20,6 +20,7 @@ case ${1:?} in
   window-encrypted) g enc ;;
   windows) o install part && o firstboot part; g pages ;;
   windows-pages) g pages ;;
+  windows-esp) g winesp ;;
   mok) o install plain && cp "$LAB/run-plain/pristine.raw" "$LAB/run-plain/idle.raw" \
          && step mok-idle python3 -I wt/nix/installer/lab/mok-drive.py --idle --work "$LAB/run-plain" --name idle-plain \
               --disk "$LAB/run-plain/idle.raw" --vars "$LAB/run-plain/install-plain.vars.fd" --password labmok12 \
