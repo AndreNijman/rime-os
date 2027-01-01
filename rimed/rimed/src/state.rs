@@ -292,17 +292,25 @@ impl Ctx {
 ///
 /// 1. Any `Mains` supply reporting `online = 1` — the normal laptop answer.
 /// 2. A `Mains` supply exists and none is online -> on battery.
-/// 3. No `Mains` at all but a battery is present (USB-PD-only tablets, some
-///    ARM laptops, and any machine whose AC driver did not bind): believe the
-///    battery's own `status`, which reads `Discharging` off the wall.
-/// 4. Nothing readable at all (a desktop, a VM, a container): assume AC. A
+/// 3. No `Mains`, but a `USB` supply is online (phones, USB-PD-only tablets,
+///    some ARM laptops): on wall power. The battery can't tell there: on a
+///    weak port it swings between `Charging` and `Discharging` with the load.
+/// 4. No supply is online but a battery is present (also any machine whose AC
+///    driver did not bind): believe the battery's own `status`, which reads
+///    `Discharging` off the wall.
+/// 5. Nothing readable at all (a desktop, a VM, a container): assume AC. A
 ///    desktop must never be treated as if it were running on a battery.
 pub fn read_ac_online(sys_root: &Path) -> bool {
     let dir = sys_root.join("class/power_supply");
+    // `1`, or `2` for a USB supply that adjusts its voltage.
+    let online = |p: &Path| {
+        std::fs::read_to_string(p.join("online")).is_ok_and(|s| matches!(s.trim(), "1" | "2"))
+    };
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return true; // assume AC if we cannot tell (desktop-safe default)
     };
     let mut saw_mains = false;
+    let mut usb_online = false;
     let mut battery_discharging: Option<bool> = None;
     for e in entries.flatten() {
         let p = e.path();
@@ -313,13 +321,11 @@ pub fn read_ac_online(sys_root: &Path) -> bool {
         match ty.as_str() {
             "Mains" => {
                 saw_mains = true;
-                if std::fs::read_to_string(p.join("online"))
-                    .map(|s| s.trim() == "1")
-                    .unwrap_or(false)
-                {
+                if online(&p) {
                     return true;
                 }
             }
+            "USB" => usb_online |= online(&p),
             "Battery" => {
                 if let Ok(s) = std::fs::read_to_string(p.join("status")) {
                     let s = s.trim().to_string();
@@ -337,6 +343,77 @@ pub fn read_ac_online(sys_root: &Path) -> bool {
     if saw_mains {
         return false; // a Mains supply exists and none of them is online
     }
-    // No AC line to consult: let the battery speak, else assume wall power.
+    if usb_online {
+        return true;
+    }
+    // No supply to consult: let the battery speak, else assume wall power.
     !battery_discharging.unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each supply is (name, type, attribute, value).
+    fn ac(tag: &str, supplies: &[(&str, &str, &str, &str)]) -> bool {
+        let sys = std::env::temp_dir().join(format!("rimed-ac-{}-{tag}", std::process::id()));
+        for (name, kind, attr, value) in supplies {
+            let d = sys.join("class/power_supply").join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("type"), format!("{kind}\n")).unwrap();
+            std::fs::write(d.join(attr), format!("{value}\n")).unwrap();
+        }
+        let on = read_ac_online(&sys);
+        std::fs::remove_dir_all(&sys).ok();
+        on
+    }
+
+    #[test]
+    fn a_weak_usb_port_is_ac_whichever_way_the_battery_swings() {
+        for status in ["Charging", "Discharging", "Full", "Not charging"] {
+            for online in ["1", "2"] {
+                let supplies = [
+                    ("chg", "USB", "online", online),
+                    ("bat", "Battery", "status", status),
+                ];
+                assert!(ac("weak", &supplies), "{status}, online {online}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_usb_port_leaves_it_to_the_battery() {
+        assert!(!ac(
+            "empty",
+            &[
+                ("chg", "USB", "online", "0"),
+                ("bat", "Battery", "status", "Discharging")
+            ]
+        ));
+        assert!(ac(
+            "other",
+            &[
+                ("chg", "USB", "online", "0"),
+                ("bat", "Battery", "status", "Charging")
+            ]
+        ));
+    }
+
+    #[test]
+    fn a_mains_supply_still_decides() {
+        assert!(!ac(
+            "mains",
+            &[
+                ("AC", "Mains", "online", "0"),
+                ("ucsi", "USB", "online", "1")
+            ]
+        ));
+        assert!(ac(
+            "both",
+            &[
+                ("AC", "Mains", "online", "1"),
+                ("bat", "Battery", "status", "Discharging")
+            ]
+        ));
+    }
 }
