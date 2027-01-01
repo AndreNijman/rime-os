@@ -17,6 +17,7 @@ from .device import BOOT_IMAGES, CODENAME, COMPATIBLE, FOOTER_REQUIRED
 
 STOCK_FORMAT = "rime-mobile-stock"
 ATH11K = "ath11k/WCN6855/hw2.1"
+SPEAKERS = f"cirrus/cs35l41-dsp1-spk-prot-{CODENAME}"
 
 # /vendor path -> path under kernel/, which is laid out like linux-firmware. The list and the checks below follow
 # OmaMobile's extractor (MIT), which these names have been used with on a 7a.
@@ -27,6 +28,10 @@ FIRMWARE = {
     "firmware/cs40l26.bin": "cs40l26.bin",
     "firmware/cs40l26-svc.bin": "cs40l26-svc.bin",
     "firmware/cs40l26-dvl.bin": "cs40l26-dvl.bin",
+    # The speakers' protection, and what it knows about each of the two. The "R-" one is the bottom speaker's.
+    "firmware/cs35l41-dsp1-spk-prot.wmfw": f"{SPEAKERS}.wmfw",
+    "firmware/cs35l41-dsp1-spk-prot.bin": f"{SPEAKERS}-top.bin",
+    "firmware/R-cs35l41-dsp1-spk-prot.bin": f"{SPEAKERS}-bottom.bin",
     "firmware/amss20.bin": f"{ATH11K}/amss.bin",
     "firmware/m3.bin": f"{ATH11K}/m3.bin",
     "firmware/regdb.bin": f"{ATH11K}/regdb.bin",
@@ -175,12 +180,14 @@ def _check_firmware(source, data):
     good = bool(data)
     if name.endswith(".wmfw"):
         good = data[:4] == b"WMFW" and data[10:11] == b"\x04"
-    elif name.startswith("cs40l26"):
+    elif name.startswith("cs40l26") or name.endswith("spk-prot.bin"):
         good = data[:4] == b"WMDR"
     elif name in ("amss20.bin", "m3.bin", "bdwlan.elf"):
         good = data[:4] == b"\x7fELF"
     if name == "cs40l26.wmfw":
         good = good and b"FIRMWARE_CS40L26" in data
+    elif name == "cs35l41-dsp1-spk-prot.wmfw":
+        good = good and b"FIRMWARE_HALO_CSPL" in data and b"CAL_CHECKSUM" in data
     elif name == "amss20.bin":
         good = good and b"QC_IMAGE_VERSION_STRING=WLAN.HSP." in data
     if not good:
@@ -252,6 +259,8 @@ def extract(factory, directory, sha256=None):
             path = staging / "kernel" / target
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
+        if len({(staging / f"kernel/{SPEAKERS}-{which}.bin").read_bytes() for which in ("top", "bottom")}) != 2:
+            raise Refused("both speakers have the same tuning in this factory image")
         vendor.copy_directory(SENSORS, staging / "sensors/registry")
         with_tpu = tpu.accepted(vendor)
         if with_tpu:
