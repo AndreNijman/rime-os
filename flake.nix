@@ -138,6 +138,7 @@
       checks.${system} =
         import ./nix/tests { pkgs = import ./nix/tests/lib/test-pkgs.nix pkgs; inherit self; }
         // import ./nix/mobile/kernel/checks.nix { inherit pkgs mobilePkgs; }
+        // import ./nix/mobile/modem/checks.nix { inherit pkgs; }
         // {
           # No VM: the dev-vm app's shellcheck, its refusals (+ a mutant) and that the hyprland dev VM evaluates.
           dev-vm = devVm.check;
