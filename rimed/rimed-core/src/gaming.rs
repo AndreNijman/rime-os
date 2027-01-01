@@ -79,10 +79,17 @@ pub const GAMING_SESSION: &str = "rime-gaming";
 /// Paths the readiness report is built from. Relative to the probe's root, so a
 /// fixture tree can mirror the shape of a real machine.
 const SESSION_DESKTOP: &str = "usr/share/wayland-sessions/rime-gaming.desktop";
+const SESSION_DESKTOP_NIX: &str = "etc/rime/wayland-sessions/rime-gaming.desktop";
+const SESSION_DESKTOP_SW: &str = "run/current-system/sw/share/wayland-sessions/rime-gaming.desktop";
 const SESSION_LAUNCHER: &str = "usr/libexec/rime-gaming-session";
+const SESSION_LAUNCHER_NIX: &str = "run/current-system/sw/libexec/rime-gaming-session";
 const SWITCH_HELPER: &str = "usr/libexec/rime-session-select";
+const SWITCH_HELPER_NIX: &str = "run/current-system/sw/libexec/rime-session-select";
 const SWITCH_SUDOERS: &str = "etc/sudoers.d/040-rime-session-select";
+const SUDOERS_MAIN: &str = "etc/sudoers";
 const RTPRIO_LIMITS: &str = "etc/security/limits.d/30-rime-gaming-rtprio.conf";
+const PAM_GREETD: &str = "etc/pam.d/greetd";
+const PAM_LOGIN: &str = "etc/pam.d/login";
 const GREETER_LAST_SESSION: &str = "var/lib/rime-greet/last-session";
 const INPUT_CLASS: &str = "sys/class/input";
 const PROC_SELF_STATUS: &str = "proc/self/status";
@@ -169,11 +176,11 @@ impl Probe {
     /// Measure everything.
     pub fn report(&self) -> Readiness {
         Readiness {
-            session_desktop: self.file(SESSION_DESKTOP),
-            session_launcher: self.executable(SESSION_LAUNCHER),
-            switch_helper: self.executable(SWITCH_HELPER),
-            switch_sudoers: self.file(SWITCH_SUDOERS),
-            rtprio_limits: self.file(RTPRIO_LIMITS),
+            session_desktop: self.first_file(&[SESSION_DESKTOP, SESSION_DESKTOP_NIX, SESSION_DESKTOP_SW]),
+            session_launcher: self.first_executable(&[SESSION_LAUNCHER, SESSION_LAUNCHER_NIX]),
+            switch_helper: self.first_executable(&[SWITCH_HELPER, SWITCH_HELPER_NIX]),
+            switch_sudoers: self.switch_sudoers(),
+            rtprio_limits: self.rtprio_limits(),
             preselected_session: self.preselected_session(),
             gamepad: self.gamepad(),
             gamescope: self.program("gamescope"),
@@ -182,6 +189,81 @@ impl Probe {
             cap_sys_nice: self.cap_sys_nice(),
             display: crate::gpu::choose_display(&self.at(SYS_ROOT)),
         }
+    }
+
+    fn first_file(&self, rels: &[&str]) -> Signal<bool> {
+        let mut first = None;
+        for rel in rels {
+            let s = self.file(rel);
+            if s.value() == Some(&true) {
+                return s;
+            }
+            if first.is_none() {
+                first = Some(s);
+            }
+        }
+        first.unwrap()
+    }
+
+    fn first_executable(&self, rels: &[&str]) -> Signal<bool> {
+        let mut first = None;
+        for rel in rels {
+            let s = self.executable(rel);
+            if s.value() == Some(&true) {
+                return s;
+            }
+            if first.is_none() {
+                first = Some(s);
+            }
+        }
+        first.unwrap()
+    }
+
+    fn switch_sudoers(&self) -> Signal<bool> {
+        let dropin = self.file(SWITCH_SUDOERS);
+        if dropin.value() != Some(&false) {
+            return dropin;
+        }
+        // NixOS writes security.sudo.extraRules into /etc/sudoers rather than /etc/sudoers.d/.
+        let p = self.at(SUDOERS_MAIN);
+        match std::fs::read_to_string(&p) {
+            Ok(text) => Signal::measured(text.contains("rime-session-select"), p.display().to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => dropin,
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                Signal::unavailable(eacces_reason("the sudoers file"), p.display().to_string())
+            }
+            Err(e) => Signal::unavailable(
+                format!("could not read the sudoers file: {e}"),
+                p.display().to_string(),
+            ),
+        }
+    }
+
+    fn rtprio_limits(&self) -> Signal<bool> {
+        let dropin = self.file(RTPRIO_LIMITS);
+        if dropin.value() != Some(&false) {
+            return dropin;
+        }
+        // NixOS configures security.pam.loginLimits via pam_limits.so conf=/nix/store/...-limits.conf.
+        for rel in [PAM_GREETD, PAM_LOGIN] {
+            let p = self.at(rel);
+            let Ok(text) = std::fs::read_to_string(&p) else { continue };
+            for line in text.lines() {
+                if !line.contains("pam_limits.so") {
+                    continue;
+                }
+                if let Some(conf) = line.split_whitespace().find_map(|tok| tok.strip_prefix("conf=")) {
+                    let conf_rel = conf.trim_start_matches('/');
+                    let conf_path = self.at(conf_rel);
+                    if let Ok(conf_text) = std::fs::read_to_string(&conf_path) {
+                        if conf_text.contains("rtprio") {
+                            return Signal::measured(true, conf_path.display().to_string());
+                        }
+                    }
+                }
+            }
+        }
+        dropin
     }
 
     /// Whether THIS process holds `CAP_SYS_NICE` in its effective set.
