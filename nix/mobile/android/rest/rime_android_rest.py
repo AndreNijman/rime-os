@@ -1,0 +1,228 @@
+"""Pauses Android whenever nobody is using it, and wakes it when somebody is.
+
+Waydroid leaves this to Android's own screen timer: a minute or two of running after the last app has closed, whatever that
+app still does in the background, and never a pause while an app is open, not even at Rime's home screen or with the phone
+locked in a pocket. That is off here (persist.waydroid.suspend). Android runs while one of its apps is in front on a lit
+screen, and is frozen seconds after that ends. An app at work in the background, such as one that plays music or records a
+trip, has to show a lasting notice (Android calls it a foreground service), and keeps Android awake until it is done.
+
+What is in front comes from Rime's shell, in $XDG_RUNTIME_DIR/rime-mobile/front: an app id, from the tap on its icon
+on, or nothing at home, in the switcher, behind the lock and with the screen off. Without that file any open Android window counts as in front.
+
+When a tap on an app brings no window because Android's screen programs died under it, it starts Android again and opens
+that app (rime_mend.py).
+
+Waydroid starts it with Android's container, and it ends with that. It waits on the kernel and never polls, except while an
+app is at work.
+"""
+import contextlib
+import ctypes
+import fcntl
+import glob
+import math
+import os
+import pwd
+import re
+import select
+import subprocess
+import sys
+import time
+
+import rime_mend
+import rime_windows
+
+AFTER_CLOSE = 5     # the last window has gone
+AFTER_LEAVE = 15    # home, the switcher or a dark screen, with an app still open: time to change one's mind
+AFTER_WAKE = 20     # a tap wakes Android first, and the window comes later
+AFTER_START = 60    # the same, for the tap that started Android
+BUSY_AGAIN = 30     # how often to ask again while an app is at work
+NO_WINDOW = 3       # a tapped app has its window within a second; later than this, look whether Android can show one at all
+HELD = "/run/rime-android-awake"
+IN_CLOSE_WRITE, IN_MOVED_TO = 0x8, 0x80
+
+
+def waydroid(*command, wait=30):
+    """What it printed, or None when it failed or did not answer."""
+    try:
+        done = subprocess.run(["waydroid", *command], capture_output=True, text=True, timeout=wait, check=False)
+    except subprocess.TimeoutExpired:
+        return None
+    if done.returncode:
+        print("waydroid", *command[:2], "failed:", done.stderr[-300:], file=sys.stderr, flush=True)
+    return done.stdout.replace("\r", "") if done.returncode == 0 else None
+
+
+def cgroup():
+    found = glob.glob("/sys/fs/cgroup/lxc.payload.waydroid*") + glob.glob("/sys/fs/cgroup/**/lxc.payload.waydroid*",
+                                                                         recursive=True)
+    return found[0] if found else None
+
+
+def working():
+    """Installed apps with a foreground service, and Play Store, which installs with one. Android's own parts don't count: some
+    could hold one for good. No answer counts as at work, because a lost trip is worse than some power."""
+    installed = waydroid("shell", "--", "pm", "list", "packages", "-3")
+    services = waydroid("shell", "--", "dumpsys", "activity", "services")
+    if installed is None or services is None or "ACTIVITY MANAGER SERVICES" not in services:
+        return ["an unknown app"]
+    count = {line.removeprefix("package:").strip() for line in installed.splitlines()} | {"com.android.vending"}
+    apps = set()
+    for record in services.split("* ServiceRecord{")[1:]:
+        app = re.match(r"\S+ u\d+ ([\w.]+)/", record)
+        if app and app[1] in count and "isForeground=true" in record:
+            apps.add(app[1])
+    return sorted(apps)
+
+
+def installing(apk):
+    """An APK opened in Rime lies here until Android has taken it. An hour later it is one that was left behind."""
+    try:
+        return time.time() - os.lstat(apk).st_mtime < 3600
+    except OSError:
+        return False
+
+
+@contextlib.contextmanager
+def let_go(path=HELD):
+    """Whether nothing keeps Android awake on purpose, as an install does (rime-android-pm). Until this ends nothing can start to."""
+    with open(os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600), "w") as file:
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
+
+
+def wake(folder):
+    """At once through the kernel, because a person is waiting; then through Waydroid, which keeps its own record of it."""
+    with open(folder + "/cgroup.freeze", "w") as file:
+        file.write("0")
+    waydroid("container", "unfreeze")
+
+
+def of_android(name):
+    return name.lower().startswith("waydroid")
+
+
+class Front:
+    """The shell's file, and a descriptor that becomes readable when it changes."""
+
+    def __init__(self, folder):
+        self.path, self.watch = folder + "/front", None
+        libc = ctypes.CDLL(None, use_errno=True)
+        watch = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+        if watch >= 0 and libc.inotify_add_watch(watch, folder.encode(), IN_CLOSE_WRITE | IN_MOVED_TO) >= 0:
+            self.watch = watch
+
+    def read(self):
+        """The app id, "" for none, or None when the shell does not say."""
+        if self.watch is None:
+            return None
+        try:
+            os.read(self.watch, 1 << 16)
+        except BlockingIOError:
+            pass
+        try:
+            # The folder is the user's and this is root: no link is followed, and nothing but a plain file is opened.
+            file = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError:
+            return None
+        try:
+            return os.read(file, 256).decode(errors="replace").strip()
+        except OSError:
+            return None
+        finally:
+            os.close(file)
+
+
+class Rest:
+    def __init__(self, folder, windows, front, apk):
+        self.folder, self.windows, self.front, self.apk, self.apps = folder, windows, front, apk, []
+        self.events = os.open(folder + "/cgroup.events", os.O_RDONLY)
+        self.poll = select.poll()
+        self.poll.register(windows.link, select.POLLIN)
+        self.poll.register(self.events, select.POLLPRI)
+        if front.watch is not None:
+            self.poll.register(front.watch, select.POLLIN)
+        self.frozen = self.look()["frozen"] == "1"
+        self.app, self.late = None, math.inf
+        self.used, self.opened = self.in_use()
+        self.due = time.monotonic() + AFTER_START
+
+    def look(self):
+        os.lseek(self.events, 0, os.SEEK_SET)
+        return dict(line.split() for line in os.read(self.events, 200).decode().splitlines())
+
+    def in_use(self):
+        """Whether an Android app is in front, and whether one is open at all."""
+        opened, front = bool(self.windows.named(of_android)), self.front.read()
+        used, before = opened if front is None else of_android(front), self.app
+        self.app = front if used and not opened else None       # tapped, and without a window so far
+        if self.app != before:
+            self.late = time.monotonic() + NO_WINDOW if self.app else math.inf
+        return used, opened
+
+    def show(self):
+        """The tapped app's window is late. Most often the app is only slow."""
+        lost = rime_mend.lost(self.folder)
+        self.late = time.monotonic() + NO_WINDOW if lost is None else math.inf
+        if lost:
+            rime_mend.mend(self.app, working())
+
+    def turn(self):
+        """One wait and what follows from it. False once Android is off."""
+        next_look = min(self.late, math.inf if self.used or self.frozen else self.due)
+        left = None if next_look == math.inf else int(max(0, next_look - time.monotonic()) * 1000) + 1
+        for source, _ in self.poll.poll(left):
+            if source == self.windows.link.fileno():
+                self.windows.take()
+        now = self.look()
+        if now["populated"] == "0":
+            return False
+        woken, self.frozen = self.frozen and now["frozen"] == "0", now["frozen"] == "1"
+        (used, opened), before, had = self.in_use(), self.used, self.opened
+        self.used, self.opened = used, opened
+        if woken:
+            self.due = time.monotonic() + AFTER_WAKE
+        if used:
+            if self.frozen:
+                wake(self.folder)
+            elif time.monotonic() >= self.late:
+                self.show()
+        elif before or had and not opened:
+            self.due = time.monotonic() + (AFTER_LEAVE if opened else AFTER_CLOSE)
+        elif not self.frozen and time.monotonic() >= self.due:
+            said, self.apps = self.apps, working() + (["an app being installed"] if installing(self.apk) else [])
+            if self.apps:
+                if self.apps != said:
+                    print("awake for", ", ".join(self.apps), flush=True)
+                self.due = time.monotonic() + BUSY_AGAIN
+            elif not self.poll.poll(0):     # asking took a moment, and the person may be back
+                with let_go() as free:
+                    # When it is awake at the next look, somebody woke it, and that starts the time again.
+                    self.frozen = free and waydroid("container", "freeze") is not None
+                self.due = time.monotonic() + (AFTER_CLOSE if self.frozen else BUSY_AGAIN)
+        return True
+
+
+def main():
+    end = time.monotonic() + 300
+    while not (folder := cgroup()) or (waydroid("shell", "--", "getprop", "sys.boot_completed") or "").strip() != "1":
+        if time.monotonic() > end:
+            sys.exit("Android did not finish starting")
+        time.sleep(2)
+    uid = int(sys.argv[1])
+    rest = Rest(folder, rime_windows.of_session(uid), Front(f"/run/user/{uid}/rime-mobile"),
+                pwd.getpwuid(uid).pw_dir + "/.local/share/waydroid/data/waydroid_tmp/base.apk")
+    while rest.turn():
+        pass
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except OSError:
+        # Android can be stopped at any moment, and what is being read here goes with it.
+        if cgroup():
+            raise

@@ -10,19 +10,65 @@ video, and starting Android itself.
 ## Off until opened
 
 Nothing starts at boot. Opening Waydroid asks D-Bus for `id.waydro.Container`, and D-Bus starts the container service.
-The first time, Waydroid asks which Android image to download; choose GAPPS for Google Play. When Android goes idle
-Waydroid freezes the container: it keeps its memory and gets no CPU time, so an app reopens without starting Android
-again. A frozen Android receives no messages either. **Stop Waydroid**, in the app icon's menu, ends it.
+The first time, Waydroid asks which Android image to download; choose GAPPS for Google Play. **Stop Waydroid**, in the app
+icon's menu, ends it.
 
 While the service runs, Rime's firewall answers address and name requests on Waydroid's own link (`waydroid0`) and on
 no other. The rule is removed when the service stops.
 
+## Paused when nobody uses it
+
+`rime-android-rest` freezes Android 5 seconds after its last window closes, and 15 seconds after you go home or the screen
+turns off with an app still open. A frozen Android keeps its memory and gets no CPU time, and going back to the app wakes
+it. It receives no messages either.
+
+An app that works in the background keeps Android awake if it shows a lasting notice, which Android requires for playing
+music, recording a trip or a Play Store download. So does an APK that is being installed.
+
+Waydroid's own pause is off. It waited 126 seconds after the last app closed on the 7a, never came while an app was open,
+and does not ask what an app does in the background.
+
+Rime's shell says which app is in front, in `$XDG_RUNTIME_DIR/rime-mobile/front`. With a shell that does not write that
+file, an open Android window keeps Android awake.
+
+## When Android loses its screen
+
+On 29 December 2026 the 7a's Android stopped showing windows until it was stopped and started. The program that draws
+Android's windows had asked Rime for a picture of an impossible size, and a compositor ends the connection for that. When
+another app comes to the front, Waydroid copies the picture of the app behind it, through a pointer it has just freed.
+`hwcomposer.rime.so` (`nix/mobile/android/hwc`) leaves that copy out: Rime keeps the last picture of every window anyway.
+
+Should Android lose its screen for another reason, the next tap on an app finds out. If no window comes within 3 seconds
+and Android's drawing programs are newer than the rest of it, `rime-android-rest` starts Android again and opens the app.
+It doesn't do that while an app is at work in the background, because that would end a trip being recorded. It says so
+instead. A second time within 5 minutes, it only stops Android.
+
 ## Installing apps
 
-Each installed app gets its own entry in the launcher and its own window. With a GAPPS image, install from Google Play.
+Each installed app gets its own entry in the launcher and its own window. Android's own calculator, clock, phone and the
+like stay out of the list, because Rime has its own. **Android Settings** is there. With a GAPPS image, install from
+Google Play.
 Otherwise open an APK file: Rime asks before installing it, starts Android if it is off, and says whether the app
-arrived. Android does not report why it refuses a file. Apps handed out as several APKs in one archive (`.xapk`,
-`.apkm`) are not supported.
+arrived.
+
+`rime-android-pm` does the work for Rime's own screens and for scripts. It runs as the phone's user, starts or wakes
+Android when it has to, and keeps it from pausing until it is done. The last line it prints is the answer, in JSON:
+`{"ok": true, ...}`, or `{"ok": false, "code": ..., "detail": ...}` with exit code 1. Lines before that are progress
+(`{"step": "starting"}`, `"copying"` with `percent`, `"installing"`).
+
+| Command | Answer |
+| --- | --- |
+| `facts` | `state` (`not-set-up`, `off`, `paused`, `awake`), `sdk`, `abis`. Never wakes Android. The last two are `null` until the first `list` or install |
+| `list` | `apps`: `package`, `name`, `versionCode`, `versionName`, `system`, and for installed apps `signers`, the SHA-256 of each signing certificate (empty for an app with only the old JAR signature). Wakes Android only when its apps have changed; with Android off it is the last known list |
+| `install [--replace] FILE...` | `package`, and `launcher`: whether it has an icon. Several files are the parts of one app. Without `--replace` an app that is there already is refused |
+| `remove PACKAGE` | `package`. Android's own apps are refused |
+| `play-id` | `id`, the number that Google's page for uncertified devices asks for |
+
+`code` is Android's own (`INSTALL_FAILED_...`, `INSTALL_PARSE_FAILED_...`, `DELETE_FAILED_...`), or one of `NOT_SET_UP`,
+`START_FAILED`, `NO_ANSWER`, `NO_SPACE`, `BAD_FILE`, `NOT_ALLOWED`, `NOT_INSTALLED`, `NO_ID_YET` and `BAD_REQUEST`.
+
+Only root can run Android's package manager, so root's half is a service that systemd starts for each request, on a socket
+that only the phone's user can open. It is given the files' bytes, never a path.
 
 ## Speed
 
@@ -40,8 +86,13 @@ fail. Mesa's main branch has since added the model, with the values of the Mali-
   `waydroid.patch` adds it.
 
 **Settings.** `/etc/rime/android.prop` holds the phone's settings for Android, applied each time it starts: a density
-that matches Rime's scale, OpenGL ES 3.1 and a window for each app. `[properties]` in `/var/lib/waydroid/waydroid.cfg`
-wins over it.
+that matches Rime's scale, OpenGL ES 3.1, and Android as a phone rather than a desktop. `[properties]` in
+`/var/lib/waydroid/waydroid.cfg` wins over it.
+
+**Windows.** `persist.waydroid.multi_windows` stays `false`. `true` is Waydroid's desktop mode, where every app floats in a
+small window with a title bar. With `false` each app still has its own window, but fills the screen. Android's status
+and navigation bars are hidden, since Rime has a status bar and a swipe for back. `persist.waydroid.use_subsurface` hands an app's picture to
+the compositor without first copying it into a picture of Android's whole screen.
 
 **Video.** Android's image decodes video on the CPU only.
 
@@ -56,11 +107,20 @@ Tap to pay needs a certified device.
 
 ## State
 
-Android has not been started on this system or on a phone, so there is no speed or battery figure yet. The 7a kernel's
-configuration has binder, binderfs and the network options Waydroid needs.
+Measured on a Pixel 7a on 29 December 2026, with full-screen apps drawn by the GPU (Mali-G710, Panfrost):
+
+- Android starts in 15 seconds.
+- Android's calculator is drawn 693 ms after the tap, or 616 ms with Android frozen. Rime's own calculator takes 683 ms.
+- Scrolling Android Settings runs at 86 frames a second on the 90 Hz screen, with 3 % of frames late.
+- Android freezes 6 seconds after its last app closes, 17 seconds after going home, and never under an open app. It is awake
+  again in 162 ms.
+
+There is no battery figure yet. `rime-android-pm`, `hwcomposer.rime.so` and the new start after a lost screen have not run on
+a phone.
 
 - `checks.aarch64-linux.mobile-android`: nothing starts it at boot, D-Bus can, the unit's own firewall commands open
-  and close the link on Rime's real policy, and Rime's changes to Waydroid work, with stand-ins for Android.
+  and close the link on Rime's real policy, Rime's changes to Waydroid work, and Android is paused and woken when it
+  should be. Android itself is a stand-in.
 - `checks.aarch64-linux.mobile-graphics`: Rime's OpenGL and Vulkan drivers accept the G710's id from a stand-in for the
   kernel driver. It does not show that they draw correctly on the real GPU.
 

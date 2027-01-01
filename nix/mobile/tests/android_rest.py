@@ -1,0 +1,250 @@
+"""rime-android-rest, with stand-ins for Android and for the list of windows. The shell's file and the waiting are real."""
+import fcntl
+import socket
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+import rime_android_rest as rest
+import rime_mend
+
+rest.AFTER_CLOSE, rest.AFTER_LEAVE, rest.AFTER_WAKE, rest.AFTER_START, rest.BUSY_AGAIN = 0.2, 0.6, 1.0, 1.0, 0.3
+rest.NO_WINDOW = 0.4
+APP, NATIVE = "waydroid.org.example.app", "org.gnome.Calculator"
+work = Path(tempfile.mkdtemp())
+held = work / "awake"
+rest.let_go.__wrapped__.__defaults__ = (str(held),)
+events, front = work / "cgroup.events", work / "rime-mobile/front"
+front.parent.mkdir()
+events.touch()
+writing = threading.Lock()
+android = {"frozen": 0, "populated": 1}
+services, installed = [], ["org.example.app", "org.example.trip"]
+
+
+def kernel(**change):
+    # Never half written, and in step with what is noted here: the service writes from its own thread.
+    with writing:
+        android.update(change)
+        with events.open("r+") as file:
+            file.write("".join(f"{key} {value}\n" for key, value in android.items()))
+
+
+def waydroid(*command, wait=30):
+    if command[0] == "container":
+        kernel(frozen=int(command[1] == "freeze"))
+        return ""
+    assert not android["frozen"], "a command inside a frozen Android never answers"
+    if "packages" in command:
+        return "".join(f"package:{name}\n" for name in installed)
+    return "ACTIVITY MANAGER SERVICES (dumpsys activity services)\n" + "".join(
+        f"  * ServiceRecord{{1a2b u0 {app}/.Work}}\n    isForeground={str(lasting).lower()} foregroundId=1\n"
+        for app, lasting in services)
+
+
+class Windows:
+    """What rime_windows keeps. "link" is what the compositor would write to."""
+    def __init__(self):
+        self.link, self.compositor = socket.socketpair()
+        self.open = {}
+
+    def take(self):
+        self.link.recv(1 << 16)
+
+    def named(self, test):
+        return [window for window, name in self.open.items() if test(name)]
+
+    def now(self, *names):
+        self.open = dict(enumerate(names))
+        self.compositor.send(b"!")
+
+
+def shell(name):
+    new = front.with_name("front.new")
+    new.write_text(name)
+    new.replace(front)
+
+
+def stays(frozen, seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        assert android["frozen"] == frozen, f"{'froze' if android['frozen'] else 'woke'} by itself"
+        time.sleep(0.02)
+
+
+def becomes(frozen, seconds):
+    end = time.monotonic() + seconds
+    while android["frozen"] != frozen:
+        assert time.monotonic() < end, f"still {'frozen' if android['frozen'] else 'awake'} after {seconds} s"
+        time.sleep(0.02)
+
+
+def run(says):
+    """Starts it as Android's start does, with a shell that says what is in front, or with one that doesn't."""
+    services.clear()
+    kernel(frozen=0, populated=1)
+    front.unlink(missing_ok=True)
+    if says:
+        shell("")
+    windows = Windows()
+    service = rest.Rest(str(work), windows, rest.Front(str(front.parent)), str(work / "base.apk"))
+    problem = []
+    threading.excepthook = lambda failure: problem.append(failure.exc_value)
+
+    def turns():
+        while service.turn():
+            pass
+
+    thread = threading.Thread(target=turns, daemon=True)
+    thread.start()
+
+    def off():
+        kernel(populated=0)
+        windows.now()
+        thread.join(5)
+        assert not thread.is_alive() and not problem, problem or "outlived Android"
+    return windows, off
+
+
+rest.waydroid = waydroid
+health, mended = [False], []
+rime_mend.lost, really_lost = lambda folder: health[0], rime_mend.lost
+rime_mend.mend, really_mend = lambda *what: mended.append(what), rime_mend.mend
+windows, off = run(says=True)
+stays(0, 0.8)               # the tap that started Android: its window is on the way
+windows.now(APP)
+shell(APP)
+stays(0, 1.5)               # in front, and nobody touches it
+shell("")                   # home, the switcher, the lock or a dark screen
+stays(0, 0.4)
+becomes(1, 1)
+shell(NATIVE)
+windows.now(APP, NATIVE)
+stays(1, 0.5)               # another app is none of Android's business
+shell(APP)
+becomes(0, 0.3)             # back to it
+stays(0, 1.2)
+shell("")
+windows.now()               # closed: sooner than after going home
+becomes(1, 0.5)
+kernel(frozen=0)            # a tap wakes Android before the app has a window
+windows.now(NATIVE)
+stays(0, 0.8)
+becomes(1, 1)
+shell(APP)                  # a tap on its icon: Android wakes before there is a window, and waits for a slow one
+becomes(0, 0.3)
+stays(0, 1.5)
+shell("")                   # the start was given up
+becomes(1, 1)
+print("Android sleeps after its app closes, at home and in the dark, and wakes for it")
+
+shell(APP)
+windows.now(APP)
+becomes(0, 0.3)
+services[:] = [("org.example.trip", True), ("org.example.app", False)]
+shell("")
+windows.now()
+stays(0, 1.2)               # a trip is being recorded
+services[:] = [("org.example.trip", False), ("com.android.systemui", True)]
+becomes(1, 1)
+apk = work / "base.apk"
+apk.write_bytes(b"an app")
+kernel(frozen=0)
+windows.now(NATIVE)
+stays(0, 1.8)               # an APK is being installed, which opens no window
+apk.unlink()
+becomes(1, 1)
+kernel(frozen=0)
+with held.open("w") as file:
+    fcntl.flock(file, fcntl.LOCK_SH)
+    windows.now(NATIVE)
+    stays(0, 1.8)           # rime-android-pm is at work
+becomes(1, 1)
+off()
+print("an app at work in the background keeps Android awake, and only for so long")
+
+# Not knowing is not the same as nothing at work.
+rest.waydroid = lambda *_, **__: None
+assert rest.working(), "no answer passed for an idle Android"
+rest.waydroid = waydroid
+
+windows, off = run(says=False)
+windows.now(APP)
+stays(0, 1.5)
+windows.now()
+becomes(1, 0.6)
+windows.now(APP)
+becomes(0, 0.3)
+off()
+print("with a shell that does not say what is in front, an open window keeps Android awake")
+
+# Nobody uses Android and nobody touches the phone: not one turn of the loop.
+windows, off = run(says=True)
+becomes(1, 2)
+turns, count = [], rest.Rest.in_use
+rest.Rest.in_use = lambda self: turns.append(1) or count(self)
+time.sleep(1.5)
+assert not turns, f"{len(turns)} turns while Android slept"
+off()
+print("nothing runs while Android sleeps")
+
+# A tapped app stays without a window. Only an Android that lost its screen is started again, and once.
+windows, off = run(says=True)
+shell(APP)
+time.sleep(1)
+assert not mended, "Android was started again under an app that is only slow"
+health[0] = None            # its screen programs are being started again
+shell("")
+shell("waydroid.org.example.trip")
+time.sleep(0.6)
+health[0] = True
+time.sleep(1.2)
+assert mended == [("waydroid.org.example.trip", [])], mended
+services[:] = [("org.example.trip", True)]
+shell(APP)
+time.sleep(0.8)
+assert mended[1:] == [(APP, ["org.example.trip"])], mended
+windows.now(APP)
+shell("waydroid.org.example.trip")
+time.sleep(0.8)
+assert len(mended) == 2, "an app with a window was taken for a late one"
+off()
+
+# The order in which the kernel says they started. Another container's, or the phone's own, don't count.
+proc = work / "proc"
+
+
+def programs(*those):
+    for number, (name, at, group) in enumerate(those, 100):
+        folder = proc / str(number)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "stat").write_text(f"{number} ({name}) S " + " ".join(["0"] * 18 + [str(at)] + ["0"] * 30) + "\n")
+        (folder / "cgroup").write_text(f"0::/{group}/init\n")
+
+
+OURS = "lxc.payload.waydroid2"
+programs(("composer@2.1-se", 100, OURS), ("surfaceflinger", 110, OURS), ("a) b (c", 5, OURS))
+assert really_lost("/sys/fs/cgroup/" + OURS, str(proc)) is None, "system_server is missing"
+programs(("composer@2.1-se", 100, OURS), ("surfaceflinger", 110, OURS), ("system_server", 500, OURS), ("surfaceflinger", 900, "x"))
+assert really_lost("/sys/fs/cgroup/" + OURS, str(proc)) is False
+programs(("composer@2.1-se", 800, OURS), ("surfaceflinger", 810, OURS), ("system_server", 500, OURS))
+assert really_lost("/sys/fs/cgroup/" + OURS, str(proc)) is True
+
+# What a new start does, and that it neither ends an app at work nor goes round for ever.
+did = []
+rime_mend.LAST, sys.argv[1:] = str(work / "mended"), ["1000"]
+rime_mend.as_user = lambda uid, *command, wait=True: did.append(command[:3])
+rime_mend.run = lambda command: did.append(tuple(command))
+really_mend(APP, ["org.example.trip"])
+assert [command[0] for command in did] == ["notify-send"], did
+did.clear()
+really_mend(APP, [])
+stop = [("waydroid", "session", "stop"), ("waydroid", "container", "stop")]
+assert did == [*stop, ("waydroid", "app", "launch")], did
+did.clear()
+really_mend(APP, [])
+assert did[:2] == stop and [command[0] for command in did[2:]] == ["notify-send"], did
+print("an Android that lost its screen is started again, but not under a trip and not over and over")
