@@ -3,6 +3,8 @@
 
 let
   package = pkgs.callPackage ./package.nix { };
+  # Switches LE Audio on until the next restart. Off, Bluetooth runs exactly as it would without this.
+  leAudio = pkgs.callPackage ./le-audio/package.nix { bluez = config.hardware.bluetooth.package; };
 in
 {
   options.rime.earbuds = {
@@ -40,7 +42,7 @@ in
     };
 
     # rime-remoted pauses the players with playerctl before the earbuds go to another computer.
-    environment.systemPackages = [ config.rime.earbuds.package pkgs.playerctl ];
+    environment.systemPackages = [ config.rime.earbuds.package leAudio pkgs.playerctl ];
 
     systemd.user.services.rime-buds = {
       description = "Sony earbud controls";
