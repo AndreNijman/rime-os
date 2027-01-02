@@ -235,7 +235,7 @@ class StopSignals:
     """Installed for a start: `phase` is "running" (a signal rolls back), "committing" or "rolling back" (noted)."""
 
     def __init__(self):
-        self.phase, self.deferred, self.saved, self.inhibitor = "running", [], {}, None
+        self.phase, self.deferred, self.saved, self.inhibitor, self.boot = "running", [], {}, None, None
 
     def handle(self, n, _frame):
         name = signal.Signals(n).name
@@ -2943,6 +2943,45 @@ def mount(*args):
     run(["mount", *args])
 
 
+def read_only(path):
+    """Is the mount PATH is on read-only, by its own flag or its filesystem's (the kernel's answer covers both)."""
+    return bool(os.statvfs(path).f_flag & os.ST_RDONLY)
+
+
+class WritableBoot:
+    """BDIR writable while this is open. On the installer's encrypted layout /boot is its own partition and bootc's
+    fstab line mounts it `ro` (v3.2.2 installs, 2026-12-30), so it is remounted read-write in this process's private
+    mount namespace. The mount flag is private; the filesystem's own read-only flag is shared with every namespace, so
+    close() puts it back (as rime-secureboot-key does). A /boot that is writable already is never touched."""
+
+    def __init__(self, bdir):
+        self.bdir, self.remounted = bdir, False
+
+    def open(self):
+        """Idempotent: called again before a later write, it also notices a /boot someone made read-only meanwhile."""
+        if read_only(self.bdir):
+            r = run(["mount", "-o", "remount,rw", self.bdir], check=False)
+            if r.returncode or read_only(self.bdir):
+                raise Failed(f"{self.bdir} is mounted read-only and could not be remounted read-write"
+                             + (f": {r.stderr.strip()}" if r.stderr and r.stderr.strip() else ""))
+            self.remounted = True
+        return self
+
+    def close(self):
+        if not self.remounted:
+            return
+        self.remounted = False
+        os.sync()
+        if run(["mount", "-o", "remount,ro", self.bdir], check=False).returncode:
+            log(f"{self.bdir} could not be put back to read-only; the next start of this system does")
+
+    __enter__ = open
+
+    def __exit__(self, *exc):
+        self.close()
+        return False
+
+
 def boot_had(bdir):
     """What of the boot hook's own files /boot held before start (a rollback removes only what start made)."""
     return {"rime": os.path.lexists(os.path.join(bdir, "rime")),
@@ -2953,7 +2992,9 @@ def undo_boot(bdir, old_custom, had):
     """Rollback of the boot side: custom.cfg back as it was, and the hook's menu file and kernel directory gone when
     start made them (they are outside every subvolume the rollback deletes)."""
     p = os.path.join(bdir, "grub2/custom.cfg")
-    if old_custom is not None:
+    if old_custom is not None and read(p) == old_custom:
+        pass   # the start never wrote it: a rollback that changes nothing needs no writable /boot
+    elif old_custom is not None:
         # atomic and durable: a power cut in the rollback leaves the old custom.cfg or the new one, never half of one
         with open(p + ".rime-rollback", "w") as f:
             f.write(old_custom)
@@ -3000,6 +3041,8 @@ def cmd_start(a):
             try:
                 return start(a, sig)
             finally:
+                if sig.boot is not None:
+                    sig.boot.close()
                 release_inhibitor(sig.inhibitor)
     finally:
         sys.stdout, sys.stderr = out, err
@@ -3052,10 +3095,14 @@ def start(a, sig):
     bdir = os.path.join(top, "boot") if facts["boot"]["kind"] == "top-level-dir" else "/boot"
     old_custom = read(os.path.join(bdir, "grub2/custom.cfg"))
     had = boot_had(bdir)
+    sig.boot = WritableBoot(bdir)   # closed by cmd_start, after the rollback when there is one
     # Every step after the record exists is inside the rollback (wave 3): a failure in the backup, while masking the
     # old side or at the first fsck gate used to leave a record with neither `failed` nor `rolled back`, units masked,
     # and the bootc verbs refused for good. Now it unmasks what it masked and records `rolled back` like any other.
     try:
+        # Before the long steps, and before /boot is bound into the new system (a bind copies the mount's flags): a
+        # /boot that cannot be written stops the start here, not after the closure is installed.
+        sig.boot.open()
         if a.backup:
             step("backup")
             state["backup"] = do_backup(a.backup, facts, os.path.join(top, facts["var_fsroot"].lstrip("/"), "home"))
@@ -3171,6 +3218,7 @@ def start(a, sig):
         write_boot_table(ht, state["boot_table"])
         chroot(t, f"{man['toplevel']}/sw/bin/rime-hostlayer", "host", "validate", "--file", "/var/lib/rime/host.toml")
         step("arm the fallback")
+        sig.boot.open()   # still writable, minutes later
         # Before the commit point (rime-nixos.cfg): every state in which GRUB can boot NixOS has the fallback armed.
         esp = loader_esp()
         if esp is None:
@@ -3235,6 +3283,10 @@ def start(a, sig):
         sig.phase = "rolling back"   # M7: a second signal must not stop the rollback halfway
         log(f"failed: {e}; removing what the bridge made")
         run(["umount", "-R", os.path.join(RUN_DIR, "target")], check=False)
+        try:
+            sig.boot.open()   # another program may have put it back to read-only since: that can be why this failed
+        except Failed as why:
+            log(f"{why}")   # undo_boot fails by itself when it has something to write there
         undo_boot(bdir, old_custom, had)
         for s in reversed(made):
             run(["btrfs", "subvolume", "delete", "--commit-after", os.path.join(top, s)], check=False)
@@ -3950,6 +4002,15 @@ def undo_boot_hook(bdir):
     kept byte for byte, checked by reading the whole file back; the old file kept beside it as custom.cfg.pre-undo),
     its menu file and its kernel directory (<boot>/rime/nixos; <boot>/rime only if then empty). Returns what it
     removed. Idempotent."""
+    custom = read_whole(os.path.join(bdir, "grub2/custom.cfg"))
+    if (not any(os.path.lexists(os.path.join(bdir, n)) for n in ("rime", "grub2/rime-nixos.cfg"))
+            and (custom is None or not hook_block_span(custom) and without_fallback_blocks(custom) == custom)):
+        return []   # nothing of the hook's is there: a /boot that cannot be written must not stop the rest
+    with WritableBoot(bdir):
+        return undo_boot_hook_writable(bdir)
+
+
+def undo_boot_hook_writable(bdir):
     removed = []
     p = os.path.join(bdir, "grub2/custom.cfg")
     old = read_whole(p)
