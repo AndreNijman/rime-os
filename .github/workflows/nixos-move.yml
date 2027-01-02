@@ -1,0 +1,148 @@
+name: nixos-move
+
+# The automatic move with PUBLISHED parts only: the bootc image on the :rime channel, and the payload the gate names,
+# downloaded from GHCR and checked against the product's own key. The gate goes on with the payload that was tested
+# (docs/nixos-move.md "The automatic move"), and this is that test, in KVM guests on a throwaway runner:
+# nix/probe/ovmf/bridge/sunset.sh in its TRUST_PAYLOAD mode.
+#
+# With the gate off there is no payload in it, so the newest published one (:edge) is tested.
+#
+# It publishes nothing and holds no secret: every key it makes is a lab key for the lab's own registry.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "files/system/nixos-move/nixos-move.json"
+      - "nix/probe/ovmf/bridge/sunset.sh"
+      - ".github/workflows/nixos-move.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nixos-move-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  inputs:
+    name: the published image and payload, by digest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      base: ${{ steps.refs.outputs.base }}
+      payload: ${{ steps.refs.outputs.payload }}
+      until: ${{ steps.refs.outputs.until }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - id: refs
+        run: |
+          set -euo pipefail
+          gate=files/system/nixos-move/nixos-move.json
+          digest() { skopeo inspect --no-tags --format '{{.Digest}}' "docker://$1"; }
+          base="ghcr.io/andrenijman/rime-os@$(digest ghcr.io/andrenijman/rime-os:rime)"
+          if [[ "$(jq -r .automatic "$gate")" == true ]]; then
+            payload="$(jq -r .payload "$gate")"
+            until="$(jq -r .bootc_until "$gate")"
+          else
+            payload="ghcr.io/andrenijman/rime-os-nixos-payload@$(digest ghcr.io/andrenijman/rime-os-nixos-payload:edge)"
+            until="$(date -u -d '+30 days' +%F)"
+          fi
+          [[ "$base" =~ ^ghcr\.io/andrenijman/rime-os@sha256:[0-9a-f]{64}$ ]]
+          [[ "$payload" =~ ^ghcr\.io/andrenijman/rime-os-nixos-payload@sha256:[0-9a-f]{64}$ ]]
+          [[ "$until" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]
+          printf 'base=%s\npayload=%s\nuntil=%s\n' "$base" "$payload" "$until" | tee -a "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
+
+  move:
+    name: ${{ matrix.scenario }}${{ matrix.args }}
+    needs: inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { scenario: move, disk: A, args: "" }
+          - { scenario: move, disk: L, args: " --kind=L" }
+          - { scenario: move, disk: L, args: " --kind=L --tpm" }
+          - { scenario: first-boot-fails, disk: L, args: " --kind=L" }
+    env:
+      SCRATCH: /var/lab/sunset
+      OVMF_WORK: /var/lab/ovmf
+      BASE: ${{ needs.inputs.outputs.base }}
+      TRUST_PAYLOAD: ${{ needs.inputs.outputs.payload }}
+      UNTIL: ${{ needs.inputs.outputs.until }}
+      # a hosted runner has 16 GB in all, and runs one 4 GB guest and nothing else
+      RIME_LAB_LIMITS: --memory=12g --memory-swap=12g
+      RIME_LAB_FREE_GB: "8"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/free-disk-space
+        with:
+          required-gb: "100"
+
+      - name: The runner can run the lab (KVM, dm_crypt, btrfs)
+        run: |
+          set -euo pipefail
+          ls -l /dev/kvm
+          sudo apt-get update -q
+          sudo apt-get install -yq efibootmgr
+          sudo modprobe -a dm_crypt btrfs loop || {
+            sudo apt-get install -yq "linux-modules-extra-$(uname -r)"
+            sudo modprobe -a dm_crypt btrfs loop; }
+          test -d /sys/module/dm_crypt
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /var/lab "$SCRATCH" "$OVMF_WORK"
+          free -g; df -h /
+
+      - name: The lab's QEMU and firmware
+        run: |
+          set -euo pipefail
+          sudo podman build -q -t localhost/rime-ovmf-probe nix/probe/ovmf
+          [[ "${{ matrix.args }}" != *--tpm* ]] || sudo podman build -q -t localhost/rime-ovmf-tpm nix/probe/ovmf/tpm
+          sudo podman run --rm -v "$OVMF_WORK:/fw" --entrypoint bash localhost/rime-ovmf-probe -euc '
+            O=/usr/share/edk2/ovmf
+            qemu-img convert -O raw $O/OVMF_CODE_4M.secboot.qcow2 /fw/code-secboot.raw
+            qemu-img convert -O raw $O/OVMF_VARS_4M.secboot.qcow2 /fw/vars-secboot.raw'
+
+      # The move runs the image's own programs, so a result counts for this tree only when they are this tree's.
+      - name: The image carries this tree's move and bridge
+        run: |
+          set -euo pipefail
+          sudo podman pull -q "$BASE"
+          rc=0
+          for f in rime-nixos-move rime-migrate; do
+            sudo podman run --rm --entrypoint cat "$BASE" "/usr/libexec/$f" | cmp - "files/system/libexec/$f" || rc=1
+          done
+          [[ $rc == 0 ]] || { echo "::error::the published image does not carry this tree's move programs yet"; exit 1; }
+
+      - name: The disk
+        run: nix/probe/ovmf/bridge/sunset.sh keys vars image oci disk-${{ matrix.disk }}
+
+      - name: Room for the moved system
+        run: |
+          set -euo pipefail
+          # the disk is made; the runner's copies of the image are not needed again (the lab registry serves the layout)
+          sudo podman rmi -f "$BASE" >/dev/null
+          df -h /; free -g
+
+      - name: ${{ matrix.scenario }}${{ matrix.args }}
+        run: nix/probe/ovmf/bridge/sunset.sh run ${{ matrix.scenario }}${{ matrix.args }} --trust
+
+      - name: Readable evidence
+        if: always()
+        run: |
+          df -h /
+          sudo chown -R "$(id -u):$(id -g)" "$SCRATCH/evidence" || true
+          echo "slug=$(tr -cs 'a-z0-9\n' - <<< '${{ matrix.scenario }}${{ matrix.args }}')" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: evidence-${{ env.slug }}
+          path: /var/lab/sunset/evidence
+          retention-days: 14
