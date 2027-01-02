@@ -52,17 +52,22 @@ logo beside it.
 
 - **Rime Shell** is the redesigned shell from rime-shell's `main` branch. Its
   panels open and close on springs, and the Reduce Motion setting removes the
-  movement. Settings grows out of the notch at the top centre of the screen,
-  and the Dashboard's last tab opens it. Volume and brightness changes show
-  inside that notch. The workspace indicator shows only the workspaces in use,
-  each with its number.
-- **Lock screen.** Locking pours the notch down over a picture of your desktop,
-  and unlocking runs the same motion backwards. Each character you type in the
-  password field appears as a shape, so the screen shows how many characters
-  you have typed and never which ones.
-- **Login screen.** The password field draws the lock screen's shapes, moving
-  with the last user's motion settings (speed, scale and Reduce Motion). If the
-  shapes cannot load, it falls back to plain dots.
+  movement. Its look is **Drift**: there is no strip across the top, the icons
+  stand on the wallpaper, and only the clock sits on a plate that hangs from
+  the top edge. Volume and brightness changes show in that plate. Settings →
+  Appearance also offers Floe and Thaw, both experimental, and Classic, the
+  older bar with the notch. Settings is a window of its own; SUPER+C or the
+  Settings button in the Dashboard opens it. The workspace indicator shows only
+  the workspaces in use, each with its number.
+- **Lock screen.** Locking pours a black shade down from the middle of the top
+  edge over a picture of your desktop, and unlocking runs the same motion
+  backwards. The password field sits in a plate at the bottom edge. Each
+  character you type in it appears as a shape, so the screen shows how many
+  characters you have typed and never which ones.
+- **Login screen.** It has the lock screen's plates, and its password field
+  draws the same shapes, moving with the last user's motion settings (speed,
+  scale and Reduce Motion). If the shapes cannot load, it falls back to plain
+  dots.
 - **Windows.** Hyprland opens, moves and switches workspaces on springs, and a
   closing window shrinks away over 200 ms. SUPER + left-drag moves a window and
   SUPER + right-drag resizes it. The settings live in
@@ -304,8 +309,9 @@ to get the boot menu and choose **Enrol the Rime OS Secure Boot key**.
 
 Then log in with the account you created. The first login needs no network:
 the shell and its setup ship in the image. Once the machine is online, it adds
-the Flathub remote and installs the Zen browser from it in the background. Boot
-does not wait for either.
+the Flathub remote in the background, and boot does not wait for it. Firefox is
+the browser that comes with Rime; other browsers install when you ask for them,
+for example `sudo rime install app.zen_browser.zen`.
 
 ---
 
