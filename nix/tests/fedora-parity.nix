@@ -171,13 +171,42 @@ pkgs.testers.runNixOSTest {
     with subtest("the shell and developer tools bootc Rime ships are on every machine"):
         for prog in ["starship", "zoxide", "fzf", "eza", "bat", "rg", "fd", "tmux", "fish", "nu", "zellij",
                      "gh", "node", "npm", "gcc", "ld", "make", "sing-box", "nvim", "nano", "socat", "lsof",
-                     "file", "lspci", "lsusb", "smartctl", "xxd"]:
+                     "file", "lspci", "lsusb", "smartctl", "xxd", "gpg", "gpg2", "pinentry", "killall", "fuser",
+                     "pstree", "zip"]:
             machine.succeed(f"su - admin -c 'command -v {prog}'")
         # The plugins, where the seeded zshrc looks on NixOS and where a moved (bootc) zshrc looks.
         for plugin in ["zsh-autosuggestions/zsh-autosuggestions.zsh",
                        "zsh-syntax-highlighting/zsh-syntax-highlighting.zsh"]:
             machine.succeed(f"test -r /run/current-system/sw/share/{plugin}")
             machine.succeed(f"test -r /usr/share/{plugin}")
+
+    with subtest("a moved home's git config works: gh as the credential helper, signed commits"):
+        # What `gh auth setup-git` wrote on bootc. gh has no login here; that git reached it is the point.
+        machine.succeed("su - admin -c \"git config --global credential.https://github.com.helper "
+                        "'!/usr/bin/gh auth git-credential'\"")
+        out = machine.execute("su - admin -c \"printf 'protocol=https\\nhost=github.com\\n\\n' | "
+                              "GIT_TERMINAL_PROMPT=0 git credential fill\" 2>&1")[1]
+        assert "not found" not in out and "No such file" not in out, out
+        machine.succeed("su - admin -c '/usr/bin/gh --version'")
+        # A real login, so the agent comes from the user manager's socket, as on a machine.
+        machine.succeed("loginctl enable-linger admin")
+        machine.wait_until_succeeds("systemctl --user -M admin@ is-active gpg-agent.socket")
+        # The old home's own files: Fedora's keybox daemon setting and a pinentry named by its bootc path.
+        machine.succeed("su - admin -c 'install -d -m 700 ~/.gnupg && echo use-keyboxd > ~/.gnupg/common.conf && "
+                        "echo pinentry-program /usr/bin/pinentry-curses > ~/.gnupg/gpg-agent.conf'")
+        machine.succeed("su - admin -c \"gpg --batch --passphrase ''' --quick-gen-key 'Admin <admin@example.invalid>' "
+                        "ed25519 sign never\"")
+        machine.succeed("su - admin -c 'git config --global user.name Admin && "
+                        "git config --global user.email admin@example.invalid && "
+                        "git config --global commit.gpgsign true && git config --global gpg.program /usr/bin/gpg2'")
+        machine.succeed("su - admin -c 'git init -q ~/signed && cd ~/signed && git commit -q --allow-empty -m signed'")
+        assert machine.succeed("su - admin -c 'git -C ~/signed log -1 --format=%G?'").strip() == "G"
+        machine.succeed("systemctl --user -M admin@ is-active gpg-agent.service")
+        # Every pinentry starts: the one the system names and the two a moved gpg-agent.conf may name.
+        named = machine.succeed("awk '$1 == \"pinentry-program\" {print $2}' /etc/gnupg/gpg-agent.conf").strip()
+        assert named.endswith("/bin/pinentry-qt"), named
+        for prog in [named, "/usr/bin/pinentry", "/usr/bin/pinentry-curses"]:
+            machine.succeed(f"su - admin -c 'echo BYE | {prog}' | grep '^OK'")
 
     with subtest("ssh from another terminal: its terminfo is here"):
         for term in ["xterm-ghostty", "xterm-kitty", "alacritty", "foot"]:
