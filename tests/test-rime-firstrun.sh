@@ -1499,6 +1499,75 @@ else
     bad "NixOS: a kept copy's old dim pair names the NixOS shell path: out=$(cat "$h.out")"
 fi
 
+section "the default wallpaper and the extra"
+# The shipped lines, from the copies to the repaint, run against throwaway HOMEs
+# with the system images redirected at two files of this harness.
+WB="${WORK}/wall-block.sh"
+sed -n '/^# Seed the shell.s shipped wallpapers/,/^# ── 5\. /p' "$SRC" > "$WB"
+grep -q '_wmark=' "$WB" && grep -q 'rime-os-city.jpg' "$WB" \
+    || { printf 'could not extract the wallpaper block\n' >&2; exit 1; }
+WS="${WORK}/wall-sys"; mkdir -p "${WS}/src/src/assets/wallpapers"
+echo bird > "${WS}/default.jpg"; echo city > "${WS}/city.jpg"; echo extra > "${WS}/src/src/assets/wallpapers/x.jpg"
+run_wall() {
+    mkdir -p "$1/Pictures/Wallpapers" "$1/ud"
+    HOME="$1" USER_DATA="$1/ud" SRC_DIR="${WS}/src" SYS_WALLPAPER="${WS}/default.jpg" SYS_CITY="${WS}/city.jpg" \
+        bash -c 'set -euo pipefail; log() { :; }; source "$1"' -- "$WB"
+}
+saved() { sed -n 's/.*"currentWall":"\([^"]*\)".*/\1/p' "$1/ud/wallpaper.json"; }
+
+h="${WORK}/wall-new"; run_wall "$h"
+[ "$(saved "$h")" = "$h/Pictures/Wallpapers/rime-os-bird.jpg" ] && [ "$(cat "$(saved "$h")")" = bird ] \
+    && ok "a new account starts on the default" || bad "a new account starts on the default"
+[ "$(cat "$h/Pictures/Wallpapers/rime-os-city.jpg")" = city ] \
+    && ok "a new account has the city photo as an extra" || bad "a new account has the city photo as an extra"
+
+[ -z "$(find "$h" -name '*.tmp')" ] \
+    && ok "no temporary file is left in the new account" || bad "no temporary file is left in the new account"
+
+# A city picked from the picker after the first login stays.
+pick() { printf '{"currentWall":"%s","scheme":"neutral","mode":"light"}\n' "$2" > "$1/ud/wallpaper.json"; ln -sfn "$2" "$1/.curr_wall"; }
+pick "$h" "$h/Pictures/Wallpapers/rime-os-city.jpg"; run_wall "$h"
+[ "$(saved "$h")" = "$h/Pictures/Wallpapers/rime-os-city.jpg" ] && [ -L "$h/.curr_wall" ] \
+    && ok "a new account that picks the city keeps it" || bad "a new account that picks the city keeps it"
+
+for _n in rime-os-default.jpg apex-os-default.jpg; do   # rime-rename: keep (the name an APEX image copied it under)
+    h="${WORK}/wall-${_n}"; mkdir -p "$h/Pictures/Wallpapers" "$h/ud"
+    echo city > "$h/Pictures/Wallpapers/${_n}"
+    pick "$h" "$h/Pictures/Wallpapers/${_n}"; run_wall "$h"
+    [ "$(saved "$h")" = "$h/Pictures/Wallpapers/rime-os-bird.jpg" ] && [ "$(cat "$(saved "$h")")" = bird ] \
+        && [ ! -L "$h/.curr_wall" ] && [ "$(cat "$h/Pictures/Wallpapers/${_n}")" = city ] \
+        && ok "an account on the city (${_n}) moves to the bird and still has the city" \
+        || bad "an account on the city (${_n}) moves to the bird and still has the city"
+    grep -q '"scheme":"neutral","mode":"light"' "$h/ud/wallpaper.json" \
+        && ok "its other wallpaper settings survive (${_n})" || bad "its other wallpaper settings survive (${_n})"
+    pick "$h" "$h/Pictures/Wallpapers/${_n}"; run_wall "$h"
+    [ "$(saved "$h")" = "$h/Pictures/Wallpapers/${_n}" ] && [ -L "$h/.curr_wall" ] \
+        && ok "picking the city again sticks (${_n})" || bad "picking the city again sticks (${_n})"
+done
+[ ! -e "${WORK}/wall-rime-os-default.jpg/Pictures/Wallpapers/rime-os-city.jpg" ] \
+    && ok "no second city photo beside rime-os-default.jpg" || bad "no second city photo beside rime-os-default.jpg"
+
+h="${WORK}/wall-own"; mkdir -p "$h/Pictures/Wallpapers" "$h/ud"
+echo mine > "$h/Pictures/Wallpapers/mine.jpg"
+pick "$h" "$h/Pictures/Wallpapers/mine.jpg"; cp "$h/ud/wallpaper.json" "$h/before"; run_wall "$h"
+cmp -s "$h/before" "$h/ud/wallpaper.json" && [ -L "$h/.curr_wall" ] \
+    && ok "an account with any other wallpaper is left alone" || bad "an account with any other wallpaper is left alone"
+
+h="${WORK}/wall-broken"; mkdir -p "$h/ud"; printf '{not json' > "$h/ud/wallpaper.json"
+if run_wall "$h" && [ "$(cat "$h/ud/wallpaper.json")" = '{not json' ] && [ ! -e "$h/ud/default-wallpaper" ]; then
+    ok "a wallpaper.json that cannot be read is left alone, and looked at again next time"
+else
+    bad "a wallpaper.json that cannot be read is left alone, and looked at again next time"
+fi
+
+h="${WORK}/wall-sys-path"; mkdir -p "$h/ud"
+pick "$h" "${WS}/default.jpg"; run_wall "$h"
+[ ! -L "$h/.curr_wall" ] && [ "$(saved "$h")" = "${WS}/default.jpg" ] \
+    && ok "an account on the system file is painted again with the new default" \
+    || bad "an account on the system file is painted again with the new default"
+ln -s "${WS}/default.jpg" "$h/.curr_wall"; run_wall "$h"
+[ -L "$h/.curr_wall" ] && ok "once, not at every login" || bad "once, not at every login"
+
 section "Hyprland modules are replaced whole"
 # The refresh runs while Hyprland starts. Written in place, a module is empty
 # for a moment, and an empty rime/session.lua is a session with no Rime Shell.

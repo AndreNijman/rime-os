@@ -37,6 +37,7 @@ set -euo pipefail
 SRC_DIR="/usr/share/rime-shell"
 CFG_DIR="${HOME}/.config/rime-shell"
 SYS_WALLPAPER="/usr/share/backgrounds/rime/default.jpg"
+SYS_CITY="/usr/share/backgrounds/rime/city.jpg"
 # Where the shell used to be cloned. Only referenced to MIGRATE away from it.
 LEGACY_SRC_DIR="${HOME}/.local/src/apex-shell"  # rime-rename: keep — the clone path pre-vendor machines have on disk
 
@@ -1096,9 +1097,20 @@ fi
 # Seed the shell's shipped wallpapers, plus the system Rime wallpaper the
 # greeter uses (/usr/share/backgrounds/rime/default.jpg) so shell + greeter
 # share one default look.
+#
+# rime-os-default.jpg is the name the city photo was copied under while it was the
+# default. An account that has that copy keeps the file, as its city photo, and
+# gets the new default beside it; any other account gets the city as an extra.
 cp -n -r "${SRC_DIR}/src/assets/wallpapers/." "${HOME}/Pictures/Wallpapers/" 2>/dev/null || true
-[ -f "${SYS_WALLPAPER}" ] && \
-    cp -n "${SYS_WALLPAPER}" "${HOME}/Pictures/Wallpapers/rime-os-default.jpg" 2>/dev/null || true
+# Copied beside the name and moved onto it: a login cut short leaves no half a
+# picture that every later login would keep.
+seed_wall() {
+    local to="${HOME}/Pictures/Wallpapers/$2"
+    [ -f "$1" ] && [ ! -e "${to}" ] || return 0
+    if cp "$1" "${to}.tmp" 2>/dev/null; then mv -f "${to}.tmp" "${to}"; else rm -f "${to}.tmp"; fi
+}
+seed_wall "${SYS_WALLPAPER}" rime-os-bird.jpg
+[ -e "${HOME}/Pictures/Wallpapers/rime-os-default.jpg" ] || seed_wall "${SYS_CITY}" rime-os-city.jpg
 
 # ...and actually SELECT it, or the copy above is decorative.
 #
@@ -1118,11 +1130,50 @@ cp -n -r "${SRC_DIR}/src/assets/wallpapers/." "${HOME}/Pictures/Wallpapers/" 2>/
 # and terminal themes) was derived from the wrong image too. Seeding the file is
 # what makes the "shell + greeter share one default look" intent above true.
 # See rime-logs 50 / rimelogs/05-default-wallpaper.md.
-RIME_WALL="${HOME}/Pictures/Wallpapers/rime-os-default.jpg"
+RIME_WALL="${HOME}/Pictures/Wallpapers/rime-os-bird.jpg"
 if [ ! -f "${USER_DATA}/wallpaper.json" ] && [ -f "${RIME_WALL}" ]; then
     printf '{"currentWall":"%s","wallpaperDir":"~/Pictures/Wallpapers","scheme":"content"}\n' \
-        "${RIME_WALL}" > "${USER_DATA}/wallpaper.json"
-    log "seeded wallpaper.json -> rime-os-default.jpg"
+        "${RIME_WALL}" > "${USER_DATA}/wallpaper.json.tmp"
+    mv -f "${USER_DATA}/wallpaper.json.tmp" "${USER_DATA}/wallpaper.json"
+    log "seeded wallpaper.json -> rime-os-bird.jpg"
+fi
+
+# The default changed from the city photo to the bird, and accounts still on the
+# city move to it once. What counts is the picture, not its name: homes hold it as
+# rime-os-default.jpg or apex-os-default.jpg. Any other wallpaper is left alone, and
+# the mark below is written for every account, so a city picked after this stays.
+#
+# An account saved on the system file itself already names the bird. The daemon
+# shows it, but the palette stays the old one's until the shell applies it.
+#
+# The shell applies a saved wallpaper at start only while ~/.curr_wall is absent,
+# so in both cases that link goes.
+_wmark="${USER_DATA}/default-wallpaper"
+if [ "$(cat "${_wmark}" 2>/dev/null)" != bird ] \
+   && [ -f "${SYS_WALLPAPER}" ] && [ -f "${SYS_CITY}" ] && [ -f "${RIME_WALL}" ]; then
+    if _wdid="$(python3 - "${USER_DATA}/wallpaper.json" "${RIME_WALL}" "${SYS_WALLPAPER}" "${SYS_CITY}" <<'PY'
+import filecmp, json, os, sys
+path, bird, system, city = sys.argv[1:]
+saved = json.load(open(path))
+wall = saved.get("currentWall") or ""
+if wall == system:
+    print("system")
+elif os.path.isfile(wall) and filecmp.cmp(wall, city, shallow=False):
+    saved["currentWall"] = bird
+    with open(path + ".tmp", "w") as out:
+        out.write(json.dumps(saved, separators=(",", ":"), ensure_ascii=False) + "\n")
+    os.replace(path + ".tmp", path)
+    print("moved")
+PY
+    )"; then
+        if [ -n "${_wdid}" ]; then
+            rm -f "${HOME}/.curr_wall"
+            log "the default wallpaper changed (${_wdid}); the shell applies it at its next start"
+        fi
+        printf 'bird\n' > "${_wmark}"
+    else
+        log "wallpaper.json could not be read; its wallpaper is left alone"
+    fi
 fi
 
 # ── 5. Hyprland autostart (install-arch.sh step 5, self-seeding) ─────────────

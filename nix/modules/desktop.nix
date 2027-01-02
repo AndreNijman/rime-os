@@ -167,6 +167,7 @@ let
     cp -r ${files + "/desktop/safe-graphics"} $out/share/rime/safe-graphics
     cp ${files + "/system/rime-secrets-provider"} $out/share/rime/secrets-provider
     cp ${files + "/branding/wallpapers/rime-wallpaper-default.jpg"} $out/share/backgrounds/rime/default.jpg
+    cp ${files + "/branding/wallpapers/rime-wallpaper-city.jpg"} $out/share/backgrounds/rime/city.jpg
     chmod -R u+w $out
 
     # The session PATH (session.lua:16, labwc autostart:14) names only FHS bin dirs, which on NixOS

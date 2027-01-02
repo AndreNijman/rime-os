@@ -170,7 +170,8 @@ let
     pkgs:
     let
       dark = "${pkgs.kdePackages.plasma-workspace}/share/plasma/look-and-feel/org.kde.breezedark.desktop";
-      size = "3258x2160";
+      size = "3840x2543";
+      citySize = "3258x2160";
     in
     pkgs.runCommand "rime-plasma-look" { nativeBuildInputs = [ pkgs.file ]; } ''
       p=$out/share/plasma/look-and-feel/org.rimeos.desktop
@@ -197,20 +198,26 @@ let
       }
       EOF
 
-      w=$out/share/wallpapers/Rime
-      mkdir -p $w/contents/images
-      file ${../../files/branding/wallpapers/rime-wallpaper-default.jpg} | grep -q ', ${size},'
-      ln -s ${wallpaper} $w/contents/images/${size}.jpg
-      cat > $w/metadata.json <<'EOF'
+      # $1 package directory and Id, $2 shown name, $3 picture size, $4 picture
+      wallpaperPackage() {
+        w=$out/share/wallpapers/$1
+        mkdir -p $w/contents/images
+        ln -s "$4" $w/contents/images/$3.jpg
+        cat > $w/metadata.json <<EOF
       {
         "KPackageStructure": "Wallpaper/Images",
         "KPlugin": {
           "Authors": [ { "Name": "Rime OS" } ],
-          "Id": "Rime",
-          "Name": "Rime"
+          "Id": "$1",
+          "Name": "$2"
         }
       }
       EOF
+      }
+      file ${../../files/branding/wallpapers/rime-wallpaper-default.jpg} | grep -q ', ${size},'
+      file ${../../files/branding/wallpapers/rime-wallpaper-city.jpg} | grep -q ', ${citySize},'
+      wallpaperPackage Rime Rime ${size} ${wallpaper}
+      wallpaperPackage RimeCity "Rime City" ${citySize} ${builtins.dirOf wallpaper}/city.jpg
     '';
 in
 {
