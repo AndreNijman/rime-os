@@ -176,26 +176,27 @@ def frame(vm):
 
 
 def prompt_on_screen(vm):
-    """Plymouth's passphrase prompt is on the screen: nix/tests/seamless-boot.nix's promptOnScreen, on the raw frame.
-    The splash's mark in Rime Blue (#91C2DC) in the lockup's box (r:g:b about 0.66:0.88:1 at any brightness, as the
-    prompt dims it), and lit pixels in the band under the lockup (54 % to 66 % of the height) where the prompt is."""
+    """Plymouth's passphrase prompt is on the screen, on the raw frame: the splash's mark in colour in the lockup's
+    box, lit pixels in the band under it (54 % to 66 % of the height) where the prompt is, and nothing lit above or
+    below the two, as GRUB's menu and a text console have. Any hue counts: the first start draws the mark in Rime
+    Blue, and a start after a login in the owner's accent (rime-plymouth-accent), which follows the wallpaper."""
     w, h, px = frame(vm)
-    blue = 0
+
+    def lit(y0, y1, x0, x1, step=1):
+        n = 0
+        for y in range(int(h * y0), int(h * y1), step):
+            for i in range((y * w + x0) * 3, (y * w + x1) * 3, 3 * step):
+                # PIL's convert("L"): L = R * 299/1000 + G * 587/1000 + B * 114/1000
+                n += (px[i] * 299 + px[i + 1] * 587 + px[i + 2] * 114) // 1000 > 120
+        return n
+    mark = 0
     for y in range(int(h * 0.39), int(h * 0.53)):
-        row = y * w * 3
         for x in range(w // 2 - int(h * 0.22), w // 2 + int(h * 0.22)):
-            r, g, b = px[row + 3 * x], px[row + 3 * x + 1], px[row + 3 * x + 2]
-            if b > 60 and 0.55 < r / b < 0.78 and 0.78 < g / b < 0.98:
-                blue += 1
-    lit = 0
-    for y in range(int(h * 0.54), int(h * 0.66)):
-        row = y * w * 3
-        for x in range(w // 4, 3 * w // 4):
-            i = row + 3 * x
-            # PIL's convert("L"): L = R * 299/1000 + G * 587/1000 + B * 114/1000
-            if (px[i] * 299 + px[i + 1] * 587 + px[i + 2] * 114) // 1000 > 120:
-                lit += 1
-    return blue > 300 and lit > 150
+            i = (y * w + x) * 3
+            hi, lo = max(px[i:i + 3]), min(px[i:i + 3])
+            mark += hi > 60 and (hi - lo) * 5 > hi
+    return mark > 300 and lit(0.54, 0.66, w // 4, 3 * w // 4) > 150 \
+        and lit(0, 0.38, 0, w, 2) + lit(0.68, 1, 0, w, 2) < 20
 
 
 def screen_unlock(a, vm, tag=None, timeout=300):
@@ -360,7 +361,7 @@ def trust_gate_holds(vm, strict=True):
     say(f"[{vm.name}] the trust gate holds the update and the move is never asked")
 
 
-UNTIL = "2027-01-14"   # sunset.sh's bootc_until in the lab gate
+UNTIL = os.environ.get("UNTIL", "2027-01-14")   # sunset.sh's bootc_until in the lab gate; step_run passes it
 
 
 def notice_state(vm, name):
@@ -420,7 +421,8 @@ diff /root/host.toml.before $H || true
 # topology A keeps /boot in the btrfs root; the LUKS layout has it on its own ext4 partition, mounted at /boot
 M=/mnt/boot/grub2/rime-nixos.cfg; [ -e $M ] || M=/boot/grub2/rime-nixos.cfg; n=$(grep -cE '^\s*linux ' $M)
 # an encrypted install mounts /boot ro (bootc's fstab line): writable for this lab edit only, then ro again
-R=; if findmnt -no OPTIONS /boot | grep -qE '^ro(,|$)'; then mount -o remount,rw /boot; R=1; fi
+# (on topology A the file is reached through /mnt, and ostree's own ro /boot is left alone)
+R=; if [ "${M#/boot/}" != "$M" ] && findmnt -no OPTIONS /boot | grep -qE '^ro(,|$)'; then mount -o remount,rw /boot; R=1; fi
 sed -i -E -e 's/ (console=(tty0|ttyS0,115200)|plymouth.ignore-serial-consoles)//g' -e 's/^(\s*linux .*)$/\1__SUFFIX__/' $M
 test "$(grep -cE '^\s*linux .*__LAST__$' $M)" = "$n"; grep -nE '^\s*linux ' $M; sync; umount /mnt
 [ -z "$R" ] || { mount -o remount,ro /boot; findmnt -no OPTIONS /boot | grep -qE '^ro(,|$)'; }"""
@@ -713,14 +715,18 @@ def after_move(a, w, resumed=False):
     rc, gens = record(vm, "nixos-generations", "readlink /run/current-system; ls -la /nix/var/nix/profiles/ | tail -n 8;"
                       " grep -nE 'menuentry' /boot/grub2/rime-nixos.cfg | head", ok=False)
     links = dict(re.findall(r"(system-\d+)-link -> (/nix/store/\S+)", gens))
-    if len(links) < 2:
+    # --trust: the published payload can be the newest release, and then there is nothing to update to or roll back from
+    current = a.trust and len(links) == 1 and "EXIT=0" in out
+    if len(links) < 2 and not current:
         raise Timeout(f"[nixos1] rime update made no new generation: {sorted(links)}")
     newest = max(links, key=lambda k: int(k.split("-")[1]))
-    older = max((k for k in links if k != newest), key=lambda k: int(k.split("-")[1]))
+    older = newest if current else max((k for k in links if k != newest), key=lambda k: int(k.split("-")[1]))
+    if current:
+        say("[nixos1] the payload is the newest release: rime update had nothing to install, so no update or rollback ran")
     D.poweroff(vm)
     # the new generation boots, then `rime rollback` makes the older one the default and it boots
-    for name, want, then in (("nixos2", newest, "rime rollback 2>&1 | tail -n 8; echo EXIT=${PIPESTATUS[0]}"),
-                             ("nixos3", older, None)):
+    for name, want, then in ((("nixos2", newest, "rime rollback 2>&1 | tail -n 8; echo EXIT=${PIPESTATUS[0]}"),)
+                             if not current else ()) + (("nixos3", older, None),):
         vm = VM(a, name, w)
         nixos_up(a, vm, name, hidden_ok=True)
         vm.login()
@@ -1133,7 +1139,8 @@ def sabotage(vm, strip_apply):
 G=/mnt/boot/grub2; [ -e $G/rime-nixos.cfg ] || G=/boot/grub2
 M=$G/rime-nixos.cfg; n=$(grep -cE '^\s*linux ' $M)
 # an encrypted install mounts /boot ro (bootc's fstab line): writable for this lab edit only, then ro again
-R=; if findmnt -no OPTIONS /boot | grep -qE '^ro(,|$)'; then mount -o remount,rw /boot; R=1; fi
+# (on topology A the file is reached through /mnt, and ostree's own ro /boot is left alone)
+R=; if [ "${M#/boot/}" != "$M" ] && findmnt -no OPTIONS /boot | grep -qE '^ro(,|$)'; then mount -o remount,rw /boot; R=1; fi
 sed -i -E 's/^(\s*linux .*)$/\1 systemd.unit=emergency.target/' $M
 test "$(grep -cE '^\s*linux .*systemd.unit=emergency.target' $M)" = "$n"
 C=$G/custom.cfg; grep -nE '^### ' $C

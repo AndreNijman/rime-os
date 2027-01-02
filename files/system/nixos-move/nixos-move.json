@@ -1,5 +1,6 @@
 {
-  "automatic": false,
-  "payload": "",
-  "serial": 3
+  "automatic": true,
+  "payload": "ghcr.io/andrenijman/rime-os-nixos-payload@sha256:735d3ab855433db4820d63f0b2f6f84deb8569ffe32acd0ab87c7c4f9a591e29",
+  "bootc_until": "2027-02-01",
+  "serial": 4
 }

@@ -1,8 +1,8 @@
 # The move to Rime OS on NixOS: what this image does about it
 
-This release prepares a bootc machine for the move. It does not move anything by
-itself: the automatic move below ships switched off, and nothing changes until
-the owner runs `sudo rime migrate start`.
+This release moves a bootc machine to Rime OS on NixOS at its next
+`sudo rime update` (the automatic move, below). `sudo rime migrate start` does
+the same by hand.
 
 ## `rime migrate`
 
@@ -362,13 +362,25 @@ update. One file in the image decides whether it does anything,
 `/usr/share/rime-os/nixos-move.json`, and this image ships it as
 
 ```
-{"automatic": false, "payload": ""}
+{
+  "automatic": true,
+  "payload": "ghcr.io/andrenijman/rime-os-nixos-payload@sha256:735d3ab855433db4820d63f0b2f6f84deb8569ffe32acd0ab87c7c4f9a591e29",
+  "bootc_until": "2027-02-01",
+  "serial": 4
+}
 ```
 
+On since 2027-01-02, with the payload of release 2027.01.02.3.
 `Containerfile.base` and `tests/test-rime-migrate.sh` both fail when it says
-anything else, so turning the move on is one reviewed change to that file and to
+anything else, so turning the move on or off is one reviewed change to that file and to
 those two assertions. No option, environment variable or file under `/etc` can
 turn it on, and a missing or malformed file reads as off.
+
+A pull request that changes that file runs `.github/workflows/nixos-move.yml`:
+the published image and the payload the gate names, both by digest, move a VM
+with a plain disk, one with an encrypted disk, and one whose disk a TPM
+unlocks. A plain and an encrypted one whose NixOS never starts go back by
+themselves.
 
 With `"automatic": true`, `"payload"` must name the payload by digest
 (`ghcr.io/andrenijman/rime-os-nixos-payload@sha256:…`), never a tag, so every

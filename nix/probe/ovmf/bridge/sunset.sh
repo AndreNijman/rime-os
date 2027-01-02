@@ -224,12 +224,14 @@ step_disk() {
 # This host is also the build box and runs other agents' VMs: every container is capped, and a heavy step waits
 # until the host has room for it rather than pushing it into swap.
 # RIME_LAB_LIMITS replaces the container limits, for a build host that must stay responsive (for example
-# "--cpuset-cpus 16-19 --cpus 3 --memory=12g --memory-swap=12g"); RIME_LAB_JOBS caps the cargo build's jobs.
+# "--cpuset-cpus 16-19 --cpus 3 --memory=12g --memory-swap=12g"); RIME_LAB_JOBS caps the cargo build's jobs, and
+# RIME_LAB_FREE_GB is the room a heavy step waits for (a hosted runner has 16 GB in all: .github/workflows/nixos-move.yml).
 LIMITS=${RIME_LAB_LIMITS:-"--memory=14g --memory-swap=14g"}
 wait_for_memory() {
-  local need_kb=$((16 * 1024 * 1024)) avail
+  local want=${RIME_LAB_FREE_GB:-16} need_kb avail
+  need_kb=$((want * 1024 * 1024))
   while avail=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo); [ "$avail" -lt "$need_kb" ]; do
-    say "waiting for memory: $((avail / 1024 / 1024)) GB available, 16 GB wanted"; sleep 60
+    say "waiting for memory: $((avail / 1024 / 1024)) GB available, $want GB wanted"; sleep 60
   done
 }
 
@@ -243,7 +245,7 @@ step_run() {
   done
   wait_for_memory
   mkdir -p "$ART/$tag"
-  "$TREE/tests/lab/nvram-guard" -- sudo -n podman run --rm $LIMITS --device /dev/kvm --security-opt label=disable \
+  "$TREE/tests/lab/nvram-guard" -- sudo -n podman run --rm $LIMITS --device /dev/kvm --security-opt label=disable -e UNTIL="$UNTIL" \
     -v "$LAB:/lab" -v "$ART/$tag:/art" -v "$OVMF_WORK:/ovmf:ro" -v "$RIG:/rig:ro" \
     --entrypoint python3 "$img" -u /rig/sunset-drive.py "$scen" "$@" 2>&1 | tee "$ART/$tag/driver.log"
   return "${PIPESTATUS[0]}"
