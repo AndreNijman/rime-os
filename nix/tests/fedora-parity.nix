@@ -205,8 +205,13 @@ pkgs.testers.runNixOSTest {
         # Every pinentry starts: the one the system names and the two a moved gpg-agent.conf may name.
         named = machine.succeed("awk '$1 == \"pinentry-program\" {print $2}' /etc/gnupg/gpg-agent.conf").strip()
         assert "-pinentry-qt-" in named and named.endswith("/bin/pinentry"), named
-        for prog in [named, "/usr/bin/pinentry", "/usr/bin/pinentry-curses"]:
-            machine.succeed(f"su - admin -c 'echo BYE | {prog}' | grep '^OK'")
+        # The test driver's shell has DISPLAY=:0.0 and su keeps it, but no X server answers there (Qt aborts). So:
+        # without a display the prompt is the terminal's, and with one (Qt's offscreen platform) it is the window.
+        ask = "(echo GETINFO flavor; echo BYE) | env"
+        for prog in [named, "/usr/bin/pinentry"]:
+            machine.succeed(f"su - admin -c '{ask} -u DISPLAY {prog}' | grep -x 'D qt:curses'")
+            machine.succeed(f"su - admin -c '{ask} QT_QPA_PLATFORM=offscreen {prog}' | grep -x 'D qt'")
+        machine.succeed(f"su - admin -c '{ask} -u DISPLAY /usr/bin/pinentry-curses' | grep '^OK'")
 
     with subtest("ssh from another terminal: its terminfo is here"):
         for term in ["xterm-ghostty", "xterm-kitty", "alacritty", "foot"]:
