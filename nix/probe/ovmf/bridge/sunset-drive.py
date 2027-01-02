@@ -285,7 +285,8 @@ def bootc_up(a, vm, prep=False):
     unlocked(a, vm)
     vm.root()
     rc, out = record(vm, f"{vm.name}-boot", "cat /proc/cmdline; " + SB_STATE + "; mokutil --sb-state; rime --version;"
-                     " systemctl is-active rime-migrate-recover.service; systemctl --failed --no-legend --no-pager",
+                     " systemctl is-active rime-migrate-recover.service; systemctl --failed --no-legend --no-pager;"
+                     " echo BOOT-MOUNT $(findmnt -no TARGET,SOURCE,FSTYPE,OPTIONS /boot); grep /boot /etc/fstab",
                      ok=False)
     if "ostree=" not in out:
         raise Timeout(f"[{vm.name}] not the bootc (ostree) system")
@@ -418,8 +419,11 @@ PY
 diff /root/host.toml.before $H || true
 # topology A keeps /boot in the btrfs root; the LUKS layout has it on its own ext4 partition, mounted at /boot
 M=/mnt/boot/grub2/rime-nixos.cfg; [ -e $M ] || M=/boot/grub2/rime-nixos.cfg; n=$(grep -cE '^\s*linux ' $M)
+# an encrypted install mounts /boot ro (bootc's fstab line): writable for this lab edit only, then ro again
+R=; if findmnt -no OPTIONS /boot | grep -qE '^ro(,|$)'; then mount -o remount,rw /boot; R=1; fi
 sed -i -E -e 's/ (console=(tty0|ttyS0,115200)|plymouth.ignore-serial-consoles)//g' -e 's/^(\s*linux .*)$/\1__SUFFIX__/' $M
-test "$(grep -cE '^\s*linux .*__LAST__$' $M)" = "$n"; grep -nE '^\s*linux ' $M; sync; umount /mnt"""
+test "$(grep -cE '^\s*linux .*__LAST__$' $M)" = "$n"; grep -nE '^\s*linux ' $M; sync; umount /mnt
+[ -z "$R" ] || { mount -o remount,ro /boot; findmnt -no OPTIONS /boot | grep -qE '^ro(,|$)'; }"""
            .replace("__PARAMS__", params).replace("__SUFFIX__", suffix)
            .replace("__LAST__", re.escape(suffix.split()[-1])), ok=True)
 
@@ -1120,6 +1124,8 @@ def sabotage(vm, strip_apply):
 # topology A keeps /boot in the btrfs root; the LUKS layout has it on its own partition, mounted at /boot
 G=/mnt/boot/grub2; [ -e $G/rime-nixos.cfg ] || G=/boot/grub2
 M=$G/rime-nixos.cfg; n=$(grep -cE '^\s*linux ' $M)
+# an encrypted install mounts /boot ro (bootc's fstab line): writable for this lab edit only, then ro again
+R=; if findmnt -no OPTIONS /boot | grep -qE '^ro(,|$)'; then mount -o remount,rw /boot; R=1; fi
 sed -i -E 's/^(\s*linux .*)$/\1 systemd.unit=emergency.target/' $M
 test "$(grep -cE '^\s*linux .*systemd.unit=emergency.target' $M)" = "$n"
 C=$G/custom.cfg; grep -nE '^### ' $C
@@ -1131,7 +1137,7 @@ assert k == 1, k
 open(p, "w").write(s2)
 PY
 grep -nE '^### ' $C
-""" if strip_apply else "") + "sync; umount /mnt", ok=True)
+""" if strip_apply else "") + "sync; umount /mnt\n" + r"""[ -z "$R" ] || { mount -o remount,ro /boot; findmnt -no OPTIONS /boot | grep -qE '^ro(,|$)'; }""", ok=True)
 
 
 EMERGENCY = r"emergency mode|Emergency Mode|emergency\.target|Cannot open access to console|root account is locked"
