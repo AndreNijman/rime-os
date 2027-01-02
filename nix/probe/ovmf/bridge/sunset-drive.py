@@ -176,26 +176,27 @@ def frame(vm):
 
 
 def prompt_on_screen(vm):
-    """Plymouth's passphrase prompt is on the screen: nix/tests/seamless-boot.nix's promptOnScreen, on the raw frame.
-    The splash's mark in Rime Blue (#91C2DC) in the lockup's box (r:g:b about 0.66:0.88:1 at any brightness, as the
-    prompt dims it), and lit pixels in the band under the lockup (54 % to 66 % of the height) where the prompt is."""
+    """Plymouth's passphrase prompt is on the screen, on the raw frame: the splash's mark in colour in the lockup's
+    box, lit pixels in the band under it (54 % to 66 % of the height) where the prompt is, and nothing lit above or
+    below the two, as GRUB's menu and a text console have. Any hue counts: the first start draws the mark in Rime
+    Blue, and a start after a login in the owner's accent (rime-plymouth-accent), which follows the wallpaper."""
     w, h, px = frame(vm)
-    blue = 0
+
+    def lit(y0, y1, x0, x1, step=1):
+        n = 0
+        for y in range(int(h * y0), int(h * y1), step):
+            for i in range((y * w + x0) * 3, (y * w + x1) * 3, 3 * step):
+                # PIL's convert("L"): L = R * 299/1000 + G * 587/1000 + B * 114/1000
+                n += (px[i] * 299 + px[i + 1] * 587 + px[i + 2] * 114) // 1000 > 120
+        return n
+    mark = 0
     for y in range(int(h * 0.39), int(h * 0.53)):
-        row = y * w * 3
         for x in range(w // 2 - int(h * 0.22), w // 2 + int(h * 0.22)):
-            r, g, b = px[row + 3 * x], px[row + 3 * x + 1], px[row + 3 * x + 2]
-            if b > 60 and 0.55 < r / b < 0.78 and 0.78 < g / b < 0.98:
-                blue += 1
-    lit = 0
-    for y in range(int(h * 0.54), int(h * 0.66)):
-        row = y * w * 3
-        for x in range(w // 4, 3 * w // 4):
-            i = row + 3 * x
-            # PIL's convert("L"): L = R * 299/1000 + G * 587/1000 + B * 114/1000
-            if (px[i] * 299 + px[i + 1] * 587 + px[i + 2] * 114) // 1000 > 120:
-                lit += 1
-    return blue > 300 and lit > 150
+            i = (y * w + x) * 3
+            hi, lo = max(px[i:i + 3]), min(px[i:i + 3])
+            mark += hi > 60 and (hi - lo) * 5 > hi
+    return mark > 300 and lit(0.54, 0.66, w // 4, 3 * w // 4) > 150 \
+        and lit(0, 0.38, 0, w, 2) + lit(0.68, 1, 0, w, 2) < 20
 
 
 def screen_unlock(a, vm, tag=None, timeout=300):
