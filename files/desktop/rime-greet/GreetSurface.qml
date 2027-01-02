@@ -176,14 +176,14 @@ Item {
     // whoever chose it in Settings (ctx.loginStyle), and it is what is drawn
     // when the plates cannot be loaded. The fields, their order and what a
     // reader is told are the same in both: only positions and paint differ.
-    readonly property bool drift: plates.status === Loader.Ready && root.ctx.loginStyle !== "classic"
+    readonly property bool drift: driftPlates.status === Loader.Ready && root.ctx.loginStyle !== "classic"
     readonly property string uiFont: root.drift ? "sans-serif" : root.theme.fontFamily
     readonly property color pillColor: root.drift ? Qt.rgba(1, 1, 1, 0.07)
         : Qt.rgba(root.theme.background.r, root.theme.background.g, root.theme.background.b, 0.55)
-    readonly property real dockTop: root.height - (plates.item ? plates.item.dockHeight : 0)
+    readonly property real dockTop: root.height - (driftPlates.item ? driftPlates.item.dockHeight : 0)
 
     Loader {
-        id: plates
+        id: driftPlates
         objectName: "greetPlates"
         anchors.fill: parent
         visible: root.drift
