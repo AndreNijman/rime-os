@@ -206,9 +206,9 @@ in
           print("screenshot:", name + ".png")
 
       # The pixels, not only the journal: in the lockup's box of screenshot `name` (1280x800), the mark is `want` (at
-      # least 150 px within 20 of it; it covers about 2,400 px in the greeter and 4,400 on the splash) and the off-white
+      # least 150 px within 20 of it; it covers about 1,000 px in the greeter and 4,400 on the splash) and the off-white
       # wordmark is there (at least 500 near-white px).
-      GREETER_LOGO = (520, 372, 760, 440)  # the 227 x 56 lockup, above the username field (whose ring is the accent)
+      GREETER_LOGO = (540, 522, 740, 574)  # the 154 x 38 lockup at the top of the dock, above the username field (its ring is the accent)
       SPLASH_LOGO = (476, 322, 804, 414)   # the 310 x 77 lockup at 46 % of the screen's height
 
       # A screenshot of the splash with a plate at full colour. Its wave (rime-os.script) dims the plates in turn, and

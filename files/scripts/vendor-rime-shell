@@ -83,7 +83,8 @@ if ! grep -q 'windows-check' "${power}"; then
         exit 1
     fi
 else
-    grep -q 'windows-check' "${dest}/src/services/PowerMenu.qml"
+    # The Shell's half of it: PowerActions.qml, or the menu itself in a ref from before they were split.
+    grep -qs 'windows-check' "${dest}/src/services/PowerActions.qml" "${dest}/src/services/PowerMenu.qml"
 fi
 bash -n "${power}"
 

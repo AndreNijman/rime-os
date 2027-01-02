@@ -276,6 +276,28 @@ render_hypr_tmpl() {
         "$1"
 }
 
+# Put a rendered template in place whole. This runs while Hyprland starts, and
+# the two are not ordered: redirecting straight into the file empties it first,
+# and a compositor that reads rime/session.lua in that moment gets a valid,
+# empty module and a session with no Rime Shell in it. So the text goes to a
+# file next to it and is renamed over it, and a file that already says the same
+# is left alone. readlink keeps a symlinked file a symlink.
+#   $1 template  $2 destination
+install_hypr_tmpl() {
+    local dst new
+    dst="$(readlink -f -- "$2")" || return 1
+    new="${dst}.rime-new"
+    if ! render_hypr_tmpl "$1" > "${new}"; then
+        rm -f -- "${new}"
+        return 1
+    fi
+    if cmp -s -- "${new}" "${dst}"; then
+        rm -f -- "${new}"
+    else
+        mv -f -- "${new}" "${dst}"
+    fi
+}
+
 # ── hyprlang -> Lua, before anything is seeded ───────────────────────────────
 # Hyprland 0.55 deprecated hyprlang with "1-2 releases" of life left; the image
 # ships 0.56.2. Every hyprland.conf Rime has seeded has to move, and it has to
@@ -302,7 +324,7 @@ fi
 seed_hypr_conf() {
     [ -f "${RIME_HYPR_TMPL}" ] || return 1
     mkdir -p "${HOME}/.config/hypr/shaders" "${HOME}/.config/hypr/rime"
-    render_hypr_tmpl "${RIME_HYPR_TMPL}" > "${HYPR_CONF}"
+    install_hypr_tmpl "${RIME_HYPR_TMPL}" "${HYPR_CONF}" || return 1
     log "seeded Rime Hyprland config -> ${HYPR_CONF}"
 }
 
@@ -319,7 +341,8 @@ seed_hypr_modules() {
     mkdir -p "${HOME}/.config/hypr/rime"
     for _m in "${RIME_HYPR_MODULES}"/*.lua; do
         [ -f "${_m}" ] || continue
-        render_hypr_tmpl "${_m}" > "${HOME}/.config/hypr/rime/$(basename "${_m}")"
+        install_hypr_tmpl "${_m}" "${HOME}/.config/hypr/rime/$(basename "${_m}")" \
+            || log "WARN: could not refresh $(basename "${_m}"); the one from last time stays."
     done
     log "refreshed the Rime Hyprland modules -> ~/.config/hypr/rime/"
 }

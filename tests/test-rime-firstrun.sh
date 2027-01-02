@@ -1568,5 +1568,50 @@ pick "$h" "${WS}/default.jpg"; run_wall "$h"
 ln -s "${WS}/default.jpg" "$h/.curr_wall"; run_wall "$h"
 [ -L "$h/.curr_wall" ] && ok "once, not at every login" || bad "once, not at every login"
 
+section "Hyprland modules are replaced whole"
+# The refresh runs while Hyprland starts. Written in place, a module is empty
+# for a moment, and an empty rime/session.lua is a session with no Rime Shell.
+# A descriptor opened before the refresh tells the two apart without a race:
+# renamed over, it still reads the whole old file; truncated, it reads nothing.
+M="${WORK}/hypr-modules"; mkdir -p "${M}/tmpl"
+sed -n -e '/^render_hypr_tmpl() {/,/^}/p' -e '/^install_hypr_tmpl() {/,/^}/p' \
+       -e '/^seed_hypr_modules() {/,/^}/p' "$SRC" > "${M}/block.sh"
+[ "$(grep -c '^}' "${M}/block.sh")" = 3 ] \
+    || { printf 'could not extract the Hyprland module refresh\n' >&2; exit 1; }
+run_modules() {
+    HOME="$1" bash -c 'set -euo pipefail; log() { printf "%s\n" "$*"; }
+        KB_LAYOUT=us; KB_VARIANT=; RIME_HYPR_MODULES="$2"; source "$1"; seed_hypr_modules' \
+        -- "${M}/block.sh" "${M}/tmpl" > "$1/log" 2>&1
+}
+printf 'start("@HOME@/new")\n' > "${M}/tmpl/session.lua"
+printf 'same()\n' > "${M}/tmpl/rules.lua"
+h="${M}/home"; d="${h}/.config/hypr/rime"; mkdir -p "$d"
+printf 'start("old")\n' > "${d}/session.lua"; printf 'same()\n' > "${d}/rules.lua"
+inode="$(stat -c %i "${d}/rules.lua")"
+exec 7< "${d}/session.lua"
+run_modules "$h"
+[ "$(cat <&7)" = 'start("old")' ] \
+    && ok "a reader that had the module open sees all of it" || bad "a reader that had the module open sees all of it"
+exec 7<&-
+[ "$(cat "${d}/session.lua")" = "start(\"${h}/new\")" ] \
+    && ok "the module carries the image's version" || bad "the module carries the image's version"
+[ "$(stat -c %i "${d}/rules.lua")" = "$inode" ] \
+    && ok "a module that did not change is left alone" || bad "a module that did not change is left alone"
+[ "$(find "$d" -mindepth 1 | wc -l)" = 2 ] \
+    && ok "no temporary file is left behind" || bad "no temporary file is left behind"
+mv "${d}/session.lua" "${h}/mine.lua"; ln -s "${h}/mine.lua" "${d}/session.lua"
+printf 'start("newer")\n' > "${M}/tmpl/session.lua"
+run_modules "$h"
+[ -L "${d}/session.lua" ] && [ "$(cat "${h}/mine.lua")" = 'start("newer")' ] \
+    && ok "a symlinked module stays a symlink" || bad "a symlinked module stays a symlink"
+# A render that fails must not cost the module that is there, nor the login.
+sed -i 's/^    sed -e/    false \&\& sed -e/' "${M}/block.sh"
+if run_modules "$h" && [ "$(cat "${h}/mine.lua")" = 'start("newer")' ] \
+   && pipe_has -F 'WARN: could not refresh session.lua' "${h}/log" && [ ! -e "${h}/mine.lua.rime-new" ]; then
+    ok "a failed refresh keeps the module from last time"
+else
+    bad "a failed refresh keeps the module from last time"
+fi
+
 printf '\nrime-shell-firstrun: %d passed, %d failed, %d skipped\n' "$pass" "$fail" "$skipped"
 [ "$fail" -eq 0 ]
