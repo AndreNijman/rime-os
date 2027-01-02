@@ -12,13 +12,13 @@
 # hardware test (rime-logs 48).
 [Unit]
 Description=Rime OS guided installer
-# seatd is a hard requirement, not a nicety: Fedora 43's libseat ships only
-# the logind and seatd backends (there is no `builtin`), and a service on tty1
-# has no logind session — so a running seatd daemon is the only way cage can
-# acquire the seat and become DRM master. Requires= pulls it in; After= makes
-# /run/seatd.sock exist before the launcher runs (the launcher still
-# re-checks, with a bounded wait, for the run-by-hand case).
-Requires=seatd.service
+# cage can take the screen only through a running seatd: Fedora's libseat ships
+# only the logind and seatd backends (there is no `builtin`), and a service on
+# tty1 has no logind session. Wants=, not Requires=: with Requires= a seatd that
+# cannot start cancels this unit, and then nobody tells the person at the screen
+# anything. The launcher checks for the socket itself, tries to start seatd, and
+# reports what it found. After= makes /run/seatd.sock exist before it runs.
+Wants=seatd.service
 After=seatd.service
 After=systemd-user-sessions.service plymouth-quit-wait.service
 # cage must own the VT alone; a text console on the same tty would fight it
@@ -32,6 +32,14 @@ After=systemd-user-sessions.service plymouth-quit-wait.service
 After=getty@tty1.service kmsconvt@tty1.service
 Conflicts=getty@tty1.service kmsconvt@tty1.service
 ConditionPathExists=/usr/bin/rime-installer-launch
+# However the installer ends, the person at the screen gets a way on: that unit
+# starts it again after a failure, or says what to do. A unit of its own and not
+# ExecStopPost=, which would keep this one "stopping" for as long as the message
+# waits for an answer, and a shutdown with it.
+OnFailure=rime-installer-ended.service
+OnSuccess=rime-installer-ended.service
+# Starting it again must always work.
+StartLimitIntervalSec=0
 
 [Service]
 # Type=idle stays: it delays ExecStart until all other boot jobs have been
@@ -39,18 +47,15 @@ ConditionPathExists=/usr/bin/rime-installer-launch
 # — and so the failure-path diagnostic (plain text on this VT) is not
 # interleaved with it either.
 Type=idle
-# plymouth holds DRM master while the splash is up, and the After= ordering on
-# plymouth-quit-wait.service above only ORDERS us — it does NOT guarantee the
-# device has actually been released, which is a measured, independent
-# black-screen cause. Ask plymouth to quit and wait for the release before the
-# launcher runs; the leading '-' makes a missing binary or an already-gone
-# plymouthd harmless. The launcher repeats this call (also guarded) so the
-# by-hand debugging path behaves the same way.
-ExecStartPre=-/usr/bin/plymouth quit --wait
+# No ExecStartPre= and no start limit: a step in front of the launcher that takes
+# longer than systemd's 45 s ends the unit before the window, and a slow USB
+# stick alone could do that. The launcher does every step itself, each with its
+# own bound, and can say what went wrong. It also asks plymouth for the screen.
+TimeoutStartSec=infinity
 ExecStart=/usr/bin/rime-installer-launch
 # StandardInput=tty stays: cage takes its input via libinput, not stdin — but
-# the failure-path root shell inside the launcher, and the ExecStopPost rescue
-# shell below, are interactive and need a real controlling terminal.
+# the failure-path root shell inside the launcher is interactive and needs a
+# real controlling terminal.
 StandardInput=tty
 StandardOutput=tty
 StandardError=journal+console
@@ -63,14 +68,13 @@ TTYReset=yes
 # TTYVHangup stays: hang up anything still attached to tty1 (e.g. a console
 # that lost the Conflicts= race) before we start, so cage gets the VT exclusively.
 TTYVHangup=yes
-# If the installer exits (finished, cancelled, or crashed past the launcher's
-# own diagnostic-and-shell path), drop to a shell so the user isn't stuck.
-# TimeoutStopSec=infinity is REQUIRED: with the default 45s stop timeout
-# systemd SIGTERMs (then SIGABRTs) this rescue shell out from under the user —
-# killing their only chance to read the non-persistent log. Verified: the
-# promised shell was dead ~45s after the installer exited.
-ExecStopPost=-/usr/bin/bash -lc 'echo; echo "Installer exited. Rescue shell (logs: /var/log/rime-installer-launch.log, /var/log/rime-install.log). Also: Ctrl+Alt+F2, login root/rime."; exec /bin/bash'
-TimeoutStopSec=infinity
+# Stopping it must never hold up a shutdown. SendSIGHUP: the launcher's command
+# line is an interactive bash, which ignores the SIGTERM systemd sends first.
+SendSIGHUP=yes
+TimeoutStopSec=20
+# No crash dumps: the window and the engine have the disk's passphrase and its recovery key in memory. Every program
+# started from here inherits this.
+LimitCORE=0
 Restart=no
 
 [Install]

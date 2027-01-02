@@ -1,0 +1,25 @@
+# What the person at the screen gets when the installer is not running any more: rime-installer-ended starts it again
+# after a failure, or says what to do. Started by rime-installer.service (OnFailure=, OnSuccess=).
+#
+# During a shutdown systemd does not start it, and one that is waiting for an answer is stopped at once: it must never
+# hold up a shutdown (SendSIGHUP: an interactive bash ignores SIGTERM).
+[Unit]
+Description=Message after the Rime OS installer
+After=rime-installer.service
+# It must come back every time the installer ends.
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/bin/rime-installer-ended
+StandardInput=tty
+StandardOutput=tty
+StandardError=journal
+TTYPath=/dev/tty1
+TTYReset=yes
+SendSIGHUP=yes
+TimeoutStopSec=5
+# As in rime-installer.service: no crash dumps.
+LimitCORE=0
+# The message is the last thing on this screen. If it breaks, it comes back.
+Restart=on-failure
+RestartSec=2

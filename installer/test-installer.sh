@@ -852,10 +852,10 @@ _rf=$(mktemp -d /var/tmp/rime-result-test.XXXXXX)
 # shellcheck disable=SC2034  # read by write_result, which eval lifts out of the engine
 (
     set +u
-    eval "$(sed -n '/^write_result() {/,/^}/p' "$ENGINE")"
+    eval "$(sed -n '/^refused() {/,/^}/p; /^write_result() {/,/^}/p' "$ENGINE")"
     RESULT_ON=1; RESULT_FILE="$_rf/sub/result"
     INSTALL_MODE=disk; DISK=/dev/vda; TARGET=/dev/vda; USERNAME=bob; HOSTNAME=rime
-    RESULT_RECOVERY_KEY=abcd-efgh; RESULT_RECOVERY_SAVED=rime-recovery-key-rime.txt; RESULT_RECOVERY_UNSAVED=
+    RESULT_RECOVERY_KEY=abcd-efgh
     log() { :; }
     write_result ok ""
     # A die() after success must not turn a finished install into a failure.
@@ -869,7 +869,7 @@ else
     printf 'FAIL  %-30s %s\n' "engine records its result" "$(tr '\n' ' ' < "$_rf/out")"; fail=$((fail+1))
 fi
 # ...and the GUI reads it back into the state its done page draws from.
-printf 'status=failed\nmessage=disk went away\nmode=disk\ndisk=/dev/vda\ntarget=\nusername=bob\nhostname=rime\nrecovery_key=abcd\nrecovery_saved=\nrecovery_unsaved=x\n' > "$_rf/result"
+printf 'status=failed\nmessage=disk went away\nmode=disk\ndisk=/dev/vda\ntarget=\nusername=bob\nhostname=rime\nrecovery_key=abcd\n' > "$_rf/result"
 if RIME_RESULT_FILE="$_rf/result" python3 -c "
 import os, re, subprocess
 src = open('rime-installer-gui').read()
@@ -994,7 +994,7 @@ else
     _imp=$(grep -n '^--import' <<<"$A" | cut -d: -f1); _tmo=$(grep -n '^--timeout -1$' <<<"$A" | cut -d: -f1)
     if [ -n "$_imp" ] && [ -n "$_tmo" ] && [ "$_tmo" -gt "$_imp" ] && ! grep -q pw12345678 <<<"$A" \
        && grep -qF 'after about five minutes the computer may restart by itself' <<<"$N" \
-       && grep -qF 'If you missed that screen' <<<"$N" && grep -qF 'Enrol the Rime OS Secure Boot key' <<<"$N"; then
+       && grep -qF 'If you missed that screen' <<<"$N" && grep -qF 'choose "Continue boot", not "Reset MOK"' <<<"$N" && grep -qF 'Enrol the Rime OS Secure Boot key' <<<"$N"; then
         _ok "nixos: MokManager told to wait"
     else
         _bad "nixos: MokManager told to wait" "args [$(tr '\n' '|' <<<"$A")]"

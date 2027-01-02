@@ -116,23 +116,27 @@ key is one passphrase is one forgotten password away from being a brick.
 
 ## The recovery key: where it goes and how to use it
 
-It reaches the user by two routes, because each fails differently.
+**On screen, once.** The engine emits `RIME-INSTALL-RECOVERY-KEY: <key>` on
+stdout. The graphical installer captures that line, keeps it out of the
+scrolling install log, and shows it on the final page in large monospace, with a
+checkbox that must be ticked before **Reboot now** is enabled. A user who reboots
+past it never sees it again. Until the restart the key is also in
+`/run/rime-installer/result` (RAM, readable by root only), so that the page can
+come back if the installer's window crashes.
 
-1. **On screen.** The engine emits `RIME-INSTALL-RECOVERY-KEY: <key>` on
-   stdout. The graphical installer captures that line, keeps it out of the
-   scrolling install log, and shows it on the final page in large monospace,
-   with a checkbox that must be ticked before **Reboot now** is enabled. A user
-   who reboots past it never sees it again: the installer's RAM disk goes with
-   the reboot.
-2. **On the USB stick they booted from**, as a 0600
-   `rime-recovery-key-<hostname>.txt` on the live ISO's own ESP. The file says,
-   in as many words, that a stick in the same bag as the laptop protects
-   nothing, and to move the key elsewhere and delete it.
+**On a USB stick, only when asked.** The same page offers to save a copy to a
+stick the user picks (`rime-install-save-key`). The file says that anyone who has
+the stick can read the key and unlock the disk.
 
-It is **never** written to the target's ESP or `/boot`. Those live on the
-machine that is encrypted, and an attacker holding the laptop has them.
-It is **never** passed through `note()` or `log()`: the install log is copied
-onto the stick in the clear on every failure.
+The installer writes it nowhere else: not to the stick it started from, not to
+the target's ESP or `/boot`, and never through `note()` or `log()`, because the
+install log is copied onto the stick in the clear on every failure.
+
+Installers from v2.0.0 to v3.2.2 did try to put a copy on the stick they started
+from, without asking: `apex-recovery-key-<hostname>.txt` (v2.0.0 and v2.1.0) or
+`rime-recovery-key-<hostname>.txt` (v3.0.0 and later) on its small EFI partition.
+Look for that file on an old installer stick, store the key somewhere safe, then
+overwrite the whole stick: a deleted file can still be read back.
 
 **Why the recovery key survives a wrong keyboard.** systemd writes its recovery
 key in a modhex alphabet whose characters sit in the same place on QWERTY,
@@ -258,9 +262,9 @@ Every one of these fires **before anything is written**, and says so.
 1. **The passphrase is refused and you are sure it is right.** The keyboard is
    probably not the one you think. Type the **recovery key** instead, at the
    same prompt: its letters are in the same place on nearly every layout.
-2. **You have lost the passphrase.** Use the recovery key. It is on the USB
-   stick you installed from, unless you deleted it, and it was on the last
-   screen of the installer.
+2. **You have lost the passphrase.** Use the recovery key. It was on the last
+   screen of the installer, and on a USB stick if you saved it to one there.
+   Installers up to v3.2.2 may also have left it on the stick you installed from.
 3. **Automatic (TPM) unlocking stopped working** after a firmware update, a TPM
    clear or a motherboard swap. The passphrase still works; if it does not, the
    recovery key does. `docs/boot-v2.md` has the measured behaviour of each of

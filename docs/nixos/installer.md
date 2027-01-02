@@ -255,9 +255,10 @@ starts through a wrapper that reads the keymap generator's output (host.toml's `
 
 ## Recovery key
 
-`rime-install` writes the recovery key to the stick it booted from. A stick written from the ISO is ISO 9660 and so
-read-only, as is a staged Windows install's live medium, so on those machines the screen was the only copy
-(`recovery_unsaved`). The GUI's last page now offers to save it to ANOTHER removable stick:
+`rime-install` shows the recovery key and writes it to no disk and no stick. Until 2026-12-31 it tried to put a copy on
+the stick it booted from, without asking, and this page said that a stick written from the ISO is read-only. That was
+wrong: the ISO 9660 part is, but the small EFI partition (`RIMEEFI`) beside it is a FAT partition of its own. The GUI's
+last page offers to save the key to a removable stick the person chooses:
 `installer/rime-install-save-key` refuses (writing nothing) a non-removable device, the disk Rime was just installed on
 (any of `RIME-ESP`, `rime-root`, `RIMEROOT`, `RIMEEFI`, `RIME-EFI`), the live medium, a LUKS volume, a device without a
 writable filesystem (it never formats) and a mounted one; it writes `rime-recovery-key-<host>.txt`, remounts read-only

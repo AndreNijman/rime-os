@@ -422,8 +422,13 @@ sudo podman run --rm --security-opt label=disable -v "$WORK":/w "$IMG" \
   dracut --force --no-hostonly --nomdadmconf --nolvmconf \
     --add "dmsquash-live pollcdrom" \
     --add-drivers "squashfs iso9660 sr_mod cdrom loop ext4 dm-snapshot" \
+    --include /usr/lib/systemd/system/plymouth-switch-root.service.d /usr/lib/systemd/system/plymouth-switch-root.service.d \
     --zstd \
     /w/initrd.img "$KVER"
+sudo podman run --rm --security-opt label=disable -v "$WORK":/w "$IMG" \
+  lsinitrd -f usr/lib/systemd/system/plymouth-switch-root.service.d/50-rime-bounded.conf /w/initrd.img \
+  | grep -x 'TimeoutStartSec=45' >/dev/null \
+  || { echo "BUILD ASSERT FAILED: the boot splash has no time limit in the initramfs"; exit 1; }
 # In front of it, an archive with the program that says so when the rest was read wrong (medium-check has the story).
 sudo install -m 0755 "$HERE/medium-check" "$WORK/medium-check"
 sudo podman run --rm --security-opt label=disable -v "$WORK":/w --entrypoint bash "$IMG" -c '
@@ -748,7 +753,7 @@ sudo bash -n "$WORK/rootfs/usr/bin/rime-install" \
 # booted to a black screen. If any of these is missing there is no fallback UI
 # left to rescue the user, so the build must stop instead.
 for b in cage seatd Xwayland rime-installer-gui rime-installer-launch \
-         rime-installer-session; do
+         rime-installer-session rime-installer-ended; do
   _need_bin "$b"
 done
 sudo chroot "$WORK/rootfs" /usr/bin/env PATH=/usr/sbin:/usr/bin python3 -c \
@@ -761,6 +766,15 @@ sudo bash -n "$WORK/rootfs/usr/bin/rime-installer-launch" \
   || { echo "BUILD ASSERT FAILED: rime-installer-launch has a syntax error"; exit 1; }
 sudo bash -n "$WORK/rootfs/usr/bin/rime-installer-session" \
   || { echo "BUILD ASSERT FAILED: rime-installer-session has a syntax error"; exit 1; }
+# A stuck boot splash must not hold the stick, and an installer that ends must leave a way on (rime-installer-ended).
+for n in plymouth-read-write plymouth-quit plymouth-quit-wait; do
+  sudo grep -q '^TimeoutStartSec=[1-9]' "$WORK/rootfs/usr/lib/systemd/system/$n.service.d/50-rime-bounded.conf" \
+    || { echo "BUILD ASSERT FAILED: $n has no time limit in the live rootfs"; exit 1; }
+done
+sudo test -f "$WORK/rootfs/usr/lib/systemd/system/rime-installer-ended.service" \
+  || { echo "BUILD ASSERT FAILED: rime-installer-ended.service is missing from the live rootfs"; exit 1; }
+sudo test -x "$WORK/rootfs/usr/libexec/rime-plymouth-unstick" \
+  || { echo "BUILD ASSERT FAILED: rime-plymouth-unstick is missing from the live rootfs"; exit 1; }
 # The launcher EXECS the session script. A rootfs without it has no installer at
 # all — cage never starts — and that is exactly the class of silent failure this
 # block exists to catch, so resolve the target rather than trusting the list.

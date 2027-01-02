@@ -156,8 +156,6 @@ exit 0
 STUB
 chmod 755 "$HELPER"
 
-RECOVERY_DIR="$WORK/recovery"
-mkdir -p "$RECOVERY_DIR"
 
 ANS="$WORK/answers"
 {
@@ -192,7 +190,6 @@ sudo -n "$NVGUARD" --label "luks-boot-install" --out "$WORK/nvram" -- \
     RIME_LIVE_ENV_IMAGE="$LIVE_ENV_IMAGE" \
     RIME_IMAGE="$IMAGE" \
     RIME_LUKS_ENROLL_LOCAL="$HELPER" \
-    RIME_RECOVERY_DIR="$RECOVERY_DIR" \
     RIME_LUKS_PBKDF_MEMORY=65536 \
     RIME_LUKS_EXTRA_KARGS="$EXTRA_KARGS" \
     -- "$ENGINE" --headless "$ANS" > "$OUT" 2>&1 </dev/null

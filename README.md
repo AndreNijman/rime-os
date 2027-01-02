@@ -283,8 +283,9 @@ If you encrypted the disk, the final screen prints a **recovery key** and will
 not let you reboot until you tick that you have written it down. The key opens
 the disk when the passphrase will not, including when the keyboard produces the
 wrong characters, and its letters sit in the same place on nearly every layout.
-The installer also tries to drop a copy on the USB stick. That stick travels in
-the same bag as the laptop, so move the key somewhere else and delete the file.
+The installer shows the key only then and stores it nowhere else. The last page
+can also save a copy to a USB stick you choose. Anyone who has that stick can read
+the key and unlock the disk, so keep it away from the computer.
 
 ---
 
@@ -300,7 +301,9 @@ first. It confirms that a person is physically present:
 
 Do it soon: after about five minutes the computer may restart by itself. If you
 missed the screen and Rime OS stops at "bad shim signature", press a key twice
-to get the boot menu and choose **Enrol the Rime OS Secure Boot key**.
+to get the boot menu and choose **Enrol the Rime OS Secure Boot key**. If the
+blue screen comes again without **Enroll MOK**, choose **Continue boot**, not
+**Reset MOK**.
 
 Then log in with the account you created. The first login needs no network:
 the shell and its setup ship in the image. Once the machine is online, it adds

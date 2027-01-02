@@ -5,12 +5,10 @@
 #
 #    rime-install-save-key DEVICE [HOSTNAME]  <<< "RECOVERY-KEY"
 #
-#  WHY: rime-install writes the key to the stick the installer booted from
-#  (surface_recovery_key), but a stick written with `dd` from the ISO is
-#  read-only (ISO 9660), and so is a staged Windows install's live medium. On
-#  those machines the screen was the only copy. The final page now offers to
-#  save it to ANOTHER stick: one that does not travel in the laptop's bag is
-#  the better place anyway.
+#  WHY: the installer shows the key once and stores it nowhere. The final page
+#  offers to save it to a stick the person chooses; nothing is written unless
+#  they ask. (Until 2026-12-31 rime-install also put a copy on the stick it
+#  booted from, without asking.)
 #
 #  The front end lists candidate sticks; this program trusts none of that and
 #  refuses, writing nothing:
@@ -76,6 +74,11 @@ fi
 # cache, which lags a stick formatted a moment ago and is empty for a label-less
 # volume.
 probe() { blkid -p -o value -s "$1" "$2" 2>/dev/null | head -1; }
+live=$(findmnt -no SOURCE /run/initramfs/live 2>/dev/null || true)
+if [ -n "$live" ]; then
+  lp=$(lsblk -dno PKNAME "$live" 2>/dev/null | head -1 | tr -d ' ')
+  [ "$live" = "$disk" ] || [ "/dev/$lp" = "$disk" ] && fail "$disk is the stick this installer is running from"
+fi
 for name in $(lsblk -rpno NAME "$disk" 2>/dev/null); do
   label=$(probe LABEL "$name")
   case "$label" in
@@ -84,12 +87,6 @@ for name in $(lsblk -rpno NAME "$disk" 2>/dev/null); do
   esac
   [ "$(probe TYPE "$name")" = crypto_LUKS ] && fail "$disk holds an encrypted volume ($name): choose a stick that holds only files"
 done
-live=$(findmnt -no SOURCE /run/initramfs/live 2>/dev/null || true)
-if [ -n "$live" ]; then
-  lp=$(lsblk -dno PKNAME "$live" 2>/dev/null | head -1 | tr -d ' ')
-  [ "$live" = "$disk" ] || [ "/dev/$lp" = "$disk" ] && fail "$disk is the stick this installer is running from"
-fi
-
 # The filesystem to write to: the device itself, or the disk's first partition
 # that has one this program can mount.
 target=""
@@ -113,7 +110,7 @@ esac
 # shellcheck disable=SC2086
 mount $opts "$target" "$mnt" >>"$LOG" 2>&1 || fail "$target could not be mounted"
 [ -w "$mnt" ] && touch "$mnt/.rime-write-test" 2>>"$LOG" && rm -f "$mnt/.rime-write-test" \
-  || fail "$target is read-only (a locked card, or a stick written from an ISO image)"
+  || fail "$target is read-only (a locked card or stick)"
 
 name="rime-recovery-key-$HOST.txt"
 n=2
@@ -132,20 +129,21 @@ if ! ( umask 077; {
       printf 'The letters it uses are in the same place on nearly every keyboard\n'
       printf 'layout, so it can be typed even when the layout is wrong.\n\n'
       printf 'KEEP IT SAFE\n'
-      printf 'This key opens the disk. Keep this stick away from the computer (not\n'
-      printf 'in the same bag), or copy the key to a password manager or paper and\n'
-      printf 'delete this file.\n'
+      printf 'Anyone who has this stick can read the key and unlock the disk. Keep\n'
+      printf 'the stick away from the computer (not in the same bag), or copy the\n'
+      printf 'key to a password manager or paper and delete this file.\n'
     } > "$mnt/$name" ) 2>>"$LOG"; then
   fail "writing to $target failed"
 fi
 chmod 0600 "$mnt/$name" 2>/dev/null || :
 sync -f "$mnt/$name" 2>/dev/null || sync
 umount "$mnt" >>"$LOG" 2>&1 || fail "$target could not be unmounted after writing; do not remove it yet, then try again"
-# Read it back from the stick itself, not from the page cache of the mount that wrote it.
+# Read it back from the stick itself, not from the page cache of the mount that wrote it. The key is not an argument
+# of any program: those can be read in the process list.
 blockdev --flushbufs "$target" >/dev/null 2>&1 || :
 # shellcheck disable=SC2046  # two words for NTFS, none for the rest
 mount -o ro $([ "$fs" = ntfs ] && echo "-t ntfs3") "$target" "$mnt" >>"$LOG" 2>&1 || fail "$target could not be mounted again to check the copy"
-grep -Fx "    $KEY" "$mnt/$name" >/dev/null 2>&1 || fail "the copy on $target does not read back correctly"
+grep -Fxf <(printf '    %s\n' "$KEY") "$mnt/$name" >/dev/null 2>&1 || fail "the copy on $target does not read back correctly"
 umount "$mnt" >>"$LOG" 2>&1 || :
 log "saved $name on $target ($fs, disk $disk)"
 echo "RIME-RECOVERY-SAVED: $name on $target"

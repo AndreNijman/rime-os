@@ -48,6 +48,7 @@ ENGINE = "/usr/bin/rime-install"
 # install. Overridable for the test suites only.
 ENGINE_LOCK = os.environ.get("RIME_INSTALL_LOCK", "/run/rime-install.lock")
 RESULT_FILE = os.environ.get("RIME_RESULT_FILE", "/run/rime-installer/result")
+REFUSED_FILE = os.path.join(os.path.dirname(RESULT_FILE), "refused")
 INSTALL_LOG = "/var/log/rime-install.log"
 EDITION_FILE = "/usr/lib/rime-installer/edition"
 
@@ -100,9 +101,10 @@ SAVE_KEY = "/usr/bin/rime-install-save-key"
 
 def key_sticks(exclude_disk=""):
     """USB sticks and cards a recovery key could be copied to: removable whole
-    disks other than the install target, as (device, description). Only a
-    menu: rime-install-save-key refuses the installed disk, the live medium and
+    disks other than the install target and the stick this installer runs
+    from, as (device, description). Only a menu: rime-install-save-key refuses the installed disk, the live medium and
     anything it cannot write, whatever is chosen here."""
+    skip = live_disks()
     rc, txt = run(["lsblk", "-dnP", "-e", "7,11", "-o", "NAME,TYPE,RM,TRAN,SIZE,MODEL"])
     out = []
     for line in txt.splitlines() if rc == 0 else []:
@@ -110,7 +112,7 @@ def key_sticks(exclude_disk=""):
         if f.get("TYPE") != "disk" or (f.get("RM") != "1" and f.get("TRAN") != "usb"):
             continue
         dev = "/dev/" + f.get("NAME", "")
-        if dev == exclude_disk:
+        if dev == exclude_disk or f.get("NAME") in skip:
             continue
         out.append((dev, f"{f.get('MODEL', '').strip() or 'USB stick'} ({f.get('SIZE', '?')}, {dev})"))
     return out
@@ -429,11 +431,21 @@ def engine_running():
     return rc == 75
 
 
-def read_result():
+def read_result(earlier=False):
     """The engine's recorded outcome, or None. key=value, one per line; the
-    file is root-only and written atomically by the engine."""
+    file is root-only and written atomically by the engine. An attempt that
+    changed no disk after a finished install has a file of its own, which comes
+    first; `earlier` asks for the finished install's."""
+    if not earlier:
+        r = read_record(REFUSED_FILE)
+        if r is not None:
+            return r
+    return read_record(RESULT_FILE)
+
+
+def read_record(path):
     try:
-        with open(RESULT_FILE, errors="replace") as f:
+        with open(path, errors="replace") as f:
             out = dict(l.rstrip("\n").split("=", 1) for l in f if "=" in l)
     except OSError:
         return None
@@ -975,10 +987,9 @@ class Installer(Adw.Application):
         # by the person it affects.
         self.answers = {"mode": "disk", "rootfs": "btrfs", "encrypt": "yes"}
         # Captured from the engine's stdout during the install. SECRET: it is
-        # shown on the final page and written to the USB stick by the engine,
-        # and it is never put in the answers file or any log.
+        # shown on the final page, saved only to a stick the person chooses
+        # there, and never put in the answers file or any log.
         self.recovery_key = ""
-        self.recovery_saved = ""
         self.disk = None
         self.target = None
         self.esp = ""
@@ -2676,20 +2687,34 @@ class Installer(Adw.Application):
         self.disk = r.get("disk") or getattr(self, "disk", "")
         self.target = r.get("target") or getattr(self, "target", None)
         self.recovery_key = r.get("recovery_key", "")
-        self.recovery_saved = r.get("recovery_saved", "")
 
     def clear_result_and_restart(self):
         """'Try again' after a failure: the old result must not be replayed if
-        this front end later has to come back."""
-        try:
-            os.unlink(RESULT_FILE)
-        except OSError:
-            pass
+        this front end later has to come back. A recorded success stays: the
+        failure was then a later attempt that changed no disk (rime-install)."""
+        gone = [REFUSED_FILE]
+        if (read_result(earlier=True) or {}).get("status") != "ok":
+            gone.append(RESULT_FILE)
+        for path in gone:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
         # A window that opened in the middle of an install may not have been able to read it then.
         if not self.staged:
             self.take_handoff()
         self.check_copy(again=True)
         self.go("welcome")
+
+    def show_earlier(self):
+        """From a failed attempt that changed no disk, back to the last page of
+        the install before it, which has that system's recovery key."""
+        try:
+            os.unlink(REFUSED_FILE)
+        except OSError:
+            pass
+        self.load_result(read_result(earlier=True) or {})
+        self.go("done")
 
     def pulse(self):
         if self.stack.get_visible_child_name() != "run":
@@ -2742,6 +2767,8 @@ class Installer(Adw.Application):
             self.finish(False, f"Could not write the answers file: {e}")
             return False
 
+        # An earlier install's key must not appear on this one's last page.
+        self.recovery_key = ""
         try:
             self.proc = subprocess.Popen(
                 [ENGINE, "--headless", path],
@@ -2759,8 +2786,15 @@ class Installer(Adw.Application):
     # end has, and a key that arrived by a route the front end did not know
     # about would simply be lost.
     RECOVERY_PREFIX = "RIME-INSTALL-RECOVERY-KEY: "
-    RECOVERY_SAVED_PREFIX = "RIME-INSTALL-RECOVERY-SAVED: "
-    RECOVERY_UNSAVED_PREFIX = "RIME-INSTALL-RECOVERY-UNSAVED: "
+
+    def take_recovery(self, line, s_):
+        """Keep what a protocol line says about the recovery key. Returns what
+        may go into the on-screen log instead: never the key itself."""
+        if s_.startswith(self.RECOVERY_PREFIX):
+            self.recovery_key = s_[len(self.RECOVERY_PREFIX):]
+            return ("Recovery key created — it is shown when the install "
+                    "finishes.\n", "Recovery key created.")
+        return line, s_
 
     def on_output(self, src, cond):
         line = src.readline()
@@ -2770,20 +2804,7 @@ class Installer(Adw.Application):
             # It belongs on a page of its own where it is large, selectable and
             # acknowledged — not as one line of scrolling install chatter the
             # user watches go past.
-            if s_.startswith(self.RECOVERY_PREFIX):
-                self.recovery_key = s_[len(self.RECOVERY_PREFIX):]
-                # Deliberately NOT `return True` here. Returning early skips the
-                # HUP check below, so if this were ever the last line the engine
-                # wrote, finish() would never run and the installer would sit on
-                # the progress page for ever. Fall through with the raw line
-                # replaced instead.
-                line = ("Recovery key created — it is shown when the install "
-                        "finishes.\n")
-                s_ = "Recovery key created."
-            elif s_.startswith(self.RECOVERY_SAVED_PREFIX):
-                self.recovery_saved = s_[len(self.RECOVERY_SAVED_PREFIX):]
-            elif s_.startswith(self.RECOVERY_UNSAVED_PREFIX):
-                self.recovery_saved = ""
+            line, s_ = self.take_recovery(line, s_)
             self.append_log(line)
             s = s_
             if s and not s.startswith("+"):
@@ -2799,6 +2820,7 @@ class Installer(Adw.Application):
             reason = ""
             try:
                 for rest in src:
+                    rest, _ = self.take_recovery(rest, rest.strip())
                     self.append_log(rest)
                     if not reason and "RIME-INSTALL-FAILED" in rest:
                         reason = rest.split("RIME-INSTALL-FAILED:", 1)[-1].strip()
@@ -2846,11 +2868,12 @@ class Installer(Adw.Application):
     # ── 8. done ──────────────────────────────────────────────────────────────
     def key_save_box(self):
         """A copy of the recovery key on ANOTHER USB stick (docs/nixos/installer.md
-        "Recovery key"). The stick the installer booted from is often read-only
-        (written from the ISO image), and it travels with the laptop anyway."""
+        "Recovery key"): the only copy the installer ever writes, and only when
+        the person asks for it here."""
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=SP)
         box.append(lbl("Save a copy to another USB stick — one you keep away "
-                       "from this computer. Plug it in, then choose it:", "rime-dim"))
+                       "from this computer. Anyone who has that stick can read the key and "
+                       "unlock this disk. Plug it in, then choose it:", "rime-dim"))
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=SP)
         drop = Gtk.DropDown(model=Gtk.StringList.new([]))
         drop.set_hexpand(True)
@@ -2973,20 +2996,13 @@ class Installer(Adw.Application):
                           "the same prompt instead. It always works, and its "
                           "letters are in the same place on nearly every "
                           "keyboard layout.", "rime-dim"))
-            if getattr(self, "recovery_saved", ""):
-                ri.append(lbl(f"A copy is on the USB stick you booted from, as "
-                              f"{self.recovery_saved}. That stick lives in the "
-                              f"same bag as the laptop, so it protects nothing on "
-                              f"its own — move the key somewhere else and delete "
-                              f"that file.", "rime-dim"))
-            else:
-                ri.append(lbl("It could NOT be saved to the USB stick, so this "
-                              "screen is the only copy. Write it down now.",
-                              "rime-danger"))
+            ri.append(lbl("This is the only time the installer shows this key, and it "
+                          "is not stored anywhere else. Write it down before you "
+                          "restart.", "rime-danger"))
             ri.append(self.key_save_box())
             ack = Gtk.CheckButton(label="I have written down the recovery key")
             a11y(ack, "I have written down the recovery key",
-                 "Rebooting is enabled once this is ticked.")
+                 "The buttons below work once this is ticked.")
             ri.append(ack)
             rc_.append(ri)
             body.append(rc_)
@@ -2997,16 +3013,19 @@ class Installer(Adw.Application):
                                   lambda *_: run(["systemctl", "reboot"], timeout=30))
             # A user who reboots past the recovery key never sees it again: the
             # installer's RAM disk goes with the reboot. So the button waits
-            # for them to say they have it. "Stay in the installer" is always
-            # available, so this cannot trap anyone.
+            # for them to say they have it. So does "Stay in the installer":
+            # another install from there would replace the record of this one.
+            stay_btn = self.btn("Stay in the installer", "rime-ghost", lambda *_: self.go("welcome"))
             if ack is not None:
-                reboot_btn.set_sensitive(False)
-                ack.connect("toggled",
-                            lambda c, b=reboot_btn: b.set_sensitive(c.get_active()))
-            acts.append((reboot_btn, True))
-            acts.insert(0, (self.btn("Stay in the installer", "rime-ghost",
-                                     lambda *_: self.go("welcome")), False))
+                def ticked(on):
+                    reboot_btn.set_sensitive(on)
+                    stay_btn.set_sensitive(on)
+                ticked(False)
+                ack.connect("toggled", lambda c: ticked(c.get_active()))
+            acts += [(stay_btn, False), (reboot_btn, True)]
         else:
+            if (read_result(earlier=True) or {}).get("status") == "ok":
+                acts.append((self.btn("Show the finished installation", "rime-ghost", lambda *_: self.show_earlier()), False))
             acts.append((self.btn("Quit", "rime-ghost", lambda *_: self.quit()), False))
             acts.append((self.btn("Try again", "rime-go",
                                   lambda *_: self.clear_result_and_restart()), True))

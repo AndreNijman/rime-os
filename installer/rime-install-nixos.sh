@@ -876,8 +876,7 @@ nixos_install() {
   local esp root dev esp_uuid groups g have_groups espnum
   TARGET_DESC="${TARGET_DESC:-$DISK}"
   note "Installing Rime OS to $TARGET_DESC … (full log: $LOG)"
-  # shellcheck disable=SC2034  # read by die() in rime-install, which sources this file
-  WROTE_DISK=1
+  wrote_disk   # rime-install's: from here the disk holds half an install
   udevadm settle --timeout=30 >>"$LOG" 2>&1 || true
   if [ "$INSTALL_MODE" = partition ]; then
     esp="$ESP_DEV"; root="$TARGET"
@@ -1172,6 +1171,7 @@ start it."
 It always uses the US keyboard layout, not yours." ;; esac
     if [ "$NIXOS_SB_MENU" = 1 ]; then
       sb_missed="If you missed that screen, or the key does not get enrolled:
+(If the blue screen comes again without \"Enroll MOK\", choose \"Continue boot\", not \"Reset MOK\".)
 
 $steps"
     else
