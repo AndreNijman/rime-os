@@ -1499,5 +1499,70 @@ else
     bad "NixOS: a kept copy's old dim pair names the NixOS shell path: out=$(cat "$h.out")"
 fi
 
+# ─────────────────────────────────────────────────────────────────────────────
+#  The Hyprland modules are refreshed at every login, while Hyprland starts.
+#
+#  Written in place, session.lua was empty for a moment (1.9 ms of a login, on
+#  a fast disk), and Hyprland took the empty file for a module without an
+#  autostart: no shell. The file is looked at here from inside the write: the
+#  renderer stops half way and copies what a reader would get.
+# ─────────────────────────────────────────────────────────────────────────────
+section "Hyprland never reads a half-written module"
+
+sed -n '/^render_hypr_tmpl() {$/,/^}$/p; /^install_hypr_tmpl() {$/,/^}$/p; /^seed_hypr_modules() {$/,/^}$/p' "$SRC" > "${WORK}/hypr-modules.sh"
+grep -q '^install_hypr_tmpl() {$' "${WORK}/hypr-modules.sh" && grep -q '^seed_hypr_modules() {$' "${WORK}/hypr-modules.sh" \
+    || { echo 'could not extract the Hyprland module functions' >&2; exit 1; }
+
+# hypr_refresh <functions> <home> [half|fail]
+hypr_refresh() {
+    HOME="$2" RENDER="${3:-}" SEEN="${WORK}/seen" RIME_HYPR_MODULES="${WORK}/modules" bash -c '
+        set -euo pipefail
+        log() { :; }
+        KB_LAYOUT=de; KB_VARIANT=
+        source "$1"
+        case "$RENDER" in
+            half) render_hypr_tmpl() { head -n 1 "$1"; cat "$HOME/.config/hypr/rime/session.lua" > "$SEEN"; tail -n +2 "$1"; } ;;
+            fail) render_hypr_tmpl() { head -n 1 "$1"; return 1; } ;;
+        esac
+        seed_hypr_modules
+    ' -- "$1" 2>/dev/null
+}
+mkdir -p "${WORK}/modules"
+printf '%s\n' '-- new' 'start("shell", "@KB_LAYOUT@")' > "${WORK}/modules/session.lua"
+printf '%s\n' '-- new' 'start("shell", "de")' > "${WORK}/want.lua"
+hypr_home() { rm -rf "$1"; mkdir -p "$1/.config/hypr/rime"; printf '%s\n' '-- old' 'start("shell")' > "$1/.config/hypr/rime/session.lua"; }
+h="${WORK}/hypr-race"; f="$h/.config/hypr/rime/session.lua"
+
+hypr_home "$h"; cp "$f" "${WORK}/old.lua"
+hypr_refresh "${WORK}/hypr-modules.sh" "$h" half
+cmp -s "${WORK}/seen" "${WORK}/old.lua" \
+    && ok "during the write the old module is whole" || bad "during the write a reader gets: $(cat "${WORK}/seen")"
+
+hypr_refresh "${WORK}/hypr-modules.sh" "$h"
+cmp -s "$f" "${WORK}/want.lua" && ok "the new module is rendered" || bad "the new module is rendered: $(cat "$f")"
+inode="$(stat -c %i "$f")"; stamp="$(stat -c %y "$f")"
+hypr_refresh "${WORK}/hypr-modules.sh" "$h"
+[ "$(stat -c %i "$f")" = "$inode" ] && [ "$(stat -c %y "$f")" = "$stamp" ] \
+    && ok "an unchanged module is not written again" || bad "an unchanged module is not written again"
+
+hypr_home "$h"
+rc=0; hypr_refresh "${WORK}/hypr-modules.sh" "$h" fail || rc=$?
+[ "$rc" -ne 0 ] && cmp -s "$f" "${WORK}/old.lua" \
+    && ok "a write that fails is reported and leaves the old module" || bad "a write that fails (rc=$rc) leaves: $(cat "$f")"
+
+hypr_home "$h"; mv "$f" "$h/mine.lua"; ln -s "$h/mine.lua" "$f"
+hypr_refresh "${WORK}/hypr-modules.sh" "$h"
+[ -L "$f" ] && cmp -s "$h/mine.lua" "${WORK}/want.lua" \
+    && ok "a linked module stays a link" || bad "a linked module stays a link"
+
+[ -z "$(find "$h" -name '*.rime.*')" ] && ok "no temporary file is left behind" || bad "left behind: $(find "$h" -name '*.rime.*')"
+
+# self-test: the in-place write this replaced must be caught.
+sed 's/install_hypr_tmpl "${_m}" \(.*\)$/render_hypr_tmpl "${_m}" > \1/' "${WORK}/hypr-modules.sh" > "${WORK}/hypr-modules-old.sh"
+hypr_home "$h"; hypr_refresh "${WORK}/hypr-modules-old.sh" "$h" half
+if cmp -s "${WORK}/hypr-modules.sh" "${WORK}/hypr-modules-old.sh"; then bad "self-test: the in-place write did not apply"
+elif cmp -s "${WORK}/seen" "${WORK}/old.lua"; then bad "self-test: the in-place write is not caught"
+else ok "self-test: the in-place write is caught"; fi
+
 printf '\nrime-shell-firstrun: %d passed, %d failed, %d skipped\n' "$pass" "$fail" "$skipped"
 [ "$fail" -eq 0 ]

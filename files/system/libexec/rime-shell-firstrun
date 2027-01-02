@@ -275,6 +275,27 @@ render_hypr_tmpl() {
         "$1"
 }
 
+# install_hypr_tmpl <template> <file>
+#
+# greetd starts Hyprland beside this unit, so Hyprland can be reading <file>
+# right now. Written in place it is empty for a moment, and an empty
+# session.lua is a valid module without an autostart: a login with no shell
+# (measured). So the new text is complete before it takes the name, and a file
+# that is already right is left alone, which also spares a running Hyprland
+# the reload it does when its config changes. A link keeps pointing where it did.
+install_hypr_tmpl() {
+    local dst tmp
+    dst="$2"
+    [ ! -L "${dst}" ] || dst="$(readlink -f -- "${dst}")"
+    tmp="${dst%/*}/.${dst##*/}.rime.$$"
+    if render_hypr_tmpl "$1" > "${tmp}"; then
+        if cmp -s "${tmp}" "${dst}"; then rm -f -- "${tmp}"; return 0; fi
+        mv -f -- "${tmp}" "${dst}" && return 0
+    fi
+    rm -f -- "${tmp}"
+    return 1
+}
+
 # ── hyprlang -> Lua, before anything is seeded ───────────────────────────────
 # Hyprland 0.55 deprecated hyprlang with "1-2 releases" of life left; the image
 # ships 0.56.2. Every hyprland.conf Rime has seeded has to move, and it has to
@@ -301,7 +322,7 @@ fi
 seed_hypr_conf() {
     [ -f "${RIME_HYPR_TMPL}" ] || return 1
     mkdir -p "${HOME}/.config/hypr/shaders" "${HOME}/.config/hypr/rime"
-    render_hypr_tmpl "${RIME_HYPR_TMPL}" > "${HYPR_CONF}"
+    install_hypr_tmpl "${RIME_HYPR_TMPL}" "${HYPR_CONF}" || return 1
     log "seeded Rime Hyprland config -> ${HYPR_CONF}"
 }
 
@@ -318,7 +339,7 @@ seed_hypr_modules() {
     mkdir -p "${HOME}/.config/hypr/rime"
     for _m in "${RIME_HYPR_MODULES}"/*.lua; do
         [ -f "${_m}" ] || continue
-        render_hypr_tmpl "${_m}" > "${HOME}/.config/hypr/rime/$(basename "${_m}")"
+        install_hypr_tmpl "${_m}" "${HOME}/.config/hypr/rime/$(basename "${_m}")"
     done
     log "refreshed the Rime Hyprland modules -> ~/.config/hypr/rime/"
 }
