@@ -926,7 +926,7 @@ class Notes(unittest.TestCase):
             self.skipTest("no jsonschema")
         m = manifest()
         m["notes"] = r.release_notes(self.a, "2026.11.04", 1, self.prev)
-        here = os.path.dirname(os.path.abspath(r.__file__))
+        here = os.environ.get("RIME_NIX_RELEASE_SCHEMAS") or os.path.dirname(_path)
         jsonschema.validate(m, json.load(open(os.path.join(here, "schema", "nix-release.v1.schema.json"))))
         self.assertEqual(r.validate(m), [])
 

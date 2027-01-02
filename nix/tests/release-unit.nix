@@ -427,6 +427,13 @@ open(os.environ["OUT"], "w").write(s.replace(os.environ["OLD"], os.environ["NEW"
   mutant "an uncompressed NAR downloaded without a limit" 'size if comp == "none" else' 'None if comp == "none" else'
   mutant "a download written past its limit" \
     '            raise Refused(f"{what}: more than the {limit} bytes expected")' '            pass'
+  # the notes a release carries: words never stop a release, and stay small
+  mutant "the site being down stops the notes" \
+    '        log(f"notes: the site'"'"'s list of releases: {type(e).__name__}: {e}")' '        raise'
+  mutant "the notes carry releases without a bound" \
+    'or not known[i].get("maintenance")][:NOTES_MAX]' 'or not known[i].get("maintenance")]'
+  mutant "the newest notes are never read again" 'if rid in known and n >= NOTES_REFRESH:' 'if rid in known:'
+  mutant "a release note of none is shown" 'in ("", "none", "n/a")' 'in ("",)'
   mutant "control: the tool unchanged (last)" 'def ' 'def ' survived
   wait
   [ "$nmut" -gt 100 ] || { echo "FAIL: only $nmut tool mutants ran"; exit 1; }
