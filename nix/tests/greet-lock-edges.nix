@@ -160,10 +160,11 @@ let
             def worst(points):
                 return max((max(abs(a - b) for a, b in zip(at(x, y), ref)), (x, y), at(x, y)) for x, y in points)
             # Not where Drift's two black plates meet the edge (190 px wide at the top, 404 at the bottom, a 10 px
-            # curve either side): those must be there, and black.
+            # curve either side; the lock screen draws them smaller on a screen this low): those must be there, and
+            # black.
             def beside(y, half):
                 return [(x, y) for x in range(w) if abs(x - w / 2) > half]
-            missing = [(w // 2 + dx, y) for y, half in ((0, 90), (h - 1, 195)) for dx in (-half, 0, half)
+            missing = [(w // 2 + dx, y) for y, half in ((0, 60), (h - 1, 130)) for dx in (-half, 0, half)
                        if at(w // 2 + dx, y) != (0, 0, 0)]
             res = {
                 "top": worst(beside(0, 107)),
