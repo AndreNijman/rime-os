@@ -218,6 +218,26 @@ RUN set -eux; \
         echo "       module source to load them; nothing could ever install them."; \
         exit 1; \
     fi; \
+    # ── Rime.Guard ──────────────────────────────────────────────────────────
+    # Keeps passwords, and what is behind the lock screen, off the accessibility
+    # bus. The Shell starts without it and only says so in its log, so its
+    # absence stops the build: here, and again where it is installed.
+    mkdir -p /out/guard /tmp/guard-xdg; chmod 700 /tmp/guard-xdg; \
+    sh /b/src/native/build-guard.sh /tmp/guard "$(qmake6 -query QT_HOST_LIBEXECS)/moc"; \
+    if ldd /tmp/guard/Rime/Guard/librimeguard.so | grep 'not found'; then \
+        echo "FATAL: librimeguard.so has unresolved shared libraries (above)"; exit 1; \
+    fi; \
+    printf '%s\n' 'import QtQml' 'import Rime.Guard' \
+        'QtObject { Component.onCompleted: Qt.exit(RimeGuard.closed === true ? 0 : 3) }' > /tmp/guard/probe.qml; \
+    if ! QT_QPA_PLATFORM=offscreen QT_FORCE_STDERR_LOGGING=1 XDG_RUNTIME_DIR=/tmp/guard-xdg \
+         QML_IMPORT_PATH=/tmp/guard timeout 120 /usr/lib64/qt6/bin/qml -platform offscreen \
+         /tmp/guard/probe.qml > /tmp/guard/out 2>&1; then \
+        echo "FATAL: a QML engine could not import Rime.Guard from the built module:"; \
+        sed 's/^/       /' /tmp/guard/out; exit 1; \
+    fi; \
+    cp /tmp/guard/Rime/Guard/librimeguard.so /tmp/guard/Rime/Guard/qmldir /out/guard/; \
+    sha256sum < /b/src/native/rime-guard-plugin.cpp > /out/guard/source.sha256; \
+    rm -rf /tmp/guard /tmp/guard-xdg; \
     rm -rf /b
 
 # ═══ gnome-keyring-builder: Fedora's gnome-keyring, rebuilt with one fix ═══
@@ -1213,6 +1233,24 @@ RUN set -eux; \
     # reading a file the build has not copied yet: an assertion that could never
     # have passed, which is the exact class that gate was built for.
     echo "Rime.I18n stage complete"
+
+# ── Stage 5b2a': Rime.Guard, built and proved to load in the builder ───────
+COPY --from=rime-i18n-catalogue /out/guard/ /tmp/rime-guard/
+RUN set -eux; \
+    S=/usr/share/rime-shell; D=/usr/lib64/rime-shell/qml/Rime/Guard; \
+    grep -qx 'import Rime.Guard' "$S/src/services/system/SessionGuard.qml"; \
+    if [ "$(sha256sum < "$S/src/native/rime-guard-plugin.cpp")" != "$(cat /tmp/rime-guard/source.sha256)" ]; then \
+        echo "FATAL: Rime.Guard was built from another source than the one vendored:"; \
+        echo "       rime-shell ref ${RIME_SHELL_REF} moved between the two clones. Re-run the build."; \
+        exit 1; \
+    fi; \
+    mkdir -p "$D"; \
+    install -m0755 /tmp/rime-guard/librimeguard.so "$D/librimeguard.so"; \
+    install -m0644 /tmp/rime-guard/qmldir "$D/qmldir"; \
+    if ldd "$D/librimeguard.so" | grep 'not found'; then \
+        echo "FATAL: librimeguard.so has unresolved shared libraries (above)"; exit 1; \
+    fi; \
+    rm -rf /tmp/rime-guard
 
 # ── Stage 5b2b: the catalogue the module loads ──────────────────────────────
 # The module built above is a route, not a translation. QTranslator::load()
