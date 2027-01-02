@@ -42,7 +42,8 @@ jobs:
         run: |
           set -euo pipefail
           gate=files/system/nixos-move/nixos-move.json
-          digest() { skopeo inspect --no-tags --format '{{.Digest}}' "docker://$1"; }
+          # of the raw manifest: the payload is an artifact, and skopeo inspects only images without --raw
+          digest() { printf 'sha256:%s' "$(skopeo inspect --retry-times 3 --raw "docker://$1" | sha256sum | cut -d' ' -f1)"; }
           base="ghcr.io/andrenijman/rime-os@$(digest ghcr.io/andrenijman/rime-os:rime)"
           if [[ "$(jq -r .automatic "$gate")" == true ]]; then
             payload="$(jq -r .payload "$gate")"
