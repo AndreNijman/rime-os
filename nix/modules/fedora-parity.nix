@@ -14,6 +14,7 @@ let
   files = ../../files;
   nm = config.networking.networkmanager.enable;
   desktop = config.rime.desktop.enable;
+  gpgAgent = config.programs.gnupg.agent;
   # setuid/setcap programs (security.wrappers): /usr/bin/<name> must reach the wrapper, not sw/bin's plain copy.
   wrappers = builtins.attrNames config.security.wrappers;
   wrapperNames = lib.concatMapStringsSep " " lib.escapeShellArg wrappers;
@@ -144,7 +145,20 @@ in
         usbutils
         smartmontools
         unixtools.xxd
-      ];
+        psmisc # killall, fuser, pstree
+        zip
+      ] ++ lib.optional (gpgAgent.enable && gpgAgent.pinentryPackage != null) gpgAgent.pinentryPackage;
+
+      # GnuPG, in every Fedora image. Without it a moved home whose gitconfig has commit.gpgsign=true cannot commit.
+      # The module puts gpg on the PATH, starts gpg-agent from its user socket, and names the pinentry in
+      # /etc/gnupg/gpg-agent.conf. The pinentry is on the PATH too (above), so /usr/bin/pinentry and
+      # /usr/bin/pinentry-curses, which a moved ~/.gnupg/gpg-agent.conf may name, exist.
+      # enableSSHSupport stays off: the session's ssh agent is not gpg-agent's to replace.
+      programs.gnupg.agent.enable = lib.mkDefault true;
+      # Qt on every desktop: the GNOME one needs gcr's prompter on the session bus. It asks in the terminal when
+      # there is no display. Stronger than nixpkgs' graphical default (1100), weaker than Plasma's mkDefault, which
+      # names the same package (two mkDefaults would conflict).
+      programs.gnupg.agent.pinentryPackage = lib.mkIf desktop (lib.mkOverride 1050 pkgs.pinentry-qt);
       # The seeded zshrc sources the plugins from ${sw}/share/zsh-{autosuggestions,syntax-highlighting}; NixOS links
       # no share/ subtree it is not told about.
       environment.pathsToLink = [ "/share/zsh-autosuggestions" "/share/zsh-syntax-highlighting" ];
