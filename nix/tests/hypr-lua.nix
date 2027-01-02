@@ -304,11 +304,12 @@ let
             log = shell_log()
             assert "rime-hypr-migrate" in log, "the problem line does not name the fix"
             # The notice is a notify-send to this shell's own server; its toast is
-            # the right panel opening after the problem line. Shoot while it is up.
+            # Drift's message coming out of the bar after the problem line. Shoot
+            # while it is up.
             def toast_after_problem():
                 l = shell_log()
                 i = l.rfind("Hyprland config problem (modules-missing)")
-                return i >= 0 and "Rime pacing: right-panel Opening" in l[i:]
+                return i >= 0 and "Rime pacing: bar-message mapped=true" in l[i:]
             for _ in range(20):
                 if toast_after_problem():
                     break

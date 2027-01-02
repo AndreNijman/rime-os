@@ -8,8 +8,8 @@ diff --git a/desktop/rime-greet/GreetSurface.qml b/desktop/rime-greet/GreetSurfa
  
  // ─────────────────────────────────────────────────────────────
  // GreetSurface — the per-output visual.
-@@ -200,29 +201,68 @@
-         spacing: 14
+@@ -261,29 +262,68 @@
+         spacing: root.drift ? 10 : 14
          transform: Translate { x: root.shakeOffset }
  
 -        // Drift logo, centred above the username. Tinted to the user's accent
@@ -30,7 +30,7 @@ diff --git a/desktop/rime-greet/GreetSurface.qml b/desktop/rime-greet/GreetSurfa
 -            height: logo.implicitHeight
 +            readonly property real unit: height / 36.978
 +            readonly property real originY: -0.784
-+            height: 56
++            height: root.drift ? 38 : 56
 +            width:  Math.round(149.942 * unit)
 +            // [x, y] corners in template units: the top plate, then the bottom plate
 +            readonly property var plates: [
@@ -41,7 +41,7 @@ diff --git a/desktop/rime-greet/GreetSurface.qml b/desktop/rime-greet/GreetSurfa
                  id: logo
 +                anchors.fill:      parent
                  source:            root.theme.logoSource
--                sourceSize.height: 84
+-                sourceSize.height: root.drift ? 40 : 84
                  fillMode:          Image.PreserveAspectFit
                  smooth:            true
 +                mipmap:            true

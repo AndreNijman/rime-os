@@ -167,27 +167,87 @@ Item {
         onClicked: passwordInput.forceActiveFocus()
     }
 
+    // ── The look: Drift, or Classic (legacy) ───────────────────────
+    // Drift is the lock screen's arrangement: a black plate with the date
+    // hanging from the top edge, and the login fields and the session picker
+    // in a dock growing out of the bottom one. The plates are Rime Shell's
+    // DriftPlates, loaded from the vendored shell tree as the password shapes
+    // are. Classic has everything in the middle of the screen; it is there for
+    // whoever chose it in Settings (ctx.loginStyle), and it is what is drawn
+    // when the plates cannot be loaded. The fields, their order and what a
+    // reader is told are the same in both: only positions and paint differ.
+    readonly property bool drift: driftPlates.status === Loader.Ready && root.ctx.loginStyle !== "classic"
+    readonly property string uiFont: root.drift ? "sans-serif" : root.theme.fontFamily
+    readonly property color pillColor: root.drift ? Qt.rgba(1, 1, 1, 0.07)
+        : Qt.rgba(root.theme.background.r, root.theme.background.g, root.theme.background.b, 0.55)
+    readonly property real dockTop: root.height - (driftPlates.item ? driftPlates.item.dockHeight : 0)
+
+    Loader {
+        id: driftPlates
+        objectName: "greetPlates"
+        anchors.fill: parent
+        visible: root.drift
+        source:  root.ctx.platesSource || ""
+        onLoaded: {
+            item.topWidth   = Qt.binding(function () { return Math.max(190, topRow.width + 44) })
+            item.dockWidth  = Qt.binding(function () { return Math.max(404, sessionPicker.width + 48, statusLine.implicitWidth + 48) })
+            item.dockHeight = Qt.binding(function () { return 20 + card.height + 6 + sessionPicker.height + 14 })
+        }
+    }
+
+    Row {
+        id: topRow
+        objectName: "greetTopRow"
+        visible: root.drift
+        anchors.horizontalCenter: parent.horizontalCenter
+        height: 38
+        spacing: 10
+        Text {
+            anchors.verticalCenter: parent.verticalCenter
+            // Named by the long date under the clock, which a reader reads.
+            Accessible.ignored: true
+            text: root.ctx.shortDateText || ""
+            color: root.theme.subtext
+            font.family:    root.uiFont
+            font.pixelSize: 13
+        }
+        Text {
+            anchors.verticalCenter: parent.verticalCenter
+            Accessible.ignored: true
+            text: "Log in"
+            color: root.theme.text
+            font.family:    root.uiFont
+            font.pixelSize: 13
+            font.weight:    Font.DemiBold
+        }
+    }
+
     // ── Clock + date ───────────────────────────────────────────────
     Column {
         id: clockBlock
+        objectName: "greetClock"
         anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottom:           card.top
-        anchors.bottomMargin:     56
+        // Drift: a fifth of the way down, as on the lock screen, and on a low
+        // screen as far up as the dock needs.
+        y: root.drift ? Math.round(Math.max(44, Math.min(root.height * 0.22, root.dockTop - height - 24)))
+                      : card.y - height - 56
         spacing: 4
 
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
             text:           root.ctx.timeText
             color:          root.theme.text
-            font.family:    root.theme.fontFamily
-            font.pixelSize: 120
+            font.family:    root.uiFont
+            font.features:  root.drift ? ({ "tnum": 1 }) : ({})
+            font.pixelSize: root.drift ? 136 : 120
+            font.letterSpacing: root.drift ? -3 : 0
             font.bold:      true
         }
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
             text:           root.ctx.dateText
             color:          root.theme.subtext
-            font.family:    root.theme.fontFamily
+            font.family:    root.uiFont
             font.pixelSize: 22
         }
     }
@@ -195,9 +255,10 @@ Item {
     // ── Auth card ──────────────────────────────────────────────────
     Column {
         id: card
-        anchors.centerIn: parent
-        anchors.verticalCenterOffset: 90
-        spacing: 14
+        objectName: "greetCard"
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: root.drift ? root.dockTop + 20 : (parent.height - height) / 2 + 90
+        spacing: root.drift ? 10 : 14
         transform: Translate { x: root.shakeOffset }
 
         // Drift logo, centred above the username. Tinted to the user's accent
@@ -211,7 +272,7 @@ Item {
             Image {
                 id: logo
                 source:            root.theme.logoSource
-                sourceSize.height: 84
+                sourceSize.height: root.drift ? 40 : 84
                 fillMode:          Image.PreserveAspectFit
                 smooth:            true
                 asynchronous:      true
@@ -233,7 +294,7 @@ Item {
             width:  340
             height: 44
             radius: height / 2
-            color:  Qt.rgba(root.theme.background.r, root.theme.background.g, root.theme.background.b, 0.55)
+            color:  root.pillColor
             border.width: 2
             border.color: usernameInput.activeFocus ? root.theme.active : root.theme.border
             Behavior on border.color { ColorAnimation { duration: 140 } }
@@ -260,7 +321,7 @@ Item {
                 enabled:             !root.ctx.checking
                 color:               root.theme.text
                 selectionColor:      root.theme.active
-                font.family:         root.theme.fontFamily
+                font.family:         root.uiFont
                 font.pixelSize:      16
 
                 // What a screen reader announces. The placeholder below is a
@@ -323,7 +384,8 @@ Item {
             width:  340
             height: 30
             radius: height / 2
-            color:  Qt.rgba(root.theme.background.r, root.theme.background.g, root.theme.background.b,
+            color:  root.drift ? root.pillColor
+                  : Qt.rgba(root.theme.background.r, root.theme.background.g, root.theme.background.b,
                             layoutPill.activeFocus ? 0.75 : 0.40)
             border.width: layoutPill.activeFocus ? 2 : 1
             border.color: layoutPill.activeFocus ? root.theme.active : root.theme.border
@@ -385,7 +447,7 @@ Item {
                     visible: layoutPill.switchable
                     text:  "⇄"
                     color: root.theme.subtext
-                    font.family:    root.theme.fontFamily
+                    font.family:    root.uiFont
                     font.pixelSize: 13
                 }
             }
@@ -408,7 +470,7 @@ Item {
             width:  340
             height: 52
             radius: height / 2
-            color:  Qt.rgba(root.theme.background.r, root.theme.background.g, root.theme.background.b, 0.55)
+            color:  root.pillColor
             border.width: 2
             border.color: root.ctx.hasError
                               ? root.theme.errorColor
@@ -633,6 +695,10 @@ Item {
             objectName: "greetStatusLine"
             anchors.horizontalCenter: parent.horizontalCenter
             height:  18
+            // A Column leaves out an item with no width. In the dock the line
+            // keeps its place while it is empty, so that a refused password
+            // does not move the fields.
+            width: root.drift ? Math.max(1, implicitWidth) : implicitWidth
             text: root.ctx.hasError ? root.ctx.errorText
                 : (root.ctx.recoveryNotice ? "󰀦  " + root.ctx.recoveryNotice
                 : (root.capsOn ? "󰪛  Caps Lock is on" : ""))
@@ -728,7 +794,7 @@ Item {
         id: sessionPicker
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom:           parent.bottom
-        anchors.bottomMargin:     40
+        anchors.bottomMargin:     root.drift ? 14 : 40
         spacing: 14
         visible: root.ctx.sessions.length > 0
 
@@ -876,7 +942,7 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     text:  root.ctx.sessionName
                     color: root.theme.subtext
-                    font.family:    root.theme.fontFamily
+                    font.family:    root.uiFont
                     font.pixelSize: 15
 
                     // Named rather than left to the default text reading, so the

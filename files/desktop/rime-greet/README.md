@@ -76,6 +76,19 @@ the next Enter starts a fresh `createSession`.
 A refused attempt clears the field, shakes the card and turns the password
 pill's outline red. The outline stays red until you type again.
 
+### The look: Drift or Classic
+
+The login screen is Drift's by default, arranged as the lock screen is: a black
+plate with the date hangs from the top edge, and the login fields and the
+session picker sit in a dock growing out of the bottom one. Classic, the legacy
+look, has them in the middle of the screen. Settings, Appearance, Login and lock
+screens chooses for both screens (`style=` in `motion/<user>`). The fields,
+their order and what a screen reader is told are the same in both.
+
+The plates are Rime Shell's `DriftPlates`, loaded through a `Loader` from
+`/usr/share/rime-shell/src/components/auth/DriftPlates.qml`. If they cannot load
+the login screen is Classic. `tests/test-rime-greet-drift.sh` checks both.
+
 ### Password field
 
 The password field draws its feedback with Rime Shell's `PasswordShapes`, the
@@ -272,11 +285,11 @@ Shell publishes what the login screen needs through
   wallpaper, validated as a real image and capped at 64 MiB;
 - `/var/lib/rime-greet/accents/<user>`: the accent from the shell's matugen
   output;
-- `/var/lib/rime-greet/motion/<user>`: three lines (`reduce=`, `speed=`,
-  `scale=`) from the shell's `settings.json`.
+- `/var/lib/rime-greet/motion/<user>`: four lines (`reduce=`, `speed=`,
+  `scale=`, `style=`) from the shell's `settings.json`.
 
 Rime Shell calls it after each wallpaper change (`WallpaperService`) and each
-motion-setting change (`SettingsService`), and
+change of the motion settings or the lock screen style (`SettingsService`), and
 `/usr/libexec/rime-shell-autostart` calls it once per session.
 `rime-greet-publish.service` runs it for every account at boot, before greetd,
 so the first login screen after an update is already right. The greeter

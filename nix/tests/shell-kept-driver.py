@@ -242,12 +242,6 @@ def corner():
     return "#%02x%02x%02x" % Image.open("/tmp/kept-corner.png").convert("RGB").getpixel((0, 0))
 
 
-def palette_shown():
-    """The frame's corner pixel is colors.json's background: the Shell shows the wallpaper's palette."""
-    bg = background()
-    return isinstance(bg, str) and len(bg) == 7 and bg.startswith("#") and corner() == bg.lower()
-
-
 def colour_pairs(a, b, pts, n=5):
     """The commonest (before, after) colours among the pixels that differ: says what changed, not only where."""
     from collections import Counter
@@ -325,19 +319,14 @@ if phase in ("full", "short"):
     cursor(640, 400); time.sleep(1)
 
     # 1. The picture with no panel ever opened, and the notch click with no window parked. It must carry the palette
-    #    the rest of the run has. On the first login the Shell paints its frame in ColorLoader's fallback #1a282a
-    #    until its wallpaper apply has run matugen (first_apply_done) and it has read colors.json. On a slow runner
-    #    that lands after this point, past the settle loop below, and every parked picture then differs from the
-    #    reference by the frame colour alone: CI 36,881-37,132 px, bbox the whole screen, the same in all three
-    #    pictures, in 7 runs. Reproduced by slowing matugen: 36,936 px, the reference (26, 40, 42) = #1a282a and the
-    #    parked picture the matugen palette. In those CI runs the apply's last step ran about 2 s after the driver
-    #    started, before the reference, so there the screen lagged colors.json too (not reproduced). So the
-    #    reference waits until the SCREEN shows colors.json's background, not only until the apply has finished.
-    #    Logged in two steps, so a run says how far the screen lagged the file.
+    #    the rest of the run has. On the first login the Shell paints in ColorLoader's fallback palette until its
+    #    wallpaper apply has run matugen (first_apply_done) and it has read colors.json; a reference taken before that
+    #    differs from every later picture by the palette alone. The screen can lag the file by a few seconds on a slow
+    #    runner (CI), and no one pixel tells the two palettes apart (the background is black in both), so the reference
+    #    waits for the apply, then ten seconds more, and the loop below takes it again while anything still changes.
     applied = wait_for(first_apply_done, 180, 1.0)
     log(f"first-login apply {'finished' if applied else 'NOT finished after 180 s'}: {times()}")
-    shown = wait_for(palette_shown, 180, 1.0)
-    log(f"first-login palette {'on screen' if shown else 'NOT on screen after 180 s'}: {times()}")
+    time.sleep(10)
     #    The reference must also be a settled bar: one taken while the bar still repaints its left side makes every
     #    later picture "differ" by the same pixels (CI: 765 px in (38,3)-(155,34), identical across all three
     #    retries). So it is retaken until two pictures a few seconds apart agree outside the clock.

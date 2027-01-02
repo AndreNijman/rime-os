@@ -2134,7 +2134,9 @@ RUN set -eux; \
             echo "FATAL: PowerControl.sh has no windows-check action — PowerMenu would hide the Windows row on every machine"; exit 1; \
         fi; \
     else \
-        grep -q 'windows-check' /usr/share/rime-shell/src/services/PowerMenu.qml; \
+        : 'PowerActions.qml since the Shell split it out of PowerMenu.qml; a shell pinned from before that has it in the menu.'; \
+        grep -qs 'windows-check' /usr/share/rime-shell/src/services/PowerActions.qml \
+            /usr/share/rime-shell/src/services/PowerMenu.qml; \
     fi; \
     bash -n "$P"; \
     # ── the shell scripts' compositor adapter must arrive with them ─────────
