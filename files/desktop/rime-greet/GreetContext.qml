@@ -178,6 +178,7 @@ Item {
     // ── Live clock (local ticker, mirrors the Lockscreen) ─────────
     property string timeText: Qt.formatDateTime(new Date(), "hh:mm")
     property string dateText: Qt.formatDateTime(new Date(), "dddd, d MMMM")
+    property string shortDateText: Qt.formatDateTime(new Date(), "ddd d MMM")
     Timer {
         interval: 1000
         running:  true
@@ -186,6 +187,7 @@ Item {
             var now = new Date()
             ctx.timeText = Qt.formatDateTime(now, "hh:mm")
             ctx.dateText = Qt.formatDateTime(now, "dddd, d MMMM")
+            ctx.shortDateText = Qt.formatDateTime(now, "ddd d MMM")
         }
     }
 
@@ -675,9 +677,19 @@ Item {
         "file://" + (Quickshell.env("RIME_GREET_SHELL_ROOT") || "/usr/share/rime-shell")
         + "/src/components/auth/PasswordShapes.qml"
 
+    // ── The look: Drift, or Classic (legacy) ──────────────────────
+    // Drift unless the last user chose Classic in Settings, Appearance; the
+    // style is published with the motion settings below. Its black plates are
+    // Rime Shell's DriftPlates, loaded as the shapes are; GreetSurface draws
+    // Classic when they cannot be.
+    property string loginStyle: "drift"
+    readonly property url platesSource:
+        "file://" + (Quickshell.env("RIME_GREET_SHELL_ROOT") || "/usr/share/rime-shell")
+        + "/src/components/auth/DriftPlates.qml"
+
     // ── Motion (the user's own Reduce Motion and speed) ───────────
     // Published beside the accent by /usr/libexec/rime-greet-wallpaper from
-    // Rime Shell's settings.json, three lines from a closed vocabulary. The
+    // Rime Shell's settings.json, four lines from a closed vocabulary. The
     // password field's shapes (PasswordShapes, loaded from Rime Shell) move on
     // these, so a user who turned Reduce Motion on is not shown motion at the
     // login screen either. Validated again here, line by line; anything else
@@ -700,11 +712,12 @@ Item {
         property var _seen: ({})
         stdout: SplitParser {
             onRead: function(line) {
-                var m = /^(reduce|speed|scale)=(.*)$/.exec(line.trim())
+                var m = /^(reduce|speed|scale|style)=(.*)$/.exec(line.trim())
                 if (!m) return
                 var v = m[2]
                 if (m[1] === "reduce" && (v === "0" || v === "1")) motionProc._seen.reduce = v === "1"
                 else if (m[1] === "speed" && /^(snappy|balanced|relaxed)$/.test(v)) motionProc._seen.speed = v
+                else if (m[1] === "style" && /^(drift|classic)$/.test(v)) motionProc._seen.style = v
                 else if (m[1] === "scale" && /^[0-9]{1,2}(\.[0-9]{1,4})?$/.test(v)
                          && parseFloat(v) >= 0 && parseFloat(v) <= 2.5) motionProc._seen.scale = parseFloat(v)
             }
@@ -714,6 +727,7 @@ Item {
             ctx.motionReduced = s.reduce === true
             ctx.motionSpeed   = s.speed !== undefined ? s.speed : "balanced"
             ctx.motionScale   = s.scale !== undefined ? s.scale : 1.0
+            ctx.loginStyle    = s.style !== undefined ? s.style : "drift"
             motionProc._seen  = ({})
         }
     }

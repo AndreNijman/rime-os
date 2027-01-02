@@ -7,7 +7,7 @@
 #  (loaded from /usr/share/rime-shell), one geometric shape per character, on
 #  the last user's own motion settings — Reduce Motion above all. Those arrive
 #  the way the accent does: /usr/libexec/rime-greet-wallpaper, a NOPASSWD root
-#  helper, reads the user's settings.json AS THE USER and publishes three
+#  helper, reads the user's settings.json AS THE USER and publishes four
 #  validated lines to /var/lib/rime-greet/motion/<user>.
 #
 #  What must hold:
@@ -41,23 +41,29 @@ want() {    # want <label> <input> <expected output>
     else bad "$1 — got [$(printf '%s' "$got" | tr '\n' ' ')]"; fi
 }
 want "the settings a user set are carried" \
-    '{"reduceMotion":true,"motionSpeed":"relaxed","motionScale":1.5}' 'reduce=1\nspeed=relaxed\nscale=1.5'
-want "defaults when there is no file at all" '' 'reduce=0\nspeed=balanced\nscale=1'
+    '{"reduceMotion":true,"motionSpeed":"relaxed","motionScale":1.5}' 'reduce=1\nspeed=relaxed\nscale=1.5\nstyle=drift'
+want "defaults when there is no file at all" '' 'reduce=0\nspeed=balanced\nscale=1\nstyle=drift'
 want "a pre-motion file migrates animDuration by its ratio to 320" \
-    '{"animDuration":480,"reduceMotion":false}' 'reduce=0\nspeed=balanced\nscale=1.50'
+    '{"animDuration":480,"reduceMotion":false}' 'reduce=0\nspeed=balanced\nscale=1.50\nstyle=drift'
 want "motionScale wins over a stale animDuration" \
-    '{"animDuration":960,"motionScale":0.8}' 'reduce=0\nspeed=balanced\nscale=0.8'
+    '{"animDuration":960,"motionScale":0.8}' 'reduce=0\nspeed=balanced\nscale=0.8\nstyle=drift'
 want "an unknown speed is the default, not a string passed through" \
-    '{"motionSpeed":"warp"}' 'reduce=0\nspeed=balanced\nscale=1'
+    '{"motionSpeed":"warp"}' 'reduce=0\nspeed=balanced\nscale=1\nstyle=drift'
 want "a newline smuggled into a string cannot add a line" \
-    '{"motionSpeed":"balanced\nreduce=1","reduceMotion":false}' 'reduce=0\nspeed=balanced\nscale=1'
-want "an out-of-range scale is the default" '{"motionScale":99}' 'reduce=0\nspeed=balanced\nscale=1'
-want "a scale that is not a number is the default" '{"motionScale":"1.5; rm -rf /"}' 'reduce=0\nspeed=balanced\nscale=1'
-want "reduceMotion must be a JSON boolean" '{"reduceMotion":"true"}' 'reduce=0\nspeed=balanced\nscale=1'
+    '{"motionSpeed":"balanced\nreduce=1","reduceMotion":false}' 'reduce=0\nspeed=balanced\nscale=1\nstyle=drift'
+want "an out-of-range scale is the default" '{"motionScale":99}' 'reduce=0\nspeed=balanced\nscale=1\nstyle=drift'
+want "a scale that is not a number is the default" '{"motionScale":"1.5; rm -rf /"}' 'reduce=0\nspeed=balanced\nscale=1\nstyle=drift'
+want "reduceMotion must be a JSON boolean" '{"reduceMotion":"true"}' 'reduce=0\nspeed=balanced\nscale=1\nstyle=drift'
+want "Classic chosen since the move to Drift is carried" \
+    '{"lookVersion":1,"lockStyle":"classic"}' 'reduce=0\nspeed=balanced\nscale=1\nstyle=classic'
+want "Classic in a file from before the move is not a choice" \
+    '{"lockStyle":"classic"}' 'reduce=0\nspeed=balanced\nscale=1\nstyle=drift'
+want "a style that does not exist is Drift" \
+    '{"lookVersion":1,"lockStyle":"floe"}' 'reduce=0\nspeed=balanced\nscale=1\nstyle=drift'
 lines="$(prefs "$(head -c 200000 /dev/urandom | base64 -w0)")"
-[ "$(printf '%s\n' "$lines" | grep -cvE '^(reduce=[01]|speed=(snappy|balanced|relaxed)|scale=[0-9]{1,2}(\.[0-9]{1,4})?)$')" = 0 ] \
-    && [ "$(printf '%s\n' "$lines" | grep -c .)" = 3 ] \
-    && ok "200 KB of noise still yields exactly three valid lines" \
+[ "$(printf '%s\n' "$lines" | grep -cvE '^(reduce=[01]|speed=(snappy|balanced|relaxed)|scale=[0-9]{1,2}(\.[0-9]{1,4})?|style=drift)$')" = 0 ] \
+    && [ "$(printf '%s\n' "$lines" | grep -c .)" = 4 ] \
+    && ok "200 KB of noise still yields exactly four valid lines" \
     || bad "noise produced: $lines"
 grep -qE '^\s*\[ "\$\{BASH_SOURCE\[0\]\}" = "\$0" \] \|\| return 0' "$HELPER" \
     && ok "sourcing the helper runs nothing past the parser" \
@@ -84,6 +90,9 @@ onread="$(printf '%s\n' "$block" | sed -n '/onRead:/,/^            }$/p')"
 printf '%s' "$onread" | grep -qE 'ctx\.motion' \
     && bad "a line sets ctx.motion* on its own (a trailing empty line would reset it)" \
     || ok "no single line sets the motion properties; the exit handler applies them"
+printf '%s\n' "$block" | grep -qF '(drift|classic)' \
+    && printf '%s\n' "$block" | grep -qF 's.style !== undefined ? s.style : "drift"' \
+    && ok "the style is validated too, and is Drift when none is published" || bad "the style is not validated, or does not default to Drift"
 printf '%s\n' "$block" | grep -qE 'ctx\.motionReduced *= *s\.reduce === true' \
     && ok "Reduce Motion is applied once the read has finished" || bad "Reduce Motion is not applied on exit"
 

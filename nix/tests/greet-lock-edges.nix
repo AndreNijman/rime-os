@@ -159,9 +159,15 @@ let
                 time.sleep(2)
             def worst(points):
                 return max((max(abs(a - b) for a, b in zip(at(x, y), ref)), (x, y), at(x, y)) for x, y in points)
+            # Not where Drift's two black plates meet the edge (190 px wide at the top, 404 at the bottom, a 10 px
+            # curve either side): those must be there, and black.
+            def beside(y, half):
+                return [(x, y) for x in range(w) if abs(x - w / 2) > half]
+            missing = [(w // 2 + dx, y) for y, half in ((0, 90), (h - 1, 195)) for dx in (-half, 0, half)
+                       if at(w // 2 + dx, y) != (0, 0, 0)]
             res = {
-                "top": worst([(x, 0) for x in range(w)]),
-                "bottom": worst([(x, h - 1) for x in range(w)]),
+                "top": worst(beside(0, 107)),
+                "bottom": worst(beside(h - 1, 214)),
                 "left": worst([(0, y) for y in range(h)]),
                 "right": worst([(w - 1, y) for y in range(h)]),
             }
@@ -169,6 +175,7 @@ let
                   + ", ".join(f"{k} worst {d} at {xy} {p}" for k, (d, xy, p) in res.items()))
             assert settled, \
                 f"{name}: the dimmed, blurred wallpaper {DIMMED} never settled on the screen in 180 s (backdrop {ref}, interior spread {spread})"
+            assert not missing, f"{name}: Drift's plates are not at the edges: {missing}"
             bad = {k: v for k, v in res.items() if v[0] > 4}
             assert not bad, f"{name}: a frame at the edges: {bad}"
 
