@@ -23,6 +23,10 @@ PROG = os.environ.get("RIME_NIXOS_MOVE_PROG") or os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "..", "..", "files", "system", "libexec", "rime-nixos-move")
 GATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "files", "system", "nixos-move",
                          "nixos-move.json")
+SHIPPED_GATE = {"automatic": True,
+                "payload": "ghcr.io/andrenijman/rime-os-nixos-payload@sha256:"
+                           "735d3ab855433db4820d63f0b2f6f84deb8569ffe32acd0ab87c7c4f9a591e29",
+                "bootc_until": "2027-02-01", "serial": 4}
 
 
 def load():
@@ -232,16 +236,20 @@ class Base(unittest.TestCase):
 
 
 class Gate(Base):
-    def test_the_shipped_gate_is_off(self):
-        off, why = self.m.gate_is_off(GATE_FILE)   # off, with at most a serial (the gate that turns it off again)
-        self.assertTrue(off, why)
-        # Serial 2 was on for every machine: a lower or missing serial would let a rolled-back image turn it on again.
+    def test_the_shipped_gate_is_on_for_every_machine(self):
+        # This release ships the gate on for every machine: no machine list, the payload by digest, the end date.
         with open(GATE_FILE) as f:
-            self.assertGreaterEqual(json.load(f).get("serial", 0), 3)
+            self.assertEqual(json.load(f), SHIPPED_GATE)
+        self.assertFalse(self.m.gate_is_off(GATE_FILE)[0])
         self.m.GATE = GATE_FILE
         on, ref, why = self.m.read_gate()
-        self.assertFalse(on)
-        self.assertEqual(self.m.main(["status"]), self.m.EXIT_OFF)
+        self.assertTrue(on, why)
+        self.assertEqual(ref, SHIPPED_GATE["payload"])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = self.m.main(["status"])
+        self.assertEqual(rc, self.m.EXIT_MOVED, out.getvalue())
+        self.assertIn("moves it to Rime OS on NixOS", out.getvalue())
 
     def test_off_does_nothing_at_all(self):
         self.gate(automatic=False, payload="")
@@ -302,7 +310,7 @@ class ShippableOff(Base):
 
     def test_the_shipped_gate_and_every_off_gate_with_a_serial_ship(self):
         with open(GATE_FILE) as f:
-            self.assertTrue(self.m.gate_is_off(GATE_FILE)[0], f.read())
+            self.assertEqual(json.load(f), SHIPPED_GATE)
         for raw in ('{"automatic": false, "payload": ""}', '{"automatic": false, "payload": "", "serial": 0}',
                     '{"automatic": false, "payload": "", "serial": 2}',
                     '{"automatic": false, "payload": "", "serial": 7, "machines": []}'):
