@@ -1192,6 +1192,50 @@ exec "$1"
         self.assertEqual(e.exception.name, "no-inhibitor")
 
 
+class ReadOnlyBoot:
+    """BDIR as the kernel treats a filesystem mounted read-only: a write under it raises EROFS until the program
+    remounts it (B.run is the seam). STUCK: a device that cannot be written."""
+
+    def __init__(self, bdir, calls, stuck=False):
+        self.bdir, self.calls, self.stuck, self.ro = bdir, calls, stuck, True
+        self.RW = ["mount", "-o", "remount,rw", bdir]
+        self.RO = ["mount", "-o", "remount,ro", bdir]
+
+    def run(self, cmd, **kw):
+        if list(cmd) not in (self.RW, self.RO):
+            return self.inner(cmd, **kw)
+        self.calls.append(("run", tuple(cmd)))
+        if self.stuck:
+            return B.subprocess.CompletedProcess(cmd, 32, "", "write-protected")
+        self.ro = list(cmd) == self.RO
+        return B.subprocess.CompletedProcess(cmd, 0, "", "")
+
+    def guard(self, path):
+        if self.ro and str(path).startswith(self.bdir + "/"):
+            raise OSError(30, "Read-only file system", str(path))
+
+    def open(self, path, mode="r", *a, **k):
+        if set(mode) & set("wax+"):
+            self.guard(path)
+        return open(path, mode, *a, **k)
+
+    def __enter__(self):
+        self.inner, self.was = B.run, B.read_only
+        self.real = {n: getattr(os, n) for n in ("replace", "unlink")}
+        B.run, B.open = self.run, self.open
+        B.read_only = lambda p: self.ro if p == self.bdir else False
+        for n, f in self.real.items():
+            setattr(os, n, lambda p, *a, _f=f, **k: (self.guard(p), _f(p, *a, **k))[1])
+        return self
+
+    def __exit__(self, *exc):
+        for n, f in self.real.items():
+            setattr(os, n, f)
+        B.run, B.read_only = self.inner, self.was
+        del B.open
+        return False
+
+
 class StartRecord(unittest.TestCase):
     """The start record (STATE/state.json): every step after it exists is inside the rollback, so a start that fails in
     the backup, while masking the old side or at the first fsck gate unmasks what it masked and records `rolled back`;
@@ -1201,7 +1245,7 @@ class StartRecord(unittest.TestCase):
     NAMES = ("gather", "PAYLOAD_KEY_FILE", "mount", "run", "STATE", "RUN_DIR", "wait_units", "do_backup",
              "mask_old_side", "unmask_old_side", "fsck_gate", "containment_snapshot", "carry_preview", "boot_had",
              "undo_boot", "test_restore_point", "chroot", "first_activation", "loader_esp", "boot_env_set",
-             "verify_secureboot", "menu_kernels", "take_inhibitor")
+             "verify_secureboot", "menu_kernels", "take_inhibitor", "read_only")
 
     def setUp(self):
         self.d = tempfile.mkdtemp()
@@ -1222,6 +1266,7 @@ class StartRecord(unittest.TestCase):
         self.verified = []
         B.verify_secureboot = lambda p, cert=None: self.verified.append(p) or {"path": p, "sha256": "0" * 64,
                                                                                  "signature": 0}
+        B.read_only = lambda p: False   # never asks about (or remounts) the /boot of the machine running this
         B.menu_kernels = lambda bdir: [os.path.join(bdir, "rime/nixos/k-bzImage.efi")]
         keyfile = os.path.join(self.d, "nixos-bridge-payload.pub")
         pathlib.Path(keyfile).write_text(TEST_KEY + "\n")
@@ -1431,6 +1476,64 @@ class StartRecord(unittest.TestCase):
         # the start's own rollback puts custom.cfg back as it was
         self.assertEqual(pathlib.Path(g, "custom.cfg").read_text(), self.old_custom)
         self.assertEqual(self.record()["steps"][-1], "rolled back")
+
+    def test_a_read_only_boot_is_writable_for_the_start_and_put_back(self):
+        # bootc's fstab line mounts a /boot partition `ro` (encrypted v3.2.2 installs, 2026-12-30): the start installed
+        # everything, could not write custom.cfg, and its rollback failed the same way
+        g = self.to_the_boot_entry()
+        boot = ReadOnlyBoot(os.path.dirname(g), self.calls)
+        seen = []
+
+        def chroot(t, *cmd, **kw):
+            if cmd and cmd[0].endswith("/bin/switch-to-configuration"):
+                seen.append((boot.ro, B.FALLBACK_BLOCK in pathlib.Path(g, "custom.cfg").read_text()))
+                raise B.Failed("TEST failure at switch-to-configuration")
+            return B.subprocess.CompletedProcess(cmd, 0, "", "")
+        B.chroot = chroot
+        with boot, self.assertRaisesRegex(B.Failed, "TEST failure"):
+            self.start()
+        self.assertEqual(seen, [(False, True)])
+        self.assertEqual(pathlib.Path(g, "custom.cfg").read_text(), self.old_custom)
+        self.assert_rolled_back(["rime-update-check.timer"])
+        self.assertTrue(boot.ro, "/boot was left writable")
+        bind = next(i for i, c in enumerate(self.calls) if c[:2] == ("mount", "--bind") and c[2] == boot.bdir)
+        self.assertLess(self.calls.index(("run", tuple(boot.RW))), bind,
+                        "/boot was bound into the new system while it was read-only")
+
+    def test_a_boot_made_read_only_again_during_the_start_is_remounted(self):
+        g = self.to_the_boot_entry()
+        boot = ReadOnlyBoot(os.path.dirname(g), self.calls)
+        reached = []
+
+        def chroot(t, *cmd, **kw):
+            if "validate" in cmd:
+                boot.ro = True   # another program put the shared filesystem flag back
+            if cmd and cmd[0].endswith("/bin/switch-to-configuration"):
+                reached.append(True)
+                raise B.Failed("TEST failure at switch-to-configuration")
+            return B.subprocess.CompletedProcess(cmd, 0, "", "")
+        B.chroot = chroot
+        with boot, self.assertRaisesRegex(B.Failed, "TEST failure"):
+            self.start()
+        self.assertEqual(reached, [True])
+        self.assert_rolled_back(["rime-update-check.timer"])
+
+    def test_a_boot_that_cannot_be_made_writable_stops_the_start_before_anything_is_made(self):
+        g = self.to_the_boot_entry()
+        boot = ReadOnlyBoot(os.path.dirname(g), self.calls, stuck=True)
+        with boot, self.assertRaisesRegex(B.Failed, "could not be remounted read-write"):
+            self.start()
+        rec = self.record()
+        self.assertEqual(rec["steps"], ["rolled back"])
+        self.assertIsNone(B.record_refusal(B.start_record()), "rime update is refused after a start that did nothing")
+        self.assertEqual([c for c in self.calls if c[0] == "run" and "subvolume" in c[1]], [])
+
+    def test_a_writable_boot_is_not_remounted(self):
+        self.to_the_boot_entry()
+        B.chroot = self.fails_in("chroot")
+        with self.assertRaises(B.Failed):
+            self.start()
+        self.assertEqual([c for c in self.calls if "remount" in " ".join(map(str, c[1])) and c[0] == "run"], [])
 
     def test_a_payload_swapped_after_verify_is_not_what_start_installs(self):
         # H1 (2026-12-16): the store and the registration are installed from the descriptors verify_payload hashed.
@@ -2548,6 +2651,17 @@ class Undo(unittest.TestCase):
         self.assertEqual(B.undo_record_refusal(rec)[0], "nothing-to-undo")
         self.assertIn(["umount", self.top], self.calls)
 
+    def test_undo_on_a_read_only_boot(self):
+        boot = ReadOnlyBoot(os.path.join(self.top, "boot"), [])
+        with boot:
+            rc, out = self.undo(yes=False)
+            self.assertEqual((rc, boot.calls), (B.EXIT_OK, []), "a plan remounted /boot")
+            rc, out = self.undo()
+        self.assertEqual(rc, B.EXIT_OK, out)
+        self.assertEqual([list(c[1]) for c in boot.calls], [boot.RW, boot.RO])
+        self.assertNotIn(self.HOOK, pathlib.Path(self.top, "boot/grub2/custom.cfg").read_text())
+        self.assertFalse(os.path.lexists(os.path.join(self.top, "boot/grub2/rime-nixos.cfg")))
+
     def test_only_enabled_timers_start_for_an_old_record(self):
         self.enabled = {"rime-update-check.timer"}
         self.undo()
@@ -2849,6 +2963,25 @@ class Recover(unittest.TestCase):
         self.assertEqual(rc, B.EXIT_OK)
         self.assertIn("nothing to recover", out)
         self.assertEqual(self.calls, [])
+
+    def test_recover_on_a_read_only_boot(self):
+        # a start the power took after it armed the fallback: its blocks are in custom.cfg, on a /boot mounted `ro`
+        g = pathlib.Path(self.top, "boot/grub2/custom.cfg")
+        old = g.read_text()
+        g.write_text(B.custom_with_fallback(old))
+        self.rec["fallback"] = "armed"
+        self.write_record()
+        boot = ReadOnlyBoot(os.path.join(self.top, "boot"), [])
+        state, B.fallback_state = B.fallback_state, lambda: "armed"
+        try:
+            with boot:
+                rc, out = self.recover()
+        finally:
+            B.fallback_state = state
+        self.assertEqual(rc, B.EXIT_OK, out)
+        self.assertEqual(self.record()["steps"][-1], "rolled back")
+        self.assertNotIn("rime-migrate-fallback", g.read_text())
+        self.assertTrue(boot.ro)
 
     def test_a_timer_starts_only_once_the_record_is_rolled_back(self):
         saw = {}

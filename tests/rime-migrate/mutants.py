@@ -15,6 +15,28 @@ import mutant_pool
 PROG = os.path.join(HERE, "..", "..", "files", "system", "libexec", "rime-migrate")
 
 MUTANTS = [
+    # 2026-12-30: /boot on its own partition is mounted `ro` by bootc's fstab line (encrypted installs)
+    ("a read-only /boot not remounted",
+     "        if read_only(self.bdir):\n            r = run(",
+     "        if False:\n            r = run("),
+    ("/boot remounted only once the closure is installed",
+     "        sig.boot.open()\n        if a.backup:\n",
+     "        if a.backup:\n"),
+    ("/boot not looked at again before it is written",
+     "        sig.boot.open()   # still writable, minutes later\n",
+     ""),
+    ("/boot left writable",
+     "                    sig.boot.close()\n",
+     "                    pass\n"),
+    ("undo and recover write a read-only /boot",
+     "    with WritableBoot(bdir):\n        return undo_boot_hook_writable(bdir)\n",
+     "    return undo_boot_hook_writable(bdir)\n"),
+    ("a remount that did not take is trusted",
+     "            if r.returncode or read_only(self.bdir):\n",
+     "            if False:\n"),
+    ("a rollback writes a /boot the start never wrote",
+     "    if old_custom is not None and read(p) == old_custom:\n",
+     "    if False:\n"),
     # round 5 review (2026-12-19): an unreadable SecureBoot variable, a malformed list and the read paths
     ("an unreadable SecureBoot variable skips the key check",
      "        sb, out[\"secure_boot_error\"] = None, f\"{os.path.join(EFIVARS, 'SecureBoot-' + EFI_GLOBAL)}: {e}\"\n",
