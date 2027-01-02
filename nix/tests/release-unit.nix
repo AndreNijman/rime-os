@@ -264,7 +264,8 @@ open(os.environ["OUT"], "w").write(s.replace(os.environ["OLD"], os.environ["NEW"
   mutant "a registry error ends the run early" \
     "        why = f\"cannot call it released: {type(e).__name__}: {e}\"" "        released, why = True, str(e)"
   mutant "an unexpected error fails the early exit instead of building" \
-    '    except Exception as e:  # noqa: BLE001' '    except (Refused, OSError, subprocess.SubprocessError) as e:  # noqa: BLE001'
+    '    except Exception as e:  # noqa: BLE001 - every failure to prove "released"' \
+    '    except (Refused, OSError, subprocess.SubprocessError) as e:  # noqa: BLE001 - every failure to prove "released"'
   mutant "a re-run lifts a halt" '    if entry and entry.get("halt"):' '    if False:'
   mutant "a roots file line that is not a store path reaches Nix" '                if not valid_store_path(ln):' '                if False:'
   # run 49315656345: two narinfos of one stage name one content-addressed NAR
