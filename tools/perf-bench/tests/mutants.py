@@ -52,6 +52,12 @@ MUTANTS = [
     ("missing settings read as zero", "manifest.py",
      '            return unavailable("not present")\n        except PermissionError:',
      '            return "0"\n        except PermissionError:'),
+    ("a wrapped energy counter is a small number", "runner.py",
+     "total += end - start if end >= start else end - start + span", "total += abs(end - start)"),
+    ("a second energy wrap goes unnoticed", "runner.py",
+     "        if seconds * MAX_PACKAGE_W * 1e6 >= span:\n", "        if False:\n"),
+    ("a package is counted twice", "manifest.py",
+     'if not zone.startswith("intel-rapl:") or', "if"),
     ("a lost charger does not stop the session", "runner.py",
      "            if not fit:\n", "            if False:\n"),
 ]

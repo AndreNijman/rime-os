@@ -481,6 +481,28 @@ class Running(unittest.TestCase):
         self.assertEqual({e["metric"] for e in s.counters},
                          {"psi_cpu_some", "psi_io_some", "psi_memory_some", "psi_memory_full"})
 
+    def test_package_energy_survives_one_wrap_and_refuses_what_it_cannot_know(self):
+        used = runner.package_energy_used
+        span = 65_532_610_987
+        self.assertEqual(used({"p0": (100, span), "p1": (5, span)}, {"p0": (400, span), "p1": (6, span)}, 60), 301)
+        self.assertEqual(used({"p0": (span - 10, span)}, {"p0": (30, span)}, 60), 40)
+        self.assertIsNone(used({"p0": (0, span)}, {"p0": (30, span)}, 200))
+        self.assertIsNone(used({}, {}, 60))
+        self.assertIsNone(used({"p0": (0, span)}, {}, 60))
+
+    def test_package_energy_is_read_once_per_package(self):
+        zone = {"name": "package-0", "energy_uj": "50", "max_energy_range_uj": "65532610987"}
+        files = {f"sys/class/powercap/{z}/{k}": v for z in ("intel-rapl:0", "intel-rapl-mmio:0") for k, v in zone.items()}
+        files["sys/class/powercap/intel-rapl:0:0/name"] = "core"
+        m = FakeMachine(self, **files)
+        paths = [os.path.join(m.root, f"sys/class/powercap/{z}/energy_uj") for z in ("intel-rapl:0", "intel-rapl-mmio:0")]
+        s, error = self.session(m, ADAPTER + f"\nfor p in {paths!r}:\n f=open(p,'r+');n=int(f.read());f.seek(0);f.write(str(n+7));f.close()")
+        self.assertIsNone(error)
+        found = [e for e in s.counters if e["metric"] == "package_energy"]
+        self.assertEqual(([(e["start"], e["end"], e["unit"]) for e in found], s.problems), ([(0, 7, "uJ")] * 4, []))
+        os.unlink(paths[0])
+        self.assertEqual(manifest.package_energy(m.tree), {})
+
     def test_setup_and_teardown_wrap_each_arm(self):
         m = FakeMachine(self)
         log = os.path.join(m.root, "order")
