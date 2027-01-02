@@ -3009,6 +3009,140 @@ def refuse_older_source(a, prev):
                           "is released with --allow-older-source (the workflow's rollback input).")
 
 
+# ── What changed, for people (docs/nixos/updates-and-release.md §3.1 `notes`) ──
+# Shown by Rime Shell's "What's in this update" from the file `rime update` keeps, so it opens without a network.
+NOTES_MAX = 30          # releases carried
+NOTES_REFRESH = 5       # of the ones carried already, how many are read from the site again (its words get edited)
+NOTES_TIME = 90         # seconds for all of it: a release never waits longer for its notes
+NOTES_TEXT = 2000       # characters in one text
+
+
+def note_text(s):
+    """Markdown from a pull request as the plain text a window shows: one line per paragraph or list item."""
+    s = re.sub(r"<!--.*?-->", "", (s or "").replace("\r", ""), flags=re.S)
+    s = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", s).replace("`", "").replace("**", "")
+    s = re.sub(r"[\x00-\x09\x0b-\x1f\x7f]", " ", s)
+    s = re.sub(r"(?m)^\s*[-*] +", "\n\u2022 ", s)
+    lines = [" ".join(p.split()) for p in re.split(r"\n\s*\n|\n(?=\u2022)", s)]
+    return "\n".join(p for p in lines if p)[:NOTES_TEXT]
+
+
+def release_note_section(body):
+    """The text under a pull request's `## Release note`, None when it has no such section."""
+    m = re.search(r"(?ims)^##[ \t]+release note[ \t]*$(.*?)(?=^##?[ \t]|\Z)", (body or "").replace("\r", ""))
+    return note_text(m.group(1)) if m else None
+
+
+def note_change(area, title, body):
+    """One merged pull request as a change, or None for one nobody using Rime would notice."""
+    m = re.match(r"^\s*(\w+)(?:\([^)]*\))?(!)?:\s*(.+)$", title or "")
+    prefix, words = (m.group(1).lower(), m.group(3)) if m else ("", (title or "").strip())
+    note = release_note_section(body)
+    if note is None and prefix not in ("feat", "fix", "perf"):
+        return None
+    if not words or (note is not None and note.rstrip(".").lower() in ("", "none", "n/a")):
+        return None
+    words = note_text(words)
+    return {"area": area, "kind": {"feat": "new", "fix": "fixed"}.get(prefix, "improved"),
+            "title": words[:1].upper() + words[1:], "summary": note or ""}
+
+
+def merged_pulls(history, old, new):
+    """[(number, title)] of the pull requests merged on main from `old` to `new`, newest first."""
+    out = git(["log", "--first-parent", "--merges", "--format=%s%x1f%b%x1e", f"{old}..{new}"], cwd=history)
+    found = []
+    for entry in out.stdout.decode(errors="replace").split("\x1e"):
+        subject, _, body = entry.strip("\n").partition("\x1f")
+        m = re.match(r"Merge pull request #(\d+) ", subject)
+        if m:
+            found.append((int(m.group(1)), body.strip().split("\n")[0]))
+    return found
+
+
+def notes_entry(release, issued, changes):
+    """This release, as the site's releases are described. One change gives it its title, more name the first."""
+    order = {"new": 0, "security": 1, "improved": 2, "fixed": 3}
+    changes = sorted(changes, key=lambda c: order[c["kind"]])
+    more = len(changes) - 1
+    title = "Maintenance build" if not changes else changes[0]["title"] + (
+        "" if more == 0 else f", and {more} more change{'s' if more > 1 else ''}")
+    date = datetime.datetime.fromtimestamp(issued, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {"id": release, "title": title, "date": date, "maintenance": not changes, "summary": "", "changes": changes}
+
+
+def site_entry(d):
+    """A release as https://rimeos.com/updates/<id>.json describes it, cut to what the notes carry."""
+    s = lambda v: v[:NOTES_TEXT] if isinstance(v, str) else ""
+    return {"id": d["id"], "title": s(d.get("title")), "date": s(d.get("date")),
+            "maintenance": d.get("maintenance") is True, "summary": s(d.get("summary")),
+            "changes": [{k: s(c.get(k)) for k in ("area", "kind", "title", "summary")} for c in d.get("changes") or []]}
+
+
+def get_json(url, deadline, headers=None):
+    """One GET within what is left of the time, no retry: everything that asks has something to fall back on."""
+    import urllib.request
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise Refused(f"{url}: no time left")
+    req = urllib.request.Request(url, headers={"User-Agent": "rime-nix-release", **(headers or {})})
+    with urllib.request.urlopen(req, timeout=min(15, left)) as r:
+        return json.loads(r.read(8 << 20))
+
+
+def release_notes(a, release, issued, prev):
+    """The manifest's `notes`: this release, from the pull requests merged since `prev`, and the releases before it,
+    as the site has them or as `prev` carried them. Each part that fails is left out and said: notes never stop a
+    release. None without --notes-site."""
+    site = (getattr(a, "notes_site", None) or "").rstrip("/")
+    if not site:
+        return None
+    deadline = time.monotonic() + NOTES_TIME
+    known = {}
+    try:
+        known = {e["id"]: e for e in ((prev or {}).get("notes") or {}).get("releases") or []}
+    except (AttributeError, KeyError, TypeError) as e:
+        log(f"notes: what the previous release carried does not read ({e})")
+    try:
+        index = [e["id"] for e in get_json(f"{site}/index.json", deadline)["releases"]
+                 if RELEASE_RE.match(e["id"]) and not e.get("maintenance")]
+        index = sorted(set(index), key=parse_release, reverse=True)[:NOTES_MAX]
+        for n, rid in enumerate(index):
+            if rid in known and n >= NOTES_REFRESH:
+                continue
+            try:
+                known[rid] = site_entry(get_json(f"{site}/{rid}.json", deadline))
+            except Exception as e:  # noqa: BLE001
+                log(f"notes: {rid} is left as it was: {type(e).__name__}: {e}")
+    except Exception as e:  # noqa: BLE001
+        log(f"notes: the site's list of releases: {type(e).__name__}: {e}")
+    if prev:
+        try:
+            changes = []
+            token = os.environ.get("GITHUB_TOKEN", "")
+            auth = {"Accept": "application/vnd.github+json", **({"Authorization": f"Bearer {token}"} if token else {})}
+            for area, repo, history, old, new in (
+                    ("shell", a.notes_shell_repo, a.shell_history, offered_source(prev, "rime_shell", "notes"), a.rime_shell),
+                    ("system", a.notes_os_repo, a.os_history, offered_source(prev, "rime_os", "notes"), a.rime_os)):
+                for number, title in merged_pulls(history, old, new) if history and old != new else []:
+                    body = None
+                    try:
+                        pull = get_json(f"{a.gh_api.rstrip('/')}/repos/{repo}/pulls/{number}", deadline, auth)
+                        title, body = pull.get("title") or title, pull.get("body")
+                    except Exception as e:  # noqa: BLE001
+                        log(f"notes: {repo}#{number} by its title alone: {type(e).__name__}: {e}")
+                    c = note_change(area, title, body)
+                    if c:
+                        changes.append(c)
+            known[release] = notes_entry(release, issued, changes[:80])
+        except Exception as e:  # noqa: BLE001
+            log(f"notes: what {release} changes: {type(e).__name__}: {e}")
+    ids = sorted((i for i in known if RELEASE_RE.match(i)), key=parse_release, reverse=True)
+    # The one being released always; the others only when they changed something.
+    keep = [i for i in ids if i == release or not known[i].get("maintenance")][:NOTES_MAX]
+    log(f"notes: {len(keep)} releases, {len(known[release]['changes']) if release in known else 'no'} changes in {release}")
+    return {"schema": 1, "releases": [known[i] for i in keep]} if keep else None
+
+
 def cmd_publish(a):
     for k in ("rime_os", "rime_shell", "nixpkgs"):
         if not SHA40_RE.match(getattr(a, k)):
@@ -3076,6 +3210,13 @@ def cmd_publish(a):
                        source={"rime_os": a.rime_os, "rime_shell": a.rime_shell, "nixpkgs": a.nixpkgs},
                        cache_url_hint=a.cache_url_hint, cache_keys=keys, previous_manifest=prev_manifest,
                        upstream=upstream, deltas=deltas)
+    try:
+        notes = release_notes(a, release, m["issued"], prev_manifest)
+    except Exception as e:  # noqa: BLE001 - words about a release never stop it
+        log(f"notes: none: {type(e).__name__}: {e}")
+        notes = None
+    if notes:
+        m["notes"] = notes
     errs = validate(m)
     if errs:
         raise Refused("the manifest does not validate: " + "; ".join(errs[:10]))
@@ -3778,6 +3919,10 @@ def main(argv=None):
     p.add_argument("--os-history", help="a full (not shallow) git clone of rime-os holding --rime-os: shows that this "
                                         "release descends from the one the channel offers")
     p.add_argument("--shell-history", help="the same for rime-shell and --rime-shell")
+    p.add_argument("--notes-site", help="carry what each release changed in the manifest (`notes`): where the earlier "
+                                        "releases' pages are, https://rimeos.com/updates")
+    p.add_argument("--notes-os-repo", default="AndreNijman/rime-os", help="where --rime-os's pull requests are")
+    p.add_argument("--notes-shell-repo", default="AndreNijman/rime-shell", help="where --rime-shell's are")
     p.add_argument("--allow-older-source", action="store_true",
                    help="a deliberate rollback: offer this release even if its sources do not descend from the "
                         "channel's")

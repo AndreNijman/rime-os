@@ -100,6 +100,36 @@
         "security": { "type": "array", "items": { "type": "string" } }
       }
     },
+    "notes": {
+      "description": "What this release and the ones before it changed, for people (updates-and-release.md §3.1). Optional and informational: nothing is installed or refused by it. `rime update` keeps it at /var/lib/rime/release-notes.json for Rime Shell.",
+      "type": "object",
+      "required": ["schema", "releases"],
+      "properties": {
+        "schema": { "const": 1 },
+        "releases": {
+          "type": "array", "maxItems": 30,
+          "items": {
+            "type": "object",
+            "required": ["id", "title", "date", "maintenance", "summary", "changes"],
+            "properties": {
+              "id": { "$ref": "#/$defs/release" },
+              "title": { "type": "string" },
+              "date": { "type": "string" },
+              "maintenance": { "type": "boolean" },
+              "summary": { "type": "string" },
+              "changes": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["area", "kind", "title", "summary"],
+                  "properties": { "area": { "type": "string" }, "kind": { "type": "string" }, "title": { "type": "string" }, "summary": { "type": "string" } }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "delta": {
       "oneOf": [
         { "type": "null" },

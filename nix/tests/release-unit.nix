@@ -264,7 +264,8 @@ open(os.environ["OUT"], "w").write(s.replace(os.environ["OLD"], os.environ["NEW"
   mutant "a registry error ends the run early" \
     "        why = f\"cannot call it released: {type(e).__name__}: {e}\"" "        released, why = True, str(e)"
   mutant "an unexpected error fails the early exit instead of building" \
-    '    except Exception as e:  # noqa: BLE001' '    except (Refused, OSError, subprocess.SubprocessError) as e:  # noqa: BLE001'
+    '    except Exception as e:  # noqa: BLE001 - every failure to prove "released"' \
+    '    except (Refused, OSError, subprocess.SubprocessError) as e:  # noqa: BLE001 - every failure to prove "released"'
   mutant "a re-run lifts a halt" '    if entry and entry.get("halt"):' '    if False:'
   mutant "a roots file line that is not a store path reaches Nix" '                if not valid_store_path(ln):' '                if False:'
   # run 49315656345: two narinfos of one stage name one content-addressed NAR
@@ -427,6 +428,13 @@ open(os.environ["OUT"], "w").write(s.replace(os.environ["OLD"], os.environ["NEW"
   mutant "an uncompressed NAR downloaded without a limit" 'size if comp == "none" else' 'None if comp == "none" else'
   mutant "a download written past its limit" \
     '            raise Refused(f"{what}: more than the {limit} bytes expected")' '            pass'
+  # the notes a release carries: words never stop a release, and stay small
+  mutant "the site being down stops the notes" \
+    '        log(f"notes: the site'"'"'s list of releases: {type(e).__name__}: {e}")' '        raise'
+  mutant "the notes carry releases without a bound" \
+    'or not known[i].get("maintenance")][:NOTES_MAX]' 'or not known[i].get("maintenance")]'
+  mutant "the newest notes are never read again" 'if rid in known and n >= NOTES_REFRESH:' 'if rid in known:'
+  mutant "a release note of none is shown" 'in ("", "none", "n/a")' 'in ("",)'
   mutant "control: the tool unchanged (last)" 'def ' 'def ' survived
   wait
   [ "$nmut" -gt 100 ] || { echo "FAIL: only $nmut tool mutants ran"; exit 1; }

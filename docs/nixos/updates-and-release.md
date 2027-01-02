@@ -210,6 +210,14 @@ bytes. Media type `application/vnd.rimeos.nix-release.v1+json`.
   under the client's own `rime.update.deltas.url`, never a URL from the manifest), `file_hash`, `file_size` and
   `window_log`. The manifest's signature covers every one, so a delta file, its base and the NAR it rebuilds are all
   bound before `rime update` downloads a byte; any mismatch fetches that path whole.
+- **`notes`** (optional) is what this release and up to 29 before it changed, in the words of rimeos.com's release
+  pages: `{ "schema": 1, "releases": [ { "id", "title", "date", "maintenance", "summary", "changes": [ { "area",
+  "kind", "title", "summary" } ] } ] }`, newest first. `publish --notes-site` writes this release's entry from the
+  `## Release note` of each pull request merged since the channel's release, and the earlier ones from the site or the
+  previous manifest. The site's page for a release is built after the release, so the manifest is the first place its
+  notes exist. A part that cannot be read is left out; notes never stop a release. Inside the signature, and nothing
+  is decided by it. `rime update --check` as root (the checker) and `rime update` keep it at
+  `/var/lib/rime/release-notes.json`, which Rime Shell's "What's in this update" reads, so it opens without a network.
 - **`cache.url_hint`** is informational. The client reads its cache URL from its own configuration, never from the
   manifest (§8.1).
 - **`cache.keys`** are the narinfo public keys valid for this release (§6.4).
@@ -944,7 +952,7 @@ It mirrors `ops.rs::update` (gate → download → verify → apply) so the two 
 
 | Flag | bootc meaning | NixOS meaning |
 |---|---|---|
-| `--check` | `bootc upgrade --check` | steps 3-5 and the size from the manifest; nothing downloaded beyond two small documents. Writes nothing: no root needed, and the accepted serial is not updated (a later `rime update` does that) |
+| `--check` | `bootc upgrade --check` | steps 3-5 and the size from the manifest; nothing downloaded beyond two small documents. Writes nothing: no root needed, and the accepted serial is not updated (a later `rime update` does that). As root it leaves the checker's state file and the release's `notes` (§3.1) |
 | `--plan` | stage, verify, print the plan | steps 1-8; prints the plan, downloads no store paths, writes no health record |
 | `--live-only` | activate live, do not queue | `test` without `nix-env --set`/`boot`; the next restart runs the old generation. On a `boot`-class update it installs nothing and says which rule (§9) needs the restart |
 | `--no-live` | queue only | `boot` only |
