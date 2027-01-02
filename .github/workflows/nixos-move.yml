@@ -69,6 +69,7 @@ jobs:
           - { scenario: move, disk: A, args: "" }
           - { scenario: move, disk: L, args: " --kind=L" }
           - { scenario: move, disk: L, args: " --kind=L --tpm" }
+          - { scenario: first-boot-fails, disk: A, args: "" }
           - { scenario: first-boot-fails, disk: L, args: " --kind=L" }
     env:
       SCRATCH: /var/lab/sunset

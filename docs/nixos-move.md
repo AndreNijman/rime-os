@@ -373,7 +373,8 @@ turn it on, and a missing or malformed file reads as off.
 A pull request that changes that file runs `.github/workflows/nixos-move.yml`:
 the published image and the payload the gate names, both by digest, move a VM
 with a plain disk, one with an encrypted disk, and one whose disk a TPM
-unlocks, and an encrypted one whose NixOS never starts goes back by itself.
+unlocks. A plain and an encrypted one whose NixOS never starts go back by
+themselves.
 
 With `"automatic": true`, `"payload"` must name the payload by digest
 (`ghcr.io/andrenijman/rime-os-nixos-payload@sha256:…`), never a tag, so every

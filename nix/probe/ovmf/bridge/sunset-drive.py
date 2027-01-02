@@ -420,7 +420,8 @@ diff /root/host.toml.before $H || true
 # topology A keeps /boot in the btrfs root; the LUKS layout has it on its own ext4 partition, mounted at /boot
 M=/mnt/boot/grub2/rime-nixos.cfg; [ -e $M ] || M=/boot/grub2/rime-nixos.cfg; n=$(grep -cE '^\s*linux ' $M)
 # an encrypted install mounts /boot ro (bootc's fstab line): writable for this lab edit only, then ro again
-R=; if findmnt -no OPTIONS /boot | grep -qE '^ro(,|$)'; then mount -o remount,rw /boot; R=1; fi
+# (on topology A the file is reached through /mnt, and ostree's own ro /boot is left alone)
+R=; if [ "${M#/boot/}" != "$M" ] && findmnt -no OPTIONS /boot | grep -qE '^ro(,|$)'; then mount -o remount,rw /boot; R=1; fi
 sed -i -E -e 's/ (console=(tty0|ttyS0,115200)|plymouth.ignore-serial-consoles)//g' -e 's/^(\s*linux .*)$/\1__SUFFIX__/' $M
 test "$(grep -cE '^\s*linux .*__LAST__$' $M)" = "$n"; grep -nE '^\s*linux ' $M; sync; umount /mnt
 [ -z "$R" ] || { mount -o remount,ro /boot; findmnt -no OPTIONS /boot | grep -qE '^ro(,|$)'; }"""
@@ -1137,7 +1138,8 @@ def sabotage(vm, strip_apply):
 G=/mnt/boot/grub2; [ -e $G/rime-nixos.cfg ] || G=/boot/grub2
 M=$G/rime-nixos.cfg; n=$(grep -cE '^\s*linux ' $M)
 # an encrypted install mounts /boot ro (bootc's fstab line): writable for this lab edit only, then ro again
-R=; if findmnt -no OPTIONS /boot | grep -qE '^ro(,|$)'; then mount -o remount,rw /boot; R=1; fi
+# (on topology A the file is reached through /mnt, and ostree's own ro /boot is left alone)
+R=; if [ "${M#/boot/}" != "$M" ] && findmnt -no OPTIONS /boot | grep -qE '^ro(,|$)'; then mount -o remount,rw /boot; R=1; fi
 sed -i -E 's/^(\s*linux .*)$/\1 systemd.unit=emergency.target/' $M
 test "$(grep -cE '^\s*linux .*systemd.unit=emergency.target' $M)" = "$n"
 C=$G/custom.cfg; grep -nE '^### ' $C
