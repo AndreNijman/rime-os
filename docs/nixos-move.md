@@ -21,7 +21,7 @@ through unchanged, so its own `--help` is the reference:
 The copy here is taken byte for byte from the NixOS side's `rime-bridge.py`
 (first line changed to `#!/usr/bin/python3 -I`), at the NixOS branch's bridge
 branch feat/migrate-without-drive (sha256 of the file without its first line:
-`a766cb9c34a7b08f32ae4e5b8d6bd6ee7756e8adbbd04970f8a221c5760c1f46`). Its tests
+`c380f9c8399a46e7ba3a43b6bc7cf1663b7c6617fee462b6aab57b2665f8eb2c`). Its tests
 (`test_bridge.py`, `test_bridge_d2.py`) are in `tests/rime-migrate/` and run
 from `tests/test-rime-migrate.sh`. The fixture uses a synthetic root UUID
 (`0b0b0b0b-…`), never a real machine's. Compare again, by that hash, before
@@ -100,6 +100,16 @@ the ESP (`EFI/rime/boot.env`) and the containment check compares every other.
 An ESP inside an image file attached with `losetup` is never taken for one of
 the machine's own (`check --disk` on an image file still reads that image's). On a laptop it waits for
 mains power (`on-battery`) and for 30% charge (`battery-low`).
+
+On the installer's encrypted layout `/boot` is a partition of its own, and the
+fstab line `bootc install --boot-mount-spec` writes mounts it read-only. `start`,
+`undo` and `recover` remount it read-write in their private mount namespace for
+as long as they write it, and put it back. `start` does so before its first
+step, so a `/boot` that cannot be written stops it before the closure is
+installed. (Until 2027-01-02 nothing remounted it: a start on such a machine
+stopped at `arm the fallback`, and so did its rollback. The next restart rolls
+that start back by itself, `rime-migrate-recover.service`. The VM matrix had
+`/boot` read-write in its encrypted disk's fstab, so it did not show this.)
 
 ## How much free space the move needs
 

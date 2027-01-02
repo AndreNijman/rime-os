@@ -194,7 +194,9 @@ if [[ $KIND == L ]]; then
   printf '# Written by rime-install.\n# <name>  <device>  <key file>  <options>\n%s  UUID=%s  none  %s\n' \
     "luks-$LUKS_UUID" "$LUKS_UUID" "luks,discard,x-initrd.attach" > "$D/etc/crypttab"
   chmod 0600 "$D/etc/crypttab"
-  printf 'UUID=%s /boot ext4 defaults 1 2\n' "$BOOT_UUID" >> "$D/etc/fstab"
+  # exactly what `bootc install --boot-mount-spec` writes: /boot read-only. A `defaults` line here hid, from the whole
+  # matrix, a move that could not write its boot entry on real encrypted installs (2026-12-30).
+  printf 'UUID=%s /boot auto ro 0 0\n' "$BOOT_UUID" >> "$D/etc/fstab"
   cat "$D/etc/crypttab" "$D/etc/fstab"; ls -la "$T/boot"
 fi
 
