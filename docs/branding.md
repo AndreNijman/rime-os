@@ -341,8 +341,8 @@ Pillow, and ffmpeg.
 metadata). Installed as `/usr/share/backgrounds/rime/default.jpg`; a new account gets it as `rime-os-bird.jpg`.
 
 `rime-wallpaper-city.jpg`: the default before it, now an extra (3258×2160). Installed as
-`/usr/share/backgrounds/rime/city.jpg`; a new account gets it as `rime-os-city.jpg`. An account that already has it
-as `rime-os-default.jpg` keeps that file and its choice of it.
+`/usr/share/backgrounds/rime/city.jpg`; a new account gets it as `rime-os-city.jpg`. An account still on the
+city moves to the bird once, at its next login (`rime-shell-firstrun`); picking the city again after that sticks.
 
 ---
 
