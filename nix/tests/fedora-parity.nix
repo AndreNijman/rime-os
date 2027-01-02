@@ -181,13 +181,13 @@ pkgs.testers.runNixOSTest {
             machine.succeed(f"test -r /usr/share/{plugin}")
 
     with subtest("a moved home's git config works: gh as the credential helper, signed commits"):
-        # What `gh auth setup-git` wrote on bootc. gh has no login here; that git reached it is the point.
+        # What `gh auth setup-git` wrote on bootc. With GH_TOKEN set gh answers offline, so the token coming back
+        # proves git ran this helper.
         machine.succeed("su - admin -c \"git config --global credential.https://github.com.helper "
                         "'!/usr/bin/gh auth git-credential'\"")
-        out = machine.execute("su - admin -c \"printf 'protocol=https\\nhost=github.com\\n\\n' | "
-                              "GIT_TERMINAL_PROMPT=0 git credential fill\" 2>&1")[1]
-        assert "not found" not in out and "No such file" not in out, out
-        machine.succeed("su - admin -c '/usr/bin/gh --version'")
+        out = machine.succeed("su - admin -c \"printf 'protocol=https\\nhost=github.com\\n\\n' | "
+                              "GH_TOKEN=parity-token GIT_TERMINAL_PROMPT=0 git credential fill\"")
+        assert "password=parity-token" in out.splitlines(), out
         # A real login, so the agent comes from the user manager's socket, as on a machine.
         machine.succeed("loginctl enable-linger admin")
         machine.wait_until_succeeds("systemctl --user -M admin@ is-active gpg-agent.socket")
@@ -204,7 +204,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed("systemctl --user -M admin@ is-active gpg-agent.service")
         # Every pinentry starts: the one the system names and the two a moved gpg-agent.conf may name.
         named = machine.succeed("awk '$1 == \"pinentry-program\" {print $2}' /etc/gnupg/gpg-agent.conf").strip()
-        assert named.endswith("/bin/pinentry-qt"), named
+        assert "-pinentry-qt-" in named and named.endswith("/bin/pinentry"), named
         for prog in [named, "/usr/bin/pinentry", "/usr/bin/pinentry-curses"]:
             machine.succeed(f"su - admin -c 'echo BYE | {prog}' | grep '^OK'")
 
