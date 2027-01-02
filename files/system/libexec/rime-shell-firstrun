@@ -1079,10 +1079,15 @@ fi
 # default. An account that has that copy keeps it, and its choice of it, and gets
 # the new default beside it; any other account gets the city photo as an extra.
 cp -n -r "${SRC_DIR}/src/assets/wallpapers/." "${HOME}/Pictures/Wallpapers/" 2>/dev/null || true
-[ -f "${SYS_WALLPAPER}" ] && \
-    cp -n "${SYS_WALLPAPER}" "${HOME}/Pictures/Wallpapers/rime-os-bird.jpg" 2>/dev/null || true
-[ -f "${SYS_CITY}" ] && [ ! -e "${HOME}/Pictures/Wallpapers/rime-os-default.jpg" ] && \
-    cp -n "${SYS_CITY}" "${HOME}/Pictures/Wallpapers/rime-os-city.jpg" 2>/dev/null || true
+# Copied beside the name and moved onto it: a login cut short leaves no half a
+# picture that every later login would keep.
+seed_wall() {
+    local to="${HOME}/Pictures/Wallpapers/$2"
+    [ -f "$1" ] && [ ! -e "${to}" ] || return 0
+    if cp "$1" "${to}.tmp" 2>/dev/null; then mv -f "${to}.tmp" "${to}"; else rm -f "${to}.tmp"; fi
+}
+seed_wall "${SYS_WALLPAPER}" rime-os-bird.jpg
+[ -e "${HOME}/Pictures/Wallpapers/rime-os-default.jpg" ] || seed_wall "${SYS_CITY}" rime-os-city.jpg
 
 # ...and actually SELECT it, or the copy above is decorative.
 #
@@ -1105,7 +1110,8 @@ cp -n -r "${SRC_DIR}/src/assets/wallpapers/." "${HOME}/Pictures/Wallpapers/" 2>/
 RIME_WALL="${HOME}/Pictures/Wallpapers/rime-os-bird.jpg"
 if [ ! -f "${USER_DATA}/wallpaper.json" ] && [ -f "${RIME_WALL}" ]; then
     printf '{"currentWall":"%s","wallpaperDir":"~/Pictures/Wallpapers","scheme":"content"}\n' \
-        "${RIME_WALL}" > "${USER_DATA}/wallpaper.json"
+        "${RIME_WALL}" > "${USER_DATA}/wallpaper.json.tmp"
+    mv -f "${USER_DATA}/wallpaper.json.tmp" "${USER_DATA}/wallpaper.json"
     log "seeded wallpaper.json -> rime-os-bird.jpg"
 fi
 

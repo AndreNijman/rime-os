@@ -1521,6 +1521,9 @@ h="${WORK}/wall-new"; run_wall "$h"
 [ "$(cat "$h/Pictures/Wallpapers/rime-os-city.jpg")" = city ] \
     && ok "a new account has the city photo as an extra" || bad "a new account has the city photo as an extra"
 
+[ -z "$(find "$h" -name '*.tmp')" ] \
+    && ok "no temporary file is left in the new account" || bad "no temporary file is left in the new account"
+
 h="${WORK}/wall-old"; mkdir -p "$h/Pictures/Wallpapers" "$h/ud"
 echo city > "$h/Pictures/Wallpapers/rime-os-default.jpg"
 printf '{"currentWall":"%s"}\n' "$h/Pictures/Wallpapers/rime-os-default.jpg" > "$h/ud/wallpaper.json"
