@@ -360,7 +360,7 @@ def trust_gate_holds(vm, strict=True):
     say(f"[{vm.name}] the trust gate holds the update and the move is never asked")
 
 
-UNTIL = "2027-01-14"   # sunset.sh's bootc_until in the lab gate
+UNTIL = os.environ.get("UNTIL", "2027-01-14")   # sunset.sh's bootc_until in the lab gate; step_run passes it
 
 
 def notice_state(vm, name):
@@ -713,14 +713,18 @@ def after_move(a, w, resumed=False):
     rc, gens = record(vm, "nixos-generations", "readlink /run/current-system; ls -la /nix/var/nix/profiles/ | tail -n 8;"
                       " grep -nE 'menuentry' /boot/grub2/rime-nixos.cfg | head", ok=False)
     links = dict(re.findall(r"(system-\d+)-link -> (/nix/store/\S+)", gens))
-    if len(links) < 2:
+    # --trust: the published payload can be the newest release, and then there is nothing to update to or roll back from
+    current = a.trust and len(links) == 1 and "EXIT=0" in out
+    if len(links) < 2 and not current:
         raise Timeout(f"[nixos1] rime update made no new generation: {sorted(links)}")
     newest = max(links, key=lambda k: int(k.split("-")[1]))
-    older = max((k for k in links if k != newest), key=lambda k: int(k.split("-")[1]))
+    older = newest if current else max((k for k in links if k != newest), key=lambda k: int(k.split("-")[1]))
+    if current:
+        say("[nixos1] the payload is the newest release: rime update had nothing to install, so no update or rollback ran")
     D.poweroff(vm)
     # the new generation boots, then `rime rollback` makes the older one the default and it boots
-    for name, want, then in (("nixos2", newest, "rime rollback 2>&1 | tail -n 8; echo EXIT=${PIPESTATUS[0]}"),
-                             ("nixos3", older, None)):
+    for name, want, then in ((("nixos2", newest, "rime rollback 2>&1 | tail -n 8; echo EXIT=${PIPESTATUS[0]}"),)
+                             if not current else ()) + (("nixos3", older, None),):
         vm = VM(a, name, w)
         nixos_up(a, vm, name, hidden_ok=True)
         vm.login()

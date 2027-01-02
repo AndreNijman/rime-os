@@ -245,7 +245,7 @@ step_run() {
   done
   wait_for_memory
   mkdir -p "$ART/$tag"
-  "$TREE/tests/lab/nvram-guard" -- sudo -n podman run --rm $LIMITS --device /dev/kvm --security-opt label=disable \
+  "$TREE/tests/lab/nvram-guard" -- sudo -n podman run --rm $LIMITS --device /dev/kvm --security-opt label=disable -e UNTIL="$UNTIL" \
     -v "$LAB:/lab" -v "$ART/$tag:/art" -v "$OVMF_WORK:/ovmf:ro" -v "$RIG:/rig:ro" \
     --entrypoint python3 "$img" -u /rig/sunset-drive.py "$scen" "$@" 2>&1 | tee "$ART/$tag/driver.log"
   return "${PIPESTATUS[0]}"
