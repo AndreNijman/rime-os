@@ -17,7 +17,7 @@ use crate::trust::Roots;
 
 use super::fetch::{self, Pointer, Release, Stop};
 use super::progress::{self, Step};
-use super::{delta, generations, lock, now, resolve_link, state, store, write_atomic, write_json, write_status, Applied, AppliedRelease, Config, Pins, Status, CHECK_STATE, CONFIG, GCROOTS};
+use super::{delta, generations, lock, now, resolve_link, state, store, write_atomic, write_json, write_status, Applied, AppliedRelease, Config, Pins, Status, CHECK_STATE, CONFIG, GCROOTS, RELEASE_NOTES};
 
 const GB: f64 = 1_000_000_000.0;
 /// §11.5: the reserve on top of the unpacked size.
@@ -139,6 +139,9 @@ fn check(cfg: &Config, roots: &Roots, opts: &UpdateOptions) -> i32 {
         Ok(None) => ("none", String::new(), String::new()),
         Ok(Some((rel, digest))) => {
             let m = &rel.manifest;
+            if crate::ops::effective_uid() == Some(0) {
+                keep_notes(m.notes.as_ref(), rel.verified, Path::new(RELEASE_NOTES));
+            }
             let v = m.variant(&rel.variant.chosen).expect("chosen by fetch::manifest");
             let target = m.path(v.toplevel);
             let current = generations::list().ok().and_then(|g| g.all.get(&g.current).cloned());
@@ -942,6 +945,20 @@ fn os_step_from(
     Ok(0)
 }
 
+/// The notes of a verified release, where the Shell reads them: with the check that finds an update, so they are on
+/// the machine before the update is, and stay without a network. A release without notes leaves the last ones.
+fn keep_notes(notes: Option<&serde_json::Value>, verified: bool, to: &Path) {
+    let Some(notes) = notes.filter(|n| verified && n.is_object()) else { return };
+    let Ok(text) = serde_json::to_vec(notes) else { return };
+    // The same words again: the file is not touched, so nothing watching it wakes.
+    if std::fs::read(to).is_ok_and(|have| have == text) {
+        return;
+    }
+    if let Err(e) = write_atomic(to, &text, 0o644) {
+        eprintln!("rime: the release notes were not kept: {e}");
+    }
+}
+
 /// §8.2 step 14: the manifest kept for `rime trust` and the next update's measurement.
 fn save_release(rel: &Release) {
     let dir = state("releases").join(&rel.manifest.release);
@@ -949,6 +966,7 @@ fn save_release(rel: &Release) {
     let _ = write_atomic(&dir.join("digest"), rel.digest.as_bytes(), 0o644);
     let _ = write_atomic(&dir.join("verified"), if rel.verified { b"true\n" } else { b"false\n" }, 0o644);
     save_outs(&rel.manifest);
+    keep_notes(rel.manifest.notes.as_ref(), rel.verified, Path::new(RELEASE_NOTES));
 }
 
 /// The class 2 builds this release names (manifest `catalogue[]`), where `rime install` reads them
@@ -980,6 +998,29 @@ mod tests {
             assert!(!m.contains("signature"), "{m}");
         }
         assert!(download_failed("hash mismatch").message.contains("did not match its signature"));
+    }
+
+    #[test]
+    fn the_notes_of_a_verified_release_are_kept_for_the_shell() {
+        let d = std::env::temp_dir().join(format!("rime-notes-{}", std::process::id()));
+        let f = d.join("release-notes.json");
+        let notes = |id: &str| serde_json::json!({ "schema": 1, "releases": [{ "id": id }] });
+        let kept = || std::fs::read_to_string(&f).ok();
+        keep_notes(Some(&notes("2026.11.01")), false, &f);
+        assert_eq!(kept(), None, "an unverified release's words are not kept");
+        keep_notes(Some(&notes("2026.11.01")), true, &f);
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&kept().unwrap()).unwrap(), notes("2026.11.01"));
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o644, "every user's Shell reads it");
+        let before = std::fs::metadata(&f).unwrap().modified().unwrap();
+        keep_notes(Some(&notes("2026.11.01")), true, &f);
+        assert_eq!(std::fs::metadata(&f).unwrap().modified().unwrap(), before, "the same words are not written again");
+        keep_notes(None, true, &f);
+        keep_notes(Some(&serde_json::json!("words")), true, &f);
+        assert!(kept().unwrap().contains("2026.11.01"), "a release without notes leaves the last ones");
+        keep_notes(Some(&notes("2026.11.02")), true, &f);
+        assert!(kept().unwrap().contains("2026.11.02"));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

@@ -808,6 +808,129 @@ class Narinfo(unittest.TestCase):
         self.assertIn("StorePath", r.narinfo_binds(ni, p + "z", want))
 
 
+class Notes(unittest.TestCase):
+    """The manifest's `notes`: real git histories, the site and GitHub answered from dicts."""
+
+    def setUp(self):
+        import types
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.web, self.asked = {}, []
+        saved = r.get_json
+        self.addCleanup(lambda: setattr(r, "get_json", saved))
+
+        def get(url, deadline, headers=None):
+            self.asked.append(url)
+            if url not in self.web:
+                raise OSError("HTTP Error 404")
+            return self.web[url]
+        r.get_json = get
+        self.os, self.shell = self.repo("os"), self.repo("shell")
+        old_os, old_shell = self.head(self.os), self.head(self.shell)
+        self.merge(self.os, 7, "feat(update): say how far it has got")
+        self.merge(self.os, 8, "chore: tidy")
+        self.merge(self.shell, 9, "fix: the clock is right again")
+        self.merge(self.shell, 10, "perf: start faster")
+        api = "https://api/repos/o/"
+        self.web[api + "os/pulls/7"] = {"title": "feat(update): say how far it has got",
+                                        "body": "## What\n\nx\n\n## Release note\n\n<!-- what\nsomeone sees -->\nThe `notch` shows\nhow far [it](http://x) is.\n\n## Verified\n\ny"}
+        self.web[api + "os/pulls/8"] = {"title": "chore: tidy", "body": "no section"}
+        self.web[api + "shell/pulls/9"] = {"title": "fix: the clock is right again", "body": "## Release note\r\n\r\nnone\r\n"}
+        # 10 does not answer: its title alone.
+        self.a = types.SimpleNamespace(notes_site="https://site/updates", notes_os_repo="o/os", notes_shell_repo="o/shell",
+                                       gh_api="https://api", os_history=self.os, shell_history=self.shell,
+                                       rime_os=self.head(self.os), rime_shell=self.head(self.shell))
+        self.prev = {"release": "2026.11.03", "source": {"rime_os": old_os, "rime_shell": old_shell}}
+
+    def git(self, d, *args):
+        return subprocess.run(["git", "-C", d, "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout.decode().strip()
+
+    def repo(self, name):
+        d = os.path.join(self.tmp.name, name)
+        os.makedirs(d)
+        self.git(d, "init", "-q", "-b", "main")
+        self.git(d, "commit", "-q", "--allow-empty", "-m", "start")
+        return d
+
+    def head(self, d):
+        return self.git(d, "rev-parse", "HEAD")
+
+    def merge(self, d, n, title):
+        self.git(d, "checkout", "-q", "-b", f"b{n}")
+        self.git(d, "commit", "-q", "--allow-empty", "-m", "work")
+        self.git(d, "checkout", "-q", "main")
+        self.git(d, "merge", "-q", "--no-ff", "-m", f"Merge pull request #{n} from o/b{n}", "-m", title, f"b{n}")
+
+    def site(self, *ids, **more):
+        self.web["https://site/updates/index.json"] = {"releases": [{"id": i, "maintenance": i in more.get("maintenance", ())} for i in ids]}
+        for i in ids:
+            self.web[f"https://site/updates/{i}.json"] = {
+                "id": i, "title": "T " + i, "date": "2026-11-01", "summary": "S", "maintenance": False, "extra": 1,
+                "changes": [{"id": "x", "area": "shell", "kind": "new", "title": "C", "summary": "D", "source": []}]}
+
+    def test_this_release_from_its_pull_requests_and_the_rest_from_the_site(self):
+        self.site("2026.11.03", "2026.11.02.10", "2026.11.02.9", "2026.11.01", maintenance=["2026.11.01"])
+        n = r.release_notes(self.a, "2026.11.04", 1793750400, self.prev)
+        self.assertEqual([e["id"] for e in n["releases"]], ["2026.11.04", "2026.11.03", "2026.11.02.10", "2026.11.02.9"])
+        new = n["releases"][0]
+        self.assertEqual(new["changes"], [
+            {"area": "system", "kind": "new", "title": "Say how far it has got", "summary": "The notch shows how far it is."},
+            {"area": "shell", "kind": "improved", "title": "Start faster", "summary": ""}])
+        self.assertEqual(new["title"], "Say how far it has got, and 1 more change")
+        self.assertEqual(sorted(n["releases"][1]), sorted(["id", "title", "date", "maintenance", "summary", "changes"]))
+        self.assertEqual(sorted(n["releases"][1]["changes"][0]), ["area", "kind", "summary", "title"])
+
+    def test_the_site_down_keeps_what_the_last_manifest_carried(self):
+        self.prev["notes"] = {"schema": 1, "releases": [r.notes_entry("2026.11.03", 1, [{"area": "shell", "kind": "new", "title": "Kept", "summary": ""}])]}
+        n = r.release_notes(self.a, "2026.11.04", 1793750400, self.prev)
+        self.assertEqual([e["title"] for e in n["releases"]][1:], ["Kept"])
+        self.assertEqual(len(n["releases"][0]["changes"]), 2)
+
+    def test_what_is_carried_already_is_not_fetched_again_but_for_the_newest(self):
+        ids = [f"2026.11.{d:02d}" for d in range(20, 0, -1)]
+        self.site(*ids)
+        self.prev["notes"] = {"schema": 1, "releases": [r.notes_entry(i, 1, [{"area": "shell", "kind": "new", "title": "old", "summary": ""}]) for i in ids]}
+        r.release_notes(self.a, "2026.11.21", 1, self.prev)
+        self.assertEqual(sum(u.startswith("https://site/updates/2026") for u in self.asked), r.NOTES_REFRESH)
+
+    def test_it_is_bounded_and_nothing_in_it_raises(self):
+        self.site(*[f"2026.10.{d:02d}" for d in range(31, 0, -1)], *[f"2026.09.{d:02d}" for d in range(30, 0, -1)])
+        n = r.release_notes(self.a, "2026.11.04", 1, self.prev)
+        self.assertEqual(len(n["releases"]), r.NOTES_MAX)
+        self.assertEqual(n["releases"][0]["id"], "2026.11.04")
+        self.web["https://site/updates/index.json"] = ["odd"]
+        self.prev["notes"] = {"releases": [{"no": "id"}]}
+        self.a.os_history = "/nonexistent"
+        self.assertIsNone(r.release_notes(self.a, "2026.11.04", 1, self.prev))
+
+    def test_no_site_no_notes(self):
+        self.a.notes_site = None
+        self.assertIsNone(r.release_notes(self.a, "2026.11.04", 1, self.prev))
+
+    def test_a_release_nobody_would_notice(self):
+        self.a.rime_shell = self.prev["source"]["rime_shell"]
+        self.prev["source"]["rime_os"] = self.git(self.os, "rev-parse", "HEAD~1")  # only the chore since
+        e = r.release_notes(self.a, "2026.11.04", 1, self.prev)["releases"][0]
+        self.assertEqual((e["maintenance"], e["title"], e["changes"]), (True, "Maintenance build", []))
+
+    def test_the_words_become_plain_text(self):
+        self.assertEqual(r.note_text("One\ntwo\n\n- a **b**\n- c\u0007"), "One two\n\u2022 a b\n\u2022 c")
+        self.assertIsNone(r.release_note_section("## Verified\n\nx"))
+        self.assertEqual(r.release_note_section("## Release note\n\nx\n### y\n\n# End\nz"), "x ### y")
+
+    def test_the_schema_allows_them(self):
+        try:
+            import jsonschema
+        except ImportError:
+            self.skipTest("no jsonschema")
+        m = manifest()
+        m["notes"] = r.release_notes(self.a, "2026.11.04", 1, self.prev)
+        here = os.path.dirname(os.path.abspath(r.__file__))
+        jsonschema.validate(m, json.load(open(os.path.join(here, "schema", "nix-release.v1.schema.json"))))
+        self.assertEqual(r.validate(m), [])
+
+
 class PublishGuards(unittest.TestCase):
     def test_a_test_variant_is_never_published(self):
         _, plan, _, _ = synthetic()

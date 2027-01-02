@@ -128,6 +128,9 @@ pub struct Manifest {
     /// Informational (§3.1); kept as raw JSON so a publisher's additions never fail a parse.
     #[serde(default)]
     pub delta: Option<serde_json::Value>,
+    /// What this release and the ones before it changed, for people (§3.1). Informational and raw, as `delta`.
+    #[serde(default)]
+    pub notes: Option<serde_json::Value>,
 }
 
 fn no_source() -> Source {

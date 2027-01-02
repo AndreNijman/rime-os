@@ -1263,6 +1263,8 @@ jobs:
           RIME_CACHE_TOKEN: ${{ secrets.RIME_CACHE_TOKEN }}
           ROLLBACK: ${{ inputs.rollback }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
+          # Reads the merged pull requests' release notes (--notes-site); both repositories are public.
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           t="$RUNNER_TEMP"
@@ -1295,6 +1297,7 @@ jobs:
             --today "$(TZ=Australia/Perth date +%Y.%m.%d)" \
             --bootc-release-id "$BOOTC_ID" --bootc-revision "$BOOTC_REV" --bootc-shell "$BOOTC_SHELL" \
             --os-history "$GITHUB_WORKSPACE" --shell-history "$t/rime-shell.git" "${rb[@]}" \
+            --notes-site https://rimeos.com/updates \
             --out "$t/out"
           cat "$t/out/published.json"
           # The payload job runs only when this run published (state "exists" means the pair was released before).

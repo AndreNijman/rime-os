@@ -40,6 +40,8 @@ pub const LOCK: &str = "/var/lib/rime/live/lock";
 pub const STATUS: &str = "/run/rime-live/status.json";
 /// The checker's state file the Shell's update notice reads (`state=available|none`, `digest=…`).
 pub const CHECK_STATE: &str = "/run/rime-update/state";
+/// What the release on offer and the ones before it changed (manifest `notes`): the Shell's "What's in this update".
+pub const RELEASE_NOTES: &str = "/var/lib/rime/release-notes.json";
 pub const GCROOTS: &str = "/nix/var/nix/gcroots/rime";
 pub const PROFILE: &str = rimed_core::nixrel::SYSTEM_PROFILE;
 
