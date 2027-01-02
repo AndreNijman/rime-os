@@ -309,7 +309,8 @@ class Runner:
         where = {"pair": pair, "arm": arm, "trial": trial, "warmup": warmup, "config_hash": config_hash}
         output = os.path.join(self.out, "adapter-output")
         battery = mf.power_source(self.tree) == "battery"
-        before, package, t0 = read_counters(self.tree, battery), mf.package_energy(self.tree), time.monotonic_ns()
+        before, opened, package = read_counters(self.tree, battery), time.monotonic(), mf.package_energy(self.tree)
+        t0 = time.monotonic_ns()
         self.log.attempt(where, t0)
         try:
             status, reason = self._child(self._command(arm), arm, output, self.spec["timeout_s"])
@@ -317,7 +318,8 @@ class Runner:
             self.log.result(where, time.monotonic_ns(), "aborted", str(exc) or type(exc).__name__)
             raise
         t1 = time.monotonic_ns()
-        used = package_energy_used(package, mf.package_energy(self.tree), (t1 - t0) / 1e9)
+        last = mf.package_energy(self.tree)
+        used = package_energy_used(package, last, time.monotonic() - opened)
         after = read_counters(self.tree, battery)
         if used is not None:
             before["package_energy"], after["package_energy"] = 0, used
