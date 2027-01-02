@@ -37,6 +37,7 @@ set -euo pipefail
 SRC_DIR="/usr/share/rime-shell"
 CFG_DIR="${HOME}/.config/rime-shell"
 SYS_WALLPAPER="/usr/share/backgrounds/rime/default.jpg"
+SYS_CITY="/usr/share/backgrounds/rime/city.jpg"
 # Where the shell used to be cloned. Only referenced to MIGRATE away from it.
 LEGACY_SRC_DIR="${HOME}/.local/src/apex-shell"  # rime-rename: keep — the clone path pre-vendor machines have on disk
 
@@ -1073,9 +1074,15 @@ fi
 # Seed the shell's shipped wallpapers, plus the system Rime wallpaper the
 # greeter uses (/usr/share/backgrounds/rime/default.jpg) so shell + greeter
 # share one default look.
+#
+# rime-os-default.jpg is the name the city photo was copied under while it was the
+# default. An account that has that copy keeps it, and its choice of it, and gets
+# the new default beside it; any other account gets the city photo as an extra.
 cp -n -r "${SRC_DIR}/src/assets/wallpapers/." "${HOME}/Pictures/Wallpapers/" 2>/dev/null || true
 [ -f "${SYS_WALLPAPER}" ] && \
-    cp -n "${SYS_WALLPAPER}" "${HOME}/Pictures/Wallpapers/rime-os-default.jpg" 2>/dev/null || true
+    cp -n "${SYS_WALLPAPER}" "${HOME}/Pictures/Wallpapers/rime-os-bird.jpg" 2>/dev/null || true
+[ -f "${SYS_CITY}" ] && [ ! -e "${HOME}/Pictures/Wallpapers/rime-os-default.jpg" ] && \
+    cp -n "${SYS_CITY}" "${HOME}/Pictures/Wallpapers/rime-os-city.jpg" 2>/dev/null || true
 
 # ...and actually SELECT it, or the copy above is decorative.
 #
@@ -1095,11 +1102,27 @@ cp -n -r "${SRC_DIR}/src/assets/wallpapers/." "${HOME}/Pictures/Wallpapers/" 2>/
 # and terminal themes) was derived from the wrong image too. Seeding the file is
 # what makes the "shell + greeter share one default look" intent above true.
 # See rime-logs 50 / rimelogs/05-default-wallpaper.md.
-RIME_WALL="${HOME}/Pictures/Wallpapers/rime-os-default.jpg"
+RIME_WALL="${HOME}/Pictures/Wallpapers/rime-os-bird.jpg"
 if [ ! -f "${USER_DATA}/wallpaper.json" ] && [ -f "${RIME_WALL}" ]; then
     printf '{"currentWall":"%s","wallpaperDir":"~/Pictures/Wallpapers","scheme":"content"}\n' \
         "${RIME_WALL}" > "${USER_DATA}/wallpaper.json"
-    log "seeded wallpaper.json -> rime-os-default.jpg"
+    log "seeded wallpaper.json -> rime-os-bird.jpg"
+fi
+
+# An account whose saved wallpaper is the system file itself (one that came over
+# from an APEX image) follows the default. The daemon shows the new picture by
+# itself, but the palette stays the old one's until the shell applies it, and the
+# shell applies a saved wallpaper at start only while ~/.curr_wall is absent. So
+# that link goes, once for each picture the default has been.
+_wsum="${USER_DATA}/default-wallpaper.sum"
+if [ -f "${SYS_WALLPAPER}" ] \
+   && grep -qF "\"currentWall\":\"${SYS_WALLPAPER}\"" "${USER_DATA}/wallpaper.json" 2>/dev/null; then
+    _sum="$(sha256sum < "${SYS_WALLPAPER}")"
+    if [ "$(cat "${_wsum}" 2>/dev/null)" != "${_sum}" ]; then
+        rm -f "${HOME}/.curr_wall"
+        printf '%s\n' "${_sum}" > "${_wsum}"
+        log "the default wallpaper changed; the shell applies it again"
+    fi
 fi
 
 # ── 5. Hyprland autostart (install-arch.sh step 5, self-seeding) ─────────────

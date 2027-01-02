@@ -1499,5 +1499,49 @@ else
     bad "NixOS: a kept copy's old dim pair names the NixOS shell path: out=$(cat "$h.out")"
 fi
 
+section "the default wallpaper and the extra"
+# The shipped lines, from the copies to the repaint, run against throwaway HOMEs
+# with the system images redirected at two files of this harness.
+WB="${WORK}/wall-block.sh"
+sed -n '/^# Seed the shell.s shipped wallpapers/,/^# ── 5\. /p' "$SRC" > "$WB"
+grep -q 'default-wallpaper.sum' "$WB" && grep -q 'rime-os-city.jpg' "$WB" \
+    || { printf 'could not extract the wallpaper block\n' >&2; exit 1; }
+WS="${WORK}/wall-sys"; mkdir -p "${WS}/src/src/assets/wallpapers"
+echo bird > "${WS}/default.jpg"; echo city > "${WS}/city.jpg"; echo extra > "${WS}/src/src/assets/wallpapers/x.jpg"
+run_wall() {
+    mkdir -p "$1/Pictures/Wallpapers" "$1/ud"
+    HOME="$1" USER_DATA="$1/ud" SRC_DIR="${WS}/src" SYS_WALLPAPER="${WS}/default.jpg" SYS_CITY="${WS}/city.jpg" \
+        bash -c 'set -euo pipefail; log() { :; }; source "$1"' -- "$WB"
+}
+saved() { sed -n 's/.*"currentWall":"\([^"]*\)".*/\1/p' "$1/ud/wallpaper.json"; }
+
+h="${WORK}/wall-new"; run_wall "$h"
+[ "$(saved "$h")" = "$h/Pictures/Wallpapers/rime-os-bird.jpg" ] && [ "$(cat "$(saved "$h")")" = bird ] \
+    && ok "a new account starts on the default" || bad "a new account starts on the default"
+[ "$(cat "$h/Pictures/Wallpapers/rime-os-city.jpg")" = city ] \
+    && ok "a new account has the city photo as an extra" || bad "a new account has the city photo as an extra"
+
+h="${WORK}/wall-old"; mkdir -p "$h/Pictures/Wallpapers" "$h/ud"
+echo city > "$h/Pictures/Wallpapers/rime-os-default.jpg"
+printf '{"currentWall":"%s"}\n' "$h/Pictures/Wallpapers/rime-os-default.jpg" > "$h/ud/wallpaper.json"
+ln -s "$h/Pictures/Wallpapers/rime-os-default.jpg" "$h/.curr_wall"
+run_wall "$h"
+[ "$(saved "$h")" = "$h/Pictures/Wallpapers/rime-os-default.jpg" ] && [ "$(cat "$(saved "$h")")" = city ] \
+    && [ -L "$h/.curr_wall" ] \
+    && ok "an account with a wallpaper keeps it" || bad "an account with a wallpaper keeps it"
+[ "$(cat "$h/Pictures/Wallpapers/rime-os-bird.jpg")" = bird ] && [ ! -e "$h/Pictures/Wallpapers/rime-os-city.jpg" ] \
+    && ok "it gets the new default to pick, and no second city photo" \
+    || bad "it gets the new default to pick, and no second city photo"
+
+h="${WORK}/wall-sys-path"; mkdir -p "$h/ud"
+printf '{"currentWall":"%s"}\n' "${WS}/default.jpg" > "$h/ud/wallpaper.json"
+ln -s "${WS}/default.jpg" "$h/.curr_wall"
+run_wall "$h"
+[ ! -L "$h/.curr_wall" ] && [ "$(saved "$h")" = "${WS}/default.jpg" ] \
+    && ok "an account on the system file is painted again with the new default" \
+    || bad "an account on the system file is painted again with the new default"
+ln -s "${WS}/default.jpg" "$h/.curr_wall"; run_wall "$h"
+[ -L "$h/.curr_wall" ] && ok "once, not at every login" || bad "once, not at every login"
+
 printf '\nrime-shell-firstrun: %d passed, %d failed, %d skipped\n' "$pass" "$fail" "$skipped"
 [ "$fail" -eq 0 ]

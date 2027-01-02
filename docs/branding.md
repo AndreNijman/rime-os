@@ -337,7 +337,12 @@ Pillow, and ffmpeg.
 
 #### Wallpaper: `files/branding/wallpapers/`
 
-`rime-wallpaper-default.jpg`: the default desktop wallpaper (3258×2160).
+`rime-wallpaper-default.jpg`: the default desktop wallpaper, a bird on a street light at dusk (3840×2543, sRGB, no
+metadata). Installed as `/usr/share/backgrounds/rime/default.jpg`; a new account gets it as `rime-os-bird.jpg`.
+
+`rime-wallpaper-city.jpg`: the default before it, now an extra (3258×2160). Installed as
+`/usr/share/backgrounds/rime/city.jpg`; a new account gets it as `rime-os-city.jpg`. An account that already has it
+as `rime-os-default.jpg` keeps that file and its choice of it.
 
 ---
 

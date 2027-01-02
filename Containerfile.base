@@ -4205,6 +4205,8 @@ RUN set -eux; \
 COPY files/desktop/rime-greet /usr/share/rime-greet
 COPY files/branding/wallpapers/rime-wallpaper-default.jpg \
      /usr/share/backgrounds/rime/default.jpg
+COPY files/branding/wallpapers/rime-wallpaper-city.jpg \
+     /usr/share/backgrounds/rime/city.jpg
 COPY files/desktop/rime-greet/greetd-config.toml /etc/greetd/config.toml
 
 # The shipped login config is NOT the kiosk recipe, asserted here because here
