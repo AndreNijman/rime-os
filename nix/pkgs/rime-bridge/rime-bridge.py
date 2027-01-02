@@ -3283,6 +3283,10 @@ def start(a, sig):
         sig.phase = "rolling back"   # M7: a second signal must not stop the rollback halfway
         log(f"failed: {e}; removing what the bridge made")
         run(["umount", "-R", os.path.join(RUN_DIR, "target")], check=False)
+        try:
+            sig.boot.open()   # another program may have put it back to read-only since: that can be why this failed
+        except Failed as why:
+            log(f"{why}")   # undo_boot fails by itself when it has something to write there
         undo_boot(bdir, old_custom, had)
         for s in reversed(made):
             run(["btrfs", "subvolume", "delete", "--commit-after", os.path.join(top, s)], check=False)
@@ -3998,6 +4002,10 @@ def undo_boot_hook(bdir):
     kept byte for byte, checked by reading the whole file back; the old file kept beside it as custom.cfg.pre-undo),
     its menu file and its kernel directory (<boot>/rime/nixos; <boot>/rime only if then empty). Returns what it
     removed. Idempotent."""
+    custom = read_whole(os.path.join(bdir, "grub2/custom.cfg"))
+    if (not any(os.path.lexists(os.path.join(bdir, n)) for n in ("rime", "grub2/rime-nixos.cfg"))
+            and (custom is None or not hook_block_span(custom) and without_fallback_blocks(custom) == custom)):
+        return []   # nothing of the hook's is there: a /boot that cannot be written must not stop the rest
     with WritableBoot(bdir):
         return undo_boot_hook_writable(bdir)
 

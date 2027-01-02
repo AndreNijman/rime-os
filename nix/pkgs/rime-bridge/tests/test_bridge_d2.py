@@ -1514,6 +1514,22 @@ class StartRecord(unittest.TestCase):
         self.assertEqual(reached, [True])
         self.assert_rolled_back(["rime-update-check.timer"])
 
+    def test_a_boot_made_read_only_after_its_last_write_is_still_rolled_back(self):
+        g = self.to_the_boot_entry()
+        boot = ReadOnlyBoot(os.path.dirname(g), self.calls)
+
+        def chroot(t, *cmd, **kw):
+            if cmd and cmd[0].endswith("/bin/switch-to-configuration"):
+                boot.ro = True
+                raise B.Failed("TEST failure at switch-to-configuration")
+            return B.subprocess.CompletedProcess(cmd, 0, "", "")
+        B.chroot = chroot
+        with boot, self.assertRaisesRegex(B.Failed, "TEST failure"):
+            self.start()
+        self.assertEqual(pathlib.Path(g, "custom.cfg").read_text(), self.old_custom)
+        self.assert_rolled_back(["rime-update-check.timer"])
+        self.assertTrue(boot.ro, "/boot was left writable")
+
     def test_a_boot_that_cannot_be_made_writable_stops_the_start_before_anything_is_made(self):
         g = self.to_the_boot_entry()
         boot = ReadOnlyBoot(os.path.dirname(g), self.calls, stuck=True)
@@ -2959,6 +2975,15 @@ class Recover(unittest.TestCase):
         self.assertEqual(rc, B.EXIT_OK)
         self.assertIn("nothing to recover", out)
         self.assertEqual(self.calls, [])
+
+    def test_recover_with_nothing_on_a_boot_that_cannot_be_written(self):
+        shutil.rmtree(os.path.join(self.top, "boot/rime"))
+        boot = ReadOnlyBoot(os.path.join(self.top, "boot"), [], stuck=True)
+        with boot:
+            rc, out = self.recover()
+        self.assertEqual(rc, B.EXIT_OK, out)
+        self.assertEqual(boot.calls, [])
+        self.assertEqual(self.record()["steps"][-1], "rolled back")
 
     def test_recover_on_a_read_only_boot(self):
         # a start the power took after it armed the fallback: its blocks are in custom.cfg, on a /boot mounted `ro`

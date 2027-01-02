@@ -21,7 +21,7 @@ through unchanged, so its own `--help` is the reference:
 The copy here is taken byte for byte from the NixOS side's `rime-bridge.py`
 (first line changed to `#!/usr/bin/python3 -I`), at the NixOS branch's bridge
 branch feat/migrate-without-drive (sha256 of the file without its first line:
-`0a8fb25d457615f992773ddc5153d1cc66c73544d9fc8780ef5bcf65955e734f`). Its tests
+`c380f9c8399a46e7ba3a43b6bc7cf1663b7c6617fee462b6aab57b2665f8eb2c`). Its tests
 (`test_bridge.py`, `test_bridge_d2.py`) are in `tests/rime-migrate/` and run
 from `tests/test-rime-migrate.sh`. The fixture uses a synthetic root UUID
 (`0b0b0b0b-…`), never a real machine's. Compare again, by that hash, before
