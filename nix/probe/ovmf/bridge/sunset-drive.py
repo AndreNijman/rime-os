@@ -1073,6 +1073,14 @@ def scenario_cut(a, mode):
     time.sleep(150)
     vm.screendump(os.path.join(a.logs, "cut-late-nixos.png"))
     vm.qmp("system_powerdown")
+    # the greeter holds the power key (RIME_GREET_POWER_KEY): a press opens its menu with Cancel focused, and Up then
+    # Enter is Shut Down, as nix/tests/greet-power-key.nix presses it. A greeter without the menu is off by now.
+    time.sleep(8)
+    if vm.p.poll() is None:
+        vm.screendump(os.path.join(a.logs, "cut-late-power-menu.png"))
+        vm.key("up")
+        time.sleep(1)
+        vm.key("ret")
     vm.wait_off(300)
     # the old system, from the menu: recover refuses by name and removes nothing; the bootc verbs stay refused
     vm = VM(a, "old-after-cut", w)
