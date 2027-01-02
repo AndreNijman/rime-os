@@ -182,6 +182,9 @@ pkgs.testers.runNixOSTest {
           print(out)
           return code, out
 
+      def progress():
+          return json.loads(client.succeed("cat /run/rime-live/progress.json"))
+
       def refused(what, needle):
           code, out = update()
           assert code != 0, f"{what}: rime update exited 0"
@@ -293,6 +296,10 @@ pkgs.testers.runNixOSTest {
           # bootc's end state for an update with nothing live: Rime Shell shows "Restart recommended" ("staged" would
           # read as still applying, forever).
           assert st["state"] == "active" and st["remaining"] == "reboot", st
+          # What Settings -> Updates followed while it ran: every byte of the plan, and how it ended.
+          pr = progress()
+          assert pr["state"] == "done" and not pr["partial"] and pr["release"] == "2026.11.02", pr
+          assert pr["bytes"] == pr["total"] > 0, pr
           reboot()
           assert link("/run/booted-system") == B
           assert "6.12" in client.succeed("uname -r")
@@ -349,6 +356,8 @@ pkgs.testers.runNixOSTest {
       with subtest("a tampered manifest (changed after signing) is refused"):
           channel(release("2026.11.04", D, "--tamper"), "2026.11.04")
           refused("tampered", "does not verify")
+          pr = progress()
+          assert pr["state"] == "failed" and "does not verify" in pr["message"], pr
 
       with subtest("a manifest signed by another identity is refused"):
           channel(release("2026.11.04", D, "--identity", "wrong"), "2026.11.04")

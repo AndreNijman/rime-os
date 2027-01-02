@@ -33,7 +33,7 @@ use rimed_core::nixrel::manifest::{is_store_path, Manifest};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use super::Config;
+use super::{progress, Config};
 
 /// zstd's default window limit (2^27, 128 MiB) is the floor; `--patch-from` raises the window to cover the base.
 const MIN_WINDOW_LOG: u32 = 27;
@@ -356,6 +356,7 @@ pub fn schedule(nodes: &[Node], exec: &dyn Exec, jobs: usize, budget: u64) -> Re
                         }
                         Err(why) => {
                             out.refused.push((nodes[i].path.clone(), why));
+                            progress::more(nodes[i].file_size);
                             whole[i] = true;
                             st[i] = St::Waiting;
                         }
@@ -549,7 +550,11 @@ impl<'a> NixExec<'a> {
         let ni = rewrite_narinfo(&text, &node.path, &node.nar_hash, node.nar_size)?;
         // 2. the delta, bound to the manifest.
         let delta = dir.join("delta");
-        self.curl(&format!("{}/{}", self.settings.url.trim_end_matches('/'), e.file), e.file_size, Some(&delta))?;
+        progress::growing(&delta, &e.file, true);
+        let came = self.curl(&format!("{}/{}", self.settings.url.trim_end_matches('/'), e.file), e.file_size, Some(&delta));
+        progress::growing(&delta, &e.file, false);
+        came?;
+        progress::received(&e.file, e.file_size);
         let (got, size) = hash_file(&delta)?;
         if size != e.file_size || !hash::nar_hash_bytes(&e.file_hash).is_some_and(|h| h == got) {
             return Err(format!("the delta file is not the one the manifest names ({size} B)"));

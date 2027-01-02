@@ -149,10 +149,12 @@ When one component is deferred, everything that depends on it is deferred too.
   game runtime is running (the `rime-game` cgroup, gamescope, wineserver,
   proton). Those components report `deferred`, and
   `sudo rime live apply` picks them up later.
-- **Fixed commands only.** The Settings page and the notice run fixed
-  commands in the user's terminal (`sudo rime update`,
-  `sudo rime update --plan`, `rime live explain`). Nothing in the status file
-  is ever executed. The engine accepts no paths, scripts or binaries from
+- **Fixed commands only.** On NixOS the Settings page asks rimed for an update
+  (`org.rimeos.Rimed1.Updates.Apply`, which takes no arguments and starts
+  `rime-update.service`). Everything else, and the update itself on bootc, is a
+  fixed command in the user's terminal (`sudo rime update`,
+  `sudo rime update --plan`, `rime live explain`). Nothing in the status or
+  progress file is ever executed. The engine accepts no paths, scripts or binaries from
   outside the verified staged tree, and refuses layer paths outside `/usr`.
 - **Restarts are allow-listed.** Only `rimed.service` and
   `rime-remoted.service` are ever restarted. Applications are never killed to
@@ -240,6 +242,45 @@ Field values:
 The Settings page (Updates) and `rime-update-notice` read this file as
 untrusted display data. The notice announces each finished transaction once:
 applied, undone or failed.
+
+## Progress document (`/run/rime-live/progress.json`, 0644, schema 1)
+
+NixOS only. `status.json` says what an update did to this machine;
+`progress.json` says what the update running now is doing. Rime Shell reads it
+for the bar and Settings -> Updates, as untrusted display data.
+
+```json
+{
+  "schema": 1,
+  "state": "running",
+  "step": "downloading",
+  "from": "2027.01.01",
+  "release": "2027.01.02",
+  "bytes": 1204000000,
+  "total": 2815000000,
+  "rate": 14200000,
+  "message": "",
+  "started": 1798880000,
+  "updated": 1798880085
+}
+```
+
+- **`state`:** running, done, failed. `failed` means the operating system was
+  not updated; `message` says why. After `done`, `partial` is true when some
+  apps or device firmware could not be updated, and `message` says why nothing
+  was installed, if nothing was ("Rime 2027.01.02 is the newest release.").
+- **`step`:** checking, downloading, installing, activating, apps, firmware.
+  A step that is not needed is skipped, and apps come up twice: Flatpaks
+  before firmware, catalogue apps after it.
+- **`bytes` and `total`:** what the plan downloads. Both are 0 until there is a
+  plan. `total` grows when a delta is refused and its path is fetched whole.
+- **`rate`:** bytes per second over the last ten seconds, while downloading.
+- **`updated`:** rewritten at least every five seconds while an update runs. A
+  `running` file that has not moved for much longer belongs to an update that
+  was killed.
+
+`rime update --plan` and `--check` change nothing and do not write it. Neither
+does a second `rime update` that is turned away because one is running.
 
 ## Capabilities, measured
 

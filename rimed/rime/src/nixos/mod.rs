@@ -15,6 +15,7 @@ pub mod fetch;
 pub mod generations;
 pub mod migrate;
 pub mod pkg;
+pub mod progress;
 pub mod store;
 pub mod translate;
 pub mod trust;
@@ -23,7 +24,7 @@ pub mod variant;
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -315,6 +316,50 @@ pub fn run_visible(program: &str, args: &[&str], stdin: Option<&str>) -> Result<
     })
 }
 
+/// `nix copy` with its progress followed (progress.rs): `args` must ask for `--log-format internal-json`. What Nix
+/// would have printed is shown as it comes, and is the `stderr` returned.
+pub fn run_nix_copy(program: &str, args: &[&str], stdin: &str) -> Result<Ran, String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("could not run {program}: {e}"))?;
+    let mut input = child.stdin.take().ok_or("no stdin")?;
+    let output = child.stderr.take().ok_or("no stderr")?;
+    let (wrote, stderr) = std::thread::scope(|s| {
+        // Beside the reading: a list of paths longer than the pipe must not wait for Nix to stop talking.
+        let w = s.spawn(move || input.write_all(stdin.as_bytes()));
+        let stderr = follow_nix(output, &mut std::io::stderr());
+        (w.join(), stderr)
+    });
+    let status = child.wait().map_err(|e| format!("{program}: {e}"))?;
+    // Nix that stopped early closes the pipe; its own reason is the one to give.
+    if status.success() {
+        if let Ok(Err(e)) = wrote {
+            return Err(format!("{program}: {e}"));
+        }
+    }
+    Ok(Ran { ok: status.success(), code: status.code().unwrap_or(-1), stdout: String::new(), stderr })
+}
+
+fn follow_nix(output: impl Read, show: &mut impl Write) -> String {
+    let mut log = progress::NixLog::default();
+    let mut text = String::new();
+    let mut lines = BufReader::new(output);
+    let mut raw = Vec::new();
+    while matches!(lines.read_until(b'\n', &mut raw), Ok(n) if n > 0) {
+        match log.line(String::from_utf8_lossy(&raw).trim_end_matches('\n')) {
+            progress::Said::Text(t) => {
+                let _ = writeln!(show, "{t}");
+                text.push_str(&t);
+                text.push('\n');
+            }
+            progress::Said::Bytes { url, bytes } => progress::received(&url, bytes),
+            progress::Said::Nothing => {}
+        }
+        raw.clear();
+    }
+    text
+}
+
 // ── the status document ──────────────────────────────────────────────────────
 
 /// `/run/rime-live/status.json`, schema 1 (docs/live-update.md), plus the NixOS fields of §10.1: `product`,
@@ -450,6 +495,19 @@ variant = "plain"
         assert!(a.by_toplevel("/nix/store/zzz").is_none());
         a.high_water = Some("2026.11.01".into());
         assert_eq!(a.high_water().as_deref(), Some("2026.11.01"), "a consent reset wins over the records");
+    }
+
+    #[test]
+    fn nix_copys_stderr_is_what_it_would_have_been_without_the_json() {
+        let said = "@nix {\"action\":\"start\",\"id\":1,\"level\":3,\"text\":\"copying 2 paths\",\"type\":103}\n\
+                    @nix {\"action\":\"result\",\"fields\":[1,2,0,0],\"id\":1,\"type\":105}\n\
+                    @nix {\"action\":\"msg\",\"level\":0,\"msg\":\"\\u001b[31;1merror:\\u001b[0m unable to download 'https://c/x.nar.xz': HTTP error 503\\n       response body:\"}\n\
+                    tail";
+        let mut shown = Vec::new();
+        let text = follow_nix(said.as_bytes(), &mut shown);
+        assert_eq!(text, "copying 2 paths...\nerror: unable to download 'https://c/x.nar.xz': HTTP error 503\n       response body:\ntail\n");
+        assert_eq!(String::from_utf8(shown).unwrap(), text);
+        assert!(store::server_busy(&text));
     }
 
     #[test]

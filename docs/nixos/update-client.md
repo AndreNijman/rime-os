@@ -76,6 +76,11 @@ nothing live ends as `active` with `remaining: "reboot"`, as bootc's engine ends
 "Restart recommended"; the Shell reads `staged` as still applying. A live update whose new Shell waits for a re-login
 (no `rime-live-session` on NixOS yet) ends with `remaining: "session-restart"`.
 
+`/run/rime-live/progress.json` says how far the update running now has got (the step, the bytes, how it ended);
+its format is in `docs/live-update.md`. Settings -> Updates and the bar follow it, so an update started there
+(`org.rimeos.Rimed1.Updates.Apply`, which starts `rime-update.service`) needs no terminal. The bytes of whole paths
+come from `nix copy --log-format internal-json`; those of deltas from the size of the file `curl` is writing.
+
 A release held back by rules 5 or 6 is installed for the next boot. Running `sudo rime update` again (the Shell's
 "Update now") re-plans it once nothing holds it: nothing is downloaded or installed, the closure is verified again,
 and it goes live if the rules allow. `rime live apply` and `rime live rollback` need bootc and refuse on NixOS, naming
