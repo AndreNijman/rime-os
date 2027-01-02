@@ -8,7 +8,7 @@ use std::time::Duration;
 use rimed_core::nixrel::activation::BootFacts;
 use rimed_core::nixrel::manifest::{parse_path_info, NarInfo};
 
-use super::{run, run_visible, Config, Ran, PROFILE};
+use super::{run, run_nix_copy, run_visible, Config, Ran, PROFILE};
 
 const NIX_COMMAND: &[&str] = &["--extra-experimental-features", "nix-command"];
 
@@ -133,7 +133,7 @@ pub fn copy_from_cache(cfg: &Config, from: &str, paths: &[&str], keys: &[String]
     let keys = keys.join(" ");
     let mut args: Vec<&str> = NIX_COMMAND.to_vec();
     args.extend([
-        "copy", "--from", from, "--no-recursive", "--stdin",
+        "copy", "--log-format", "internal-json", "--from", from, "--no-recursive", "--stdin",
         "--option", "require-sigs", "true",
         "--option", "trusted-public-keys", keys.as_str(),
         "--option", "substituters", "",
@@ -145,7 +145,7 @@ pub fn copy_from_cache(cfg: &Config, from: &str, paths: &[&str], keys: &[String]
         args.extend(["--option", "fsync-store-paths", "true"]);
     }
     let stdin = paths.join("\n") + "\n";
-    let r = ask_again(|| run_visible(&cfg.nix, &args, Some(&stdin)), &pause)?;
+    let r = ask_again(|| run_nix_copy(&cfg.nix, &args, &stdin), &pause)?;
     if r.ok {
         Ok(())
     } else if server_busy(&r.stderr) {

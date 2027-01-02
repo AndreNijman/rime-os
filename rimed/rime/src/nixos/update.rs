@@ -16,6 +16,7 @@ use crate::ops::UpdateOptions;
 use crate::trust::Roots;
 
 use super::fetch::{self, Pointer, Release, Stop};
+use super::progress::{self, Step};
 use super::{delta, generations, lock, now, resolve_link, state, store, write_atomic, write_json, write_status, Applied, AppliedRelease, Config, Pins, Status, CHECK_STATE, CONFIG, GCROOTS};
 
 const GB: f64 = 1_000_000_000.0;
@@ -33,6 +34,7 @@ pub fn update(opts: UpdateOptions) -> i32 {
     }
     let started = Instant::now();
     let mut worst = 0;
+    let mut report = None;
     if !opts.firmware_only {
         let cfg = match Config::load() {
             Ok(c) => c,
@@ -55,29 +57,43 @@ pub fn update(opts: UpdateOptions) -> i32 {
                 return 1;
             }
         };
+        // A plan changes nothing, so it is no update to follow.
+        if !opts.live.plan_only {
+            report = Some(progress::begin());
+        }
         worst = match os_step(&cfg, &roots, &opts) {
             Ok(c) => c,
             Err(s) => {
                 eprintln!("{}", s.message);
+                progress::fail(&s.message);
                 // UNREACHABLE is the checker unit's retry code (`--check`); `rime update` keeps exit 1 for it.
                 if s.code == fetch::UNREACHABLE { 1 } else { s.code }
             }
         };
         if opts.live.plan_only || opts.download_only {
+            if let Some(r) = report {
+                r.end(worst);
+            }
             return worst;
         }
     }
+    progress::step(Step::Apps);
     if !opts.skip_flatpak && !opts.firmware_only {
         worst = worst.max(flatpak_pass());
     }
     if !opts.skip_firmware {
+        progress::step(Step::Firmware);
         worst = worst.max(crate::ops::firmware_pass());
     }
     // §8.2 step 15 (bootc: rime-pkg upgrade): the catalogue apps follow the release record step 14 wrote.
     if !opts.skip_packages && !opts.firmware_only && !opts.check {
+        progress::step(Step::Apps);
         worst = worst.max(super::pkg::catalogue_pass());
     }
     println!("rime: update finished in {:.1}s", started.elapsed().as_secs_f64());
+    if let Some(r) = report {
+        r.end(worst);
+    }
     worst
 }
 
@@ -551,12 +567,14 @@ fn os_step_from(
         None => {
             if let Some(h) = Pins::load().hold {
                 println!("rime: updates are held at {h} (`sudo rime update --unpin` releases them); the OS was not updated");
+                progress::note(&format!("updates are held at {h}"));
                 return Ok(0);
             }
             match fetch::channel(cfg, roots, opts.allow_unverified || opts.live.allow_unverified, opts.force, true)? {
                 Pointer::Take { digest, release } => (digest, release),
                 Pointer::Hold(m) => {
                     println!("{m}");
+                    progress::note(&m);
                     return Ok(0);
                 }
             }
@@ -596,6 +614,7 @@ fn os_step_from(
         // the next restart).
         if running == target {
             println!("rime: the OS is up to date ({})", m.release);
+            progress::note(&format!("Rime {} is the newest release.", m.release));
             return Ok(0);
         }
         println!("rime: the OS update {} is installed; checking whether it can be activated now", m.release);
@@ -605,6 +624,7 @@ fn os_step_from(
     if let Some(hw) = applied.high_water() {
         if release::compare(&m.release, &hw) == Some(std::cmp::Ordering::Less) {
             println!("rime: the channel offers {}, which is older than the installed {hw}; this machine stays on {hw}.", m.release);
+            progress::note(&format!("Rime {hw} is newer than the release on offer."));
             return Ok(0);
         }
     }
@@ -657,6 +677,12 @@ fn os_step_from(
         None => println!("rime: {} new store paths, {:.2} GB to download ({:.2} GB unpacked)", missing.len(), dl as f64 / GB, unpacked as f64 / GB),
     }
 
+    progress::plan(
+        applied.by_toplevel(&running).map_or("", |r| r.release.as_str()),
+        &m.release,
+        deltas.as_ref().map_or(dl, |d| d.download_bytes()),
+    );
+
     let target_bc = by_component(closure.iter().copied());
     let running_bc = store::closure(cfg, &running).ok().map(|c| by_component(c.iter().map(String::as_str)));
     let booted_bc = store::closure(cfg, &booted).ok().map(|c| by_component(c.iter().map(String::as_str)));
@@ -694,11 +720,14 @@ fn os_step_from(
     headroom(cfg, unpacked, deltas.as_ref().map_or(0, |d| d.scratch_bytes()), &missing)?;
 
     // 10. bind, then download.
+    progress::step(Step::Downloading);
     fetch_paths(cfg, m, rel.verified, &missing, opts.keep_fsync, deltas.as_ref(), || {
         let _ = write_json(&state("pending.json"), &json!({"release": m.release, "variant": rel.variant.chosen, "manifest": serde_json::from_slice::<Value>(&rel.bytes).unwrap_or(Value::Null)}), 0o644);
     })?;
 
     // 11. verify what arrived.
+    progress::downloaded();
+    progress::step(Step::Installing);
     let local = store::path_info(cfg, None, &[target.as_str()], true).map_err(|e| stop(format!("rime: {e}")))?;
     if let Err(why) = check_local(m, v, &local) {
         // TODO(handover): the one-time repair of §8.6 (delete the mismatching paths so the next run re-downloads them).
@@ -833,6 +862,7 @@ fn os_step_from(
                format!("{} applies at the next restart.", m.release));
         return Ok(0);
     }
+    progress::step(Step::Activating);
     status("activating", !opts.live.live_only, components_json(&a, false, &[]), "reboot", "restart when convenient", "Activating the update.".into());
     let undo = |why: String| -> Stop {
         eprintln!("rime: live activation failed: {why}; undoing it");
