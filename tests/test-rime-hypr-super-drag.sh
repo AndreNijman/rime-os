@@ -7,7 +7,7 @@
 # and around the places the shell reported (M.shell_windows). Checked: over one
 # the press is passed on, said first (rime-shell:super-press), and no window is
 # dragged; beside it, after it closed, with the shell gone, with no place ever
-# reported and when the question itself fails, the window drag is dispatched
+# reported and when the question or the telling fails, the window drag is dispatched
 # and its own answer returned. Mutants of each half must fail.
 set -uo pipefail
 
@@ -19,6 +19,7 @@ LUA="$(command -v luajit || command -v lua5.1 || command -v lua || true)"
 run() {   # run <keybindings.lua>: one line per press
 "$LUA" - "$1" <<'EOF'
 local binds, opts_of, said, at, layers = {}, {}, {}, { x = 0, y = 0 }, { quickshell = 3, ["rime-notepad"] = 1 }
+local broken   -- the call that raises
 local function node(name)
     return setmetatable({}, {
         __index = function(_, k) return node(name == "" and k or name .. "." .. k) end,
@@ -30,8 +31,12 @@ hl = setmetatable({
         binds[combo] = d; opts_of[combo] = opts
         return { remove = function() end }
     end,
-    dispatch = function(d) said[#said + 1] = d.name .. "(" .. tostring(d.args[1] or "") .. ")"; return { ok = true, pass_event = false } end,
-    get_cursor_pos = function() return at end,
+    dispatch = function(d)
+        if d.name == broken then error("dispatch failed") end
+        said[#said + 1] = d.name .. "(" .. tostring(d.args[1] or "") .. ")"
+        return { ok = true, pass_event = false, by = d.name }
+    end,
+    get_cursor_pos = function() if broken == "pointer" then error("no seat") end; return at end,
     get_layers = function(q) local t = {}; for i = 1, layers[q.namespace] or 0 do t[i] = i end; return t end,
 }, { __index = function() return function() end end })
 hl.dsp = node("")
@@ -39,7 +44,7 @@ local M = dofile(arg[1])
 local function press(name, x, y)
     at, said = x and { x = x, y = y }, {}
     local r = binds["SUPER + mouse:272"]()
-    print(name .. " => " .. table.concat(said, " ") .. " pass=" .. tostring(r and r.pass_event))
+    print(name .. " => " .. table.concat(said, " ") .. " pass=" .. tostring(r and r.pass_event) .. " by=" .. tostring(r and r.by))
 end
 press("none reported", 150, 150)
 M.shell_windows({ { namespace = "quickshell", x = 1000, y = 100, w = 400, h = 300 },
@@ -49,6 +54,9 @@ press("over notepad", 100, 100)
 press("right edge", 300, 150)
 press("below", 150, 200)
 press("no pointer")
+broken = "pointer"; press("asking raises", 1200, 200)
+broken = "global"; press("telling raises", 1200, 200)
+broken = nil
 layers = {}
 press("shell gone", 150, 150)
 layers = { ["rime-notepad"] = 1 }
@@ -62,15 +70,17 @@ EOF
 }
 
 want="$(cat <<'EOF'
-none reported => window.drag() pass=false
-over settings => global(rime-shell:super-press) pass=true
-over notepad => global(rime-shell:super-press) pass=true
-right edge => window.drag() pass=false
-below => window.drag() pass=false
-no pointer => window.drag() pass=false
-shell gone => window.drag() pass=false
-closed => window.drag() pass=false
-nil => window.drag() pass=false
+none reported => window.drag() pass=false by=window.drag
+over settings => global(rime-shell:super-press) pass=true by=nil
+over notepad => global(rime-shell:super-press) pass=true by=nil
+right edge => window.drag() pass=false by=window.drag
+below => window.drag() pass=false by=window.drag
+no pointer => window.drag() pass=false by=window.drag
+asking raises => window.drag() pass=false by=window.drag
+telling raises => window.drag() pass=false by=window.drag
+shell gone => window.drag() pass=false by=window.drag
+closed => window.drag() pass=false by=window.drag
+nil => window.drag() pass=false by=window.drag
 opts => true nil Move window
 EOF
 )"
@@ -91,7 +101,10 @@ mutant() {   # mutant <name> <sed expression>
     else ok "self-test $1: caught"; fi
 }
 mutant "the press is kept from the shell" 's/pass_event = true }/pass_event = false }/'
-mutant "the shell is not told"            '/hl.dispatch(super_press)/d'
+mutant "the shell is not told"            's/ and pcall(hl.dispatch, super_press) then/ then/'
+mutant "a failed telling loses the drag"  's/pcall(hl.dispatch, super_press)/hl.dispatch(super_press)/'
+mutant "a failed question loses the drag" 's/= pcall(over_shell_window)/= true, over_shell_window()/'
+mutant "the drag's own answer is dropped" 's/return hl.dispatch(drag_window)/hl.dispatch(drag_window); return { pass_event = false }/'
 mutant "a dead shell keeps its places"    's/ and #hl.get_layers.* > 0 then/ then/'
 mutant "the pointer is not looked at"     's/at.x >= w.x/true/'
 
