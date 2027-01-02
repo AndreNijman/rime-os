@@ -4178,15 +4178,17 @@ jobs:
       # assertions can fail (four mutants of the surface, each required to fail
       # the fixture), so a run that did not happen is not a pass: the grep
       # requires the summary line with nothing failed and nothing skipped.
-      - name: Run greeter session picker assertions
+      # Then the two looks: Drift's dock and plates at four sizes, and Classic.
+      - name: Run greeter session picker and look assertions
         if: ${{ !cancelled() }}
         run: |
           docker run --rm -v "$PWD":/w -w /w fedora:45 bash -c '
               dnf -y install --setopt=install_weak_deps=False \
                   qt6-qtdeclarative-devel qt6-qtsvg python3 >/dev/null 2>&1 \
                   || { echo "could not install Qt in the container"; exit 1; }
-              ./tests/test-rime-greet-picker.sh' | tee picker.log
+              ./tests/test-rime-greet-picker.sh; ./tests/test-rime-greet-drift.sh' | tee picker.log
           grep -qx 'rime-greet-picker: [1-9][0-9]* passed, 0 failed, 0 skipped' picker.log
+          grep -qx 'rime-greet-drift: 4 passed, 0 failed' picker.log
 
       # The AT-SPI walk: the greeter in a real window on a private wlroots
       # compositor, read back over D-Bus exactly as Orca reads it. This was the
@@ -5484,7 +5486,7 @@ jobs:
             files/system/libexec/rime-session-watchdog \
             tests/test-rime-greet-a11y.sh tests/test-rime-greet-layout.sh \
             tests/test-rime-greet-context.sh tests/mutate-greet-power.sh tests/mutate-greet-all.sh \
-            tests/test-rime-greet-picker.sh \
+            tests/test-rime-greet-picker.sh tests/test-rime-greet-drift.sh \
             tests/test-rime-greet-session-bus.sh tests/test-rime-a11y-stack.sh \
             tests/test-labwc-keybind-reload.sh \
             tests/test-rime-safe-graphics.sh \

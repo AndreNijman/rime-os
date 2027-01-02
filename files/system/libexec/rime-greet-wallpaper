@@ -54,12 +54,17 @@
 set -euo pipefail
 
 # ── Motion preferences, parsed without trusting the file ─────────────────────
-# Reads a Rime Shell settings.json on stdin and prints exactly three lines the
+# Reads a Rime Shell settings.json on stdin and prints exactly four lines the
 # login screen understands, each from a closed vocabulary:
 #
 #     reduce=0|1            Reduce Motion
 #     speed=snappy|balanced|relaxed
 #     scale=<0..2.5>        the advanced duration scale
+#     style=drift|classic   the login screen's look
+#
+# The style is Drift unless the file says Classic AND carries the number of the
+# move to Drift (lookVersion, SettingsService.qml): every save from before that
+# move wrote the key, so without the number "classic" is not a choice.
 #
 # No JSON parser runs in root's path: each value is matched by a pattern that
 # only accepts its own vocabulary, and anything else — absent, malformed, out of
@@ -71,7 +76,7 @@ set -euo pipefail
 # Defined BEFORE the root check so tests/test-rime-greet-motion.sh can source
 # this file and run the real function against hostile fixtures.
 motion_prefs() {
-    local raw reduce speed scale legacy
+    local raw reduce speed scale legacy style=drift
     raw="$(head -c 16384)"
     reduce="$(printf '%s' "${raw}" \
         | grep -oE '"reduceMotion"[[:space:]]*:[[:space:]]*(true|false)' \
@@ -93,7 +98,11 @@ motion_prefs() {
     if [ -z "${scale}" ] || ! awk -v s="${scale}" 'BEGIN { exit !(s >= 0 && s <= 2.5) }'; then
         scale=1
     fi
-    printf 'reduce=%s\nspeed=%s\nscale=%s\n' "${reduce}" "${speed}" "${scale}"
+    if [[ ${raw} =~ \"lookVersion\"[[:space:]]*:[[:space:]]*[1-9] \
+        && ${raw} =~ \"lockStyle\"[[:space:]]*:[[:space:]]*\"classic\" ]]; then
+        style=classic
+    fi
+    printf 'reduce=%s\nspeed=%s\nscale=%s\nstyle=%s\n' "${reduce}" "${speed}" "${scale}" "${style}"
 }
 
 # Sourced by the test suite for the function above; nothing below runs then.
@@ -247,8 +256,8 @@ fi
 # The password field's shapes (Rime Shell's PasswordShapes, which the greeter
 # loads) animate on the user's own motion settings — and, above all, respect
 # their Reduce Motion before they have even logged in. Same argument as the
-# accent: read as the caller, capped, and only three validated lines leave.
-# Rime Shell calls this helper again whenever one of the three changes.
+# accent: read as the caller, capped, and only four validated lines leave.
+# Rime Shell calls this helper again whenever one of the four changes.
 MOTION_DIR="${STATE_DIR}/motion"
 # Both directory names, for the reason the accent gives. An unreadable file
 # fails the pipeline (pipefail), which is what moves this on to the next name

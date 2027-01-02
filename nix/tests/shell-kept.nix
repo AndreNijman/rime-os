@@ -54,6 +54,9 @@ pkgs.testers.runNixOSTest {
         grep -rl '@KB_' $h/.config/hypr | xargs -r sed -i -e 's|@KB_LAYOUT@|us|g' -e 's|@KB_VARIANT@||g'
         # Hyprland's file log stops at config load unless asked to keep it (debug.disable_logs defaults to true).
         echo 'hl.config({ debug = { disable_logs = false } })' >> $h/.config/hypr/hyprland.lua
+        # The driver clicks Classic's notch and compares its panels; lookVersion keeps the Shell from moving it to Drift.
+        install -d $h/.config/rime-shell/src/user_data
+        echo '{"barStyle":"classic","lookVersion":1}' > $h/.config/rime-shell/src/user_data/settings.json
         chown -R ${user}:users $h/.config $h/.local
       '';
     };
