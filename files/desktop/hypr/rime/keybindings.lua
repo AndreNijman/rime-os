@@ -309,10 +309,10 @@ end
 local super_press = hl.dsp.global("rime-shell:super-press")
 local drag_window = hl.dsp.window.drag()
 bind(mod, "mouse:272", function()
-    -- Under pcall: whatever goes wrong in the question, windows still move.
+    -- Under pcall, the question and the telling both: whatever goes wrong in
+    -- either, windows still move.
     local ok, over = pcall(over_shell_window)
-    if ok and over then
-        hl.dispatch(super_press)
+    if ok and over and pcall(hl.dispatch, super_press) then
         return { ok = true, pass_event = true }
     end
     return hl.dispatch(drag_window)

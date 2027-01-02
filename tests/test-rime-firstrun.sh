@@ -1613,5 +1613,49 @@ else
     bad "a failed refresh keeps the module from last time"
 fi
 
+section "First login: Hyprland's modules before its config"
+
+# hyprland.lua skips a module that is missing, so session.lua has to be there
+# first. The shipped block is run as it stands, on the two first logins it has
+# (no config yet, and a hyprlang one to convert); what is beside hyprland.lua
+# is looked at the moment before the file appears.
+sed -n '/^render_hypr_tmpl() {$/,/^# ── zsh + starship/p' "$SRC" \
+    | sed "s|/usr/libexec/rime-hypr-migrate|${WORK}/migrate|g" > "${WORK}/hypr-step0.sh"
+grep -q "^if \[ -x ${WORK}/migrate \]" "${WORK}/hypr-step0.sh" && grep -q '^if \[ ! -f "${HYPR_CONF}" \]' "${WORK}/hypr-step0.sh" \
+    || { echo 'could not extract the Hyprland seeding block' >&2; exit 1; }
+cat > "${WORK}/migrate" <<'EOF'
+#!/usr/bin/env bash
+ls "$2/.config/hypr/rime/session.lua" >> "$SEEN" 2>/dev/null || echo missing >> "$SEEN"
+: > "$2/.config/hypr/hyprland.lua"
+EOF
+chmod +x "${WORK}/migrate"
+echo 'require("rime.session")' > "${WORK}/hyprland.tmpl"
+h="${WORK}/hypr-order"
+mkdir -p "${WORK}/modules"; echo 'start("shell")' > "${WORK}/modules/session.lua"
+first_login() {   # first_login <block> <fresh|hyprlang>: what was there when hyprland.lua appeared
+    rm -rf "$h"; mkdir -p "$h/.config/hypr"; : > "${WORK}/seen"
+    [ "$2" = fresh ] || echo 'monitor=,preferred,auto,1' > "$h/.config/hypr/hyprland.conf"
+    HOME="$h" SEEN="${WORK}/seen" HYPR_CONF="$h/.config/hypr/hyprland.lua" HYPR_LEGACY_CONF="$h/.config/hypr/hyprland.conf" \
+    RIME_HYPR_TMPL="${WORK}/hyprland.tmpl" RIME_HYPR_MODULES="${WORK}/modules" bash -c '
+        set -euo pipefail
+        log() { :; }
+        is_stock_hypr_conf() { false; }
+        mv() { case "${*: -1}" in */hyprland.lua) ls "$HOME/.config/hypr/rime/session.lua" >> "$SEEN" 2>/dev/null || echo missing >> "$SEEN" ;; esac; command mv "$@"; }
+        KB_LAYOUT=de; KB_VARIANT=
+        source "$1"
+    ' -- "$1" 2>/dev/null
+    [ -f "$h/.config/hypr/hyprland.lua" ] || echo "no hyprland.lua"
+    sed 's|.*/||' "${WORK}/seen"
+}
+for kind in fresh hyprlang; do
+    got="$(first_login "${WORK}/hypr-step0.sh" "$kind")"
+    [ "$got" = session.lua ] && ok "first login ($kind): the modules are there before hyprland.lua" \
+        || bad "first login ($kind): the modules are there before hyprland.lua: ${got}"
+done
+# self-test: modules installed last, as they were, must be caught both times.
+{ sed '/^seed_hypr_modules$/d' "${WORK}/hypr-step0.sh"; echo seed_hypr_modules; } > "${WORK}/hypr-step0-old.sh"
+[ "$(first_login "${WORK}/hypr-step0-old.sh" fresh)" = missing ] && [ "$(first_login "${WORK}/hypr-step0-old.sh" hyprlang)" = missing ] \
+    && ok "self-test: modules installed after hyprland.lua are caught" || bad "self-test: modules installed after hyprland.lua are not caught"
+
 printf '\nrime-shell-firstrun: %d passed, %d failed, %d skipped\n' "$pass" "$fail" "$skipped"
 [ "$fail" -eq 0 ]

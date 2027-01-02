@@ -298,7 +298,31 @@ install_hypr_tmpl() {
     fi
 }
 
-# ── hyprlang -> Lua, before anything is seeded ───────────────────────────────
+# The Rime-owned modules, refreshed on EVERY login rather than seeded once.
+#
+# They are image-owned the way hypridle.conf is: `rime update` ships fixes to
+# the keybinds and window rules, and a module seeded once would freeze a user on
+# whatever the image said the day they first logged in. hyprland.lua itself is
+# the opposite — it is the user's file, seeded once and never touched again —
+# which is what makes this split safe. Anything the user writes goes in
+# hyprland.lua or rime/user-overrides.lua, neither of which is refreshed here.
+seed_hypr_modules() {
+    [ -d "${RIME_HYPR_MODULES}" ] || return 0
+    mkdir -p "${HOME}/.config/hypr/rime"
+    for _m in "${RIME_HYPR_MODULES}"/*.lua; do
+        [ -f "${_m}" ] || continue
+        install_hypr_tmpl "${_m}" "${HOME}/.config/hypr/rime/$(basename "${_m}")" \
+            || log "WARN: could not refresh $(basename "${_m}"); the one from last time stays."
+    done
+    log "refreshed the Rime Hyprland modules -> ~/.config/hypr/rime/"
+}
+
+# Before anything below puts a hyprland.lua in place: that file skips a module
+# that is missing, so a Hyprland that read it without session.lua would come up
+# with no shell.
+seed_hypr_modules
+
+# ── hyprlang -> Lua, before the config is seeded ───────────────────────────────
 # Hyprland 0.55 deprecated hyprlang with "1-2 releases" of life left; the image
 # ships 0.56.2. Every hyprland.conf Rime has seeded has to move, and it has to
 # move BEFORE the seeding below, because the seeder's own guard is "does
@@ -328,25 +352,6 @@ seed_hypr_conf() {
     log "seeded Rime Hyprland config -> ${HYPR_CONF}"
 }
 
-# The Rime-owned modules, refreshed on EVERY login rather than seeded once.
-#
-# They are image-owned the way hypridle.conf is: `rime update` ships fixes to
-# the keybinds and window rules, and a module seeded once would freeze a user on
-# whatever the image said the day they first logged in. hyprland.lua itself is
-# the opposite — it is the user's file, seeded once and never touched again —
-# which is what makes this split safe. Anything the user writes goes in
-# hyprland.lua or rime/user-overrides.lua, neither of which is refreshed here.
-seed_hypr_modules() {
-    [ -d "${RIME_HYPR_MODULES}" ] || return 0
-    mkdir -p "${HOME}/.config/hypr/rime"
-    for _m in "${RIME_HYPR_MODULES}"/*.lua; do
-        [ -f "${_m}" ] || continue
-        install_hypr_tmpl "${_m}" "${HOME}/.config/hypr/rime/$(basename "${_m}")" \
-            || log "WARN: could not refresh $(basename "${_m}"); the one from last time stays."
-    done
-    log "refreshed the Rime Hyprland modules -> ~/.config/hypr/rime/"
-}
-
 if [ ! -f "${HYPR_CONF}" ]; then
     seed_hypr_conf || log "WARN: no Rime Hyprland template; step 5 will fall back."
 elif is_stock_hypr_conf "${HYPR_CONF}"; then
@@ -358,7 +363,6 @@ elif is_stock_hypr_conf "${HYPR_CONF}"; then
     # is not in this unit's environment — the next login picks it up regardless.
     hyprctl reload >/dev/null 2>&1 || true
 fi
-seed_hypr_modules
 
 # ── zsh + starship, themed to the running edition ───────────────────────────
 # Seeded here rather than /etc/skel because the starship theme carries an
@@ -1188,8 +1192,8 @@ fi
 # would land in the config that loses.
 if [ ! -f "${HYPR_CONF}" ]; then
     if [ -f "${RIME_HYPR_TMPL}" ]; then
-        seed_hypr_conf
         seed_hypr_modules
+        seed_hypr_conf
     else
         # No Rime template: a minimal base that guarantees a usable session with
         # a terminal. The autostart block below is appended after it.
