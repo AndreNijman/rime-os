@@ -1796,6 +1796,7 @@ jobs:
             sudo apt-get install -y -qq --no-install-recommends luajit
           }
           ./tests/test-rime-hypr-launch-event.sh
+          ./tests/test-rime-hypr-super-drag.sh
 
       - name: Shell start runs no profile.d or greeting processes
         if: ${{ !cancelled() }}
@@ -5501,6 +5502,7 @@ jobs:
             tests/test-rime-game-env.sh \
             tests/test-profile-d-fast.sh \
             tests/test-rime-hypr-launch-event.sh \
+            tests/test-rime-hypr-super-drag.sh \
             tests/test-rime-greeting-cache.sh \
             files/desktop/shell/rime-greeting.sh \
             files/system/profile.d/fedora/flatpak.sh \

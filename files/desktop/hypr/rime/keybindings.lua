@@ -273,7 +273,50 @@ bind(mod, "mouse_up",   hl.dsp.focus({ workspace = "e-1" }))
 -- `mouse = true` floated it and followed the pointer. `hyprctl binds -j`
 -- reports `mouse=false` for both, which is why it was misread: the field that
 -- tells them apart is `release` (true = broken).
-bind(mod, "mouse:272", hl.dsp.window.drag(),   { mouse = true, description = "Move window" })
+--
+-- Settings and the notepad are windows to the person in front of them and layer
+-- surfaces to Hyprland, and window.drag() only looks for windows: over one of
+-- them it took the press and moved whatever lay behind. So Rime Shell says
+-- where they are (M.shell_windows, through `hyprctl eval`), and a press there is
+-- handed on to the shell, which moves its own window. No place is known with an
+-- older shell, and none counts once the shell's surfaces are gone with it; both
+-- leave SUPER+drag as it was.
+--
+-- The button-up needs no case of its own: Hyprland ends a running drag before
+-- it looks at the binds, and sends a button-up on exactly when its press was.
+local shell_windows = {}
+
+--- All of them at once, in layout coordinates: { { namespace, x, y, w, h }, … }.
+function M.shell_windows(list)
+    shell_windows = type(list) == "table" and list or {}
+end
+
+local function over_shell_window()
+    if #shell_windows == 0 then return false end
+    local at = hl.get_cursor_pos()
+    if not at then return false end
+    for _, w in ipairs(shell_windows) do
+        if at.x >= w.x and at.x < w.x + w.w and at.y >= w.y and at.y < w.y + w.h
+            and #hl.get_layers({ namespace = w.namespace }) > 0 then
+            return true
+        end
+    end
+    return false
+end
+
+-- Said before the press goes on: only the surface with the keyboard is told
+-- which modifiers are down, and a notepad left in the background is not that.
+local super_press = hl.dsp.global("rime-shell:super-press")
+local drag_window = hl.dsp.window.drag()
+bind(mod, "mouse:272", function()
+    -- Under pcall: whatever goes wrong in the question, windows still move.
+    local ok, over = pcall(over_shell_window)
+    if ok and over then
+        hl.dispatch(super_press)
+        return { ok = true, pass_event = true }
+    end
+    return hl.dispatch(drag_window)
+end, { mouse = true, description = "Move window" })
 bind(mod, "mouse:273", hl.dsp.window.resize(), { mouse = true, description = "Resize window" })
 
 -- ── Media and brightness keys ────────────────────────────────────────────────

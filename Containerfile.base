@@ -3555,7 +3555,11 @@ RUN set -eux; \
 # `mouse = true` (upstream's own form) floats the window and follows the
 # pointer, `drag = true` leaves it where it was.
 RUN set -eux; \
-    grep -qE '^bind\(mod, "mouse:272", hl\.dsp\.window\.drag\(\), +\{ mouse = true' \
+    grep -qE '^local drag_window = hl\.dsp\.window\.drag\(\)$' \
+        /usr/share/rime/hypr/rime/keybindings.lua; \
+    grep -qE '^bind\(mod, "mouse:272", function\(\)$' \
+        /usr/share/rime/hypr/rime/keybindings.lua; \
+    grep -qE '^end, \{ mouse = true, description = "Move window" \}\)$' \
         /usr/share/rime/hypr/rime/keybindings.lua; \
     grep -qE '^bind\(mod, "mouse:273", hl\.dsp\.window\.resize\(\), +\{ mouse = true' \
         /usr/share/rime/hypr/rime/keybindings.lua; \

@@ -49,6 +49,7 @@ METRICS = {
 # cumulative counters: (unit, which way the raw reading moves)
 COUNTERS = {
     "battery_energy": ("uWh", "down"),
+    "package_energy": ("uJ", "up"),
     "psi_cpu_some": ("us", "up"),
     "psi_io_some": ("us", "up"),
     "psi_memory_some": ("us", "up"),

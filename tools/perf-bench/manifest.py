@@ -30,6 +30,7 @@ MANIFEST_SCHEMA = 1
 
 BOOT_PARAMS = ("amd_pstate", "intel_pstate", "intel_idle.max_cstate", "isolcpus", "mitigations", "nohz_full",
                "nvidia-drm.modeset", "pcie_aspm", "preempt", "processor.max_cstate", "rcu_nocbs",
+               "rcutree.enable_rcu_lazy",
                "split_lock_detect", "threadirqs", "transparent_hugepage", "zswap.compressor", "zswap.enabled",
                "zswap.max_pool_percent")
 KERNEL_CONFIG = ("CONFIG_HZ", "CONFIG_PREEMPT", "CONFIG_PREEMPT_LAZY", "CONFIG_PREEMPT_VOLUNTARY",
@@ -181,7 +182,10 @@ def _cpu(t: Tree) -> dict:
             "idle_driver": t.text(f"{base}/cpuidle/current_driver"),
             "idle_governor": t.text(f"{base}/cpuidle/current_governor"),
             "power_limits": _power_limits(t),
-            "platform_profile": t.text("sys/firmware/acpi/platform_profile")}
+            "platform_profile": t.text("sys/firmware/acpi/platform_profile"),
+            "nmi_watchdog": t.number("proc/sys/kernel/nmi_watchdog"),
+            "rcu_lazy": t.text("sys/module/rcutree/parameters/enable_rcu_lazy"),
+            "aspm_policy": t.chosen("sys/module/pcie_aspm/parameters/policy")}
 
 
 def _power_limits(t: Tree):
@@ -199,6 +203,24 @@ def _power_limits(t: Tree):
                 rows[f"{t.text(f'{at}/{file}')}_uw"] = t.number(f"{at}/constraint_{found[1]}_power_limit_uw")
         out[zone] = rows
     return out or unavailable("no RAPL package zone")
+
+
+def package_energy(t: Tree) -> dict[str, tuple[int, int]]:
+    """Each processor package's RAPL energy counter and its range in uJ. Empty when one cannot be read: root only.
+
+    Only the intel-rapl zones (AMD's too): intel-rapl-mmio counts the same package a second time.
+    """
+    found = {}
+    for zone in t.names("sys/class/powercap"):
+        at = f"sys/class/powercap/{zone}"
+        name = t.text(f"{at}/name")
+        if not zone.startswith("intel-rapl:") or is_unavailable(name) or not name.startswith("package-"):
+            continue
+        used, span = t.number(f"{at}/energy_uj"), t.number(f"{at}/max_energy_range_uj")
+        if is_unavailable(used) or is_unavailable(span):
+            return {}
+        found[zone] = (used, span)
+    return found
 
 
 def _meminfo(t: Tree) -> dict[str, int]:

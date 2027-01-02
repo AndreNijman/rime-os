@@ -103,6 +103,17 @@ sampled at an interval is refused, because it misses the slow frames.
   and at least 4 ms longer; neighbouring long frames count once.
 - Other metrics are listed without a verdict. Several can move by chance.
 
+### Processor energy
+
+`package_energy` (`uJ`, `sum`, `lower`) is what the processor package used during a run, from its RAPL counter. It can
+be read on AC, by root only, so run the whole session with `sudo`; without root a spec that names it fails. Every
+command in the spec then runs as root: read the spec first, and never do this with one you do not trust.
+
+The counter covers everything that runs on the processor, not only the workload, so the machine has to be quiet. It
+leaves out the screen, the disk and the radios, so it can show that a processor setting saves energy but not how much
+longer a battery lasts. The other arm must do the same work in the same time: use `idle`, or a paced workload. Keep a run
+under two minutes, because the counter wraps and a longer run is not measured.
+
 ### Battery
 
 Set `guards.power` to `battery`, use `battery_energy` (`uWh`, `sum`, `lower`) as the primary metric, add

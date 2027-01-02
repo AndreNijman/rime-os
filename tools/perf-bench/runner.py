@@ -21,6 +21,8 @@ from schema import ARMS, CLOCK, COUNTERS, METRICS, SCHEMA, digest, sample_errors
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 KILL_GRACE_S = 5
+# More than any desktop processor draws: how long a run may be before its energy counter could wrap twice.
+MAX_PACKAGE_W = 500
 POLL_S = 1.0
 
 DEFAULTS = {"hypothesis": "", "pairs": 10, "trials": 1, "warmups": 1, "settle_s": 5, "timeout_s": 300, "seed": None}
@@ -213,6 +215,23 @@ def read_counters(tree: mf.Tree, battery: bool) -> dict:
     return found
 
 
+def package_energy_used(before: dict, after: dict, seconds: float) -> int | None:
+    """uJ used by all packages between two readings, or None when that cannot be known.
+
+    The counter starts again at zero after its range, a few minutes of full load on some processors. One
+    wrap is undone. A run long enough for a second one at MAX_PACKAGE_W is not measured.
+    """
+    if not before or before.keys() != after.keys():
+        return None
+    total = 0
+    for zone, (start, span) in before.items():
+        if seconds * MAX_PACKAGE_W * 1e6 >= span:
+            return None
+        end = after[zone][0]
+        total += end - start if end >= start else end - start + span
+    return total
+
+
 class Runner:
     def __init__(self, spec: dict, out_dir: str, host: str | None = None, revision: str | None = None,
                  tree: mf.Tree | None = None, collect=None, say=lambda text: None):
@@ -290,7 +309,8 @@ class Runner:
         where = {"pair": pair, "arm": arm, "trial": trial, "warmup": warmup, "config_hash": config_hash}
         output = os.path.join(self.out, "adapter-output")
         battery = mf.power_source(self.tree) == "battery"
-        before, t0 = read_counters(self.tree, battery), time.monotonic_ns()
+        before, opened, package = read_counters(self.tree, battery), time.monotonic(), mf.package_energy(self.tree)
+        t0 = time.monotonic_ns()
         self.log.attempt(where, t0)
         try:
             status, reason = self._child(self._command(arm), arm, output, self.spec["timeout_s"])
@@ -298,7 +318,11 @@ class Runner:
             self.log.result(where, time.monotonic_ns(), "aborted", str(exc) or type(exc).__name__)
             raise
         t1 = time.monotonic_ns()
+        last = mf.package_energy(self.tree)
+        used = package_energy_used(package, last, time.monotonic() - opened)
         after = read_counters(self.tree, battery)
+        if used is not None:
+            before["package_energy"], after["package_energy"] = 0, used
         events = []
         if status == "ok":
             events, reason = self._samples(output)
